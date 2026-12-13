@@ -31,6 +31,7 @@ use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_api::domain::tool::ToolOutcome;
+use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::JsonValue;
 use nucleo_matcher::Config as FuzzyConfig;
@@ -2883,6 +2884,7 @@ pub type SearchTimer = Arc<dyn Fn(std::time::Instant) -> std::pin::Pin<Box<dyn F
 pub struct GrepTool {
     spec: ToolSpec,
     timer: SearchTimer,
+    state: Option<Arc<super::read_state::ReadState>>,
 }
 impl GrepTool {
     pub fn new() -> Self {
@@ -2891,9 +2893,155 @@ impl GrepTool {
 
     /// A grep whose searches' hard deadlines pass on `timer`.
     pub fn with_timer(timer: SearchTimer) -> Self {
-        Self { spec: spec_from_def(GREP_SPEC, true, &[]), timer }
+        Self { spec: spec_from_def(GREP_SPEC, true, &[]), timer, state: None }
+    }
+
+    /// The read state shared with `read` and `edit`: the rows an answer shows are rows `edit` takes line numbers from.
+    #[must_use]
+    pub fn with_state(mut self, state: Arc<super::read_state::ReadState>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    /// Notes the numbered rows `text`, the answer to a call of model response `response`, shows of each file.
+    async fn note_rows(&self, ctx: &ToolContext, args: &JsonValue, text: &str, response: u64) {
+        let Some(views) = self.state.as_deref().map(super::read_state::ReadState::views).filter(|views| views.enabled()) else { return };
+        let scope = ctx.thread_id.to_string();
+        let scopes = arg_strings(args, "path");
+        let only = if let [one] = scopes.as_slice() { Some(one.as_str()) } else { None };
+        // A listing row `path:line:text` whose text holds `:digits:` reads as a row of a longer path too: where a file
+        // of that longer name exists, the row names no file for sure.
+        let mut others = std::collections::HashSet::new();
+        for (asked, longer) in text.split('\n').flat_map(longer_paths).collect::<std::collections::BTreeSet<_>>().into_iter().enumerate() {
+            let exists = match resolve_path(&ctx.cwd, longer) {
+                Ok(abs) if asked < LONGER_PATHS_ASKED => ctx.files.stat(ctx.io.interactive, abs).await.is_ok(),
+                Ok(_) => true,
+                Err(_) => false,
+            };
+            if exists {
+                others.insert(longer);
+            }
+        }
+        for (label, rows) in shown_rows(text, only, &others) {
+            if let Ok(abs) = resolve_path(&ctx.cwd, &label) {
+                let version = ctx.files.stat(ctx.io.interactive, abs.clone()).await.ok().and_then(|stat| super::read_state::FileVersion::of(&stat));
+                views.note_searched(&scope, &super::read_state::canonical_key(&fwd(abs.as_path())), rows, version, response, ctx.call_id.as_str());
+            }
+        }
     }
 }
+
+/// The longer paths of one answer whose existence is asked of the file service; past them a longer path counts as there.
+const LONGER_PATHS_ASKED: usize = 64;
+
+/// Where a `:digits:` starts in `line`, each one after the first: the paths a listing row `path:line:text` could also
+/// be a row of, were a file named so.
+fn longer_paths(line: &str) -> impl Iterator<Item = &str> {
+    let bytes = line.as_bytes();
+    (1..bytes.len())
+        .filter(move |&at| {
+            if bytes[at] != b':' {
+                return false;
+            }
+            let digits = bytes[at + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            digits > 0 && bytes.get(at + 1 + digits) == Some(&b':')
+        })
+        .skip(1)
+        .map(move |at| &line[..at])
+}
+
+/// The numbered rows a grep answer shows, per file as the answer names it: the rows under a context block's
+/// `# path:line [lines a-b]`, the rows under a bare group's path line or a one-file section's `# grep path` (`only`, the
+/// call's one scope, for an answer over one file, which names none), and each `path:line:text` row of a listing that
+/// could be a row of no file in `others`.
+fn shown_rows(text: &str, only: Option<&str>, others: &std::collections::HashSet<&str>) -> Vec<(String, Vec<(u64, String)>)> {
+    static BLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^# (.+):\d+ \[lines \d+-\d+\]$").expect("block header"));
+    static COMPACT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(.+?):(\d+):(.*?)(?: \[lines \d+-\d+\])?$").expect("compact row"));
+    static HITS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.+) \((\d+) hits\)$").expect("hit count"));
+    let numbered = |line: &str| {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && line[digits..].starts_with('\t')
+    };
+    let mut out: Vec<(String, Vec<(u64, String)>)> = Vec::new();
+    let mut label = only.map(str::to_owned);
+    let mut push = |label: &str, n: u64, row: &str| match out.last_mut() {
+        Some((last, rows)) if last == label => rows.push((n, row.to_owned())),
+        _ => out.push((label.to_owned(), vec![(n, row.to_owned())])),
+    };
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (at, line) in lines.iter().copied().enumerate() {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && let Some(row) = line[digits..].strip_prefix('\t')
+        {
+            if let (Some(label), Ok(n)) = (&label, line[..digits].parse()) {
+                push(label, n, row);
+            }
+        } else if let Some(block) = BLOCK.captures(line) {
+            label = Some(block[1].to_owned());
+        } else if let Some(section) = line.strip_prefix("# grep ") {
+            // A section of one path names the file its bare rows are of; a pattern's section names none.
+            label = if section.starts_with("pattern:") || section == "(unattributed matches)" { only.map(str::to_owned) } else { Some(section.to_owned()) };
+        } else if let Some(row) = COMPACT.captures(line).filter(|_| !lines.get(at + 1).is_some_and(|next| numbered(next))) {
+            // A line with numbered rows under it is a group's path line, whatever its own name looks like.
+            if let Ok(n) = row[2].parse()
+                && !longer_paths(line).any(|longer| others.contains(longer))
+            {
+                push(&row[1], n, &row[3]);
+            }
+        } else if !line.is_empty() && !line.starts_with(['#', '[']) {
+            // A group's path line carries its hit count when it has two or more rows, and a file's own name may end like
+            // one: the count is a count only when the rows under the line number that many.
+            let rows = lines[at + 1..].iter().take_while(|row| numbered(row)).count();
+            label = match HITS.captures(line) {
+                Some(counted) if rows != 1 => (counted[2].parse() == Ok(rows)).then(|| counted[1].to_owned()),
+                _ => Some(line.to_owned()),
+            };
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod shown_row_labels {
+    use std::collections::HashSet;
+
+    use super::shown_rows;
+
+    /// A file whose own name ends like a hit count is named whole by its one-row group, and a group's count is taken off
+    /// only when it counts the rows under it: no row is credited to a sibling file the answer never showed.
+    #[test]
+    fn a_group_line_is_the_file_it_names_and_not_a_sibling_whose_name_it_ends_with() {
+        let rows = |n: u64| (n, "x".to_owned());
+        let shown = |text: &str| shown_rows(text, None, &HashSet::new());
+        assert_eq!(shown("a.txt (2 hits)\n3\tx"), [("a.txt (2 hits)".to_owned(), vec![rows(3)])]);
+        assert_eq!(shown("a.txt (2 hits)\n3\tx\n9\tx"), [("a.txt".to_owned(), vec![rows(3), rows(9)])]);
+        assert_eq!(shown("a.txt (2 hits) (2 hits)\n3\tx\n9\tx"), [("a.txt (2 hits)".to_owned(), vec![rows(3), rows(9)])]);
+        assert_eq!(shown("a.txt (1 hits)\n3\tx"), [("a.txt (1 hits)".to_owned(), vec![rows(3)])]);
+        assert_eq!(shown("a.txt (3 hits)\n3\tx\n9\tx"), []);
+        assert_eq!(shown("a.txt\n3\tx\nb.txt (2 hits)\n1\tx\n2\tx"), [("a.txt".to_owned(), vec![rows(3)]), ("b.txt".to_owned(), vec![rows(1), rows(2)])]);
+    }
+
+    /// A listing row whose text holds `:digits:` is a row of the shorter path only while no file bears the longer name.
+    #[test]
+    fn a_listing_row_that_a_longer_named_file_could_own_is_a_row_of_no_file() {
+        let row = "a.txt:3:x:7:y";
+        assert_eq!(shown_rows(row, None, &HashSet::new()), [("a.txt".to_owned(), vec![(3, "x:7:y".to_owned())])]);
+        assert_eq!(shown_rows(row, None, &HashSet::from(["a.txt:3:x"])), []);
+        assert_eq!(shown_rows("a.txt:3:plain", None, &HashSet::from(["a.txt:3:x"])), [("a.txt".to_owned(), vec![(3, "plain".to_owned())])]);
+    }
+
+    /// A group's path line that reads like a listing row is the file's name: its rows are that file's and none of
+    /// the shorter-named one's.
+    #[test]
+    fn a_group_line_that_reads_like_a_listing_row_names_its_own_file() {
+        let none = HashSet::new();
+        assert_eq!(shown_rows("a.txt:3:x\n9\tm", None, &none), [("a.txt:3:x".to_owned(), vec![(9, "m".to_owned())])]);
+        assert_eq!(shown_rows("a.txt:3:x (2 hits)\n9\tm\n12\tm", None, &none), [("a.txt:3:x".to_owned(), vec![(9, "m".to_owned()), (12, "m".to_owned())])]);
+    }
+}
+
 impl Default for GrepTool {
     fn default() -> Self {
         Self::new()
@@ -3210,7 +3358,17 @@ impl Tool for GrepTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        with_broad_times(self.respond(ctx, args)).await
+        let output = with_broad_times(self.respond(ctx, args.clone())).await?;
+        // An answer past the inline limit reaches the model as a preview, which shows none of its rows for sure; a list
+        // of files or of counts shows no row of any file.
+        if let (Some(response), Some(ToolPart::Text(text))) = (ctx.options.response, output.parts.first())
+            && text.encode_utf16().count() <= super::view::GREP_INLINE_MAX
+            && let Ok(args) = promote_output_mode(promote_legacy_args(args, true))
+            && mode_of(&args) == Mode::Content
+        {
+            self.note_rows(ctx, &args, text, response).await;
+        }
+        Ok(output)
     }
 }
 impl GrepTool {

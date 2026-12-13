@@ -170,7 +170,7 @@ impl<'a> Plan<'a> {
             include_style: !input.agent_mode,
             config_mode: input.config.map(|config| config.get("instructionFiles").unwrap_or(&UNSTATED)),
             instructions,
-            shell: (!input.tool_free_role).then(|| shell_calls(input.cwd, input.cwd_startup_entries, input.has_git_tool)),
+            shell: (!input.tool_free_role).then(|| shell_calls(input.cwd, input.cwd_startup_entries, input.git_context)),
         }
     }
 }
@@ -185,9 +185,9 @@ struct ShellCalls<'a> {
     entries: Option<&'a str>,
 }
 
-fn shell_calls<'a>(cwd: Option<&'a str>, cwd_startup_entries: Option<&str>, has_git_tool: bool) -> ShellCalls<'a> {
+fn shell_calls<'a>(cwd: Option<&'a str>, cwd_startup_entries: Option<&str>, git_context: bool) -> ShellCalls<'a> {
     let cwd = cwd.filter(|cwd| !cwd.is_empty());
-    ShellCalls { cwd, git: has_git_tool, entries: cwd.filter(|_| cwd_startup_entries.is_none()) }
+    ShellCalls { cwd, git: git_context, entries: cwd.filter(|_| cwd_startup_entries.is_none()) }
 }
 
 impl ShellCalls<'_> {
@@ -219,8 +219,8 @@ pub struct SessionPromptInput<'a> {
     /// `surface.ruleOmitTools` and `surface.schemaAllowedTools`.
     pub rule_omit_tools: &'a [String],
     pub allow_tools: Option<&'a [String]>,
-    /// `surface.toolsForRouting.some((tool) => tool?.name === 'git')`.
-    pub has_git_tool: bool,
+    /// The Git feature is on for the session (`workflow_surface::denials::git_feature_on`): the startup Git facts are given.
+    pub git_context: bool,
     /// `delegationDisabled({ ...opts, sessionMode }, ownerIsAgent)`.
     pub delegation_free: bool,
     /// `opts.systemPrompt || ''`.
@@ -334,8 +334,8 @@ pub struct WorkspaceFacts<'a> {
     pub owner_is_agent: bool,
     /// `owner === 'agent'` with `schemaAllowedTools` an empty list.
     pub tool_free_role: bool,
-    /// The session has the `git` tool among `tools` and `deferredToolCatalog`.
-    pub has_git_tool: bool,
+    /// The Git feature is on for the session (`workflow_surface::denials::git_feature_on`).
+    pub git_context: bool,
     /// `session.skipInstructionFiles === true`.
     pub skip_instruction_files: bool,
     /// `sessionModeOf(session) === 'agent'`.
@@ -376,7 +376,7 @@ pub fn workspace_prompt_wants(facts: &WorkspaceFacts, cwd: &str, config_mode: Op
 /// What [`workspace_prompt_context`] builds: the shell environment's calls and whether it loads the instruction
 /// files; `None` for a role without tools, which keeps what it has.
 fn workspace_plan<'a>(facts: &WorkspaceFacts, cwd: &'a str) -> Option<(ShellCalls<'a>, bool)> {
-    (!facts.tool_free_role).then(|| (shell_calls(Some(cwd), None, facts.has_git_tool), !(facts.skip_instruction_files || facts.agent_mode)))
+    (!facts.tool_free_role).then(|| (shell_calls(Some(cwd), None, facts.git_context), !(facts.skip_instruction_files || facts.agent_mode)))
 }
 /// The rule slices of `sessionRolePromptFields` that depend on the role.
 struct RoleFields {

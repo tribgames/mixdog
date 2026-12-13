@@ -314,14 +314,15 @@ impl ListingLookup {
     /// [`Self::with`] reading `rosters` in place of the roster files, when given.
     fn with_rosters<R>(&self, rosters: Option<&Rosters>, read: impl FnOnce(&Lookup<'_>, Option<&super::Overlay>) -> R) -> R {
         let layers = self.0.load();
+        let litellm = layers.litellm.as_deref().map(ModelsDev::projected);
         let models_dev = layers.models_dev.as_deref().map(ModelsDev::projected);
         read(
             &Lookup {
-                litellm: layers.litellm.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
-                models_dev: models_dev.unwrap_or(super::Overlay::empty()),
+                litellm: litellm.as_deref().unwrap_or(super::Overlay::empty()),
+                models_dev: models_dev.as_deref().unwrap_or(super::Overlay::empty()),
                 rosters: rosters.unwrap_or(&layers.rosters),
             },
-            models_dev,
+            models_dev.as_deref(),
         )
     }
 

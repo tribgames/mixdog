@@ -282,38 +282,6 @@ async fn a_credential_request_reads_as_node_words_it() {
     assert_eq!(error.code(), Some(crate::git::CODE_AUTH_REQUIRED), "{error:?}");
     assert!(error.to_string().starts_with("Git authentication is required."));
 }
-#[tokio::test]
-async fn staging_by_id_stages_only_the_selected_runs_and_refuses_a_stale_diff() {
-    use crate::stage_select::StageOutcome;
-    let (_guard, repo, _head) = fixture_repo();
-    std::fs::write(repo.join("a.txt"), "ONE\nTWO\nthree\nfour\nFIVE\n").unwrap();
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let open = scm.open(&repo, &cancel).await.unwrap();
-    let args = vec!["--".to_owned(), "a.txt".to_owned()];
-    let diff = open.stageable_diff(&scm.snapshots, &repo, &args).await.unwrap();
-    let id = diff.diff_id.clone().unwrap();
-    assert!(diff.changes.len() >= 2, "{:?}", diff.changes);
-    let first = vec![diff.changes[0].id.clone()];
-    match open.stage_changes(&scm.snapshots, &repo, &id, &first).await.unwrap() {
-        StageOutcome::Staged(summary) => assert_eq!(summary["changes"], 1),
-        other => panic!("{other:?}"),
-    }
-    let staged = git(&repo, &["diff", "--cached", "--numstat", "--", "a.txt"]);
-    assert!(staged.starts_with("1\t1\ta.txt"), "{staged}");
-    // The working diff moved on: the old id is expired (it was consumed).
-    match open.stage_changes(&scm.snapshots, &repo, &id, &first).await.unwrap() {
-        StageOutcome::NotStaged { reason, .. } => assert_eq!(reason, "expired_diff"),
-        other => panic!("{other:?}"),
-    }
-    let again = open.stageable_diff(&scm.snapshots, &repo, &args).await.unwrap();
-    std::fs::write(repo.join("a.txt"), "ONE\nTWO\nthree\nfour\nFIVE\nsix\n").unwrap();
-    let ids = vec![again.changes[0].id.clone()];
-    match open.stage_changes(&scm.snapshots, &repo, again.diff_id.as_deref().unwrap(), &ids).await.unwrap() {
-        StageOutcome::NotStaged { reason, .. } => assert_eq!(reason, "stale_diff"),
-        other => panic!("{other:?}"),
-    }
-}
 /// A process manager whose `git status` children start late: the injected slow inspection.
 struct SlowStatus {
     inner: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager>,

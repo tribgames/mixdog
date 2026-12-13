@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::fs::EntryKind;
 use mixdog_core_api::domain::fs::FsErrorKind;
@@ -42,7 +43,8 @@ use super::admission::ShellAdmissionError;
 use super::admission::ShellLease;
 use super::archive;
 use super::bashism::rewrite_powershell_bashisms;
-use super::benign::is_benign_search_exit_one;
+use super::benign::benign_exit_one;
+use super::benign::only_line_ending_warnings;
 use super::compact::Outcome;
 use super::compact::Plan;
 use super::compact::Recovery;
@@ -78,6 +80,7 @@ use super::invocation::render_powershell_skill_function;
 use super::invocation::wrap_with_snapshot;
 use super::jobs::ExecRuntime;
 use super::jobs::ExitFacts;
+use super::jobs::ForegroundStream;
 use super::jobs::Job;
 use super::jobs::ReadOptions;
 use super::jobs::StartError;
@@ -250,6 +253,10 @@ impl ForeignShellTool {
 impl Tool for ForeignShellTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
+        self.shell.bot_outbound_kind(args)
     }
 
     /// `adaptBash`: only the command is required, and the keys `shell` takes are the ones passed on (the other CLI's own
@@ -549,11 +556,8 @@ fn exit_class_diagnostic(code: i32) -> String {
 fn compacted_payload(job: &Job, compaction: &Compaction) -> String {
     let pieces = [("stdout", compaction.plan.stdout.as_str(), &job.stdout_log), ("stderr", compaction.plan.stderr.as_str(), &job.stderr_log)].map(
         |(stream, compacted, log)| {
-            let path = compaction.recovery.iter().find(|r| r.stream == stream);
-            match path {
-                Some(r) => shell_text_piece(compacted, &r.path),
-                None => shell_text_piece(compacted, &shown_path(log)),
-            }
+            let path = compaction.recovery.iter().find(|r| r.stream == stream).map_or_else(|| shown_path(log), |r| r.path.clone());
+            if stream == "stderr" { stripped_shell_piece(ansi_stripped(compacted), &path, true) } else { shell_text_piece(compacted, &path) }
         },
     );
     let bodies = fit_pieces(&pieces, delivery_full_chars() - 1.0);
@@ -564,7 +568,8 @@ fn compacted_payload(job: &Job, compaction: &Compaction) -> String {
 struct ForegroundOutput {
     payload: String,
     exit: Option<ProcessExit>,
-    benign_search: bool,
+    /// What a clean exit 1 stands for when it is not a failure ([`benign_exit_one`]).
+    benign_search: Option<&'static str>,
     hint: String,
     attach_rescue: bool,
     has_stdout: bool,
@@ -573,12 +578,25 @@ struct ForegroundOutput {
 }
 
 impl ForegroundOutput {
-    fn recheck_exit(&mut self, read_exit: impl FnOnce() -> Option<ProcessExit>, settled_no_match: impl FnOnce() -> bool) {
+    fn recheck_exit(&mut self, read_exit: impl FnOnce() -> Option<ProcessExit>, settled_outcome: impl FnOnce() -> Option<&'static str>) {
         if self.exit.is_none() {
             self.exit = read_exit();
-            self.benign_search = clean_exit_code(self.exit) == Some(1) && settled_no_match();
+            self.benign_search = if clean_exit_code(self.exit) == Some(1) { settled_outcome() } else { None };
         }
     }
+}
+
+/// What a clean exit 1 stands for ([`benign_exit_one`]), read beside what the command printed on stderr; a spilled stderr
+/// is more than the warnings an outcome stands beside.
+fn exit_one_outcome(analysis_command: &str, out: &ForegroundStream<'_>, err: &ForegroundStream<'_>) -> Option<&'static str> {
+    let stderr = if !err.has_non_whitespace() {
+        String::new()
+    } else if err.spilled_piece(true).is_none() {
+        ansi_stripped(&err.capture()).into_owned()
+    } else {
+        return None;
+    };
+    benign_exit_one(analysis_command, 1, false, &stderr, out.has_non_whitespace())
 }
 
 fn clean_exit_code(exit: Option<ProcessExit>) -> Option<i32> {
@@ -602,9 +620,9 @@ fn foreground_payload(
     job.foreground_streams(|[out, err]| {
         let clean_exit = clean_exit_code(exit);
         let check_benign = clean_exit == Some(1);
-        let err_edge = err.spilled_piece();
-        let benign_search = check_benign && !err.has_non_whitespace() && is_benign_search_exit_one(analysis_command, 1, false, "");
-        let may_have_failed = clean_exit != Some(0) && !benign_search;
+        let err_edge = err.spilled_piece(true);
+        let benign_search = if check_benign { exit_one_outcome(analysis_command, &out, &err) } else { None };
+        let may_have_failed = clean_exit != Some(0) && benign_search.is_none();
         let inspect_ps_marker = powershell && clean_exit == Some(0) && err.has_non_whitespace();
         let err_raw = (cached.is_none() && (err_edge.is_none() || (windows && may_have_failed) || inspect_ps_marker)).then(|| err.capture());
         let mut err_text = cached.map_or_else(|| ansi_stripped(err_raw.as_deref().unwrap_or("")), |text| text[1].into());
@@ -619,15 +637,16 @@ fn foreground_payload(
         };
         let hint = if windows && may_have_failed { powershell_bashism_hint(analysis_command, &err_text) } else { String::new() };
         let err_empty = if err_edge.is_some() { !err.has_non_whitespace() } else { mixdog_js::js_trim(&err_text).is_empty() };
+        let warnings_only = err_edge.is_none() && only_line_ending_warnings(&err_text);
         let check_stdout = rescue && may_have_failed && err_empty;
-        let out_edge = out.spilled_piece();
+        let out_edge = out.spilled_piece(false);
         let out_raw = (cached.is_none() && out_edge.is_none()).then(|| out.capture());
         let out_text = cached.map_or_else(|| ansi_stripped(out_raw.as_deref().unwrap_or("")), |text| text[0].into());
         let out_empty = if out_edge.is_some() { !out.has_non_whitespace() } else { mixdog_js::js_trim(&out_text).is_empty() };
         let attach_rescue = check_stdout && out_empty;
         let pieces: [Piece<'_>; 2] = [
-            out_edge.unwrap_or_else(|| stripped_shell_piece(out_text, &shown_path(out.log))),
-            err_edge.unwrap_or_else(|| stripped_shell_piece(err_text, &shown_path(err.log))),
+            out_edge.unwrap_or_else(|| stripped_shell_piece(out_text, &shown_path(out.log), false)),
+            err_edge.unwrap_or_else(|| stripped_shell_piece(err_text, &shown_path(err.log), true)),
         ];
         let bodies = fit_pieces(&pieces, delivery_full_chars() - 1.0);
         ForegroundOutput {
@@ -637,7 +656,7 @@ fn foreground_payload(
             hint,
             attach_rescue,
             has_stdout: !out_empty,
-            has_stderr: !err_empty,
+            has_stderr: !err_empty && !warnings_only,
             last_exit_code,
         }
     })
@@ -755,14 +774,19 @@ async fn completed(
         Some(c) => {
             let (has_stdout, has_stderr, last_exit_code) = job.foreground_streams(|[out, err]| {
                 let has_out = out.has_non_whitespace();
-                if runtime.config.powershell && err.has_non_whitespace() {
-                    let raw = err.capture();
-                    let text = ansi_stripped(&raw);
-                    let (stripped, code) = extract_powershell_last_exit_code(&text);
-                    (has_out, err.spilled_piece().is_some() || !mixdog_js::js_trim(&stripped).is_empty(), code)
-                } else {
-                    (has_out, err.has_non_whitespace(), None)
+                if !err.has_non_whitespace() {
+                    return (has_out, false, None);
                 }
+                let raw = err.capture();
+                let text = ansi_stripped(&raw);
+                let (text, code) = if runtime.config.powershell {
+                    let (stripped, code) = extract_powershell_last_exit_code(&text);
+                    (Cow::Owned(stripped), code)
+                } else {
+                    (text, None)
+                };
+                let shown = !mixdog_js::js_trim(&text).is_empty() && !only_line_ending_warnings(&text);
+                (has_out, err.spilled_piece(true).is_some() || shown, code)
             });
             ForegroundOutput { payload: compacted_payload(job, &c), exit, has_stdout, has_stderr, last_exit_code, ..ForegroundOutput::default() }
         }
@@ -784,7 +808,7 @@ async fn completed(
         || job.exit(),
         || {
             // Only read stderr again after the collector has published a clean exit 1.
-            job.foreground_streams(|[_, err]| !err.has_non_whitespace() && is_benign_search_exit_one(analysis_command, 1, false, ""))
+            job.foreground_streams(|[out, err]| exit_one_outcome(analysis_command, &out, &err))
         },
     );
     render_foreground_result(output, command, &warning_block, timeout_ms, &ctx.cancel, tee_tail.as_deref())
@@ -801,10 +825,10 @@ fn render_foreground_result(
 ) -> ToolOutcome {
     let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code } = output;
     let clean_exit = clean_exit_code(exit);
-    let benign = clean_exit == Some(1) && benign_search;
+    let benign = if clean_exit == Some(1) { benign_search } else { None };
     if attach_rescue
         && clean_exit != Some(0)
-        && !benign
+        && benign.is_none()
         && let Some(tail) = tee_tail
     {
         payload.push_str(&filter_rescue_note(tail));
@@ -862,7 +886,7 @@ fn render_foreground_result(
             let mut marker = format!(
                 "[exit code: {code}]{}{}",
                 if code != 0 { exit_class_diagnostic(code) } else { String::new() },
-                if benign { "\n[outcome: no-match]" } else { "" }
+                benign.map_or_else(String::new, |outcome| format!("\n[outcome: {outcome}]"))
             );
             if code == 0 {
                 if let Some(last) = last_exit_code {
@@ -872,7 +896,7 @@ fn render_foreground_result(
                     marker.push_str(if has_stdout { "\n[note: stderr non-empty; shown after stdout]" } else { "\n[note: stderr non-empty]" });
                 }
             }
-            Ok(text_output(compose(marker, false, code != 0 && !benign)))
+            Ok(text_output(compose(marker, false, code != 0 && benign.is_none())))
         }
     }
 }
@@ -898,6 +922,12 @@ fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> To
 impl Tool for ShellTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec
+    }
+
+    /// A GitHub write the command runs with `gh` (a comment, a review, a merge or deletion) is outbound where a bot acts or a run
+    /// owns the session; every other command, and any command of an interactive coding session, is not.
+    fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
+        args.get("command").and_then(JsonValue::as_str).and_then(super::guard::gh_outbound_kind)
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
@@ -929,7 +959,7 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
         let mut output = ForegroundOutput { payload: "partial output".into(), ..ForegroundOutput::default() };
-        output.recheck_exit(|| Some(ProcessExit { status: ExitStatus::Code(137), killed: Some(KillReason::Requested) }), || false);
+        output.recheck_exit(|| Some(ProcessExit { status: ExitStatus::Code(137), killed: Some(KillReason::Requested) }), || None);
         let error = render_foreground_result(output, "run", "", 0, &cancel, None).unwrap_err();
         assert!(matches!(error.code, ToolErrorCode::Cancelled));
         assert_eq!(error.message_for_model, "Error: [shell-run-failed] [signal: SIGKILL cause: cancellation]\n\npartial output",);
@@ -942,10 +972,91 @@ mod tests {
         let command = "grep x f";
         for (stderr, expected) in [("", "[exit code: 1]\n[outcome: no-match]\n\n(no output)"), ("grep: read error\n", "[exit code: 1]\n\n(no output)")] {
             let mut output = ForegroundOutput { payload: "(no output)".into(), ..ForegroundOutput::default() };
-            output.recheck_exit(|| Some(ProcessExit { status: ExitStatus::Code(1), killed: None }), || is_benign_search_exit_one(command, 1, false, stderr));
+            output.recheck_exit(|| Some(ProcessExit { status: ExitStatus::Code(1), killed: None }), || benign_exit_one(command, 1, false, stderr, false));
             let result = render_foreground_result(output, command, "", 0, &cancel, None).unwrap();
             assert!(matches!(result.parts.as_slice(), [ToolPart::Text(text)] if text == expected), "{stderr:?}");
         }
+    }
+
+    fn line_ending_warnings(count: usize) -> String {
+        (0..count)
+            .map(|i| {
+                let (from, to) = if i % 2 == 0 { ("LF", "CRLF") } else { ("CRLF", "LF") };
+                format!("warning: in the working copy of 'src/f{i}.rs', {from} will be replaced by {to} the next time Git touches it\n")
+            })
+            .collect()
+    }
+
+    fn result_text(outcome: ToolOutcome) -> String {
+        match outcome.unwrap().parts.as_slice() {
+            [ToolPart::Text(text)] => text.clone(),
+            other => panic!("unexpected parts: {other:?}"),
+        }
+    }
+
+    /// Git's line-ending warnings reach the model as one count line, in the result and in a task
+    /// read alike; the other stderr lines keep their order and the raw capture keeps every warning.
+    #[test]
+    fn line_ending_warnings_are_delivered_as_one_count_line() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let exit_zero = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
+        let stderr = format!("error: first\n{}hint: last\n", line_ending_warnings(30));
+        let job = Job::test_with_output(b"done\n", stderr.as_bytes());
+        let collapsed = "error: first\n... [30 git line-ending warnings omitted]\nhint: last\n";
+
+        let text = result_text(render_foreground_result(
+            foreground_payload(&job, None, exit_zero, "git add .", false, false, false),
+            "git add .",
+            "",
+            0,
+            &cancel,
+            None,
+        ));
+        assert!(text.contains(collapsed), "{text}");
+        assert!(!text.contains("in the working copy"), "{text}");
+        let read = job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        assert!(read.contains(collapsed), "{read}");
+        assert!(!read.contains("in the working copy"), "{read}");
+        job.foreground_streams(|[_, err]| assert_eq!(err.capture(), stderr));
+
+        let warnings_only = Job::test_with_output(b"done\n", line_ending_warnings(30).as_bytes());
+        let text = result_text(render_foreground_result(
+            foreground_payload(&warnings_only, None, exit_zero, "git add .", false, false, false),
+            "git add .",
+            "",
+            0,
+            &cancel,
+            None,
+        ));
+        assert!(text.contains("... [30 git line-ending warnings omitted]"), "{text}");
+        assert!(!text.contains("[note: stderr non-empty"), "{text}");
+    }
+
+    /// A cut stderr folds its warnings only in the parts it shows: the omission marker still counts
+    /// the raw lines and bytes between them, as it does for the same text on stdout.
+    #[test]
+    fn folded_stderr_keeps_the_raw_omission_marker() {
+        let raw = format!("err-start\n{}err-end\n", line_ending_warnings(200));
+        let read = |stdout: &[u8], stderr: &[u8]| {
+            Job::test_with_output(stdout, stderr).read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() })
+        };
+        let marker =
+            |read: &str| read.lines().find(|line| line.starts_with("[… ")).and_then(|line| line.split_once(", full log:")).map(|(counts, _)| counts.to_owned());
+        let as_stdout = read(raw.as_bytes(), b"");
+        let as_stderr = read(b"", raw.as_bytes());
+        assert!(marker(&as_stdout).is_some(), "{as_stdout}");
+        assert_eq!(marker(&as_stderr), marker(&as_stdout), "{as_stderr}");
+        assert!(as_stderr.contains("err-start\n... [9 git line-ending warnings omitted]\n[… "), "{as_stderr}");
+        assert!(as_stderr.ends_with("err-end\n"), "{as_stderr}");
+    }
+
+    /// A task read's progress digest names the last line as that read shows it, not a folded warning.
+    #[test]
+    fn the_digest_last_line_follows_the_folded_stderr() {
+        let job = Job::test_with_output(b"", format!("err\n{}", line_ending_warnings(5)).as_bytes());
+        let read = job.read_output(ReadOptions { digest: true, ..ReadOptions::default() });
+        assert!(read.contains("last line: \"... [5 git line-ending warnings omitted]\""), "{read}");
+        assert!(!read.contains("in the working copy"), "{read}");
     }
 
     #[test]
@@ -962,7 +1073,7 @@ mod tests {
             assert!(err.has_non_whitespace(), "dropped error must still register as non-whitespace");
         });
         let failed = foreground_payload(&failed_job, None, exit_one, "grep x f", false, false, true);
-        assert!(!failed.benign_search, "error followed by >FINISHED_KEEP whitespace must not be benign no-match");
+        assert!(failed.benign_search.is_none(), "error followed by >FINISHED_KEEP whitespace must not be benign no-match");
         assert!(!failed.attach_rescue, "non-empty spilled stderr must not trigger empty-output rescue");
         let rendered = render_foreground_result(failed, "grep x f", "", 0, &cancel, None).unwrap();
         let text = match rendered.parts.as_slice() {
@@ -976,7 +1087,7 @@ mod tests {
             assert!(!err.has_non_whitespace(), "spilled whitespace-only stderr stays empty");
         });
         let benign = foreground_payload(&ws_only_job, None, exit_one, "grep x f", false, false, false);
-        assert!(benign.benign_search, "spilled whitespace-only stderr still classifies as benign no-match");
+        assert_eq!(benign.benign_search, Some("no-match"), "spilled whitespace-only stderr still classifies as benign no-match");
     }
 
     #[test]
@@ -1402,7 +1513,7 @@ impl ShellTool {
             }
         };
         // The misuse guards run first: a leading sleep, a leading `cd` (moved into `cwd`), a
-        // shell file read (a note) and `git … worktree add`.
+        // shell file read (a note) and git that does not run from the shell.
         let (guarded, guarded_cwd, guard_notes) =
             match guard_call(ctx, &args.command, args.cwd.as_deref(), args.background == Some(true), runtime.config.powershell && !bash_requested).await {
                 Guarded::Refused(text) => return Err(failed(ToolErrorCode::PermissionDenied, text)),

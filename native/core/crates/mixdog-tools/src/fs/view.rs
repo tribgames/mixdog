@@ -2,6 +2,7 @@
 //! by number. A read's view is named by a tag hashed from the whole normalized file: eight hex digits; the view of an
 //! edit's result or refusal by a tag of its own, which only that result prints.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -12,13 +13,16 @@ use std::sync::atomic::Ordering;
 use sha2::Digest as _;
 
 use super::read::clip_line;
+use super::read_state::FileVersion;
 
 /// A file larger than this gets no view.
 pub(crate) const MAX_VIEW_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const VIEWS_PER_FILE: usize = 4;
-const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// The memory what evicted views showed may hold, all sessions together.
 const MAX_RETIRED_BYTES: usize = 1024 * 1024;
+/// The memory the rows searches showed may hold, all sessions together.
+const MAX_SEARCHED_BYTES: usize = 1024 * 1024;
 /// Rows shown either side of a changed or refused range.
 pub(super) const CONTEXT_ROWS: u64 = 2;
 /// Rows an edit's result shows at each end of a longer run it wrote.
@@ -29,6 +33,10 @@ const NEIGHBOUR_REACH: u64 = 20;
 /// most its last `PREVIEW_TAIL` (`build_preview` in `mixdog-agent`'s `offload.rs`); text reaches a result only after it.
 pub const PREVIEW_HEAD: usize = 185;
 pub const PREVIEW_TAIL: usize = 205;
+/// The longest answer, in UTF-16 units, that reaches the model whole: `mixdog-agent`'s offload leaves a preview of a
+/// longer one (a grep's, and any other tool's).
+pub const GREP_INLINE_MAX: usize = 20_000;
+pub const RESULT_INLINE_MAX: usize = 50_000;
 const TAG_NOTE: &str = "Edit these rows by number by giving the view on the line above as view. A result that reached you cut short, as a preview, names no view to use, and a row it left out is in no view: read those rows before editing them by number.";
 
 /// A file's lines as `read` numbers them: split at LF, a CR before it and a leading BOM dropped, no row after a final
@@ -43,6 +51,12 @@ pub(super) fn text_lines(text: &str) -> Vec<String> {
         lines.pop();
     }
     lines
+}
+
+/// About the memory [`text_lines`] of `text` holds, without building them: a slot for each line and the text itself. An
+/// estimate (a vector's spare capacity is not in it), for bounding what is held before it is read.
+pub(super) fn lines_cost(text: &str) -> usize {
+    (text.bytes().filter(|b| *b == b'\n').count() + 1) * size_of::<String>() + text.len()
 }
 
 pub(super) type Hash = [u8; 32];
@@ -88,11 +102,12 @@ pub(super) enum Source {
     ///
     /// [`CallOptions::response`]: mixdog_core_api::domain::tool::CallOptions::response
     Read(Option<u64>),
-    /// An edit's result or refusal, which prints the view's own tag below its rows.
+    /// An edit's result or refusal, which prints the view's own tag below its rows; what it delivers is noted apart
+    /// ([`ViewStore::deliver`]).
     Result,
 }
 
-/// Which of a read view's rows reached the model by which response: `earlier` in responses before `last`, `latest` in
+/// Which of a view's rows reached the model by which response: `earlier` in responses before `last`, `latest` in
 /// response `last`. Rows of a read in no numbered response are in neither.
 #[derive(Clone, Debug, Default)]
 struct Delivered {
@@ -243,6 +258,29 @@ impl Shown {
         Self { seen: merge(seen), whole: merge(whole) }
     }
 
+    /// These, carried onto another text through `map` (line index here to index there): only a line that keeps its number,
+    /// since a result showed it at that number.
+    pub fn carried(&self, map: &[Option<usize>]) -> Self {
+        let stays = |n: &u64| map.get(*n as usize - 1).copied().flatten() == Some(*n as usize - 1);
+        let kept = |runs: &[(u64, u64)]| runs.iter().flat_map(|&(a, b)| a..=b).filter(stays).collect::<Vec<u64>>();
+        Self::of(kept(&self.seen), kept(&self.whole))
+    }
+
+    /// These without `other`'s.
+    fn minus(self, other: &Self) -> Self {
+        let cut = |mut runs: Vec<(u64, u64)>, cuts: &[(u64, u64)]| {
+            for &(x, y) in cuts {
+                runs = runs
+                    .into_iter()
+                    .flat_map(|(a, b)| [(a < x).then(|| (a, b.min(x.saturating_sub(1)))), (b > y).then(|| (a.max(y + 1), b))])
+                    .flatten()
+                    .collect();
+            }
+            runs
+        };
+        Self { seen: cut(self.seen, &other.seen), whole: cut(self.whole, &other.whole) }
+    }
+
     fn shrink(&mut self) {
         self.seen.shrink_to_fit();
         self.whole.shrink_to_fit();
@@ -266,13 +304,16 @@ pub(super) struct View {
     shown: Shown,
     /// A read's view; otherwise an edit's result or refusal showed its rows.
     read: bool,
-    /// For a read's view, which responses delivered its rows.
+    /// Which responses delivered its rows.
     delivered: Delivered,
+    /// The view a call naming none takes its numbers from, when the file's newest read view is of other bytes: `tag` is
+    /// that read's, `lines` the file's now.
+    pub changed: bool,
 }
 
 impl View {
     fn new(key: Hash, digest: Hash, raw: Hash, lines: Arc<Vec<String>>, read: bool) -> Self {
-        Self { tag: tag_of(&key), key, digest, raw, lines, shown: Shown::default(), read, delivered: Delivered::default() }
+        Self { tag: tag_of(&key), key, digest, raw, lines, shown: Shown::default(), read, delivered: Delivered::default(), changed: false }
     }
 
     /// Whether a read showed the view's rows; otherwise an edit's result or refusal did.
@@ -281,6 +322,7 @@ impl View {
     }
 
     /// The view with only the rows that responses before `response` delivered.
+    #[cfg(test)]
     pub fn delivered_before(&self, response: u64) -> Self {
         Self { shown: self.delivered.before(response), ..self.clone() }
     }
@@ -323,12 +365,9 @@ impl View {
         lines + 2 * size_of::<usize>() + self.shown.bytes() + self.delivered.bytes() + self.tag.capacity() + size_of::<Self>()
     }
 
-    /// What this view showed, carried onto another text through `map` (this view's line index to that text's): only a
-    /// line that keeps its number, since a result showed it at that number.
+    /// What this view showed, carried onto another text through `map` ([`Shown::carried`]).
     pub fn carried(&self, map: &[Option<usize>]) -> Shown {
-        let stays = |n: &u64| map.get(*n as usize - 1).copied().flatten() == Some(*n as usize - 1);
-        let kept = |runs: &[(u64, u64)]| runs.iter().flat_map(|&(a, b)| a..=b).filter(stays).collect::<Vec<u64>>();
-        Shown::of(kept(&self.shown.seen), kept(&self.shown.whole))
+        self.shown.carried(map)
     }
 }
 
@@ -342,18 +381,225 @@ struct Inner {
     /// What evicted views showed, oldest first.
     retired: VecDeque<Retired>,
     retired_bytes: usize,
+    /// The rows searches showed, per session and file.
+    searched: HashMap<(String, String), SearchedRows>,
+    searched_bytes: usize,
+    /// What each call of a session's newest numbered response showed.
+    noted: Vec<Noted>,
+}
+
+/// What one call's result showed, kept while its response is its session's newest: a result cut short afterwards takes
+/// back its own rows and no other call's.
+struct Noted {
+    scope: String,
+    response: u64,
+    call: String,
+    path: String,
+    rows: NotedRows,
+}
+
+enum NotedRows {
+    /// Rows delivered through the view `tag`.
+    View { tag: String, shown: Shown },
+    /// Rows a search showed, number and text, of the file whose identity on disk was `version`, and `before`: what
+    /// earlier responses' searches had shown at those numbers, which this showing replaced.
+    Searched { rows: Vec<(u64, String)>, version: Option<FileVersion>, before: Vec<(u64, Searched)> },
+}
+
+/// The memory one call's notes may hold in all; past it the session noted longest ago gives its notes up.
+const MAX_NOTED_BYTES: usize = MAX_SEARCHED_BYTES;
+
+impl Noted {
+    fn bytes(&self) -> usize {
+        let rows = match &self.rows {
+            NotedRows::View { tag, shown } => tag.capacity() + shown.bytes(),
+            NotedRows::Searched { rows, before, .. } => {
+                rows.iter().map(|(_, text)| searched_cost(text)).sum::<usize>() + before.iter().map(|(_, row)| searched_cost(&row.text)).sum::<usize>()
+            }
+        };
+        size_of::<Self>() + self.scope.capacity() + self.call.capacity() + self.path.capacity() + rows
+    }
+}
+
+/// Notes what `call` of `response` showed `scope`; the calls of the session's earlier responses are past being cut short.
+/// Past [`MAX_NOTED_BYTES`] the oldest notes go, another session's before this response's own, and with them the rows
+/// they are notes of: a result that can no longer be taken back is not kept as delivered.
+fn note(inner: &mut Inner, scope: &str, response: u64, call: &str, path: &str, rows: NotedRows) {
+    inner.noted.retain(|noted| noted.scope != scope || noted.response >= response);
+    inner.noted.push(Noted { scope: scope.to_owned(), response, call: call.to_owned(), path: path.to_owned(), rows });
+    while inner.noted.iter().map(Noted::bytes).sum::<usize>() > MAX_NOTED_BYTES {
+        let earlier = &inner.noted[..inner.noted.len() - 1];
+        let Some(oldest) = earlier.iter().find(|noted| noted.scope != scope).or_else(|| earlier.first()) else { break };
+        let (theirs, of, by) = (oldest.scope.clone(), oldest.response, oldest.call.clone());
+        take_back(inner, &theirs, of, (theirs == scope).then_some(std::slice::from_ref(&by)));
+    }
+}
+
+/// Takes back what `calls` of `scope`'s model response `response` showed (`None`: all its calls); what the response's
+/// other calls showed stays.
+fn take_back(inner: &mut Inner, scope: &str, response: u64, calls: Option<&[String]>) {
+    let of_response = |noted: &Noted| noted.scope == scope && noted.response == response;
+    let (cut, kept): (Vec<Noted>, Vec<Noted>) =
+        std::mem::take(&mut inner.noted).into_iter().partition(|noted| of_response(noted) && calls.is_none_or(|calls| calls.contains(&noted.call)));
+    if cut.is_empty() {
+        inner.noted = kept;
+        return;
+    }
+    for gone in &cut {
+        let whole = kept.iter().filter(|noted| of_response(noted) && noted.path == gone.path);
+        let key = (scope.to_owned(), gone.path.clone());
+        match &gone.rows {
+            NotedRows::View { tag, shown: theirs } => {
+                let rest = whole
+                    .filter_map(|noted| match &noted.rows {
+                        NotedRows::View { tag: other, shown } if other == tag => Some(shown.clone()),
+                        _ => None,
+                    })
+                    .fold(Shown::default(), Shown::union);
+                // The rows are no longer rows the view shows, under its tag or without, unless another delivery showed them.
+                let taken = |shown: &Shown, earlier: &Shown| shown.clone().minus(&theirs.clone().minus(&rest.clone().union(earlier.clone())));
+                if let Some(file) = inner.files.get_mut(&key) {
+                    for view in file.views.iter_mut().filter(|view| view.tag == *tag && view.delivered.last == Some(response)) {
+                        view.delivered.latest = rest.clone();
+                        view.shown = taken(&view.shown, &view.delivered.earlier);
+                    }
+                }
+                for retired in inner.retired.iter_mut().filter(|r| r.of(scope, &gone.path) && tag_of(&r.key) == *tag && r.delivered.last == Some(response)) {
+                    retired.delivered.latest = rest.clone();
+                    retired.shown = taken(&retired.shown, &retired.delivered.earlier);
+                }
+            }
+            NotedRows::Searched { rows, before, .. } => {
+                let Some(file) = inner.searched.get_mut(&key) else { continue };
+                let taken: Vec<u64> = rows.iter().map(|(n, _)| *n).filter(|n| file.rows.get(n).is_some_and(|row| row.response == response)).collect();
+                for n in &taken {
+                    file.rows.remove(n);
+                }
+                for noted in whole {
+                    let NotedRows::Searched { rows: theirs, version, .. } = &noted.rows else { continue };
+                    for (n, text) in theirs.iter().filter(|(n, _)| taken.contains(n)) {
+                        file.rows.entry(*n).or_insert_with(|| Searched { text: text.clone(), response, version: *version });
+                    }
+                }
+                // What an earlier response's search showed at a number stands again once this one's showing is gone.
+                for (n, earlier) in before.iter().filter(|(n, _)| taken.contains(n)) {
+                    file.rows.entry(*n).or_insert_with(|| earlier.clone());
+                }
+                if file.rows.is_empty() {
+                    inner.searched.remove(&key);
+                }
+            }
+        }
+    }
+    inner.noted = kept;
+    inner.bytes = inner.files.values().map(FileViews::bytes).sum();
+    inner.retired_bytes = inner.retired.iter().map(Retired::bytes).sum();
+    inner.searched_bytes = inner.searched.values().flat_map(|file| file.rows.values()).map(|row| searched_cost(&row.text)).sum();
+}
+
+/// The rows searches showed `scope` of `path` before model response `now` (`None`: every row): each number's newest
+/// such showing, a number that response searched again counting as the earlier search showed it.
+fn searched_before<'a>(inner: &'a Inner, scope: &str, path: &str, now: Option<u64>) -> Vec<(u64, &'a Searched)> {
+    let rows = inner.searched.get(&(scope.to_owned(), path.to_owned())).into_iter().flat_map(|file| &file.rows).map(|(&n, row)| (n, row));
+    let Some(now) = now else { return rows.collect() };
+    let again = inner.noted.iter().filter(|noted| noted.scope == scope && noted.response == now && noted.path == path).flat_map(|noted| match &noted.rows {
+        NotedRows::Searched { before, .. } => before.as_slice(),
+        NotedRows::View { .. } => &[],
+    });
+    rows.filter(|(_, row)| row.response < now).chain(again.map(|(n, row)| (*n, row))).collect()
+}
+
+/// The runs of `wanted` (1-based, inclusive) whose text stands more than once in `cur`.
+fn repeated_runs(cur: &[String], wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|&(a, b)| {
+            let (first, last) = (a as usize, b as usize);
+            first >= 1 && first <= last && last <= cur.len() && agree_from(&cur[first - 1..last], cur).iter().filter(|&&run| run > last - first).count() > 1
+        })
+        .collect()
+}
+
+/// A row a search showed: its text as shown, the model response whose call it answered, and the identity on disk of the
+/// file it is known to be a row of.
+#[derive(Clone)]
+struct Searched {
+    text: String,
+    response: u64,
+    version: Option<FileVersion>,
+}
+
+/// The rows searches showed of one file, by line number: each number's newest showing.
+#[derive(Default)]
+struct SearchedRows {
+    rows: BTreeMap<u64, Searched>,
+    touched: u64,
+}
+
+fn searched_cost(text: &str) -> usize {
+    text.len() + size_of::<(u64, Searched)>()
 }
 
 struct FileViews {
     /// Newest first.
     views: Vec<View>,
     touched: u64,
+    /// The edits this session made of the file, oldest first: the newest [`STEPS_PER_FILE`], each of at most
+    /// [`MAX_STEP_RUNS`] runs, kept while a view of the file is.
+    steps: Vec<Step>,
 }
 
 impl FileViews {
     fn bytes(&self) -> usize {
         self.views.iter().map(View::bytes).sum()
     }
+}
+
+const STEPS_PER_FILE: usize = 16;
+const MAX_STEP_RUNS: usize = 256;
+
+/// One edit this session made of a file: the hashes of its lines before and after, and where the lines it kept went, as
+/// runs (index before, index after, length) in order. An edit that kept more than [`MAX_STEP_RUNS`] runs is held as
+/// one that kept no line.
+struct Step {
+    from: Hash,
+    to: Hash,
+    runs: Vec<(usize, usize, usize)>,
+}
+
+impl Step {
+    fn of(from: Hash, to: Hash, map: &[Option<usize>]) -> Self {
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        for (old, new) in map.iter().enumerate().filter_map(|(old, new)| new.map(|new| (old, new))) {
+            let count = runs.len();
+            match runs.last_mut() {
+                Some((a, b, len)) if *a + *len == old && *b + *len == new => *len += 1,
+                _ if count == MAX_STEP_RUNS => return Self { from, to, runs: Vec::new() },
+                _ => runs.push((old, new, 1)),
+            }
+        }
+        Self { from, to, runs }
+    }
+
+    /// Where the line at index `old` before the edit stands after it.
+    fn at(&self, old: usize) -> Option<usize> {
+        let k = self.runs.partition_point(|&(a, _, _)| a <= old).checked_sub(1)?;
+        let (a, b, len) = self.runs[k];
+        (old < a + len).then(|| b + (old - a))
+    }
+}
+
+/// Where each of the `len` lines of the text hashing to `from` stands in the text hashing to `to`, as `steps` made the
+/// one of the other. `steps` (oldest first) are each made of the text the one before made, so they lead to `to` only if
+/// the last made it; a file is its text, so they are followed from the last time the file was `from`. `None`: these
+/// edits do not lead from the one to the other.
+fn trace(steps: &[Step], from: &Hash, to: &Hash, len: usize) -> Option<Vec<Option<usize>>> {
+    if steps.last()?.to != *to {
+        return None;
+    }
+    let first = steps.iter().rposition(|step| step.from == *from)?;
+    Some((0..len).map(|line| steps[first..].iter().try_fold(line, |line, step| step.at(line))).collect())
 }
 
 /// What the store keeps of a view it evicted: whose it was, the hashes of its tag, its text and the bytes it was taken
@@ -389,6 +635,7 @@ impl Retired {
             shown: self.shown.clone(),
             read: self.read,
             delivered: self.delivered.clone(),
+            changed: false,
         }
     }
 }
@@ -436,6 +683,31 @@ impl ViewStore {
         let digest = digest_of(&lines);
         let key = (scope.to_owned(), path.to_owned());
         let mut inner = self.lock();
+        // The file seen as a text the session's last edit did not make was changed by another writer since: those edits
+        // say nothing of the file from here on.
+        if let Some(file) = inner.files.get_mut(&key)
+            && file.steps.last().is_some_and(|last| last.to != digest)
+        {
+            file.steps.clear();
+        }
+        // A read shows a number's line as it is: an earlier search's other text at that number is no longer a row shown.
+        if let Source::Read(Some(response)) = source
+            && let Some(file) = inner.searched.get_mut(&key)
+        {
+            let mut freed = 0;
+            file.rows.retain(|&n, row| {
+                let line = lines.get((n as usize).wrapping_sub(1));
+                let keep = row.response > response || !covers(&shown.seen, n, n) || line.is_some_and(|line| row.text == *line || clip_line(line) == row.text);
+                if !keep {
+                    freed += searched_cost(&row.text);
+                }
+                keep
+            });
+            inner.searched_bytes = inner.searched_bytes.saturating_sub(freed);
+            if inner.searched.get(&key).is_some_and(|file| file.rows.is_empty()) {
+                inner.searched.remove(&key);
+            }
+        }
         let id = match source {
             Source::Read(_) => digest,
             Source::Result => {
@@ -480,7 +752,7 @@ impl ViewStore {
         }
         inner.clock += 1;
         let clock = inner.clock;
-        let file = inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock });
+        let file = inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock, steps: Vec::new() });
         file.touched = clock;
         let added = view.bytes();
         file.views.insert(0, view);
@@ -501,6 +773,96 @@ impl ViewStore {
         let file = inner.files.get_mut(&(scope.to_owned(), path.to_owned()))?;
         file.touched = clock;
         file.views.iter().find(|v| v.tag == tag).cloned()
+    }
+
+    /// Notes that the result naming view `tag` of `path` reached `scope` whole, answering `call` of model response
+    /// `response`, and printed the rows `shown`.
+    pub(super) fn deliver(&self, scope: &str, path: &str, tag: &str, shown: &Shown, response: u64, call: &str) {
+        let mut inner = self.lock();
+        let Some(view) = inner.files.get_mut(&(scope.to_owned(), path.to_owned())).and_then(|file| file.views.iter_mut().find(|v| v.tag == tag)) else {
+            return;
+        };
+        let before = view.bytes();
+        view.delivered.add(shown, response);
+        let after = view.bytes();
+        inner.bytes = inner.bytes.saturating_sub(before) + after;
+        note(&mut inner, scope, response, call, path, NotedRows::View { tag: tag.to_owned(), shown: shown.clone() });
+    }
+
+    /// Notes that the rows `shown`, recorded as delivered through view `tag` of `path` by model response `response`, are
+    /// those of `call`'s result.
+    pub(super) fn note_delivery(&self, scope: &str, path: &str, tag: &str, shown: &Shown, response: u64, call: &str) {
+        note(&mut self.lock(), scope, response, call, path, NotedRows::View { tag: tag.to_owned(), shown: shown.clone() });
+    }
+
+    /// Notes that an edit by `scope` made the text `new` of `path` out of `old`, keeping the lines `map` names (line index
+    /// before to index after). Edits noted before of a file that was not `old` when they ended say nothing of it now.
+    pub(super) fn record_step(&self, scope: &str, path: &str, old: &[String], new: &[String], map: &[Option<usize>]) {
+        let step = Step::of(digest_of(old), digest_of(new), map);
+        let mut inner = self.lock();
+        let Some(file) = inner.files.get_mut(&(scope.to_owned(), path.to_owned())) else { return };
+        if file.steps.last().is_some_and(|last| last.to != step.from) {
+            file.steps.clear();
+        }
+        file.steps.push(step);
+        let extra = file.steps.len().saturating_sub(STEPS_PER_FILE);
+        file.steps.drain(..extra);
+    }
+
+    /// After `scope` wrote `path` whole: no line of the text before is a line of it, whatever edits made that text.
+    pub(super) fn forget_steps(&self, scope: &str, path: &str) {
+        if let Some(file) = self.lock().files.get_mut(&(scope.to_owned(), path.to_owned())) {
+            file.steps.clear();
+        }
+    }
+
+    /// Where each line of `view` stands in `cur`, the text of `path` now, as far as `scope` knows it: at its own index
+    /// while the text is the view's, else where this session's own edits since left it. `None`: the file was changed in
+    /// a way those edits do not account for.
+    pub(super) fn via(&self, scope: &str, path: &str, view: &View, cur: &[String]) -> Option<Vec<Option<usize>>> {
+        if *view.lines == cur {
+            return Some((0..cur.len()).map(Some).collect());
+        }
+        let inner = self.lock();
+        let file = inner.files.get(&(scope.to_owned(), path.to_owned()))?;
+        trace(&file.steps, &view.digest, &digest_of(cur), view.lines.len())
+    }
+
+    /// After an edit of `path` replaced the text `old` and made view `tag`: the rows results delivered to `scope` through
+    /// views of `old`, held or evicted, are rows of the new view where `map` (line index before to index after) leaves
+    /// the line at its number. Those of responses before `now` stay delivered whatever becomes of the edit's result;
+    /// those of `now` itself stay the rows of the calls that showed them, taken back with them.
+    pub(super) fn carry(&self, scope: &str, path: &str, old: &[String], tag: &str, map: &[Option<usize>], now: u64) {
+        let digest = digest_of(old);
+        let key = (scope.to_owned(), path.to_owned());
+        let mut inner = self.lock();
+        let held = inner.files.get(&key).into_iter().flat_map(|file| &file.views).filter(|view| view.digest == digest && view.tag != tag);
+        let evicted = inner.retired.iter().filter(|r| r.of(scope, path) && r.digest == digest);
+        let sources: Vec<(String, Shown)> =
+            held.map(|view| (view.tag.clone(), view.delivered.before(now))).chain(evicted.map(|r| (tag_of(&r.key), r.delivered.before(now)))).collect();
+        let earlier = sources.iter().map(|(_, shown)| shown.clone()).fold(Shown::default(), Shown::union).carried(map);
+        let own: Vec<(String, Shown)> = inner
+            .noted
+            .iter()
+            .filter(|noted| noted.scope == scope && noted.response == now && noted.path == path)
+            .filter_map(|noted| match &noted.rows {
+                NotedRows::View { tag: theirs, shown } if sources.iter().any(|(source, _)| source == theirs) => Some((noted.call.clone(), shown.carried(map))),
+                _ => None,
+            })
+            .filter(|(_, shown)| !shown.seen.is_empty())
+            .collect();
+        let Some(view) = inner.files.get_mut(&key).and_then(|file| file.views.iter_mut().find(|v| v.tag == tag)) else { return };
+        let before = view.bytes();
+        view.shown = std::mem::take(&mut view.shown).union(earlier.clone());
+        view.delivered.earlier = std::mem::take(&mut view.delivered.earlier).union(earlier);
+        for (_, shown) in &own {
+            view.add(shown, Source::Read(Some(now)));
+        }
+        let after = view.bytes();
+        inner.bytes = inner.bytes.saturating_sub(before) + after;
+        for (call, shown) in own {
+            note(&mut inner, scope, now, &call, path, NotedRows::View { tag: tag.to_owned(), shown });
+        }
     }
 
     /// The view `tag` of `path` that `scope` holds, or one it evicted that was taken from `raw`, the hash of the file's bytes
@@ -542,6 +904,266 @@ impl ViewStore {
         Some(if r.raw == raw { Ok(r.view(cur)) } else { Err(tag_of(&r.key)) })
     }
 
+    /// Notes that a search answering `call` of model response `response` showed `rows` (number, text as shown) of `path`,
+    /// whose identity on disk was `version`, to `scope`. Past [`MAX_SEARCHED_BYTES`] the file searched longest ago loses
+    /// its rows.
+    pub(super) fn note_searched(&self, scope: &str, path: &str, rows: Vec<(u64, String)>, version: Option<FileVersion>, response: u64, call: &str) {
+        let key = (scope.to_owned(), path.to_owned());
+        let mut inner = self.lock();
+        inner.clock += 1;
+        let clock = inner.clock;
+        let mut delta = 0isize;
+        let mut before = Vec::new();
+        let file = inner.searched.entry(key.clone()).or_default();
+        file.touched = clock;
+        for (n, text) in rows.iter().cloned() {
+            delta += searched_cost(&text) as isize;
+            if let Some(old) = file.rows.insert(n, Searched { text, response, version }) {
+                delta -= searched_cost(&old.text) as isize;
+                if old.response < response {
+                    before.push((n, old));
+                }
+            }
+        }
+        // A number this response's calls showed twice keeps what the first of them replaced.
+        for noted in inner.noted.iter().filter(|noted| noted.scope == scope && noted.response == response && noted.path == path) {
+            let NotedRows::Searched { before: theirs, .. } = &noted.rows else { continue };
+            let more: Vec<(u64, Searched)> =
+                theirs.iter().filter(|(n, _)| rows.iter().any(|(m, _)| m == n) && !before.iter().any(|(m, _)| m == n)).cloned().collect();
+            before.extend(more);
+        }
+        inner.searched_bytes = inner.searched_bytes.saturating_add_signed(delta);
+        note(&mut inner, scope, response, call, path, NotedRows::Searched { rows, version, before });
+        while inner.searched_bytes > MAX_SEARCHED_BYTES {
+            let victim = inner.searched.iter().filter(|(k, _)| **k != key).min_by_key(|(_, f)| f.touched).map_or_else(|| key.clone(), |(k, _)| k.clone());
+            let Some(gone) = inner.searched.remove(&victim) else { break };
+            inner.searched_bytes = inner.searched_bytes.saturating_sub(gone.rows.values().map(|row| searched_cost(&row.text)).sum());
+        }
+    }
+
+    /// After an edit of `path` by `scope`, whose lines went where `map` says (index before to index after; empty for a
+    /// file written whole): a row a search showed of the file as it was (`pre`) is a row of the file as written (`post`)
+    /// where its line kept its number, and no row shown where it did not. So with what this response's calls noted of
+    /// such rows.
+    pub(super) fn keep_searched(&self, scope: &str, path: &str, map: &[Option<usize>], pre: Option<FileVersion>, post: Option<FileVersion>) {
+        if pre.is_none() {
+            return;
+        }
+        let kept = |n: u64| {
+            let at = (n as usize).wrapping_sub(1);
+            map.get(at).copied().flatten() == Some(at)
+        };
+        let key = (scope.to_owned(), path.to_owned());
+        let mut inner = self.lock();
+        for noted in inner.noted.iter_mut().filter(|noted| noted.scope == scope && noted.path == path) {
+            let NotedRows::Searched { rows, version, before } = &mut noted.rows else { continue };
+            if *version == pre {
+                rows.retain(|(n, _)| kept(*n));
+                *version = post;
+            }
+            before.retain_mut(|(n, row)| {
+                if row.version != pre {
+                    return true;
+                }
+                row.version = post;
+                kept(*n)
+            });
+        }
+        let Some(file) = inner.searched.get_mut(&key) else { return };
+        let mut freed = 0;
+        file.rows.retain(|&n, row| {
+            if row.version != pre {
+                return true;
+            }
+            if kept(n) {
+                row.version = post;
+            } else {
+                freed += searched_cost(&row.text);
+            }
+            kept(n)
+        });
+        let empty = file.rows.is_empty();
+        inner.searched_bytes = inner.searched_bytes.saturating_sub(freed);
+        if empty {
+            inner.searched.remove(&key);
+        }
+    }
+
+    /// The view a call of model response `now` that names none takes its line numbers from: `cur`, the text of `path`
+    /// now (its bytes hashing to `raw`, its identity on disk `version`), showing each number whose showings by earlier
+    /// responses still stand there. A read's row stands while the line it showed is still that line; a search's row
+    /// while the text it showed is still that line's (one this response searched again counts as the earlier search
+    /// showed it); the rows edits' results printed while the file is the bytes they wrote. Where the newest read view
+    /// is of other bytes, a number it showed as another line is taken from a search only when that search answered a
+    /// later response than every row of the read, and a number a search showed as other text is no row shown. The same
+    /// text at a number can be another occurrence of it, so a row of a read of other bytes stands only where this
+    /// session's own edits left its line at its number or, after any other change, where [`locate`] places the run of
+    /// `wanted` (the lines the call names) it is in at its numbers; a row of a search of a file changed since, only where
+    /// its run stands once. `None`: no read view of the file is held and no other row stands.
+    #[allow(clippy::too_many_arguments, reason = "the file as it is now and what the call names of it")]
+    pub(super) fn unnamed(
+        &self,
+        scope: &str,
+        path: &str,
+        cur: &Arc<Vec<String>>,
+        raw: Hash,
+        version: Option<FileVersion>,
+        now: u64,
+        wanted: &[(u64, u64)],
+    ) -> Option<View> {
+        let read = match self.newest_read(scope, path, cur, raw) {
+            Some(Ok(view)) => Some(view),
+            _ => self.latest_read(scope, path),
+        };
+        let changed = read.as_ref().is_some_and(|view| !view.is_of(&raw));
+        let via = read.as_ref().filter(|_| changed).and_then(|view| self.via(scope, path, view, cur));
+        let elsewhere: Vec<(u64, u64)> = match &read {
+            Some(view) if changed && via.is_none() => wanted
+                .iter()
+                .copied()
+                .filter(|&(a, b)| {
+                    let (first, last) = (a as usize, (b as usize).min(view.lines.len()));
+                    first >= 1 && first <= last && locate(&view.lines, cur, None, first, last).at() != Some(first - 1)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let stands = |view: &View, n: u64| {
+            let at = n as usize - 1;
+            match &via {
+                Some(via) => via.get(at).copied().flatten() == Some(at),
+                None => !elsewhere.iter().any(|&(a, b)| a <= n && n <= b) && view.lines.get(at).is_some_and(|line| cur.get(at) == Some(line)),
+            }
+        };
+        let (mut seen, mut whole, other, last) = match &read {
+            Some(view) => {
+                let shown = view.delivered.before(now);
+                let numbers = |runs: &[(u64, u64)]| runs.iter().flat_map(|&(a, b)| a..=b).collect::<Vec<u64>>();
+                let (seen, other): (Vec<u64>, Vec<u64>) = numbers(&shown.seen).into_iter().partition(|&n| stands(view, n));
+                let whole = numbers(&shown.whole).into_iter().filter(|&n| stands(view, n)).collect::<Vec<u64>>();
+                (seen, whole, other, view.delivered.last.unwrap_or(0))
+            }
+            None => (Vec::new(), Vec::new(), Vec::new(), 0),
+        };
+        let inner = self.lock();
+        let key = (scope.to_owned(), path.to_owned());
+        let rows = searched_before(&inner, scope, path, Some(now));
+        // A search keeps no text of the file: once the file is no longer the one it searched, a run it showed is taken
+        // only where that text stands once in the file, since elsewhere it can be another occurrence.
+        let current = |row: &Searched| row.version.is_some() && row.version == version;
+        let repeated = if rows.iter().any(|(_, row)| !current(row)) { repeated_runs(cur, wanted) } else { Vec::new() };
+        for (n, row) in rows {
+            let Some(line) = cur.get((n as usize).wrapping_sub(1)) else { continue };
+            let exact = row.text == *line;
+            if !exact && clip_line(line) != row.text {
+                if changed {
+                    seen.retain(|&m| m != n);
+                    whole.retain(|&m| m != n);
+                }
+                continue;
+            }
+            if other.contains(&n) && row.response <= last {
+                continue;
+            }
+            if !current(row) && repeated.iter().any(|&(a, b)| a <= n && n <= b) {
+                continue;
+            }
+            seen.push(n);
+            if exact {
+                whole.push(n);
+            }
+        }
+        // What edits' results printed, whatever reads and refusals followed them, while the file is the bytes they wrote.
+        for view in inner.files.get(&key).into_iter().flat_map(|file| &file.views).filter(|view| !view.read && view.is_of(&raw)) {
+            let shown = view.delivered.before(now);
+            seen.extend(shown.seen.iter().flat_map(|&(a, b)| a..=b));
+            whole.extend(shown.whole.iter().flat_map(|&(a, b)| a..=b));
+        }
+        drop(inner);
+        if read.is_none() && seen.is_empty() {
+            return None;
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        whole.sort_unstable();
+        whole.dedup();
+        let digest = digest_of(cur);
+        let tag = read.as_ref().map_or_else(|| tag_of(&digest), |view| view.tag.clone());
+        Some(View {
+            tag,
+            key: digest,
+            digest,
+            raw,
+            lines: Arc::clone(cur),
+            shown: Shown::of(seen, whole),
+            read: true,
+            delivered: Delivered::default(),
+            changed,
+        })
+    }
+
+    /// `view`, a view a call named, with the rows searches showed `scope` of `path` before model response `now` (every
+    /// one for a caller that numbers no response) among `wanted`, the lines the call names. A search showed the file's
+    /// line at a number, so its row is the view's only where the text shown is the line of `cur` (the file now, its bytes
+    /// hashing to `raw`, its identity on disk `version`) at that number and the view's run it is in stands at its
+    /// numbers; a search of a file changed since counts only where its run stands once.
+    #[allow(clippy::too_many_arguments, reason = "the file as it is now and what the call names of it")]
+    pub(super) fn with_searched(
+        &self,
+        scope: &str,
+        path: &str,
+        mut view: View,
+        cur: &[String],
+        raw: Hash,
+        version: Option<FileVersion>,
+        now: Option<u64>,
+        wanted: &[(u64, u64)],
+    ) -> View {
+        let moved = !view.is_of(&raw);
+        // Placed before the store is locked, each run once: the runs that do not stand at their numbers, whose rows a
+        // search's showing at those numbers is not.
+        let elsewhere: Vec<(u64, u64)> = if moved {
+            let via = self.via(scope, path, &view, cur);
+            wanted
+                .iter()
+                .copied()
+                .filter(|&(a, b)| {
+                    let (first, last) = (a as usize, (b as usize).min(view.lines.len()));
+                    first >= 1 && first <= last && locate(&view.lines, cur, via.as_deref(), first, last).at() != Some(first - 1)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let inner = self.lock();
+        let named = |n: u64| wanted.iter().any(|&(a, b)| a <= n && n <= b);
+        let rows: Vec<(u64, &Searched)> = searched_before(&inner, scope, path, now).into_iter().filter(|&(n, _)| named(n)).collect();
+        let current = |row: &Searched| row.version.is_some() && row.version == version;
+        let repeated = if rows.iter().any(|(_, row)| !current(row)) { repeated_runs(cur, wanted) } else { Vec::new() };
+        let (mut seen, mut whole) = (Vec::new(), Vec::new());
+        for (n, row) in rows {
+            let at = (n as usize).wrapping_sub(1);
+            let (Some(line), Some(theirs)) = (cur.get(at), view.lines.get(at)) else { continue };
+            let exact = row.text == *line;
+            if !exact && clip_line(line) != row.text {
+                continue;
+            }
+            if theirs != line || elsewhere.iter().any(|&(a, b)| a <= n && n <= b) {
+                continue;
+            }
+            if !current(row) && repeated.iter().any(|&(a, b)| a <= n && n <= b) {
+                continue;
+            }
+            seen.push(n);
+            if exact {
+                whole.push(n);
+            }
+        }
+        drop(inner);
+        view.shown = std::mem::take(&mut view.shown).union(Shown::of(seen, whole));
+        view
+    }
+
     /// A deleted session keeps no views.
     pub fn forget_scope(&self, scope: &str) {
         let mut inner = self.lock();
@@ -550,6 +1172,15 @@ impl ViewStore {
         inner.bytes = inner.bytes.saturating_sub(gone);
         inner.retired.retain(|r| r.scope != scope);
         inner.retired_bytes = inner.retired.iter().map(Retired::bytes).sum();
+        inner.searched.retain(|(s, _), _| s != scope);
+        inner.searched_bytes = inner.searched.values().flat_map(|file| file.rows.values()).map(|row| searched_cost(&row.text)).sum();
+        inner.noted.retain(|noted| noted.scope != scope);
+    }
+
+    /// The results of `calls`, calls of model response `response`, reached `scope` cut short or not at all: the rows they
+    /// showed are not rows the model received. What the response's other calls showed stays.
+    pub fn withhold(&self, scope: &str, response: u64, calls: &[String]) {
+        take_back(&mut self.lock(), scope, response, Some(calls));
     }
 }
 
@@ -716,10 +1347,25 @@ pub(super) fn both(a: Shown, b: Shown) -> Shown {
 pub(super) enum Place {
     /// At this 0-based index.
     At(usize),
+    /// At this 0-based index, told from other copies of the text only by the lines right above and below it.
+    Near(usize),
     /// The text is not in the file.
     Gone,
-    /// The text is in the file at these 0-based indexes and the view's lines around it do not tell which.
+    /// One of this session's edits since the view changed or removed a line of the run.
+    Edited,
+    /// The file was changed in a way this session's edits do not account for, the text stands more than once in the
+    /// view or in the file, and the lines beside it do not tell which copy it is: in the file at these 0-based indexes.
     Ambiguous(Vec<usize>),
+}
+
+impl Place {
+    /// The 0-based index the run stands at.
+    pub fn at(&self) -> Option<usize> {
+        match self {
+            Self::At(p) | Self::Near(p) => Some(*p),
+            Self::Gone | Self::Edited | Self::Ambiguous(_) => None,
+        }
+    }
 }
 
 /// For each index `i` of `text`, how many items from `text[i]` on equal `pattern`'s first ones (Z-algorithm, linear).
@@ -742,66 +1388,53 @@ fn agree_from<T: PartialEq>(pattern: &[T], text: &[T]) -> Vec<usize> {
     z.split_off(pattern.len() + 1)
 }
 
-/// The copies of `view`'s lines `start..=end` (1-based) in `lines` (0-based), each with how many lines right above and
-/// right below it agree with the view's around the named ones.
-fn copies_with_reach(view: &[String], lines: &[String], start: usize, end: usize) -> Vec<(usize, usize, usize)> {
-    let m = end + 1 - start;
-    let at = agree_from(&view[start - 1..end], lines);
-    let below = agree_from(&view[end..], lines);
-    let above_view: Vec<&String> = view[..start - 1].iter().rev().collect();
-    let above = agree_from(&above_view, &lines.iter().rev().collect::<Vec<_>>());
-    (0..lines.len()).filter(|&p| at[p] >= m).map(|p| (p, if p == 0 { 0 } else { above[lines.len() - p] }, below.get(p + m).copied().unwrap_or(0))).collect()
+/// The 0-based indexes at which `pattern` stands in `text`.
+fn copies(pattern: &[String], text: &[String]) -> Vec<usize> {
+    agree_from(pattern, text).iter().enumerate().filter(|&(_, &same)| same >= pattern.len()).map(|(p, _)| p).collect()
 }
 
-/// Where `view`'s lines `start..=end` (1-based) stand in `cur`. Three windows of the view around them are tried: grown
-/// above only, below only, and on both sides one line at a time; each is the smallest such window that occurs once in
-/// the view and exactly once in `cur`. The lines stand where every window found places them; none found, or two that
-/// disagree, leave them ambiguous.
-pub(super) fn locate(view: &[String], cur: &[String], start: usize, end: usize) -> Place {
+/// Where `view`'s lines `start..=end` (1-based) stand in `cur`. `via` is where each of the view's lines stands as the
+/// session's own edits left it ([`ViewStore::via`]): the run stands where they left all of it, in order. Without it the
+/// two texts are all there is to go by: the run stands where its text stands once in the view and once in the file, or
+/// else where it does so together with the view's lines right above and below it (one of them, at an end of the view).
+pub(super) fn locate(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, start: usize, end: usize) -> Place {
     if end < start {
         return Place::Gone;
     }
-    let found = copies_with_reach(view, cur, start, end);
-    if found.is_empty() {
-        return Place::Gone;
+    let run = &view[start - 1..end];
+    if let Some(via) = via {
+        let to = |k: usize| via.get(start - 1 + k).copied().flatten();
+        return match to(0) {
+            Some(p) if (1..run.len()).all(|k| to(k) == Some(p + k)) && cur.get(p..p + run.len()) == Some(run) => Place::At(p),
+            _ => Place::Edited,
+        };
     }
-    let others: Vec<(usize, usize, usize)> = copies_with_reach(view, view, start, end).into_iter().filter(|&(q, ..)| q != start - 1).collect();
-    let (room_above, room_below) = (start - 1, view.len() - end);
-    // How far a window grown one way holds a copy: lines above, lines below, or the step of growing both (a side at the
-    // view's edge stops growing, so a copy agreeing with all of that side holds on it at every step).
-    let ways: [&dyn Fn(usize, usize) -> usize; 3] = [&|up, _| up, &|_, down| down, &|up, down| {
-        let limit = room_above.max(room_below);
-        (if up >= room_above { limit } else { up }).min(if down >= room_below { limit } else { down })
-    }];
-    let mut places = Vec::new();
-    for (way, reach) in ways.iter().enumerate() {
-        // The smallest step at which the view's other copies are left out and one copy in `cur` is still held.
-        let first = usize::from(way == 2).max(others.iter().map(|&(_, up, down)| reach(up, down) + 1).max().unwrap_or(0));
-        let mut held: Vec<(usize, usize)> = found.iter().map(|&(p, up, down)| (reach(up, down), p)).collect();
-        held.sort_unstable_by(|x, y| y.cmp(x));
-        let step = first.max(held.get(1).map_or(0, |&(r, _)| r + 1));
-        if held[0].0 >= step {
-            places.push(held[0].1);
-        }
+    let here = copies(run, cur);
+    match (here.as_slice(), copies(run, view).len()) {
+        ([], _) => return Place::Gone,
+        (&[p], 1) => return Place::At(p),
+        _ => {}
     }
-    match places.first() {
-        Some(&p) if places.iter().all(|&q| q == p) => Place::At(p),
-        _ => Place::Ambiguous(found.into_iter().map(|(p, ..)| p).collect()),
+    let above = usize::from(start > 1);
+    let window = &view[start - 1 - above..(end + 1).min(view.len())];
+    match (copies(window, cur).as_slice(), copies(window, view).len()) {
+        (&[p], 1) if window.len() > run.len() => Place::Near(p + above),
+        _ => Place::Ambiguous(here),
     }
 }
 
 /// Where the vanished `view` lines `start..=end` would begin in `cur` (0-based), judged by the nearest neighbour that
-/// stands in `cur` exactly once; `None` when none within reach does.
-pub(super) fn estimate(view: &[String], cur: &[String], start: usize, end: usize) -> Option<usize> {
+/// [`locate`] places; `None` when none within reach is.
+pub(super) fn estimate(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, start: usize, end: usize) -> Option<usize> {
     for d in 1..=NEIGHBOUR_REACH as usize {
         if let Some(above) = start.checked_sub(d).filter(|n| *n >= 1)
-            && let Place::At(p) = locate(view, cur, above, above)
+            && let Some(p) = locate(view, cur, via, above, above).at()
         {
             return Some(p + d);
         }
         let below = end + d;
         if below <= view.len()
-            && let Place::At(p) = locate(view, cur, below, below)
+            && let Some(p) = locate(view, cur, via, below, below).at()
         {
             return Some((p + 1).saturating_sub(d + (end + 1 - start)));
         }
@@ -809,17 +1442,43 @@ pub(super) fn estimate(view: &[String], cur: &[String], start: usize, end: usize
     None
 }
 
-/// Index map from `old` to `new` for the lines an edit between them left alone at both ends.
-pub(super) fn ends_map(old: &[String], new: &[String]) -> Vec<Option<usize>> {
-    let max = old.len().min(new.len());
-    let prefix = (0..max).take_while(|&i| old[i] == new[i]).count();
-    let suffix = (0..max - prefix).take_while(|&i| old[old.len() - 1 - i] == new[new.len() - 1 - i]).count();
-    let mut map = vec![None; old.len()];
-    for (i, slot) in map.iter_mut().enumerate().take(prefix) {
-        *slot = Some(i);
+/// The byte index each line of `text` starts at, as [`text_lines`] splits it.
+fn line_starts(text: &str) -> Vec<usize> {
+    let skip = text.len() - text.strip_prefix('\u{feff}').unwrap_or(text).len();
+    let body = &text[skip..];
+    if body.is_empty() {
+        return Vec::new();
     }
-    for i in 0..suffix {
-        map[old.len() - 1 - i] = Some(new.len() - 1 - i);
+    let mut starts = vec![skip];
+    starts.extend(body.match_indices('\n').map(|(at, _)| skip + at + 1));
+    if body.ends_with('\n') {
+        starts.pop();
+    }
+    starts
+}
+
+/// Index map from the lines of `old` to those of `new`, the text a string edit made of it by writing, for each of
+/// `splices` (a byte range of `old` and the bytes written in its place, in order), other bytes: a line none of them
+/// touched, break included, whose bytes still begin a line and are that line.
+pub(super) fn splice_map(old: &str, old_lines: &[String], new: &str, new_lines: &[String], splices: &[(usize, usize, usize)]) -> Vec<Option<usize>> {
+    let (starts, new_starts) = (line_starts(old), line_starts(new));
+    let mut map = vec![None; old_lines.len()];
+    let (mut next, mut shift) = (0, 0isize);
+    for (i, slot) in map.iter_mut().enumerate() {
+        let (begin, end) = (starts[i], starts.get(i + 1).copied().unwrap_or(old.len()));
+        while let Some(&(a, b, written)) = splices.get(next).filter(|&&(_, b, _)| b <= begin) {
+            shift += written as isize - (b - a) as isize;
+            next += 1;
+        }
+        if splices.get(next).is_some_and(|&(a, _, _)| a < end) {
+            continue;
+        }
+        let Some(at) = begin.checked_add_signed(shift) else { continue };
+        if let Ok(j) = new_starts.binary_search(&at)
+            && new_lines.get(j) == Some(&old_lines[i])
+        {
+            *slot = Some(j);
+        }
     }
     map
 }
@@ -937,14 +1596,34 @@ mod tests {
     }
 
     #[test]
-    fn text_that_repeats_is_placed_by_its_neighbours_or_not_at_all() {
+    fn text_that_repeats_is_placed_by_the_sessions_own_edits_or_not_at_all() {
         let view = lines("a\n}\nb\n}\nc\n");
         let cur = lines("x\na\n}\nb\n}\nc\n");
-        assert_eq!(locate(&view, &cur, 2, 2), Place::At(2), "the first closer follows `a`");
-        assert_eq!(locate(&view, &cur, 4, 4), Place::At(4), "the second follows `b`");
-        let twins = lines("a\n}\na\n}\n");
-        assert_eq!(locate(&lines("a\n}\n"), &twins, 2, 2), Place::Ambiguous(vec![1, 3]));
-        assert_eq!(locate(&view, &lines("a\nb\n"), 2, 2), Place::Gone);
+        assert_eq!(locate(&view, &cur, None, 2, 2), Place::Near(2), "the first closer stands between `a` and `b`");
+        assert_eq!(locate(&view, &cur, None, 3, 3), Place::At(3), "`b` stands once in both");
+        let twins = lines("a\n}\nb\na\n}\nb\n");
+        assert_eq!(locate(&lines("a\n}\nb\n}\n"), &twins, None, 2, 2), Place::Ambiguous(vec![1, 4]), "so does another closer");
+        assert_eq!(locate(&view, &lines("a\n}\nc\n"), None, 2, 2), Place::Ambiguous(vec![1]), "one closer left of two");
+        assert_eq!(locate(&view, &lines("a\nb\n"), None, 2, 2), Place::Gone);
+        let steps = [Step::of(digest_of(&view), digest_of(&cur), &[Some(1), Some(2), Some(3), Some(4), Some(5)]), {
+            let after = lines("x\na\n}\nc\n");
+            Step::of(digest_of(&cur), digest_of(&after), &[Some(0), Some(1), None, None, Some(2), Some(3)])
+        }];
+        let via = trace(&steps, &digest_of(&view), &steps[1].to, view.len()).expect("both edits are known");
+        assert_eq!(via, [Some(1), None, None, Some(2), Some(3)]);
+        let after = lines("x\na\n}\nc\n");
+        assert_eq!(locate(&view, &after, Some(&via), 4, 4), Place::At(2), "the second closer is the one kept");
+        assert_eq!(locate(&view, &after, Some(&via), 2, 2), Place::Edited, "the first was removed");
+        assert_eq!(trace(&steps[1..], &digest_of(&view), &steps[1].to, view.len()), None, "the first edit is not known");
+    }
+
+    #[test]
+    fn a_string_edits_map_keeps_only_lines_it_left_whole() {
+        let (old, new) = ("A\nx\nB\nprefix-x\nC\nx\nD\n", "A\nx\nC\nx\nD\n");
+        let map = splice_map(old, &lines(old), new, &lines(new), &[(2, 13, 0)]);
+        assert_eq!(map, [Some(0), None, None, None, Some(2), Some(3), Some(4)], "the `x` now at line 2 was part of `prefix-x`");
+        let joined = splice_map("a\nb\nc\n", &lines("a\nb\nc\n"), "ab\nc\n", &lines("ab\nc\n"), &[(1, 2, 0)]);
+        assert_eq!(joined, [None, None, Some(1)], "`b` no longer begins a line");
     }
 
     #[test]

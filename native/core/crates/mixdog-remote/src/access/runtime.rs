@@ -17,9 +17,14 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::settings::{AccessSettings, SettingsView};
-use crate::bridge::{Bridge, Dialer, Frame, PhoneSink, ToPhone};
-use crate::clients::{ClaimBindings, ClaimRequest, ClaimStep, ClientTable, ReadyContext, Received, challenge_flags, parse_client_list, revoke_payload};
-use crate::e2ee::{Sealed, ServerIdentity};
+use crate::bridge::{Bridge, Counted, Dialer, Frame, PhoneSink, Settling, ToPhone};
+use crate::clients::table::{DEVICE_KEY_REQUIRED, DEVICE_KEY_TAKEN, PARKED_BYTES, Wait};
+use crate::clients::{
+    ClaimBindings, ClaimRequest, ClaimStep, ClientTable, DEVICE_KEY_OFFER, ReadyContext, Received, challenge_flags, is_credential_id, parse_client_list,
+    revoke_payload,
+};
+use crate::e2ee::{Sealed, ServerIdentity, device_key_id};
+use crate::identity::roster::{Binding, DeviceCheck, DeviceSecurity, NotWritten};
 use crate::identity::{
     ClientInfo, ControllerKeyRecord, DeviceFiles, DeviceIdentity, OwedAccess, Roster, SecretError, load_or_create_e2ee_identity, load_or_create_pairing_token,
     rotate_e2ee_identity, rotate_pairing_token,
@@ -51,8 +56,22 @@ const BACKLOG_EXCEEDED: &str = "remote client backlog exceeded";
 /// The close reason of a client whose device is unpaired: the phones (1.4 and later, `isInvalidRemotePairingClose`) read it as a
 /// pairing that no longer authenticates, stop redialing and offer to pair again.
 const UNPAIRED_CLOSE: &str = "relay encryption authentication failed";
+/// The close reason of a phone whose credential this PC cannot place yet: the device book made from an earlier version's roster
+/// lacks it and the relay's first listing, asked for while the open waited, did not come. The phone redials, which asks again.
+const NOT_LISTED_YET: &str = "paired devices are being listed";
+/// The close reason of a phone whose device key could not be recorded: it redials and binds it then.
+const DEVICE_KEY_NOT_RECORDED: &str = "device key not recorded";
+/// The close reason of a session of a device opened on the pairing secret alone, once the device bound its key: the phone (if it is
+/// the device's own older page) redials, and is then taken only with that key.
+const DEVICE_KEY_BOUND: &str = "device key bound";
+/// The close reason of a leg whose resumed session ended because the relay opened the session's first leg id again: the phone
+/// redials.
+const REPLACED_CLOSE: &str = "remote client replaced";
 /// How long a phone has to finish its end-to-end handshake after `client-open`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a resumable transport session is kept after its relay leg ends, for the same phone to take it up again on a new leg
+/// (docs/remote-transport.md §5 "Resume"). Past it the session ends and the phone's return is a full reconnect.
+const RESUME_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// A device with no registration on any push path (push-notifier.ts `sendTest`, `outcome.targets === 0`).
 const PUSH_NOT_ALLOWED: &str = "This device has not allowed notifications from this PC yet.";
 /// The body of an error notification when the PC gives no words of its own
@@ -167,6 +186,11 @@ impl LegLink {
         tx.reserve_owned().await.ok()
     }
 
+    /// [`reserve`](Self::reserve) without waiting: none while the queue is full.
+    fn try_reserve(&self) -> Option<mpsc::OwnedPermit<Outgoing>> {
+        self.slot().clone()?.try_reserve_owned().ok()
+    }
+
     async fn send_wait(&self, out: Outgoing) -> bool {
         let tx = self.slot().clone();
         match tx {
@@ -220,6 +244,11 @@ pub trait RemoteEvents: Send + Sync {
     /// The relay says a phone's socket closed (`client-close`), with the close code and reason it read (`None`/"" from a relay
     /// that names none): the one place the core learns why a phone's link ended.
     fn phone_left(&self, _client_id: &str, _code: Option<u16>, _reason: &str) {}
+    /// What happened to a device's identity, as one line for the daemon log: its device key bound (a device paired before device
+    /// keys is secured by it), a hello refused for a credential that takes another key (signed with another, or with none), a key
+    /// that could not be written, a claim for an id that is no device key's refused, a device taken in from the relay's first listing
+    /// after an upgrade.
+    fn device_identity(&self, _line: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -296,6 +325,11 @@ struct State {
     retry: Duration,
     retry_cancel: Option<CancellationToken>,
     handshake_timeout: Duration,
+    resume_window: Duration,
+    /// What the sessions kept without a leg may hold together ([`PARKED_BYTES`]).
+    parked_budget: u64,
+    /// Device keys are on ([`crate::DEVICE_KEYS`]); fixed before the roster is first read.
+    device_keys: bool,
 }
 
 struct Inner {
@@ -316,6 +350,16 @@ struct Inner {
     sources: Arc<SourcesSlot>,
     /// The relay's HTTP media lane (`media-request` envelopes).
     media_lane: crate::media::RelayMediaLane,
+    /// Held by each move of a session between relay legs (a leg's end that keeps it, a resume that takes it up) across the table's
+    /// step and the coordinator's and the registry's: the table lock alone is released before the session is told, so two moves
+    /// would otherwise tell it in the other order than the table took them. Taken before the table lock, never inside it.
+    relay_moves: Mutex<()>,
+    /// Runs inside each move, between its table step and the rest: a test holds a move there to order another against it.
+    #[cfg(test)]
+    moving: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs once a leg's end that kept its session has let go of the move lock: a test orders a resume there.
+    #[cfg(test)]
+    after_move: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The media sources the composition installs; every request is a 404 until then.
@@ -369,7 +413,9 @@ fn peer_ice_servers(servers: Vec<crate::ice::IceServer>) -> Vec<crate::webrtc::c
 impl crate::transport::session::SessionEnv for SessionEnvironment {
     fn relay_write(&self, client_id: &str, message: Vec<u8>) -> futures::future::BoxFuture<'static, bool> {
         let inner = self.inner.upgrade();
-        let frame = encode_binary_frame(client_id, &message, false, false);
+        // The leg the session is carried on now: a resumed session's is not its first; a kept one has none.
+        let leg = inner.as_ref().and_then(|inner| inner.state().table.relay_of(client_id, self.generation));
+        let frame = leg.and_then(|leg| encode_binary_frame(&leg, &message, false, false));
         Box::pin(async move {
             match (inner, frame) {
                 (Some(inner), Some(frame)) => inner.cfg.link.send_wait(Outgoing::Binary(frame)).await,
@@ -441,10 +487,6 @@ pub struct RuntimeSink {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn is_credential_id(value: &str) -> bool {
-    (8..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-')
 }
 
 /// The text of a decrypted phone frame as Node reads it (`decryptJson`, remote-e2ee.ts:692): a non-fatal `TextDecoder`
@@ -610,11 +652,45 @@ impl PhoneSink for WeakSink {
             RuntimeSink { inner }.deliver(message).await;
         }
     }
+
+    async fn hand_over(&self, message: ToPhone) -> Option<Settling> {
+        RuntimeSink { inner: self.inner.upgrade()? }.hand_over(message).await
+    }
+
+    async fn hand_over_counted(&self, message: ToPhone, counted: Counted) -> Option<Settling> {
+        RuntimeSink { inner: self.inner.upgrade()? }.hand_over_counted(message, counted).await
+    }
+
+    fn core_not_live(&self, peer_id: &str, generation: u64) {
+        if let Some(inner) = self.inner.upgrade() {
+            RuntimeSink { inner }.core_not_live(peer_id, generation);
+        }
+    }
 }
 
 #[async_trait]
 impl PhoneSink for RuntimeSink {
     async fn deliver(&self, message: ToPhone) {
+        if let Some(rest) = self.hand_over(message).await {
+            rest.await;
+        }
+    }
+
+    async fn hand_over(&self, message: ToPhone) -> Option<Settling> {
+        self.hand_over_counted(message, Counted::none()).await
+    }
+
+    /// On a transport session a frame has its place once the session has queued it; the wait for the stream to take it is what
+    /// is left. A relay-path frame is sealed in order and written to the leg whole.
+    ///
+    /// A frame for a session kept without a leg is admitted in one table step: the kept sessions past their shared budget, this
+    /// frame counted (still the bridge's), are closed oldest first, this one included when nothing older makes room, and if it
+    /// stays the session takes the frame's count over from the bridge
+    /// ([`hand_over`](crate::transport::session::TransportSession::hand_over)), as kept: never dropped, decided on the same word of
+    /// the table as the budget, which can come before the session hears it is kept ([`leg_ended`](RemoteRuntime::leg_ended)). What
+    /// kept sessions hold is weighed in table steps, so no frame is ever out of both counts nor in both, and none enters a kept
+    /// session past the budget.
+    async fn hand_over_counted(&self, message: ToPhone, counted: Counted) -> Option<Settling> {
         match message {
             ToPhone::Frame { peer_id, generation, frame } => {
                 let bytes = match &frame {
@@ -628,30 +704,62 @@ impl PhoneSink for RuntimeSink {
                     let text = match frame {
                         Frame::Text(text) => Some(text),
                         Frame::Binary(bytes) => String::from_utf8(bytes).ok(),
+                    }?;
+                    let runtime = RemoteRuntime { inner: self.inner.clone() };
+                    let (handed, closed) = {
+                        let mut state = self.inner.state();
+                        let parked = state.table.kept(&peer_id, generation);
+                        let closed = if parked { runtime.expire_kept_in(&mut state) } else { Vec::new() };
+                        let handed = state.table.transport(&peer_id, generation).map(|_| session.hand_over(&text, parked));
+                        drop(counted);
+                        (handed, closed)
                     };
-                    if let Some(text) = text {
-                        let _ = session.send_gated(&text, droppable, gated.then(|| self.inner.view_gate(&peer_id, generation))).await;
-                    }
-                    return;
+                    runtime.detach_closed(closed);
+                    let sent = session.send_handed(handed?, &text, droppable, gated.then(|| self.inner.view_gate(&peer_id, generation)));
+                    return Some(Box::pin(async move {
+                        let _ = sent.await;
+                    }));
                 }
+                drop(counted);
                 let (bytes, binary) = match frame {
                     Frame::Text(text) => (text.into_bytes(), false),
                     Frame::Binary(bytes) => (bytes, true),
                 };
                 if gated {
                     self.inner.write_view(&peer_id, generation, &bytes, binary).await;
-                    return;
+                    return None;
                 }
                 let sealed = self.inner.state().table.seal(&peer_id, generation, &bytes, binary);
                 if let Ok(sealed) = sealed {
                     self.inner.write_sealed(&peer_id, sealed, droppable).await;
                 }
+                None
             }
             ToPhone::Close { peer_id, generation, code: _, reason } => {
                 // One step under the table: a close from a retired bridge open finds the open is no longer the peer's and does
                 // nothing, so it cannot reach a client that replaced it.
                 RemoteRuntime { inner: self.inner.clone() }.close_client(&peer_id, generation, &reason);
+                None
             }
+        }
+    }
+
+    /// A session kept without a leg whose core connection stopped counting as live is closed now, decided on that liveness as it is
+    /// under the table lock: nothing would resume it, its phone (away) would not take the frames a close waits behind, and what it
+    /// holds would stay until its stay's end. One on a leg is not touched: its core's close reaches it in order once its phone has
+    /// the frames before it, and meanwhile neither a leg's end keeps it nor a resume takes it up ([`Bridge::core_live`]).
+    fn core_not_live(&self, peer_id: &str, generation: u64) {
+        let closed = {
+            let mut state = self.inner.state();
+            let closed =
+                state.table.kept(peer_id, generation) && !self.inner.bridge.core_live(peer_id, generation) && state.table.close_in(peer_id, generation);
+            if closed {
+                self.inner.bridge.close_peer(peer_id, generation);
+            }
+            closed
+        };
+        if closed {
+            self.inner.cfg.registry.detach_peer_in(generation, peer_id);
         }
     }
 }
@@ -667,6 +775,14 @@ fn registered_at_ms() -> u64 {
 }
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+/// [`now_ms`] as the device book records it.
+fn book_time() -> i64 {
+    i64::try_from(now_ms()).unwrap_or(i64::MAX)
+}
+/// The first characters of a credential id, as the daemon log names a device.
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
 }
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -688,13 +804,18 @@ impl Inner {
         handle.await.map_err(|_| RemoteError::Failed("The durability lane dropped the job.".into()))
     }
 
+    fn device_keys(&self) -> bool {
+        self.state().device_keys
+    }
+
     async fn roster(&self) -> Result<Arc<Mutex<Roster>>, RemoteError> {
         self.roster
             .get_or_try_init(|| async {
                 let dir = self.cfg.dir.clone();
+                let device_keys = self.device_keys();
                 let loaded = self
                     .durable(move |lane| {
-                        let mut roster = Roster::load(lane, &dir)?;
+                        let mut roster = Roster::load_with(lane, &dir, device_keys)?;
                         // The desktop's old pending revokes join the owed access, once (the file is renamed to `.folded`).
                         // `dir` is `<data dir>/remote` (compose_flip.rs: `b.data_dir.join("remote")`); the record is under `<data dir>/desktop`.
                         if let Some(data_dir) = dir.parent() {
@@ -728,7 +849,7 @@ impl Inner {
             Some(roster) => {
                 let roster = lock(roster);
                 let rows = roster.list().into_iter().map(|row| ClientInfo { online: online.contains(&row.id), ..row }).collect();
-                (self.with_aliases(rows), roster.controller_keys(), roster.owed_access())
+                (self.with_aliases(rows, &roster.security()), roster.controller_keys(), roster.owed_access())
             }
             None => (Vec::new(), Vec::new(), OwedAccess { keys: Vec::new(), unknown: 0 }),
         };
@@ -757,14 +878,22 @@ impl Inner {
         ids
     }
 
-    fn with_aliases(&self, rows: Vec<ClientInfo>) -> Vec<Value> {
+    /// The rows as the paired-device list shows them: with the local alias, and with what `security` says of each device's key
+    /// (`deviceKey`).
+    fn with_aliases(&self, rows: Vec<ClientInfo>, security: &BTreeMap<String, DeviceSecurity>) -> Vec<Value> {
         let aliases = self.cfg.settings.device_aliases();
         rows.into_iter()
             .map(|row| {
                 let alias = aliases.get(&row.id).cloned();
+                let key = security.get(&row.id).and_then(|security| serde_json::to_value(security).ok());
                 let mut value = serde_json::to_value(&row).unwrap_or(Value::Null);
-                if let (Some(alias), Some(map)) = (alias, value.as_object_mut()) {
-                    map.insert("alias".into(), Value::String(alias));
+                if let Some(map) = value.as_object_mut() {
+                    if let Some(alias) = alias {
+                        map.insert("alias".into(), Value::String(alias));
+                    }
+                    if let Some(key) = key {
+                        map.insert("deviceKey".into(), key);
+                    }
                 }
                 value
             })
@@ -835,7 +964,7 @@ impl RemoteRuntime {
                     online: BTreeSet::new(),
                     caps: RelayCaps::default(),
                     table: ClientTable::default(),
-                    claims: ClaimBindings::default(),
+                    claims: ClaimBindings::new(crate::DEVICE_KEYS),
                     pending_claims: BTreeMap::new(),
                     pair_code: PairCode::new(),
                     pair_effects,
@@ -844,6 +973,9 @@ impl RemoteRuntime {
                     retry: Duration::ZERO,
                     retry_cancel: None,
                     handshake_timeout: HANDSHAKE_TIMEOUT,
+                    resume_window: RESUME_WINDOW,
+                    parked_budget: PARKED_BYTES,
+                    device_keys: crate::DEVICE_KEYS,
                 }),
                 roster: tokio::sync::OnceCell::new(),
                 gate: tokio::sync::Semaphore::new(1),
@@ -856,6 +988,11 @@ impl RemoteRuntime {
                     crate::media::RelayMediaLane::new(sources.clone(), Arc::new(move |envelope| send_link.send(&envelope)), Arc::new(link.clone()))
                 },
                 sources,
+                relay_moves: Mutex::new(()),
+                #[cfg(test)]
+                moving: Mutex::new(None),
+                #[cfg(test)]
+                after_move: Mutex::new(None),
             }
         });
         // The ticker's notification becomes `on_tick` on the runtime's own task.
@@ -874,6 +1011,24 @@ impl RemoteRuntime {
     /// Overrides the end-to-end handshake deadline for newly opened clients (default: 10 s).
     pub fn with_handshake_timeout(self, timeout: Duration) -> Self {
         self.inner.state().handshake_timeout = timeout;
+        self
+    }
+
+    /// Overrides how long a resumable session is kept after its relay leg ends (default: [`RESUME_WINDOW`]).
+    pub fn with_resume_window(self, window: Duration) -> Self {
+        self.inner.state().resume_window = window;
+        self
+    }
+
+    /// Takes device keys on or off for this runtime (default: [`crate::DEVICE_KEYS`]), before its roster is first read. No setting
+    /// reaches it: it runs the device-key code, kept for the version that ships it, under its tests.
+    #[doc(hidden)]
+    pub fn with_device_keys(self, on: bool) -> Self {
+        {
+            let mut state = self.inner.state();
+            state.device_keys = on;
+            state.claims = ClaimBindings::new(on);
+        }
         self
     }
 
@@ -1133,7 +1288,7 @@ impl RemoteRuntime {
             state.native = None;
             // A pairing prompt is answered through the registration and the leg it came on: with them gone no answer reaches the
             // relay, and a later leg (a rotated identity) is one the relay does not take the claim's answer from.
-            state.claims = ClaimBindings::default();
+            state.claims = ClaimBindings::new(state.device_keys);
             (live, state.table.close_all(), std::mem::take(&mut state.pending_claims))
         };
         for prompt in prompts.into_values() {
@@ -1210,10 +1365,13 @@ impl RemoteRuntime {
         live.controls.request(kind, payload, |envelope| link.send(&envelope)).await.map_err(RemoteError::from)
     }
 
-    /// The relay's paired-device list; remembered with pending removals marked.
+    /// The paired-device list once the relay's listing is remembered: the device book's devices (one the relay leaves out included),
+    /// named and marked online as the relay listed them, pending removals marked. With device keys off, the relay's listing itself,
+    /// pending removals marked, as 1.5.5 showed it.
     pub async fn list_clients(&self) -> Result<Vec<Value>, RemoteError> {
         let rows = self.control("list-clients", Map::new()).await?;
-        let listed = parse_client_list(&rows);
+        let device_keys = self.inner.device_keys();
+        let listed: Vec<ClientInfo> = parse_client_list(&rows).into_iter().filter(|row| !device_keys || is_credential_id(&row.id)).collect();
         {
             let mut state = self.inner.state();
             if state.live.is_some() && state.connected {
@@ -1222,13 +1380,32 @@ impl RemoteRuntime {
             }
         }
         let remembered = listed.clone();
-        self.inner.with_roster(move |roster, lane| roster.remember(lane, &remembered)).await??;
+        if !device_keys {
+            self.inner.with_roster(move |roster, lane| roster.remember(lane, &remembered)).await?.map_err(|NotWritten { error, .. }| error)?;
+            self.inner.refresh();
+            let roster = self.inner.roster().await?;
+            let pending = lock(&roster).pending();
+            let marked = listed.into_iter().map(|row| ClientInfo { pending_removal: pending.contains(&row.id), ..row }).collect();
+            return Ok(self.inner.with_aliases(marked, &BTreeMap::new()));
+        }
+        let (taken, written) = match self.inner.with_roster(move |roster, lane| roster.remember(lane, &remembered)).await? {
+            Ok(taken) => (taken, Ok(())),
+            Err(NotWritten { taken, error }) => (taken, Err(error)),
+        };
+        for id in taken {
+            self.inner.cfg.events.device_identity(&format!("device {} taken in from the relay's first listing after the upgrade", short_id(&id)));
+        }
+        written?;
         // The section names the devices the relay just listed (a publish only when something changed).
         self.inner.refresh();
         let roster = self.inner.roster().await?;
-        let pending = lock(&roster).pending();
-        let marked = listed.into_iter().map(|row| ClientInfo { pending_removal: pending.contains(&row.id), ..row }).collect();
-        Ok(self.inner.with_aliases(marked))
+        let (rows, security) = {
+            let roster = lock(&roster);
+            (roster.list(), roster.security())
+        };
+        let online: BTreeSet<&str> = listed.iter().filter(|row| row.online).map(|row| row.id.as_str()).collect();
+        let marked = rows.into_iter().map(|row| ClientInfo { online: online.contains(row.id.as_str()), ..row }).collect();
+        Ok(self.inner.with_aliases(marked, &security))
     }
 
     async fn remember_clients(&self) -> Result<(), RemoteError> {
@@ -1240,7 +1417,10 @@ impl RemoteRuntime {
         let settings = self.inner.cfg.settings.read();
         if self.inner.state().live.is_none() {
             let roster = self.inner.roster().await?;
-            let clients = self.inner.with_aliases(lock(&roster).list());
+            let clients = {
+                let roster = lock(&roster);
+                self.inner.with_aliases(roster.list(), &roster.security())
+            };
             return Ok(if settings.enabled { Value::Null } else { json!({ "relay": { "clientUrl": "", "token": "", "clients": clients }, "enabled": false }) });
         }
         let Ok(clients) = self.list_clients().await else { return Ok(Value::Null) };
@@ -1318,15 +1498,29 @@ impl RemoteRuntime {
             return self.descriptor().await;
         }
         let queued = id.clone();
+        let device_keys = self.inner.device_keys();
         let recorded = self.inner.with_roster(move |roster, lane| roster.queue_revoke(lane, &queued).map(|()| roster.revocation(&queued))).await;
+        let revocation = match recorded {
+            Ok(Ok(revocation)) => revocation,
+            // With device keys off the unpair goes on unrecorded, as 1.5.5 did.
+            _ if !device_keys => None,
+            // An unpair the device book does not hold is not done: it fails here, before the relay is asked, and the device stays paired.
+            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error),
+        };
         self.drop_credential(client_id);
         // A queued removal is already in force, even if the relay never answers.
         self.inner.refresh();
         let sent = self.control("revoke-client", revoke_payload(client_id)).await;
         self.inner.cfg.events.owed_access_changed();
-        if let (Ok(Ok(Some(revocation))), Ok(_)) = (&recorded, &sent) {
-            let (applied, revocation) = (id.clone(), *revocation);
-            self.inner.with_roster(move |roster, lane| roster.applied(lane, &applied, revocation)).await??;
+        if let (Some(revocation), Ok(_)) = (revocation, &sent) {
+            let applied = id.clone();
+            let confirmed = self.inner.with_roster(move |roster, lane| roster.applied(lane, &applied, revocation)).await;
+            // With device keys on the unpair stands either way: a confirmation that cannot be written leaves its revocation queued, sent
+            // again by the next leg. Off, it fails the unpair, as in 1.5.5.
+            if !device_keys {
+                confirmed??;
+            }
         }
         if sent.is_ok() {
             self.forget_device(client_id).await;
@@ -1424,26 +1618,35 @@ impl RemoteRuntime {
     pub async fn resolve_claim(&self, claim_id: &str, approved: bool) -> Result<bool, RemoteError> {
         let Some(pending) = self.inner.drop_claim(claim_id) else { return Ok(false) };
         pending.cancel.cancel();
-        let live = self.inner.live().ok();
-        let approved = approved && live.is_some();
-        let (answer, client) = {
-            let state = self.inner.state();
-            let material = live.as_ref().map(|l| l.identity.pairing());
-            let answer = match material {
-                Some(material) => state.claims.answer(claim_id, approved, &material),
-                None => crate::clients::claims::deny(claim_id),
-            };
-            (answer, state.claims.client_of(claim_id).map(str::to_owned))
+        let live = self.inner.live().ok().filter(|_| approved);
+        let client = live.as_ref().and_then(|_| self.inner.state().claims.approvable(claim_id).map(str::to_owned));
+        // The approval is in the device book before it leaves: the phone's first hello is checked against its secret, after a restart
+        // too. One that cannot be written is not sent; the claim is denied and the window told.
+        let (answer, written) = match (live, client) {
+            // Device keys off: 1.5.5's approval, the pairing material alone. Approving the device again is an explicit re-pair: an
+            // unpair still queued for it is withdrawn (the next drain would revoke the new pairing) before the approval leaves, so the
+            // device's first connection is not refused as unpaired.
+            (Some(live), Some(client)) if !self.inner.device_keys() => {
+                let answer = self.inner.state().claims.approve(claim_id, &live.identity.pairing(), None);
+                if answer.get("type").and_then(Value::as_str) == Some("claim-approve") {
+                    let _ = self.inner.with_roster(move |roster, lane| roster.repaired(lane, &client)).await;
+                }
+                (answer, Ok(()))
+            }
+            (Some(live), Some(client)) => {
+                let (secret, digest) = crate::e2ee::approval_secret();
+                match self.inner.with_roster(move |roster, lane| roster.approved(lane, &client, &digest, book_time())).await {
+                    Ok(Ok(())) => (self.inner.state().claims.approve(claim_id, &live.identity.pairing(), Some(&secret)), Ok(())),
+                    Ok(Err(error)) => (crate::clients::claims::deny(claim_id), Err(RemoteError::from(error))),
+                    Err(error) => (crate::clients::claims::deny(claim_id), Err(error)),
+                }
+            }
+            _ => (crate::clients::claims::deny(claim_id), Ok(())),
         };
         let approving = answer.get("type").and_then(Value::as_str) == Some("claim-approve");
-        if approving && let Some(client) = client {
-            // Approving the device again is an explicit re-pair: an unpair still queued for it is
-            // withdrawn (the next drain would revoke the new pairing), before the approval leaves, so
-            // the device's first connection is not refused as unpaired.
-            let _ = self.inner.with_roster(move |roster, lane| roster.repaired(lane, &client)).await;
-        }
         let sent = self.inner.cfg.link.send(&answer);
         self.inner.refresh();
+        written?;
         if approving && sent && self.list_clients().await.is_err() {
             // Leave the roster unmarked so the next state read retries the listing.
             self.inner.state().listed = false;
@@ -1932,6 +2135,11 @@ impl RemoteRuntime {
                         self.inner.cfg.link.send(&deny);
                         self.inner.refresh();
                     }
+                    ClaimStep::Refused(deny) => {
+                        let client = envelope.get("clientId").and_then(Value::as_str).unwrap_or_default();
+                        self.inner.cfg.events.device_identity(&format!("pairing claim for {} refused unasked: not a device key's id", short_id(client)));
+                        self.inner.cfg.link.send(&deny);
+                    }
                     ClaimStep::Ask(request) => self.open_claim(request),
                 }
             }
@@ -1941,10 +2149,7 @@ impl RemoteRuntime {
             // name no open, so the wire cannot say which one is meant (an inherited limit of the protocol, unchanged from Node).
             Inbound::ClientClose { client_id, code, reason } => {
                 self.inner.cfg.events.phone_left(&client_id, code, &reason);
-                let generation = self.inner.state().table.generation_of(&client_id);
-                if let Some(generation) = generation {
-                    self.close_client_quietly(&client_id, generation);
-                }
+                self.leg_ended(&client_id);
             }
             Inbound::Frame { client_id, payload } => self.on_frame(live, &client_id, payload).await,
             Inbound::FrameTooLarge(envelope) => self.on_frame_too_large(&envelope).await,
@@ -1983,11 +2188,31 @@ impl RemoteRuntime {
         // Named: only the phone whose reply was refused is told, as an event of its own channel (it fails what waits for that
         // reply). Unattributed: no phone is told (a sibling would see another client's refusal); it is logged and the windows
         // show it (`remote-relay-inbound.ts`).
-        if let Some(peer_id) = envelope.get("clientId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+        if let Some(leg) = envelope.get("clientId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
             let frame = Frame::Text(relay_payload_rejected_frame(bytes, limit).to_string());
-            let generation = self.inner.state().table.generation_of(peer_id);
-            if let Some(generation) = generation {
-                RuntimeSink { inner: self.inner.clone() }.deliver(ToPhone::Frame { peer_id: peer_id.to_owned(), generation, frame }).await;
+            let open = {
+                let state = self.inner.state();
+                state.table.key_of(leg).and_then(|key| state.table.generation_of(&key).map(|generation| (key, generation)))
+            };
+            // Handed over apart from the leg's events: its write may wait for room the socket frees only once they are read on. One
+            // at a time per open, held until it is wholly delivered (written to the leg, or entered in the transport session's
+            // stream), and ended with the open: a refusal named while one is still outstanding is not told again (no call is named,
+            // so the phone fails what waits the same either way).
+            let waiting = open.and_then(|(peer_id, generation)| {
+                let gone = self.inner.state().table.begin_wait(&peer_id, generation, Wait::Notice)?;
+                Some((peer_id, generation, gone))
+            });
+            if let Some((peer_id, generation, gone)) = waiting {
+                let sink = RuntimeSink { inner: self.inner.clone() };
+                tokio::spawn(async move {
+                    let notice = ToPhone::Frame { peer_id: peer_id.clone(), generation, frame };
+                    tokio::select! {
+                        biased;
+                        () = gone.cancelled() => return,
+                        () = sink.deliver(notice) => {}
+                    }
+                    sink.inner.state().table.end_wait(&peer_id, generation, Wait::Notice);
+                });
             }
         } else {
             tracing::error!(
@@ -2020,34 +2245,75 @@ impl RemoteRuntime {
 
     async fn on_client_open(&self, client_id: &str, credential_id: &str) {
         let roster = self.inner.roster().await.ok();
-        // A repeated open of one id retires the first: its bridged socket and registry peer would otherwise keep running beside the new
-        // client (the table ends the first's transport session itself).
-        let (text, challenge, retired, generation) = {
+        // A repeated open of one id retires what the id reaches: the first open, and the session a resume moved onto the id's leg.
+        // Their bridged sockets and registry peers would otherwise keep running beside the new client (the table ends their
+        // transport sessions itself); a retired session carried on another leg is closed there too, which reaches it no more.
+        let (text, challenge, retired, generation, device_keys) = {
             let mut state = self.inner.state();
-            let retired = state.table.generation_of(client_id);
-            if let Some(generation) = retired {
-                self.inner.bridge.close_peer(client_id, generation);
+            let retired = state.table.reached_by(client_id);
+            for (key, generation, _) in &retired {
+                self.inner.bridge.close_peer(key, *generation);
             }
             // The core owns the peers, so the transport is always on offer. Not on the relay's word that it carries binary frames
             // (every relay does): the offer is what puts the handshake transcript in `e2ee-ready`, and that word is unauthenticated.
-            let text = state.table.open(client_id, credential_id, &challenge_flags(true, true, true));
-            (text, state.table.challenge_of(client_id), retired, state.table.generation_of(client_id))
+            let mut flags = challenge_flags(true, true, true);
+            if state.device_keys {
+                flags.push(DEVICE_KEY_OFFER);
+            }
+            let text = state.table.open(client_id, credential_id, &flags);
+            for leg in retired.iter().filter_map(|(_, _, leg)| leg.as_deref()).filter(|leg| *leg != client_id) {
+                self.inner.cfg.link.send(&json!({ "type": "close-client", "clientId": leg, "reason": REPLACED_CLOSE }));
+            }
+            (text, state.table.challenge_of(client_id), retired, state.table.generation_of(client_id), state.device_keys)
         };
-        if let Some(generation) = retired {
-            self.inner.cfg.registry.detach_peer_in(generation, client_id);
+        for (key, generation, _) in retired {
+            self.inner.cfg.registry.detach_peer_in(generation, &key);
         }
         let (Some(text), Some(generation)) = (text, generation) else {
             self.inner.cfg.link.send(&json!({ "type": "close-client", "clientId": client_id, "reason": "remote client limit reached" }));
             return;
         };
-        // Every pairing shares the E2EE secret, so the device is the credential the relay names: none (no relay admits a phone
-        // without one) or one whose unpair is recorded is refused here, whatever the relay did with the unpair. Read once the open
-        // is in the table: an unpair recorded after this read finds the client there and closes it.
-        let unpaired = credential_id.is_empty() || roster.is_some_and(|roster| lock(&roster).pending().iter().any(|id| id == credential_id));
-        if unpaired {
-            return self.close_client(client_id, generation, UNPAIRED_CLOSE);
+        // Every pairing shares the E2EE secret, so the relay's word names the device and only its device key proves it: a credential
+        // that is not a paired device (none, never paired, or unpaired whatever the relay did with the unpair) is refused here, and the
+        // hello of one that is must be signed with the device key bound to it, once one is. Read once the open is in the table: an
+        // unpair recorded after this read finds the client there and closes it.
+        let device = match roster {
+            Some(roster) => lock(&roster).device_check(credential_id),
+            // Device keys off: as 1.5.5, a roster that cannot be read refuses only a phone that names no credential.
+            None if !device_keys && credential_id.is_empty() => DeviceCheck::Unpaired,
+            None if !device_keys => DeviceCheck::Unbound,
+            None => DeviceCheck::NotListedYet,
+        };
+        if device != DeviceCheck::NotListedYet {
+            return self.admit(client_id, generation, device, &text, challenge);
         }
-        self.inner.cfg.link.send(&json_frame(client_id, &text));
+        // A book made from an earlier version's roster places a credential it lacks only once it has taken in the relay's first
+        // listing: the open waits for one (asked for here as well, at most one control timeout), and the phone is not turned away.
+        let (runtime, client_id, credential_id) = (self.clone(), client_id.to_owned(), credential_id.to_owned());
+        tokio::spawn(async move {
+            let _ = runtime.list_clients().await;
+            let device = match runtime.inner.roster().await {
+                Ok(roster) => lock(&roster).device_check(&credential_id),
+                Err(_) => DeviceCheck::NotListedYet,
+            };
+            runtime.admit(&client_id, generation, device, &text, challenge);
+        });
+    }
+
+    /// Takes the open `generation` of `client_id` as `device` and sends its challenge, or closes it. Nothing is sent for an open the
+    /// id no longer holds.
+    fn admit(&self, client_id: &str, generation: u64, device: DeviceCheck, text: &str, challenge: Option<String>) {
+        match device {
+            DeviceCheck::Unpaired => return self.close_client(client_id, generation, UNPAIRED_CLOSE),
+            DeviceCheck::NotListedYet => return self.close_client(client_id, generation, NOT_LISTED_YET),
+            DeviceCheck::Unbound | DeviceCheck::Committed | DeviceCheck::Approved(_) | DeviceCheck::Bound(_) => {
+                let mut state = self.inner.state();
+                if !state.table.set_device(client_id, generation, device) {
+                    return;
+                }
+                self.inner.cfg.link.send(&json_frame(client_id, text));
+            }
+        }
         if let Some(challenge) = challenge {
             self.arm_handshake_deadline(client_id, challenge);
         }
@@ -2084,26 +2350,140 @@ impl RemoteRuntime {
         });
     }
 
-    async fn on_frame(&self, live: &Arc<Live>, client_id: &str, payload: Payload) {
+    /// Weighs the `e2ee-resume` `payload` of the leg `leg`, whose pending open is `pending`'s `opened` generation, and queues its answer
+    /// with `room`, in one step under the table lock: a leg gone or opened again meanwhile takes nothing up. The session and the
+    /// registry are told under the move lock (see [`leg_ended`](Self::leg_ended)). A resumed session is its kept open's: that open,
+    /// not the leg's own, leaves the background it was kept in and shows again once it shows liveness, as a new transport leg does.
+    fn resume_on(&self, leg: &str, pending: &str, opened: u64, payload: &Payload, room: mpsc::OwnedPermit<Outgoing>) {
+        let moving = lock(&self.inner.relay_moves);
+        let received = {
+            let mut state = self.inner.state();
+            state.table.end_wait(pending, opened, Wait::Resume);
+            if state.table.key_of(leg).as_deref() != Some(pending) || state.table.generation_of(pending) != Some(opened) {
+                return;
+            }
+            let received = state.table.resume(pending, payload, |key, generation| self.inner.bridge.core_live(key, generation));
+            if let Received::Resumed { reply, .. } | Received::ResumeRefused(reply) = &received {
+                room.send(Outgoing::Text(json_frame(leg, reply).to_string()));
+            }
+            received
+        };
+        self.moved();
+        if let Received::Resumed { key, generation, session, replaced, .. } = received {
+            if let Some(old) = replaced {
+                session.relay_detached();
+                self.inner.cfg.link.send(&json!({ "type": "close-client", "clientId": old, "reason": "resumed on another connection" }));
+            }
+            session.relay_attached();
+            self.inner.bridge.set_away(&key, generation, false);
+            self.inner.cfg.registry.set_peer_transport_in(generation, &key);
+        }
+        drop(moving);
+    }
+
+    /// Queues the handshake's `answer` to the open `generation` of the client with `room` and opens its bridge, in one step under the
+    /// table lock: the answer enters the leg ahead of the first record the bridge seals, and before the phone, which waits for it,
+    /// sends a frame the bridge must take. An open gone meanwhile is neither answered nor bridged.
+    fn answer_and_open(&self, client_id: &str, generation: u64, answer: Vec<Outgoing>, room: mpsc::PermitIterator<'_, Outgoing>) {
+        let state = self.inner.state();
+        if state.table.generation_of(client_id) != Some(generation) {
+            return;
+        }
+        for (out, permit) in answer.into_iter().zip(room) {
+            permit.send(out);
+        }
+        self.inner.bridge.client_open_as(client_id, generation);
+    }
+
+    async fn on_frame(&self, live: &Arc<Live>, leg: &str, payload: Payload) {
         let host = self.inner.host_name();
         let routing = Map::new();
+        // An `e2ee-resume` is answered in clear on its leg, and the answer is the phone's only proof that its session moved: room for
+        // it in the leg's queue is taken before the resume is weighed, and it is queued in the step that weighs it, ahead of any record
+        // the session then writes to that leg. The room is waited for apart from the leg's events, which are read on meanwhile: the
+        // socket that frees it may itself be waiting for them to be read. With no leg to answer on nothing is weighed, and a kept
+        // session stays kept. One answer at a time per open: a resume behind one still waiting for room is not weighed, and the wait
+        // ends with the open (its close, its handshake deadline, the relay leg's loss).
+        let resuming = {
+            let state = self.inner.state();
+            state.table.key_of(leg).filter(|key| state.table.is_resume_frame(key, &payload)).and_then(|key| {
+                let generation = state.table.generation_of(&key)?;
+                let waiting = state.table.waiting(&key, generation, Wait::Resume);
+                Some((key, generation, waiting))
+            })
+        };
+        if let Some((pending, opened, waiting)) = resuming {
+            if waiting {
+                return;
+            }
+            match self.inner.cfg.link.try_reserve() {
+                Some(room) => self.resume_on(leg, &pending, opened, &payload, room),
+                None => {
+                    let Some(gone) = self.inner.state().table.begin_wait(&pending, opened, Wait::Resume) else { return };
+                    let (runtime, leg) = (self.clone(), leg.to_owned());
+                    tokio::spawn(async move {
+                        let room = tokio::select! {
+                            biased;
+                            () = gone.cancelled() => return,
+                            room = runtime.inner.cfg.link.reserve() => room,
+                        };
+                        match room {
+                            Some(room) => runtime.resume_on(&leg, &pending, opened, &payload, room),
+                            None => runtime.inner.state().table.end_wait(&pending, opened, Wait::Resume),
+                        }
+                    });
+                }
+            }
+            return;
+        }
         // The open this frame is for is fixed with the frame: everything done for it below belongs to that open.
-        let (received, generation) = {
+        let (received, generation, key) = {
             let mut state = self.inner.state();
-            let received = state.table.receive(&live.identity, client_id, &payload, &ReadyContext { host_name: &host, routing: &routing });
-            (received, state.table.generation_of(client_id))
+            let Some(key) = state.table.key_of(leg) else { return };
+            let generation = state.table.generation_of(&key);
+            let received = state.table.receive(&live.identity, &key, &payload, &ReadyContext { host_name: &host, routing: &routing });
+            (received, generation, key)
         };
         let Some(generation) = generation else { return };
+        let client_id = key.as_str();
         match received {
-            Received::Dropped => {}
+            Received::Dropped | Received::ResumeRefused(_) | Received::Resumed { .. } => {}
             Received::Ready(frames) => {
-                for sealed in frames {
-                    self.inner.write_sealed(client_id, sealed, false).await;
+                if !self.bind_device_key(client_id, generation).await {
+                    return;
                 }
-                self.attach_and_open(client_id, generation).await;
+                self.drop_kept_sessions_of(client_id);
+                if !self.attach_peer(client_id, generation).await {
+                    return;
+                }
+                // As a resume's answer, the handshake's is queued apart from the leg's events while the leg's queue is full.
+                let answer: Vec<Outgoing> = frames.into_iter().map(|sealed| self.inner.outgoing(client_id, sealed, false)).collect();
+                let Some(tx) = self.inner.cfg.link.slot().clone() else { return };
+                match tx.try_reserve_many(answer.len()) {
+                    Ok(room) => self.answer_and_open(client_id, generation, answer, room),
+                    Err(mpsc::error::TrySendError::Full(())) => {
+                        // One per open (its handshake completes once), ended with it.
+                        let Some(gone) = self.inner.state().table.gone(client_id, generation) else { return };
+                        let (runtime, client_id, tx) = (self.clone(), client_id.to_owned(), tx.clone());
+                        tokio::spawn(async move {
+                            tokio::select! {
+                                biased;
+                                () = gone.cancelled() => {}
+                                room = tx.reserve_many(answer.len()) => if let Ok(room) = room {
+                                    runtime.answer_and_open(&client_id, generation, answer, room);
+                                },
+                            }
+                        });
+                    }
+                    Err(mpsc::error::TrySendError::Closed(())) => {}
+                }
             }
             Received::Transport { session, message } => session.receive_relay(&message),
             Received::TransportReady { channel, ready } => {
+                if !self.bind_device_key(client_id, generation).await {
+                    return;
+                }
+                self.drop_kept_sessions_of(client_id);
                 self.open_transport(client_id, generation, channel, ready).await;
                 self.attach_and_open(client_id, generation).await;
             }
@@ -2121,7 +2501,82 @@ impl RemoteRuntime {
                 }
             }
             Received::Close(reason) => self.close_client(client_id, generation, reason),
+            Received::DeviceRefused(key) => {
+                let credential = self.inner.state().table.credential_of(client_id).unwrap_or_default().to_owned();
+                let (id, refused) = (credential.clone(), key.clone());
+                let recorded =
+                    matches!(self.inner.with_roster(move |roster, lane| roster.refuse_device(lane, &id, refused.as_deref(), book_time())).await, Ok(Ok(())));
+                self.refused_device(&credential, key.as_deref(), recorded);
+                self.close_client(client_id, generation, if key.is_some() { DEVICE_KEY_TAKEN } else { DEVICE_KEY_REQUIRED });
+            }
         }
+    }
+
+    /// A hello that proved the pairing secret as `credential`, which takes one device key alone, was signed with `key`, another one,
+    /// or (`None`) with none: logged, and the paired-device list shows when unless the refusal could not be `recorded`.
+    fn refused_device(&self, credential: &str, key: Option<&str>, recorded: bool) {
+        let hello = match key {
+            Some(key) => format!("a hello signed with another device key ({})", short_id(&device_key_id(key).unwrap_or_default())),
+            None => "a hello without a device key (a relay that removes the offer from a device's challenges keeps it from presenting its key)".to_owned(),
+        };
+        let unrecorded = if recorded { "" } else { "; the refusal was not recorded in the device book" };
+        self.inner.cfg.events.device_identity(&format!(
+            "device {}: {hello} was refused; the pairing secret it proved is shared by every paired device{unrecorded}",
+            short_id(credential),
+        ));
+        self.inner.refresh();
+    }
+
+    /// A handshake signed with a device key, of a credential that has none bound, binds that key before anything of the session is
+    /// sent or attached; once it is recorded, the credential's sessions made on the pairing secret alone are closed. The first key of
+    /// a device paired before device keys is logged and shown: from then on it is secured. False: the open is closed (the credential
+    /// takes another key or is no longer paired, or the binding was not written) or went meanwhile.
+    async fn bind_device_key(&self, client_id: &str, generation: u64) -> bool {
+        let (key, credential) = {
+            let mut state = self.inner.state();
+            let key = state.table.take_binding(client_id, generation);
+            (key, state.table.credential_of(client_id).unwrap_or_default().to_owned())
+        };
+        let Some(key) = key else { return true };
+        let (id, bound) = (credential.clone(), key.clone());
+        let stale = match self.inner.with_roster(move |roster, lane| roster.bind_device(lane, &id, &bound, book_time())).await {
+            Ok(Ok(Binding::Bound)) => self.inner.state().table.device_bound(&credential, &key, client_id),
+            Ok(Ok(Binding::Secured { earlier })) => {
+                let line = if earlier {
+                    format!(
+                        "device {} secured: its first device key is bound (paired before device keys; until now any paired phone the relay named as it was taken as it)",
+                        short_id(&credential)
+                    )
+                } else {
+                    format!("device {}: the device key it was approved for is bound", short_id(&credential))
+                };
+                self.inner.cfg.events.device_identity(&line);
+                let stale = self.inner.state().table.device_bound(&credential, &key, client_id);
+                self.inner.refresh();
+                stale
+            }
+            Ok(Ok(Binding::Taken { recorded })) => {
+                self.refused_device(&credential, Some(&key), recorded);
+                self.close_client(client_id, generation, DEVICE_KEY_TAKEN);
+                return false;
+            }
+            Ok(Ok(Binding::Refused)) => {
+                self.close_client(client_id, generation, UNPAIRED_CLOSE);
+                return false;
+            }
+            Ok(Err(_)) | Err(_) => {
+                self.inner.cfg.events.device_identity(&format!(
+                    "device {}: its device key could not be written to the device book; the connection was closed and binds on its next one",
+                    short_id(&credential)
+                ));
+                self.close_client(client_id, generation, DEVICE_KEY_NOT_RECORDED);
+                return false;
+            }
+        };
+        for (other, other_generation) in stale {
+            self.close_client(&other, other_generation, DEVICE_KEY_BOUND);
+        }
+        self.inner.state().table.generation_of(client_id) == Some(generation)
     }
 
     async fn attach_and_open(&self, client_id: &str, generation: u64) {
@@ -2184,10 +2639,14 @@ impl RemoteRuntime {
     fn close_client(&self, client_id: &str, generation: u64, reason: &str) {
         let closed = {
             let mut state = self.inner.state();
+            // The leg it is carried on now, if any: a kept session has none to close.
+            let leg = state.table.relay_of(client_id, generation);
             let closed = state.table.close_in(client_id, generation);
             if closed {
                 self.inner.bridge.close_peer(client_id, generation);
-                self.inner.cfg.link.send(&json!({ "type": "close-client", "clientId": client_id, "reason": reason }));
+                if let Some(leg) = leg {
+                    self.inner.cfg.link.send(&json!({ "type": "close-client", "clientId": leg, "reason": reason }));
+                }
             }
             closed
         };
@@ -2196,18 +2655,139 @@ impl RemoteRuntime {
         }
     }
 
-    /// [`close_client`](Self::close_client) for a close the relay itself made: nothing is sent back to it.
-    fn close_client_quietly(&self, client_id: &str, generation: u64) {
+    /// Runs the hook a test set for the next move between relay legs, once.
+    fn moved(&self) {
+        #[cfg(test)]
+        {
+            // Taken before it runs: a move held in it never holds another's turn at the hook.
+            let hook = lock(&self.inner.moving).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+    }
+
+    /// Runs the hook a test set for the next leg's end that keeps its session, once it has let go of the move lock.
+    fn left_move(&self) {
+        #[cfg(test)]
+        {
+            let hook = lock(&self.inner.after_move).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+    }
+
+    /// The relay leg `leg` ended: the open it carries now is kept if its session is resumable, else closed. Which open that is and
+    /// what is done with it are one step under the table lock, and the session and the registry are told under the move lock: a
+    /// resume of that session onto another leg comes wholly before (this leg reaches nothing, or the new leg is not touched) or
+    /// wholly after (it takes up the kept session).
+    ///
+    /// A kept session waits [`RESUME_WINDOW`] for the phone's next leg, and ends when that passes still kept; a proof that comes
+    /// after it is refused even before this close runs. Only the newest kept session of a credential stays: the others are closed
+    /// in the same table step, so a resume of one comes wholly before (it is on a leg, and stays) or finds it gone. Nor is a session
+    /// whose core connection does not count as live kept ([`Bridge::core_live`], asked in that step).
+    fn leg_ended(&self, leg: &str) {
+        let moving = lock(&self.inner.relay_moves);
+        let ended = {
+            let mut state = self.inner.state();
+            let Some(key) = state.table.key_of(leg) else { return };
+            let Some(generation) = state.table.generation_of(&key) else { return };
+            let until = mixdog_rt::time::Instant::now() + state.resume_window;
+            let core_live = self.inner.bridge.core_live(&key, generation);
+            match state.table.park(&key, generation, until, core_live) {
+                Some(parked) => {
+                    for (other, other_generation) in &parked.superseded {
+                        self.inner.bridge.close_peer(other, *other_generation);
+                    }
+                    Ok((key, generation, parked, until))
+                }
+                None => {
+                    let closed = state.table.close_in(&key, generation);
+                    if closed {
+                        self.inner.bridge.close_peer(&key, generation);
+                    }
+                    Err(closed.then_some((key, generation)))
+                }
+            }
+        };
+        self.moved();
+        let (key, generation, parked, until) = match ended {
+            Ok(kept) => kept,
+            Err(closed) => {
+                drop(moving);
+                if let Some((key, generation)) = closed {
+                    self.inner.cfg.registry.detach_peer_in(generation, &key);
+                }
+                return;
+            }
+        };
+        parked.session.relay_detached();
+        self.inner.bridge.set_away(&key, generation, true);
+        self.inner.cfg.registry.set_peer_background_in(generation, &key);
+        drop(moving);
+        self.left_move();
+        for (other, other_generation) in parked.superseded {
+            self.inner.cfg.registry.detach_peer_in(other_generation, &other);
+        }
+        self.expire_kept_over_budget();
+        let (runtime, stay) = (self.clone(), parked.stay);
+        tokio::spawn(async move {
+            mixdog_rt::time::sleep_until_unrefed(until).await;
+            // One step under the table lock: a resume of this stay either came first (no longer kept) or comes after the close.
+            let closed = {
+                let mut state = runtime.inner.state();
+                let closed = state.table.parked_in(&key, generation, stay) && state.table.close_in(&key, generation);
+                if closed {
+                    runtime.inner.bridge.close_peer(&key, generation);
+                }
+                closed
+            };
+            if closed {
+                runtime.inner.cfg.registry.detach_peer_in(generation, &key);
+            }
+        });
+    }
+
+    /// Past their shared budget, the sessions kept without a leg that were kept longest ago and hold anything are closed, chosen and
+    /// closed in one table step ([`ClientTable::expire_kept`]): what each holds is its transport session's and what its bridge
+    /// read for it. A resume either took one up before (it is on a leg, and not counted) or finds it gone.
+    fn expire_kept_over_budget(&self) {
+        let closed = self.expire_kept_in(&mut self.inner.state());
+        self.detach_closed(closed);
+    }
+
+    /// [`expire_kept_over_budget`](Self::expire_kept_over_budget)'s table step, in the caller's; the closed sessions are returned for
+    /// [`detach_closed`](Self::detach_closed) once the table is unlocked.
+    fn expire_kept_in(&self, state: &mut State) -> Vec<(String, u64)> {
+        let (budget, bridge) = (state.parked_budget, &self.inner.bridge);
+        let closed = state.table.expire_kept(budget, |key, generation, session| session.held_bytes() as u64 + bridge.queued_bytes(key, generation));
+        for (key, generation) in &closed {
+            bridge.close_peer(key, *generation);
+        }
+        closed
+    }
+
+    fn detach_closed(&self, closed: Vec<(String, u64)>) {
+        for (key, generation) in closed {
+            self.inner.cfg.registry.detach_peer_in(generation, &key);
+        }
+    }
+
+    /// The phone of `key`'s credential completed a full handshake: any session it kept is given up, chosen and closed in one table
+    /// step, so a resume of one comes wholly before (it is on a leg, and stays) or finds it gone.
+    fn drop_kept_sessions_of(&self, key: &str) {
         let closed = {
             let mut state = self.inner.state();
-            let closed = state.table.close_in(client_id, generation);
-            if closed {
-                self.inner.bridge.close_peer(client_id, generation);
+            let credential = state.table.credential_of(key).unwrap_or_default().to_owned();
+            let closed = state.table.close_kept_of(&credential, key);
+            for (other, generation) in &closed {
+                self.inner.bridge.close_peer(other, *generation);
             }
             closed
         };
-        if closed {
-            self.inner.cfg.registry.detach_peer_in(generation, client_id);
+        for (other, generation) in closed {
+            self.inner.cfg.registry.detach_peer_in(generation, &other);
         }
     }
 

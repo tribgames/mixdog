@@ -935,8 +935,8 @@ mod raw_git_worktree_guard_tests {
     use mixdog_protocol::ThreadId;
     use mixdog_protocol::ToolCallId;
     use mixdog_protocol::TurnId;
-    use mixdog_tools::git::GitTool;
     use mixdog_tools::git::WorktreeServices;
+    use mixdog_tools::git::WorktreeTool;
 
     use super::*;
 
@@ -1069,7 +1069,7 @@ mod raw_git_worktree_guard_tests {
         repo: PathBuf,
         state: Arc<Mutex<MultiSessionState>>,
         worktrees: Arc<Worktrees>,
-        tool: GitTool,
+        tool: WorktreeTool,
         processes: Arc<LocalProcessManager>,
     }
 
@@ -1096,16 +1096,16 @@ mod raw_git_worktree_guard_tests {
             AdmissionGate::new(),
         );
         let services = Arc::new(WorktreeServices { worktrees: worktrees.clone(), stored, live, sessions: Arc::new(ws) });
-        MultiRig { _dir: dir, repo, state, worktrees, tool: GitTool::new().with_worktrees(services), processes }
+        MultiRig { _dir: dir, repo, state, worktrees, tool: WorktreeTool::new().with_worktrees(services), processes }
     }
 
-    async fn call_git(rig: &MultiRig, session: &str, cwd: &Path, call: &str, input: Value) -> String {
+    async fn call_worktree(rig: &MultiRig, session: &str, cwd: &Path, call: &str, input: Value) -> String {
         let tokens = mixdog_rt::testing::tokens();
         let ctx = ToolContext {
             call_id: ToolCallId::from(call),
             thread_id: ThreadId::from(session),
             turn_id: TurnId::from("turn-1"),
-            tool: "git".into(),
+            tool: "worktree".into(),
             cwd: AbsPath::new(cwd).unwrap(),
             surface: SurfaceKind::Lead,
             cancel: CancellationToken::new(),
@@ -1118,7 +1118,7 @@ mod raw_git_worktree_guard_tests {
             options: Default::default(),
             review: None,
         };
-        match rig.tool.call(&ctx, input).await.expect("git tool returns text").parts.first() {
+        match rig.tool.call(&ctx, input).await.expect("the worktree tool returns text").parts.first() {
             Some(ToolPart::Text(text)) => text.clone(),
             other => panic!("not text: {other:?}"),
         }
@@ -1129,22 +1129,22 @@ mod raw_git_worktree_guard_tests {
     }
 
     #[tokio::test]
-    async fn raw_worktree_remove_returns_bound_session_to_project_first() {
+    async fn remove_by_path_returns_bound_session_to_project_first() {
         let rig = multi_rig(&["lead"]);
-        let entered = parse(&call_git(&rig, "lead", &rig.repo, "c1", json!({"action": "worktree", "worktree_action": "enter", "name": "feat"})).await);
+        let entered = parse(&call_worktree(&rig, "lead", &rig.repo, "c1", json!({"action": "enter", "name": "feat"})).await);
         assert_eq!(entered["ok"], true, "{entered}");
         let wt = PathBuf::from(entered["workspace"]["cwd"].as_str().unwrap());
         assert!(wt.exists());
 
-        // Dirty without -f refuses and keeps the session inside its worktree.
+        // Dirty without force refuses and keeps the session inside its worktree.
         std::fs::write(wt.join("dirty.txt"), "wip\n").unwrap();
-        let refused = parse(&call_git(&rig, "lead", &wt, "c2", json!({"command": format!("git worktree remove {}", wt.display())})).await);
+        let refused = parse(&call_worktree(&rig, "lead", &wt, "c2", json!({"action": "remove", "path": wt.to_string_lossy()})).await);
         assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("WORKTREE_DIRTY")));
         assert!(same_path(&rig.state.lock().unwrap().sessions["lead"].cwd, &wt.to_string_lossy()));
         assert!(wt.exists());
 
-        // With -f, the session returns to its project folder first and the worktree is removed.
-        let removed = parse(&call_git(&rig, "lead", &wt, "c3", json!({"command": format!("git worktree remove -f {}", wt.display())})).await);
+        // With force, the session returns to its project folder first and the worktree is removed.
+        let removed = parse(&call_worktree(&rig, "lead", &wt, "c3", json!({"action": "remove", "path": wt.to_string_lossy(), "force": true})).await);
         assert_eq!(removed["ok"], true, "{removed}");
         assert_eq!(removed["removed"]["removed"], true, "{removed}");
         assert!(same_path(removed["workspace"]["cwd"].as_str().unwrap(), &rig.repo.to_string_lossy()));
@@ -1154,60 +1154,60 @@ mod raw_git_worktree_guard_tests {
     }
 
     #[tokio::test]
-    async fn raw_worktree_remove_guards_other_sessions_busy_and_non_current_worktrees() {
+    async fn remove_by_path_guards_other_sessions_busy_and_non_current_worktrees() {
         let rig = multi_rig(&["lead", "other"]);
-        let entered = parse(&call_git(&rig, "other", &rig.repo, "c1", json!({"action": "worktree", "worktree_action": "enter", "name": "active"})).await);
+        let entered = parse(&call_worktree(&rig, "other", &rig.repo, "c1", json!({"action": "enter", "name": "active"})).await);
         assert_eq!(entered["ok"], true, "{entered}");
         let wt_active = PathBuf::from(entered["workspace"]["cwd"].as_str().unwrap());
 
-        let extra = parse(&call_git(&rig, "other", &rig.repo, "c2", json!({"command": "git worktree add -b extra ../extra"})).await);
+        let extra = parse(&call_worktree(&rig, "other", &rig.repo, "c2", json!({"action": "add", "branch": "extra", "create": true})).await);
         assert_eq!(extra["ok"], true, "{extra}");
         let wt_extra = PathBuf::from(extra["path"].as_str().unwrap());
 
         // While "other" is busy, "lead" cannot remove its current worktree.
         rig.state.lock().unwrap().sessions.get_mut("other").unwrap().turn_running = true;
-        let busy = parse(&call_git(&rig, "lead", &rig.repo, "c3", json!({"command": format!("git worktree remove {}", wt_active.display())})).await);
+        let busy = parse(&call_worktree(&rig, "lead", &rig.repo, "c3", json!({"action": "remove", "path": wt_active.to_string_lossy()})).await);
         assert_eq!((&busy["ok"], &busy["code"]), (&json!(false), &json!("WORKTREE_BUSY_JOBS")));
         assert_eq!(busy["details"]["reason"], "turn");
         assert!(wt_active.exists());
 
         // Removing a retained worktree that is not "other"'s current one is refused ("enter it first").
-        let non_current = call_git(&rig, "lead", &rig.repo, "c4", json!({"command": format!("git worktree remove {}", wt_extra.display())})).await;
+        let non_current = call_worktree(&rig, "lead", &rig.repo, "c4", json!({"action": "remove", "path": wt_extra.to_string_lossy()})).await;
         assert!(
-            non_current.contains("is not the current worktree of session other; enter it (worktree_action enter, branch extra) first, then remove it"),
+            non_current.contains("is not the current worktree of session other; enter it (worktree enter, branch extra) first, then remove it"),
             "{non_current}"
         );
         assert!(wt_extra.exists());
 
         // Once "other" is idle, removing its current worktree returns "other" to its project folder first.
         rig.state.lock().unwrap().sessions.get_mut("other").unwrap().turn_running = false;
-        let removed = parse(&call_git(&rig, "lead", &rig.repo, "c5", json!({"command": format!("git worktree remove {}", wt_active.display())})).await);
+        let removed = parse(&call_worktree(&rig, "lead", &rig.repo, "c5", json!({"action": "remove", "path": wt_active.to_string_lossy()})).await);
         assert_eq!(removed["ok"], true, "{removed}");
         assert!(same_path(&rig.state.lock().unwrap().sessions["other"].cwd, &rig.repo.to_string_lossy()));
         assert!(!wt_active.exists());
     }
 
     #[tokio::test]
-    async fn raw_worktree_add_and_lead_snapshot_resolve_session_project_and_branch_occupancy() {
+    async fn add_and_lead_snapshot_resolve_session_project_and_branch_occupancy() {
         let rig = multi_rig(&["lead", "other"]);
         let other_dir = real_tempdir();
         let other_repo = repo_with_one_commit(other_dir.path());
 
-        // Another repository is refused as a project mismatch for both branch add and Lead --detach snapshot.
-        let mismatch_add = parse(&call_git(&rig, "lead", &other_repo, "c1", json!({"command": "git worktree add -b foreign ../w"})).await);
+        // Another repository is refused as a project mismatch for both branch add and the Lead's snapshot.
+        let mismatch_add = parse(&call_worktree(&rig, "lead", &other_repo, "c1", json!({"action": "add", "branch": "foreign", "create": true})).await);
         assert_eq!((&mismatch_add["ok"], &mismatch_add["code"]), (&json!(false), &json!("WORKTREE_PROJECT_MISMATCH")));
-        let mismatch_snap = parse(&call_git(&rig, "lead", &other_repo, "c2", json!({"command": "git worktree add --detach ../s"})).await);
+        let mismatch_snap = parse(&call_worktree(&rig, "lead", &other_repo, "c2", json!({"action": "snapshot"})).await);
         assert_eq!((&mismatch_snap["ok"], &mismatch_snap["code"]), (&json!(false), &json!("WORKTREE_PROJECT_MISMATCH")));
 
         // Branch checked out in the project folder is refused as occupied.
-        let main_occupied = parse(&call_git(&rig, "lead", &rig.repo, "c3", json!({"command": "git worktree add ../w main"})).await);
+        let main_occupied = parse(&call_worktree(&rig, "lead", &rig.repo, "c3", json!({"action": "add", "branch": "main"})).await);
         assert_eq!((&main_occupied["ok"], &main_occupied["code"]), (&json!(false), &json!("WORKTREE_BRANCH_OCCUPIED")));
         assert_eq!(main_occupied["details"]["kind"], "current");
 
         // Branch checked out in another session's worktree is refused as occupied.
-        let other_added = parse(&call_git(&rig, "other", &rig.repo, "c4", json!({"command": "git worktree add -b theirs ../t"})).await);
+        let other_added = parse(&call_worktree(&rig, "other", &rig.repo, "c4", json!({"action": "add", "branch": "theirs", "create": true})).await);
         assert_eq!(other_added["ok"], true, "{other_added}");
-        let theirs_occupied = parse(&call_git(&rig, "lead", &rig.repo, "c5", json!({"command": "git worktree add ../w theirs"})).await);
+        let theirs_occupied = parse(&call_worktree(&rig, "lead", &rig.repo, "c5", json!({"action": "add", "branch": "theirs"})).await);
         assert_eq!((&theirs_occupied["ok"], &theirs_occupied["code"]), (&json!(false), &json!("WORKTREE_BRANCH_OCCUPIED")));
         assert_eq!(theirs_occupied["details"]["kind"], "session");
         assert_eq!(theirs_occupied["details"]["sessionId"], "other");
@@ -1215,9 +1215,9 @@ mod raw_git_worktree_guard_tests {
         // Running from a subdirectory resolves the session's Project and reuses the session's own existing worktree.
         let sub = rig.repo.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
-        let created = parse(&call_git(&rig, "lead", &sub, "c6", json!({"command": "git worktree add -b mine ../m1"})).await);
+        let created = parse(&call_worktree(&rig, "lead", &sub, "c6", json!({"action": "add", "branch": "mine", "create": true})).await);
         assert_eq!((&created["ok"], &created["created"]), (&json!(true), &json!(true)), "{created}");
-        let reused = parse(&call_git(&rig, "lead", &sub, "c7", json!({"command": "git worktree add ../m2 mine"})).await);
+        let reused = parse(&call_worktree(&rig, "lead", &sub, "c7", json!({"action": "add", "branch": "mine"})).await);
         assert_eq!((&reused["ok"], &reused["created"]), (&json!(true), &json!(false)), "{reused}");
         assert_eq!(reused["path"], created["path"]);
         assert_eq!(reused["worktreeId"], created["worktreeId"]);
@@ -1225,7 +1225,7 @@ mod raw_git_worktree_guard_tests {
         assert!(same_path(&record.project_path, &rig.repo.to_string_lossy()), "resolved session project, not subdir: {}", record.project_path);
 
         // Lead's snapshot resolves the session's Project and is cleaned up when the turn settles.
-        let snap = parse(&call_git(&rig, "lead", &sub, "c8", json!({"command": "git worktree add --detach ../snap"})).await);
+        let snap = parse(&call_worktree(&rig, "lead", &sub, "c8", json!({"action": "snapshot"})).await);
         assert_eq!((&snap["ok"], &snap["snapshot"]), (&json!(true), &json!(true)), "{snap}");
         let snap_record = rig.worktrees.record(&CancellationToken::new(), snap["worktreeId"].as_str().unwrap()).await.unwrap().unwrap();
         assert!(same_path(&snap_record.project_path, &rig.repo.to_string_lossy()));
@@ -1235,16 +1235,16 @@ mod raw_git_worktree_guard_tests {
     }
 
     #[tokio::test]
-    async fn raw_worktree_remove_refuses_another_sessions_snapshot_without_live_lease() {
+    async fn remove_by_path_refuses_another_sessions_snapshot_without_live_lease() {
         let rig = multi_rig(&["lead", "other"]);
         // Worker creates a snapshot (no command lease is held).
-        let worker_snap = parse(&call_git(&rig, "worker", &rig.repo, "c1", json!({"command": "git worktree add --detach ../wsnap"})).await);
+        let worker_snap = parse(&call_worktree(&rig, "worker", &rig.repo, "c1", json!({"action": "snapshot"})).await);
         assert_eq!((&worker_snap["ok"], &worker_snap["snapshot"]), (&json!(true), &json!(true)), "{worker_snap}");
         let worker_snap_path = PathBuf::from(worker_snap["path"].as_str().unwrap());
 
         // Lead cannot remove the worker's snapshot even though no command lease is live.
         let refused =
-            parse(&call_git(&rig, "lead", &rig.repo, "c2", json!({"command": format!("git worktree remove -f {}", worker_snap_path.display())})).await);
+            parse(&call_worktree(&rig, "lead", &rig.repo, "c2", json!({"action": "remove", "path": worker_snap_path.to_string_lossy(), "force": true})).await);
         assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("WORKTREE_BUSY_JOBS")), "{refused}");
         assert_eq!(refused["details"]["reason"], "snapshot-held");
         assert_eq!(refused["details"]["sessionId"], "worker");
@@ -1252,10 +1252,11 @@ mod raw_git_worktree_guard_tests {
         assert!(worker_snap_path.exists());
 
         // Lead CAN remove its own snapshot when no command lease is live.
-        let lead_snap = parse(&call_git(&rig, "lead", &rig.repo, "c3", json!({"command": "git worktree add --detach ../lsnap"})).await);
+        let lead_snap = parse(&call_worktree(&rig, "lead", &rig.repo, "c3", json!({"action": "snapshot"})).await);
         assert_eq!((&lead_snap["ok"], &lead_snap["snapshot"]), (&json!(true), &json!(true)), "{lead_snap}");
         let lead_snap_path = PathBuf::from(lead_snap["path"].as_str().unwrap());
-        let removed = parse(&call_git(&rig, "lead", &rig.repo, "c4", json!({"command": format!("git worktree remove -f {}", lead_snap_path.display())})).await);
+        let removed =
+            parse(&call_worktree(&rig, "lead", &rig.repo, "c4", json!({"action": "remove", "path": lead_snap_path.to_string_lossy(), "force": true})).await);
         assert_eq!((&removed["ok"], &removed["removed"]), (&json!(true), &json!(true)), "{removed}");
         assert!(!lead_snap_path.exists());
     }

@@ -19,6 +19,14 @@ const PAYLOAD_FIELDS: [&str; 6] = ["body", "text", "message", "content", "commen
 const TARGET_FIELDS: [&str; 9] = ["to", "recipient", "recipients", "channel", "channel_id", "chat_id", "thread", "url", "page"];
 const PAYLOAD_LIMIT: usize = 40_000;
 const MCP_PREFIX: &str = "mcp__";
+/// The detail a shell call's card carries its command under.
+pub const COMMAND_DETAIL: &str = "command";
+
+/// The command a card's `details` carry under [`COMMAND_DETAIL`], exactly as it will run (newlines and quotes kept), at most
+/// the card's limit: what every surface that shows the card passes on in place of its one-line detail text.
+pub fn command_detail(details: Option<&Value>) -> Option<String> {
+    details?.get(COMMAND_DETAIL)?.as_str().filter(|command| !command.is_empty()).map(|command| slice_utf16(command, PAYLOAD_LIMIT))
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OutboundCard {
@@ -34,8 +42,8 @@ pub struct OutboundCard {
 impl OutboundCard {
     pub fn to_json(&self) -> Value {
         // Node's detail lines come in `DETAIL_FIELDS` order (`requests.mjs`): mail headers, the payment, the delete, the
-        // trash card's messages and their remainder.
-        const ORDER: [&str; 11] = ["to", "cc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
+        // trash card's messages and their remainder; a shell command's line comes first.
+        const ORDER: [&str; 12] = ["command", "to", "cc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
         let rank = |name: &str| ORDER.iter().position(|known| *known == name).unwrap_or(ORDER.len());
         let mut details: Vec<(&String, &String)> = self.details.iter().collect();
         details.sort_by_key(|(name, _)| rank(name));
@@ -65,6 +73,19 @@ impl OutboundCard {
     fn builtin(tool: &str, input: &Map<String, Value>, category: ActionKind) -> Self {
         let action = input.get("action").and_then(Value::as_str);
         let repo = truthy_text(input.get("repo")).unwrap_or_else(|| "(current project)".into());
+        // A shell command (`gh` in the shell) shows the command it runs as a read-only detail, approved as written: never edited
+        // on the card, where an edit would run unclassified.
+        if let Some(command) = input.get("command").and_then(Value::as_str) {
+            return Self {
+                category,
+                tool: tool.to_owned(),
+                target: repo,
+                account: "github.com".into(),
+                payload: String::new(),
+                editable: Vec::new(),
+                details: BTreeMap::from([(COMMAND_DETAIL.to_owned(), slice_utf16(command, PAYLOAD_LIMIT))]),
+            };
+        }
         let number = match input.get("number") {
             None | Some(Value::Null) => "?".to_owned(),
             Some(value) => js_string(value),
@@ -242,6 +263,24 @@ mod tests {
         assert!(card.details.is_empty());
         let bare = OutboundCard::build("github", &json!({"action": "issue.comment"}), ActionKind::Comment);
         assert_eq!(bare.target, "(current project)#?");
+    }
+
+    /// A `gh` write in the shell is approved as the command it runs: the card carries it as its read-only `command` detail
+    /// (first of the detail lines) and offers nothing to edit.
+    #[test]
+    fn a_shell_command_card_shows_the_command_and_cannot_be_edited() {
+        let card = OutboundCard::build("shell", &json!({"command": "gh pr comment 7 -b LGTM", "cwd": "repo"}), ActionKind::Comment);
+        assert_eq!((card.tool.as_str(), card.target.as_str(), card.account.as_str()), ("shell", "(current project)", "github.com"));
+        assert!(card.editable.is_empty() && card.payload.is_empty());
+        assert_eq!(
+            card.to_json(),
+            json!({
+                "category": "comment", "target": "(current project)", "account": "github.com", "payload": "", "editable": [],
+                "details": {"command": "gh pr comment 7 -b LGTM"},
+            })
+        );
+        let edited = BTreeMap::from([("command".to_owned(), "gh repo delete o/r --yes".to_owned())]);
+        assert_eq!(apply_edited_args(&json!({"command": "gh pr comment 7 -b LGTM"}), &edited, &card.editable)["command"], "gh pr comment 7 -b LGTM");
     }
 
     #[test]

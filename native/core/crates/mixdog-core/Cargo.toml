@@ -49,6 +49,7 @@ mixdog-core-base = { workspace = true }
 mixdog-core-config = { workspace = true }
 mixdog-core-domains = { workspace = true }
 mixdog-core-goal = { workspace = true }
+mixdog-core-host-adapters = { workspace = true }
 mixdog-core-host-media = { workspace = true }
 mixdog-core-ports = { workspace = true }
 mixdog-core-prompt = { workspace = true }
@@ -57,15 +58,9 @@ mixdog-core-run = { workspace = true }
 mixdog-core-session = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
-
 [features]
-# Test-only: the work counters the hot-path tests read, here and in the crates below. A test build of this crate (the
-# self dev-dependency below) or of a crate that depends on it turns it on; no normal build does.
+# Test-only: the work counters the hot-path tests read, here and in the crates below. A test build of this crate
+# ([package.metadata.mixdog] test-features below) or of a crate that depends on it turns it on; no normal build does.
 count-work = ["mixdog-ai/count-work", "mixdog-core-config/count-work", "mixdog-core-domains/count-work"]
 # A replay's settled signal counts the run's forwarding tasks as part of its turn (mixdog-ai transport/replay_bytes.rs): development
 # builds only.
@@ -81,7 +76,6 @@ live-bytes-probe = []
 windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
-mixdog-core = { path = ".", features = ["count-work", "replay-bytes", "test-support"] }
 bytes = { workspace = true }
 flate2 = { workspace = true }
 tokio-tungstenite = { workspace = true }
@@ -143,3 +137,8 @@ mixdog-browser-engine = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-graph-host = { workspace = true, features = ["test-support"] }
+
+[package.metadata.mixdog]
+# What a test build of this crate needs on it: cargo-gate passes them with --features, lib.rs refuses a lib test
+# build without them (<build-tools>\unify-test-features.py writes it).
+test-features = ["count-work", "replay-bytes", "test-support"]

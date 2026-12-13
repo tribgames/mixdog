@@ -50,7 +50,14 @@ impl mixdog_exthost::PaneFiles for WorkspacePaneFiles {
         self.0.visualize_pane_range(req, scope_of(scope), rel, offset, length).await
     }
 
-    async fn file(&self, req: &CoreRequest, scope: mixdog_exthost::PaneScope, index: usize) -> Result<serde_json::Value, CoreError> {
-        self.0.visualize_pane_file(req, scope_of(scope), index).await
+    async fn file(
+        &self,
+        req: &CoreRequest,
+        scope: mixdog_exthost::PaneScope,
+        index: usize,
+        shown: mixdog_exthost::PaneShown,
+    ) -> Result<serde_json::Value, CoreError> {
+        let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
+        self.0.visualize_pane_file(req, scope_of(scope), index, shown).await
     }
 }

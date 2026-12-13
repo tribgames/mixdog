@@ -885,7 +885,7 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
             // A trailing failure notice is the agent reporting a failure inside the reply.
             // A cancelled prompt is a cancellation whatever it held.
             let closed = Some(&answer).filter(|answer| !answer.get("stopReason").and_then(Value::as_str).is_some_and(notice::cancelled));
-            match notice::end(&mut state.held, quirks, closed, usage.is_some()) {
+            match notice::end(&mut state.held, quirks, closed, state.seen_context.is_some() || state.cost.is_some()) {
                 Some(HeldEnd::Notice(said)) => {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return SearchTurnOutcome { end, calls, citations, usage, cancelled_prompt };

@@ -309,7 +309,15 @@ pub(super) async fn rig_on(scenario: &Value, seeds: &Value, fail: bool, clock: O
         .await
         .unwrap();
     // The composition the daemon runs (`build_catalog`): models.dev, LiteLLM and the roster files of the data directory.
-    let catalog = CatalogService::composed(CatalogSnapshot::default(), Vec::new(), Arc::new(Offline), dir.path().to_path_buf(), io()).await;
+    let catalog = CatalogService::composed(
+        CatalogSnapshot::default(),
+        Vec::new(),
+        Arc::new(Offline),
+        dir.path().to_path_buf(),
+        io(),
+        mixdog_rt::testing::tokens().cpu_bulk,
+    )
+    .await;
     let catalog = Arc::new(match clock {
         Some(clock) => catalog.with_clock(clock),
         None => catalog,

@@ -1002,23 +1002,23 @@ async fn a_read_streamed_after_the_write_before_it_settled_starts_at_once_and_ru
     assert_eq!(*reads.borrow(), 1, "the read ran once");
 }
 
-/// A tool with writing calls of its own (`readOnlyHint` unset), as `github` and `todo` are. Its calls whose arguments name a
+/// A tool with writing calls of its own (`readOnlyHint` unset), as `worktree` and `todo` are. Its calls whose arguments name a
 /// reading operation run beside each other, in a capped turn too; a read after a write of the tool, streamed or capped,
 /// reads what the write left.
 #[tokio::test]
 async fn calls_that_read_by_their_arguments_run_together_and_after_the_write_before_them() {
     let (log, (tick, _)) = (Arc::new(Mutex::new(Vec::new())), watch::channel(0usize));
     let (open, gate) = watch::channel(false);
-    let mut github = Logged::new("github", &log, &tick);
-    github.hold = Some(("v1".into(), gate));
-    let view = |id: &str, number: u64| call(id, "github", json!({ "action": "issue.view", "number": number, "k": id }));
+    let mut worktree = Logged::new("worktree", &log, &tick);
+    worktree.hold = Some(("v1".into(), gate));
+    let view = |id: &str, repository: u64| call(id, "worktree", json!({ "action": "list", "repository": format!("r{repository}"), "k": id }));
     let h = Harness::new(vec![
         turn(vec![view("v1", 1), view("v2", 2), view("v3", 3), done(StopReason::ToolUse)]),
         turn(vec![text("fin"), done(StopReason::EndTurn)]),
     ]);
     let mut cfg = config();
     cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
-    let run = tokio::spawn(finish(h.run(cfg, vec![Arc::new(github)], vec![AgentMessage::user("go")])));
+    let run = tokio::spawn(finish(h.run(cfg, vec![Arc::new(worktree)], vec![AgentMessage::user("go")])));
     let together = tokio::time::timeout(Duration::from_secs(30), tick.subscribe().wait_for(|n| *n >= 3)).await.is_ok();
     open.send_replace(true);
     run.await.unwrap();

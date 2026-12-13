@@ -208,37 +208,46 @@ impl std::fmt::Display for SubmitWaitError {
 
 tokio::task_local! {
     /// The tool whose call the current task runs ([`in_tool_call`]).
-    static TOOL_CALL: &'static str;
+    static TOOL_CALL: ToolLabel;
+}
+
+/// The name of a tool call, read only to say which tool a slow lane job belonged to: a name known at compile time is
+/// kept as it is, any other is shared by the call's jobs and freed with the last of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolLabel {
+    Static(&'static str),
+    Shared(std::sync::Arc<str>),
+}
+
+impl ToolLabel {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Static(name) => name,
+            Self::Shared(name) => name,
+        }
+    }
+}
+
+impl From<&'static str> for ToolLabel {
+    fn from(name: &'static str) -> Self {
+        Self::Static(name)
+    }
 }
 
 /// Runs `fut` as the body of a call of the tool `name` ([`tool_label`]): a lane job it submits
 /// that waits in its queue past the lanes' slow-wait threshold is logged with the tool's name.
-pub async fn in_tool_call<F: Future>(name: &'static str, fut: F) -> F::Output {
-    TOOL_CALL.scope(name, fut).await
+pub async fn in_tool_call<F: Future>(name: impl Into<ToolLabel>, fut: F) -> F::Output {
+    TOOL_CALL.scope(name.into(), fut).await
 }
 
 /// `work` under the tool call of the task that calls this ([`crate::carry_task_locals`]).
 pub(crate) fn carry<F: Future>(work: F) -> impl Future<Output = F::Output> {
-    crate::within_local(&TOOL_CALL, TOOL_CALL.try_with(|tool| *tool).ok(), work)
+    crate::within_local(&TOOL_CALL, TOOL_CALL.try_with(ToolLabel::clone).ok(), work)
 }
 
-/// The process-lifetime copy of a tool name, made once per distinct name (the tool catalog is
-/// small), so tagging a call costs a lookup and no allocation.
-pub fn tool_label(name: &str) -> &'static str {
-    use std::collections::HashSet;
-    use std::sync::RwLock;
-    static NAMES: RwLock<Option<HashSet<&'static str>>> = RwLock::new(None);
-    if let Some(found) = NAMES.read().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|names| names.get(name)) {
-        return found;
-    }
-    let mut names = NAMES.write().unwrap_or_else(|p| p.into_inner());
-    let names = names.get_or_insert_with(HashSet::new);
-    if let Some(found) = names.get(name) {
-        return found;
-    }
-    let label: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    names.insert(label);
-    label
+/// The label of a tool named at run time: one shared copy for the call, not one kept for the process per distinct name.
+pub fn tool_label(name: &str) -> ToolLabel {
+    ToolLabel::Shared(std::sync::Arc::from(name))
 }
 
 /// A job waiting in a lane queue. Created only by [`crate::LaneToken::submit`].
@@ -248,7 +257,7 @@ pub struct QueuedJob {
     /// for admission included.
     enqueued_at: Instant,
     /// The tool whose call submitted the job, if a tool call did.
-    tool: Option<&'static str>,
+    tool: Option<ToolLabel>,
     cancel: CancellationToken,
     run: Box<dyn FnOnce(Answer) + Send>,
 }
@@ -277,7 +286,7 @@ pub enum JobRun {
 
 impl QueuedJob {
     pub(crate) fn new(lane: LaneKind, cancel: CancellationToken, run: Box<dyn FnOnce(Answer) + Send>) -> Self {
-        Self { lane, enqueued_at: Instant::now(), tool: TOOL_CALL.try_with(|tool| *tool).ok(), cancel, run }
+        Self { lane, enqueued_at: Instant::now(), tool: TOOL_CALL.try_with(ToolLabel::clone).ok(), cancel, run }
     }
 
     /// The same job, submitted at `at` (a `submit_wait` retry keeps its first attempt's time).
@@ -289,7 +298,7 @@ impl QueuedJob {
     /// A job of `tool` enqueued at `enqueued_at`.
     #[cfg(test)]
     pub(crate) fn queued_at(lane: LaneKind, tool: Option<&'static str>, enqueued_at: Instant, run: Box<dyn FnOnce(Answer) + Send>) -> Self {
-        Self { lane, enqueued_at, tool, cancel: CancellationToken::new(), run }
+        Self { lane, enqueued_at, tool: tool.map(ToolLabel::Static), cancel: CancellationToken::new(), run }
     }
 
     pub fn lane(&self) -> LaneKind {
@@ -302,8 +311,8 @@ impl QueuedJob {
     }
 
     /// The tool whose call submitted the job ([`in_tool_call`]).
-    pub fn tool(&self) -> Option<&'static str> {
-        self.tool
+    pub fn tool(&self) -> Option<&str> {
+        self.tool.as_ref().map(ToolLabel::as_str)
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -412,9 +421,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_queued_inside_a_tool_call_names_the_tool_and_others_name_none() {
-        let label = tool_label("shell");
-        assert!(std::ptr::eq(label, tool_label(&String::from("shell"))), "one copy per name");
-        assert_eq!(in_tool_call(label, async { queued().tool() }).await, Some("shell"));
+        let label = tool_label(&String::from("shell"));
+        assert_eq!(in_tool_call(label, async { queued().tool().map(str::to_owned) }).await.as_deref(), Some("shell"));
+        assert_eq!(in_tool_call("read", async { queued().tool().map(str::to_owned) }).await.as_deref(), Some("read"));
         assert_eq!(queued().tool(), None);
     }
 }

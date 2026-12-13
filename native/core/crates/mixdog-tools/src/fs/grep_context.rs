@@ -32,7 +32,7 @@ const NO_PRIORITY: u64 = 9_007_199_254_740_991;
 pub(super) fn context_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
         let own = super::common::grep_max_bytes();
-        std::env::var("MIXDOG_GREP_CONTEXT_OUTPUT_MAX_BYTES").map_or(own, |raw| crate::github::positive_env_int(Some(raw.as_str()), own))
+        std::env::var("MIXDOG_GREP_CONTEXT_OUTPUT_MAX_BYTES").map_or(own, |raw| crate::env_int::positive_env_int(Some(raw.as_str()), own))
     });
     *MAX
 }

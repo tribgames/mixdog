@@ -244,6 +244,8 @@ fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64
         if let Some(filename) = truthy_text(part, "filename") {
             entry.insert("filename".into(), Value::from(filename));
         }
+        // The place the image was sent at: the entries are keyed by id, which lists them numerically.
+        entry.insert("order".into(), Value::from(index));
         images.insert(id, Value::Object(entry));
     }
     images
@@ -316,8 +318,8 @@ mod rewind_tests {
         assert_eq!(
             images,
             Some(json!({
-                "7": { "id": 7, "type": "image", "mediaType": "image/jpeg", "attachmentRef": reference('c'), "sizeBytes": 9 },
-                "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png" },
+                "7": { "id": 7, "type": "image", "mediaType": "image/jpeg", "attachmentRef": reference('c'), "sizeBytes": 9, "order": 0 },
+                "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "order": 1 },
             }))
         );
         // No token, no entry; an image without an id takes the next id nothing uses.
@@ -327,5 +329,38 @@ mod rewind_tests {
         let (_, images) = restorable_attachments(&content[3..6], "see [File #1: n.md]");
         assert_eq!(images.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["2", "7"], "the file took 1, the pasteId 7");
         assert_eq!(restorable_attachments(&[json!({ "type": "text", "text": "plain" })], "plain"), (None, None));
+    }
+
+    /// A queued prompt taken back to the composer: its images were sent as [b (id 2), a (id 1)]; the reply's table, keyed by
+    /// ids, lists them [1, 2], and each entry says the place its image was sent at, the second entry's after the first's.
+    #[test]
+    fn a_queued_prompt_handed_back_says_the_order_its_images_were_sent_in() {
+        use super::super::actor::Taken;
+        use super::super::actor::restored_reply;
+        use super::super::state::Queued;
+        let queued = |qid: &str, parts: &[(char, Option<u64>)], pasted: Value| Queued {
+            qid: qid.into(),
+            entry: json!({
+                "message": parts.iter().map(|(fill, paste)| {
+                    let mut part = json!({ "type": "image", "attachmentRef": reference(*fill), "sizeBytes": 7, "mimeType": "image/png" });
+                    if let Some(id) = paste { part["pasteId"] = json!(id); }
+                    part
+                }).collect::<Vec<_>>(),
+                "options": { "pastedImages": pasted },
+            }),
+            display: Value::Null,
+        };
+        let entry = |id: u64, fill: char, name: &str| json!({ "id": id, "type": "image", "attachmentRef": reference(fill), "sizeBytes": 7, "mediaType": "image/png", "filename": name });
+        let first = queued("q1", &[('b', Some(2)), ('a', Some(1))], json!({ "1": entry(1, 'a', "a.png"), "2": entry(2, 'b', "b.png") }));
+        // A 1.5.5 composer sent no paste id: the entry takes the part holding its bytes.
+        let second = queued("q2", &[('d', None), ('c', None)], json!({ "3": entry(3, 'c', "c.png"), "4": entry(4, 'd', "d.png") }));
+        let reply = restored_reply(&[Taken::of(&first), Taken::of(&second)], None);
+        let images = reply["pastedImages"].as_object().expect("images");
+        let order: Vec<(&str, &Value)> = images.iter().map(|(key, image)| (key.as_str(), &image["order"])).collect();
+        assert_eq!(order, [("1", &json!(1)), ("2", &json!(0)), ("3", &json!(3)), ("4", &json!(2))], "{reply}");
+        // Otherwise each entry stands as queued, for a client that reads no `order`.
+        let mut plain = images["1"].clone();
+        plain.as_object_mut().unwrap().shift_remove("order");
+        assert_eq!(plain, entry(1, 'a', "a.png"));
     }
 }

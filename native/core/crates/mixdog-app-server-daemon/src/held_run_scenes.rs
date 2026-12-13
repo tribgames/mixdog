@@ -130,7 +130,8 @@ impl ConnectorPermissions for Connectors {
     }
 }
 
-/// The two tools the scripts call: `github` is an outbound comment, `shell` is no outbound call.
+/// The tools the recorded scripts call: `github`, the retired agent tool they name, stands for any tool whose call is an outbound
+/// comment; `shell` and `read` are no outbound call.
 struct Named {
     spec: ToolSpec,
     kind: Option<ActionKind>,

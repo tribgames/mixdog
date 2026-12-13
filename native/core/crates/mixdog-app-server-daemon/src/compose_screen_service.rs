@@ -74,6 +74,31 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The sessions' log: a start that failed is a daemon log line (the phone only sees its screen close), the rest is `tracing`.
+/// The line leaves out the screen id, which the phone names, and logs the error as one of this PC's words.
+pub(crate) fn screen_log(event: Value) {
+    match event["type"].as_str() {
+        Some("start-failed") => {
+            let error = start_error_word(event["error"].as_str().unwrap_or_default());
+            let line = json!({ "type": "start-failed", "clientId": event["clientId"], "error": error });
+            mixdog_rt::node_stderr!("[mixdog-remote-screen] start-failed {line}");
+        }
+        _ => tracing::debug!(%event, "phone screen"),
+    }
+}
+
+/// A session's start error as a word of this PC's: a known refusal, else `other:<UTF-16 length>`.
+fn start_error_word(error: &str) -> String {
+    const DENIED: [&str; 8] = ["already-started", "unauthorized", "display-removed", "error", "user", "viewer-left", "revoked", "stopped"];
+    if let Some(reason) = error.strip_prefix("remote screen denied: ") {
+        return format!("denied:{}", DENIED.iter().find(|known| **known == reason).unwrap_or(&"other"));
+    }
+    if error == "remote screen display is too small to stream" {
+        return "display-too-small".to_owned();
+    }
+    format!("other:{}", error.encode_utf16().count())
+}
+
 pub(super) struct Parts {
     pub host: Arc<dyn HostChannel>,
     pub registry: Arc<DeviceRegistry>,
@@ -117,10 +142,7 @@ impl ScreenService {
             pc_access: Some(Arc::new(CorePcAccess { service: pc_access, admin: Arc::new(AccountAdmin::default()) })),
             pixels: Some(Arc::new(HostPixels { desktop: host, blobs, origin: Instant::now() })),
             sink: sink.clone(),
-            log: Arc::new(|event: Value| match event["type"].as_str() {
-                Some("start-failed") => tracing::warn!(%event, "a phone screen session did not start"),
-                _ => tracing::debug!(%event, "phone screen"),
-            }),
+            log: Arc::new(screen_log),
         }));
         Arc::new(Self { sources, registry, granted: Mutex::default(), stops, sink })
     }
@@ -170,7 +192,18 @@ impl PhoneScreens for ScreenService {
     }
 
     fn capture(&self, screen_id: &str) -> Result<Box<dyn MediaFrameSource>, String> {
-        self.sources.capture(screen_id).map_err(|error| format!("{error:?}"))
+        // A word for the log: the error's text can quote the phone's screen id.
+        self.sources.capture(screen_id).map_err(|error| {
+            use mixdog_core_api::domain::computer::ComputerError;
+            match error {
+                ComputerError::Unavailable { .. } => "capture unavailable",
+                ComputerError::InvalidInput { .. } => "capture refused the display",
+                ComputerError::Denied => "capture denied",
+                ComputerError::Cancelled => "capture cancelled",
+                ComputerError::Failed { .. } => "capture failed",
+            }
+            .to_owned()
+        })
     }
 
     fn attach(&self, sink: Arc<dyn ScreenSink>) {

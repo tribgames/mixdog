@@ -2,7 +2,8 @@
 //! (perceptual intent, 8 bit), and an image with CMYK inks to RGB through its profile. moxcms does the same here.
 //!
 //! A profile that cannot be read, or that does not describe the colour space of the pixels, leaves the pixels as they
-//! are: libvips catches the failed transform and goes on with the untouched image.
+//! are: libvips catches the failed transform and goes on with the untouched image. So does one beyond the limits below, which
+//! bound what a conversion allocates whatever the profile holds.
 
 use std::sync::Arc;
 
@@ -14,6 +15,25 @@ use moxcms::TransformOptions;
 
 /// Pixels converted per call, so the working copy of a very large image stays small (a multiple of 3 and of 4).
 const CHUNK_PIXELS: usize = 1 << 16;
+
+/// The copy of one chunk a conversion works through (of CMYK inks, at most four bytes a pixel).
+pub(crate) const WORKING_BYTES: u64 = CHUNK_PIXELS as u64 * 4;
+
+/// The largest colour profile read, whole or inflated: a profile beyond it is not used and the picture keeps its stored colours.
+/// Display and camera profiles are a few hundred bytes to a few kilobytes, lookup-table display and press profiles up to about
+/// 3 MB; the profile parser itself refuses 10 MB.
+pub const PROFILE_LIMIT: usize = 8 << 20;
+
+/// The most bytes of the tags a conversion parses (the colorants, tone curves, white and black points, adaptation, code points and
+/// the perceptual device-to-connection table; every text, measurement and other table is left out): beyond it the profile is not
+/// used. Its largest part is that table, at most about 1 MB in a press profile (a 17-point CMYK grid of 16-bit samples is 0.5 MB).
+pub const CONVERSION_TAGS_LIMIT: usize = 2 << 20;
+
+/// The most a conversion through a profile allocates beside the pixels, the chunk it works through and the profile handed to it:
+/// the copy of the tags it parses, what parsing them makes (each tag at most once more, a table's three curve sets and grid at
+/// most four times), the parsed table taken to floats for the transform (four bytes a sample at most), and the transform's own
+/// grids and curves.
+pub const CONVERSION_BYTES: u64 = 9 * CONVERSION_TAGS_LIMIT as u64 + (4 << 20);
 
 /// Converts 8-bit RGB (3 bytes a pixel) or RGBA (4 bytes, alpha kept) pixels from the colour space of `icc` to sRGB,
 /// in place. Anything but an RGB-space profile is left alone.
@@ -30,9 +50,66 @@ pub fn rgb_to_srgb(data: &mut [u8], has_alpha: bool, icc: &[u8]) {
     }
 }
 
+/// The tags a conversion to sRGB (perceptual, the default intent) reads of a source profile. The device-to-connection tables of
+/// the other intents, every connection-to-device table, the gamut table and the text and measurement tags are never read for it.
+const CONVERSION_TAGS: [&[u8; 4]; 14] =
+    [b"rXYZ", b"gXYZ", b"bXYZ", b"rTRC", b"gTRC", b"bTRC", b"kTRC", b"wtpt", b"lumi", b"meas", b"cicp", b"chad", b"bkpt", b"A2B0"];
+
+/// `icc` with only the tags its conversion reads ([`CONVERSION_TAGS`]; of a kind listed twice the last, which the parser keeps),
+/// each copied once into a profile allocated at its size, so that what parsing it makes is bounded by the bytes copied (a text tag
+/// whose records all name one long string is never parsed). `None` when `icc` is beyond [`PROFILE_LIMIT`], its tag table or a
+/// tag kept does not lie within it, the tags kept are beyond [`CONVERSION_TAGS_LIMIT`], or it has a table of another intent and
+/// none of the perceptual one (the parser then takes no conversion from it).
+fn conversion_profile(icc: &[u8]) -> Option<Vec<u8>> {
+    if icc.len() > PROFILE_LIMIT {
+        return None;
+    }
+    let read = |at: &[u8]| u32::from_be_bytes([at[0], at[1], at[2], at[3]]) as usize;
+    let count = read(icc.get(128..132)?);
+    let table = icc.get(132..count.checked_mul(12)?.checked_add(132)?)?;
+    let mut kept = [None; CONVERSION_TAGS.len()];
+    let mut other_intent = false;
+    for entry in table.as_chunks::<12>().0 {
+        other_intent |= matches!(&entry[..4], b"A2B1" | b"A2B2");
+        let Some(slot) = CONVERSION_TAGS.iter().position(|tag| entry[..4] == tag[..]) else { continue };
+        let (offset, size) = (read(&entry[4..8]), read(&entry[8..12]));
+        offset.checked_add(size).filter(|&end| end <= icc.len())?;
+        kept[slot] = Some((offset, size));
+    }
+    if other_intent && kept[CONVERSION_TAGS.len() - 1].is_none() {
+        return None;
+    }
+    if kept.iter().flatten().map(|&(_, size)| size).sum::<usize>() > CONVERSION_TAGS_LIMIT {
+        return None;
+    }
+    let data_at = 132 + 12 * kept.iter().flatten().count();
+    let length = data_at + kept.iter().flatten().map(|&(_, size)| size.next_multiple_of(4)).sum::<usize>();
+    let mut profile = Vec::with_capacity(length);
+    profile.extend_from_slice(&icc[..128]);
+    profile[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    profile.extend_from_slice(&(kept.iter().flatten().count() as u32).to_be_bytes());
+    let mut at = data_at;
+    for (tag, &(_, size)) in CONVERSION_TAGS.iter().zip(&kept).filter_map(|(tag, kept)| Some((tag, kept.as_ref()?))) {
+        profile.extend_from_slice(*tag);
+        profile.extend_from_slice(&(at as u32).to_be_bytes());
+        profile.extend_from_slice(&(size as u32).to_be_bytes());
+        at += size.next_multiple_of(4);
+    }
+    for &(offset, size) in kept.iter().flatten() {
+        profile.extend_from_slice(&icc[offset..offset + size]);
+        profile.resize(profile.len().next_multiple_of(4), 0);
+    }
+    Some(profile)
+}
+
+/// `icc` parsed for a conversion: only what [`conversion_profile`] keeps of it is handed to the parser.
+fn parsed(icc: &[u8]) -> Option<ColorProfile> {
+    ColorProfile::new_from_slice(&conversion_profile(icc)?).ok()
+}
+
 /// The transform from an RGB-space `icc` to sRGB; `None` when the profile cannot be read, is not RGB, or yields no transform.
 fn to_srgb(has_alpha: bool, icc: &[u8]) -> Option<Arc<Transform8BitExecutor>> {
-    let profile = ColorProfile::new_from_slice(icc).ok()?;
+    let profile = parsed(icc)?;
     if profile.color_space != DataColorSpace::Rgb {
         return None;
     }
@@ -68,7 +145,7 @@ pub(crate) struct CmykConverter {
 impl CmykConverter {
     /// `None` when `icc` is not a readable CMYK profile.
     pub(crate) fn new(icc: &[u8]) -> Option<Self> {
-        let profile = ColorProfile::new_from_slice(icc).ok()?;
+        let profile = parsed(icc)?;
         if profile.color_space != DataColorSpace::Cmyk {
             return None;
         }

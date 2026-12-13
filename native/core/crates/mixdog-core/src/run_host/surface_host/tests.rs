@@ -335,6 +335,16 @@ mod unloading {
         workflow: Arc<dyn WorkflowSurface>,
         scopes: Arc<dyn McpScopes>,
     ) -> Arc<LeadSurfaceHost> {
+        host_over(threads, prompt, workflow, scopes, Arc::new(NoHost))
+    }
+
+    fn host_over(
+        threads: Arc<dyn ThreadState>,
+        prompt: Arc<dyn PromptRebuild>,
+        workflow: Arc<dyn WorkflowSurface>,
+        scopes: Arc<dyn McpScopes>,
+        tool_host: Arc<dyn ToolSurfaceHost>,
+    ) -> Arc<LeadSurfaceHost> {
         let sources = SurfaceSources {
             mode: String::new(),
             pool: Vec::new(),
@@ -349,7 +359,7 @@ mod unloading {
             hidden_agent: Arc::new(|_| false),
             prompt,
             skills: Arc::new(NoSkills),
-            tool_host: Arc::new(NoHost),
+            tool_host,
             clock: Arc::new(Now),
             threads,
             messages: Arc::new(NoMessages),
@@ -359,6 +369,360 @@ mod unloading {
             surface_generation: SurfaceGeneration::default(),
         };
         Arc::new(LeadSurfaceHost::new(sources).expect("an empty pool is accepted"))
+    }
+
+    /// A readonly conversation cannot load `worktree` (`load_tool` refuses a destructive tool in that mode), so the prompt
+    /// it is composed with carries no worktree rule; the same conversation in full or Lead mode, which can load it, does.
+    /// Every other rule stays as it was: a readonly prompt still has the Plan section and the memory line.
+    #[tokio::test]
+    async fn a_readonly_conversations_rules_leave_out_the_worktree_tool_it_cannot_load() {
+        let plugin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let rule = "Separate-branch work goes into a managed worktree";
+        for (mode, kept) in [("readonly", false), ("full", true), ("lead", true)] {
+            let header = json!({ "toolMode": mode, "provider": "anthropic", "model": "m" }).as_object().expect("header").clone();
+            let host = host_with(Arc::new(Store(Mutex::new(header.clone()))), Arc::new(NoPrompt), Arc::new(PlainWorkflow));
+            let (request, _) = host.rebuild_request(&ThreadId::from("t"), &header).await.expect("the rebuild request");
+            let rules = crate::run_host::rules::build_shared_tool_content(
+                &mixdog_core_prompt::prompt::source_files::LiveFiles,
+                &plugin_root,
+                &request.denied,
+                request.allow.as_deref(),
+                false,
+            );
+            assert_eq!(rules.contains(rule), kept, "{mode}: {:?}", request.denied);
+            for other in ["# Plan", "Work of several steps keeps a step list with `todo`", "`memory` holds durable user preferences"] {
+                assert!(rules.contains(other), "{mode}: {other}");
+            }
+        }
+    }
+
+    /// This build's registry: `git` retired in 1.5.6, `worktree` took its managed worktrees (an agent's session holds the
+    /// worker's definition of it).
+    struct Current;
+    impl ToolSurfaceHost for Current {
+        fn bridge_tools(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn mcp_server_instructions(&self, _: Option<&str>) -> Value {
+            json!({})
+        }
+        fn defined(&self, name: &str) -> bool {
+            name != "git"
+        }
+        fn definition(&self, name: &str, agent_owned: bool) -> Option<Value> {
+            (name == "worktree").then(|| worktree_entry(agent_owned))
+        }
+    }
+
+    fn worktree_entry(agent_owned: bool) -> Value {
+        let description = if agent_owned { "List worktrees or snapshot a commit." } else { "Manage worktrees." };
+        json!({ "name": "worktree", "description": description, "inputSchema": { "type": "object" }, "annotations": { "destructiveHint": true } })
+    }
+
+    fn entry(name: &str) -> Value {
+        json!({ "name": name, "description": format!("{name}."), "inputSchema": { "type": "object" } })
+    }
+
+    /// A conversation 1.5.5 stored on a native route: `git` (as that release shipped it) eager and in its catalog and name
+    /// lists, its prompt's deferred roster rendered (`deferredToolBp2Applied`), no `worktree` anywhere.
+    fn stored_1_5_5(owner: &str) -> Header {
+        let git: Value = serde_json::from_str(include_str!("../testdata/git-tool-1.5.5.json")).expect("the 1.5.5 git definition");
+        let held = vec![entry("read"), git.clone(), entry("shell"), entry("load_tool"), entry("computer")];
+        let mut session = json!({
+            "id": "t", "owner": owner, "provider": "openai-oauth", "model": "m", "toolSpec": "full", "tools": held,
+            "messages": [{ "role": "system", "content": "rules" }, { "role": "system", "content": "skills" }],
+        });
+        let tools = crate::run_host::tool_surface::ToolSurface { host: &NoHost, clock: &Now };
+        tools.apply(&mut session, "lead", &[], &crate::run_host::tool_surface::ApplyOptions::default());
+        if !names(session.as_object().expect("session"), "tools").contains(&"git".to_owned()) {
+            session["tools"].as_array_mut().expect("tools").insert(1, git);
+        }
+        for key in ["deferredSelectedTools", "deferredCallableTools", "deferredDefaultTools"] {
+            session[key].as_array_mut().expect("names").push(json!("git"));
+        }
+        let mut header = session.as_object().expect("session").clone();
+        let messages = header.shift_remove("messages").expect("messages");
+        header.insert("bp3EnvSplit".into(), json!(true));
+        header.insert("promptBase".into(), messages[0]["content"].clone());
+        header.insert("promptStable".into(), messages[1]["content"].clone());
+        assert_eq!(header["deferredToolBp2Applied"], true, "the stored prompt carries its roster");
+        assert!(!prompt_text(&header).contains("\n- worktree"));
+        header
+    }
+
+    fn names(session: &Header, key: &str) -> Vec<String> {
+        session
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.get("name").unwrap_or(entry).as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    fn prompt_text(header: &Header) -> String {
+        SystemBlocks::from_header(header).node_messages().iter().filter_map(|message| message["content"].as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn with_change(mut header: Header, change: HeaderChange) -> Header {
+        for key in change.unset {
+            header.shift_remove(&key);
+        }
+        header.extend(change.set);
+        header
+    }
+
+    /// What the model is sent after `git` was retired: no `git` in any list or in the prompt's roster, `worktree` catalogued
+    /// and listed there (never eager), and the moved surface marked as a migration.
+    fn assert_traded(case: &str, after: &Header) {
+        for key in ["tools", "deferredToolCatalog", "deferredSelectedTools", "deferredDiscoveredTools", "deferredCallableTools", "deferredDefaultTools"] {
+            assert!(!names(after, key).iter().any(|name| name == "git"), "{case}: {key} {:?}", after.get(key));
+        }
+        assert!(!names(after, "tools").contains(&"worktree".to_owned()), "{case}: worktree is never eager");
+        assert!(names(after, "deferredToolCatalog").contains(&"worktree".to_owned()), "{case}: worktree is catalogued");
+        let prompt = prompt_text(after);
+        assert!(prompt.contains("\n- worktree") && !prompt.contains("\n- git"), "{case}: the roster the model is sent: {prompt}");
+        assert!(after.get("pendingCacheBreakIntent").is_some(), "{case}: the moved prefix is a migration");
+    }
+
+    /// An agent's conversation resumed on the route it was on keeps its exposure; the `git` its stored header holds is still
+    /// traded on that resume, before any step drops it: the prompt it is sent lists `worktree` in its place.
+    #[tokio::test]
+    async fn a_resumed_agent_conversation_on_its_route_is_sent_the_worktree_roster() {
+        let header = stored_1_5_5("agent");
+        let host = host_over(Arc::new(Store(Mutex::new(header.clone()))), Arc::new(NoPrompt), Arc::new(PlainWorkflow), Arc::new(Scopes), Arc::new(Current));
+        let surface = crate::run_host::tool_surface::ToolSurface { host: &Current, clock: &Now };
+        let resolved = json!([entry("read"), entry("shell"), entry("load_tool"), entry("computer"), worktree_entry(true)]);
+        let prepared = crate::run_host::route_surface::PreparedTools { tools: resolved, tool_spec: json!("full") };
+        let change = crate::run_host::route_surface::resumed_change(&surface, host.as_ref(), &header, &header, Some(prepared), false, false)
+            .await
+            .expect("the surface is restored");
+        assert_traded("agent resume", &with_change(header, change));
+    }
+
+    struct FailingRestore;
+    #[async_trait]
+    impl crate::run_host::route_surface::ResumedSurface for FailingRestore {
+        async fn restored(&self, _: &Header) -> Result<Header, String> {
+            Err("the workflow's tools could not be read".to_owned())
+        }
+    }
+
+    /// A resume whose tools could not be resolved (the skill listing failed) or whose surface could not be restored keeps the
+    /// stored surface, but never the retired `git`: `worktree` is offered at once. A conversation no resume repaired yet is
+    /// given `worktree` by its next cold fold.
+    #[tokio::test]
+    async fn a_resume_that_keeps_the_stored_surface_still_trades_git_and_the_cold_fold_catalogues_worktree() {
+        let surface = crate::run_host::tool_surface::ToolSurface { host: &Current, clock: &Now };
+        for owner in ["cli", "agent"] {
+            let header = stored_1_5_5(owner);
+            let resolved = json!([entry("read"), entry("shell"), entry("load_tool"), entry("computer"), worktree_entry(owner == "agent")]);
+            let prepared = crate::run_host::route_surface::PreparedTools { tools: resolved, tool_spec: json!("full") };
+            for (case, prepared) in [("tools unresolved", None), ("restore failed", Some(prepared))] {
+                let kept = crate::run_host::route_surface::resumed_change(&surface, &FailingRestore, &header, &header, prepared, false, false)
+                    .await
+                    .expect_err("the stored surface is kept");
+                let after = with_change(header.clone(), kept);
+                assert_traded(&format!("{owner} {case}"), &after);
+                let catalogued = after["deferredToolCatalog"].as_array().expect("catalog").iter().find(|tool| tool["name"] == "worktree").cloned();
+                assert_eq!(catalogued, Some(worktree_entry(owner == "agent")), "{owner} {case}: the owner's definition");
+            }
+        }
+
+        let mut header = stored_1_5_5("cli");
+        header.extend(json!({ "promptIdentity": {}, "compactionFoldPending": true }).as_object().expect("marks").clone());
+        let store = Arc::new(Store(Mutex::new(header)));
+        let host = host_over(store.clone(), Arc::new(Composed("core")), Arc::new(PlainWorkflow), Arc::new(Scopes), Arc::new(Current));
+        host.fold_compacted(&ThreadId::from("t")).await.expect("the fold").expect("a thread whose prompt is rebuilt");
+        let after = store.0.lock().expect("store").clone();
+        assert!(!names(&after, "tools").contains(&"git".to_owned()) && !names(&after, "deferredToolCatalog").contains(&"git".to_owned()), "cold fold");
+        assert!(names(&after, "deferredToolCatalog").contains(&"worktree".to_owned()), "the cold fold catalogues worktree");
+        let prompt = prompt_text(&after);
+        assert!(prompt.contains("\n- worktree") && !prompt.contains("\n- git"), "the folded roster: {prompt}");
+    }
+
+    /// This build's registry: `git` retired with `worktree` its successor, `github` retired with none (`gh` runs in the shell),
+    /// and the `shell` and `web_fetch` text rewritten to say so.
+    struct WithoutGithub;
+    impl ToolSurfaceHost for WithoutGithub {
+        fn bridge_tools(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn mcp_server_instructions(&self, _: Option<&str>) -> Value {
+            json!({})
+        }
+        fn defined(&self, name: &str) -> bool {
+            !matches!(name, "git" | "github")
+        }
+        fn definition(&self, name: &str, agent_owned: bool) -> Option<Value> {
+            match name {
+                "worktree" => Some(worktree_entry(agent_owned)),
+                "shell" | "web_fetch" => Some(current_entry(name)),
+                _ => None,
+            }
+        }
+    }
+
+    fn current_entry(name: &str) -> Value {
+        json!({ "name": name, "description": format!("{name}: use gh for GitHub."), "inputSchema": { "type": "object" } })
+    }
+
+    /// A conversation an earlier release stored holding `github` deferred: in its catalog and the prompt's roster, discovered,
+    /// loaded by a skill and still owed to the model as an added and as a removed tool (beside a server's tool that left); `shell` and `web_fetch` with that release's text; `git`
+    /// (as 1.5.5 shipped it) eager too when `with_git`; the tools of `allowed` alone when it names a headless allowlist.
+    fn stored_with_github(owner: &str, with_git: bool, allowed: Option<&[&str]>) -> Header {
+        let git: Value = serde_json::from_str(include_str!("../testdata/git-tool-1.5.5.json")).expect("the 1.5.5 git definition");
+        let github = json!({ "name": "github", "description": "GitHub repositories, issues and pull requests.", "inputSchema": { "type": "object" } });
+        let mut held = vec![entry("read"), entry("shell"), entry("load_tool"), entry("computer"), entry("web_fetch"), github.clone()];
+        if with_git {
+            held.push(git.clone());
+        }
+        held.retain(|tool| allowed.is_none_or(|allowed| allowed.contains(&tool["name"].as_str().expect("name"))));
+        let mut session = json!({
+            "id": "t", "owner": owner, "provider": "openai-oauth", "model": "m", "toolSpec": "full", "tools": held,
+            "messages": [{ "role": "system", "content": "rules" }, { "role": "system", "content": "skills" }],
+        });
+        if let Some(allowed) = allowed {
+            session["schemaAllowedTools"] = json!(allowed);
+            session["toolProfile"] = json!("headless");
+        }
+        let tools = crate::run_host::tool_surface::ToolSurface { host: &NoHost, clock: &Now };
+        tools.apply(&mut session, "lead", &[], &crate::run_host::tool_surface::ApplyOptions::default());
+        if with_git && !names(session.as_object().expect("session"), "tools").contains(&"git".to_owned()) {
+            session["tools"].as_array_mut().expect("tools").insert(1, git);
+        }
+        session["deferredDiscoveredTools"].as_array_mut().expect("names").push(json!("github"));
+        session["skillLoadedTools"] = json!(["github"]);
+        session["pendingDeferredToolDelta"] = json!({ "revision": 2, "added": [github], "removed": ["github", "mcp__srv__gone"] });
+        let mut header = session.as_object().expect("session").clone();
+        let messages = header.shift_remove("messages").expect("messages");
+        header.insert("bp3EnvSplit".into(), json!(true));
+        header.insert("promptBase".into(), messages[0]["content"].clone());
+        header.insert("promptStable".into(), messages[1]["content"].clone());
+        assert!(prompt_text(&header).contains("\n- github"), "the stored roster lists github");
+        assert!(names(&header, "deferredToolCatalog").contains(&"github".to_owned()));
+        header
+    }
+
+    /// What the model is sent once `github` is retired: no `github` (nor `git`) in any list, the owed delta or the prompt's
+    /// roster, the stored `shell` and `web_fetch` text refreshed, and the moved surface marked as a migration.
+    fn assert_github_gone(case: &str, after: &Header) {
+        for key in [
+            "tools",
+            "deferredToolCatalog",
+            "deferredLateToolCatalog",
+            "deferredSelectedTools",
+            "deferredDiscoveredTools",
+            "deferredCallableTools",
+            "deferredDefaultTools",
+            "deferredAnnouncedTools",
+            "nativeDeferredDiscovery",
+            "skillLoadedTools",
+            "schemaAllowedTools",
+        ] {
+            assert!(!names(after, key).iter().any(|name| name == "github" || name == "git"), "{case}: {key} {:?}", after.get(key));
+        }
+        assert!(!after.get("pendingDeferredToolDelta").is_some_and(|delta| delta.to_string().contains("github")), "{case}: the owed delta");
+        let prompt = prompt_text(after);
+        assert!(!prompt.contains("\n- git"), "{case}: the roster the model is sent: {prompt}");
+        for key in ["tools", "deferredToolCatalog", "deferredLateToolCatalog"] {
+            for tool in after.get(key).and_then(Value::as_array).into_iter().flatten() {
+                if let Some(name @ ("shell" | "web_fetch")) = tool["name"].as_str() {
+                    assert_eq!(tool["description"], current_entry(name)["description"], "{case}: {key} {name}");
+                }
+            }
+        }
+        assert!(after.get("pendingCacheBreakIntent").is_some(), "{case}: the moved prefix is a migration");
+    }
+
+    /// A conversation that held `github`, with or without `git`, of a Lead or an agent, loses it on the resume on its own route
+    /// (which keeps any other retired definition for the cold fold), and when the resume could not resolve its tools or restore
+    /// its surface: the retired tool leaves at once, nothing takes its place, and `worktree` comes only where `git` was.
+    #[tokio::test]
+    async fn a_resumed_conversation_that_held_github_loses_it_on_every_resume_path() {
+        let surface = crate::run_host::tool_surface::ToolSurface { host: &WithoutGithub, clock: &Now };
+        for owner in ["cli", "agent"] {
+            for with_git in [false, true] {
+                let header = stored_with_github(owner, with_git, None);
+                assert!(surface.retires_at_once(&Value::Object(header.clone())), "{owner} git={with_git}");
+                let store = Arc::new(Store(Mutex::new(header.clone())));
+                let host = host_over(store, Arc::new(NoPrompt), Arc::new(PlainWorkflow), Arc::new(Scopes), Arc::new(WithoutGithub));
+                let resolved = || {
+                    let mut tools = vec![entry("read"), current_entry("shell"), entry("load_tool"), entry("computer"), current_entry("web_fetch")];
+                    tools.push(worktree_entry(owner == "agent"));
+                    crate::run_host::route_surface::PreparedTools { tools: Value::Array(tools), tool_spec: json!("full") }
+                };
+                let restored = crate::run_host::route_surface::resumed_change(&surface, host.as_ref(), &header, &header, Some(resolved()), false, false)
+                    .await
+                    .expect("the surface is restored");
+                let failed = [("tools unresolved", None), ("restore failed", Some(resolved()))];
+                let mut cases = vec![("resumed".to_owned(), with_change(header.clone(), restored))];
+                for (case, prepared) in failed {
+                    let kept = crate::run_host::route_surface::resumed_change(&surface, &FailingRestore, &header, &header, prepared, false, false)
+                        .await
+                        .expect_err("the stored surface is kept");
+                    cases.push((case.to_owned(), with_change(header.clone(), kept)));
+                }
+                let mut stored: Vec<String> = names(&header, "deferredToolCatalog").into_iter().filter(|name| name != "github" && name != "git").collect();
+                if with_git {
+                    stored.push("worktree".to_owned());
+                }
+                stored.sort();
+                for (case, after) in cases {
+                    let case = format!("{owner} git={with_git} {case}");
+                    assert_github_gone(&case, &after);
+                    assert_eq!(after["pendingDeferredToolDelta"]["removed"], json!(["mcp__srv__gone"]), "{case}: a server's tool is still announced gone");
+                    assert!(names(&after, "tools").contains(&"shell".to_owned()), "{case}: the shell stays");
+                    assert!(!with_git || names(&after, "deferredToolCatalog").contains(&"worktree".to_owned()), "{case}: git's successor");
+                    if !case.ends_with("resumed") {
+                        // The stored surface less the retired tools: nothing takes `github`'s place.
+                        let mut catalog = names(&after, "deferredToolCatalog");
+                        catalog.sort();
+                        assert_eq!(catalog, stored, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An allowlist that named `github` loses that entry and gains no `shell`; one that named only `github` is left an empty
+    /// list, which allows nothing (never every tool); a denial of `github` stays, harmless.
+    #[tokio::test]
+    async fn an_allowlist_that_named_github_loses_it_and_gains_nothing() {
+        let surface = crate::run_host::tool_surface::ToolSurface { host: &WithoutGithub, clock: &Now };
+        for (allowed, kept) in [(&["read", "github"][..], &["read"][..]), (&["github"][..], &[][..])] {
+            let header = stored_with_github("cli", false, Some(allowed));
+            let carried = crate::run_host::route_surface::carried_allowance(&surface, &header);
+            let store = Arc::new(Store(Mutex::new(header.clone())));
+            let host = host_over(store, Arc::new(NoPrompt), Arc::new(PlainWorkflow), Arc::new(Scopes), Arc::new(WithoutGithub));
+            let resolved: Vec<Value> = kept.iter().map(|name| entry(name)).collect();
+            let prepared = crate::run_host::route_surface::PreparedTools { tools: Value::Array(resolved), tool_spec: json!("full") };
+            let change = crate::run_host::route_surface::resumed_change(&surface, host.as_ref(), &header, &carried, Some(prepared), false, false)
+                .await
+                .expect("the surface is restored");
+            let after = with_change(header.clone(), change);
+            let case = format!("{allowed:?}");
+            assert_github_gone(&case, &after);
+            assert_eq!(after["schemaAllowedTools"], json!(kept), "{case}: still a list");
+            assert!(!surface.pool_tool_names(&Value::Object(after.clone())).contains(&"shell".to_owned()), "{case}");
+            let policy = mixdog_tools::policy::SessionSurface::from_header(&after, Vec::new());
+            for refused in ["shell", "github", "web_fetch"] {
+                let denial = policy.refusal(refused, None).unwrap_or_else(|| panic!("{case}: {refused} is refused"));
+                assert_eq!(denial.code, mixdog_core_api::domain::tool::ToolErrorCode::DeniedByPolicy { rule: "schema-allowlist".into() }, "{case}: {refused}");
+            }
+        }
+
+        let mut header = stored_with_github("cli", false, None);
+        header.insert("disallowedTools".into(), json!(["github"]));
+        let store = Arc::new(Store(Mutex::new(header.clone())));
+        let host = host_over(store, Arc::new(NoPrompt), Arc::new(PlainWorkflow), Arc::new(Scopes), Arc::new(WithoutGithub));
+        let prepared = crate::run_host::route_surface::PreparedTools { tools: json!([entry("read"), current_entry("shell")]), tool_spec: json!("full") };
+        let change = crate::run_host::route_surface::resumed_change(&surface, host.as_ref(), &header, &header, Some(prepared), false, false)
+            .await
+            .expect("the surface is restored");
+        let after = with_change(header, change);
+        assert_eq!(after["disallowedTools"], json!(["github"]), "the denial stays");
+        assert!(names(&after, "tools").contains(&"shell".to_owned()), "and denies nothing else");
     }
 
     fn held(host: &LeadSurfaceHost, thread: &ThreadId) -> (bool, bool) {

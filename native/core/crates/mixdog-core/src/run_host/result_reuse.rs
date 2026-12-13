@@ -1208,6 +1208,11 @@ impl ResultReuse for ToolResultReuse {
     fn after_compaction(&self) {
         self.reset_after_compaction();
     }
+    fn results_cut(&self, response: u64, calls: &[String]) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.withhold_results(&self.session_id, response, calls);
+        }
+    }
 }
 
 #[async_trait::async_trait]

@@ -249,13 +249,15 @@ impl ScreenLive {
 
     /// The host's source for a client's screen signal: the session of `screen_id` for its owner, one made for the owner's `ready`.
     pub(crate) fn source(&self, screen_id: &str, connection: ConnectionId, ready: bool) -> Option<Arc<dyn VideoSource>> {
-        let viewer = self.core.screens.resolve(screen_id, connection, ready)?;
+        let page = ScreenPage { viewer: self.core.screens.resolve(screen_id, connection, ready)? };
+        // The host opens the track from this geometry in the same turn, before the session's geometry event can be applied.
+        let size = page.page().1.as_ref().map(locked_size);
         let mut feeds = lock(&self.core.feeds);
         let feed = feeds.entry(format!("{KEY_PREFIX}{screen_id}")).or_default();
-        if feed.viewer.as_ref().is_none_or(|active| active.id() != viewer.id()) {
-            *feed = Feed { viewer: Some(viewer.clone()), ..Feed::default() };
+        if feed.viewer.as_ref().is_none_or(|active| active.id() != page.viewer.id()) {
+            *feed = Feed { size, viewer: Some(page.viewer.clone()), ..Feed::default() };
         }
-        Some(Arc::new(ScreenPage { viewer }))
+        Some(Arc::new(page))
     }
 
     /// The source every connection of the screen `key` encodes, made by the first one. `Err` is a detail for the log.
@@ -289,13 +291,17 @@ impl Drop for ScreenLive {
     }
 }
 
+/// The locked geometry's pixel size.
+fn locked_size(geometry: &Geometry) -> LockedSize {
+    LockedSize { width: geometry.pixel_width as u32, height: geometry.pixel_height as u32 }
+}
+
 impl Core {
     fn apply(&self, op: Op) {
         match op {
             Op::Geometry(key, Some(value)) => match Geometry::parse(&value) {
                 Ok(geometry) => {
-                    let size = LockedSize { width: geometry.pixel_width as u32, height: geometry.pixel_height as u32 };
-                    lock(&self.feeds).entry(key.clone()).or_default().size = Some(size);
+                    lock(&self.feeds).entry(key.clone()).or_default().size = Some(locked_size(&geometry));
                     self.host.geometry_changed(&key, Some(&geometry));
                 }
                 Err(error) => tracing::warn!(error, key, "a screen's geometry was refused"),

@@ -1,6 +1,8 @@
 //! The environment of a model shell: the daemon's environment minus loader,
-//! agent-socket, credential and host-identity variables, a UTF-8 locale, the session scratch
-//! directory as TEMP, and the skill launcher directory first on PATH.
+//! credential and host-identity variables, a UTF-8 locale, git kept non-interactive, the
+//! session scratch directory as TEMP, and the skill launcher directory first on PATH. The SSH
+//! agent and GnuPG variables stay, as they did for the old git tool, so pushes over an agent's
+//! key and signed commits work.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,7 +13,7 @@ use regex::Regex;
 use sha2::Digest;
 use sha2::Sha256;
 
-const LOADER_VARS: [&str; 20] = [
+const LOADER_VARS: [&str; 17] = [
     "NODE_OPTIONS",
     "NODE_PATH",
     "LD_PRELOAD",
@@ -29,9 +31,6 @@ const LOADER_VARS: [&str; 20] = [
     "PROMPT_COMMAND",
     "BASHOPTS",
     "IFS",
-    "SSH_AUTH_SOCK",
-    "GPG_AGENT_INFO",
-    "GNUPGHOME",
 ];
 
 const SECRET_EXACT: [&str; 17] = [
@@ -101,11 +100,58 @@ pub struct ShellEnv<'a> {
     pub skill_launcher_dir: Option<&'a Path>,
 }
 
+/// Git never waits for a person: no pager, no editor (a commit without `-m` aborts on its empty
+/// message, a `rebase -i` keeps its todo list), no terminal credential prompt and no Git Credential
+/// Manager window. They are set for every command, so git a script starts gets them too.
+const NON_INTERACTIVE_GIT: [(&str, &str); 5] =
+    [("GIT_TERMINAL_PROMPT", "0"), ("GIT_PAGER", "cat"), ("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true"), ("GCM_INTERACTIVE", "never")];
+
+/// Config every command's git reads: paths printed as they are, not octal-escaped.
+const GIT_CONFIG: (&str, &str) = ("core.quotepath", "false");
+
+/// `GIT_CONFIG_COUNT` as git reads it (`strtoul`, base 10, nothing after the digits); `None` when
+/// it is not a number.
+fn git_config_count(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    let digits = text.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse().unwrap_or(u64::MAX))
+}
+
+/// `GIT_CONFIG` appended after the indexed config entries `vars` carries; without a count it takes slot 0.
+/// A count git rejects (not a number, a missing pair, too many entries) is left as inherited.
+fn git_config_env(vars: &[(String, String)], windows: bool) -> Vec<(String, String)> {
+    let find = |name: &str| vars.iter().find(|(k, _)| if windows { k.eq_ignore_ascii_case(name) } else { k == name });
+    let spelled = |name: String| find(&name).map_or(name, |(k, _)| k.clone());
+    let at = match find("GIT_CONFIG_COUNT").map(|(_, count)| git_config_count(count)) {
+        None => 0,
+        Some(Some(count))
+            if count <= i32::MAX as u64
+                && (0..count).all(|i| find(&format!("GIT_CONFIG_KEY_{i}")).is_some() && find(&format!("GIT_CONFIG_VALUE_{i}")).is_some()) =>
+        {
+            count
+        }
+        Some(_) => return Vec::new(),
+    };
+    vec![
+        (spelled("GIT_CONFIG_COUNT".to_owned()), (at + 1).to_string()),
+        (spelled(format!("GIT_CONFIG_KEY_{at}")), GIT_CONFIG.0.to_owned()),
+        (spelled(format!("GIT_CONFIG_VALUE_{at}")), GIT_CONFIG.1.to_owned()),
+    ]
+}
+
 /// The `EnvSpec` of one shell run over the daemon's variables `vars`.
 pub fn shell_env(vars: &[(String, String)], shell: &ShellEnv<'_>) -> EnvSpec {
     let has = |name: &str| vars.iter().any(|(k, _)| k == name);
     let mut set =
         vec![("LANG".to_owned(), "C.UTF-8".to_owned()), ("LC_ALL".to_owned(), "C.UTF-8".to_owned()), ("MIXDOG_SESSION_CWD".to_owned(), shell.cwd.to_owned())];
+    set.extend(NON_INTERACTIVE_GIT.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    set.extend(git_config_env(vars, shell.windows));
     if shell.windows {
         if !has("PYTHONUTF8") {
             set.push(("PYTHONUTF8".into(), "1".into()));
@@ -148,7 +194,6 @@ mod tests {
             "LD_PRELOAD",
             "LD_AUDIT",
             "DYLD_FRAMEWORK_PATH",
-            "SSH_AUTH_SOCK",
             "IFS",
             "OPENAI_API_KEY",
             "FOO_API_KEY",
@@ -174,6 +219,9 @@ mod tests {
             "GITHUB_WORKSPACE",
             "NPM_CONFIG_CACHE",
             "GPG_KEY",
+            "SSH_AUTH_SOCK",
+            "GPG_AGENT_INFO",
+            "GNUPGHOME",
             "NEXT_PUBLIC_API_KEY",
             "VITE_FIREBASE_API_KEY",
             "PUBLIC_TOKEN",
@@ -199,6 +247,67 @@ mod tests {
         assert_eq!(get("PYTHONUTF8"), Some("1"));
         assert_eq!(get("Path"), Some("C:\\launch;C:\\a;C:\\b"));
         assert_eq!(get("TMPDIR"), Some("C:\\s"));
+    }
+
+    /// Git never waits for a person in any command: no pager, editor, terminal prompt or credential window.
+    #[test]
+    fn every_command_keeps_git_non_interactive() {
+        let env = shell_env(
+            &vars(&[("GIT_PAGER", "less"), ("GIT_EDITOR", "vim")]),
+            &ShellEnv { cwd: "/w", windows: false, scratch_dir: None, skill_launcher_dir: None },
+        );
+        let get = |name: &str| env.set.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        for (name, value) in
+            [("GIT_TERMINAL_PROMPT", "0"), ("GIT_PAGER", "cat"), ("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true"), ("GCM_INTERACTIVE", "never")]
+        {
+            assert_eq!(get(name), Some(value), "{name}");
+        }
+    }
+
+    fn git_env(pairs: &[(&str, &str)], windows: bool) -> EnvSpec {
+        shell_env(&vars(pairs), &ShellEnv { cwd: "/w", windows, scratch_dir: None, skill_launcher_dir: None })
+    }
+
+    fn config_set(env: &EnvSpec) -> Vec<(&str, &str)> {
+        env.set.iter().filter(|(k, _)| k.to_ascii_uppercase().starts_with("GIT_CONFIG_")).map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    /// Git prints paths unescaped in every command. Every inherited indexed config entry stays as it
+    /// is and the new one follows it; only an absent count puts it in slot 0, and a count git already
+    /// rejects is left alone.
+    #[test]
+    fn every_command_gives_git_unquoted_paths_after_inherited_config() {
+        let fresh = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.quotepath"), ("GIT_CONFIG_VALUE_0", "false")];
+        assert_eq!(config_set(&git_env(&[], false)), fresh);
+
+        let two = [("GIT_CONFIG_KEY_0", "user.name"), ("GIT_CONFIG_VALUE_0", "a"), ("GIT_CONFIG_KEY_1", "core.autocrlf"), ("GIT_CONFIG_VALUE_1", "true")];
+        let appended = [("GIT_CONFIG_COUNT", "3"), ("GIT_CONFIG_KEY_2", "core.quotepath"), ("GIT_CONFIG_VALUE_2", "false")];
+        for count in ["2", " 2", "\t+2"] {
+            let env = git_env(&[&[("GIT_CONFIG_COUNT", count)][..], &two[..]].concat(), false);
+            assert_eq!(config_set(&env), appended, "{count:?}");
+        }
+
+        for count in ["x", "2 ", "-1"] {
+            let env = git_env(&[("GIT_CONFIG_COUNT", count), ("GIT_CONFIG_KEY_3", "user.name"), ("GIT_CONFIG_VALUE_3", "a")], false);
+            assert_eq!(config_set(&env), Vec::<(&str, &str)>::new(), "{count:?}");
+        }
+
+        for count in ["3", "99999999999999999999"] {
+            assert_eq!(config_set(&git_env(&[&[("GIT_CONFIG_COUNT", count)][..], &two[..]].concat(), false)), Vec::<(&str, &str)>::new(), "{count:?}");
+        }
+
+        let env = git_env(&[("git_config_count", "1"), ("Git_Config_Key_0", "user.name"), ("GIT_CONFIG_VALUE_0", "a")], true);
+        assert_eq!(config_set(&env), [("git_config_count", "2"), ("GIT_CONFIG_KEY_1", "core.quotepath"), ("GIT_CONFIG_VALUE_1", "false")]);
+    }
+
+    /// Every command reaches the SSH agent and GnuPG, as the old git tool's git did; the rest of the scrub stands.
+    #[test]
+    fn every_command_keeps_the_agent_and_signing_variables() {
+        let env = shell_env(
+            &vars(&[("SSH_AUTH_SOCK", "/s"), ("GNUPGHOME", "/g"), ("GPG_AGENT_INFO", "i"), ("LD_PRELOAD", "x")]),
+            &ShellEnv { cwd: "/w", windows: false, scratch_dir: None, skill_launcher_dir: None },
+        );
+        assert_eq!(env.remove, ["LD_PRELOAD"]);
     }
 
     #[test]

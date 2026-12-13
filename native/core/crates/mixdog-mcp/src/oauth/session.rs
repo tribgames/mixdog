@@ -5,7 +5,6 @@
 //! serialize its changes and invalidate cached copies by generation without polling the disk.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -190,6 +189,60 @@ impl Credential {
     }
 }
 
+#[derive(Default)]
+struct Held {
+    current: Vec<String>,
+    /// Tokens no longer current, each with the epoch at which it stopped being current.
+    retired: Vec<(String, u64)>,
+    /// Moves on each time the current tokens change.
+    epoch: u64,
+    /// How many live holds were taken at each epoch.
+    holds: std::collections::BTreeMap<u64, usize>,
+}
+
+impl Held {
+    fn replace(&mut self, current: Vec<String>) {
+        if current == self.current {
+            return;
+        }
+        self.epoch += 1;
+        let epoch = self.epoch;
+        for old in std::mem::replace(&mut self.current, current) {
+            if !self.current.contains(&old) {
+                self.retired.retain(|(token, _)| *token != old);
+                self.retired.push((old, epoch));
+            }
+        }
+        self.prune();
+    }
+
+    /// A retired token is kept only while a hold taken before it retired lives: no other request can carry it.
+    fn prune(&mut self) {
+        let oldest = self.holds.keys().next().copied();
+        let current = &self.current;
+        self.retired.retain(|(token, retired_at)| oldest.is_some_and(|taken| taken < *retired_at) && !current.contains(token));
+    }
+}
+
+/// A request's hold on the tokens it may see echoed ([`McpOAuth::hold_secrets`]).
+pub struct SecretsHeld {
+    held: Arc<Mutex<Held>>,
+    taken: u64,
+}
+
+impl Drop for SecretsHeld {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = held.holds.get_mut(&self.taken) {
+            *count -= 1;
+            if *count == 0 {
+                held.holds.remove(&self.taken);
+            }
+        }
+        held.prune();
+    }
+}
+
 /// A holder can read or mutate its cache only on the credential's shared lane.
 struct CacheGuard<'a> {
     owner: &'a Mutex<Cache>,
@@ -226,8 +279,9 @@ pub struct McpOAuth {
     secret_account: String,
     credential: Arc<Credential>,
     cache: Mutex<Cache>,
-    /// Every token this connection held: an error echoing one stays scrubbed after a refresh.
-    held: Mutex<HashSet<String>>,
+    /// The tokens an answer may echo: the current ones, and a retired one while a request that may have carried it is
+    /// in flight.
+    held: Arc<Mutex<Held>>,
     active_login: Mutex<Option<CancellationToken>>,
     /// The explicit version committed by a switch and the entry it replaced.
     switched_from: Mutex<Option<(u64, Option<Entry>)>>,
@@ -301,7 +355,7 @@ impl McpOAuth {
             protocol: Protocol::new()?,
             files: MarkerFiles::new(env.plugin_data.clone(), env.io),
             cache: Mutex::new(Cache::default()),
-            held: Mutex::new(HashSet::new()),
+            held: Arc::default(),
             active_login: Mutex::new(None),
             switched_from: Mutex::new(None),
             refusal: Mutex::new(None),
@@ -328,9 +382,20 @@ impl McpOAuth {
         LoginInProgress::of(&self.credential)
     }
 
-    /// Every token this connection held, for scrubbing errors and results.
+    /// The tokens to scrub from errors and results now: the current ones, and those retired while a
+    /// [`hold_secrets`](Self::hold_secrets) taken before still lives.
     pub fn secrets(&self) -> Vec<String> {
-        self.held.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.current.iter().chain(held.retired.iter().map(|(token, _)| token)).cloned().collect()
+    }
+
+    /// Keeps every token current from now on among [`secrets`](Self::secrets) until the hold drops: a request in flight
+    /// may be answered with the token it was sent with after a rotation.
+    pub fn hold_secrets(&self) -> SecretsHeld {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = held.epoch;
+        *held.holds.entry(taken).or_default() += 1;
+        SecretsHeld { held: Arc::clone(&self.held), taken }
     }
 
     /// Whether tokens are stored, without a keychain read.
@@ -353,14 +418,11 @@ impl McpOAuth {
         self.files.identity(&self.account).await
     }
 
+    /// `entry`'s tokens are the current ones from now (none without an entry).
     fn hold(&self, entry: Option<&Entry>) {
-        let Some(tokens) = entry.and_then(|e| e.tokens.as_ref()) else { return };
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        for key in ["access_token", "refresh_token"] {
-            if let Some(token) = tokens.get(key).and_then(Value::as_str) {
-                held.insert(token.to_owned());
-            }
-        }
+        let tokens = entry.and_then(|e| e.tokens.as_ref());
+        let current = ["access_token", "refresh_token"].iter().filter_map(|key| tokens?.get(*key)?.as_str().map(str::to_owned)).collect();
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).replace(current);
     }
 
     /// Checks the cache out for exclusive use across awaits; it is put back when the guard drops.
@@ -480,6 +542,7 @@ impl McpOAuth {
             tracing::warn!(%error, "MCP OAuth credential was erased but its status markers could not be updated");
         }
         *self.credential.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(CredentialStatus::of(None));
+        self.hold(None);
         cache.entry = None;
         cache.elsewhere = None;
         cache.generation = Some(previous.wrapping_add(1));
@@ -595,6 +658,11 @@ impl McpOAuth {
         Ok(revoked)
     }
 
+    /// Forgets the sign-in an account switch replaced: the new one connected, so nothing will put the old one back.
+    pub fn keep_switch(&self) {
+        self.switched_from.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     /// Restores the sign-in an account switch replaced (the new one failed to connect).
     pub async fn rollback_switch(&self) -> Result<(), OAuthError> {
         let mut cache = self.lock_cache().await;
@@ -695,6 +763,14 @@ impl Authorizer for McpOAuth {
     /// The endpoint answered: whatever it refused before no longer stands.
     fn answered(&self, _sent: Option<&str>) {
         self.refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    fn secrets(&self) -> Vec<String> {
+        McpOAuth::secrets(self)
+    }
+
+    fn hold_secrets(&self) -> Option<crate::transport::SecretHold> {
+        Some(Box::new(McpOAuth::hold_secrets(self)))
     }
 }
 

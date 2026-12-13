@@ -1071,10 +1071,17 @@ impl std::fmt::Debug for PgCluster {
     }
 }
 
-/// The jobs of the servers this core started (Windows): kill-on-close, held until the process ends, so no PostgreSQL this core started
-/// outlives it. A server that was stopped leaves an empty job behind, which costs a handle.
+/// The jobs of the servers this core started (Windows): kill-on-close, held while anything runs in them, so no PostgreSQL this core
+/// started outlives it. A job is let go of once the server and every child it started have exited ([`release_stopped_servers`]); a
+/// start still live or unresolved keeps its job.
 #[cfg(windows)]
 static OWNED_SERVERS: std::sync::Mutex<Vec<mixdog_exthost::Containment>> = std::sync::Mutex::new(Vec::new());
+
+/// Lets go of the jobs whose processes have all exited: closing an empty job ends nothing.
+fn release_stopped_servers() {
+    #[cfg(windows)]
+    OWNED_SERVERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|job| !job.emptied());
+}
 
 /// `pg_ctl start`'s outcome while it is being waited for: it is not waited for to exit (Node
 /// spawns it and polls readiness), so this only reports an exit that came before readiness.
@@ -1123,7 +1130,10 @@ fn spawn_start(runtime: &PgRuntime, profile: &Path, args: &[String]) -> Result<(
     SPAWNED_START.with(|pid| pid.set(child.id()));
     #[cfg(windows)]
     match mixdog_exthost::Containment::attach(&child) {
-        Ok(job) => OWNED_SERVERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(job),
+        Ok(job) => {
+            release_stopped_servers();
+            OWNED_SERVERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(job);
+        }
         Err(error) => {
             // A child left suspended would never start: it is ended, and the start fails with the reason.
             let _ = child.start_kill();
@@ -2118,6 +2128,7 @@ pub(crate) async fn await_exit(pid: u32, until: tokio::time::Instant) -> bool {
     const POLL: Duration = Duration::from_millis(50);
     loop {
         if !mixdog_statefile::process_exists(pid) {
+            release_stopped_servers();
             return true;
         }
         if tokio::time::Instant::now() >= until {

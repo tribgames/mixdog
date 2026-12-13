@@ -1177,6 +1177,25 @@ impl SessionHandle {
         Ok(Some((stored, previous)))
     }
 
+    /// The turns of every stored row a rewind to `stored` removes, older than the rows in view included, each once.
+    pub(crate) async fn rewound_turns(&self, stored: &super::seams::StoredRewind, cancel: &mixdog_rt::CancellationToken) -> Result<Vec<String>, CoreError> {
+        let deps = &self.deps;
+        let (store, thread, iid) = (deps.store.clone(), self.id.clone(), stored.target.iid.clone());
+        let read = mixdog_core_base::support::on_lane_wait(deps.lanes.io, cancel, move |lane| store.undo_history(lane, &thread, &iid)).await??;
+        let super::seams::StoredUndoTarget::Found { row, suffix, .. } = read.target else { return Err(super::actor::history_conflict()) };
+        // Both reads name the same cut of the same history, or the history moved between them.
+        if read.history_rev != stored.rev || row.level != stored.target.level || row.ordinal != stored.target.ordinal {
+            return Err(super::actor::history_conflict());
+        }
+        let mut turns: Vec<String> = Vec::new();
+        for turn in suffix.iter().filter_map(|row| row.record.turn.as_ref()) {
+            if !turns.iter().any(|seen| seen == turn.as_str()) {
+                turns.push(turn.as_str().to_owned());
+            }
+        }
+        Ok(turns)
+    }
+
     /// `thread/rewindTargets/list`: the prompts a rewind can name, newest first, from the stored history.
     pub(crate) async fn rewind_targets_list(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
         let p: ThreadRewindTargetsListParams = serde_json::from_value(req.params.clone()).map_err(|_| invalid("params", "ThreadRewindTargetsListParams"))?;

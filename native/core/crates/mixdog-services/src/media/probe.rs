@@ -258,6 +258,12 @@ impl FileAccountProbe {
             .unwrap_or_else(|| self.parts.data_dir.join(legacy))
     }
 
+    /// Whether a pooled account's credential file is still there: an account removed from the pool has none.
+    pub(super) async fn credentials_kept(&self, file: &Path) -> bool {
+        let path = file.to_owned();
+        on_lane(self.parts.lane, move || read_content(&path)).await.ok().and_then(Result::ok).flatten().is_some()
+    }
+
     /// The three OAuth probes: `present` when the token document is usable right now.
     async fn oauth_present(&self, provider: &str, account: Option<&Path>) -> bool {
         if self.remote_client() || (provider == "antigravity-oauth" && !self.parts.settings.developer_enabled(provider)) {

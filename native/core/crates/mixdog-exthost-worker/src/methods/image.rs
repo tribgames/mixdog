@@ -1,4 +1,4 @@
-//! `image.probe`, `image.jpeg` and `image.validate` (`src/ext-host/image.mjs`). The image arrives base64, as a message part
+//! `image.probe`, `image.jpeg`, `image.thumbnail` and `image.validate` (`src/ext-host/image.mjs`). The image arrives base64, as a message part
 //! carries it; nothing on disk is touched. An answer is `{ok}` or `{error: 'invalid' | 'environment'}`: the decoder rejected
 //! the bytes, or the machine failed (only the first judges the image). `image.resize` answers the read tool's and the
 //! composer's resize, `image.still` the media store's WebP rendition.
@@ -24,6 +24,7 @@ use crate::registry::Registry;
 pub(super) fn register(registry: &mut Registry) {
     registry.register_blocking("image.probe", probe);
     registry.register_blocking("image.jpeg", jpeg);
+    registry.register_blocking("image.thumbnail", thumbnail);
     registry.register_blocking("image.validate", validate);
     registry.register_blocking("image.resize", resize);
     registry.register_blocking("image.still", still);
@@ -120,6 +121,25 @@ fn jpeg(ctx: CallCtx) -> HandlerResult {
     }
     match mixdog_imaging::encode_tool_image_jpeg(&bytes, width, height, allow_enlargement, quality) {
         Ok(encoded) => Ok(Outcome::value(json!({"ok": {"data": STANDARD.encode(&encoded.data), "width": encoded.width, "height": encoded.height}}))),
+        Err(error) => failure(&error),
+    }
+}
+
+/// An attachment's thumbnail (`mixdog_imaging::encode_attachment_thumbnail`): `ok` is the JPEG with its size, or null for a
+/// picture whose headers declare more than the thumbnail decode may hold (nothing of it was decoded).
+fn thumbnail(ctx: CallCtx) -> HandlerResult {
+    let params = &ctx.params;
+    let (Ok(side), Ok(quality)) = (u32::try_from(integer(params, "side")?), u8::try_from(integer(params, "quality")?)) else {
+        return Ok(Outcome::value(json!({"error": "invalid"})));
+    };
+    if side == 0 || !(1..=100).contains(&quality) {
+        return Ok(Outcome::value(json!({"error": "invalid"})));
+    }
+    let bytes = node_base64(base64_param(params)?);
+    not_cancelled(&ctx)?;
+    match mixdog_imaging::encode_attachment_thumbnail(&bytes, side, quality) {
+        Ok(encoded) => Ok(Outcome::value(json!({"ok": {"data": STANDARD.encode(&encoded.data), "width": encoded.width, "height": encoded.height}}))),
+        Err(error) if error.sentence() == mixdog_imaging::error::PIXEL_LIMIT => Ok(Outcome::value(json!({"ok": null}))),
         Err(error) => failure(&error),
     }
 }

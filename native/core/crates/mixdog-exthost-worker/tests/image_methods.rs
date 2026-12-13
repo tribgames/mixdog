@@ -139,6 +139,20 @@ async fn image_jpeg_fits_the_box_and_enlarges_only_when_allowed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_thumbnail_scales_a_picture_and_answers_null_for_one_declared_beyond_the_bound() {
+    let pool = pool();
+    let thumbnail = |bytes: &[u8]| json!({"data": b64(bytes), "side": 320, "quality": 82});
+    let scaled = ask(&pool, "image.thumbnail", thumbnail(&flat_png(640, 480, [20, 200, 20]))).await.unwrap();
+    assert_eq!((scaled["ok"]["width"].as_u64(), scaled["ok"]["height"].as_u64()), (Some(320), Some(240)));
+    // A GIF of 34 bytes whose screen says 16383x16383: nothing of it is decoded.
+    let mut bomb = b"GIF89a".to_vec();
+    bomb.extend([0xff, 0x3f, 0xff, 0x3f, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+    assert_eq!(ask(&pool, "image.thumbnail", thumbnail(&bomb)).await.unwrap(), json!({"ok": null}));
+    assert_eq!(ask(&pool, "image.thumbnail", thumbnail(JUNK)).await.unwrap(), json!({"error": "invalid"}));
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn image_fit_answers_the_fitted_image_or_why_it_is_left_out() {
     let pool = pool();
     let png = flat_png(300, 200, [20, 200, 20]);

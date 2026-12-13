@@ -3832,3 +3832,42 @@ fn callees_of_a_function_are_its_own_calls_not_those_of_functions_it_declares() 
     assert!(callees.text.contains("shallow\tL7:") && callees.text.contains("emit\tL7:"), "{}", callees.text);
     assert!(!callees.text.contains("deep"), "`unused` is never called: {}", callees.text);
 }
+
+/// A call's encloser is resolved only among the declarations its caller name matches, and a type's members are told at
+/// one lookup per declaration and owner: 4 checks for a function's own calls, at most 2 per declaration plus its calls
+/// for a type, where weighing every declaration for every call, or every member for every declaration, is a million.
+#[test]
+fn callees_weigh_only_declarations_named_by_the_caller() {
+    use std::sync::atomic::Ordering;
+    let checked = |root: &Path, symbol: &str| {
+        let before = super::refs::CONTAINMENT_CHECKS.load(Ordering::Relaxed);
+        let callees = run_with(serde_json::json!({ "mode": "callees", "symbols": symbol }), root);
+        assert!(callees.text.contains("helper\tL"), "{symbol}: {}", callees.text);
+        super::refs::CONTAINMENT_CHECKS.load(Ordering::Relaxed) - before
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let js = tmp.path().join("js");
+    fs::create_dir_all(js.join("src")).unwrap();
+    fs::write(js.join("package.json"), "{}").unwrap();
+    let mut source: String = (0..500).map(|i| format!("function f{i}() {{\n  helper();\n  helper();\n  helper();\n  helper();\n}}\n")).collect();
+    source.push_str("class Shelf {\n  put() {\n    helper();\n  }\n  take() {\n    helper();\n  }\n}\nfunction helper() {}\n");
+    fs::write(js.join("src/big.mjs"), source).unwrap();
+    let js = js.canonicalize().unwrap();
+    let checks = checked(&js, "f7");
+    assert!(checks <= 4, "f7: {checks} checks");
+    let checks = checked(&js, "Shelf");
+    assert!(checks <= 2 * 504 + 2, "Shelf: {checks} checks");
+
+    let rust = tmp.path().join("rust");
+    fs::create_dir_all(rust.join("src")).unwrap();
+    fs::write(rust.join("Cargo.toml"), "[package]\nname = \"big\"\n").unwrap();
+    let mut source = String::from("pub struct Big;\nimpl Big {\n    pub fn m0(&self) { helper() }\n");
+    source.extend((1..300).map(|i| format!("    pub fn m{i}(&self) {{}}\n")));
+    source.push_str("}\n");
+    source.extend((0..3000).map(|i| format!("pub fn u{i}() {{}}\n")));
+    source.push_str("fn helper() {}\n");
+    fs::write(rust.join("src/lib.rs"), source).unwrap();
+    let rust = rust.canonicalize().unwrap();
+    let checks = checked(&rust, "Big");
+    assert!(checks <= 2 * 3310 + 1, "Big: {checks} checks");
+}

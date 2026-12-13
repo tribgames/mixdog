@@ -398,7 +398,7 @@ async fn run(
     let mut input_rx = spawn_input_reader(Arc::clone(&input), budget.token());
     let mut live = Live {
         pc,
-        input: Outbound::new("webrtc-liveview-input-writer", Arc::new(input), INPUT_QUEUE_BYTES, |_| {}),
+        input: Outbound::new("webrtc-liveview-input-writer", Arc::new(input), INPUT_QUEUE_BYTES, |_| {}, || {}),
         sender,
         track,
         connected: false,

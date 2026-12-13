@@ -200,7 +200,7 @@ pub fn next_step(code: &str, detail: Option<&DomainErrorDetail>, raw: bool) -> O
         }
         "WORKTREE_REVISION_CONFLICT" => "The workspace changed meanwhile; call again (the workspace is read afresh).".to_owned(),
         "WORKTREE_BUSY_JOBS" => "Nothing was changed; try again once the session and its workers are idle.".to_owned(),
-        "WORKTREE_DEFAULT_BRANCH" => "Nothing was created. Work on a new branch instead (worktree_action:\"enter\" with branch and create:true), or ask the user to check the default branch out in the project folder.".to_owned(),
+        "WORKTREE_DEFAULT_BRANCH" => "Nothing was created. Work on a new branch instead (action:\"enter\" with branch and create:true), or ask the user to check the default branch out in the project folder.".to_owned(),
         "MERGE_CONFLICT" => "Nothing was merged or forced. Resolve the conflict in the worktree (merge the target branch into it there), or ask the user.".to_owned(),
         "WORKTREE_DIRTY" | "WORKTREE_UNMERGED" => "Nothing was removed. Commit or merge the work first; force only when the user explicitly asks to discard it.".to_owned(),
         _ => return None,

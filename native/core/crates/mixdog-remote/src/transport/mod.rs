@@ -8,6 +8,8 @@
 //! another session or direction. Everything is sans-IO: time is passed in, and the caller moves
 //! bytes. The wire bytes are identical to the Node product's (`tests/transport_vectors.rs`).
 
+pub mod attach;
+pub mod bulk;
 pub mod consts;
 pub mod control;
 pub mod coordinator;

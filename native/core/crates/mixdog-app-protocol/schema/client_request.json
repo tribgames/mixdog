@@ -9208,6 +9208,15 @@
             "mimeType": {
               "type": "string"
             },
+            "pasteId": {
+              "description": "The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order either is in. Anything but a positive integer names no entry and is left out.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",

@@ -58,9 +58,11 @@ members = [
     "crates/mixdog-core-agents",
     "crates/mixdog-core-session",
     "crates/mixdog-core-session-replays",
+    "crates/mixdog-core-session-input",
     "crates/mixdog-acp",
     "crates/mixdog-core-prompt",
     "crates/mixdog-core-host-media",
+    "crates/mixdog-core-host-adapters",
     "crates/mixdog-core",
     "crates/mixdog-core-replays",
     "crates/mixdog-app-server",
@@ -124,6 +126,7 @@ exclude = [
     "vendor/regress",
     "vendor/rtc",
     "vendor/rtc-ice",
+    "vendor/rtc-sctp",
     "vendor/rtc-turn",
     "vendor/webrtc",
 ]
@@ -275,9 +278,11 @@ mixdog-core-domains = { path = "crates/mixdog-core-domains" }
 mixdog-core-run = { path = "crates/mixdog-core-run" }
 mixdog-core-agents = { path = "crates/mixdog-core-agents" }
 mixdog-core-session = { path = "crates/mixdog-core-session" }
+mixdog-core-session-input = { path = "crates/mixdog-core-session-input" }
 mixdog-acp = { path = "crates/mixdog-acp" }
 mixdog-core-prompt = { path = "crates/mixdog-core-prompt" }
 mixdog-core-host-media = { path = "crates/mixdog-core-host-media" }
+mixdog-core-host-adapters = { path = "crates/mixdog-core-host-adapters" }
 mixdog-core = { path = "crates/mixdog-core" }
 mixdog-app-server = { path = "crates/mixdog-app-server" }
 mixdog-app-server-transport = { path = "crates/mixdog-app-server-transport" }
@@ -437,6 +442,7 @@ which = "8"
 windows-sys = "0.61.2"
 wiremock = "0.6"
 zstd = "0.13"
+zlib-rs = "0.6" # already in the tree as flate2's backend; strategies flate2 does not expose
 zip = { version = "9", default-features = false, features = ["deflate"] } # WP-SVC-MISC: tidy engine archives
 oem_cp = { version = "2", default-features = false, features = ["alloc"] } # CP437 entry names of ZIPs without the UTF-8 flag, as zip 2 decoded them
 zeroize = "1" # s2b-scaffold: mixdog-ssh (1.9.1 already in the lock and the workspace-hack)
@@ -482,3 +488,6 @@ rtc = { path = "vendor/rtc" }
 rtc-turn = { path = "vendor/rtc-turn" }
 # rtc-ice 0.21.1 whose agent can take back a local candidate whose transport is gone (native/core/vendor/rtc-ice/MIXDOG.md).
 rtc-ice = { path = "vendor/rtc-ice" }
+# rtc-sctp 0.21.1 whose association reports its counters and congestion state, with a 400 ms RTO floor and fair queueing
+# across streams (native/core/vendor/rtc-sctp/MIXDOG.md).
+rtc-sctp = { path = "vendor/rtc-sctp" }

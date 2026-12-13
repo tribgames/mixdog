@@ -1960,6 +1960,15 @@
             "mimeType": {
               "type": "string"
             },
+            "pasteId": {
+              "description": "The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order either is in. Anything but a positive integer names no entry and is left out.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",
@@ -5458,6 +5467,9 @@
             "string",
             "null"
           ]
+        },
+        "turnLoop": {
+          "description": "The session's open turn loop, absent while none is open: `{ startedAt, turnId, running, queued, shells, reports }`, its start (epoch ms) and first turn, and what holds it by kind (agents at work, agents waiting to start or for execution capacity, shell jobs, reports on their way or queued continuations), for a label only."
         },
         "waitingOnProviderSince": {
           "description": "Provider keepalives seen while no content arrives (SPEC §4.9), epoch ms.",

@@ -201,8 +201,18 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], backup: bool) -> std::io::
 /// `<name>.mixdog-tmp-<16 hex>`, synced, then renamed over the file (the replaced copy kept as
 /// `<file>.bak` when asked). A failure names the call that failed, as Node's error text does; the
 /// temp file of a failed publication is removed.
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
 pub(crate) fn write_atomic_stepped(path: &Path, bytes: &[u8], backup: bool) -> Result<(), FsFailure> {
+    publish(path, backup, |file| file.write_all(bytes))
+}
+
+/// [`write_atomic`] of what `write` writes to the temp file, made as it is written.
+#[allow(clippy::disallowed_types, reason = "runs as a durability-lane job")]
+pub(crate) fn write_atomic_with(path: &Path, backup: bool, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    publish(path, backup, write).map_err(|failure| failure.error)
+}
+
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
+fn publish(path: &Path, backup: bool, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<(), FsFailure> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| FsFailure { error, step: FsStep::Mkdir(parent.to_owned()) })?;
     }
@@ -211,7 +221,7 @@ pub(crate) fn write_atomic_stepped(path: &Path, bytes: &[u8], backup: bool) -> R
     let tmp = path.with_file_name(name);
     let written = (|| {
         let mut file = fs::File::create(&tmp).map_err(|error| FsFailure { error, step: FsStep::Open(tmp.clone()) })?;
-        file.write_all(bytes).map_err(|error| FsFailure { error, step: FsStep::Write })?;
+        write(&mut file).map_err(|error| FsFailure { error, step: FsStep::Write })?;
         file.sync_all().map_err(|error| FsFailure { error, step: FsStep::Fsync })
     })();
     let published = written.and_then(|()| {

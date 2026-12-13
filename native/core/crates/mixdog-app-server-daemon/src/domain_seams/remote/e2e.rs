@@ -557,6 +557,10 @@ impl Harness {
         let path = dir.path().to_path_buf();
         // A migrated install with activation in config and no native stamp or relay device file.
         let identity = identity_in(path.clone());
+        // Its phones were paired before device keys: the roster that version wrote names them, and the device book is made from it.
+        let row = |id: &str| json!({ "id": id, "name": "", "platform": "", "browser": "", "createdAt": 0, "lastSeenAt": 0 });
+        let roster = json!({ "clients": [row(CRED), row(OTHER_CRED)], "pendingRevokes": [], "controllerKeys": {}, "repairRequired": false });
+        std::fs::write(path.join("clients.json"), roster.to_string()).unwrap();
         let mut relay = driven_relay_with(json!([{ "id": CRED, "name": "Pixel", "browser": "Chrome" }]), revoke_ok).await;
 
         // The wiring `compose` and `serving::attach` do, in their order.

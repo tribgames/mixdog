@@ -429,6 +429,8 @@ pub struct RunFailure {
     pub skipped_fallbacks: Vec<mixdog_protocol::SkippedFallback>,
     /// Each billed compaction summary request of the turn before it failed.
     pub summaries: Vec<crate::env::SummarySpend>,
+    /// The Stop-hook continuations the turn had made, for a route that goes on with it ([`Run::with_stop_continuations`]).
+    pub stop_continuations: u32,
 }
 
 /// The ask result: the terminal response plus the loop's aggregate usage.
@@ -885,6 +887,7 @@ impl Run {
                 carry: self.carry,
                 skipped_fallbacks: self.skipped_fallbacks,
                 summaries: self.summaries,
+                stop_continuations: self.no_tool.stop_continuations,
             }),
         }
     }
@@ -910,6 +913,9 @@ impl Run {
                 crate::send::SendResult::Proceed(response) => *response,
             };
             self.settle_send(&response)?;
+            if crate::no_tool::deadline_reached(response.stop.as_ref()) {
+                return self.end_at_deadline(response).await;
+            }
             // A turn without client tool calls is not automatically the final
             // answer: each case owns a bounded recovery ladder.
             if response.tool_calls.is_empty() {

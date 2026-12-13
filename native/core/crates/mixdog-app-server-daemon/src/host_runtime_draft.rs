@@ -48,6 +48,9 @@ pub struct LiveHostRuntime {
     pub facts: Arc<mixdog_core::run_host::prewarm::PromptFacts>,
     /// promptConfigSlice(getConfig()).instructionFiles: the in-memory setting (null when unset).
     pub instruction_files: Arc<dyn Fn() -> Value + Send + Sync>,
+    /// The settings gates as they stand (`LeadSurfaceHost`'s own reader): the startup Git facts follow the Git feature's state,
+    /// whatever the header has staged so far.
+    pub feature_denied: Arc<dyn mixdog_core::run_host::surface_host::FeatureDenied>,
 }
 
 /// `activity-guards.mjs:14-17`.
@@ -61,6 +64,13 @@ fn memory_agent_id(id: &str, header: &Map<String, Value>) -> String {
         record.insert("ownerAgentId".to_owned(), Value::String(agent));
     }
     mixdog_core_run::run_host::route_chain::resolve_session_mode(&Value::Object(record)).1
+}
+
+/// Whether a workspace refresh composes the startup Git facts: the Git feature as the settings gates read now, never the
+/// `featureDeniedTools` the header staged (absent before the first turn, and naming `git` in a header written before 1.5.6).
+async fn git_context_of(gates: &dyn mixdog_core::run_host::surface_host::FeatureDenied, header: &Map<String, Value>) -> Result<bool, ScmFailure> {
+    let denied = gates.denied(Some(header)).await.map_err(ScmFailure::git)?;
+    Ok(mixdog_core::run_host::workflow_surface::denials::git_feature_on(&denied))
 }
 
 fn text(row: &Map<String, Value>, key: &str) -> Option<String> {
@@ -137,16 +147,7 @@ impl HostRuntime for LiveHostRuntime {
         // Node `refreshWorkspacePrompt` -> `buildWorkspacePromptContext(session, cwd, { instructionFilesMode })` (workspace/transitions.mjs:78, session-prompt-composition.mjs:95).
         // `prewarmGitStartupProbes([cwd])` is `prewarm::compose`'s probe-and-compose-again step: the composition asks for what it lacks, it is probed, and it is assembled once more.
         let tool_free_role = owner_is_agent && header.get("schemaAllowedTools").and_then(Value::as_array).is_some_and(Vec::is_empty);
-        let names = |key: &str| {
-            header
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
-                .collect::<Vec<_>>()
-        };
-        let has_git_tool = names("tools").iter().chain(names("deferredToolCatalog").iter()).any(|name| name == "git");
+        let git_context = git_context_of(self.feature_denied.as_ref(), &header).await?;
         let skip_instruction_files = header.get("skipInstructionFiles") == Some(&Value::Bool(true));
         let agent_mode = mixdog_store::agent_mode::session_mode_of(&header) == "agent";
         let (session_id, cwd_owned, mode) = (id.to_owned(), cwd.to_owned(), (self.instruction_files)());
@@ -154,7 +155,7 @@ impl HostRuntime for LiveHostRuntime {
             session_id: "",
             owner_is_agent,
             tool_free_role,
-            has_git_tool,
+            git_context,
             skip_instruction_files,
             agent_mode,
         };
@@ -287,5 +288,39 @@ impl HostRuntime for LiveHostRuntime {
         .map_err(port)?
         .map_err(port)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The settings gates with the Git feature on or off: off closes the `worktree` tool, as `featureDisallowedToolsFor` does.
+    struct GitFeature(bool);
+    #[async_trait]
+    impl mixdog_core::run_host::surface_host::FeatureDenied for GitFeature {
+        async fn denied(&self, _: Option<&Map<String, Value>>) -> Result<Vec<String>, String> {
+            Ok(if self.0 { Vec::new() } else { vec!["worktree".to_owned()] })
+        }
+    }
+
+    /// A project move refreshes the workspace prompt before the first turn has staged any gate: the startup Git facts follow
+    /// the Git feature as the settings hold it, not the header's `featureDeniedTools` (absent then, naming `git` in a header
+    /// written before 1.5.6, or staged before the user switched the feature back on).
+    #[tokio::test]
+    async fn the_startup_git_facts_follow_the_git_feature_before_any_gate_is_staged() {
+        let header = |staged: Option<&[&str]>| {
+            let mut header = Map::new();
+            header.insert("cwd".to_owned(), Value::from("/moved"));
+            if let Some(staged) = staged {
+                header.insert("featureDeniedTools".to_owned(), serde_json::json!(staged));
+            }
+            header
+        };
+        for staged in [None, Some(&["git"][..]), Some(&[][..])] {
+            assert!(!git_context_of(&GitFeature(false), &header(staged)).await.unwrap(), "Git off, staged {staged:?}");
+        }
+        assert!(git_context_of(&GitFeature(true), &header(Some(&["worktree"]))).await.unwrap(), "Git switched back on");
+        assert!(git_context_of(&GitFeature(true), &header(None)).await.unwrap());
     }
 }

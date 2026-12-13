@@ -135,6 +135,7 @@ pub use lanes::QueuedJob;
 pub use lanes::SubmitWaitError;
 pub use lanes::ThreadKind;
 pub use lanes::Ticket;
+pub use lanes::ToolLabel;
 pub use lanes::in_tool_call;
 pub use lanes::tool_label;
 pub use liveness::Deadline;

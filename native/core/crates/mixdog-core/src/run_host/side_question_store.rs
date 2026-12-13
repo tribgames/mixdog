@@ -14,7 +14,9 @@ use mixdog_core_session::session::SystemClock;
 use mixdog_core_session::session::turn_ops::{SIDE_QUESTION_NO_REQUEST, SideEnd, SideFailure, SideQuestions, SideReply, SideRun};
 use mixdog_rt::CancellationToken;
 
+use super::side_requests::RequestFork;
 use super::summary_routes::{ForkSender, SavedRequest};
+use super::warm_ports::{StoredIdentity, StoredSend, WarmStore};
 
 /// A request a side question forks (`sideQuestionRequestSnapshot`): the request as the loop sent it
 /// and the provider that sent it.
@@ -29,10 +31,67 @@ pub struct SideMaterial {
 
 struct Entry {
     request: SavedRequest,
-    sender: Arc<dyn ForkSender>,
-    side: SideMaterial,
+    held: Held,
     /// The reply the request produced; `None` until its send settles with an answer.
     reply: Option<ModelResponse>,
+}
+
+/// The request a slot forks.
+enum Held {
+    /// As the loop sent it, with the sender captured beside it.
+    Sent { sender: Arc<dyn ForkSender>, side: SideMaterial },
+    /// Its run's rows are saved and the store gives it again: read back from the store at each fork, byte for byte.
+    Stored { provider: Arc<dyn ProviderAdapter>, identity: StoredIdentity, store: Arc<dyn WarmStore> },
+}
+
+impl Entry {
+    fn sender(&self, thread: &ThreadId) -> Arc<dyn ForkSender> {
+        match &self.held {
+            Held::Sent { sender, .. } => sender.clone(),
+            Held::Stored { provider, identity, store } => Arc::new(StoredFork {
+                thread: thread.clone(),
+                provider_name: self.request.provider_name.clone(),
+                provider: provider.clone(),
+                identity: identity.clone(),
+                store: store.clone(),
+                reply: self.reply.clone(),
+            }),
+        }
+    }
+}
+
+/// The fork of a slot whose request is read back from the store.
+struct StoredFork {
+    thread: ThreadId,
+    provider_name: String,
+    provider: Arc<dyn ProviderAdapter>,
+    identity: StoredIdentity,
+    store: Arc<dyn WarmStore>,
+    reply: Option<ModelResponse>,
+}
+
+#[async_trait]
+impl ForkSender for StoredFork {
+    async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        let request = stored_request(&self.thread, &self.identity, &self.store)
+            .await
+            .ok_or_else(|| SummaryFailure::Failed("saved compaction request is no longer stored".to_owned()))?;
+        let fork = RequestFork {
+            thread: self.thread.clone(),
+            provider_name: self.provider_name.clone(),
+            provider: self.provider.clone(),
+            request: Arc::new(request),
+            reply: Arc::new(Mutex::new(self.reply.clone())),
+        };
+        fork.send(route).await
+    }
+}
+
+/// The request `identity` names, read back from the store.
+async fn stored_request(thread: &ThreadId, identity: &StoredIdentity, store: &Arc<dyn WarmStore>) -> Option<ModelRequest> {
+    let stored = store.last_sent(thread.as_str()).await;
+    store.keep_book(thread.as_str());
+    identity.request(stored.ok()??)
 }
 
 /// One captured request. Its identity is the allocation: a failed send restores only its own
@@ -72,6 +131,16 @@ pub trait SendWarmth: Send + Sync {
     fn forget(&self, thread: &ThreadId);
     /// `cancelCacheWarm`: the chain ends and the touch stays for the restart re-arm (a detach).
     fn cancel(&self, thread: &ThreadId);
+    /// What the sessions store, which a saved request let go is read back from; `None`: nothing is let go.
+    fn stored(&self) -> Option<Arc<dyn WarmStore>> {
+        None
+    }
+    /// Whether the session's chain holds the request its loop sent, which [`Self::rested`] could let go.
+    fn holds_sent(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+    /// The session rested: the chain lets go of a sent request `stored` gives again, its schedule undisturbed.
+    fn rested(&self, _thread: &ThreadId, _stored: &StoredSend) {}
 }
 
 #[derive(Default)]
@@ -111,7 +180,7 @@ impl ForkSender for CompactionFork {
             if requests.get(self.thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, &self.slot)) || !entry.request.settled || entry.request.compacted {
                 return Err(SummaryFailure::Failed("saved compaction request is no longer current".to_owned()));
             }
-            entry.sender.clone()
+            entry.sender(&self.thread)
         };
         sender.send(route).await
     }
@@ -140,7 +209,7 @@ impl SideQuestionStore {
         if let Some(warm) = self.warm.get() {
             warm.sending(thread, &request.provider_name, &side, request.sent_at);
         }
-        let slot: Slot = Arc::new(Mutex::new(Entry { request, sender, side, reply: None }));
+        let slot: Slot = Arc::new(Mutex::new(Entry { request, held: Held::Sent { sender, side }, reply: None }));
         let previous = if kept { self.requests().insert(thread.as_str().to_owned(), slot.clone()) } else { None };
         Capture { thread: thread.as_str().to_owned(), slot, kept, previous }
     }
@@ -174,7 +243,8 @@ impl SideQuestionStore {
         let Some(warm) = self.warm.get() else { return };
         let (provider_name, side, sent_at) = {
             let entry = lock(&capture.slot);
-            (entry.request.provider_name.clone(), entry.side.clone(), entry.request.sent_at)
+            let Held::Sent { side, .. } = &entry.held else { return };
+            (entry.request.provider_name.clone(), side.clone(), entry.request.sent_at)
         };
         warm.settled(&ThreadId::from(capture.thread.as_str()), &provider_name, &side, sent_at, response);
     }
@@ -183,29 +253,97 @@ impl SideQuestionStore {
         let Some(warm) = self.warm.get() else { return };
         let (provider_name, side, sent_at, reply) = {
             let entry = lock(&capture.slot);
-            let Some(reply) = entry.reply.clone() else { return };
-            (entry.request.provider_name.clone(), entry.side.clone(), entry.request.sent_at, reply)
+            let (Some(reply), Held::Sent { side, .. }) = (entry.reply.clone(), &entry.held) else { return };
+            (entry.request.provider_name.clone(), side.clone(), entry.request.sent_at, reply)
         };
         warm.settled(&ThreadId::from(capture.thread.as_str()), &provider_name, &side, sent_at, &reply);
     }
 
-    /// The saved material and reply, together with the slot a retry may invalidate.
-    fn side_request(&self, thread: &ThreadId) -> Option<(Slot, SideMaterial, Option<ModelResponse>)> {
-        self.current(thread).map(|slot| {
-            let (material, reply) = {
-                let entry = lock(&slot);
-                (entry.side.clone(), entry.reply.clone())
-            };
-            (slot, material, reply)
-        })
+    /// The saved material and reply, together with the slot a retry may invalidate; `None` also when the store no longer
+    /// gives a request it let go.
+    async fn side_request(&self, thread: &ThreadId) -> Option<(Slot, SideMaterial, Option<ModelResponse>)> {
+        let slot = self.current(thread)?;
+        let (material, reply) = self.material(thread, &slot).await?;
+        Some((slot, material, reply))
     }
 
-    /// Atomically snapshots the current saved request, material, and reply for a background fork.
-    fn background_request(&self, thread: &ThreadId) -> Option<(SavedRequest, SideMaterial, Option<ModelResponse>)> {
-        let requests = self.requests();
-        let slot = requests.get(thread.as_str())?;
-        let entry = lock(slot);
-        Some((entry.request.clone(), entry.side.clone(), entry.reply.clone()))
+    /// The request a side question of `thread` forks now, and its reply.
+    #[cfg(test)]
+    pub(crate) async fn side_material(&self, thread: &ThreadId) -> Option<(SideMaterial, Option<ModelResponse>)> {
+        self.side_request(thread).await.map(|(_, material, reply)| (material, reply))
+    }
+
+    /// Whether `thread`'s slot still holds its request as sent.
+    #[cfg(test)]
+    pub(crate) fn holds_sent(&self, thread: &ThreadId) -> bool {
+        self.current(thread).is_some_and(|slot| matches!(lock(&slot).held, Held::Sent { .. }))
+    }
+
+    /// The request `slot` forks and its reply: as held, or read back from the store.
+    async fn material(&self, thread: &ThreadId, slot: &Slot) -> Option<(SideMaterial, Option<ModelResponse>)> {
+        let (provider, identity, store, reply) = {
+            let entry = lock(slot);
+            match &entry.held {
+                Held::Sent { side, .. } => return Some((side.clone(), entry.reply.clone())),
+                Held::Stored { provider, identity, store } => (provider.clone(), identity.clone(), store.clone(), entry.reply.clone()),
+            }
+        };
+        let request = stored_request(thread, &identity, &store).await?;
+        Some((SideMaterial { request: Arc::new(request), provider }, reply))
+    }
+
+    /// The session rested. What the slot and the warm chain hold as the loop sent it is let go when the store gives it again
+    /// byte for byte, read once for both: the slot then reads it back at each fork. A slot request the store does not give
+    /// again goes, and a later side question rebuilds from committed history via [`NextMainRequest::next`]. The warm chain's
+    /// schedule and `on_end` are left alone.
+    pub async fn rest(&self, thread: &ThreadId) {
+        let slot = self.current(thread);
+        let sent = slot.as_ref().and_then(|slot| {
+            let entry = lock(slot);
+            match &entry.held {
+                Held::Sent { side, .. } => Some((side.request.clone(), entry.request.provider_name.clone())),
+                Held::Stored { .. } => None,
+            }
+        });
+        let warm = self.warm.get().cloned();
+        let store = warm.as_ref().and_then(|warm| warm.stored());
+        let warm_sent = warm.as_ref().is_some_and(|warm| warm.holds_sent(thread));
+        let stored = match &store {
+            Some(store) if sent.is_some() || warm_sent => {
+                let read = store.last_sent(thread.as_str()).await;
+                store.keep_book(thread.as_str());
+                read.ok().flatten()
+            }
+            _ => None,
+        };
+        if let (Some(slot), Some((request, provider_name))) = (&slot, &sent) {
+            let identity = stored.as_ref().and_then(|stored| StoredIdentity::of(provider_name, request, stored));
+            self.let_go(thread, slot, request, identity, store);
+        }
+        if let (Some(warm), Some(stored)) = (&warm, &stored) {
+            warm.rested(thread, stored);
+        }
+    }
+
+    /// `slot`'s request, still `sent` and still the session's, becomes the stored form `identity` names; with none it goes.
+    fn let_go(&self, thread: &ThreadId, slot: &Slot, sent: &Arc<ModelRequest>, identity: Option<StoredIdentity>, store: Option<Arc<dyn WarmStore>>) {
+        let mut requests = self.requests();
+        if requests.get(thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, slot)) {
+            return;
+        }
+        let mut entry = lock(slot);
+        let provider = match &entry.held {
+            Held::Sent { side, .. } if Arc::ptr_eq(&side.request, sent) => side.provider.clone(),
+            _ => return,
+        };
+        let released = match (identity, store) {
+            (Some(identity), Some(store)) => Some(std::mem::replace(&mut entry.held, Held::Stored { provider, identity, store })),
+            _ => None,
+        };
+        drop(entry);
+        if released.is_none() {
+            requests.remove(thread.as_str());
+        }
     }
 
     /// `handle.discard()`: the send failed, so the previous request is put back, if this capture's is
@@ -235,7 +373,7 @@ impl SideQuestionStore {
 
     /// The sender of the session's saved request.
     pub fn fork_sender(&self, thread: &ThreadId) -> Arc<dyn ForkSender> {
-        self.current(thread).map_or_else(|| Arc::new(NoSavedRequest) as Arc<dyn ForkSender>, |slot| lock(&slot).sender.clone())
+        self.current(thread).map_or_else(|| Arc::new(NoSavedRequest) as Arc<dyn ForkSender>, |slot| lock(&slot).sender(thread))
     }
 
     /// Only the current entry is eligible. In particular, an unsettled entry must not make
@@ -258,12 +396,6 @@ impl SideQuestionStore {
             lock(&slot).request.compacted = true;
         }
         self.warm_end(thread, SideEnd::Transcript);
-    }
-
-    /// Releases a resting session's cached last request and response without ending its warm chain
-    /// or firing `on_end`: a later side question rebuilds from committed history via [`NextMainRequest::next`].
-    pub fn release_rested(&self, thread: &ThreadId) {
-        self.requests().remove(thread.as_str());
     }
 
     /// `forgetSideQuestion(id, { cancel })` for `end`: the saved request goes, and the session's cache warm as [`SideEnd`] says.
@@ -436,12 +568,16 @@ impl SideQuestions for SideQuestionService {
 
     async fn send_background(&self, thread: &ThreadId, prompt: &str, tool_stub: &str, cancel: &CancellationToken) -> Result<SideReply, SideFailure> {
         use mixdog_core_api::domain::cache_tail::{Purpose, TailRefusal};
-        let Some((saved, material, reply)) = self.store.background_request(thread) else {
+        let Some(slot) = self.store.current(thread) else {
             return Ok(SideReply { content: String::new(), tool_call: false });
         };
+        let saved = lock(&slot).request.clone();
         if !self.is_background_cache_warm(&saved) {
             return Ok(SideReply { content: String::new(), tool_call: false });
         }
+        let Some((material, reply)) = self.store.material(thread, &slot).await else {
+            return Ok(SideReply { content: String::new(), tool_call: false });
+        };
         let mut fork = forked_request_stubbed(&material.request, reply.as_ref(), prompt, tool_stub);
         fork.options.tail_purpose = Purpose::SideQuestion;
         let scope = ForkScope::new(thread, "side", &material.provider);
@@ -461,7 +597,7 @@ impl SideQuestions for SideQuestionService {
 
     async fn send(&self, thread: &ThreadId, prompt: &str, tool_stub: &str, idle: bool, cancel: &CancellationToken) -> Result<SideReply, SideFailure> {
         use mixdog_core_api::domain::cache_tail::TailRefusal;
-        let (slot, mut material, mut reply) = match self.store.side_request(thread) {
+        let (slot, mut material, mut reply) = match self.store.side_request(thread).await {
             Some((slot, material, reply)) => (Some(slot), material, reply),
             None => match self.next.next(thread).await {
                 Some(next) => (None, next, None),
@@ -1190,7 +1326,7 @@ mod tests {
         let c2 = store.capture(&t2, request(2), Arc::new(Tagged("two")), idle_material(), false);
         store.settle(&c2, Some(ModelResponse::default()));
 
-        store.release_rested(&t1);
+        store.rest(&t1).await;
         assert_eq!(store.saved_request(&t1), None, "resting drops the cached request and response");
         assert!(store.saved_request(&t2).is_some(), "other sessions stay cached");
         assert!(warm.forgotten.lock().unwrap().is_empty() && warm.cancelled.lock().unwrap().is_empty(), "resting keeps the warm chain");

@@ -12,6 +12,7 @@ use mixdog_core_ports::ports::threads::HeaderUpdate;
 use mixdog_core_ports::ports::threads::HeaderUpdates;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_core_session::session::RouteExclusions;
+use mixdog_core_session::session::skill_grants;
 use mixdog_mcp::skill_catalog::{SkillCatalog, SkillLoad};
 use mixdog_mcp::skill_deps::SkillToolDependencies;
 use mixdog_mcp::skill_port::DeferredToolArm;
@@ -19,6 +20,7 @@ use mixdog_mcp::skill_port::TranscriptTexts;
 use mixdog_mcp::skill_port::UserInvocations;
 use mixdog_mcp::skill_state::message_text;
 use mixdog_mcp::skills::SkillSource;
+use mixdog_protocol::TurnId;
 use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::HeaderChange;
 use mixdog_tools::orch::bridge::ToolDoc;
@@ -434,31 +436,15 @@ impl DeferredToolArm for HeaderSkillArm {
     }
 }
 
-/// The header key of the skills reserved for the user that the thread's user invoked.
-const USER_INVOKED_KEY: &str = "userInvokedSkills";
-
-fn user_invoked(header: &Header) -> Vec<String> {
-    header.get(USER_INVOKED_KEY).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
 #[async_trait]
 impl UserInvocations for HeaderSkillArm {
     async fn invoked(&self, thread: &ThreadId) -> Result<Vec<String>, PortError> {
-        Ok(user_invoked(&self.threads.header(thread).await?))
+        Ok(skill_grants::invoked(&self.threads.header(thread).await?))
     }
 
-    async fn record(&self, thread: &ThreadId, name: &str) -> Result<(), PortError> {
-        let name = name.to_owned();
-        let update: HeaderUpdate = Box::new(move |header| {
-            let mut names = user_invoked(header);
-            if names.contains(&name) {
-                return HeaderChange::default();
-            }
-            names.push(name);
-            let mut set = Map::new();
-            set.insert(USER_INVOKED_KEY.to_owned(), names_value(&names));
-            HeaderChange { set, unset: Vec::new(), patch: Default::default() }
-        });
+    async fn record(&self, thread: &ThreadId, name: &str, turn: &TurnId) -> Result<(), PortError> {
+        let (name, turn) = (name.to_owned(), turn.as_str().to_owned());
+        let update: HeaderUpdate = Box::new(move |header| skill_grants::recorded(header, &name, &turn));
         self.updates.update_header(thread, update).await
     }
 }

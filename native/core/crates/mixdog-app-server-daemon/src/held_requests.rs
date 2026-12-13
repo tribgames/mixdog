@@ -20,6 +20,8 @@ use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolApprovalDecision;
 use mixdog_tools::policy::AuditEntry;
 use mixdog_tools::policy::GrantStore;
+use mixdog_tools::policy::card::COMMAND_DETAIL;
+use mixdog_tools::policy::card::command_detail;
 use serde_json::Value;
 
 /// The unattended run that owns a thread; `name` is the schedule or webhook name, or a room id.
@@ -250,12 +252,17 @@ fn pending_row(id: String, thread: &ThreadId, run: &RunInfo, payload: &Value) ->
         // An outbound card's own account (what the gate read) comes first.
         account: if outbound { account(&card).or_else(|| account(payload)) } else { account(payload) },
         editable: outbound.then(|| string_list(card.get("editable")).iter().map(|n| clean(n, 40)).collect::<Vec<_>>()).filter(|names| !names.is_empty()),
+        // Each detail one clean line, but a shell call's command whole, as it will run.
         details: outbound
             .then(|| {
                 card.get("details").and_then(Value::as_object).map(|map| {
-                    map.iter()
+                    let mut shown: std::collections::BTreeMap<_, _> = map
+                        .iter()
+                        .filter(|(k, _)| *k != COMMAND_DETAIL)
                         .filter_map(|(k, v)| v.as_str().filter(|s| !s.is_empty()).map(|s| (clean(k, 40), clean(s, 200))))
-                        .collect::<std::collections::BTreeMap<_, _>>()
+                        .collect();
+                    shown.extend(command_detail(card.get("details")).map(|command| (COMMAND_DETAIL.to_owned(), command)));
+                    shown
                 })
             })
             .flatten(),
@@ -731,5 +738,27 @@ mod tests {
         assert_eq!(asked_of_the_surface(&home, gate).await, ApprovalResolution::Unavailable { at: 7 });
         assert!(home.rows.lock().unwrap().is_empty());
         assert!(held.pending().is_empty());
+    }
+
+    /// A held shell call's row and the held-request list carry its command whole, as it will run (newlines, quotes and spacing
+    /// kept, longer than a detail line); every other detail is still one clean line.
+    #[tokio::test]
+    async fn a_held_shell_call_carries_its_command_whole() {
+        let (home, held, gate) = setup();
+        let command = format!("  gh pr merge 7 --body \"it's done\"\n<# {} #>\n\tgh pr comment 3 -b 'x'  \n", "y".repeat(300));
+        let card = mixdog_tools::policy::OutboundCard::build("shell", &json!({ "command": command }), mixdog_core_api::domain::approval::ActionKind::Delete);
+        let mut outbound = card.to_json();
+        outbound["details"]["note"] = json!("a\n\"b\"");
+        let mut asked = ask();
+        asked.tool = Some("shell".into());
+        asked.payload =
+            json!({ "name": "shell", "kind": "outbound", "reason": "r", "args": { "command": command }, "outbound": outbound, "remember": ["once"] });
+        let waiting = tokio::spawn(async move { gate.request(asked).await });
+        let row = first_row(&home).await;
+        let expected = std::collections::BTreeMap::from([("command".to_owned(), command.clone()), ("note".to_owned(), "a  b".to_owned())]);
+        assert_eq!(row.details.as_ref(), Some(&expected));
+        assert_eq!(held.pending()[0].details.as_ref(), Some(&expected));
+        assert!(held.resolve(&row.id, HeldAnswer { approved: false, ..HeldAnswer::default() }).await);
+        waiting.await.unwrap();
     }
 }

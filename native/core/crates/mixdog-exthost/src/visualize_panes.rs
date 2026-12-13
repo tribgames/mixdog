@@ -44,11 +44,21 @@ pub struct PaneScope {
     pub panes: Vec<TabPane>,
 }
 
+/// The pane a read was answered for and whether it still shows the file it showed: asked again by what outlives the read (a media
+/// lease). `pane` names that pane alone (its session, tab and index), so two panes showing one file are told apart.
+#[derive(Clone)]
+pub struct PaneShown {
+    pub pane: String,
+    pub shown: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 /// Reads of a pane's files for a paired phone, on the file system (the workspace owns the containment checks).
 #[async_trait]
 pub trait PaneFiles: Send + Sync {
     async fn range(&self, req: &CoreRequest, scope: PaneScope, rel: String, offset: u64, length: u64) -> Result<Value, CoreError>;
-    async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize) -> Result<Value, CoreError>;
+    /// `shown` names the pane and holds while it is open and shows the same file: a media lease of it is that pane's own and good
+    /// for no longer.
+    async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, shown: PaneShown) -> Result<Value, CoreError>;
 }
 
 /// A PDF or Office pane's pages for a paired phone: the document service's `document/previewPages` on the pane's own file.
@@ -284,6 +294,20 @@ impl VisualizePanes {
             None => PathBuf::from(text(&tab, "cwd").unwrap_or_default()),
         };
         Ok(PaneScope { root, panes })
+    }
+
+    /// Whether pane `index` of the open tab `tab_id` still shows `path`: false once the tab closed, the session left the mirror or
+    /// the pane shows another file.
+    pub fn shows(&self, session: &str, tab_id: &str, index: usize, path: &Path) -> bool {
+        self.scope(session, tab_id, None)
+            .is_ok_and(|scope| scope.panes.get(index).is_some_and(|pane| !pane.inline && comparable(&pane.path) == comparable(path)))
+    }
+
+    /// The live check of [`Self::shows`], holding the mirror weakly (the reads it is handed to are the mirror's own).
+    pub fn shown(self: &Arc<Self>, session: &str, tab_id: &str, index: usize, path: &Path) -> PaneShown {
+        let pane = json!([session, tab_id, index]).to_string();
+        let (panes, session, tab_id, path) = (Arc::downgrade(self), session.to_owned(), tab_id.to_owned(), path.to_path_buf());
+        PaneShown { pane, shown: Arc::new(move || panes.upgrade().is_some_and(|panes| panes.shows(&session, &tab_id, index, &path))) }
     }
 
     /// `visualizePanePages`: the root and file of a PDF or Office pane (`document/previewPages` admits exactly these).

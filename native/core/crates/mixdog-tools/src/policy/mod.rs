@@ -1,10 +1,11 @@
 //! Tool policy and the approval pipeline (T §1.2–§1.4, SPEC §4.12).
 //!
-//! Behaviour is today's, exactly: no workspace boundary (D-PATH), `git`,
-//! `github` and `session` keep their approval behaviour (D-GH, D-SESSION), and
-//! the only calls that ask by default are outbound ones. What an outbound call
-//! is comes from the tool itself (`Tool::outbound_kind`); this module never
-//! looks at a tool name to classify a call.
+//! Behaviour is today's, exactly: no workspace boundary (D-PATH), `session`
+//! keeps its approval behaviour (D-SESSION), and the only calls that ask by
+//! default are outbound ones. What an outbound call is comes from the tool
+//! itself (`Tool::outbound_kind`, and for a bot's or a run's session alone
+//! `Tool::bot_outbound_kind`, which classifies the shell's `gh` writes); this
+//! module never looks at a tool name to classify a call.
 //!
 //! * [`ToolPolicy::authorize`] runs `hook → gate → approval → connector`.
 //! * [`gate`] is the human-gate rule; [`grants`] and [`session_grants`] are

@@ -54,8 +54,8 @@ pub struct RebuildRequest {
     pub allow: Option<Vec<String>>,
     pub provider: String,
     pub model: String,
-    /// The `git` tool is on the thread's surface.
-    pub has_git_tool: bool,
+    /// The Git feature is on for the thread (`workflow_surface::denials::git_feature_on`): the startup Git facts are given.
+    pub git_context: bool,
 }
 
 /// Composes a thread's prompt from the settings as they stand.
@@ -139,7 +139,7 @@ impl Owned {
             skip_agent_rules: self.skip_agent_rules,
             rule_omit_tools: &self.omit,
             allow_tools: self.request.allow.as_deref(),
-            has_git_tool: self.request.has_git_tool,
+            git_context: self.request.git_context,
             delegation_free: self.delegation_free,
             system_prompt: &self.system_prompt,
             profile_skip: self.profile_skip,
@@ -393,7 +393,7 @@ mod tests {
             allow,
             provider: "anthropic".to_owned(),
             model: "claude-sonnet-4-5".to_owned(),
-            has_git_tool: false,
+            git_context: false,
         }
     }
 

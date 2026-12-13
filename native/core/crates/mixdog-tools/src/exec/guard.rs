@@ -7,16 +7,25 @@
 //!   3. a command `cover::covering_tool_calls` proves is covered by offered built-in tools runs
 //!      with [`SHELL_FILE_READ_NOTE`] instead of being refused; a command with a part no tool
 //!      covers runs without a note;
-//!   4. a command mentioning `git … worktree add` is rejected (worktrees go through the git
-//!      tool; a textual check, so mentions as data are too).
+//!   4. git that does not run from the shell is rejected: a managed-worktree change (the
+//!      `worktree` tool's), a configuration write outside the repository, a manual page or a GUI.
+//!      Only git as a stage's program counts, so quoted text, heredoc bodies and arguments are
+//!      data; best effort, and what it cannot tell runs.
+//!
+//! The same reading of a stage's program classifies the GitHub writes a command runs with `gh`
+//! for the outbound gate ([`gh_outbound_kind`]).
 
 use std::sync::LazyLock;
 
+use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_js::JsRegex;
-use mixdog_js::is_js_space;
 use mixdog_js::js_trim;
 
+use super::benign::split_pipeline_segments;
+use super::benign::split_segments;
+use super::benign::strip_probe_wrappers;
+use super::benign::tokenize;
 use super::scan::decode_base64_lenient;
 
 macro_rules! lazy_re {
@@ -76,83 +85,325 @@ fn split_leading_cd(command: &str, powershell: bool) -> Option<(String, String)>
     Some((dir.to_owned(), rest.to_owned()))
 }
 
-// ---- worktree-add-guard.mjs ----
+// ---- git that does not run from the shell ----
 
-fn normalize_worktree(text: &str, joiner: &str) -> String {
-    let continued = lazy_re!(r"[\\`]\r?\n", "g").replace_all_with(text, |_| joiner.to_owned());
-    let hex = lazy_re!(r"\\x([0-9a-fA-F]{2})", "g")
-        .replace_all_with(&continued, |m| u8::from_str_radix(m.get(1).unwrap_or("0"), 16).map_or(String::new(), |b| char::from(b).to_string()));
-    let dollar = lazy_re!(r#"\$(?=['"])"#, "g").replace_all_with(&hex, |_| String::new());
-    let escapes = lazy_re!(r"[`^]", "g").replace_all_with(&dollar, |_| String::new());
-    let quotes = lazy_re!("['\"\u{2018}\u{2019}\u{201a}\u{201b}\u{201c}\u{201d}\u{201e}]", "g").replace_all_with(&escapes, |_| String::new());
-    lazy_re!(r"\s+", "g").replace_all_with(&quotes, |_| " ".to_owned())
-}
+/// The worktree changes Mixdog makes itself, through the `worktree` tool.
+const MANAGED_WORKTREE_ACTIONS: [&str; 7] = ["add", "remove", "move", "prune", "lock", "unlock", "repair"];
+const GUI_OPERATIONS: [&str; 4] = ["gui", "citool", "difftool", "mergetool"];
+const GUI_PROGRAMS: [&str; 2] = ["gitk", "git-gui"];
+const LEADING_WORDS: [&str; 10] = ["&", "!", "if", "then", "do", "else", "elif", "while", "until", "time"];
+const GIT_VALUE_FLAGS: [&str; 6] = ["-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"];
+const CONFIG_VALUE_FLAGS: [&str; 6] = ["-f", "--file", "--blob", "--type", "--default", "--comment"];
 
-/// `text.split(/[\s,]+/)`.
-fn split_tokens(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut start, mut in_sep) = (0, false);
-    for (i, c) in text.char_indices() {
-        let sep = c == ',' || is_js_space(c);
-        if sep && !in_sep {
-            out.push(&text[start..i]);
-            in_sep = true;
-        } else if !sep && in_sep {
-            start = i;
-            in_sep = false;
-        }
-    }
-    out.push(if in_sep { "" } else { &text[start..] });
-    out
-}
-
-/// Some `git` word comes before a `worktree … add`; options between them are skipped.
-fn git_then_worktree_add(text: &str) -> bool {
-    let tokens = split_tokens(text);
-    let mut git_seen = false;
-    let mut i = 0;
-    while i < tokens.len() {
-        let token = tokens[i];
-        if !git_seen {
-            git_seen = lazy_re!(r"\bgit\b", "i").is_match(token);
-            i += 1;
-            continue;
-        }
-        if token.starts_with('-') || !lazy_re!(r"(?:^|[^\w-])worktree$", "i").is_match(token) {
-            i += 1;
-            continue;
-        }
-        let mut next = i + 1;
-        while next < tokens.len() && tokens[next].starts_with('-') {
-            next += 1;
-        }
-        if next < tokens.len() && lazy_re!(r"^add\b", "i").is_match(tokens[next]) {
-            return true;
-        }
-        i = next;
-    }
-    false
-}
-
-/// `addsUnmanagedWorktree`: the command would (or might) run `git … worktree add`.
-pub fn adds_unmanaged_worktree(command: &str) -> bool {
+/// The command and the scripts its PowerShell `-EncodedCommand` carries.
+fn command_texts(command: &str) -> Vec<String> {
     let mut texts = vec![command.to_owned()];
     for m in lazy_re!(r#"(?:^|[\s'"])[-/]e(?:c|n[a-z]*)?\s+['"]?([A-Za-z0-9+/]{4,}={0,2})"#, "gi").captures_iter(command) {
         let bytes = decode_base64_lenient(m.get(1).unwrap_or("").as_bytes());
         let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
         texts.push(String::from_utf16_lossy(&units));
     }
-    texts.iter().any(|text| {
-        ["", " "].iter().any(|joiner| {
-            let normalized = normalize_worktree(text, joiner);
-            // A backslash is a POSIX escape (`a\dd` is `add`) or a Windows path separator.
-            let dropped = lazy_re!(r"\\(?=[A-Za-z])", "g").replace_all_with(&normalized, |_| String::new());
-            git_then_worktree_add(&dropped) || git_then_worktree_add(&normalized.replace('\\', "/"))
-        })
+    texts
+}
+
+/// `text` without its heredoc and here-string bodies, which are data.
+fn without_heredoc_bodies(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut end: Option<String> = None;
+    for line in text.lines() {
+        if let Some(delimiter) = &end {
+            if line.trim() == delimiter || (delimiter.ends_with('@') && line.trim_start().starts_with(delimiter.as_str())) {
+                end = None;
+            }
+            continue;
+        }
+        kept.push(line);
+        let trimmed = line.trim_end();
+        end = if trimmed.ends_with("@\"") {
+            Some("\"@".to_owned())
+        } else if trimmed.ends_with("@'") {
+            Some("'@".to_owned())
+        } else {
+            lazy_re!(r#"(?:^|[^<])<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)"#, "").captures(line).and_then(|m| m.get(1).map(str::to_owned))
+        };
+    }
+    kept.join("\n")
+}
+
+/// `text` without its comments, which are data, read in one pass in source order: a `#` that starts a word comments to the end of
+/// its line (its text opens no quote), and a PowerShell block comment (`<#` to `#>`, across lines) reads as one space, as the shell
+/// reads it. Neither starts inside quoted text; an unclosed one runs to the end.
+fn without_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut quote, mut i) = (String::new(), None::<char>, 0);
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            out.push(ch);
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            out.push(ch);
+        } else if ch == '<' && chars.get(i + 1) == Some(&'#') {
+            let Some(end) = (i + 2..chars.len().saturating_sub(1)).find(|&k| chars[k] == '#' && chars[k + 1] == '>') else { break };
+            out.push(' ');
+            i = end + 2;
+            continue;
+        } else if super::benign::opens_line_comment(&chars, i) {
+            let Some(newline) = (i..chars.len()).find(|&k| chars[k] == '\n') else { break };
+            i = newline;
+            continue;
+        } else {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `words` without their redirections (`2>/dev/null`, `>> log`, `2>&1`, `*>$null`, `< in`): they are not arguments.
+fn without_redirections(words: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        if word == ">" || word == ">>" || word == "<" {
+            if word != "<" && kept.last().is_some_and(|fd| fd.chars().all(|c| c.is_ascii_digit() || c == '*' || c == '&')) {
+                kept.pop();
+            }
+            words.next();
+        } else if !word.starts_with('<') {
+            kept.push(word);
+        }
+    }
+    kept
+}
+
+/// The words of a pipeline stage from its program on: keywords, the call operator, an opening group,
+/// assignments, redirections and runners (`sudo`, `env`, `command`, ...) are stepped over. `None` for
+/// a stage that runs nothing: `command -v`/`-V` only asks where a program is.
+fn program_words(stage: &str) -> Option<Vec<String>> {
+    let mut words = without_redirections(tokenize(stage)?);
+    loop {
+        let Some(first) = words.first() else { break };
+        if LEADING_WORDS.contains(&first.to_lowercase().as_str()) {
+            words.remove(0);
+        } else if first.starts_with(['(', '{']) {
+            let rest = first.trim_start_matches(['(', '{']).to_owned();
+            if rest.is_empty() {
+                words.remove(0);
+            } else {
+                words[0] = rest;
+            }
+        } else if first.starts_with('$') && words.get(1).is_some_and(|word| word == "=") {
+            words.drain(..2);
+        } else {
+            break;
+        }
+    }
+    if words.first().is_some_and(|word| word == "command") && words.get(1).is_some_and(|word| word == "-v" || word == "-V") {
+        return None;
+    }
+    Some(strip_probe_wrappers(words))
+}
+
+/// Whether `git config <args>` is unmistakably a write: a write subcommand in subcommand position, a
+/// write option, or a key and a value with no read option. A read form, whatever its pattern text, is not.
+fn config_writes(args: &[String]) -> bool {
+    const WRITE_FLAGS: [&str; 8] = ["--add", "--edit", "-e", "--rename-section", "--remove-section", "--replace-all", "--unset", "--unset-all"];
+    const READ_FLAGS: [&str; 10] =
+        ["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "-l", "--show-origin", "--show-scope"];
+    match args.first().map(String::as_str) {
+        Some("set" | "unset" | "rename-section" | "remove-section" | "edit") => return true,
+        Some("get" | "list") => return false,
+        _ => {}
+    }
+    if args.iter().any(|arg| READ_FLAGS.contains(&arg.as_str())) {
+        return false;
+    }
+    if args.iter().any(|arg| WRITE_FLAGS.contains(&arg.as_str())) {
+        return true;
+    }
+    let mut positional = 0;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if CONFIG_VALUE_FLAGS.contains(&arg.as_str()) {
+            index += 2;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            positional += 1;
+        }
+        index += 1;
+    }
+    positional >= 2
+}
+
+/// The program a stage's first word names: lower case, without its folder and `.exe`.
+fn program_name(word: &str) -> String {
+    let program = word.to_lowercase();
+    program.strip_suffix(".exe").unwrap_or(&program).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
+}
+
+/// Why the git a stage's `words` run does not run from the shell, or `None`.
+fn git_refusal_of(words: &[String]) -> Option<String> {
+    let program = program_name(words.first()?);
+    let program = program.as_str();
+    if GUI_PROGRAMS.contains(&program) {
+        return Some(format!("{program} opens an interactive GUI and would never return here"));
+    }
+    if program != "git" {
+        return None;
+    }
+    let mut index = 1;
+    while let Some(word) = words.get(index).filter(|word| word.starts_with('-') && *word != "--help") {
+        index += if GIT_VALUE_FLAGS.contains(&word.as_str()) { 2 } else { 1 };
+    }
+    let operation = words.get(index).map_or("", String::as_str);
+    let args = words.get(index + 1..).unwrap_or_default();
+    // A manual page: `git help <command>` or its viewer flags, `git --help <command>`, `git <command> --help`. Bare
+    // `git help` and `git --help` print the terminal usage.
+    let help = match operation {
+        "help" => args.iter().any(|arg| !arg.starts_with('-') || ["-w", "--web", "-m", "--man", "-i", "--info"].contains(&arg.as_str())),
+        "--help" => args.iter().any(|arg| !arg.starts_with('-')),
+        _ => args.first().is_some_and(|arg| arg == "--help"),
+    };
+    if help {
+        return Some("git manual help can open an external viewer; use the subcommand -h form for terminal usage".to_owned());
+    }
+    if GUI_OPERATIONS.contains(&operation) {
+        return Some(format!("git {operation} opens an interactive GUI and would never return here; use its non-interactive form (diff, merge, add -p)"));
+    }
+    if operation == "config" {
+        let external = args.iter().find(|arg| ["--global", "--system", "--file", "-f"].contains(&arg.as_str()) || arg.starts_with("--file="))?;
+        return config_writes(args).then(|| format!("git config {external} is outside the local repository scope"));
+    }
+    let action = args.iter().find(|arg| !arg.starts_with('-'))?;
+    (operation == "worktree" && MANAGED_WORKTREE_ACTIONS.contains(&action.as_str())).then(|| {
+        format!(
+            "git worktree {action} does not run from the shell: Mixdog manages worktrees so they are cleaned up. Use the worktree tool (load it with load_tool when it is not listed); git worktree list runs here"
+        )
     })
 }
 
-const SHELL_WORKTREE_ADD_BLOCK: &str = "Blocked: this shell command mentions `git … worktree add`, which does not run from the shell; Mixdog manages worktrees so they are cleaned up. To create one, use the git tool: command \"git worktree add --detach <path> [<commit>]\" makes a read-only snapshot (removed when the turn ends; delegated workers too), and the Lead uses \"git worktree add -b <branch> <path>\" or action:\"worktree\" for a branch worktree. The check is textual: to search for that text use the grep tool, and keep the phrase out of shell commands (echo, commit messages, heredocs).";
+/// The words of every stage of `command` from its program on ([`program_words`]), in the texts that mention `needle`: the
+/// command and the scripts its PowerShell `-EncodedCommand` carries, without heredoc bodies and comments.
+fn program_stages(command: &str, needle: &str) -> Vec<Vec<String>> {
+    command_texts(command)
+        .iter()
+        .filter(|text| text.to_ascii_lowercase().contains(needle))
+        .flat_map(|text| {
+            split_segments(&without_comments(&without_heredoc_bodies(text)))
+                .iter()
+                .flat_map(|segment| split_pipeline_segments(segment))
+                .filter_map(|stage| program_words(&stage))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Why `command`'s git does not run from the shell, or `None`.
+fn git_refusal(command: &str) -> Option<String> {
+    program_stages(command, "git").iter().find_map(|words| git_refusal_of(words))
+}
+
+// ---- GitHub writes through gh ----
+
+/// The options of a `gh` command that take a value before its subcommand: the repository it acts on.
+const GH_REPO_FLAGS: [&str; 2] = ["-R", "--repo"];
+/// The options of `gh api` that take a value, and which of them make it send fields (a POST unless a method is given).
+const GH_API_VALUE_FLAGS: [&str; 17] = [
+    "-X",
+    "--method",
+    "-f",
+    "--raw-field",
+    "-F",
+    "--field",
+    "--input",
+    "-H",
+    "--header",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "--hostname",
+    "-p",
+    "--preview",
+    "--cache",
+];
+const GH_API_FIELD_FLAGS: [&str; 5] = ["-f", "--raw-field", "-F", "--field", "--input"];
+
+/// What a `gh api` request does outside the machine, read from its method and endpoint when both are unmistakable.
+fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
+    let (mut method, mut fields, mut endpoint) = (None::<String>, false, None::<&str>);
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let (flag, attached) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
+            _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 2 && word.is_char_boundary(2) => (&word[..2], Some(word[2..].to_owned())),
+            _ => (word.as_str(), None),
+        };
+        if GH_API_VALUE_FLAGS.contains(&flag) {
+            let value = attached.or_else(|| words.next().cloned());
+            if flag == "-X" || flag == "--method" {
+                method = value.map(|value| value.trim_start_matches('=').to_uppercase());
+            }
+            fields |= GH_API_FIELD_FLAGS.contains(&flag);
+        } else if !word.starts_with('-') && endpoint.is_none() {
+            endpoint = Some(word.as_str());
+        }
+    }
+    let method = method.unwrap_or_else(|| if fields { "POST" } else { "GET" }.to_owned());
+    let path = endpoint?.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    match (method.as_str(), segments.as_slice()) {
+        ("POST", ["repos", _, _, "issues" | "pulls", _, "comments"]) => Some(ActionKind::Comment),
+        ("POST", ["repos", _, _, "pulls", _, "reviews"]) => Some(ActionKind::Review),
+        ("PUT", ["repos", _, _, "pulls", _, "merge"]) => Some(ActionKind::Delete),
+        ("DELETE", ["repos", _, _] | ["repos", _, _, "releases", _] | ["repos", _, _, "actions", "caches", ..]) => Some(ActionKind::Delete),
+        _ => None,
+    }
+}
+
+/// What the `gh` a stage's `words` run does outside the machine: an issue or pull-request comment, a review, or a merge or
+/// deletion, which takes the kind schedule and webhook runs never do. Any other form, a help page among them, is none.
+fn gh_outbound_of(words: &[String]) -> Option<ActionKind> {
+    if program_name(words.first()?) != "gh" {
+        return None;
+    }
+    let args = words.get(1..).unwrap_or_default();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return None;
+    }
+    let mut plain: Vec<(usize, &str)> = Vec::new();
+    let mut index = 0;
+    while let Some(word) = args.get(index) {
+        index += if GH_REPO_FLAGS.contains(&word.as_str()) { 2 } else { 1 };
+        if !word.starts_with('-') {
+            plain.push((index, word.as_str()));
+            if plain.len() == 2 || word == "api" {
+                break;
+            }
+        }
+    }
+    match plain.as_slice() {
+        [(after, "api")] => gh_api_kind(args.get(*after..).unwrap_or_default()),
+        [(_, "issue" | "pr"), (_, "comment")] => Some(ActionKind::Comment),
+        [(_, "pr"), (_, "review")] => Some(ActionKind::Review),
+        [(_, "pr"), (_, "merge")] | [(_, "cache" | "release" | "repo"), (_, "delete")] => Some(ActionKind::Delete),
+        _ => None,
+    }
+}
+
+/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`): only `gh` as a stage's
+/// program counts, so quoted text, heredoc bodies, comments and other programs' arguments are data. A merge or deletion wins
+/// over a comment or a review in the same command. Best effort: `gh` run by a script, an alias, an extension, a variable or a
+/// command substitution is not seen, and the command is then classified as any other.
+pub(crate) fn gh_outbound_kind(command: &str) -> Option<ActionKind> {
+    let kinds: Vec<ActionKind> = program_stages(command, "gh").iter().filter_map(|words| gh_outbound_of(words)).collect();
+    kinds.iter().copied().find(|kind| *kind == ActionKind::Delete).or_else(|| kinds.first().copied())
+}
 
 pub const SHELL_FILE_READ_NOTE: &str = "Note: use the read / grep / list tools for files instead of the shell.";
 
@@ -179,8 +430,8 @@ pub fn guard_shell_call(command: &str, cwd: Option<&str>, background: bool, powe
     if !background && let Some(failure) = leading_sleep_failure(&command, powershell) {
         return Guarded::Refused(failure);
     }
-    if adds_unmanaged_worktree(&command) {
-        return Guarded::Refused(super::shell::tool_failure(SHELL_WORKTREE_ADD_BLOCK));
+    if let Some(refusal) = git_refusal(&command) {
+        return Guarded::Refused(super::shell::tool_failure(&format!("Blocked: {refusal}.")));
     }
     Guarded::Run { command, cwd, notes }
 }
@@ -434,6 +685,79 @@ mod tests {
         }
     }
 
+    /// Git that does not run from the shell is refused where it is a stage's program: a managed-worktree change, a
+    /// configuration write outside the repository, a manual page, a GUI. Its mentions as data, reads and `worktree list` run.
+    #[test]
+    fn git_that_does_not_run_from_the_shell_is_refused_and_its_mentions_as_data_run() {
+        for (command, start) in [
+            ("git worktree add ../x", "git worktree add does not run from the shell"),
+            ("npm test && git -C b worktree remove w", "git worktree remove does not run from the shell"),
+            ("$r = & git.exe worktree prune", "git worktree prune does not run from the shell"),
+            ("git config --global user.name me", "git config --global is outside the local repository scope"),
+            ("git config -f ~/.gitconfig --unset core.editor", "git config -f is outside the local repository scope"),
+            ("git help commit", "git manual help can open an external viewer"),
+            ("git log --help", "git manual help can open an external viewer"),
+            ("gitk --all", "gitk opens an interactive GUI"),
+            ("git status | git mergetool", "git mergetool opens an interactive GUI"),
+        ] {
+            let text = refusal_text(guarded(command, None, false, false));
+            assert!(text.starts_with(&format!("Error: [shell-tool-failed] Blocked: {start}")), "{command:?}: {text}");
+        }
+        for command in [
+            "git status",
+            "git worktree list",
+            "git config --global --list",
+            "git config --global user.name",
+            "git config user.name me",
+            "git log -h",
+            "echo \"git worktree add x\"",
+            "git commit -m 'git worktree add x' -m --help",
+            "grep -r 'git help commit' .",
+            "cat <<EOF > notes.md\ngit worktree add x\nEOF",
+            "git commit -F - <<'EOF'\ngit config --global a b\nEOF",
+            "$m = @'\ngit worktree add x\n'@",
+        ] {
+            assert!(matches!(guarded(command, None, false, false), Guarded::Run { .. }), "{command:?}");
+        }
+    }
+
+    /// What only looks like a refused form runs: terminal usage, `--help` as an option's value or after `--`, redirections,
+    /// every configuration read whatever its pattern text, and the queries for where a program is. A configuration write
+    /// outside the repository is still refused when its form is unmistakable.
+    #[test]
+    fn usage_reads_redirections_and_availability_queries_are_not_refused() {
+        for command in [
+            "git --help",
+            "git help",
+            "git grep -e --help",
+            "git diff -- --help",
+            "git log --grep --help",
+            "git config --global user.name 2>/dev/null",
+            "git config --global user.name 2>&1 >> log.txt",
+            "git config --global --get-regexp set",
+            "git config --global --get user.email edit",
+            "git config --system -l",
+            "git config get --global user.name",
+            "git config list --global",
+            "git config --file ./x.cfg remove-section",
+            "command -v gitk",
+            "which gitk",
+            "Get-Command gitk",
+            "git config --global user.name # inspect identity",
+            "git --help # usage",
+        ] {
+            assert!(matches!(guarded(command, None, false, false), Guarded::Run { .. }), "{command:?}");
+        }
+        for (command, start) in [
+            ("git config --global --add a.b c", "git config --global is outside"),
+            ("git config set --global user.name me", "git config --global is outside"),
+            ("git config --global --replace-all a.b c 2>/dev/null", "git config --global is outside"),
+            ("git --help commit", "git manual help"),
+        ] {
+            let text = refusal_text(guarded(command, None, false, false));
+            assert!(text.starts_with(&format!("Error: [shell-tool-failed] Blocked: {start}")), "{command:?}: {text}");
+        }
+    }
     #[test]
     fn a_leading_sleep_of_two_seconds_or_more_is_refused_in_a_foreground_command() {
         for (command, seconds) in [("sleep 5", "5"), ("sleep 2; echo done", "2"), ("sleep 3 && ls", "3"), ("  sleep 3\nls", "3")] {
@@ -450,23 +774,6 @@ mod tests {
             [("sleep 1", false), ("sleep 2.5", false), ("sleep 10", true), ("sleep 3 | cat", false), ("echo a; sleep 9", false), ("Start-Sleep 5", false)]
         {
             assert!(matches!(guarded(command, None, background, false), Guarded::Run { .. }), "{command:?}");
-        }
-    }
-
-    #[test]
-    fn a_managed_worktree_creation_is_refused_in_any_spelling_and_other_worktree_commands_run() {
-        for command in
-            ["git worktree add ../x", "git -C d worktree add -b b p", "echo \"git worktree add\"", "g\\\nit worktree add p", "echo $'\\x67it' worktree add"]
-        {
-            let text = refusal_text(guarded(command, None, false, false));
-            assert!(
-                text.starts_with("Error: [shell-tool-failed] Blocked: this shell command mentions `git … worktree add`, which does not run from the shell;"),
-                "{command:?}: {text}"
-            );
-            assert!(text.contains("The check is textual: to search for that text use the grep tool"), "{text}");
-        }
-        for command in ["git status", "git worktree list"] {
-            assert!(matches!(guarded(command, None, false, false), Guarded::Run { .. }), "{command:?}");
         }
     }
 
@@ -520,5 +827,103 @@ mod tests {
             let Guarded::Run { command: run, cwd: got, .. } = guarded("cd /tmp && ls", Some("/x"), false, powershell) else { panic!("refused") };
             assert_eq!((run.as_str(), got.as_deref()), ("cd /tmp && ls", Some("/x")), "an explicit working folder keeps the cd as the command's own");
         }
+    }
+
+    /// The GitHub writes a command runs with `gh` as a stage's program are outbound: a comment, a review, and a merge or deletion
+    /// as the strictest kind; through `gh api` only with an unmistakable method and endpoint. A merge or deletion wins in a
+    /// command that also comments.
+    #[test]
+    fn a_gh_write_run_as_a_program_is_classified_outbound() {
+        use ActionKind::{Comment, Delete, Review};
+        for (command, kind) in [
+            ("gh issue comment 12 --body 'thanks'", Comment),
+            ("gh pr comment 7 -b LGTM", Comment),
+            ("npm test && gh pr comment 7 --body-file notes.md", Comment),
+            ("gh pr -R o/r comment 3 -b x", Comment),
+            ("gh pr review 7 --approve", Review),
+            ("gh pr review --request-changes -b 'fix the test'", Review),
+            ("gh cache delete --all", Delete),
+            ("gh release delete v1.0 --yes", Delete),
+            ("gh repo delete o/r --yes", Delete),
+            ("gh pr merge 7 --squash --delete-branch", Delete),
+            ("/usr/local/bin/gh pr merge 9", Delete),
+            ("$r = & gh.exe release delete v2 -y", Delete),
+            ("git push && sudo gh repo delete o/r --yes", Delete),
+            ("gh api -X POST repos/o/r/issues/3/comments -f body=hi", Comment),
+            ("gh api repos/{owner}/{repo}/issues/3/comments -f body=hi", Comment),
+            ("gh api --method=POST /repos/o/r/pulls/4/comments --input c.json", Comment),
+            ("gh api --method POST repos/o/r/pulls/4/reviews -f event=APPROVE", Review),
+            ("gh api -XPUT repos/o/r/pulls/4/merge", Delete),
+            ("gh api -X DELETE repos/o/r", Delete),
+            ("gh api -X DELETE repos/o/r/releases/123", Delete),
+            ("gh api --method DELETE 'repos/o/r/actions/caches?key=abc'", Delete),
+            ("gh pr comment 1 -b done && gh pr merge 1", Delete),
+        ] {
+            assert_eq!(gh_outbound_kind(command), Some(kind), "{command:?}");
+        }
+    }
+
+    /// Every other command is classified as any shell command is: `gh` reads, writes this does not recognise, help pages, and
+    /// every mention of a write as data (a quoted string, an argument of another program, a heredoc or here-string body, a
+    /// comment), as well as git, npm and the rest.
+    #[test]
+    fn gh_reads_and_mentions_of_a_gh_write_as_data_are_not_outbound() {
+        for command in [
+            "gh pr view 7",
+            "gh run list --limit 5",
+            "gh issue list --label bug",
+            "gh pr checks 7 && gh run view 99 --log-failed",
+            "gh auth status",
+            "gh api repos/o/r/issues/3/comments",
+            "gh api -X GET repos/o/r/pulls/4/reviews -f per_page=100",
+            "gh api -X POST repos/o/r/issues -f title=x",
+            "gh api graphql -f query='mutation { addComment }'",
+            "gh pr merge --help",
+            "gh pr comment -h",
+            "gh pr create --fill",
+            "git push origin main",
+            "npm publish",
+            "echo \"gh pr merge 7\"",
+            "grep -r 'gh repo delete' .",
+            "git commit -m 'gh pr comment 3 -b x'",
+            "cat <<EOF > notes.md\ngh pr merge 7\nEOF",
+            "$m = @'\ngh release delete v1\n'@",
+            "ls # gh pr merge 7",
+        ] {
+            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+        }
+    }
+
+    /// A PowerShell block comment (`<#` to `#>`, on one line or across several) is data for both readings of a stage's program:
+    /// a `gh` write or a refused git form inside it is neither classified nor refused, a command after it is, and the same
+    /// text in quotes is a string.
+    #[test]
+    fn a_powershell_block_comment_is_data() {
+        for command in [
+            "<# gh pr merge 7 #>",
+            "<#\nRelease steps:\ngh release delete v1 --yes\ngit worktree add ../x\n#>\nGet-Date",
+            "Get-Date <# then: gh repo delete o/r #>; npm test",
+            "<# unclosed\ngh pr merge 7",
+        ] {
+            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert!(matches!(guarded(command, None, false, true), Guarded::Run { .. }), "{command:?}");
+        }
+        assert_eq!(gh_outbound_kind("<# merge it #>\ngh pr merge 7"), Some(ActionKind::Delete));
+        assert_eq!(gh_outbound_kind("Write-Host '<#' ; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
+        assert!(matches!(guarded("<# note #> git worktree add ../x", None, false, true), Guarded::Refused(_)));
+    }
+
+    /// Both kinds of comment are read in one pass in source order: a line comment's apostrophe opens no quote, so a block comment
+    /// after it is still data, and a `<#` inside a line comment opens no block, so the next line still runs.
+    #[test]
+    fn line_and_block_comments_are_read_in_source_order() {
+        for command in
+            ["# don't run these examples\n<#\ngh pr merge 7\n#>\nGet-Date", "Get-Date # it's fine\n<# gh repo delete o/r --yes\ngit worktree add ../x #>"]
+        {
+            assert_eq!(gh_outbound_kind(command), None, "{command:?}");
+            assert!(matches!(guarded(command, None, false, true), Guarded::Run { .. }), "{command:?}");
+        }
+        assert_eq!(gh_outbound_kind("# see <# below\ngh pr merge 7"), Some(ActionKind::Delete));
+        assert_eq!(gh_outbound_kind("# don't\nWrite-Host '<# x #>'; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
     }
 }

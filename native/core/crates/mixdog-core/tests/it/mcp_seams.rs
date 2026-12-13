@@ -764,7 +764,7 @@ async fn a_user_only_skill_loads_only_on_the_users_explicit_invocation() {
         async fn invoked(&self, _: &ThreadId) -> Result<Vec<String>, PortError> {
             Ok(self.0.lock().unwrap().clone())
         }
-        async fn record(&self, _: &ThreadId, name: &str) -> Result<(), PortError> {
+        async fn record(&self, _: &ThreadId, name: &str, _: &mixdog_protocol::TurnId) -> Result<(), PortError> {
             self.0.lock().unwrap().push(name.to_owned());
             Ok(())
         }

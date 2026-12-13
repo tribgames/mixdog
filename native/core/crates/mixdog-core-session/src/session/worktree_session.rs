@@ -88,7 +88,7 @@ impl Inner {
         Ok((workspace, project))
     }
 
-    /// `git worktree add` for a branch without moving the session (`side-checkouts.mjs:21-58`).
+    /// `worktree add`: a branch worktree the session does not move into (`side-checkouts.mjs:21-58`).
     #[allow(clippy::too_many_arguments)]
     async fn add_branch_worktree(
         self: &Arc<Self>,
@@ -136,7 +136,7 @@ impl Inner {
         }))
     }
 
-    /// Lead `git worktree add --detach`: a read-only snapshot resolved against the session's Project.
+    /// The Lead's `worktree snapshot`: a read-only snapshot resolved against the session's Project.
     async fn create_snapshot(
         self: &Arc<Self>,
         caller: &str,
@@ -154,11 +154,11 @@ impl Inner {
         self.ops.wt.create_turn_snapshot(&self.ops.owner(caller), std::path::Path::new(&workspace.project_path), commit, &tx, confirm_large, cancel).await
     }
 
-    /// `git worktree remove <path>`-style removal of the worktree at `path`, whichever owner
+    /// `worktree remove` by path: the removal of the worktree at `path`, whichever owner
     /// holds it: the session's own lane, with the same guards as the desktop's removal.
     pub(super) async fn remove_path(self: &Arc<Self>, path: &str, force: bool, caller: &str, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
         let entry = self.ops.worktree_by_path(path, cancel).await?.ok_or_else(|| {
-            plain(format!("git worktree remove: {path} is not a Mixdog-managed worktree; unmanaged worktrees are not removed through the git tool"))
+            plain(format!("worktree remove: {path} is not a Mixdog-managed worktree; unmanaged worktrees are not removed through the worktree tool"))
         })?;
         if entry.extra.get("kind").and_then(JsonValue::as_str) == Some("snapshot") {
             let removed = self.ops.wt.remove_snapshot_for(&entry.id, force, Some(caller), cancel).await?;
@@ -170,7 +170,7 @@ impl Inner {
             return self.remove_orphan(&gone, force, cancel).await;
         }
         let Some(owner) = entry.owner_session_id.clone() else {
-            return Err(plain(format!("git worktree remove: no session retains {}; git worktree prune removes it once it is clean and merged", entry.path)));
+            return Err(plain(format!("worktree remove: no session retains {}; worktree prune removes it once it is clean and merged", entry.path)));
         };
         let own = owner == caller;
         let workspace = self.workspace_view(&owner, cancel).await?;
@@ -186,7 +186,7 @@ impl Inner {
         };
         if retained.as_ref().map(|r| r.id.as_str()) != Some(entry.id.as_str()) {
             return Err(plain(format!(
-                "git worktree remove: {} is not the current worktree of session {owner}; enter it (worktree_action enter, branch {}) first, then remove it",
+                "worktree remove: {} is not the current worktree of session {owner}; enter it (worktree enter, branch {}) first, then remove it",
                 entry.path,
                 entry.branch.clone().unwrap_or_default()
             )));
@@ -208,7 +208,7 @@ impl Inner {
             let row = rows
                 .iter()
                 .find(|row| row["branch"] == branch.as_str() && row["ownerSessionId"] == caller)
-                .ok_or_else(|| plain(format!("git worktree remove: this session owns no managed worktree of branch {branch}; git worktree list shows them")))?;
+                .ok_or_else(|| plain(format!("worktree remove: this session owns no managed worktree of branch {branch}; worktree list shows them")))?;
             let path = row["path"].as_str().unwrap_or_default().to_owned();
             return self.remove_path(&path, force, caller, cancel).await;
         }
@@ -223,7 +223,7 @@ impl Inner {
 
 impl SessionWorkspaces {
     /// The pending Project move `pending` of a session that may work in a managed worktree, carried out: back to the project
-    /// folder as the `git` tool's `return` does (the worktree kept), then [`Self::switch_project`], as one transition: the
+    /// folder as the `worktree` tool's `return` does (the worktree kept), then [`Self::switch_project`], as one transition: the
     /// session's turns wait for it, and a failure anywhere puts the session back in the worktree it left. The write of the
     /// new folder takes `pending` off the record. Resolves the runtime cwd after the move.
     pub async fn move_to_project(
@@ -261,7 +261,7 @@ impl SessionWorktrees for SessionWorkspaces {
             SessionOp::Add { tx_id, .. } => ("add", None, tx_id.as_str()),
             SessionOp::Snapshot { tx_id, .. } => ("snapshot", None, tx_id.as_str()),
         };
-        inner.assert_mutation_allowed(caller, &format!("git worktree {what}")).await?;
+        inner.assert_mutation_allowed(caller, &format!("worktree {what}")).await?;
         let target = target.unwrap_or(caller).to_owned();
         let own_turn = target == caller;
         let tx_id = tx_id.to_owned();

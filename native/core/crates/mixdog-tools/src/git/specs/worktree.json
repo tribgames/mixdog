@@ -1,0 +1,87 @@
+{
+  "name": "worktree",
+  "title": "Worktree",
+  "trigger": "Mixdog-managed Git worktrees: separate-branch work, read-only snapshots of a commit; not ordinary git (shell).",
+  "annotations": {
+    "title": "Worktree",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "description": "Mixdog-managed Git worktrees; ordinary git runs in shell, where of git worktree only list runs. enter: create or re-enter one and move the session into it; return: back to the Project, worktree kept; add: a managed checkout of a branch, session stays; snapshot: turn-scoped read-only checkout of a commit for comparisons, gone when the turn ends; list; prune: remove clean, merged, unretained ones. merge (into the recorded target) and remove only on the user's request. WORKTREE_DIRTY_CHOICE and WORKTREE_LARGE_REPO_CONFIRM errors are the user's choice: ask, then repeat with carry or confirm_large.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "enter",
+          "return",
+          "merge",
+          "remove",
+          "add",
+          "snapshot",
+          "list",
+          "prune"
+        ]
+      },
+      "session_id": {
+        "type": "string",
+        "description": "enter/return/merge/remove: idle target session; default caller."
+      },
+      "name": {
+        "type": "string",
+        "description": "enter: new worktree (branch <prefix><name>)."
+      },
+      "branch": {
+        "type": "string",
+        "description": "enter/remove/add: the branch's worktree."
+      },
+      "create": {
+        "type": "boolean",
+        "description": "enter/add with branch: create the branch."
+      },
+      "start_point": {
+        "type": "string",
+        "description": "add with create: commit the new branch starts at; default HEAD."
+      },
+      "carry": {
+        "type": "string",
+        "enum": [
+          "leave",
+          "carry"
+        ],
+        "description": "enter: user choice after WORKTREE_DIRTY_CHOICE."
+      },
+      "commit": {
+        "type": "string",
+        "description": "snapshot: commit to check out read-only; default HEAD."
+      },
+      "path": {
+        "type": "string",
+        "description": "remove: the managed worktree at this path."
+      },
+      "force": {
+        "type": "boolean",
+        "description": "remove: discard dirty/unmerged; explicit user request only."
+      },
+      "dry_run": {
+        "type": "boolean",
+        "description": "prune: list what would be removed."
+      },
+      "confirm_large": {
+        "type": "boolean",
+        "description": "enter/add/snapshot: user confirmed WORKTREE_LARGE_REPO_CONFIRM."
+      },
+      "repository": {
+        "type": "string",
+        "description": "add/snapshot/list/prune: folder of the repository to act on; default the session's folder."
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "additionalProperties": false
+  }
+}

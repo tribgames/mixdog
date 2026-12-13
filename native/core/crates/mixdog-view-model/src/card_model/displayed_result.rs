@@ -7,6 +7,7 @@ use super::background_task::is_background_task_response_args;
 use super::background_task::is_background_task_tool;
 use super::background_task::resolve_background_task_meta;
 use super::card_input::CardBase;
+use super::git_result::is_git_result_tool;
 use super::terminal_status::result_envelope_status;
 use super::terminal_status::strip_leading_status_marker_from_text;
 use crate::errors::err_text::is_background_error_only_body;
@@ -61,11 +62,9 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
     };
     let has_display_result = !js_trim(&displayed_result_text).is_empty();
     let is_outcome_unknown = result_envelope_status(&displayed_result_text) == "outcome-unknown";
-    let mut displayed_result_body_text = if surface.normalized_name == "git" && !is_outcome_unknown {
-        displayed_result_text.clone()
-    } else {
-        strip_leading_status_marker_from_text(&displayed_result_text)
-    };
+    let git_result = is_git_result_tool(&surface.normalized_name);
+    let mut displayed_result_body_text =
+        if git_result && !is_outcome_unknown { displayed_result_text.clone() } else { strip_leading_status_marker_from_text(&displayed_result_text) };
     if matches!(surface.normalized_name.as_str(), "read" | "grep" | "code_graph") {
         displayed_result_body_text = read_rows_for_display(&displayed_result_body_text);
     }
@@ -74,7 +73,7 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
     let is_background_result = !base.pending && is_background_tool && background_meta.is_some();
     let is_background_response = is_background_result
         && (background_meta.as_ref().is_some_and(|meta| meta.has_response) || is_background_task_response_args(&surface.normalized_name, &surface.parsed_args));
-    let summarizable = !base.pending && (has_display_body || surface.normalized_name == "git" || is_outcome_unknown);
+    let summarizable = !base.pending && (has_display_body || git_result || is_outcome_unknown);
     let summary_input = if is_outcome_unknown { &displayed_result_text } else { &displayed_result_body_text };
     let summary_is_error = base.is_error && !is_outcome_unknown;
     let result_summary = if summarizable { summarize_tool_result(&base.name, &base.args, summary_input, summary_is_error) } else { None };

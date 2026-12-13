@@ -330,6 +330,10 @@ impl RunObserver for PortObserver {
                     let _ = self.out.send(Shown::Started(item));
                 }
             }
+            // The session shows it on the call's provisional card (`call:<id>`, `provisional_tool_item`), if one is shown.
+            RunEvent::ToolCallArgsPreview { id, preview } => {
+                let _ = self.out.send(Shown::ToolArgs(ItemId::from(format!("call:{id}")), preview));
+            }
             RunEvent::ToolPhase(phase) => {
                 let index = self.requests.load(std::sync::atomic::Ordering::Relaxed).max(1);
                 let completed = matches!(phase, mixdog_agent::env::ToolPhase::Completed { .. });
@@ -604,6 +608,16 @@ fn parsed_tool_args_object(args: &Value) -> Option<Value> {
     }
 }
 
+/// Whether `args` hold a non-empty string at `key`.
+fn says(args: Option<&Value>, key: &str) -> bool {
+    args.and_then(|args| args.get(key)).and_then(Value::as_str).is_some_and(|text| !mixdog_js::js_trim(text).is_empty())
+}
+
+/// Whether a task call's arguments name what it does.
+fn names_task_action(args: Option<&Value>) -> bool {
+    says(args, "action") || says(args, "type")
+}
+
 fn observe_tool_call(
     streamed_calls: &mut Vec<Value>,
     streaming: &mut Segments,
@@ -640,8 +654,14 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
         if mixdog_protocol::tool_visibility::is_task_wait(&bare, Some(&call.arguments)) {
             return None;
         }
+        // A task or bridge envelope whose arguments do not say what it does (a decoder's invalid-arguments stand-in), at
+        // its own level or as a bridged call's target, is never resolved into a call to show.
+        let parsed = parsed_tool_args_object(&call.arguments);
+        if (bare == "task" && !names_task_action(parsed.as_ref())) || (bare == "call_tool" && !says(parsed.as_ref(), "name")) {
+            return None;
+        }
         if bare == "call_tool"
-            && let Some(parsed) = parsed_tool_args_object(&call.arguments)
+            && let Some(parsed) = parsed
             && let Some(target) = parsed.get("name").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|t| !t.is_empty())
         {
             let target_bare = normalized_bare_tool_name(target);
@@ -653,6 +673,7 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
             if mixdog_protocol::tool_visibility::is_hidden_control_tool_name(&target_bare)
                 || mixdog_protocol::tool_visibility::is_skill_tool_name(&target_bare)
                 || mixdog_protocol::tool_visibility::is_task_wait(&target_bare, inner.as_ref())
+                || (target_bare == "task" && !names_task_action(inner.as_ref()))
             {
                 return None;
             }
@@ -662,7 +683,8 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
     Some(ThreadItem::ToolCall {
         id: ItemId::from(format!("call:{card_id}")),
         name: name.to_owned(),
-        input: if provisional_start { serde_json::json!({}) } else { call.arguments.clone() },
+        // Until the call is committed its card shows only its masked subject; the stored call carries the whole input.
+        input: if provisional_start { serde_json::json!({}) } else { mixdog_agent::tool_args_preview::subject_of_arguments(name, &call.arguments) },
         output: None,
         run: Box::new(mixdog_protocol::ToolRun {
             call_id: Some(call_id.to_owned()),
@@ -729,6 +751,39 @@ mod provisional_tool_tests {
         assert_eq!(start_run.completed_count, Some(0));
         assert_eq!(done_in, json!({ "file_path": "a.rs" }));
         assert_eq!(done_run.call_id.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn a_completed_call_not_yet_committed_shows_only_its_masked_subject() {
+        let call = |name: &str, arguments: Value| ToolCall { id: "c1".into(), name: name.into(), arguments, native_type: None };
+        let input_of = |item: Option<ThreadItem>| match item.expect("a card") {
+            ThreadItem::ToolCall { input, .. } => input,
+            _ => panic!("tool call"),
+        };
+        let write = call("write", json!({ "path": "a.rs", "content": "API_KEY=s3cr3t body" }));
+        assert_eq!(input_of(provisional_tool_item(&write, false, None)), json!({ "path": "a.rs" }));
+        let shell = call("shell", json!({ "command": "curl -H X-Token:ghp_abcdefghijklmnop1234 x" }));
+        assert!(!input_of(provisional_tool_item(&shell, false, None)).to_string().contains("ghp_"));
+        assert_eq!(input_of(provisional_tool_item(&call("deploy", json!({ "token": "s3cr3t" })), false, None)), json!({}));
+    }
+
+    #[test]
+    fn a_task_or_bridge_envelope_that_names_nothing_shows_no_card() {
+        let call = |name: &str, arguments: Value| ToolCall { id: "c1".into(), name: name.into(), arguments, native_type: None };
+        let invalid = json!({ "__invalidToolArgs": true, "__rawArguments": "{\"action\":" });
+        assert!(provisional_tool_item(&call("task", invalid.clone()), false, None).is_none());
+        assert!(provisional_tool_item(&call("call_tool", invalid), false, None).is_none());
+        assert!(provisional_tool_item(&call("call_tool", json!({ "arguments": { "path": "a" } })), false, None).is_none());
+        assert!(provisional_tool_item(&call("task", json!({ "type": "status" })), false, None).is_some());
+    }
+
+    #[test]
+    fn a_bridged_task_that_names_no_action_shows_no_card() {
+        let call = |arguments: Value| ToolCall { id: "c1".into(), name: "call_tool".into(), arguments, native_type: None };
+        assert!(provisional_tool_item(&call(json!({ "name": "task", "arguments": {} })), false, None).is_none());
+        assert!(provisional_tool_item(&call(json!({ "name": "task" })), false, None).is_none());
+        assert!(provisional_tool_item(&call(json!({ "name": "mcp__mixdog__task", "arguments": "{\"action\":" })), false, None).is_none());
+        assert!(provisional_tool_item(&call(json!({ "name": "task", "arguments": "{\"action\":\"status\"}" })), false, None).is_some());
     }
 
     #[test]
@@ -806,7 +861,7 @@ mod provisional_tool_tests {
         let done_item = observe_tool_call(&mut streamed_calls, &mut streaming, &done, false, None).expect("completed null-args card");
         assert_eq!(done_item.id().as_str(), "call:c_null");
         let ThreadItem::ToolCall { input, run, .. } = done_item else { panic!("tool call") };
-        assert_eq!(input, Value::Null);
+        assert_eq!(input, json!({}));
         assert_eq!(run.call_id.as_deref(), Some("c_null"));
         assert_eq!(streamed_calls.len(), 1, "completed call with literal JSON null args must enter streamed_calls");
         assert_eq!(streamed_calls[0]["id"], "c_null");

@@ -15,7 +15,7 @@ use mixdog_ai::warmer::send::{Deadlines, gate_target};
 use mixdog_ai::warmer::stores::Log;
 use mixdog_ai::warmer::stream::{WarmFailure, WarmUsage};
 use mixdog_core_api::domain::cache_warm::WarmContext;
-use mixdog_core_api::domain::provider::ModelRequest;
+use mixdog_core_api::domain::provider::{Message, ModelRequest, RequestOptions};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Config;
 use mixdog_core_session::session::home_threads::DirectoryHomeThreads;
@@ -156,12 +156,18 @@ impl SessionsWarm {
 /// The warm of a request the session's main loop sent at `sent_at` on `provider_name`.
 trait WarmOf: Send + Sync {
     fn saved(&self, session_id: &str, provider_name: String, side: &SideMaterial, sent_at: u64) -> Arc<dyn WarmRequest>;
+    /// What the sessions store, read without loading one.
+    fn store(&self) -> Arc<dyn WarmStore>;
 }
 
 impl WarmOf for SessionsWarm {
     fn saved(&self, session_id: &str, provider_name: String, side: &SideMaterial, sent_at: u64) -> Arc<dyn WarmRequest> {
         let facts = Facts::of(&side.request, provider_name, sent_at, self.store.owner(session_id).flatten());
         self.warm(session_id, facts, self.registry.generation_of(&side.provider), sent_source(&*self.store, session_id, side))
+    }
+
+    fn store(&self) -> Arc<dyn WarmStore> {
+        self.store.clone()
     }
 }
 
@@ -230,6 +236,26 @@ impl SendWarmth for SessionWarmth {
     fn cancel(&self, thread: &ThreadId) {
         self.warmer.close(thread.as_str());
     }
+
+    fn stored(&self) -> Option<Arc<dyn WarmStore>> {
+        Some(self.sessions.store())
+    }
+
+    fn holds_sent(&self, thread: &ThreadId) -> bool {
+        self.with_chain_warm(thread, |warm| warm.sent().is_some()).unwrap_or(false)
+    }
+
+    fn rested(&self, thread: &ThreadId, stored: &StoredSend) {
+        self.with_chain_warm(thread, |warm| warm.rested(stored));
+    }
+}
+
+impl SessionWarmth {
+    /// `f` over the warm the session's chain repeats, when it is one of this process's saved requests.
+    fn with_chain_warm<R>(&self, thread: &ThreadId, f: impl FnOnce(&SavedWarm) -> R) -> Option<R> {
+        let request = self.warmer.chain_request(thread.as_str())?;
+        request.as_any().downcast_ref::<SavedWarm>().map(f)
+    }
 }
 
 /// What the warmer reads of the request a warm repeats, taken out of it once.
@@ -267,13 +293,83 @@ impl Facts {
     }
 }
 
-/// Committed send identity verified when a resting session demotes `Source::Sent` to `Source::Stored`,
-/// so two sends on the same route are never confused on a subsequent stored warm.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct StoredIdentity {
+/// What a request let go once the store gives it again keeps: the send's own model and options, its messages' row ids and
+/// part positions, and a digest of the messages and tools the store gave. A later stored read with the same send, generation
+/// and digest is put back under those: the request as it was sent, without its tail reminder, byte for byte.
+#[derive(Clone)]
+pub(crate) struct StoredIdentity {
+    provider_name: String,
     sent_at: u64,
-    tail_generation: Option<u64>,
-    messages_len: usize,
+    model: String,
+    options: RequestOptions,
+    ids: Vec<(Option<String>, Vec<u32>)>,
+    digest: [u8; 32],
+}
+
+impl StoredIdentity {
+    /// The identity of `sent` (on `provider_name`) when `stored` gives its messages and tools on the same history generation.
+    pub(crate) fn of(provider_name: &str, sent: &ModelRequest, stored: &StoredSend) -> Option<Self> {
+        let request = &stored.request;
+        let (kept, sent_kept) = (mixdog_agent::kept_messages(request), mixdog_agent::kept_messages(sent));
+        let same = stored.provider_name == provider_name
+            && request.model == sent.model
+            && request.options.tail_generation == sent.options.tail_generation
+            && kept.len() == sent_kept.len()
+            && kept.iter().zip(sent_kept).all(|(stored, sent)| same_message(stored, sent))
+            && request.tools == sent.tools;
+        same.then(|| Self {
+            provider_name: provider_name.to_owned(),
+            sent_at: stored.sent_at,
+            model: sent.model.clone(),
+            options: sent.options.clone(),
+            ids: sent_kept.iter().map(|message| (message.message_id.clone(), message.stored_parts.clone())).collect(),
+            digest: digest(kept, &request.tools),
+        })
+    }
+
+    /// The request again from a later stored read; `None` when the store no longer holds that send.
+    pub(crate) fn request(&self, stored: StoredSend) -> Option<ModelRequest> {
+        let StoredSend { request, provider_name, sent_at, .. } = stored;
+        let kept = mixdog_agent::kept_messages(&request);
+        let same = provider_name == self.provider_name
+            && sent_at == self.sent_at
+            && request.model == self.model
+            && request.options.tail_generation == self.options.tail_generation
+            && digest(kept, &request.tools) == self.digest;
+        if !same {
+            return None;
+        }
+        let kept = kept.len();
+        let ModelRequest { mut messages, tools, .. } = request;
+        messages.truncate(kept);
+        for (message, (id, parts)) in messages.iter_mut().zip(&self.ids) {
+            message.message_id.clone_from(id);
+            message.stored_parts.clone_from(parts);
+        }
+        Some(ModelRequest { model: self.model.clone(), messages, tools, options: self.options.clone() })
+    }
+}
+
+/// A stored message is the sent one but for the row id and part positions it was read with, which no wire body carries.
+fn same_message(stored: &Message, sent: &Message) -> bool {
+    let mut stored = stored.clone();
+    stored.message_id.clone_from(&sent.message_id);
+    stored.stored_parts.clone_from(&sent.stored_parts);
+    stored == *sent
+}
+
+fn digest(messages: &[Message], tools: &[mixdog_core_api::domain::provider::ToolDefinition]) -> [u8; 32] {
+    use sha2::Digest;
+    struct Hashed(sha2::Sha256);
+    impl std::fmt::Write for Hashed {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.update(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hashed = Hashed(sha2::Sha256::new());
+    let _ = std::fmt::Write::write_fmt(&mut hashed, format_args!("{messages:?}{tools:?}"));
+    hashed.0.finalize().into()
 }
 
 /// Where a warm's request comes from.
@@ -282,7 +378,8 @@ enum Source {
     Sent(Arc<ModelRequest>),
     /// [`Source::Sent`] that no rebuild from what is stored reproduces: its chain ends when the session leaves memory.
     SentOnly(Arc<ModelRequest>),
-    /// Read from what is stored at each warm: nothing of the request is held between warms.
+    /// Read from what is stored at each warm: nothing of the request's messages is held between warms. With an identity, the
+    /// [`Source::Sent`] it replaced once the store gave that request again.
     Stored(Option<StoredIdentity>),
 }
 
@@ -300,30 +397,27 @@ struct SavedWarm {
 }
 
 impl SavedWarm {
-    fn reproduces_sent(&self, sent: &ModelRequest, rebuilt: &StoredSend) -> bool {
-        if rebuilt.provider_name != self.facts.provider_name || rebuilt.request.model != self.facts.model {
-            return false;
+    /// The request as the main loop sent it, while this warm holds it in a form the store can give again.
+    fn sent(&self) -> Option<Arc<ModelRequest>> {
+        match &*self.source.lock().unwrap_or_else(PoisonError::into_inner) {
+            Source::Sent(request) => Some(request.clone()),
+            Source::SentOnly(_) | Source::Stored(_) => None,
         }
-        if rebuilt.request.messages != mixdog_agent::kept_messages(sent) || rebuilt.request.tools != sent.tools {
-            return false;
-        }
-        let a = &rebuilt.request.options;
-        let b = &sent.options;
-        a.tail_generation == b.tail_generation
-            && a.effort_projection == b.effort_projection
-            && (b.effort_projection.is_some() || a.effort == b.effort)
-            && a.fast == b.fast
-            && a.hosted_tools == b.hosted_tools
-            && a.model_parameters == b.model_parameters
-            && a.prompt_cache_key == b.prompt_cache_key
-            && a.prompt_cache_scope == b.prompt_cache_scope
-            && a.parallel_tool_calls == b.parallel_tool_calls
-            && a.temperature == b.temperature
-            && a.verbosity == b.verbosity
-            && a.tool_choice == b.tool_choice
-            && a.xai_responses_cache_scope == b.xai_responses_cache_scope
-            && a.xai_api_mode == b.xai_api_mode
-            && a.xai_responses_transport == b.xai_responses_transport
+    }
+
+    /// The session rested: the sent request is let go in place when `stored` gives it again, the chain undisturbed.
+    fn rested(&self, stored: &StoredSend) {
+        let Some(sent) = self.sent() else { return };
+        let Some(identity) = StoredIdentity::of(&self.facts.provider_name, &sent, stored) else { return };
+        let dropped = {
+            let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(&*source, Source::Sent(current) if Arc::ptr_eq(current, &sent)) {
+                Some(std::mem::replace(&mut *source, Source::Stored(Some(identity))))
+            } else {
+                None
+            }
+        };
+        drop(dropped);
     }
 }
 
@@ -385,7 +479,7 @@ impl WarmRequest for SavedWarm {
         let source = {
             match &*self.source.lock().unwrap_or_else(PoisonError::into_inner) {
                 Source::Sent(request) | Source::SentOnly(request) => Ok(request.clone()),
-                Source::Stored(identity) => Err(*identity),
+                Source::Stored(identity) => Err(identity.clone()),
             }
         };
         match source {
@@ -395,52 +489,28 @@ impl WarmRequest for SavedWarm {
             }
             Err(identity) => {
                 let sent = self.store.last_sent(&self.session_id).await?.ok_or("the session's last request is no longer stored")?;
-                if sent.provider_name != self.facts.provider_name
-                    || sent.request.model != self.facts.model
-                    || identity.is_some_and(|expected| {
-                        sent.sent_at != expected.sent_at
-                            || sent.request.options.tail_generation != expected.tail_generation
-                            || sent.request.messages.len() != expected.messages_len
-                    })
-                {
-                    return Err("the session's last request is no longer the one this warm repeats".to_owned());
-                }
-                Ok(with_tail_reminder(&sent.request, sent.reminder.as_deref()))
+                let reminder = sent.reminder.clone();
+                let request = match identity {
+                    Some(identity) => identity.request(sent),
+                    None => (sent.provider_name == self.facts.provider_name && sent.request.model == self.facts.model).then_some(sent.request),
+                };
+                let request = request.ok_or("the session's last request is no longer the one this warm repeats")?;
+                Ok(with_tail_reminder(&request, reminder.as_deref()))
             }
         }
     }
 
-    async fn release_rested(&self) {
-        let sent = {
-            match &*self.source.lock().unwrap_or_else(PoisonError::into_inner) {
-                Source::Sent(request) => request.clone(),
-                Source::SentOnly(_) | Source::Stored(_) => return,
-            }
-        };
-        let rebuilt = self.store.last_sent(&self.session_id).await;
-        self.store.keep_book(&self.session_id);
-        let Ok(Some(rebuilt)) = rebuilt else { return };
-        if !self.reproduces_sent(&sent, &rebuilt) {
-            return;
-        }
-        let identity =
-            StoredIdentity { sent_at: rebuilt.sent_at, tail_generation: rebuilt.request.options.tail_generation, messages_len: rebuilt.request.messages.len() };
-        let dropped = {
-            let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
-            if matches!(&*source, Source::Sent(current) if Arc::ptr_eq(current, &sent)) {
-                Some(std::mem::replace(&mut *source, Source::Stored(Some(identity))))
-            } else {
-                None
-            }
-        };
-        drop(dropped);
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 
+    /// A request still holding the send's options lets them go with the session's memory: from here each warm rebuilds it
+    /// from what is stored.
     fn detached(&self) -> Detached {
         match &*self.source.lock().unwrap_or_else(PoisonError::into_inner) {
-            Source::Stored(_) => Detached::Keep,
+            Source::Stored(None) => Detached::Keep,
             Source::SentOnly(_) => Detached::Unreproducible,
-            Source::Sent(_) => Detached::Stored(Arc::new(SavedWarm {
+            Source::Sent(_) | Source::Stored(Some(_)) => Detached::Stored(Arc::new(SavedWarm {
                 session_id: self.session_id.clone(),
                 facts: self.facts.clone(),
                 provider_generation: self.provider_generation,
@@ -513,39 +583,47 @@ impl WarmProviders for ProvidersWarm {
         let Some(warm) = adapter.cache_warm() else {
             return Err(WarmFailure::new("provider has no cache-warm mode"));
         };
-        // The entry lives on the account that served the request it repeats: a session whose sends would now go to another one
-        // reads nothing there.
-        if !target.account_id.is_empty() {
-            let ctx = SendContext {
-                model: request.model().to_owned(),
-                session_id: Some(request.session_id().to_owned()),
-                bound_hint: Some(target.account_id.clone()),
-                cancel: cancel.clone(),
-                implicit_plan_usage: None,
-                plan_meters_apply: self.gate.scope.plan_meters_apply(request.provider_name()).await,
-                account_pin: None,
-            };
-            match self.gate.rotation.planned_account_id(request.provider_name(), &ctx).await {
-                Ok(Some(planned)) if planned != target.account_id => {
-                    return Err(WarmFailure::new("the session's account moved since the request the warm would repeat"));
+        let outcome = match request.warm_request().await {
+            Ok(sent) => match self.account_moved(request, target, &sent, cancel).await {
+                Some(failure) => Err(failure),
+                None => {
+                    let at = gate_target(request, target);
+                    let log = self.log.clone();
+                    let report = move |line: &str| log(line);
+                    let ctx = WarmContext { gate: self.gate.as_ref(), target: &at, deadlines: self.deadlines, report: &report };
+                    warm.send_cache_warm(&sent, &ctx, cancel, on_usage).await
                 }
-                Ok(_) => {}
-                Err(error) => return Err(WarmFailure::new(error.to_string())),
-            }
-        }
-        let sent = request.warm_request().await;
-        let outcome = match sent {
-            Ok(sent) => {
-                let at = gate_target(request, target);
-                let log = self.log.clone();
-                let report = move |line: &str| log(line);
-                let ctx = WarmContext { gate: self.gate.as_ref(), target: &at, deadlines: self.deadlines, report: &report };
-                warm.send_cache_warm(&sent, &ctx, cancel, on_usage).await
-            }
+            },
             Err(reason) => Err(WarmFailure::new(reason)),
         };
         request.warmed();
         outcome
+    }
+}
+
+impl ProvidersWarm {
+    /// The entry lives on the account that served the request it repeats: a session whose sends would now go to another one
+    /// (planned with the route's account pin, as its sends are) reads nothing there.
+    async fn account_moved(&self, request: &dyn WarmRequest, target: &WarmTarget, sent: &ModelRequest, cancel: &CancellationToken) -> Option<WarmFailure> {
+        if target.account_id.is_empty() {
+            return None;
+        }
+        let ctx = SendContext {
+            model: request.model().to_owned(),
+            session_id: Some(request.session_id().to_owned()),
+            bound_hint: Some(target.account_id.clone()),
+            cancel: cancel.clone(),
+            implicit_plan_usage: None,
+            plan_meters_apply: self.gate.scope.plan_meters_apply(request.provider_name()).await,
+            account_pin: sent.options.account_pin.clone(),
+        };
+        match self.gate.rotation.planned_account_id(request.provider_name(), &ctx).await {
+            Ok(Some(planned)) if planned != target.account_id => Some(WarmFailure::new("the session's account moved since the request the warm would repeat")),
+            // A pinned send has no other account to go to: its pin gone or unable to serve, the session's sends stop too.
+            Ok(None) if ctx.account_pin.is_some() => Some(WarmFailure::new("the session's pinned account cannot serve the request the warm would repeat")),
+            Ok(_) => None,
+            Err(error) => Some(WarmFailure::new(error.to_string())),
+        }
     }
 }
 
@@ -975,6 +1053,10 @@ mod send_warmth_tests {
         fn saved(&self, _: &str, provider_name: String, side: &SideMaterial, sent_at: u64) -> Arc<dyn WarmRequest> {
             self.warm(Facts::of(&side.request, provider_name, sent_at, self.0.owner("t").flatten()), sent_source(&*self.0, "t", side))
         }
+
+        fn store(&self) -> Arc<dyn WarmStore> {
+            self.0.clone()
+        }
     }
 
     struct Rig {
@@ -1321,9 +1403,8 @@ mod send_warmth_tests {
         let before = r.warmer.chain_state("t").expect("armed");
         assert!(Arc::strong_count(&request) > 1, "side store and warm chain both hold the payload");
 
-        // Independent side-question rest release + in-place warmer rest demotion.
-        r.store.release_rested(&thread);
-        r.warmer.release_rested("t").await;
+        // One rest: the side-question slot and the warm chain let go of the request on one stored read.
+        r.store.rest(&thread).await;
 
         assert_eq!(Arc::strong_count(&request), 1, "resting dropped the warm chain's Arc<ModelRequest> in place");
         assert_eq!(r.warmer.chain_state("t"), Some(before), "chain deadline, touch, ttl, and account stay identical");
@@ -1344,8 +1425,8 @@ mod send_warmth_tests {
         let capture = r2.send(newer.clone(), false);
         r2.settle(&capture, 5000, 5000);
         drop(capture);
-        r2.store.release_rested(&thread);
-        r2.warmer.release_rested("t").await;
+        r2.store.rest(&thread).await;
+        assert!(r2.store.saved_request(&thread).is_none(), "the slot's request the store cannot give goes, as before");
         assert!(Arc::strong_count(&newer) > 1, "mismatched committed history must not demote Source::Sent");
         assert_eq!(*lock(&r2.disk.stored_reads), 1, "rest checked committed history and refused demotion");
         r2.advance(T0 + HOUR - MINUTE).await;
@@ -1353,6 +1434,64 @@ mod send_warmth_tests {
         assert_eq!(sends.len(), 1);
         assert_eq!(sends[0].1, with_tail_reminder(&without_tail_reminder(&newer), Some(NOW_REMINDER)));
         assert_eq!(*lock(&r2.disk.stored_reads), 1, "unreproducible send warmed from Source::Sent without reading mismatched store");
+    }
+
+    /// The request a `/btw` side question of the rig's session forks now.
+    async fn asked(store: &SideQuestionStore) -> ModelRequest {
+        use mixdog_core_session::session::turn_ops::SIDE_QUESTION_TOOL_STUB;
+        let (material, reply) = store.side_material(&ThreadId::from("t")).await.expect("a side request");
+        mixdog_agent::fork::forked_request_stubbed(&material.request, reply.as_ref(), "where?", SIDE_QUESTION_TOOL_STUB)
+    }
+
+    /// At rest, the request the session last sent is let go by the side-question slot and the warm chain on one stored read,
+    /// while the store gives that request again. A `/btw` fork and the next warm send the bytes they sent before, though the
+    /// stored rebuild's own options and row ids differ from the send's.
+    #[tokio::test]
+    async fn a_rest_lets_go_of_the_sent_request_and_forks_and_warms_the_same_bytes() {
+        let thread = ThreadId::from("t");
+        let r = rig(true).await;
+        let mut request = Arc::unwrap_or_clone(sent("hi"));
+        request.messages[0].message_id = Some("#0".into());
+        let request = Arc::new(request);
+        let capture = r.send(request.clone(), false);
+        r.settle(&capture, 5000, 5000);
+        drop(capture);
+        let mut stored = without_tail_reminder(&request);
+        stored.options.iteration = 7;
+        stored.messages[0].message_id = None;
+        *lock(&r.disk.stored) = Some((stored, T0 as u64));
+        let before = r.warmer.chain_state("t").expect("armed");
+        let fork = asked(&r.store).await;
+        assert!(Arc::strong_count(&request) > 1, "the slot and the chain hold the sent request");
+
+        r.store.rest(&thread).await;
+        assert_eq!(Arc::strong_count(&request), 1, "neither the slot nor the chain holds the sent request");
+        assert_eq!(*lock(&r.disk.stored_reads), 1, "one stored read served the slot and the chain");
+        assert!(!r.store.holds_sent(&thread));
+        assert_eq!(r.warmer.chain_state("t"), Some(before), "the chain's deadline, touch, ttl and account stay");
+        assert_eq!(asked(&r.store).await, fork, "a /btw forks the bytes it forked from the sent request");
+        assert_eq!(Arc::strong_count(&request), 1, "a fork reads the request back without keeping it");
+
+        r.advance(T0 + HOUR - MINUTE).await;
+        let sends = lock(&r.world.sends);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].1, with_tail_reminder(&without_tail_reminder(&request), Some(NOW_REMINDER)), "the warm sends the sent request's bytes");
+    }
+
+    /// At rest, a side request the store does not give again (its turn's rows were not what it sent) goes, as before; the
+    /// warm chain keeps it as sent.
+    #[tokio::test]
+    async fn a_rest_drops_a_side_request_the_store_does_not_give_again_and_the_chain_keeps_it() {
+        let thread = ThreadId::from("t");
+        let r = rig(true).await;
+        store_sent(&r.disk, &sent("earlier-turn"));
+        let newer = sent("newer-turn-not-committed");
+        let capture = r.send(newer.clone(), false);
+        r.settle(&capture, 5000, 5000);
+        drop(capture);
+        r.store.rest(&thread).await;
+        assert!(r.store.saved_request(&thread).is_none(), "the slot's request goes");
+        assert_eq!(Arc::strong_count(&newer), 2, "only the chain keeps the request it repeats");
     }
 
     /// Defect caught: calling `Warmer::detach` on rest would forget `Source::SentOnly` chains for
@@ -1371,13 +1510,12 @@ mod send_warmth_tests {
         store_sent(&r.disk, &request);
         let before = r.warmer.chain_state("t").expect("armed");
 
-        r.store.release_rested(&thread);
-        r.warmer.release_rested("t").await;
+        r.store.rest(&thread).await;
 
         assert_eq!(r.warmer.chain_state("t"), Some(before), "SentOnly chain must survive rest");
         assert!(r.touches.get("t").is_some(), "SentOnly touch must survive rest");
         assert!(Arc::strong_count(&request) > 1, "SentOnly keeps its in-memory request while loaded");
-        assert_eq!(*lock(&r.disk.stored_reads), 0, "SentOnly skips stored qualification");
+        assert_eq!(*lock(&r.disk.stored_reads), 1, "the side slot's request was qualified once; SentOnly reads nothing more");
 
         r.advance(T0 + HOUR - MINUTE).await;
         let sends = lock(&r.world.sends);
@@ -1450,7 +1588,8 @@ mod send_warmth_tests {
         assert_eq!(Arc::strong_count(&request), 3, "in-flight warm cloned the Arc before awaiting I/O");
 
         // Rest demotes the slot while the in-flight warm is awaiting reminder().
-        warm.release_rested().await;
+        let stored = store.last_sent("t").await.unwrap().expect("stored");
+        warm.rested(&stored);
         assert_eq!(Arc::strong_count(&request), 2, "SavedWarm dropped its Arc while in-flight warm still holds its clone");
 
         store.proceed.notify_one();

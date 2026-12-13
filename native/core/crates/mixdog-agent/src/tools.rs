@@ -290,8 +290,7 @@ impl ToolSet {
 /// its own operations.
 fn operation_reads(name: &str, args: &JsonValue) -> bool {
     match name {
-        "git" => !mixdog_tools::git::git_call_mutates(args),
-        "github" => !mixdog_tools::github::github_call_mutates(args),
+        "worktree" => !mixdog_tools::git::worktree_call_mutates(args),
         "agent" => !mixdog_tools::orch::agent::agent_call_mutates(args),
         "todo" => !mixdog_tools::state::todo::todo_call_mutates(args),
         "task" => !mixdog_tools::exec::task_call_mutates(args),
@@ -841,7 +840,6 @@ fn array_inputs(tool: &str) -> Option<&'static [&'static str]> {
         "read" => Some(&["file_path", "path"]),
         "grep" => Some(&["pattern", "path"]),
         "glob" => Some(&["pattern"]),
-        "git" => Some(&["command"]),
         "code_graph" => Some(&["files", "symbols"]),
         _ => None,
     }

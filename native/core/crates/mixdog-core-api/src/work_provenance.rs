@@ -312,6 +312,12 @@ pub trait WorkProvenance: Send + Sync {
     /// Durably mark a task as settled (`Completed`, `Failed`, or `Cancelled`).
     async fn mark_settled(&self, task_id: &str, state: WorkState, settled_at_ms: u64);
 
+    /// [`Self::mark_settled`], answering whether the settlement is stored: a stop reports its work stopped only once it is.
+    async fn settle(&self, task_id: &str, state: WorkState, settled_at_ms: u64) -> Result<(), AdmitError> {
+        self.mark_settled(task_id, state, settled_at_ms).await;
+        Ok(())
+    }
+
     /// A lease for a report of `task_id` on its way to its owner ([`WorkLease`]); `None` from a provenance that keeps no holds.
     fn hold(&self, _task_id: &str) -> Option<WorkLease> {
         None

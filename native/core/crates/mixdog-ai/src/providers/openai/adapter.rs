@@ -70,6 +70,7 @@ use super::effort::EffortProjection;
 use super::effort_retry::{EffortUpdateSupport, SentUpdates};
 use super::hedge;
 use super::models::OpenAiModels;
+use super::persistent;
 use super::pool::Checkout;
 use super::pool::Compat;
 use super::pool::WsPool;
@@ -994,6 +995,9 @@ impl OpenAiAdapter {
             auth: std::mem::take(auth),
             effort_reissued: false,
             refresh: Arc::clone(refresh),
+            closing: std::collections::VecDeque::new(),
+            deadline_renewed: false,
+            calls_exposed: false,
         };
         match send.resume(None, false).await {
             Ok(()) => Ok(Box::new(send)),
@@ -1032,12 +1036,14 @@ struct Failed {
     error: ProviderError,
     handshake: bool,
     effort_rejected: bool,
+    /// The refusal names a part of the request other than a tool result it sent.
+    names_other: bool,
 }
 
 impl From<ProviderError> for Failed {
     fn from(error: ProviderError) -> Self {
         let handshake = error.ws_phase == Some(WsPhase::Handshake);
-        Self { error, handshake, effort_rejected: false }
+        Self { error, handshake, effort_rejected: false, names_other: false }
     }
 }
 
@@ -1083,6 +1089,13 @@ struct ResponsesSend {
     effort_reissued: bool,
     /// The send's one catalog refresh, spent by a refusal before the stream opened or by one inside it.
     refresh: Arc<RefreshOnce>,
+    /// The events that end the turn in place of a stream: a persistent deadline that ran out.
+    closing: std::collections::VecDeque<StreamEvent>,
+    /// The send went again with its deadline renewed after tool results the API refused as late: it renews no more, and a
+    /// refusal of it is its answer.
+    deadline_renewed: bool,
+    /// The response handed over calls: a deadline that ends it leaves the statement to the loop that runs them.
+    calls_exposed: bool,
 }
 
 impl ResponsesSend {
@@ -1098,6 +1111,7 @@ impl ResponsesSend {
     fn note_exposure(&mut self, event: &StreamEvent) {
         self.reasoning_exposed |=
             matches!(event, StreamEvent::ReasoningDelta(text) if !text.is_empty()) || matches!(event, StreamEvent::Progress(ProgressKind::Reasoning));
+        self.calls_exposed |= matches!(event, StreamEvent::ToolCallDone(_)) || matches!(event, StreamEvent::ReturnedCalls(calls) if !calls.is_empty());
         self.output_exposed |= matches!(event,
             StreamEvent::TextDelta(text) | StreamEvent::FinalContent(text)
                 if !text.is_empty()
@@ -1107,8 +1121,18 @@ impl ResponsesSend {
 
     /// A failure inside the stream: the credential renewal, the catalog refresh or the reconnect ladder takes it; `Err` is
     /// the send's answer.
-    async fn recover_from(&mut self, mut error: ProviderError, effort_rejected: bool, rejected_key: Option<Attempt>) -> Result<(), ProviderError> {
+    async fn recover_from(
+        &mut self,
+        mut error: ProviderError,
+        effort_rejected: bool,
+        names_other: bool,
+        rejected_key: Option<Attempt>,
+    ) -> Result<(), ProviderError> {
         error.unsafe_to_retry |= self.output_exposed;
+        if persistent::ends_turn(&error) {
+            self.end_at_deadline(error);
+            return Ok(());
+        }
         if self.reasoning_exposed {
             // Shown reasoning rules out this send's own reconnect and refresh; whether the cut is replayed
             // is the loop's decision, which can withdraw what was shown (`latchExposure` marks it unsafe
@@ -1142,15 +1166,29 @@ impl ResponsesSend {
         if self.wire_kind == Wire::Ws && self.adapter.unknown_model(&error) && self.refresh.take() {
             return self.resend_after_refresh().await;
         }
-        self.resume(Some(Failed { error, handshake: false, effort_rejected }), false).await
+        self.resume(Some(Failed { error, handshake: false, effort_rejected, names_other }), false).await
     }
 
     async fn resume(&mut self, mut failed: Option<Failed>, mut fresh: bool) -> Result<(), ProviderError> {
         loop {
-            if let Some(Failed { mut error, handshake, effort_rejected }) = failed.take() {
+            if let Some(Failed { mut error, handshake, effort_rejected, names_other }) = failed.take() {
                 error.unsafe_to_retry |= self.output_exposed;
+                if persistent::ends_turn(&error) {
+                    self.end_at_deadline(error);
+                    return Ok(());
+                }
+                if self.deadline_renewed && error.status == Some(400) {
+                    // The renewed request's own refusal: neither renewed again nor taken for a refused effort update, which
+                    // would send the request again without its renewal.
+                    return Err(error);
+                }
                 if effort_rejected {
                     self.reissue_without_effort_updates(error)?;
+                    fresh = true;
+                } else if self.renew_late_results(&error, names_other) {
+                    self.deadline_renewed = true;
+                    self.request.options.send_identity.restart_attempts();
+                    self.adapter.renew_request_id(self.wire_kind, &mut self.wire);
                     fresh = true;
                 } else if self.wire_kind == Wire::Http || error.partial_usage.is_some() {
                     return Err(error);
@@ -1192,6 +1230,45 @@ impl ResponsesSend {
         self.wire_kind = if self.adapter.starts_on_http(&self.request) { Wire::Http } else { Wire::Ws };
         self.wire = self.adapter.encode(self.wire_kind, &self.request)?;
         Ok(())
+    }
+
+    /// Adds the deadline renewal after the request's tool results when `error` refuses them as sent after the deadline,
+    /// which the same results followed by a renewal answer once, while nothing of the response was shown. Never a transient
+    /// failure to send again unchanged. The request is read only once the refusal itself says so.
+    fn renew_late_results(&mut self, error: &ProviderError, names_other: bool) -> bool {
+        if !replay_safe(error) || self.visible_progress || error.partial_usage.is_some() || !persistent::names_late_results(error, names_other) {
+            return false;
+        }
+        match &mut self.wire {
+            EncodedWire::Ws(ws) => persistent::renewable(&ws.body) && persistent::add_renewal(Arc::make_mut(&mut ws.body)),
+            EncodedWire::Http(http) => {
+                if !http.renewable {
+                    return false;
+                }
+                let Some(mut body) = parsed_request(&http.wire.body) else {
+                    return false;
+                };
+                if !persistent::add_renewal(&mut body) {
+                    return false;
+                }
+                http.wire.body = serde_json::to_vec(&Value::Object(body)).expect("a JSON object with string keys always serializes");
+                http.renewable = false;
+                true
+            }
+        }
+    }
+
+    /// Ends the turn at its deadline: what the refusal billed, the statement (the loop's, after calls it runs) and the
+    /// stop, in place of an error.
+    fn end_at_deadline(&mut self, error: ProviderError) {
+        self.stream = None;
+        if let Some(usage) = error.partial_usage.as_deref() {
+            self.closing.push_back(StreamEvent::Usage(usage.clone()));
+        }
+        if !self.calls_exposed {
+            self.closing.push_back(persistent::statement(self.output_exposed));
+        }
+        self.closing.push_back(StreamEvent::Completed { stop: Some(persistent::stop()), pricing_model: None, request_ms: None });
     }
 
     /// Falls back to HTTP or waits out the retry the ladder allows; `Ok(true)` when the next exchange is a retry on a fresh
@@ -1266,6 +1343,9 @@ impl ResponsesSend {
 impl ModelStream for ResponsesSend {
     async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
         loop {
+            if let Some(event) = self.closing.pop_front() {
+                return Some(Ok(event));
+            }
             let stream = self.stream.as_mut()?;
             let event = stream.next().await?;
             match event {
@@ -1274,10 +1354,12 @@ impl ModelStream for ResponsesSend {
                     return Some(Ok(event));
                 }
                 Err(error) => {
-                    let effort_rejected = stream.updates.rejected(&error, stream.decoder.failure_param());
+                    let param = stream.decoder.failure_param();
+                    let effort_rejected = stream.updates.rejected(&error, param);
+                    let names_other = stream.updates.names_other(param);
                     let rejected_key = stream.credential.take();
                     self.stream = None;
-                    if let Err(error) = self.recover_from(error, effort_rejected, rejected_key).await {
+                    if let Err(error) = self.recover_from(error, effort_rejected, names_other, rejected_key).await {
                         return Some(Err(error));
                     }
                 }
@@ -2163,6 +2245,21 @@ mod idle_tests {
     }
 }
 
+/// The HTTP request as sent, parsed anew: its whole body, megabytes for a long conversation.
+fn parsed_request(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    #[cfg(test)]
+    REQUEST_PARSES.with(|parses| parses.set(parses.get() + 1));
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(body)) => Some(body),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REQUEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A failed attempt; `handshake` when the WebSocket upgrade itself was refused.
 /// `refusal` with the credential its request carried redacted from its body.
 fn scrub_refusal(mut refusal: ErrorResponse, credential: &Credential) -> ErrorResponse {
@@ -2214,8 +2311,8 @@ impl OpenAiAdapter {
         Ok(Box::new(stream))
     }
 
-    /// The failure a refused request is: classified, labelled for its wire, its message free of the credential, and whether
-    /// the refusal names the effort updates the request carried.
+    /// The failure a refused request is: classified, labelled for its wire, its message free of the credential, whether
+    /// the refusal names the effort updates the request carried, and whether it names a part other than its tool results.
     fn refusal_failure(
         &self,
         wire_kind: Wire,
@@ -2227,10 +2324,13 @@ impl OpenAiAdapter {
     ) -> Failed {
         let mut err = self.codec_for(wire_kind).classify(rejected);
         let handshake = wire_kind == Wire::Ws;
-        let effort_rejected = !handshake && request.options.effort_projection.is_some() && rejected.status == Some(400) && {
-            let body = serde_json::from_slice::<Value>(&rejected.body).ok();
-            let param = body.as_ref().and_then(|b| b.get("error").unwrap_or(b).get("param")).and_then(Value::as_str);
-            http_updates.rejected(&err, param)
+        let body = (rejected.status == Some(400)).then(|| serde_json::from_slice::<Value>(&rejected.body).ok()).flatten();
+        let param = body.as_ref().and_then(|b| b.get("error").unwrap_or(b).get("param")).and_then(Value::as_str);
+        let effort_rejected = !handshake && request.options.effort_projection.is_some() && rejected.status == Some(400) && http_updates.rejected(&err, param);
+        // A refused upgrade refuses no tool results.
+        let names_other = match wire {
+            EncodedWire::Http(_) => http_updates.names_other(param),
+            EncodedWire::Ws(_) => true,
         };
         // `rejectedToolSchema`: a 400 that names one of the tools this body carried.
         let ws_tools;
@@ -2256,7 +2356,7 @@ impl OpenAiAdapter {
         if handshake {
             err.ws_phase = Some(WsPhase::Handshake);
         }
-        Failed { error: err, handshake, effort_rejected }
+        Failed { error: err, handshake, effort_rejected, names_other }
     }
 
     async fn exchange(

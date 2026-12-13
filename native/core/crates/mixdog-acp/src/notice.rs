@@ -97,10 +97,13 @@ pub(crate) fn release(held: &mut Option<Held>) -> Option<String> {
 }
 
 /// What is held, settled once the agent closed its prompt with `answer` (none where it closed with no answer or the
-/// prompt was cancelled), `usage` telling whether the surface counts the prompt as having reported its usage: its
-/// notice where [`Quirks::trailing_failure_notice`] reads one, else the reply's text.
-pub(crate) fn end(held: &mut Option<Held>, quirks: &Quirks, answer: Option<&Value>, usage: bool) -> Option<HeldEnd> {
+/// prompt was cancelled): its notice where [`Quirks::trailing_failure_notice`] reads one, else the reply's text. The
+/// prompt reported its usage where `answer` has a `usage` field (a null one too: only a missing field is none) or the
+/// agent streamed it while the prompt ran (`streamed`): a `usage_update` the surface took during the prompt, which an
+/// answer that names no usage of its own may follow.
+pub(crate) fn end(held: &mut Option<Held>, quirks: &Quirks, answer: Option<&Value>, streamed: bool) -> Option<HeldEnd> {
     if let (Some(Held { said, .. }), Some(answer)) = (held.as_ref(), answer) {
+        let usage = streamed || answer.get("usage").is_some();
         let refused = answer.get("stopReason").and_then(Value::as_str) == Some("refusal");
         if let Some(notice) = quirks.trailing_failure_notice(said, usage, refused) {
             *held = None;

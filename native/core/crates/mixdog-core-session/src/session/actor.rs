@@ -791,6 +791,8 @@ pub(super) struct Taken {
     /// `entry.pastedImages` and `entry.pastedTexts` (the options' maps), as queued: references or inline.
     pasted_images: Option<Value>,
     pasted_texts: Option<Value>,
+    /// The key of each pasted image tied to an image of the prompt, and the position that image was sent at.
+    image_positions: Vec<(String, usize)>,
     /// The `file` parts of the prompt (`entry.content`), as queued.
     files: Vec<Value>,
 }
@@ -808,13 +810,9 @@ impl Taken {
                 .unwrap_or_default(),
         };
         let files = queued.entry["message"].as_array().map(|parts| parts.iter().filter(|part| part["type"] == "file").cloned().collect()).unwrap_or_default();
-        Self {
-            id: queued.qid.clone(),
-            text,
-            pasted_images: queued.entry.pointer("/options/pastedImages").cloned(),
-            pasted_texts: queued.entry.pointer("/options/pastedTexts").cloned(),
-            files,
-        }
+        let pasted_images = queued.entry.pointer("/options/pastedImages").cloned();
+        let image_positions = super::prompt_submission::sent_image_positions(&queued.entry["message"], pasted_images.as_ref().unwrap_or(&Value::Null));
+        Self { id: queued.qid.clone(), text, pasted_images, pasted_texts: queued.entry.pointer("/options/pastedTexts").cloned(), image_positions, files }
     }
 }
 
@@ -873,11 +871,25 @@ pub(super) fn restored_reply(taken: &[Taken], current_text: Option<&str>) -> Val
     let present = |text: &&str| !mixdog_js::js_trim(text).is_empty();
     let queued_text = taken.iter().map(|entry| entry.text.as_str()).filter(present).collect::<Vec<_>>().join("\n");
     let combined = [queued_text.as_str(), current_text.unwrap_or("")].into_iter().filter(present).collect::<Vec<_>>().join("\n");
+    let mut images = merged_pasted(taken, |entry| entry.pasted_images.as_ref());
+    // Each image carries the place it was sent at (`order`), the taken entries one after another: an object keyed by ids
+    // lists them numerically, and the composer puts them back in this order. A client that reads no `order` keeps the map's.
+    if let Value::Object(map) = &mut images {
+        let mut offset = 0;
+        for entry in taken {
+            for (key, at) in &entry.image_positions {
+                if let Some(Value::Object(image)) = map.get_mut(key) {
+                    image.insert("order".into(), json!(offset + at));
+                }
+            }
+            offset += entry.image_positions.iter().map(|(_, at)| at + 1).max().unwrap_or(0);
+        }
+    }
     let mut reply = json!({
         "count": taken.len(),
         "ids": taken.iter().map(|entry| entry.id.as_str()).filter(|id| !id.is_empty()).collect::<Vec<_>>(),
         "text": combined,
-        "pastedImages": merged_pasted(taken, |entry| entry.pasted_images.as_ref()),
+        "pastedImages": images,
         "pastedTexts": merged_pasted(taken, |entry| entry.pasted_texts.as_ref()),
     });
     let files: Vec<Value> = taken.iter().flat_map(|entry| entry.files.iter().cloned()).collect();
@@ -910,6 +922,34 @@ enum PlanKind {
     StartWake(Vec<super::state::Queued>, Option<OpRef>, String),
     /// Records with their class, display and accept-time notes, then view-only changes.
     Records(Vec<(Record, Class, Display, Vec<Note>)>, Vec<Change>),
+    /// [`Self::Records`] of a change that removes the turns it names from the history ([`SessionActor::remove_turns_loop`]).
+    Removal(Vec<(Record, Class, Display, Vec<Note>)>, Vec<Change>, Removed),
+}
+
+/// The turns a history change removes.
+enum Removed {
+    /// Every turn, those older than the rows in view included.
+    All,
+    Turns(std::collections::HashSet<String>),
+}
+
+impl Removed {
+    fn takes(&self, turn: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Turns(turns) => turns.contains(turn),
+        }
+    }
+}
+
+/// The open loop a history change took along with the turn that opened it, until that change's write settles
+/// ([`SessionActor::remove_turns_loop`]).
+struct RemovedLoop {
+    open: super::turn_loop::OpenLoop,
+    closing: Option<super::turn_loop::Closing>,
+    /// The entry of the header's letting go of the loop, written in the change's unit: stored once it leaves the outbox released,
+    /// withdrawn with the change when it fails.
+    entry: u64,
 }
 
 /// The device and the composer's claim travel with a queue entry until it becomes a turn (`start_next_queued`).
@@ -1375,6 +1415,8 @@ pub(in crate::session) enum JobDone {
     UnitsRead(Box<units::UnitsRead>),
     /// The recovery's records are durable (or failed): requests are served again.
     RecoveryDone(Result<(), RunError>),
+    /// A closing of the open loop written to be shown once stored was not stored: the closing it owed (see `loop_closing`).
+    LoopClosingFailed(super::turn_loop::Closing),
     /// A prompt-history append job ended: the list as the writer saw it, and the appends that did
     /// not land (the write failed, or the lane refused or dropped the job).
     PromptFlushed {
@@ -1821,6 +1863,8 @@ pub(crate) struct SessionActor {
     /// Provisional tool-call identities (`call_id -> ProvisionalToolIdentity`) preserved across assistant
     /// commits and later stored-record rereads (`UnitJob::Record` on tool results, `Tail`, `Held`, `Demand`).
     provisional_tool_identities: std::collections::HashMap<String, ProvisionalToolIdentity>,
+    /// The arguments the model is streaming for provisional cards, shown on them once a frame ([`Self::push_frame`]).
+    tool_args: super::tool_args_preview::ToolArgsPreviews,
     /// Tool call IDs whose assistant record has been durably stored, mapping to `(ordinal, assistant_iid)`,
     /// so late duplicate `ItemStarted` notifications cannot recreate a provisional live card, partial rewinds
     /// retain pre-rewind entries, and amending a tool-result row can re-read its call card. In-flight records
@@ -1929,9 +1973,14 @@ pub(crate) struct SessionActor {
     /// Something that may let go of the open loop happened (work released, the queue or the header changed, the session
     /// opened): it is checked once no turn holds the session ([`SessionActor::settle_idle_loop`]).
     loop_check: bool,
-    /// The loop a turn's end closed, owed its closing row until that end carries it: whether that turn opened it, its start
-    /// and its settlement.
-    loop_closing: Option<(bool, i64, i64)>,
+    /// The loop a turn's end closed, owed its closing row until that end carries it.
+    loop_closing: Option<super::turn_loop::Closing>,
+    /// A write that let go of the open loop in the header (a closing; a history change that took no loop aside) was withdrawn: the
+    /// loop is taken back as the header keeps it ([`SessionActor::loop_as_stored`]).
+    loop_withdrawn: bool,
+    /// The loop a history change took along with the turn that opened it, while that change is not stored
+    /// ([`SessionActor::remove_turns_loop`]).
+    loop_removed: Option<RemovedLoop>,
     /// The holds the queue keeps, by entry: the reports it took in ([`Inbox::TaskNotification`]) and the sends an earlier
     /// runtime queued on this worker, each kept while its entry runs unasked ([`SessionActor::keep_queue_holds`]).
     queue_holds: std::collections::HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>>,
@@ -2438,7 +2487,7 @@ impl SessionActor {
         let (prompt_marks, record_marks) = (cell.prompt_marks.clone(), cell.record_marks.clone());
         // The idle period of the external agent the thread kept while unloaded goes on, on this load's clock.
         let agent_idle_at = ch.directory.upgrade().and_then(|directory| directory.take_agent_idle_due(&id));
-        let turn_loop = super::turn_loop::stored(&state.header);
+        let turn_loop = super::turn_loop::kept(&state.header, state.window.iter().map(|row| row.item.as_ref()));
         Self {
             goal_watch,
             surface,
@@ -2485,6 +2534,7 @@ impl SessionActor {
             tail_next: acked_end,
             calls: Arc::default(),
             provisional_tool_identities: Default::default(),
+            tool_args: Default::default(),
             committed_tool_calls: Default::default(),
             committed_tool_calls_prune_at: 0,
             late_turn_changes: Default::default(),
@@ -2534,6 +2584,8 @@ impl SessionActor {
             turn_loop,
             loop_check: true,
             loop_closing: None,
+            loop_withdrawn: false,
+            loop_removed: None,
             queue_holds: std::collections::HashMap::new(),
             stats,
             steer_marked: Vec::new(),
@@ -2794,6 +2846,7 @@ impl SessionActor {
                 }
                 self.opened = Some(ready);
                 self.normalize_stale_compacting();
+                self.let_go_of_closed_loop();
                 self.recover();
                 if !self.recovering {
                     self.recovery_ended();
@@ -3161,6 +3214,8 @@ impl SessionActor {
             }
             Change::ItemStarted { turn, mut item } => {
                 if let ThreadItem::ToolCall { id, run, meta, .. } = &mut item {
+                    // The card now carries the subject of the arguments the model completed: a preview would only go back.
+                    self.tool_args.forget(id);
                     if let Some(call_id) = run.call_id.as_deref()
                         && (self.tool_call_committed_or_in_flight(call_id)
                             || self
@@ -3489,6 +3544,17 @@ impl SessionActor {
                     tracing::warn!("[session] the recovered turn of {} could not be saved: {error:?}", self.id.as_str());
                 }
                 self.recovery_ended();
+            }
+            JobDone::LoopClosingFailed(closing) => {
+                // The loop stays open as the header keeps it ([`Self::loop_as_stored`] may have taken it back already), its closing
+                // owed as it was until it settles again.
+                if self.turn_loop.is_none() {
+                    self.turn_loop = super::turn_loop::stored(&self.projected.header);
+                }
+                if self.loop_closing.is_none() && self.turn_loop.as_ref().is_some_and(|open| open.turn == closing.turn && open.started_at == closing.started_at)
+                {
+                    self.loop_closing = Some(closing);
+                }
             }
             JobDone::CommitUnread { turn, item, ack, error, .. } => {
                 self.mark_committing(&turn, &item);
@@ -3837,10 +3903,20 @@ impl SessionActor {
         }
         let (notes, header_moved) = self.release_ready();
         self.publish_released(notes, header_moved);
+        // A history change that took a loop is stored: the loop is gone with the turn that opened it.
+        if !self.loop_removal_pending() {
+            self.loop_removed = None;
+        }
         self.begin_due_move();
         self.follow_move_hold();
         if !self.starts_gated() {
-            if let Some(start) = self.deferred_start.take() {
+            // The loop settles before a start the gate held resumes: one nothing holds any more (its work ended while the start
+            // waited) closes as of then, and the turn opens a loop of its own rather than joining it.
+            let deferred = self.deferred_start.take();
+            if deferred.is_some() || (self.drain_held && !self.drain_gated()) {
+                self.settle_idle_loop();
+            }
+            if let Some(start) = deferred {
                 self.start_run_with(start);
             } else if !self.drain_gated() && std::mem::take(&mut self.drain_held) {
                 self.start_next_queued();
@@ -4387,6 +4463,7 @@ impl SessionActor {
             Effect::Decided(_) => {}
             Effect::Draft(write, ack) => self.draft_push(write, ack),
             Effect::WakeNotification { qid, task_id } => self.wake_queued_notification(&qid, task_id.as_deref()),
+            Effect::ChainUndo { .. } => {}
         }
     }
 
@@ -4470,13 +4547,68 @@ impl SessionActor {
     /// `thread/frame`: one of Node's publications of the session's state (`phone_frame.rs`). None once a delete closed the thread:
     /// Node's host dropped a deleted session's subscription and projection (`forgetDeletedSession`, `session-host-lifecycle.ts` at
     /// b6f10295a), so the turn the delete stopped published no further state to a phone.
-    fn push_frame(&self, flushed: Option<bool>, notes: &mut Vec<Note>) {
+    fn push_frame(&mut self, flushed: Option<bool>, notes: &mut Vec<Note>) {
         let Some(structure_changed) = flushed else { return };
         if self.deleting {
             return;
         }
+        let previews = self.tool_args_shown();
+        let structure_changed = structure_changed || !previews.is_empty();
+        notes.extend(previews);
         let params = mixdog_app_protocol::v2::thread::ThreadFrameParams { thread_id: self.id.clone(), structure_changed };
         notes.push(Note::new("thread/frame", &params));
+    }
+
+    /// The provisional cards whose streamed arguments changed since the last frame, each as its `item/started` with a bounded
+    /// preview of them for input. Display only: the card the session keeps, stores and replays has none of them.
+    fn tool_args_shown(&mut self) -> Vec<Note> {
+        let live = &self.projected.live;
+        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some());
+        changed
+            .into_iter()
+            .filter_map(|(item, preview)| {
+                let card = provisional_card(live, &item)?;
+                let mut shown = card.item.clone();
+                if let ThreadItem::ToolCall { input, .. } = &mut shown {
+                    *input = preview;
+                }
+                let params = ItemNotificationParams { thread_id: self.id.clone(), turn_id: card.turn.clone(), item: shown, room_view: None };
+                Some(Note::new("item/started", &params))
+            })
+            .collect()
+    }
+
+    /// What a started call shows of its streaming arguments, for its card while it is a provisional one the session shows.
+    pub(super) fn on_tool_args(&mut self, turn: &TurnId, item: mixdog_core_api::ids::ItemId, preview: Value) {
+        if !self.active(turn) || provisional_card(&self.projected.live, &item).is_none() {
+            return;
+        }
+        self.tool_args.set(item, preview);
+        self.frames.mark(super::phone_frame::Mark::default(), tokio::time::Instant::now());
+    }
+
+    /// The view's items, each provisional card with the preview of its streaming arguments for input: a snapshot taken
+    /// now shows what the last frame told.
+    fn items_with_previews(&self) -> Option<Arc<[Arc<ThreadItem>]>> {
+        if self.tool_args.is_empty() {
+            return None;
+        }
+        let items = SessionView::items_of(&self.acked);
+        Some(
+            items
+                .iter()
+                .map(|item| match self.tool_args.current(item.id()) {
+                    Some(preview) if provisional_card(&self.acked.live, item.id()).is_some() => {
+                        let mut shown = (**item).clone();
+                        if let ThreadItem::ToolCall { input, .. } = &mut shown {
+                            *input = preview.clone();
+                        }
+                        Arc::new(shown)
+                    }
+                    _ => item.clone(),
+                })
+                .collect(),
+        )
     }
 
     fn publish_notes(&mut self, mut notes: Vec<Note>) {
@@ -4578,7 +4710,7 @@ impl SessionActor {
             self.deps.transcript.summary(&self.id, &super::archive_trees::resolved_header(&self.deps.archive, self.id.as_str(), &self.acked.header)),
             &self.acked,
             self.storage(),
-            None,
+            self.items_with_previews(),
         );
         let units = if self.calls.is_empty() { Arc::from(self.tail.as_slice()) } else { self.tail.iter().map(|unit| self.settled_unit(unit)).collect() };
         view.tail = super::view::StoredTail { units, older: self.tail_older, next: self.tail_next, budget: self.feed.frame_budget() };
@@ -5292,6 +5424,12 @@ impl SessionActor {
     /// queue id (`enqueue_turn` returned none) is let go of here, and a descendant's report queued before the restart held
     /// its loops by a lease in memory only, so nothing holds them until that report's turn starts.
     fn adopt_earlier_work(&mut self) {
+        // What the queue held when this thread last unloaded in this process: its entries are still owed.
+        if let Some(directory) = self.ch.directory.upgrade() {
+            for (qid, holds) in directory.take_queue_holds(&self.id) {
+                self.queue_holds.entry(qid).or_default().extend(holds);
+            }
+        }
         let Some(provenance) = self.provenance() else { return };
         let kept: std::collections::HashSet<String> = self.turn_loop.as_ref().map(|open| open.work.iter().cloned().collect()).unwrap_or_default();
         let stale: std::collections::HashSet<String> =
@@ -5309,35 +5447,98 @@ impl SessionActor {
 
     /// The open loop as the header keeps it and the runtime section shows it (`holds`), or none of it once it closed.
     fn write_loop(&mut self, holds: Option<&super::turn_loop::Holds>) {
-        if let Some(change) = super::turn_loop::header_change(&self.projected.header, self.turn_loop.as_ref()) {
-            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) });
+        let (meta, shown) = self.loop_writes(holds);
+        if let Some(meta) = meta {
             self.accept_record(meta, Class::Control, Display::None, Vec::new(), Vec::new());
         }
+        if let Some(shown) = shown {
+            self.accept_view(shown, Vec::new());
+        }
+    }
+
+    /// [`Self::write_loop`]'s header record and runtime section change, each when it changes something.
+    fn loop_writes(&self, holds: Option<&super::turn_loop::Holds>) -> (Option<Record>, Option<Change>) {
+        let meta = super::turn_loop::header_change(&self.projected.header, self.turn_loop.as_ref())
+            .map(|change| Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }));
         let shown = self.turn_loop.as_ref().zip(holds).map(|(open, holds)| {
             let directory = self.ch.directory.upgrade();
             let stage = |worker: &str| directory.as_ref()?.loaded_handle(&ThreadId::from(worker))?.cell.progress.borrow().stage();
             super::turn_loop::shown(open, holds, stage)
         });
-        if self.projected.sections.runtime.as_ref().and_then(|runtime| runtime.turn_loop.as_ref()) != shown.as_ref() {
-            self.accept_view(Change::Section(Section::TurnLoop(shown)), Vec::new());
+        let changed = self.projected.sections.runtime.as_ref().and_then(|runtime| runtime.turn_loop.as_ref()) != shown.as_ref();
+        (meta, changed.then(|| Change::Section(Section::TurnLoop(shown))))
+    }
+
+    /// The rule every change that removes turns from the history follows for the turn loop ([`super::turn_loop`]): a loop lives as
+    /// long as the turn that opened it is in the stored history. A clear, a rewind, an undo's cut, a run's own prompt rewound and a
+    /// Stop's hand-back each call this inside the unit that writes the removal, after its records, with the turns it removes:
+    /// - a loop a surviving turn opened goes on, whichever of its turns leave;
+    /// - a loop one of them opened leaves with them, unsettled: the header lets go of it in the removal's unit, and no row closes
+    ///   it. Until that unit's write settles the loop waits aside, told of the work it waited on: stored, it is gone; withdrawn,
+    ///   it is back as it was and settles as its work did meanwhile ([`Self::removal_withdrawn`]). No turn starts while it waits
+    ///   ([`Self::starts_gated`]): whether that turn joins this loop or opens its own depends on how the write settles;
+    /// - a closing on its way left the header still keeping the loop should it fail: when a removed turn opened that loop, the
+    ///   header lets go of it in the removal's unit too.
+    pub(super) fn remove_turns_loop(&mut self, removed: &dyn Fn(&str) -> bool) {
+        let takes = self.turn_loop.as_ref().is_some_and(|open| removed(&open.turn));
+        let kept = match super::turn_loop::stored(&self.projected.header) {
+            Some(open) => removed(&open.turn),
+            None => super::turn_loop::stored(&self.acked.header).is_some_and(|open| removed(&open.turn)),
+        };
+        if !takes && !kept {
+            return;
+        }
+        let taken = if takes { self.turn_loop.take().map(|open| (open, self.loop_closing.take())) } else { None };
+        let unset = HeaderChange { unset: vec![super::turn_loop::HEADER_KEY.into()], ..HeaderChange::default() };
+        let entry =
+            self.accept_record_entry(Record::Meta(MetaRecord { op: None, change: Slot::Inline(unset) }), Class::Control, Display::None, Vec::new(), Vec::new());
+        if let (_, Some(shown)) = self.loop_writes(None) {
+            self.accept_view(shown, Vec::new());
+        }
+        if let Some((open, closing)) = taken {
+            self.loop_removed = Some(RemovedLoop { open, closing, entry });
         }
     }
 
-    /// A turn starting at `at` joins the open loop, or opens one. Answers the loop's start.
+    /// A loop a history change took waits for that change's write ([`Self::remove_turns_loop`]).
+    fn loop_removal_pending(&self) -> bool {
+        self.loop_removed.as_ref().is_some_and(|removed| self.outbox.contains(removed.entry))
+    }
+
+    /// The entry `entry` failed: when it is the header record of the history change that took a loop, that change was withdrawn,
+    /// and the loop is back as it was, to settle if its work ended meanwhile. True then.
+    pub(super) fn removal_withdrawn(&mut self, entry: u64) -> bool {
+        let Some(removed) = self.loop_removed.take_if(|removed| removed.entry == entry) else { return false };
+        self.turn_loop = Some(removed.open);
+        self.loop_closing = removed.closing;
+        self.loop_check = true;
+        true
+    }
+
+    /// A withdrawn write that let go of the loop the header keeps ([`Self::loop_withdrawn`]) let go of nothing: the loop goes on as
+    /// the header keeps it, to close as its work ends. Called once the state is rebuilt without it.
+    fn loop_as_stored(&mut self) {
+        if std::mem::take(&mut self.loop_withdrawn) && self.turn_loop.is_none() && self.loop_closing.is_none() {
+            self.turn_loop = super::turn_loop::kept(&self.projected.header, self.projected.window.iter().map(|row| row.item.as_ref()));
+        }
+    }
+
+    /// A turn starting at `at` joins the open loop, or opens one: answers the loop's start. The caller shows the loop once the turn
+    /// runs ([`Self::write_loop`]).
     fn join_loop(&mut self, turn: &TurnId, at: i64) -> i64 {
+        // A closing owed is of a loop this turn now holds, or of none still open: the loop's own close owes it again.
+        self.loop_closing = None;
         if let Some(open) = &self.turn_loop {
             return open.started_at;
         }
         self.turn_loop = Some(super::turn_loop::OpenLoop::opened(turn.as_str(), at));
-        let holds = self.loop_holds();
-        self.write_loop(Some(&holds));
         at
     }
 
     /// The open loop closes when nothing holds it now (the caller knows no turn runs), as of the latest of its turns' ends and
-    /// the ends of the work it waited on: answers its start and that settlement, and the caller lets the header go of it with
+    /// the ends of the work it waited on: answers the loop it closed, settled then, and the caller lets the header go of it with
     /// the row that closes it. Else it keeps what holds it.
-    fn settle_loop(&mut self) -> Option<(i64, i64)> {
+    fn settle_loop(&mut self) -> Option<super::turn_loop::OpenLoop> {
         self.keep_queue_holds();
         let holds = self.loop_holds();
         let held = holds.work_ids();
@@ -5356,7 +5557,7 @@ impl SessionActor {
             open.ended(at);
         }
         if holds.is_empty() {
-            return self.turn_loop.take().map(|closed| (closed.started_at, closed.settled_at));
+            return self.turn_loop.take();
         }
         open.work = held;
         self.write_loop(Some(&holds));
@@ -5367,47 +5568,101 @@ impl SessionActor {
     /// row until the end carries it ([`Self::loop_closing`]).
     pub(super) fn close_loop(&mut self, turn: &TurnId, at: i64) -> super::turn_loop::LoopEnd {
         let Some(open) = self.turn_loop.as_mut() else {
+            // A turn whose own prompt a change removed took its loop aside: that loop ends no earlier than the turn, should the
+            // change be withdrawn.
+            if let Some(removed) = self.loop_removed.as_mut() {
+                removed.open.ended(at);
+            }
             return super::turn_loop::LoopEnd { started_at: at, settled_at: Some(at) };
         };
         open.ended(at);
         let (started_at, opener) = (open.started_at, open.turn == turn.as_str());
-        let settled_at = self.settle_loop().map(|(_, settled)| settled);
-        self.loop_closing = settled_at.map(|settled| (opener, started_at, settled));
+        let closed = self.settle_loop();
+        let settled_at = closed.as_ref().map(|closed| closed.settled_at);
+        self.loop_closing = closed.map(|closed| super::turn_loop::Closing::of(closed, opener));
         super::turn_loop::LoopEnd { started_at, settled_at }
     }
 
-    /// `row` is the end of a turn that `end` leaves its loop by: it carries the loop's start, and its settlement when it closed it.
+    /// `row` is the end of a turn that `end` leaves its loop by: it carries the loop's start, and its settlement and opener when it
+    /// closed it.
     pub(super) fn stamp_end(&mut self, row: &mut serde_json::Map<String, Value>, end: super::turn_loop::LoopEnd) {
         super::turn_loop::stamp(row, end);
-        if end.settled_at.is_some() {
-            self.loop_closing = None;
+        if end.settled_at.is_some()
+            && let Some(closing) = self.loop_closing.take()
+        {
+            row.insert(super::turn_loop::LOOP_TURN.into(), json!(closing.turn));
         }
     }
 
     /// The loop a turn's end closed when that end stored no row (a refused start, a no-op turn, a prompt handed back): a row of
     /// its own says it settled, unless that turn was the whole loop and showed nothing; the header lets go of the loop with it.
     pub(super) fn show_loop_closing(&mut self) {
-        if let Some((opener, started_at, settled_at)) = self.loop_closing.take() {
+        if self.loop_closing.is_some() {
             self.outbox.begin_unit(false);
-            if !opener {
-                self.show_loop_done(started_at, settled_at);
-            }
-            self.write_loop(None);
+            self.write_loop_closing();
             self.outbox.end_unit();
         }
     }
 
-    /// The end of a turn that `end` leaves its loop by was just stored, in the unit the caller writes: an end that closed the
-    /// loop takes the header's record of it along.
+    /// [`Self::show_loop_closing`]'s records, in the unit the caller writes.
+    pub(super) fn write_loop_closing(&mut self) {
+        if let Some(closing) = self.loop_closing.take() {
+            if !closing.opener {
+                self.show_loop_done(&closing);
+            }
+            self.write_loop(None);
+        }
+    }
+
+    /// The header still keeps a loop whose closing row is stored (the store kept the row of a batch a kill cut, not the header's
+    /// letting go of the loop written after it): the header lets go of it now, and no second closing is owed.
+    fn let_go_of_closed_loop(&mut self) {
+        if self.turn_loop.is_none() && super::turn_loop::stored(&self.acked.header).is_some() {
+            self.write_loop(None);
+        }
+    }
+
+    /// The owed closing of the open loop, in a unit of its own shown only once stored: a failed save withdraws it whole, and the
+    /// loop stays open as the header keeps it ([`JobDone::LoopClosingFailed`]).
+    pub(super) fn write_closing_stored(&mut self) {
+        let Some(closing) = self.loop_closing.take() else { return };
+        let (ack, stored) = oneshot::channel();
+        let first = self.outbox.next_id();
+        // The header record of the closing is no event that may let go of the loop: a failed closing waits for one.
+        let check = self.loop_check;
+        self.outbox.begin_unit(false);
+        let unattached = if closing.opener {
+            Some(Effect::MarkAck(ack))
+        } else {
+            let id = new_id();
+            self.show_stored_then(None, &id, super::turn_loop::done_row(&id, &closing), vec![Effect::MarkAck(ack)]).err().and_then(|mut effects| effects.pop())
+        };
+        self.write_loop(None);
+        self.outbox.end_unit();
+        self.loop_check = check;
+        if let Some(effect) = unattached {
+            let Some(entry) = self.outbox.last_durable_mut(first) else { return };
+            entry.effects.push(effect);
+        }
+        let jobs = self.jobs_tx.clone();
+        tokio::spawn(async move {
+            if !matches!(stored.await, Ok(Ok(()))) {
+                let _ = jobs.send(JobDone::LoopClosingFailed(closing));
+            }
+        });
+    }
+
+    /// The end of a turn that `end` leaves its loop by is stored in the unit the caller writes: an end that closed the loop takes
+    /// the header's record of it along.
     pub(super) fn end_stored(&mut self, end: super::turn_loop::LoopEnd) {
         if end.settled_at.is_some() {
             self.write_loop(None);
         }
     }
 
-    fn show_loop_done(&mut self, started_at: i64, settled_at: i64) {
+    fn show_loop_done(&mut self, closing: &super::turn_loop::Closing) {
         let id = new_id();
-        let _ = self.show_stored(None, &id, super::turn_loop::done_row(&id, started_at, settled_at));
+        let _ = self.show_stored(None, &id, super::turn_loop::done_row(&id, closing));
     }
 
     /// Once something that may let go of the open loop happened and no turn holds the session, the loop closes if nothing else
@@ -5422,11 +5677,11 @@ impl SessionActor {
             return false;
         }
         let before = self.outbox.next_id();
-        if let Some((started_at, settled_at)) = self.settle_loop() {
-            self.outbox.begin_unit(false);
-            self.show_loop_done(started_at, settled_at);
-            self.write_loop(None);
-            self.outbox.end_unit();
+        if let Some(closed) = self.settle_loop() {
+            // The closing a failed one owed keeps whether its opener's end showed none (a run given up).
+            let opener = self.loop_closing.as_ref().is_some_and(|owed| owed.opener);
+            self.loop_closing = Some(super::turn_loop::Closing::of(closed, opener));
+            self.write_closing_stored();
         }
         self.outbox.next_id() != before
     }
@@ -5537,6 +5792,7 @@ impl SessionActor {
             || self.carrying()
             || self.prune_holds()
             || self.pending_undo_blocking()
+            || self.loop_removal_pending()
             || self.resumed_tools.as_ref().is_some_and(|gate| gate.is_holding() || gate.is_cancelled())
     }
 
@@ -6427,7 +6683,7 @@ impl SessionActor {
                 self.agent_activity(named)
             }
             Inbox::LoopWorkReleased { at } => {
-                if let Some(open) = self.turn_loop.as_mut() {
+                if let Some(open) = self.turn_loop.as_mut().or(self.loop_removed.as_mut().map(|removed| &mut removed.open)) {
                     if let Some(at) = at {
                         open.ended(at);
                     }
@@ -6697,18 +6953,29 @@ impl SessionActor {
         records
     }
 
-    /// [`Self::owner_opens_after_rewind`], accepted after the rewind.
+    /// [`Self::owner_opens_after_rewind`], accepted after the rewind, with [`Self::skill_grants_after_rewind`].
     pub(super) fn reshow_owner_opens(&mut self, to: u64, cut: &dyn Fn(Option<&str>) -> bool) {
-        for (record, display) in self.owner_opens_after_rewind(to, cut) {
+        let grants = self.skill_grants_after_rewind(cut);
+        for (record, display) in grants.into_iter().map(|record| (record, Display::None)).chain(self.owner_opens_after_rewind(to, cut)) {
             self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
         }
     }
 
-    /// The turns of the rows in view from ordinal `to` on, the rows not yet stored included.
+    /// The record by which a rewind forgets the user's invocations of skills reserved for them made in the turns it takes
+    /// (`cut`); `None` when it takes none of them.
+    pub(super) fn skill_grants_after_rewind(&self, cut: &dyn Fn(Option<&str>) -> bool) -> Option<Record> {
+        let change = super::skill_grants::after_rewind(&self.projected.header, cut)?;
+        Some(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }))
+    }
+
+    /// The turns a rewind to ordinal `to` takes of the rows in view: those shown and those not yet stored (a running turn's rows
+    /// can be in only one of the two). Every cleanup of what those turns leave (the loop one of them opened, the user's invocations
+    /// of skills, the cards of work they launched) goes by this one set.
     pub(super) fn turns_from(&self, to: u64) -> std::collections::HashSet<String> {
         self.projected
             .window
             .iter()
+            .chain(&self.acked.window)
             .filter(|row| row.ordinal.is_none_or(|ordinal| ordinal >= to))
             .filter_map(|row| super::view::meta(&row.item).turn_id.as_ref().map(|turn| turn.as_str().to_owned()))
             .collect()
@@ -6963,6 +7230,8 @@ impl SessionActor {
         // Every turn waits here for the previous turn to land: records a failed barrier left unsaved are written again
         // first (the fresh save), and the turn starts once they land and is refused if they do not.
         if self.starts_gated() {
+            #[cfg(any(test, feature = "test-support"))]
+            self.ledger(format!("run:deferred:{}", work.id));
             self.promote_resumed_tools();
             let unsaved = self.outbox.has_unsaved();
             self.retry_due = unsaved;
@@ -7423,6 +7692,7 @@ impl SessionActor {
         self.reset_wake_state();
         self.agent_idle_at = None;
         let started_at = self.deps.clock.now_ms();
+        let opening = self.turn_loop.is_none();
         let loop_started_at = self.join_loop(&turn, started_at);
         self.run = Some(RunSlot {
             journal: Default::default(),
@@ -7495,6 +7765,11 @@ impl SessionActor {
         // After both: a close's hide of this session is conditional on the run and the release that just changed.
         super::archive_trees::restore_at_turn_start(&self.deps, &self.id, &self.projected.header);
         let _started = self.accept_record_entry(started, Class::Control, Display::None, Vec::new(), effects);
+        // A loop the turn opened shows behind the start that makes the session busy: no runtime of it reads idle with the row.
+        if opening {
+            let holds = self.loop_holds();
+            self.write_loop(Some(&holds));
+        }
         self.starting_end = None;
         self.outbox.end_unit();
         // The running turn's loop start, the one its end is stamped with ([`super::turn_loop`]), beside the spinner's own start.
@@ -7826,6 +8101,87 @@ mod provisional_tool_call_tests {
         let frames = rig.feeds.frames(handle.id.as_str());
         assert!(frames.iter().any(|(_, method, params)| method == "item/started" && params["item"]["id"] == "call:c1"));
         assert!(frames.iter().any(|(_, method, params)| method == "thread/frame" && params["structureChanged"] == true));
+        drop(directory);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_streamed_calls_preview_shows_on_its_provisional_card_and_in_a_fresh_snapshot_until_its_arguments_complete() {
+        let rig = Rig::new();
+        rig.clock.0.store(10_000, SeqCst);
+        let (stage_tx, mut stage_rx) = mpsc::unbounded_channel::<&'static str>();
+        let (go_tx, go_rx) = mpsc::unbounded_channel::<()>();
+        let steps = Arc::new(Mutex::new(Some((stage_tx, go_rx))));
+        let full = json!({ "path": "notes.md", "content": "x".repeat(10_000) });
+        let completed = full.clone();
+        rig.set_script(Arc::new(move |run| {
+            let steps = steps.clone();
+            let completed = completed.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let Some((stage, mut go)) = steps.lock().unwrap().take() else {
+                    return RunOutcome::Completed(Default::default());
+                };
+                run.port.item_started(provisional_call("call:w1", "w1", "write", json!({}))).await.expect("provisional start");
+                // A preview for a card the session does not show is dropped.
+                run.port.tool_args(ItemId::from("call:hidden"), json!({ "path": "x" })).await.expect("unshown preview");
+                run.port.tool_args(ItemId::from("call:w1"), json!({ "path": "note" })).await.expect("preview");
+                run.port.tool_args(ItemId::from("call:w1"), json!({ "path": "notes.md" })).await.expect("preview");
+                let _ = stage.send("streamed");
+                go.recv().await;
+                run.port.item_started(provisional_call("call:w1", "w1", "write", completed)).await.expect("provisional done");
+                let _ = stage.send("done");
+                go.recv().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.transcript = Arc::new(crate::session::transcript::RecordTranscript);
+        let directory = SessionDirectory::new(Arc::new(deps));
+        let handle = start_thread(&directory).await;
+        turn(&handle, "write notes", "op-1").await;
+
+        let card_inputs = |handle: &crate::session::SessionHandle| -> Vec<serde_json::Value> {
+            handle
+                .cell
+                .view
+                .load_full()
+                .items
+                .iter()
+                .filter_map(|item| match item.as_ref() {
+                    ThreadItem::ToolCall { input, .. } => Some(input.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The card's `item/started` notes in feed order, each with its input.
+        let shown = || -> Vec<serde_json::Value> {
+            rig.feeds
+                .frames(handle.id.as_str())
+                .into_iter()
+                .filter(|(_, method, params)| method == "item/started" && params["item"]["type"] == "toolCall")
+                .map(|(_, _, params)| params["item"].clone())
+                .collect()
+        };
+        assert_eq!(stage_rx.recv().await, Some("streamed"));
+        // A preview goes out with the next frame (`phone_frame.rs`), and a wait holds the paused clock.
+        tokio::time::sleep(crate::session::phone_frame::FRAME).await;
+        crate::eventually_on!(&[&handle.cell.stepped], || shown().last().filter(|item| item["input"] == json!({ "path": "notes.md" })).map(|_| ())).await;
+        let previews: Vec<_> = shown().into_iter().filter(|item| item["input"].get("path").is_some()).collect();
+        assert!(previews.iter().all(|item| item["id"] == "call:w1" && item["meta"]["ext"]["provisional"] == true), "{previews:?}");
+        assert!(!shown().iter().any(|item| item["id"] == "call:hidden"), "no card is made for a call the session does not show");
+        // A client that subscribes now reads the snapshot: the card shows the preview the last frame told.
+        crate::eventually_on!(&[&handle.cell.stepped], || (card_inputs(&handle) == vec![json!({ "path": "notes.md" })]).then_some(())).await;
+
+        go_tx.send(()).expect("advance to done");
+        assert_eq!(stage_rx.recv().await, Some("done"));
+        crate::eventually_on!(&[&handle.cell.stepped], || (card_inputs(&handle) == vec![full.clone()]).then_some(())).await;
+        // Let the frames that follow the completed input go out: no preview follows it.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let after = shown();
+        let done_at = after.iter().rposition(|item| item["input"] == full).expect("the completed input is shown");
+        assert!(after[done_at + 1..].iter().all(|item| item["input"] == full), "nothing goes back to a preview: {:?}", &after[done_at + 1..]);
+        go_tx.send(()).expect("finish");
+        crate::eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
         drop(directory);
     }
 
@@ -9746,6 +10102,14 @@ mod provisional_tool_call_tests {
             assert!(slot.get("pageTitle").is_some());
         }
     }
+}
+
+/// The live card of `item` while it is an uncommitted provisional call (stamped `provisional`, no result yet).
+fn provisional_card<'a>(live: &'a [super::state::LiveItem], item: &mixdog_core_api::ids::ItemId) -> Option<&'a super::state::LiveItem> {
+    live.iter().find(|live| {
+        matches!(&live.item, ThreadItem::ToolCall { id, output: None, run, meta, .. }
+            if id == item && run.result.is_none() && meta.ext.get("provisional") == Some(&Value::Bool(true)))
+    })
 }
 
 fn assistant_record_has_call_id(record: &Record, call_id: &str) -> bool {

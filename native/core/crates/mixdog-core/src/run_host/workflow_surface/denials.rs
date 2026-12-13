@@ -24,6 +24,12 @@ use crate::run_host::tool_surface::DEFAULT_LEAD_TOOLS;
 /// `REACTION_TOOL_NAME`.
 const REACTION_TOOL: &str = "react";
 
+/// Whether the Git feature is on for a session whose settings gates closed `feature_denied`: the feature's own gate closes
+/// the `worktree` tool, and nothing else. What keys the prompt's startup Git facts; git in the shell is never gated by it.
+pub fn git_feature_on(feature_denied: &[String]) -> bool {
+    !feature_denied.iter().any(|name| name == mixdog_tools::git::WORKTREE_TOOL)
+}
+
 /// What the settings cannot tell about the machine: which desktop bridges are up
 /// (`browserBridgeAvailableSync()` and the like, the bridge discovery files), and whether a git
 /// executable is on PATH (`gitExecutablePresent()`). Read on the host's own lanes, once per use.
@@ -69,14 +75,13 @@ pub fn feature_disallowed_tools(config: &Map<String, Value>, facts: &FeatureFact
     let browser = var("MIXDOG_FEATURE_BROWSER").unwrap_or(facts.browser);
     let computer = var("MIXDOG_FEATURE_COMPUTER").unwrap_or(facts.computer);
     let terminal = var("MIXDOG_FEATURE_TERMINAL").unwrap_or(facts.terminal);
-    // The local `git` tool needs no install, only an executable (`localGitToolsActive`).
+    // Local Git needs no install, only an executable (`localGitToolsActive`); it gates the managed-worktree tool.
     let local_git = var("MIXDOG_FEATURE_GIT").unwrap_or_else(|| module_enabled(config, "git") && facts.git);
     let visualize = var("MIXDOG_FEATURE_VISUALIZE").unwrap_or_else(|| module_enabled(config, "visualize") && facts.visualize);
-    let gates: [(bool, &[&str]); 12] = [
+    let gates: [(bool, &[&str]); 11] = [
         (active("webSearch"), &["web_search", "web_fetch"]),
         (active("memory"), &["memory", "recall"]),
-        (local_git, &["git"]),
-        (active("git"), &["github"]),
+        (local_git, &[mixdog_tools::git::WORKTREE_TOOL]),
         (browser, &["browser", "browser_devtools"]),
         (computer, &["computer"]),
         (terminal, &["terminal"]),
@@ -165,7 +170,7 @@ mod tests {
     struct NoSkills;
     #[async_trait]
     impl SkillPort for NoSkills {
-        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: bool) -> Result<SkillLookup, PortError> {
+        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: Option<&mixdog_protocol::TurnId>) -> Result<SkillLookup, PortError> {
             unreachable!("the loader must not be sent")
         }
         async fn body_present(&self, _: &ThreadId, _: &str) -> Result<bool, PortError> {
@@ -187,13 +192,17 @@ mod setting_tests {
         let env = |_: &str| None;
         let on = json!({"modules": {}, "builtins": {"memory": {"installed": true}, "office": {"installed": true}}});
         let denied = setting_denied_tools(on.as_object().unwrap(), &env, ToolProfile::Interactive);
-        for enabled in ["web_search", "web_fetch", "memory", "recall", "git", "office", "visualize"] {
+        for enabled in ["web_search", "web_fetch", "memory", "recall", "worktree", "office", "visualize"] {
             assert!(!denied.iter().any(|name| name == enabled), "{enabled} is on");
         }
+        assert!(git_feature_on(&denied));
         let off = json!({"modules": {"webSearch": {"enabled": false}, "git": {"enabled": false}, "visualize": {"enabled": false}}});
         let denied = setting_denied_tools(off.as_object().unwrap(), &env, ToolProfile::Interactive);
-        for switched in ["web_search", "web_fetch", "git", "visualize"] {
+        for switched in ["web_search", "web_fetch", "worktree", "visualize"] {
             assert!(denied.iter().any(|name| name == switched), "{switched} is off");
         }
+        // Git & GitHub off gates the worktree tool alone; no tool named `git` or `github`, nor the shell, is denied for it.
+        assert!(!git_feature_on(&denied));
+        assert!(!denied.iter().any(|name| name == "git" || name == "github" || name == "shell"), "{denied:?}");
     }
 }

@@ -52,8 +52,9 @@ pub(super) fn stopped_prompt(input: &AgentMessage, reason: mixdog_agent::interru
 /// line, and `sentRequestTail` on the message the request ended with; a user cancel that produced nothing hands the
 /// prompt back (it leaves the context), a kept prompt or a non-user stop keeps it. The new rows are committed and the
 /// model context restarts on the finalized transcript, which also drops the provider's continuation. The transcript is
-/// the context as the turn last left it ([`Base`]: a compaction or another rewrite of it included) and the turn's
-/// messages after it.
+/// the context as the turn last left it ([`Base`]: the context the run started from, the input and the rows the turn
+/// committed after it on an earlier route included, or a compaction or another rewrite of it) and the turn's messages
+/// after it.
 pub(super) async fn close_cancelled(
     port: &RunPort,
     sink: &PortSink,
@@ -68,8 +69,8 @@ pub(super) async fn close_cancelled(
     let seen = std::mem::take(&mut *lock(observed));
     let base = std::mem::take(&mut *lock(&sink.base));
     let mut known: Vec<(ItemId, AgentMessage)> = base.rows.iter().map(|(iid, row)| (iid.clone(), row.message())).collect();
-    for (index, message) in lock(&sink.turn).iter().enumerate().skip(base.held) {
-        known.push((if index == 0 { input_item.clone() } else { sink.iid_of(message) }, AgentMessage::clone(message)));
+    for message in lock(&sink.turn).iter().skip(base.held) {
+        known.push((sink.iid_of(message), AgentMessage::clone(message)));
     }
     let finalized = finalize_interrupted_turn(Interrupted {
         transcript: known.iter().map(|(_, message)| message.clone()).collect(),

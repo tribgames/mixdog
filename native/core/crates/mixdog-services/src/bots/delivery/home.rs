@@ -624,7 +624,9 @@ impl AgentHomeDelivery {
     /// Dequeues every queued item (and the omission) of `home` unposted, and its wake obligations.
     async fn drop_queued(&self, home: &str, items: &[Value], omitted: Option<Value>) -> Result<(), String> {
         self.queue.remove(home, run_ids_of(items), omitted, Vec::new()).await?;
-        self.queue.drop_wakes(home).await
+        self.queue.drop_wakes(home).await?;
+        lock(&self.wait_logged).remove(home);
+        Ok(())
     }
 
     /// Mixy's heartbeat reports queued for her home while she does not exist are dropped, never
@@ -665,6 +667,8 @@ impl AgentHomeDelivery {
         let mut omitted = self.queue.omitted(home).await?;
         let owed = self.queue.wakes(home).await?.owes_wake();
         if items.is_empty() && omitted.is_none() && !owed {
+            // Drained: a later wait is a new one, logged again.
+            lock(&self.wait_logged).remove(home);
             return Ok(false);
         }
         if room_id_of_session(home).is_some() {
@@ -678,6 +682,7 @@ impl AgentHomeDelivery {
         if home == mixy_home && items.iter().any(is_heartbeat_report) && !self.directory.mixy_exists().await {
             (items, omitted) = self.drop_heartbeat_reports(home, items, omitted).await?;
             if items.is_empty() && omitted.is_none() && !owed {
+                lock(&self.wait_logged).remove(home);
                 return Ok(false);
             }
         }
@@ -691,10 +696,13 @@ impl AgentHomeDelivery {
             if owed {
                 self.queue.drop_wakes(home).await?;
             }
+            lock(&self.wait_logged).remove(home);
             drop(self.drain(&mixy_home));
             return Ok(false);
         }
         if self.busy(home) {
+            // A busy thread is there: whatever waited for it is over.
+            lock(&self.wait_logged).remove(home);
             self.show_held_live(home, &items).await;
             self.later(home, self.config.busy_retry);
             return Ok(false);
@@ -703,6 +711,7 @@ impl AgentHomeDelivery {
             self.settle_missing_thread(home, agent_id.as_deref(), &items, omitted).await?;
             return Ok(false);
         };
+        lock(&self.wait_logged).remove(home);
         let to_wake = self.post_rows(home, &thread, &items, omitted.as_ref()).await?;
         // Dequeuing and owing the wake are one write: no restart between posting and waking
         // loses the wake.

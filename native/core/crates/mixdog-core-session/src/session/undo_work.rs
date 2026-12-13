@@ -46,6 +46,11 @@ use crate::session::{Clock, SessionDirectory};
 pub(crate) const DEFAULT_BARRIER_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const UNDO_CANCEL_REASON: &str = "undo-scoped-cancel";
 
+/// A stop whose settlement could not be stored: the provenance may still show the work running, so it is not confirmed.
+fn unrecorded(task_id: &str, error: &impl std::fmt::Display) -> StopOutcome {
+    StopOutcome::Unconfirmed { reason: format!("{error}; the stop of {task_id} could not be recorded") }
+}
+
 /// Coordinates turn-scoped query, admission-fenced cancellation, real exit barriers, honest
 /// blocker reporting, and durable wake suppression for "undo to this point".
 pub struct UndoWorkController {
@@ -101,6 +106,14 @@ impl UndoWorkController {
 
     fn now_ms(&self) -> u64 {
         self.clock.now_ms().max(0) as u64
+    }
+
+    /// Settles `task_id` as `state` at `at_ms`: confirmed stopped once the settlement is stored.
+    async fn settled_stop(&self, task_id: &str, state: WorkState, at_ms: u64) -> StopOutcome {
+        match self.provenance.settle(task_id, state, at_ms).await {
+            Ok(()) => StopOutcome::ConfirmedStopped,
+            Err(error) => unrecorded(task_id, &error),
+        }
     }
 
     /// Query all work launched by `(origin_thread, turns)` plus transitive descendants, including
@@ -399,12 +412,19 @@ impl UndoWorkController {
             }
             if rec.turn_id.is_none() && !rec.state.is_terminal() {
                 let is_prior_runtime = !rec.runtime_id.is_empty() && rec.runtime_id != self.provenance.runtime_id();
-                if rec.kind == WorkKind::AgentTask && is_prior_runtime && rec.operation.as_deref() != Some("queued-send") && !self.board.is_active(&rec.task_id)
+                let outcome = if rec.kind == WorkKind::AgentTask
+                    && is_prior_runtime
+                    && rec.operation.as_deref() != Some("queued-send")
+                    && !self.board.is_active(&rec.task_id)
                 {
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                    self.provenance.mark_settled(&rec.task_id, WorkState::Failed, now_ms).await;
-                    continue;
-                }
+                    match self.provenance.settle(&rec.task_id, WorkState::Failed, now_ms).await {
+                        Ok(()) => continue,
+                        Err(error) => unrecorded(&rec.task_id, &error),
+                    }
+                } else {
+                    StopOutcome::UnknownLegacyOwnership { reason: format!("legacy provenance record {} on {origin} lacks turn attribution", rec.task_id) }
+                };
                 order.push(rec.task_id.clone());
                 evaluated.insert(
                     rec.task_id.clone(),
@@ -417,9 +437,7 @@ impl UndoWorkController {
                         parent_task_id: rec.parent_task_id.clone(),
                         worker_session_id: rec.worker_session_id.clone(),
                         label: rec.label.clone().filter(|s| !s.is_empty()),
-                        outcome: StopOutcome::UnknownLegacyOwnership {
-                            reason: format!("legacy provenance record {} on {origin} lacks turn attribution", rec.task_id),
-                        },
+                        outcome,
                     },
                 );
             }
@@ -481,8 +499,7 @@ impl UndoWorkController {
                         return self.await_owned_worker_tools(&latest.task_id, worker, None).await;
                     }
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                    self.provenance.mark_settled(&latest.task_id, WorkState::Failed, now_ms).await;
-                    return StopOutcome::ConfirmedStopped;
+                    return self.settled_stop(&latest.task_id, WorkState::Failed, now_ms).await;
                 }
                 self.stop_agent_task(&latest).await
             }
@@ -521,8 +538,7 @@ impl UndoWorkController {
                 if handle.cell.queued.load().contains(queued_id) {
                     return StopOutcome::Unconfirmed { reason: format!("queued send {queued_id} remained in queue of {worker}") };
                 }
-                self.provenance.mark_settled(&record.task_id, WorkState::Cancelled, self.now_ms()).await;
-                StopOutcome::ConfirmedStopped
+                self.settled_stop(&record.task_id, WorkState::Cancelled, self.now_ms()).await
             }
             Err(mixdog_core_api::CoreError::QueuedEntryNotFound { .. }) => {
                 // Already dequeued before we could remove it from the queue: confirm stopped ONLY
@@ -557,8 +573,7 @@ impl UndoWorkController {
                             return outcome;
                         }
                     }
-                    self.provenance.mark_settled(&record.task_id, WorkState::Cancelled, self.now_ms()).await;
-                    return StopOutcome::ConfirmedStopped;
+                    return self.settled_stop(&record.task_id, WorkState::Cancelled, self.now_ms()).await;
                 }
                 StopOutcome::Unconfirmed {
                     reason: format!(
@@ -595,10 +610,12 @@ impl UndoWorkController {
             if self.board.is_active(btid) {
                 return StopOutcome::Unconfirmed { reason: format!("dequeued agent task {btid} still active on job board after stop barrier") };
             }
-            self.provenance.mark_settled(btid, WorkState::Cancelled, self.now_ms()).await;
+            let board = self.settled_stop(btid, WorkState::Cancelled, self.now_ms()).await;
+            if board.is_blocker() {
+                return board;
+            }
         }
-        self.provenance.mark_settled(task_id, WorkState::Cancelled, self.now_ms()).await;
-        StopOutcome::ConfirmedStopped
+        self.settled_stop(task_id, WorkState::Cancelled, self.now_ms()).await
     }
 
     async fn stop_agent_task(&self, record: &LaunchProvenance) -> StopOutcome {
@@ -671,8 +688,7 @@ impl UndoWorkController {
             return StopOutcome::Unconfirmed { reason: format!("agent task {} still active on job board after stop barrier", refreshed.task_id) };
         }
 
-        self.provenance.mark_settled(&refreshed.task_id, WorkState::Cancelled, self.now_ms()).await;
-        StopOutcome::ConfirmedStopped
+        self.settled_stop(&refreshed.task_id, WorkState::Cancelled, self.now_ms()).await
     }
 
     fn worker_turn_has_active_work(&self, worker_session_id: &str, worker_turn_id: &str) -> bool {
@@ -715,10 +731,7 @@ impl UndoWorkController {
         })
         .await;
         match exited {
-            Ok(()) => {
-                self.provenance.mark_settled(task_id, WorkState::Cancelled, self.now_ms()).await;
-                StopOutcome::ConfirmedStopped
-            }
+            Ok(()) => self.settled_stop(task_id, WorkState::Cancelled, self.now_ms()).await,
             Err(_) => StopOutcome::Unconfirmed {
                 reason: format!("worker session {worker_session_id} for task {task_id} still has in-flight tool work after barrier"),
             },
@@ -761,10 +774,7 @@ impl UndoWorkController {
         })
         .await;
         match exited {
-            Ok(()) => {
-                self.provenance.mark_settled(task_id, WorkState::Cancelled, self.now_ms()).await;
-                StopOutcome::ConfirmedStopped
-            }
+            Ok(()) => self.settled_stop(task_id, WorkState::Cancelled, self.now_ms()).await,
             Err(_) => {
                 let mut stuck = Vec::new();
                 for tools in &trackers {

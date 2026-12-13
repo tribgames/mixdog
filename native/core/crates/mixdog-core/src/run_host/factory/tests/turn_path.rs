@@ -547,7 +547,7 @@ async fn a_mid_turn_hop_to_a_bridge_route_sends_its_roster_and_the_return_sends_
             "providers": { "openai-oauth": { "enabled": true }, bridge: bridge_cfg },
         });
         let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": { "type": "object", "properties": {} } });
-        let resolved = vec![tool("read"), tool("git"), tool("load_tool"), tool("computer")];
+        let resolved = vec![tool("read"), tool("task"), tool("load_tool"), tool("computer")];
         let facts = Arc::new(SurfaceFacts(vec![tool("load_tool"), tool("call_tool")], resolved.clone()));
         let mut routed = routed(providers.clone(), config);
         routed.facts = facts.clone();
@@ -568,7 +568,7 @@ async fn a_mid_turn_hop_to_a_bridge_route_sends_its_roster_and_the_return_sends_
         )
         .await;
 
-        // The session as its direct route built it: `git` defined, `computer` in the prompt's roster.
+        // The session as its direct route built it: `task` defined, `computer` in the prompt's roster.
         let surface = crate::run_host::tool_surface::ToolSurface { host: facts.as_ref(), clock: &Fixed };
         let mut session = json!({
             "owner": "agent", "provider": "openai-oauth", "model": "m1",
@@ -584,7 +584,7 @@ async fn a_mid_turn_hop_to_a_bridge_route_sends_its_roster_and_the_return_sends_
         header.insert("promptBase".into(), messages[0]["content"].clone());
         header.insert("promptStable".into(), messages[1]["content"].clone());
         let native = header["promptStable"].as_str().unwrap().to_owned();
-        assert!(native.contains("\n- computer") && !native.contains("\n- git"), "{bridge}: the direct route's roster: {native}");
+        assert!(native.contains("\n- computer") && !native.contains("\n- task"), "{bridge}: the direct route's roster: {native}");
         let (id, handle) = started_thread(&world, Value::Object(header)).await;
         let of_header = || {
             let header = handle.live_header().header();
@@ -604,7 +604,7 @@ async fn a_mid_turn_hop_to_a_bridge_route_sends_its_roster_and_the_return_sends_
         let hopped = system_of(&lock(&bridged.requests)[0]);
         assert_eq!(handle.live_header().header()["provider"], bridge);
         assert_eq!(hopped[0], "rules");
-        assert!(hopped[1].contains("\n- git") && hopped[1].ends_with(TOOL_BRIDGE_GUIDANCE), "{bridge}: the request after the hop: {}", hopped[1]);
+        assert!(hopped[1].contains("\n- task") && hopped[1].ends_with(TOOL_BRIDGE_GUIDANCE), "{bridge}: the request after the hop: {}", hopped[1]);
         assert_eq!(hopped, of_header(), "{bridge}: the hopped turn was sent what the session holds");
 
         settled_turn(&world, &id, &handle, "op-3", 3).await;

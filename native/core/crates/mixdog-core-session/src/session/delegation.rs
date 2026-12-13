@@ -29,8 +29,9 @@ fn chain_value(value: Option<&Value>) -> Vec<String> {
     bot_chain_of(value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str))
 }
 
-#[derive(Default)]
-struct Turn {
+/// A turn's hop and bot chain at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnChain {
     hop: u32,
     bots: Vec<String>,
 }
@@ -44,7 +45,8 @@ fn submissions() -> std::sync::MutexGuard<'static, Vec<(String, Vec<String>)>> {
 }
 
 /// `rememberSubmissionBotChain(submissionId, chain)`: submission `submission_id` starts or joins
-/// a turn of `chain`.
+/// a turn of `chain`. Calls a room member answers in one turn register under that turn's one id: each
+/// registration joins the chain recorded there, so no caller's bots drop out of the turn.
 pub fn remember_submission(submission_id: &str, chain: &[String]) {
     let id = mixdog_js::js_trim(submission_id);
     let bots = bot_chain_of(chain.iter().map(String::as_str));
@@ -53,7 +55,7 @@ pub fn remember_submission(submission_id: &str, chain: &[String]) {
     }
     let mut known = submissions();
     match known.iter_mut().find(|(known, _)| known == id) {
-        Some(entry) => entry.1 = bots,
+        Some(entry) => entry.1 = bot_chain_of(entry.1.iter().chain(&bots).map(String::as_str)),
         None => known.push((id.to_owned(), bots)),
     }
     while known.len() > MAX_SUBMISSION_CHAINS {
@@ -83,23 +85,28 @@ fn submission_chain(meta: Option<&Value>) -> Vec<String> {
 /// `turnHop` / `turnBotChain` of one loaded session (in memory, never persisted).
 #[derive(Default)]
 pub struct TurnState {
-    inner: Mutex<Turn>,
+    inner: Mutex<TurnChain>,
 }
 
 impl TurnState {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Turn> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TurnChain> {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `stampTurnHop(session, transcriptMeta)`: the hop and bot chain of the submission that
     /// starts the turn (else 0 and none).
     pub fn stamp(&self, meta: Option<&Value>) {
-        *self.lock() = Turn { hop: hop_of(meta.and_then(|m| m.get("hop"))), bots: submission_chain(meta) };
+        *self.lock() = TurnChain { hop: hop_of(meta.and_then(|m| m.get("hop"))), bots: submission_chain(meta) };
     }
 
     /// `raiseTurnHop(session, transcriptMeta)`: a bot's message steered into the running turn
-    /// raises the turn's hop and joins its chain.
+    /// raises the turn's hop and joins its chain. A person's own message puts the person back
+    /// between the bots: the turn goes on as one the person started, at no hop and no chain.
     pub fn raise(&self, meta: Option<&Value>) {
+        if meta.and_then(|m| m.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true)) {
+            *self.lock() = TurnChain::default();
+            return;
+        }
         let (hop, chain) = (hop_of(meta.and_then(|m| m.get("hop"))), submission_chain(meta));
         let mut turn = self.lock();
         if hop > turn.hop {
@@ -108,6 +115,20 @@ impl TurnState {
         if !chain.is_empty() {
             let merged = bot_chain_of(turn.bots.iter().map(String::as_str).chain(chain.iter().map(String::as_str)));
             turn.bots = merged;
+        }
+    }
+
+    /// The turn's hop and chain as they stand.
+    pub fn snapshot(&self) -> TurnChain {
+        self.lock().clone()
+    }
+
+    /// The change from `before` to `after` went with a message that was not stored: it is undone, unless the turn moved on
+    /// since (a later message raised it, or another turn stamped it).
+    pub fn undo(&self, before: TurnChain, after: &TurnChain) {
+        let mut turn = self.lock();
+        if *turn == *after {
+            *turn = before;
         }
     }
 

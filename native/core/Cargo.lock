@@ -4881,19 +4881,18 @@ dependencies = [
  "fancy-regex",
  "flate2",
  "futures",
- "libc",
  "mixdog-agent",
  "mixdog-ai",
  "mixdog-app-protocol",
  "mixdog-app-server",
  "mixdog-browser-engine",
- "mixdog-core",
  "mixdog-core-agents",
  "mixdog-core-api",
  "mixdog-core-base",
  "mixdog-core-config",
  "mixdog-core-domains",
  "mixdog-core-goal",
+ "mixdog-core-host-adapters",
  "mixdog-core-host-media",
  "mixdog-core-ports",
  "mixdog-core-prompt",
@@ -5212,6 +5211,58 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mixdog-core-host-adapters"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "fancy-regex",
+ "futures",
+ "libc",
+ "mixdog-agent",
+ "mixdog-ai",
+ "mixdog-app-protocol",
+ "mixdog-app-server",
+ "mixdog-browser-engine",
+ "mixdog-core-agents",
+ "mixdog-core-api",
+ "mixdog-core-base",
+ "mixdog-core-config",
+ "mixdog-core-domains",
+ "mixdog-core-host-media",
+ "mixdog-core-ports",
+ "mixdog-core-review",
+ "mixdog-core-rooms",
+ "mixdog-core-run",
+ "mixdog-core-session",
+ "mixdog-exthost",
+ "mixdog-fsio",
+ "mixdog-graph-host",
+ "mixdog-image-egress",
+ "mixdog-imaging",
+ "mixdog-js",
+ "mixdog-ledger",
+ "mixdog-mcp",
+ "mixdog-migrate",
+ "mixdog-protocol",
+ "mixdog-rt",
+ "mixdog-scm",
+ "mixdog-secrets",
+ "mixdog-services",
+ "mixdog-spawn",
+ "mixdog-statefile",
+ "mixdog-store",
+ "mixdog-tools",
+ "mixdog-trace",
+ "mixdog-workspace",
+ "mixdog-workspace-hack",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
  "windows-sys 0.61.2",
 ]
 
@@ -5551,7 +5602,7 @@ dependencies = [
  "mixdog-core-review",
  "mixdog-core-rooms",
  "mixdog-core-run",
- "mixdog-core-session",
+ "mixdog-core-session-input",
  "mixdog-exthost",
  "mixdog-fsio",
  "mixdog-graph-host",
@@ -5588,6 +5639,48 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "mixdog-core-session-input"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "fancy-regex",
+ "mixdog-agent",
+ "mixdog-ai",
+ "mixdog-app-protocol",
+ "mixdog-browser-engine",
+ "mixdog-core-api",
+ "mixdog-core-base",
+ "mixdog-core-config",
+ "mixdog-exthost",
+ "mixdog-fsio",
+ "mixdog-graph-host",
+ "mixdog-image-egress",
+ "mixdog-image-vault",
+ "mixdog-imaging",
+ "mixdog-js",
+ "mixdog-mcp",
+ "mixdog-migrate",
+ "mixdog-protocol",
+ "mixdog-rt",
+ "mixdog-scm",
+ "mixdog-secrets",
+ "mixdog-services",
+ "mixdog-spawn",
+ "mixdog-statefile",
+ "mixdog-store",
+ "mixdog-tools",
+ "mixdog-trace",
+ "mixdog-workspace",
+ "mixdog-workspace-hack",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -5852,6 +5945,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -6042,6 +6136,7 @@ dependencies = [
  "mixdog-testkit",
  "mixdog-workspace-hack",
  "moxcms 0.8.1",
+ "png 0.18.1",
  "rav1d",
  "ravif",
  "resvg",
@@ -6696,6 +6791,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shiguredo_libvpx",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -6708,6 +6804,7 @@ dependencies = [
  "webpki-roots",
  "webrtc",
  "zeroize",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -9295,8 +9392,6 @@ dependencies = [
 [[package]]
 name = "rtc-sctp"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eb430b379d90e7984306036d1646454a26b300c9c3256009eb8f7e0615e90b9"
 dependencies = [
  "bytes",
  "crc32c",

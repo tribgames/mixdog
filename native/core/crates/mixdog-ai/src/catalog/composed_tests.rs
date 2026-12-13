@@ -70,7 +70,9 @@ async fn composed_at(fetched_at: Option<u64>, failing: bool) -> (tempfile::TempD
         put(dir.path().join(MODELS_DEV_CACHE_FILE), format!("{{\"fetchedAt\":{at},\"data\":{MODELS_DEV}}}\n")).await;
     }
     let http = Arc::new(Tables { asked: Mutex::new(Vec::new()), failing });
-    let service = CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http.clone(), dir.path().to_path_buf(), io()).await;
+    let service =
+        CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http.clone(), dir.path().to_path_buf(), io(), mixdog_rt::testing::tokens().cpu_bulk)
+            .await;
     (dir, http, service)
 }
 
@@ -278,7 +280,8 @@ async fn a_declared_ladder_is_shared_by_picker_and_request_check() {
     saving.list().await.unwrap();
 
     let http = Arc::new(Tables { asked: Mutex::new(Vec::new()), failing: true });
-    let service = CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http, dir.path().to_path_buf(), io()).await;
+    let service =
+        CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http, dir.path().to_path_buf(), io(), mixdog_rt::testing::tokens().cpu_bulk).await;
     let traits = service.traits(PROVIDER.into());
     let all = strings(&["low", "medium", "high", "xhigh"]);
     let offered = |meta: Option<serde_json::Map<String, Value>>| {

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use super::TransportError;
 use super::consts::{
-    BUFFER_LOW_BYTES, BULK_OUTSTANDING_BYTES, MAX_OUTSTANDING_BYTES, MAX_RECORD_BYTES, MEDIA_RECORD_MAX_BYTES, MEDIA_STREAM_CREDIT_BYTES, RECORD_EXPIRY_MS,
-    record_charge,
+    BULK_OUTSTANDING_BYTES, LARGE_OUTSTANDING_BYTES, MAX_OUTSTANDING_BYTES, MAX_RECORD_BYTES, MEDIA_RECORD_MAX_BYTES, MEDIA_STREAM_CREDIT_BYTES,
+    RECORD_EXPIRY_MS, record_charge,
 };
 use super::control::{Ack, Authenticated, Repair};
 use super::frame::box_sequence;
@@ -43,12 +43,15 @@ pub struct SenderStats {
     pub retransmits: u64,
 }
 
-/// What a record is, for admission: `stream` marks a media adapter (bulk) record of that stream;
-/// `buffered_amount` is the current carrier's queue.
+/// What a record is, for admission: `stream` marks a media adapter (bulk) record of that stream; `large` a record of a
+/// message other messages may overtake (a part of a large one, or an attached one); `buffered_amount` is the current carrier's queue, and `bulk_bound` what bulk may
+/// leave in it (`BUFFER_LOW_BYTES` on the relay, `PathDrain::bound` of a direct carrier).
 #[derive(Clone, Debug, Default)]
 pub struct Admission<'a> {
     pub stream: Option<&'a str>,
+    pub large: bool,
     pub buffered_amount: usize,
+    pub bulk_bound: usize,
 }
 
 /// A record due for a carrier.
@@ -105,15 +108,19 @@ impl Sender {
     }
 
     /// Whether a new record may be sealed now. Room for its largest possible size is reserved. A
-    /// bulk record is admitted only while the carrier queue is at or below the low-water mark,
-    /// the bulk share has room and its stream has credit.
+    /// bulk record is admitted only while the carrier queue is within its bulk bound, the bulk
+    /// share has room and its stream has credit; a record of a message others may overtake only while
+    /// the carrier queue is within its bulk bound and the window is at most half full.
     pub fn can_admit(&self, admission: &Admission<'_>) -> bool {
         let size = if admission.stream.is_none() { MAX_RECORD_BYTES } else { MEDIA_RECORD_MAX_BYTES };
         if self.bytes + size > MAX_OUTSTANDING_BYTES {
             return false;
         }
+        if admission.large {
+            return admission.buffered_amount <= admission.bulk_bound && self.bytes + size <= LARGE_OUTSTANDING_BYTES;
+        }
         let Some(stream) = admission.stream else { return true };
-        admission.buffered_amount <= BUFFER_LOW_BYTES
+        admission.buffered_amount <= admission.bulk_bound
             && self.bulk_bytes + size <= BULK_OUTSTANDING_BYTES
             && self.stream_bytes.get(stream).copied().unwrap_or(0) + size <= MEDIA_STREAM_CREDIT_BYTES
     }
@@ -320,6 +327,13 @@ impl Sender {
         self.pto_count = 0;
         self.pto_armed_at = Some(now);
         Ok(released)
+    }
+
+    /// The session's relay carrier came back after a time no ack could arrive in: expiry and probing count from now.
+    pub fn restart_progress(&mut self, now: u64) {
+        self.progress_at = (!self.retained.is_empty()).then_some(now);
+        self.pto_count = 0;
+        self.pto_armed_at = Some(now);
     }
 
     /// True once records are outstanding and no ack has advanced for `RECORD_EXPIRY_MS`: the

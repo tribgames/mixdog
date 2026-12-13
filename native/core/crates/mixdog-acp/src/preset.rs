@@ -300,12 +300,11 @@ pub enum Distribution {
         /// The CLI's own arguments that bring it to its newest version and exit; a current CLI exits 0 unchanged.
         update_args: Option<Vec<String>>,
     },
-    /// A build of the agent `agent_id` of the ACP registry at `index_url`, which Mixdog keeps in a folder of its own
-    /// (`<acp data>/bin/<preset id>/`) and names in that folder's `installed.json` (`{version, cmd, args, sha256}`). One
-    /// on `PATH` is never run.
+    /// A build of an agent of the ACP registry, which Mixdog keeps in a folder of its own (`<acp data>/bin/<preset id>/`)
+    /// and names in that folder's `installed.json` (`{version, cmd, args, sha256}`). One on `PATH` is never run.
     Registry {
-        index_url: String,
-        agent_id: String,
+        /// Where the build to install comes from: the registry's newest, or one version held.
+        source: BuildSource,
         /// The hosts a build's archive may come from, every redirect of its download included.
         allowed_archive_hosts: Vec<String>,
         /// The programs beside the build's own that it starts, relative to the folder the archive is unpacked into: an
@@ -332,11 +331,44 @@ impl Distribution {
     pub fn without_mutations(self) -> Self {
         match self {
             Self::Cli { installed_at, .. } => Self::Cli { installer: None, installed_at, update_args: None },
-            Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, .. } => {
-                Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, kept_current: false }
+            Self::Registry { source, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, .. } => {
+                Self::Registry { source, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, kept_current: false }
             }
         }
     }
+}
+
+/// Where a registry agent's build to install comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildSource {
+    /// The newest build the agent `agent_id` of the registry's index at `index_url` offers.
+    Index { index_url: String, agent_id: String },
+    /// `version` and no other: the registry is not read, and an installed build of it or later is kept as it is.
+    Pinned { version: Version, builds: Vec<PinnedBuild> },
+}
+
+impl BuildSource {
+    /// The version Mixdog holds the agent at; `None` for one kept at the registry's newest.
+    pub fn held(&self) -> Option<Version> {
+        match self {
+            Self::Pinned { version, .. } => Some(*version),
+            Self::Index { .. } => None,
+        }
+    }
+}
+
+/// The build of a held version for one system, as the registry names systems.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedBuild {
+    pub target: String,
+    /// Its archive's address: HTTPS, on one of the preset's hosts.
+    pub archive: String,
+    /// The program, relative to the folder the archive is unpacked into.
+    pub cmd: String,
+    /// What the program starts with on this system, ahead of the preset's own arguments.
+    pub args: Vec<String>,
+    /// The archive's SHA-256, in lowercase hex.
+    pub sha256: String,
 }
 
 /// How the user signs in to an agent from the app.
@@ -398,17 +430,13 @@ pub enum UsageReport {
         /// macOS stays as it is because `agy`'s keychain read runs `/usr/bin/security` as a child process.
         no_child_processes: bool,
     },
-    /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`.
+    /// Another preset's report: reads the shared account's quota through the preset whose id is `preset_id`, for a preset
+    /// that runs under the very sign-in of that one.
     FromPreset { preset_id: String },
-}
-
-/// A running server that answers the quota itself: the server of the preset `preset_id` lists the slash command
-/// `command` among a session's commands and answers a prompt of it with the account's quota as text, with no model
-/// turn and no process started. While it serves a session it is asked instead of [`UsageReport::Command`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageServer {
-    pub preset_id: String,
-    pub command: String,
+    /// The preset's own running server answers the quota itself: it lists the slash command `command` among a session's
+    /// commands and answers a prompt of it with the quota of the account it runs under as text, with no model turn and
+    /// no process started. A server that is not running, or serves no session, is not asked.
+    Server { command: String },
 }
 
 /// How an agent runs with none of its own tools, for a session that is handed Mixdog's.
@@ -496,8 +524,6 @@ pub struct AgentPreset {
     pub login: Option<Login>,
     /// `None` for an agent whose CLI reports no quota.
     pub usage: Option<UsageReport>,
-    /// A running server that is asked the quota instead of the CLI's report, while it serves a session.
-    pub usage_server: Option<UsageServer>,
     /// The provider of Mixdog's own that signs in with the same vendor and reads the same quota: the agent's usage is
     /// priced as that provider's, and an account connected both ways is one quota entry, the provider's.
     pub same_quota_as: Option<String>,
@@ -542,6 +568,28 @@ fn antigravity_env() -> Vec<(String, String)> {
         mixdog_rt::node_stderr!("[acp.login] preset=antigravity stage=browser_fallback reason={}", reason.as_str());
     }
     vec![("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()), ("BROWSER".into(), browser.value)]
+}
+
+/// Google's official ACP server held at 1.5.2, the build this preset was measured on, from Google's own download host.
+/// No build for an Intel Mac, where 1.5.2 hangs at its start and the preset is not supported.
+fn official_server_builds() -> BuildSource {
+    let build = |target: &str, folder: &str, file: &str, cmd: &str, sha256: &str| PinnedBuild {
+        target: target.into(),
+        archive: format!("https://dl.google.com/agy-extensions/releases/{folder}/agy-acp-server-1.5.2-{file}.zip"),
+        cmd: cmd.into(),
+        args: if folder == "linux" { vec!["--uid=".into()] } else { Vec::new() },
+        sha256: sha256.into(),
+    };
+    BuildSource::Pinned {
+        version: Version::new(1, 5, 2),
+        builds: vec![
+            build("windows-x86_64", "windows", "windows-x86_64", "agy_acp_server.exe", "5cbadd4f4df698572473d8890fc26ec2dc1724501f06e3a963941daec2bd21d6"),
+            build("windows-aarch64", "windows", "windows-arm64", "agy_acp_server.exe", "8a4b2ea8df2ffefae33309348752e9119d21a6d36090c0eb48631c2e8f5781ab"),
+            build("darwin-aarch64", "macos", "darwin-arm64", "agy_acp_server.par", "123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845"),
+            build("linux-x86_64", "linux", "linux-x86_64", "agy_acp_server.par", "99dd8612450805011619d7b8447ce374c289e00549d8557f36790e1dd6256852"),
+            build("linux-aarch64", "linux", "linux-arm64", "agy_acp_server.par", "e729e05ef54ef0763e48900032466b47fa7c9939cde257f93ba49410ab577acb"),
+        ],
+    }
 }
 
 /// The model ids of Google's own models in Antigravity's list: Google's official ACP server runs them, and offers no
@@ -591,7 +639,9 @@ fn antigravity_quirks() -> Quirks {
 }
 
 /// The presets Mixdog ships. Antigravity's Gemini models run on Google's official ACP server, every other model on the
-/// agy CLI: each preset is a provider of its own, and both read the quota of the provider that signs in with Google.
+/// agy CLI: each preset is a provider of its own, signed in on its own (the server in a home Mixdog keeps, the CLI where
+/// the CLI keeps it), so each reads the quota of the account it runs under, priced as the provider that signs in with
+/// Google.
 pub fn builtin() -> Vec<AgentPreset> {
     let official = AgentPreset {
         id: "antigravity".into(),
@@ -673,8 +723,8 @@ pub fn builtin() -> Vec<AgentPreset> {
             ..antigravity_quirks()
         },
         distribution: Distribution::Registry {
-            index_url: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json".into(),
-            agent_id: "antigravity-acp".into(),
+            // The registry's `antigravity-acp` became the agy CLI after 1.5.2, which is not this server.
+            source: official_server_builds(),
             allowed_archive_hosts: vec!["dl.google.com".into()],
             // The harness the server drives: without it the server starts and fails each turn ("Localharness not found.").
             helpers: vec![if cfg!(windows) { "localharness_external.exe" } else { "localharness_external" }.into()],
@@ -697,8 +747,9 @@ pub fn builtin() -> Vec<AgentPreset> {
             opens_browser: false,
             link_line: "Open the following link to authenticate the ACP server:".into(),
         }),
-        usage: Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }),
-        usage_server: None,
+        // Measured: agy_acp_server 1.5.2 lists `usage` among its commands and answers it itself in under a second. The
+        // CLI's report is of the CLI's sign-in, which need not be this server's.
+        usage: Some(UsageReport::Server { command: "usage".into() }),
         same_quota_as: Some("antigravity-oauth".into()),
     };
     let cli = AgentPreset {
@@ -746,9 +797,8 @@ pub fn builtin() -> Vec<AgentPreset> {
             env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },
             no_child_processes: cfg!(windows),
         }),
-        // Measured: agy_acp_server 1.5.2 lists `usage` among its commands and answers it itself in under a second;
-        // `agy acp` 1.5.21 does not list it and hands the same text to its model (a 25 s turn of about 49k tokens).
-        usage_server: Some(UsageServer { preset_id: "antigravity".into(), command: "usage".into() }),
+        // `agy acp` 1.5.21 does not list `usage` and hands the text to its model (a 25 s turn of about 49k tokens): the
+        // official server, which answers it, runs under a sign-in of its own, so the CLI's quota is its own report's.
         same_quota_as: Some("antigravity-oauth".into()),
         // Below it the CLI lists only Gemini models to a client that is not an allowed editor.
         minimum_version: Version::new(1, 5, 1),
@@ -789,7 +839,8 @@ mod tests {
         assert_eq!((official.quirks.runs_default, cli.quirks.runs_default), (true, false));
         assert_eq!((official.quirks.chars_per_token(), cli.quirks.chars_per_token()), (Some(3.0), None));
         assert_eq!([&official, &cli].map(|preset| preset.same_quota_as.as_deref()), [Some("antigravity-oauth"); 2]);
-        assert_eq!(official.usage, Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }));
+        // Each reads the account it runs under: the server answers its own, the CLI reports its own.
+        assert_eq!(official.usage, Some(UsageReport::Server { command: "usage".into() }));
         assert_eq!(
             cli.usage,
             Some(UsageReport::Command {
@@ -798,9 +849,65 @@ mod tests {
                 no_child_processes: cfg!(windows),
             })
         );
-        assert_eq!(cli.usage_server, Some(UsageServer { preset_id: "antigravity".into(), command: "usage".into() }));
         assert!(matches!(official.distribution, Distribution::Registry { .. }) && official.version_args.is_empty());
         assert!(matches!(cli.distribution, Distribution::Cli { .. }));
+    }
+
+    /// The official server is held at 1.5.2, the registry not followed: each system's archive and SHA-256 as measured on
+    /// Google's own download host, and a build exactly where the preset is supported (none for an Intel Mac).
+    #[test]
+    fn the_official_server_is_held_at_its_measured_version() {
+        let Distribution::Registry { source: BuildSource::Pinned { version, builds }, allowed_archive_hosts, supported, .. } =
+            shipped("antigravity").distribution
+        else {
+            panic!("the official server is held at one version")
+        };
+        assert_eq!(version, Version::new(1, 5, 2));
+        let releases = "https://dl.google.com/agy-extensions/releases";
+        let measured = [
+            (
+                "windows-x86_64",
+                "windows/agy-acp-server-1.5.2-windows-x86_64.zip",
+                "agy_acp_server.exe",
+                "5cbadd4f4df698572473d8890fc26ec2dc1724501f06e3a963941daec2bd21d6",
+            ),
+            (
+                "windows-aarch64",
+                "windows/agy-acp-server-1.5.2-windows-arm64.zip",
+                "agy_acp_server.exe",
+                "8a4b2ea8df2ffefae33309348752e9119d21a6d36090c0eb48631c2e8f5781ab",
+            ),
+            (
+                "darwin-aarch64",
+                "macos/agy-acp-server-1.5.2-darwin-arm64.zip",
+                "agy_acp_server.par",
+                "123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845",
+            ),
+            (
+                "linux-x86_64",
+                "linux/agy-acp-server-1.5.2-linux-x86_64.zip",
+                "agy_acp_server.par",
+                "99dd8612450805011619d7b8447ce374c289e00549d8557f36790e1dd6256852",
+            ),
+            (
+                "linux-aarch64",
+                "linux/agy-acp-server-1.5.2-linux-arm64.zip",
+                "agy_acp_server.par",
+                "e729e05ef54ef0763e48900032466b47fa7c9939cde257f93ba49410ab577acb",
+            ),
+        ];
+        let named: Vec<(&str, String, &str, &str)> =
+            builds.iter().map(|build| (build.target.as_str(), build.archive.clone(), build.cmd.as_str(), build.sha256.as_str())).collect();
+        let expected: Vec<(&str, String, &str, &str)> =
+            measured.iter().map(|&(target, file, cmd, sha256)| (target, format!("{releases}/{file}"), cmd, sha256)).collect();
+        assert_eq!(named, expected);
+        for build in &builds {
+            assert!(crate::registry::allowed_archive(&build.archive, &allowed_archive_hosts), "{build:?}");
+            let args: &[&str] = if build.target.starts_with("linux") { &["--uid="] } else { &[] };
+            assert_eq!(build.args, args, "{build:?}");
+        }
+        let here = crate::registry::this_target();
+        assert_eq!(supported, here.is_some_and(|target| builds.iter().any(|build| build.target == target)), "{here:?}");
     }
 
     /// The CLI is looked for under its other name too, and on macOS in the folders Homebrew links into, which an app

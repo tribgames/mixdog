@@ -249,7 +249,8 @@ async fn the_quick_picker_offers_a_gemini_rows_declared_ladder_over_its_saved_on
     let rows = vec![saved("gemini-9-neon", &["minimal", "low", "high"]), saved("claude-9-x", &["low", "high"])];
     let saving = ModelSource::new(PROVIDER.into(), Arc::new(Saved(rows, me.clone()))).with_oauth_cache(OauthModelCache::new(dir.path().to_path_buf(), io));
     saving.list().await.unwrap();
-    let catalog = Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), Arc::new(Offline), dir.path().to_path_buf(), io).await);
+    let catalog =
+        Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), Arc::new(Offline), dir.path().to_path_buf(), io, tokens.cpu_bulk).await);
     catalog.sign_in_roster(PROVIDER, &roster_key(&me).unwrap());
     let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
     let path = dir.path().join("mixdog-config.json");
@@ -328,7 +329,8 @@ async fn model_list_serves_fresh_disk_catalogs_without_downloading_and_refreshes
         let tokens = mixdog_rt::testing::tokens();
         let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
         let http = Arc::new(CatalogHttp(std::sync::Mutex::new(Vec::new())));
-        let catalog = Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http.clone(), dir.path().to_path_buf(), io).await);
+        let catalog =
+            Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http.clone(), dir.path().to_path_buf(), io, tokens.cpu_bulk).await);
         let lookup = catalog.listing_lookup();
         catalog.set_sources(vec![ModelSource::new("openai".into(), Arc::new(EnrichingListing(lookup)))]);
         let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
@@ -646,9 +648,16 @@ async fn a_picker_reopen_revalidates_codex_against_the_live_version_without_bloc
 
     let catalog_clock = Arc::clone(&clock);
     let catalog = Arc::new(
-        CatalogService::composed(CatalogSnapshot::default(), Vec::new(), Arc::new(Offline), dir.path().to_path_buf(), io())
-            .await
-            .with_clock(Arc::new(move || catalog_clock.load(Ordering::SeqCst))),
+        CatalogService::composed(
+            CatalogSnapshot::default(),
+            Vec::new(),
+            Arc::new(Offline),
+            dir.path().to_path_buf(),
+            io(),
+            mixdog_rt::testing::tokens().cpu_bulk,
+        )
+        .await
+        .with_clock(Arc::new(move || catalog_clock.load(Ordering::SeqCst))),
     );
 
     let (npm_gate, npm_gate_rx) = tokio::sync::watch::channel(true);

@@ -37,6 +37,9 @@ pub(crate) trait Outlet: Send + Sync + 'static {
     async fn put(&self, frame: Frame) -> Result<(), String>;
     /// Bytes the channel itself still holds.
     async fn pending(&self) -> usize;
+    /// Moves the channel's drain signal (`bufferedAmountLowThreshold`) to `bytes`; a stand-in channel that never drains
+    /// has none.
+    async fn set_low_threshold(&self, _bytes: usize) {}
 }
 
 #[async_trait::async_trait]
@@ -51,6 +54,11 @@ impl Outlet for Arc<dyn DataChannel> {
 
     async fn pending(&self) -> usize {
         self.outstanding_bytes().await.unwrap_or(0)
+    }
+
+    async fn set_low_threshold(&self, bytes: usize) {
+        // A channel already closed has no drain to signal.
+        let _ = self.set_buffered_amount_low_threshold(u32::try_from(bytes).unwrap_or(u32::MAX)).await;
     }
 }
 
@@ -68,8 +76,15 @@ pub(crate) struct Outbound {
 }
 
 impl Outbound {
-    /// `failed` runs once, with the error, when a write fails; the writer ends there.
-    pub(crate) fn new(name: &'static str, outlet: Arc<dyn Outlet>, cap: usize, failed: impl FnOnce(String) + Send + 'static) -> Self {
+    /// `failed` runs once, with the error, when a write fails; the writer ends there. `emptied` runs each time a write leaves
+    /// the queue empty: what the queue held is the channel's own now, where its drain signal counts it.
+    pub(crate) fn new(
+        name: &'static str,
+        outlet: Arc<dyn Outlet>,
+        cap: usize,
+        failed: impl FnOnce(String) + Send + 'static,
+        emptied: impl Fn() + Send + 'static,
+    ) -> Self {
         let (queue, mut frames) = mpsc::unbounded_channel::<Frame>();
         let queued = Arc::new(AtomicUsize::new(0));
         let writer = {
@@ -79,10 +94,13 @@ impl Outbound {
                 while let Some(frame) = frames.recv().await {
                     let len = frame.len();
                     let written = outlet.put(frame).await;
-                    queued.fetch_sub(len, Ordering::Relaxed);
+                    let left = queued.fetch_sub(len, Ordering::Relaxed) - len;
                     if let Err(error) = written {
                         failed(error);
                         return;
+                    }
+                    if left == 0 {
+                        emptied();
                     }
                 }
             })
@@ -104,6 +122,10 @@ impl Outbound {
     /// The channel's own buffer plus what still waits in the queue.
     pub(crate) async fn buffered(&self) -> usize {
         self.outlet.pending().await + self.queued.load(Ordering::Relaxed)
+    }
+
+    pub(crate) async fn set_low_threshold(&self, bytes: usize) {
+        self.outlet.set_low_threshold(bytes).await;
     }
 }
 
@@ -165,7 +187,7 @@ mod tests {
     async fn a_peer_that_never_reads_cannot_block_the_pusher() {
         mixdog_rt::testing::tokens();
         let entered = Arc::new(Notify::new());
-        let outbound = Outbound::new("test-writer", Arc::new(NotifyingStalled(Arc::clone(&entered))), 100, |_| {});
+        let outbound = Outbound::new("test-writer", Arc::new(NotifyingStalled(Arc::clone(&entered))), 100, |_| {}, || {});
         for _ in 0..10 {
             outbound.push(frame(10)).expect("within the bound");
         }
@@ -192,9 +214,15 @@ mod tests {
     async fn a_failed_write_is_reported_once_and_ends_the_writer() {
         mixdog_rt::testing::tokens();
         let (tx, mut reports) = mpsc::unbounded_channel();
-        let outbound = Outbound::new("test-writer", Arc::new(Failing), 100, move |error| {
-            let _ = tx.send(error);
-        });
+        let outbound = Outbound::new(
+            "test-writer",
+            Arc::new(Failing),
+            100,
+            move |error| {
+                let _ = tx.send(error);
+            },
+            || {},
+        );
         outbound.push(frame(5)).unwrap();
         outbound.push(frame(5)).unwrap();
         assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("failure reported").as_deref(), Some("channel closed"));
@@ -238,7 +266,7 @@ mod tests {
         let entered = Arc::new(Notify::new());
         let (released_tx, mut released_rx) = watch::channel(false);
         let outlet = Pinned { entered: Arc::clone(&entered), released: released_tx };
-        let outbound = Outbound::new("test-writer", Arc::new(outlet), 100, |_| {});
+        let outbound = Outbound::new("test-writer", Arc::new(outlet), 100, |_| {}, || {});
         outbound.push(frame(1)).unwrap();
         mixdog_rt::time::timeout(WAIT, entered.notified()).await.expect("writer entered the stuck write");
         assert!(!*released_rx.borrow());

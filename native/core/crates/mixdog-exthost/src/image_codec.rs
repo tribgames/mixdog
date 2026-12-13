@@ -332,6 +332,19 @@ impl ImageCodec for ExtImageCodec {
         Ok(Encoded { bytes: STANDARD.decode(data).map_err(|_| malformed())?, size: size(&ok, "width", "height").ok_or_else(malformed)? })
     }
 
+    async fn thumbnail(&self, bytes: &[u8], side: u32, quality: u8) -> Result<Option<Encoded>, CodecError> {
+        let method = "image.thumbnail";
+        let malformed = || codec_error(Failure::Host(bad_answer(method)));
+        let thread = Self::compact_thread();
+        let params = with_image_data(&thread, method, json!({ "side": side, "quality": quality }), bytes).map_err(codec_error)?;
+        let ok = self.ask(&thread, method, params).await.map_err(codec_error)?;
+        if ok.is_null() {
+            return Ok(None);
+        }
+        let data = ok.get("data").and_then(JsonValue::as_str).ok_or_else(malformed)?;
+        Ok(Some(Encoded { bytes: STANDARD.decode(data).map_err(|_| malformed())?, size: size(&ok, "width", "height").ok_or_else(malformed)? }))
+    }
+
     async fn validate(&self, bytes: &[u8], format: &str) -> Result<(), CodecError> {
         let thread = Self::compact_thread();
         let method = "image.validate";

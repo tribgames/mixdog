@@ -130,13 +130,14 @@ pub enum Ask {
 
 fn usage_target_id(preset: &AgentPreset) -> Option<&str> {
     match preset.usage.as_ref()? {
-        UsageReport::Command { .. } => Some(&preset.id),
+        UsageReport::Command { .. } | UsageReport::Server { .. } => Some(&preset.id),
         UsageReport::FromPreset { preset_id } => Some(preset_id.as_str()),
     }
 }
 
+/// The agent reads the quota of the account it runs under itself, by its CLI's report or its server's answer.
 fn reports_own_usage(preset: &AgentPreset) -> bool {
-    matches!(preset.usage, Some(UsageReport::Command { .. }))
+    matches!(preset.usage, Some(UsageReport::Command { .. } | UsageReport::Server { .. }))
 }
 
 /// Each meter-owning agent's provider mapped to every provider that reads its quota from it:
@@ -552,8 +553,12 @@ mod tests {
         /// A session of the agent runs.
         in_use: AtomicBool,
         report: Mutex<Result<Value, String>>,
+        /// What the official server answers while it serves a session; `None` while it serves none.
+        official: Mutex<Option<Value>>,
         /// Reads asked, each counted once it has taken the report it answers.
         asked: watch::Sender<usize>,
+        /// The presets asked, in order.
+        asked_of: Mutex<Vec<String>>,
         answers: watch::Sender<bool>,
         /// What the core told to hear of an account change.
         told: Mutex<Option<Arc<AccountTold>>>,
@@ -566,15 +571,23 @@ mod tests {
         }
 
         fn reports(&self, preset: &AgentPreset) -> bool {
-            preset.id == "antigravity-cli" && self.signed_in.load(Ordering::SeqCst)
+            match preset.id.as_str() {
+                "antigravity-cli" => self.signed_in.load(Ordering::SeqCst),
+                "antigravity" => self.official.lock().unwrap().is_some(),
+                _ => false,
+            }
         }
 
         fn in_use(&self, _: &AgentPreset) -> bool {
             self.in_use.load(Ordering::SeqCst)
         }
 
-        async fn read(&self, _: &AgentPreset) -> Option<Result<Value, String>> {
-            let report = self.report.lock().unwrap().clone();
+        async fn read(&self, preset: &AgentPreset) -> Option<Result<Value, String>> {
+            let report = match preset.id.as_str() {
+                "antigravity" => Ok(self.official.lock().unwrap().clone()?),
+                _ => self.report.lock().unwrap().clone(),
+            };
+            self.asked_of.lock().unwrap().push(preset.id.clone());
             self.asked.send_modify(|asked| *asked += 1);
             let _ = self.answers.subscribe().wait_for(|open| *open).await;
             Some(report)
@@ -650,7 +663,9 @@ mod tests {
             signed_in: AtomicBool::new(true),
             in_use: AtomicBool::new(false),
             report: Mutex::new(Ok(report())),
+            official: Mutex::new(None),
             asked: watch::channel(0).0,
+            asked_of: Mutex::default(),
             answers: watch::channel(true).0,
             told: Mutex::new(None),
         });
@@ -966,49 +981,57 @@ mod tests {
         assert_eq!(agent_row(&rig.section.nth(2).await).and_then(five_hour_used), Some(90.0));
     }
 
-    /// Refreshing `acp-antigravity` refreshes the `antigravity-cli` preset that reports their shared quota, running the
-    /// CLI once and emitting one row (`acp-antigravity-cli`); when the CLI is not signed in, no error row is surfaced.
+    /// Each Antigravity preset is signed in on its own: the official server's answer is the official provider's row and
+    /// the CLI's report the CLI's, two accounts' readings each under its own provider, and a refresh of the official
+    /// provider asks the official server, not the CLI. When the CLI is not signed in, no error row is surfaced.
     #[tokio::test]
-    async fn refreshing_official_preset_reads_once_from_antigravity_cli_and_surfaces_nothing_when_cli_signed_out() {
+    async fn each_antigravity_preset_shows_the_account_it_runs_under_and_a_refresh_asks_that_one() {
         let rig = rig(Vec::new());
+        *rig.cli.official.lock().unwrap() = Some(other_accounts_report());
         dashboard(&rig.usage, json!({})).await;
-        let rows = rig.section.nth(1).await;
-        assert_eq!(rows.len(), 1, "only one Antigravity ACP usage row is emitted: {rows:?}");
-        assert_eq!(rows[0]["id"], "acp-antigravity-cli");
-        assert_eq!(rig.asked(), 1);
+        rig.ended_to_reach(2).await;
+        let rows = dashboard(&rig.usage, json!({ "preview": true })).await;
+        let official = rows.iter().find(|row| row["id"] == "acp-antigravity").and_then(five_hour_used);
+        assert_eq!((agent_row(&rows).and_then(five_hour_used), official), (Some(50.0), Some(90.0)), "{rows:?}");
 
-        *rig.cli.report.lock().unwrap() = Ok(other_accounts_report());
+        rig.cli.asked_of.lock().unwrap().clear();
         dashboard(&rig.usage, json!({ "refresh": true, "refreshProviders": ["acp-antigravity"] })).await;
-        let rows = rig.section.nth(2).await;
-        assert_eq!(agent_row(&rows).and_then(five_hour_used), Some(90.0));
-        assert_eq!(rig.asked(), 2);
+        rig.ended_to_reach(3).await;
+        assert_eq!(*rig.cli.asked_of.lock().unwrap(), ["antigravity"], "the CLI's report is not the official provider's");
 
         rig.cli.signed_in.store(false, Ordering::SeqCst);
+        *rig.cli.official.lock().unwrap() = None;
         rig.account_changed(AccountEvent::Left);
-        assert!(rig.section.nth(3).await.is_empty(), "signed-out CLI surfaces no error row in usage");
+        let rows = dashboard(&rig.usage, json!({ "preview": true })).await;
+        assert!(agent_row(&rows).is_none(), "signed-out CLI surfaces no error row in usage: {rows:?}");
     }
 
     #[test]
     fn meter_providers_groups_each_from_preset_with_the_meter_it_reads() {
         let builtin = mixdog_acp::preset::builtin();
-        let map = meter_providers(&builtin);
-        assert_eq!(map, BTreeMap::from([("acp-antigravity-cli".to_owned(), vec!["acp-antigravity-cli".to_owned(), "acp-antigravity".to_owned()])]));
-        assert!(!map.contains_key("antigravity-oauth"), "same_quota_as is not a FromPreset meter");
+        assert!(meter_providers(&builtin).is_empty(), "each shipped preset reads the account it runs under");
 
         // A standalone meter is omitted, a valid FromPreset joins its target, and a chained or unknown target is ignored.
-        let mut standalone = builtin.iter().find(|p| p.id == "antigravity-cli").unwrap().clone();
+        let cli = builtin.iter().find(|p| p.id == "antigravity-cli").unwrap();
+        let mut standalone = cli.clone();
         standalone.id = "solo".into();
         standalone.provider = "acp-solo".into();
-        let mut chained = builtin.iter().find(|p| p.id == "antigravity").unwrap().clone();
+        let mut reader = cli.clone();
+        reader.id = "reader".into();
+        reader.provider = "acp-reader".into();
+        reader.usage = Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() });
+        let mut chained = reader.clone();
         chained.id = "chained".into();
         chained.provider = "acp-chained".into();
-        chained.usage = Some(UsageReport::FromPreset { preset_id: "antigravity".into() });
+        chained.usage = Some(UsageReport::FromPreset { preset_id: "reader".into() });
         let mut dangling = chained.clone();
         dangling.id = "dangling".into();
         dangling.provider = "acp-dangling".into();
         dangling.usage = Some(UsageReport::FromPreset { preset_id: "missing".into() });
         let mut presets = builtin;
-        presets.extend([standalone, chained, dangling]);
-        assert_eq!(meter_providers(&presets), map);
+        presets.extend([standalone, reader, chained, dangling]);
+        let map = meter_providers(&presets);
+        assert_eq!(map, BTreeMap::from([("acp-antigravity-cli".to_owned(), vec!["acp-antigravity-cli".to_owned(), "acp-reader".to_owned()])]));
+        assert!(!map.contains_key("antigravity-oauth"), "same_quota_as is not a FromPreset meter");
     }
 }

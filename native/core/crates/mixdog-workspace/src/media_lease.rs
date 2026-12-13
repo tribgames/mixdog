@@ -7,8 +7,10 @@
 //! streams a preview's image, audio or video by ranged requests.
 //!
 //! A lease records the folder its file was authorized within and the file's identity; every request opens the path again through
-//! [`open_authorized_ro`] and serves only that file, still inside the folder. A lease lasts [`LEASE_TTL_MS`], the oldest of more
-//! than [`MAX_LEASES`] is dropped, and it answers only the paired device it was minted for.
+//! [`open_authorized_ro`] and serves only that file, still inside the folder. A lease belongs to the paired device (its credential)
+//! it was minted for, not to the connection that asked: a phone that reconnects, on any connection, streams on under it. It lasts
+//! [`LEASE_TTL_MS`] from its last use (a mint of the same file, a request, a read), so media still on screen is renewed; past
+//! [`MAX_LEASES`] of one device its least recently used is dropped, so another device never evicts it. An unpair ends them all.
 
 use std::fs::File;
 use std::future::Future;
@@ -37,9 +39,9 @@ use crate::lease_end::TokioSleeper;
 use crate::lease_end::run_deadlines;
 use crate::pathguard::project_entry_path;
 
-/// `LEASE_TTL_MS`.
+/// How long a lease lives after it was last minted, requested or read.
 pub const LEASE_TTL_MS: u64 = 60 * 60 * 1000;
-/// `MAX_LEASES`.
+/// Leases one device holds; past it, that device's least recently used goes.
 pub const MAX_LEASES: usize = 256;
 
 struct Lease {
@@ -51,8 +53,16 @@ struct Lease {
     mime: String,
     /// The paired device the lease belongs to.
     device: String,
+    /// The grant whose permission minted it, by name, and that permission asked again: a mint of the same file under another grant
+    /// is another lease.
+    grant: Option<String>,
     authorize: Option<Authorize>,
+    /// The pane the lease was granted for and whether it still shows the file, asked at open, around every read and at the commit
+    /// of every delivery.
+    held: Option<PaneHold>,
     expires_at: u64,
+    /// When the device last minted, requested or read it: the cap drops the device's least recently used first.
+    used_at: u64,
     /// This lease's terminal event, published when the entry leaves the table by any way (expiry, the cap's eviction, the unpair's
     /// removal): the entry owns it, so no way out of the table can forget to publish it.
     end: EndOnDrop,
@@ -71,7 +81,22 @@ pub struct ProjectFileLeases {
 }
 
 /// Whether what authorized a stream still holds: asked before every read of it.
-type Valid = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type Valid = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The pane a lease is granted for: `pane` names it (two panes showing one file are two names), and `shown` tells whether it
+/// still shows the file.
+#[derive(Clone)]
+pub struct PaneHold {
+    pub pane: String,
+    pub shown: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl PaneHold {
+    fn shows(&self) -> bool {
+        (self.shown)()
+    }
+}
+
 /// Re-resolve the permission that minted this preview against the current project or file-grant state.
 pub(crate) type Authorize = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
@@ -84,7 +109,8 @@ async fn authorized(check: Option<&Authorize>) -> bool {
 
 /// Runs a delivery only while the lease holds, in one step with that test and serialized against what ends the lease (its removal on
 /// an unpair, its expiry, its eviction); false, running nothing, when it does not. The delivery must not wait. Asking it reads no
-/// bytes and renews nothing.
+/// bytes and renews nothing. A lease held only while a pane shows its file is asked that too, in the same step: bytes read while
+/// the pane showed the file are not delivered once it has stopped.
 pub type Commit = Arc<dyn Fn(&mut dyn FnMut()) -> bool + Send + Sync>;
 
 /// A lease's authority as the media lane takes it: the guarded commit (the enforcement) and the terminal event its owner publishes
@@ -326,18 +352,51 @@ impl ProjectFileLeases {
     }
 
     /// `leaseMediaFile` over `openAuthorizedFile`: opens `rel` of `root` for `device` (a path outside the folder, through a link
-    /// out of it, or that is no regular file is refused) and leases it. Blocking: a lane job.
+    /// out of it, or that is no regular file is refused) and leases it. The device's live lease of this very file, minted the same
+    /// way, is renewed and keeps its id (a preview resolved again after a reconnect holds one lease, not one per resolve). Blocking:
+    /// a lane job.
     pub fn mint(&self, root: &Path, rel: &str, mime: &str, device: &str) -> WsResult<String> {
-        self.mint_with_authority(root, rel, mime, device, None)
+        self.mint_as(root, rel, mime, device, None, None)
     }
 
-    pub(crate) fn mint_with_authority(&self, root: &Path, rel: &str, mime: &str, device: &str, authorize: Option<Authorize>) -> WsResult<String> {
+    /// [`Self::mint`] under the permission `grant` names, which `authorize` asks again at every open and read: the lease is that
+    /// grant's alone, apart from the device's lease of the same file under another grant, and ends with it.
+    pub(crate) fn mint_with_authority(&self, root: &Path, rel: &str, mime: &str, device: &str, grant: String, authorize: Authorize) -> WsResult<String> {
+        self.mint_as(root, rel, mime, device, Some((grant, authorize)), None)
+    }
+
+    /// A lease that holds only while the pane `held` names shows the file: refused at open, at every read and at the commit of every
+    /// delivery once it does not, and good again once it does again. Each pane holds its own lease, apart from another pane's or a
+    /// preview's of the same file; the same pane resolving the file again renews its lease.
+    pub(crate) fn mint_held(&self, root: &Path, rel: &str, mime: &str, device: &str, held: PaneHold) -> WsResult<String> {
+        self.mint_as(root, rel, mime, device, None, Some(held))
+    }
+
+    fn mint_as(&self, root: &Path, rel: &str, mime: &str, device: &str, authority: Option<(String, Authorize)>, held: Option<PaneHold>) -> WsResult<String> {
         let path = project_entry_path(root, rel)?;
         let opened = open_authorized_ro(&path, root)?;
-        let id = uuid::Uuid::new_v4().to_string();
+        let (grant, authorize) = authority.unzip();
         let mut leases = self.leases();
         let now = (self.now)();
         leases.retain(|(_, lease)| lease.expires_at > now);
+        let same = |lease: &Lease| {
+            lease.device == device
+                && lease.root == root
+                && lease.path == path
+                && lease.mime == mime
+                && lease.grant == grant
+                && lease.held.as_ref().map(|held| &held.pane) == held.as_ref().map(|held| &held.pane)
+        };
+        if let Some(at) = leases.iter().position(|(_, lease)| same(lease)) {
+            if leases[at].1.id == opened.id {
+                let (name, lease) = &mut leases[at];
+                (lease.expires_at, lease.used_at, lease.authorize, lease.held) = (now + LEASE_TTL_MS, now, authorize, held);
+                return Ok(name.clone());
+            }
+            // The name holds another file now: the lease of the one it held ends.
+            leases.remove(at);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
         leases.push((
             id.clone(),
             Lease {
@@ -346,13 +405,23 @@ impl ProjectFileLeases {
                 id: opened.id,
                 mime: mime.to_owned(),
                 device: device.to_owned(),
+                grant,
                 authorize,
+                held,
                 expires_at: now + LEASE_TTL_MS,
+                used_at: now,
                 end: EndOnDrop::new(),
             },
         ));
-        while leases.len() > MAX_LEASES {
-            leases.remove(0);
+        while leases.iter().filter(|(_, lease)| lease.device == device).count() > MAX_LEASES {
+            let unused = leases
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, lease))| lease.device == device)
+                .min_by_key(|(_, (_, lease))| lease.used_at)
+                .map(|(at, _)| at)
+                .expect("the device is past the cap");
+            leases.remove(unused);
         }
         drop(leases);
         self.changed.notify_one();
@@ -363,7 +432,7 @@ impl ProjectFileLeases {
     /// `None` for an id that is no lease, a lease that ended or belongs to another device, a file that was replaced, and one that
     /// now resolves outside its folder.
     pub async fn open(self: &Arc<Self>, asset_id: &str, device: &str) -> Option<LeasedFile> {
-        let (root, path, id, mime, end, authorize) = {
+        let (root, path, id, mime, end, authorize, held) = {
             let mut leases = self.leases();
             let now = (self.now)();
             let at = leases.iter().position(|(name, _)| name == asset_id)?;
@@ -371,13 +440,14 @@ impl ProjectFileLeases {
                 leases.remove(at);
                 return None;
             }
-            let lease = &leases[at].1;
+            let lease = &mut leases[at].1;
             if lease.device != device {
                 return None;
             }
-            (lease.root.clone(), lease.path.clone(), lease.id, lease.mime.clone(), lease.end.token(), lease.authorize.clone())
+            (lease.expires_at, lease.used_at) = (now + LEASE_TTL_MS, now);
+            (lease.root.clone(), lease.path.clone(), lease.id, lease.mime.clone(), lease.end.token(), lease.authorize.clone(), lease.held.clone())
         };
-        if !authorized(authorize.as_ref()).await {
+        if !authorized(authorize.as_ref()).await || !held.as_ref().is_none_or(PaneHold::shows) {
             return None;
         }
         let lanes = self.lanes;
@@ -397,7 +467,8 @@ impl ProjectFileLeases {
         let valid: Valid = {
             let (leases, asset, device) = (Arc::clone(self), asset_id.to_owned(), device.to_owned());
             Arc::new(move || {
-                leases.holds(&asset, &device)
+                held.as_ref().is_none_or(PaneHold::shows)
+                    && leases.renew(&asset, &device)
                     && open_authorized_ro(&check_path, &check_root).is_ok_and(|current| file_version(&current.file).is_ok_and(|current| current == version))
             })
         };
@@ -417,20 +488,27 @@ impl ProjectFileLeases {
         })
     }
 
-    /// Whether `asset_id` is still a live lease of `device`: present, unexpired, and the device's own.
-    fn holds(&self, asset_id: &str, device: &str) -> bool {
-        let leases = self.leases();
+    /// Whether `asset_id` is still a live lease of `device` (present, unexpired, the device's own); a lease read is renewed.
+    fn renew(&self, asset_id: &str, device: &str) -> bool {
+        let mut leases = self.leases();
         let now = (self.now)();
-        leases.iter().any(|(name, lease)| name == asset_id && lease.device == device && lease.expires_at > now)
+        let Some((_, lease)) = leases.iter_mut().find(|(name, lease)| name == asset_id && lease.device == device && lease.expires_at > now) else {
+            return false;
+        };
+        (lease.expires_at, lease.used_at) = (now + LEASE_TTL_MS, now);
+        true
     }
 
     /// Runs `write` in one step with the test that the lease still holds, under the table's lock: an unpair, an eviction or a mint
     /// that evicts it is ordered before the test (the write is refused) or after the write (it was allowed). The time is sampled
-    /// after the lock is taken: a delivery that waited for the lock across the deadline is judged at the time it holds it.
+    /// after the lock is taken: a delivery that waited for the lock across the deadline is judged at the time it holds it. A held
+    /// lease's check runs in the same step: a pane change published before it refuses the write, one published after it comes
+    /// after a delivery that does not wait.
     fn commit(&self, asset_id: &str, device: &str, write: &mut dyn FnMut()) -> bool {
         let leases = self.leases();
         let now = (self.now)();
-        if !leases.iter().any(|(name, lease)| name == asset_id && lease.device == device && lease.expires_at > now) {
+        let holds = |lease: &Lease| lease.device == device && lease.expires_at > now && lease.held.as_ref().is_none_or(PaneHold::shows);
+        if !leases.iter().any(|(name, lease)| name == asset_id && holds(lease)) {
             return false;
         }
         write();
@@ -477,6 +555,17 @@ mod tests {
         (dir, root)
     }
 
+    /// `count` distinct files of `root` to lease, by their names.
+    fn others(root: &Path, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|at| {
+                let rel = format!("other-{at}.mp4");
+                std::fs::write(root.join(&rel), b"x").unwrap();
+                rel
+            })
+            .collect()
+    }
+
     /// A 100 MB video (sparse on disk) with a marker 60 MB in, seeked to by range: the lease serves the bytes at any offset
     /// without reading the file whole.
     #[tokio::test(flavor = "multi_thread")]
@@ -517,11 +606,11 @@ mod tests {
         assert!(leases.open(&id, "phone-1").await.is_some());
         assert!(leases.open(&id, "phone-2").await.is_none(), "another client");
         assert!(leases.open("not-a-lease", "phone-1").await.is_none());
-        // Node's hour: still served just before it, gone at it.
+        // An hour unused ends it; each use renews it.
         clock.store(1_000 + LEASE_TTL_MS - 1, Ordering::SeqCst);
         assert!(leases.open(&id, "phone-1").await.is_some());
-        clock.store(1_000 + LEASE_TTL_MS, Ordering::SeqCst);
-        assert!(leases.open(&id, "phone-1").await.is_none(), "expired");
+        clock.store(1_000 + 2 * LEASE_TTL_MS - 1, Ordering::SeqCst);
+        assert!(leases.open(&id, "phone-1").await.is_none(), "an hour unused");
         assert!(leases.is_empty(), "an expired lease is dropped when it is met");
     }
 
@@ -544,16 +633,16 @@ mod tests {
         leases.revoke_device("phone-1");
         assert!(not_found(open_mine.read(4, 4).await), "the unpaired device's stream");
         assert_eq!(open_theirs.read(4, 4).await.unwrap(), b"4567", "another device's stream");
-        // Expiry: Node's hour ends a stream that began inside it.
+        // Expiry: an hour without a read ends a stream that read inside it.
         clock.store(1_000 + LEASE_TTL_MS - 1, Ordering::SeqCst);
         assert_eq!(open_theirs.read(0, 2).await.unwrap(), b"01");
-        clock.store(1_000 + LEASE_TTL_MS, Ordering::SeqCst);
+        clock.store(1_000 + 2 * LEASE_TTL_MS - 1, Ordering::SeqCst);
         assert!(not_found(open_theirs.read(2, 2).await), "an expired lease");
-        // The cap drops the oldest lease, and with it the stream.
+        // The cap drops the device's least recently used lease, and with it the stream.
         let first = leases.mint(&root, "a.mp4", "video/mp4", "phone-3").unwrap();
         let open_first = leases.open(&first, "phone-3").await.unwrap();
-        for _ in 0..MAX_LEASES {
-            leases.mint(&root, "a.mp4", "video/mp4", "phone-4").unwrap();
+        for rel in others(&root, MAX_LEASES) {
+            leases.mint(&root, &rel, "video/mp4", "phone-3").unwrap();
         }
         assert!(not_found(open_first.read(0, 2).await), "a lease dropped for the cap");
     }
@@ -601,8 +690,8 @@ mod tests {
         let mut ran = 0;
         let evicted = f.leases.mint(&f.root, "a.mp4", "video/mp4", "phone-3").unwrap();
         let commit = f.commit_of(&evicted, "phone-3").await;
-        for _ in 0..MAX_LEASES {
-            f.leases.mint(&f.root, "a.mp4", "video/mp4", "phone-4").unwrap();
+        for rel in others(&f.root, MAX_LEASES) {
+            f.leases.mint(&f.root, &rel, "video/mp4", "phone-3").unwrap();
         }
         assert!(!commit(&mut || ran += 1), "evicted for the cap");
         assert_eq!(ran, 0, "a refused commit runs nothing");
@@ -806,18 +895,18 @@ mod tests {
         assert_eq!(leases.len(), 1, "the expired entry left the table");
         manual.settled(&later).await;
         assert!(!later.is_cancelled(), "the other lease is untouched");
-        // An unpair removes its device's lease and ends its event; an eviction for the cap ends the oldest one's.
+        // An unpair removes its device's lease and ends its event; an eviction for the cap ends the device's least recently used one's.
         leases.revoke_device("phone-2");
         assert!(ended_within(&later).await && leases.is_empty());
         let evicted = leases.mint(&root, "a.mp4", "video/mp4", "phone-3").unwrap();
         let evicted = leases.open(&evicted, "phone-3").await.unwrap().lease().unwrap().ended;
         let kept = leases.mint(&root, "a.mp4", "video/mp4", "phone-4").unwrap();
-        for _ in 1..MAX_LEASES {
-            leases.mint(&root, "a.mp4", "video/mp4", "phone-4").unwrap();
+        for rel in others(&root, MAX_LEASES) {
+            leases.mint(&root, &rel, "video/mp4", "phone-3").unwrap();
         }
-        assert_eq!(leases.len(), MAX_LEASES);
-        assert!(ended_within(&evicted).await, "the cap evicted the oldest and ended its event");
-        assert!(leases.open(&kept, "phone-4").await.is_some(), "the newer leases are untouched");
+        assert_eq!(leases.len(), MAX_LEASES + 1);
+        assert!(ended_within(&evicted).await, "the cap evicted the device's least recently used and ended its event");
+        assert!(leases.open(&kept, "phone-4").await.is_some(), "another device's lease is untouched");
         scheduler.abort();
     }
 
@@ -871,11 +960,42 @@ mod tests {
                 Box::pin(async move { permission.load(Ordering::Acquire) })
             })
         };
-        let asset = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", Some(check)).unwrap();
+        let asset = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-1".into(), check).unwrap();
         let opened = leases.open(&asset, "phone-1").await.unwrap();
         assert_eq!(opened.read(0, 3).await.unwrap(), b"abc");
         permission.store(false, Ordering::Release);
         assert_eq!(opened.read(3, 3).await.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// A lease answers to the grant that minted it alone: the same file for the same device under two grants is two leases, each
+    /// asked only its own grant, whichever was minted last; the same grant again renews its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lease_is_authorized_by_the_grant_that_minted_it_alone() {
+        use std::sync::atomic::AtomicBool;
+
+        let (_dir, root) = project();
+        std::fs::write(root.join("a.webm"), b"abcdef").unwrap();
+        let leases = ProjectFileLeases::new(lanes());
+        let grant = |permission: &Arc<AtomicBool>| -> Authorize {
+            let permission = permission.clone();
+            Arc::new(move || {
+                let permission = permission.clone();
+                Box::pin(async move { permission.load(Ordering::Acquire) })
+            })
+        };
+        let (mut first, mut second) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(true)));
+        let a = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap();
+        let b = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-b".into(), grant(&second)).unwrap();
+        assert_ne!(a, b, "a lease per grant");
+        assert_eq!(leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap(), a);
+        first.store(false, Ordering::Release);
+        assert!(leases.open(&a, "phone-1").await.is_none(), "its own grant ended");
+        assert!(leases.open(&b, "phone-1").await.is_some(), "the other grant's lease");
+        (first, second) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let a = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap();
+        leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-b".into(), grant(&second)).unwrap();
+        assert!(leases.open(&a, "phone-1").await.is_some(), "the later grant's end is not the earlier one's");
+        assert!(leases.open(&a, "phone-2").await.is_none(), "another device");
     }
 
     /// A gallery file is opened again per request within its own folder (`openAuthorizedFile(path, dirname(path))`): a regular file is
@@ -896,19 +1016,173 @@ mod tests {
         assert!(open_within(lanes(), path, elsewhere, "image/png".into()).await.is_none());
     }
 
-    /// Node's 256 leases: the oldest goes first; an unpair ends the device's.
+    /// The cap is each device's own: another device's leases never push one out, the device's least recently used goes first, and an
+    /// unpair ends the device's.
     #[test]
-    fn the_oldest_lease_goes_past_the_cap_and_an_unpair_ends_the_devices() {
+    fn the_devices_least_recently_used_lease_goes_past_the_cap_and_an_unpair_ends_the_devices() {
         let (_dir, root) = project();
         std::fs::write(root.join("a.png"), b"x").unwrap();
         let leases = ProjectFileLeases::new(lanes());
         let first = leases.mint(&root, "a.png", "image/png", "phone-1").unwrap();
-        for _ in 0..MAX_LEASES {
-            leases.mint(&root, "a.png", "image/png", "phone-2").unwrap();
+        let names = others(&root, MAX_LEASES);
+        for rel in &names {
+            leases.mint(&root, rel, "image/png", "phone-2").unwrap();
         }
-        assert_eq!(leases.len(), MAX_LEASES);
-        assert!(leases.leases().iter().all(|(id, _)| *id != first));
+        assert_eq!(leases.len(), MAX_LEASES + 1);
+        assert!(leases.leases().iter().any(|(id, _)| *id == first), "another device's leases evict none of this one's");
+        for rel in &names {
+            leases.mint(&root, rel, "image/png", "phone-1").unwrap();
+        }
+        assert!(leases.leases().iter().all(|(id, _)| *id != first), "the device's own least recently used went");
         leases.revoke_device("phone-2");
+        assert_eq!(leases.len(), MAX_LEASES);
+        leases.revoke_device("phone-1");
         assert!(leases.is_empty());
+    }
+
+    fn manual_leases(clock: &Arc<AtomicU64>) -> Arc<ProjectFileLeases> {
+        let clock = clock.clone();
+        ProjectFileLeases::with_clock(lanes(), Arc::new(move || clock.load(Ordering::SeqCst)))
+    }
+
+    /// Media on screen past its hour: a stream that keeps reading, and a preview resolved again (a reconnect), renew the lease, so it
+    /// outlives the hour it was minted for; one left unused for an hour still ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lease_in_use_outlives_its_hour_and_one_unused_for_an_hour_ends() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let leases = manual_leases(&clock);
+        let id = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
+        let stream = leases.open(&id, "phone-1").await.unwrap();
+        let mut at = 1_000;
+        for _ in 0..3 {
+            at += LEASE_TTL_MS - 1;
+            clock.store(at, Ordering::SeqCst);
+            assert_eq!(stream.read(0, 2).await.unwrap(), b"01", "a stream reading at {at} renews its lease");
+        }
+        at += LEASE_TTL_MS - 1;
+        clock.store(at, Ordering::SeqCst);
+        assert_eq!(leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap(), id, "resolved again, the same lease");
+        at += LEASE_TTL_MS - 1;
+        clock.store(at, Ordering::SeqCst);
+        assert!(leases.open(&id, "phone-1").await.is_some(), "renewed by the resolve");
+        clock.store(at + LEASE_TTL_MS, Ordering::SeqCst);
+        assert!(leases.open(&id, "phone-1").await.is_none(), "an hour unused");
+    }
+
+    /// A preview resolved again (each reconnect, each reload) holds the device's one lease of that file, not one more per resolve:
+    /// the same id, renewed. The same file for another device, or a file now replaced under the name, is another lease.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolving_a_file_again_renews_the_devices_lease_of_it() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let leases = manual_leases(&clock);
+        let id = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
+        for _ in 0..MAX_LEASES + 1 {
+            assert_eq!(leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap(), id);
+        }
+        assert_eq!(leases.len(), 1);
+        let theirs = leases.mint(&root, "a.mp4", "video/mp4", "phone-2").unwrap();
+        assert_ne!(theirs, id, "another device's lease of the same file");
+        let ended = leases.open(&id, "phone-1").await.unwrap().lease().unwrap().ended;
+        std::fs::write(root.join("b.mp4"), b"swapped in").unwrap();
+        std::fs::rename(root.join("b.mp4"), root.join("a.mp4")).unwrap();
+        let replaced = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
+        assert_ne!(replaced, id, "a replaced file is a new lease");
+        assert!(ended.is_cancelled() && leases.open(&id, "phone-1").await.is_none(), "and the old one ended");
+        assert_eq!(leases.len(), 2);
+    }
+
+    /// Two panes of one device showing the same file hold a lease each, apart from a preview's of it: one pane resolving the file
+    /// again renews its own, each is asked only its own pane's showing, and both count against the device's cap like any lease.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_pane_showing_a_file_holds_its_own_lease_of_it() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let leases = manual_leases(&clock);
+        let (shows_a, shows_b) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let pane = |name: &str, shows: &Arc<std::sync::atomic::AtomicBool>| {
+            let shows = shows.clone();
+            PaneHold { pane: name.to_owned(), shown: Arc::new(move || shows.load(Ordering::SeqCst)) }
+        };
+        let a = leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("a", &shows_a)).unwrap();
+        let b = leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("b", &shows_b)).unwrap();
+        let preview = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
+        assert!(a != b && a != preview && b != preview, "a lease per pane, apart from the preview's");
+        assert_eq!(leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("a", &shows_a)).unwrap(), a, "pane A again renews its own");
+        shows_b.store(false, Ordering::SeqCst);
+        assert!(leases.open(&a, "phone-1").await.is_some() && leases.open(&b, "phone-1").await.is_none(), "B stopped showing it, A did not");
+
+        clock.fetch_add(1, Ordering::SeqCst);
+        leases.open(&a, "phone-1").await.unwrap();
+        for rel in others(&root, MAX_LEASES - 3) {
+            clock.fetch_add(1, Ordering::SeqCst);
+            leases.mint(&root, &rel, "video/mp4", "phone-1").unwrap();
+        }
+        assert_eq!(leases.len(), MAX_LEASES, "pane leases count against the cap");
+        clock.fetch_add(1, Ordering::SeqCst);
+        leases.mint(&root, "a.mp4", "audio/mp4", "phone-1").unwrap();
+        assert_eq!(leases.len(), MAX_LEASES);
+        assert!(leases.open(&a, "phone-1").await.is_some(), "the pane lease in use stays");
+        shows_b.store(true, Ordering::SeqCst);
+        assert!(leases.open(&b, "phone-1").await.is_none(), "the least recently used pane lease went");
+    }
+
+    /// What is on screen stays: another device filling the table evicts none of it, and the device's own eviction takes what it used
+    /// least recently, not a lease it read since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_cap_never_evicts_a_lease_in_use() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("shown.mp4"), b"0123456789").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let leases = manual_leases(&clock);
+        let shown = leases.mint(&root, "shown.mp4", "video/mp4", "phone-1").unwrap();
+        let stream = leases.open(&shown, "phone-1").await.unwrap();
+        let names = others(&root, MAX_LEASES + 8);
+        for rel in &names {
+            leases.mint(&root, rel, "video/mp4", "phone-2").unwrap();
+        }
+        assert_eq!(stream.read(0, 2).await.unwrap(), b"01", "another device evicted nothing of this one's");
+        let (first, rest) = names.split_at(1);
+        let unused = leases.mint(&root, &first[0], "video/mp4", "phone-1").unwrap();
+        for rel in &rest[..MAX_LEASES - 2] {
+            clock.fetch_add(1, Ordering::SeqCst);
+            leases.mint(&root, rel, "video/mp4", "phone-1").unwrap();
+            assert_eq!(stream.read(2, 2).await.unwrap(), b"23", "the shown video keeps reading");
+        }
+        clock.fetch_add(1, Ordering::SeqCst);
+        leases.mint(&root, &rest[MAX_LEASES - 2], "video/mp4", "phone-1").unwrap();
+        assert_eq!(stream.read(4, 2).await.unwrap(), b"45", "the lease in use is not the one evicted");
+        assert!(leases.open(&unused, "phone-1").await.is_none(), "the least recently used went");
+    }
+
+    /// Renewal widens nothing: a lease renewed by use still answers only the device it was minted for, a probe by another device
+    /// renews nothing, and an unpair ends every lease of the device at once, renewed or not, mid-stream included.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_renewed_lease_answers_only_its_device_and_ends_with_its_pairing() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let leases = manual_leases(&clock);
+        let mine = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
+        let names = others(&root, 3);
+        for rel in &names {
+            leases.mint(&root, rel, "video/mp4", "phone-1").unwrap();
+        }
+        let theirs = leases.mint(&root, "a.mp4", "video/mp4", "phone-2").unwrap();
+        let stream = leases.open(&mine, "phone-1").await.unwrap();
+        clock.store(1_000 + LEASE_TTL_MS - 1, Ordering::SeqCst);
+        assert!(leases.open(&mine, "phone-2").await.is_none(), "another device");
+        assert!(leases.open(&theirs, "phone-1").await.is_none(), "the other device's lease of the same file");
+        assert!(leases.open(&mine, "phone-1").await.is_some());
+        clock.store(1_000 + LEASE_TTL_MS, Ordering::SeqCst);
+        assert!(leases.open(&theirs, "phone-2").await.is_none(), "the other device's probes renewed nothing");
+        leases.revoke_device("phone-1");
+        assert!(stream.read(0, 2).await.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound), "mid-stream");
+        assert!(leases.is_empty(), "every lease of the unpaired device at once");
+        assert!(leases.open(&mine, "phone-1").await.is_none());
     }
 }

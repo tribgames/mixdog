@@ -953,6 +953,13 @@ pub(crate) enum ProducerMsg {
         method: &'static str,
         params: Bytes,
     },
+    /// A started call's streaming subject (bounded and redacted by the run), shown on its provisional card at the
+    /// session's next frame.
+    ToolArgs {
+        turn: TurnId,
+        item: ItemId,
+        preview: Value,
+    },
     /// A streamed call settled before its batch (Node's `__earlyNotify`): its result row as it will be stored, which closes
     /// the call's card now; the row itself is committed later, in call order.
     EarlyResult {
@@ -1394,6 +1401,12 @@ impl RunPort {
     /// the thinking text Node's live turn shows (`appendReasoningDelta`). Not persisted.
     pub async fn reasoning_delta(&self, item: ItemId, text: String) -> Result<(), RunError> {
         self.item_delta(item, text, "item/reasoning/textDelta").await
+    }
+
+    /// What the call whose provisional card is `item` shows of its streaming arguments (not persisted; the card's
+    /// `item/started` carries it as the card's input, at most once a frame).
+    pub async fn tool_args(&self, item: ItemId, preview: Value) -> Result<(), RunError> {
+        self.send(ProducerMsg::ToolArgs { turn: self.turn.clone(), item, preview }).await
     }
 
     async fn item_delta(&self, item: ItemId, text: String, method: &'static str) -> Result<(), RunError> {

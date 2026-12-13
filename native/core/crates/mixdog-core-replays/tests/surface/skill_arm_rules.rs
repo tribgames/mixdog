@@ -199,9 +199,10 @@ async fn the_users_invocation_of_a_skill_is_kept_in_the_threads_header() {
     let store = Store::new(session());
     let arm = arm(&store, &[]);
     assert!(arm.invoked(&thread()).await.expect("read").is_empty());
-    arm.record(&thread(), "deploy").await.expect("recorded");
-    arm.record(&thread(), "deploy").await.expect("recorded again");
-    assert_eq!(store.snapshot()["userInvokedSkills"], json!(["deploy"]));
+    let turn = mixdog_protocol::TurnId::from("turn_1");
+    arm.record(&thread(), "deploy", &turn).await.expect("recorded");
+    arm.record(&thread(), "deploy", &turn).await.expect("recorded again");
+    assert_eq!(store.snapshot()["userInvokedSkills"], json!([{ "name": "deploy", "turn": "turn_1" }]));
     assert_eq!(arm.invoked(&thread()).await.expect("read"), ["deploy"]);
 }
 

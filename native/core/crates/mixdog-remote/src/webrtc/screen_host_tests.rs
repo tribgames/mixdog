@@ -128,6 +128,8 @@ impl VideoSource for Screen {
 
 struct Env {
     log: Log,
+    /// Every report, as `<event> <data>`.
+    reports: Log,
     session: AtomicU64,
     peers: AtomicU64,
 }
@@ -184,7 +186,9 @@ impl HostEnv for Env {
         self.note(format!("source-closed {source_key} session {session}"));
     }
 
-    fn report(&self, _event: &str, _data: Value) {}
+    fn report(&self, event: &str, data: Value) {
+        self.reports.lock().unwrap().push(format!("{event} {data}"));
+    }
 
     fn new_connection_id(&self) -> String {
         let id = self.peers.fetch_add(1, Ordering::Relaxed) + 1;
@@ -204,7 +208,7 @@ impl HostEnv for Env {
 
 fn host_with_env() -> (LiveHost, Arc<Env>) {
     let log = Log::default();
-    let env = Arc::new(Env { log, session: AtomicU64::new(1), peers: AtomicU64::new(0) });
+    let env = Arc::new(Env { log, reports: Log::default(), session: AtomicU64::new(1), peers: AtomicU64::new(0) });
     (LiveHost::new(env.clone()), env)
 }
 
@@ -279,7 +283,7 @@ async fn a_screen_cancel_after_the_peer_is_gone_releases_only_its_own_start() {
     };
     let close = |viewer_attempt| ClientSignal::CancelScreen { source: source(), viewer_attempt, connection: None };
     host.signal(CLIENT, &ready(1), &[]).await.unwrap();
-    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed });
+    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed, detail: None });
     assert!(saw(&log, "close connection"));
     assert!(!saw(&log, "stop"));
     host.signal(CLIENT, &close(1), &[]).await.unwrap();
@@ -300,7 +304,7 @@ fn screen_ready(attempt: u64) -> ClientSignal {
 async fn a_newer_screen_start_after_failure_opens_a_fresh_viewer_without_stopping_the_source() {
     let (host, log) = host();
     host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
-    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed });
+    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed, detail: None });
     host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
     assert_eq!(entries(&log).iter().filter(|event| event.starts_with("open ")).count(), 1);
     host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
@@ -314,10 +318,67 @@ async fn a_late_ice_failure_cannot_put_a_newer_screen_start_into_cooldown() {
     let (host, log) = host();
     host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
     host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
-    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed });
+    host.sender_event(SenderEvent::Failed { connection_id: CONNECTION.into(), reason: super::signal::CloseReason::IceFailed, detail: None });
     host.sender_event(SenderEvent::Offer { connection_id: "connection-id-0002".into(), sdp: sdp() });
     assert!(saw(&log, "offer client-1 1"), "the replacement must still receive its own offer");
     assert!(!saw(&log, "stop session 1"));
+}
+
+#[tokio::test]
+async fn a_failed_screen_connection_reports_the_phones_close_reason_and_the_peers_own_failure() {
+    let (host, env) = host_with_env();
+    let reported = |event: &str, needles: &[&str]| {
+        entries(&env.reports).iter().any(|report| report.starts_with(&format!("{event} ")) && needles.iter().all(|needle| report.contains(needle)))
+    };
+    // The phone gave up on the first attempt and said why.
+    host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
+    let close = ClientSignal::Close { connection: connection(), reason: super::signal::CloseReason::IceFailed, detail: Some("checks failed".into()) };
+    host.signal(CLIENT, &close, &[]).await.unwrap();
+    assert!(
+        reported("viewer-closed", &["\"reason\":\"ice-failed\"", "\"detail\":\"other:13\"", "\"state\":\"negotiating\"", "\"source\":\"screen:0\""]),
+        "{:?}",
+        entries(&env.reports)
+    );
+    assert!(reported("failed", &["\"reason\":\"ice-failed\"", "\"state\":\"negotiating\""]), "{:?}", entries(&env.reports));
+    // The next attempt's peer failed on this PC, with its own account of why.
+    host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
+    let peer = SenderEvent::Failed {
+        connection_id: "connection-id-0002".into(),
+        reason: super::signal::CloseReason::DtlsFailed,
+        detail: Some("setup timed out".into()),
+    };
+    host.sender_event(peer);
+    assert!(
+        reported("peer-failed", &["\"reason\":\"dtls-failed\"", "\"detail\":\"setup timed out\"", "\"source\":\"screen:0\""]),
+        "{:?}",
+        entries(&env.reports)
+    );
+    assert!(reported("failed", &["\"reason\":\"dtls-failed\"", "\"state\":\"negotiating\""]), "{:?}", entries(&env.reports));
+}
+
+#[tokio::test]
+async fn a_phones_close_detail_is_logged_as_a_word_of_this_pcs_never_as_its_text() {
+    let details = [
+        ("OperationError: Failed to set remote answer sdp: v=0\r\no=- 1 2 IN IP4 192.0.2.7\r\na=ice-pwd:s3cretPwd0123456789abcd", "OperationError"),
+        ("a=ice-ufrag:Ufr4 a=ice-pwd:s3cretPwd0123456789abcd", "other:50"),
+        ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.c2lnbmF0dXJl", "other:59"),
+        ("fine\n[mixdog-remote-webrtc] forged line", "other:39"),
+        ("promote in webrtc\nforged", "promote-out-of-state"),
+        ("answer without a fingerprint", "answer-without-fingerprint"),
+    ];
+    for (generation, (detail, word)) in (1u64..).zip(details) {
+        let (host, env) = host_with_env();
+        host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
+        let close = ClientSignal::Close { connection: connection(), reason: super::signal::CloseReason::Unsupported, detail: Some(detail.into()) };
+        host.signal(CLIENT, &close, &[]).await.unwrap();
+        let reports = entries(&env.reports);
+        let closed: Vec<&String> = reports.iter().filter(|report| report.starts_with("viewer-closed ")).collect();
+        assert_eq!(closed.len(), 1, "{generation}: {reports:?}");
+        assert!(closed[0].contains(&format!("\"detail\":\"{word}\"")), "{generation}: {reports:?}");
+        for leaked in ["sdp", "ice-pwd", "s3cret", "192.0.2.7", "Bearer", "eyJ", "forged", "\\n", "\n"] {
+            assert!(reports.iter().all(|report| !report.contains(leaked)), "{generation} leaked {leaked:?}: {reports:?}");
+        }
+    }
 }
 
 #[tokio::test]

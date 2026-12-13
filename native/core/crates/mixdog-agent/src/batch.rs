@@ -784,10 +784,23 @@ impl Run {
         self.eager.insert(id, handle);
     }
 
+    /// What the started calls still held showed is taken back: no listed call consumed their runs, so their results never
+    /// reach the model.
+    fn cut_unconsumed(&self) {
+        let cut: Vec<String> = self.eager.keys().cloned().collect();
+        if !self.outside
+            && !cut.is_empty()
+            && let Some(reuse) = &self.env.reuse
+        {
+            reuse.results_cut(self.response_number, &cut);
+        }
+    }
+
     /// Eager results of a dead attempt are dropped before the next attempt. A read is wound down; a write that started
     /// is not stopped (its cancel token ends it with the run).
     pub(crate) fn drop_eager(&mut self) {
         self.settle_gate.send_replace(true);
+        self.cut_unconsumed();
         for (id, handle) in self.eager.drain() {
             if self.eager_started.iter().any(|e| e.id == id && e.read_only) {
                 handle.abort();
@@ -805,6 +818,7 @@ impl Run {
     /// left to finish and tell the host it settled; its result is never stored.
     fn release_eager(&mut self) {
         self.settle_gate.send_replace(true);
+        self.cut_unconsumed();
         self.eager.clear();
         self.next_step();
         self.eager_settles.clear();
@@ -1292,10 +1306,23 @@ impl Run {
                 }
             }
         }
+        let response = self.response_number;
         self.release_eager();
         if aborted {
+            // No result of this response reaches the model: what its calls showed is taken back, and again once the calls
+            // still running have ended, since one of them may finish with a result.
+            let cut: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
+            let reuse = self.env.reuse.clone().filter(|_| !self.outside);
+            if let Some(reuse) = &reuse {
+                reuse.results_cut(response, &cut);
+            }
             if !running.is_empty() {
-                mixdog_rt::spawn("agent.batch.cancelled", TaskClass::Work, async move { while running.next().await.is_some() {} });
+                mixdog_rt::spawn("agent.batch.cancelled", TaskClass::Work, async move {
+                    while running.next().await.is_some() {}
+                    if let Some(reuse) = reuse {
+                        reuse.results_cut(response, &cut);
+                    }
+                });
             }
             return Err(AgentError::Aborted);
         }
@@ -1321,7 +1348,7 @@ impl Run {
             }
         }
 
-        self.finalize_results(calls, &mut staged, &was_executed, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits)).await;
+        self.finalize_results(calls, &mut staged, &was_executed, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits), response).await;
         for message in staged.into_iter().flatten() {
             if let (Some(id), Some(kind)) = (message.tool_call_id(), message.tool_kind) {
                 self.emit(RunEvent::ToolResult { call_id: id.to_owned(), kind });
@@ -1357,12 +1384,13 @@ impl Run {
         tool_ms: &[i64],
         intervals: &mut [Vec<(i64, i64)>],
         cache: CacheRefs<'_>,
+        response: u64,
     ) {
         let (writes, outputs, hits) = cache;
         let indices: Vec<usize> = (0..calls.len()).filter(|i| executed[*i] && staged[*i].is_some()).collect();
         classify_error_results(calls, staged, outputs, &indices);
         self.adopt_native_tool_search(calls, staged, &indices);
-        self.offload_results(calls, staged, hits, &indices).await;
+        self.offload_results(calls, staged, hits, &indices, response).await;
         self.trace_and_cache(calls, staged, tool_ms, intervals, (writes, outputs, hits), indices).await;
     }
 
@@ -1388,8 +1416,9 @@ impl Run {
         }
     }
 
-    /// The per-tool and per-message offload of the executed bodies, then inline-image compaction.
-    async fn offload_results(&self, calls: &[ToolCall], staged: &mut [Option<AgentMessage>], hits: &[Option<ReuseKind>], indices: &[usize]) {
+    /// The per-tool and per-message offload of the executed bodies, then inline-image compaction. `response` is the
+    /// model response the calls were of: the batch has moved on to the next by now.
+    async fn offload_results(&self, calls: &[ToolCall], staged: &mut [Option<AgentMessage>], hits: &[Option<ReuseKind>], indices: &[usize], response: u64) {
         if let Some(store) = self.env.artifacts.clone() {
             let mut slots = Vec::new();
             let mut entries = Vec::new();
@@ -1404,7 +1433,20 @@ impl Run {
                     });
                 }
             }
+            let before: Vec<usize> = entries.iter().map(|entry| crate::offload::inline_len(&entry.content)).collect();
             crate::offload::offload_batch(store.as_ref(), &mut entries).await;
+            let cut: Vec<String> = slots
+                .iter()
+                .zip(entries.iter().zip(&before))
+                .filter(|(_, (entry, before))| crate::offload::inline_len(&entry.content) != **before)
+                .map(|(i, _)| calls[*i].id.clone())
+                .collect();
+            if !self.outside
+                && !cut.is_empty()
+                && let Some(reuse) = &self.env.reuse
+            {
+                reuse.results_cut(response, &cut);
+            }
             for (i, entry) in slots.into_iter().zip(entries) {
                 if let Some(m) = staged[i].as_mut() {
                     m.message.content = entry.content;

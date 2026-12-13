@@ -467,6 +467,29 @@ mod tests {
         assert!(!ConfigRulesPolicy.hidden_agent(None));
     }
 
+    /// The bundled worktree rule is marked `<!-- tools: worktree -->`: a marker is judged by what the session may call (its
+    /// denials and allowlist), never by what is eager, so a session that holds the deferred `worktree` tool reads it, and one
+    /// whose Git feature is off (the tool denied) or whose allowlist leaves it out does not. No rule is marked for `git`.
+    #[test]
+    fn the_worktree_rule_follows_the_deferred_tools_availability() {
+        let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let rule = "Separate-branch work goes into a managed worktree";
+        let shared = |omit: &[&str], allow: Option<&[&str]>| {
+            let omit: Vec<String> = omit.iter().map(|name| (*name).to_owned()).collect();
+            let allow: Option<Vec<String>> = allow.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+            build_shared_tool_content(&LiveFiles, &plugin_root, &omit, allow.as_deref(), false)
+        };
+        assert!(shared(&[], None).contains(rule), "a session whose catalog holds worktree reads the rule");
+        assert!(shared(&[], Some(&["read", "shell", "worktree"])).contains(rule));
+        assert!(!shared(&["worktree"], None).contains(rule), "Git feature off: the tool is denied, the rule goes");
+        assert!(!shared(&[], Some(&["read", "shell"])).contains(rule), "an allowlist without worktree drops the rule");
+        let raw = read_markdown_directory(&LiveFiles, &plugin_root.join("rules").join("shared"));
+        assert!(
+            split_lines(&raw).iter().all(|line| marker_tools(line).is_none_or(|tools| !tools.iter().any(|tool| tool == "git"))),
+            "no rule is marked for git"
+        );
+    }
+
     #[test]
     fn bundled_lead_splits_progress_between_coding_and_agent_modes() {
         let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");

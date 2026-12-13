@@ -271,13 +271,17 @@ pub fn report_windows(report: &Value) -> Vec<Value> {
 /// What a quota report says about a model's active binding windows at `now_ms`.
 #[derive(Debug, PartialEq, Eq)]
 enum QuotaReading {
-    /// At least one binding window covering `model` is exhausted.
-    Exhausted { reset_at: Option<u64>, scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope> },
+    /// At least one binding window covering `model` is exhausted: when it lifts (the latest of the limits holding it),
+    /// what those limits cover, and each of them with its own reset.
+    Exhausted { reset_at: Option<u64>, scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>, limits: Vec<SpentLimit> },
     /// No window is exhausted and at least one active binding window covering `model` positively shows remaining room.
     Room,
     /// The report has no active binding window covering `model` (empty, other models only, disabled, or expired).
     Silent,
 }
+
+/// One spent limit: the models it covers, and when it lifts (`None`: not known).
+type SpentLimit = (mixdog_core_api::domain::provider::QuotaLimitScope, Option<u64>);
 
 fn quota_reading(report: &Value, model: &str, now_ms: i64) -> QuotaReading {
     let windows: Vec<Window> = report_windows(report).into_iter().filter_map(|window| serde_json::from_value::<Window>(window).ok()).collect();
@@ -285,8 +289,18 @@ fn quota_reading(report: &Value, model: &str, now_ms: i64) -> QuotaReading {
     if policy::account_exhausted(&account, now_ms, model, false) {
         let slice = std::slice::from_ref(&account);
         let reset_at = policy::accounts_reset_at(slice, now_ms, model, false).and_then(|at| u64::try_from(at).ok());
-        let scope = policy::accounts_limit_scope(slice, now_ms, model, false);
-        return QuotaReading::Exhausted { reset_at, scope };
+        // Only the limits holding `model`: another spent limit is another group's, with its own reset.
+        let limits: Vec<SpentLimit> = policy::account_holds(&account, now_ms, false)
+            .into_iter()
+            .filter(|hold| policy::scope_covers(&hold.scope, model))
+            .map(|hold| (hold.scope, hold.until.and_then(|at| u64::try_from(at).ok())))
+            .collect();
+        let scope = match limits.as_slice() {
+            [] => None,
+            [(only, _)] => Some(only.clone()),
+            many => Some(mixdog_core_api::domain::provider::QuotaLimitScope::Any { scopes: many.iter().map(|(scope, _)| scope.clone()).collect() }),
+        };
+        return QuotaReading::Exhausted { reset_at, scope, limits };
     }
     let has_room = account.usage.as_ref().is_some_and(|usage| {
         usage.windows.iter().any(|w| {
@@ -303,7 +317,7 @@ fn quota_reading(report: &Value, model: &str, now_ms: i64) -> QuotaReading {
 #[cfg(test)]
 fn exhausted_until(report: &Value, model: &str, now_ms: i64) -> Option<(Option<u64>, Option<mixdog_core_api::domain::provider::QuotaLimitScope>)> {
     match quota_reading(report, model, now_ms) {
-        QuotaReading::Exhausted { reset_at, scope } => Some((reset_at, scope)),
+        QuotaReading::Exhausted { reset_at, scope, .. } => Some((reset_at, scope)),
         QuotaReading::Room | QuotaReading::Silent => None,
     }
 }
@@ -409,7 +423,9 @@ impl Agents {
         if code == Some(AUTH_REQUIRED) {
             return auth_turn_error(message, &preset.provider, data);
         }
-        // The window is the one of the model the agent runs; the stop is the route's, which the session names.
+        // The window is the one of the model the agent runs; the stop is the route's, which the session names. What is
+        // read or told from here is of the account signed in now, unless it is replaced before the stop is kept.
+        let taken = self.next_check.fetch_add(1, Ordering::SeqCst);
         let stopped = async {
             let check = check?;
             let on = if check.model == DEFAULT_MODEL { check.current } else { Some(check.model) };
@@ -423,48 +439,169 @@ impl Agents {
             };
             match reading {
                 // A reading that knows no reset leaves the one the agent's own notice states.
-                Some(QuotaReading::Exhausted { reset_at, scope }) => Some((
+                Some(QuotaReading::Exhausted { reset_at, scope, limits }) => Some((
                     check.model,
                     reset_at.or_else(|| preset.quirks.quota_notice(&message).and_then(|notice| quota_notice_reset_at(&notice, check.now_ms))),
                     scope,
+                    limits,
                 )),
                 Some(QuotaReading::Room) => None,
                 Some(QuotaReading::Silent) | None if !check.stop.is_cancelled() && preset.quirks.quota_notice(&message).is_some() => {
-                    Some((check.model, quota_notice_reset_at(&message, check.now_ms), None))
+                    Some((check.model, quota_notice_reset_at(&message, check.now_ms), None, Vec::new()))
                 }
                 _ => None,
             }
         }
         .await;
         match stopped {
-            Some((model, reset_at, scope)) => {
-                if reset_at.is_some() {
-                    let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at, limit_scope: scope.clone(), hold: None };
-                    let stop = mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: message.clone() };
-                    lock(&self.quota_stops).insert((preset.id.clone(), route_model(model).to_owned()), stop);
+            Some((model, reset_at, scope, limits)) => {
+                let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at, limit_scope: scope.clone(), hold: None };
+                let stop = mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: message.clone() };
+                if self.record_quota_stop(&preset.id, model, stop, limits, taken) {
+                    quota_turn_error(message, &preset.provider, model, reset_at, scope, data)
+                } else {
+                    classified_turn_error(message, &preset.provider, data)
                 }
-                quota_turn_error(message, &preset.provider, model, reset_at, scope, data)
             }
             None => classified_turn_error(message, &preset.provider, data),
         }
     }
 
-    /// The last quota stop the agent of `provider`'s routes reported for `model` with a known reset, in its own words;
-    /// `None` for a route no agent serves or with no such stop. Whether the reset has passed is the reader's to judge.
+    /// The quota stop on `model` of the agent of `provider`'s routes, in the agent's words; `None` for a route no agent
+    /// serves or with no such stop. A stop holds the model it was met on until its reset, and every other model on a
+    /// limit holding that model until the latest reset of the limits it is on itself, never another group's. The newest
+    /// evidence decides: a stop the agent reported, or the newest reading of the account signed in now (spent until its
+    /// reset, or with room); a reading that shows the model still spent and names no reset keeps the one known for it. A
+    /// stop is over (its reset `0`) once the account it was met by is left, or a newer reading shows room: a stop kept
+    /// from before this process started is over so too, whatever reset it was kept with. Whether a reset has passed is the
+    /// reader's to judge, and a stop with no known reset leaves the route's eligibility unknown.
     pub fn quota_stop(&self, provider: &str, model: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
+        use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
+        use mixdog_core_ports::ports::route_facts::AgentQuotaStop;
         let preset = self.preset_of_route(provider)?;
-        lock(&self.quota_stops).get(&(preset.id.clone(), route_model(model).to_owned())).cloned()
+        let model = route_model(model);
+        let source = self.meter(preset).map(|source| source.id.clone());
+        let now_ms = crate::image::now_ms();
+        let stops = lock(&self.quota_stops);
+        // Each stop of the preset holding `model`, with when it holds it until and the number it was recorded at.
+        let met = stops
+            .stops
+            .iter()
+            .filter(|((id, _), _)| *id == preset.id)
+            .filter_map(|((_, on), kept)| {
+                if on == model {
+                    return Some((kept.stop.clone(), kept.seen));
+                }
+                let on_it: Vec<Option<u64>> = kept.limits.iter().filter(|(scope, _)| policy::scope_covers(scope, model)).map(|(_, until)| *until).collect();
+                if on_it.is_empty() {
+                    return None;
+                }
+                let mut stop = kept.stop.clone();
+                // An ended stop is over for every model it held; else each is held until its own limits lift.
+                if stop.info.reset_at != Some(0) {
+                    stop.info.reset_at = on_it.into_iter().try_fold(0, |latest: u64, until| until.map(|until| latest.max(until)));
+                }
+                Some((stop, kept.seen))
+            })
+            .max_by_key(|(_, seen)| *seen);
+        let known = met.as_ref().and_then(|(stop, _)| stop.info.reset_at).filter(|reset| i64::try_from(*reset).is_ok_and(|reset| reset > now_ms));
+        let report = source.and_then(|source| stops.reports.get(&source));
+        let read = report.filter(|(_, taken)| met.as_ref().is_none_or(|(_, seen)| taken > seen)).and_then(|(report, _)| {
+            let over = |reset_at, limit_scope| AgentQuotaStop { info: QuotaExhaustionInfo { reset_at, limit_scope, hold: None }, said: String::new() };
+            match quota_reading(report, model, now_ms) {
+                QuotaReading::Exhausted { reset_at, scope, .. } => Some(over(reset_at.or(known), scope)),
+                QuotaReading::Room if model != DEFAULT_MODEL => Some(over(Some(0), None)),
+                QuotaReading::Room | QuotaReading::Silent => None,
+            }
+        });
+        read.or_else(|| met.map(|(stop, _)| stop)).or_else(|| {
+            stops
+                .accounts
+                .contains_key(&preset.id)
+                .then(|| AgentQuotaStop { info: QuotaExhaustionInfo { reset_at: Some(0), limit_scope: None, hold: None }, said: String::new() })
+        })
     }
 
-    /// The account of `preset_id` changed: a quota stop it reported was of the account before. The stop is kept as one
-    /// whose reset has passed, so a session that left the route for it reads the route as eligible again.
+    /// Keeps `stop` as the last one `preset_id`'s agent reported for `model`, with the spent `limits` holding `model`
+    /// (each with its own reset), numbered after every quota read begun so far, where the account it was met by, as it
+    /// stood at `taken` (from [`Self::next_check`], before the stop was read or told), is still the one signed in.
+    /// Whether it was kept.
+    pub(crate) fn record_quota_stop(
+        &self,
+        preset_id: &str,
+        model: &str,
+        stop: mixdog_core_ports::ports::route_facts::AgentQuotaStop,
+        limits: Vec<SpentLimit>,
+        taken: u64,
+    ) -> bool {
+        let mut stops = lock(&self.quota_stops);
+        if stops.accounts.get(preset_id).is_some_and(|changed| *changed > taken) {
+            return false;
+        }
+        let seen = self.next_check.fetch_add(1, Ordering::SeqCst);
+        // A limit whose reading named no reset lifts when the stop says it does, as the agent's notice may.
+        let limits = limits.into_iter().map(|(scope, until)| (scope, until.or(stop.info.reset_at))).collect();
+        stops.stops.insert((preset_id.to_owned(), route_model(model).to_owned()), KeptStop { stop, limits, seen });
+        true
+    }
+
+    /// The account of `preset_id` changed: a quota stop it reported or a reading taken of it was of the account before,
+    /// and one read or told of it from before now is never kept. Each stop is kept as one whose reset has passed, so a
+    /// session that left the route for it reads the route as eligible again.
     pub(crate) fn forget_quota_stops(&self, preset_id: &str) {
-        for ((id, _), stop) in lock(&self.quota_stops).iter_mut() {
+        let mut stops = lock(&self.quota_stops);
+        stops.accounts.insert(preset_id.to_owned(), self.next_check.fetch_add(1, Ordering::SeqCst));
+        stops.reports.remove(preset_id);
+        for ((id, _), KeptStop { stop, .. }) in &mut stops.stops {
             if id == preset_id {
                 stop.info.reset_at = Some(0);
             }
         }
     }
+
+    /// `report` is the quota of the account `source` runs under now, as the read numbered `taken` (from
+    /// [`Self::next_check`], before it asked) found it: a stop it shows room for was met by an account the agent was
+    /// signed out of since (a sign-in made outside Mixdog raises no account event) or one whose limit was lifted, and is
+    /// over for each preset that reads this quota. A stop recorded after the read began may be newer than what it found,
+    /// and stays. A stop of the agent's default model names no model the report could show room for. The report is kept
+    /// as the newest reading of the account, unless that account was left since the read began or a read begun after it
+    /// was kept already.
+    pub(crate) fn end_quota_stops_with_room(&self, source: &AgentPreset, report: &Value, taken: u64) {
+        let now_ms = crate::image::now_ms();
+        let reads_it = |id: &str| self.parts.presets.iter().any(|other| other.id == id && self.meter(other).is_some_and(|theirs| theirs.id == source.id));
+        let mut stops = lock(&self.quota_stops);
+        if stops.accounts.get(&source.id).is_some_and(|changed| *changed > taken) {
+            return;
+        }
+        for ((id, model), KeptStop { stop, seen, .. }) in &mut stops.stops {
+            if *seen < taken && model != DEFAULT_MODEL && reads_it(id) && quota_reading(report, model, now_ms) == QuotaReading::Room {
+                stop.info.reset_at = Some(0);
+            }
+        }
+        if stops.reports.get(&source.id).is_none_or(|(_, kept)| *kept < taken) {
+            stops.reports.insert(source.id.clone(), (report.clone(), taken));
+        }
+    }
+}
+
+/// The quota stops the agents reported, and what decides them over.
+#[derive(Default)]
+pub(crate) struct QuotaStops {
+    /// The last stop each agent reported, by preset id and the route's model.
+    stops: HashMap<(String, String), KeptStop>,
+    /// The number each preset's account last changed at.
+    accounts: HashMap<String, u64>,
+    /// The newest quota reading of each preset whose quota is read, by that preset's id, with the number of the read
+    /// that took it.
+    reports: HashMap<String, (Value, u64)>,
+}
+
+/// A stop an agent reported, with the spent limits holding its model (each with its own reset) and the
+/// [`Agents::next_check`] number it was recorded at, which orders it against the quota reads.
+struct KeptStop {
+    stop: mixdog_core_ports::ports::route_facts::AgentQuotaStop,
+    limits: Vec<SpentLimit>,
+    seen: u64,
 }
 
 /// The model a route names, the agent's default for a route that names none.
@@ -536,9 +673,9 @@ pub struct Agents {
     pub(crate) next_check: AtomicU64,
     /// The window each agent last reported for its context, by preset id: what a route on the agent can be sized within.
     windows: Mutex<Windows>,
-    /// The last quota stop each agent reported with a known reset, by preset id and the route's model: what the route's
-    /// eligibility reads for every session until the reset passes.
-    quota_stops: Mutex<HashMap<(String, String), mixdog_core_ports::ports::route_facts::AgentQuotaStop>>,
+    /// The quota stops the agents reported and what decides them over, numbered by [`Self::next_check`]: what a route's
+    /// eligibility reads for every session.
+    pub(crate) quota_stops: Mutex<QuotaStops>,
     pub(crate) sessions: Mutex<HashMap<ThreadId, Arc<AgentSession>>>,
     /// The one server of each preset whose process serves all its sessions, by preset id, while it starts and runs.
     pub(crate) shared: Mutex<HashMap<String, crate::shared::SharedSlot>>,
@@ -1088,6 +1225,12 @@ impl Agents {
                         crate::preset::Distribution::Registry { supported, kept_current, .. } => *supported && *kept_current && self.parts.registry.is_some(),
                     },
                     "canSignIn": preset.login.is_some(),
+                    // The version Mixdog installs the agent at rather than following the registry's newest; none where
+                    // it is not supported, which installs nothing.
+                    "heldAt": match &preset.distribution {
+                        crate::preset::Distribution::Registry { source, supported: true, .. } => source.held().map(|version| version.to_string()),
+                        crate::preset::Distribution::Registry { .. } | crate::preset::Distribution::Cli { .. } => None,
+                    },
                     // The agent may open its sign-in page in the system's browser itself: the page is shown, not opened.
                     "loginOpensBrowser": preset.login.as_ref().is_some_and(crate::preset::Login::opens_browser),
                     // What a browser on another machine pastes is the address the page ended on, not a code it showed.
@@ -2183,7 +2326,11 @@ mod tests {
         let gemini_scope = mixdog_core_api::domain::provider::QuotaLimitScope::Model { models: vec!["gemini".into()], except: Vec::new() };
         assert_eq!(
             quota_reading(&report(0.0, 1.0), "gemini-4-neon", now),
-            QuotaReading::Exhausted { reset_at: Some(1_893_474_000_000), scope: Some(gemini_scope) }
+            QuotaReading::Exhausted {
+                reset_at: Some(1_893_474_000_000),
+                scope: Some(gemini_scope.clone()),
+                limits: vec![(gemini_scope, Some(1_893_474_000_000))]
+            }
         );
         assert_eq!(quota_reading(&report(0.5, 0.0), "gemini-4-neon", now), QuotaReading::Room);
 

@@ -157,7 +157,7 @@ impl AcpImageError {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     mixdog_rt::wall_clock!().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
@@ -1335,7 +1335,7 @@ async fn run_image_turn(
             let usage = media_usage_of(&answer);
             // A cancelled prompt is a cancellation whatever it held.
             let closed = Some(&answer).filter(|answer| !answer.get("stopReason").and_then(Value::as_str).is_some_and(notice::cancelled));
-            match notice::end(&mut state.held, quirks, closed, usage.is_some()) {
+            match notice::end(&mut state.held, quirks, closed, state.streamed_usage) {
                 Some(HeldEnd::Notice(said)) => {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return state.into_outcome(end, usage, cancelled_prompt);
@@ -1379,6 +1379,8 @@ struct ImageTurnState {
     mcp_tools: HashSet<String>,
     refused_call_ids: HashSet<String>,
     refused_tools: Vec<String>,
+    /// Whether the agent streamed the prompt's usage as an update.
+    streamed_usage: bool,
 }
 
 impl ImageTurnState {
@@ -1411,6 +1413,7 @@ impl ImageTurnState {
             "tool_call" | "tool_call_update" => {
                 self.merge_tool(update);
             }
+            "usage_update" => self.streamed_usage = true,
             _ => {}
         }
     }

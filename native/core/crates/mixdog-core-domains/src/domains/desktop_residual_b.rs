@@ -471,6 +471,9 @@ pub fn write_attachment_file(temp: &Path, data_url: &Value, name: &Value) -> Res
 const THUMBNAIL_MAX_SIDE: u32 = 320;
 const THUMBNAIL_FALLBACK_MAX_BYTES: usize = 512 * 1024;
 const JPEG_QUALITY: u8 = 82;
+/// Thumbnails made at once, for every caller together: one, as image import runs one decode at a time
+/// (`mixdog_image_egress::admission`), so the memory they hold is one attachment's bytes and one bounded decode.
+const THUMBNAIL_DECODES: usize = 1;
 
 fn is_attachment_ref(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -495,21 +498,22 @@ fn data_url_of(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// `readAttachmentThumbnail` over stored bytes: a JPEG at quality 82 scaled to fit 320 pixels on its longest side when a JPEG or PNG
-/// picture decodes (decoded by `images`, outside this process), else the original (bounded) which the phone's renderer downscales
-/// before caching, else nothing.
+/// `readAttachmentThumbnail` over stored bytes: a JPEG at quality 82 scaled to fit 320 pixels on its longest side when a JPEG, PNG,
+/// GIF or WebP picture decodes within the bounds of image import (an animated one by its first frame; decoded by `images`, outside
+/// this process), nothing when `images` refuses it as beyond those bounds; when `images` gives no thumbnail otherwise (the bytes
+/// did not decode, or it could not answer), the original (bounded) which the phone's renderer downscales before caching, if the
+/// same admission, made here from its headers without decoding, takes it; else nothing.
 pub async fn thumbnail_of(images: &dyn ImageCodec, bytes: &[u8], fallback_max_bytes: usize) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
-    let mime = sniff_image_mime(bytes);
-    if let Some("image/jpeg" | "image/png") = mime
-        && let Ok(jpeg) = images.jpeg(bytes, THUMBNAIL_MAX_SIDE, THUMBNAIL_MAX_SIDE, false, JPEG_QUALITY).await
-    {
-        return Some(data_url_of("image/jpeg", &jpeg.bytes));
+    let mime = sniff_image_mime(bytes)?;
+    match images.thumbnail(bytes, THUMBNAIL_MAX_SIDE, JPEG_QUALITY).await {
+        Ok(Some(jpeg)) => Some(data_url_of("image/jpeg", &jpeg.bytes)),
+        // Not handed over either: the renderer that shows it would decode the declared canvas instead.
+        Ok(None) => None,
+        Err(_) => (bytes.len() <= fallback_max_bytes && mixdog_imaging::attachment_thumbnail_admitted(bytes)).then(|| data_url_of(mime, bytes)),
     }
-    let mime = mime?;
-    (bytes.len() <= fallback_max_bytes).then(|| data_url_of(mime, bytes))
 }
 
 // Launch record (launch-version.ts)
@@ -1590,6 +1594,7 @@ pub struct DesktopResidualBService {
     data_dir: PathBuf,
     input_access: Arc<dyn InputAccessProbe>,
     input_requests: InputAccessRequests,
+    thumbnails: tokio::sync::Semaphore,
 }
 
 impl DesktopResidualBService {
@@ -1603,6 +1608,7 @@ impl DesktopResidualBService {
             data_dir,
             input_access: Arc::new(SystemInputAccess),
             input_requests: InputAccessRequests::default(),
+            thumbnails: tokio::sync::Semaphore::new(THUMBNAIL_DECODES),
         }
     }
 
@@ -1681,6 +1687,8 @@ impl DomainService for DesktopResidualBService {
                 let Some(attachment_ref) = params.attachment_ref.as_str().filter(|text| is_attachment_ref(text)) else {
                     return reply(json!({ "dataUrl": null }));
                 };
+                // Taken before the bytes are read, so a waiting call holds none of them.
+                let _turn = self.thumbnails.acquire().await.expect("the thumbnail gate is never closed");
                 let Some(bytes) = self.attachments.attachment_bytes(attachment_ref).await else { return reply(json!({ "dataUrl": null })) };
                 let url = thumbnail_of(self.images.as_ref(), &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await;
                 reply(json!({ "dataUrl": url }))

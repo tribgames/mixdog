@@ -4,6 +4,10 @@
 pub mod device;
 pub mod files;
 pub mod roster;
+/// The roster as 1.5.5 shipped it (`identity/roster.rs` at tag v1.5.5, unchanged): what this version keeps with device keys off
+/// ([`crate::DEVICE_KEYS`]), and what a rollback runs on this PC's files.
+#[allow(dead_code, reason = "Kept whole as that version shipped it.")]
+pub(crate) mod roster_1_5_5;
 pub mod secret;
 
 pub use device::{DeviceFiles, DeviceIdentity, QueueError};

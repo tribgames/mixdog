@@ -1526,29 +1526,31 @@ impl WorkspaceService {
         Ok((root, rel))
     }
 
-    /// A preview reuses the original permission, not merely the path it resolved to.
-    fn preview_authority(&self, req: &CoreRequest, root: &Path, rel: &str, device: &str) -> crate::media_lease::Authorize {
+    /// A preview reuses the original permission, not merely the path it resolved to: the paired device's (its credential's), not the
+    /// connection's that asked, so the lease streams on after the phone reconnects and ends with the device's grant or pairing. The
+    /// answer names that permission (the one-file grant by its key, or the project) with the check that asks it again.
+    fn preview_authority(&self, req: &CoreRequest, root: &Path, rel: &str, device: &str) -> (String, crate::media_lease::Authorize) {
         let service = self.me.get().cloned().expect("workspace owns a weak self reference");
         let given = req.params.clone();
-        let caller = req.ctx.caller.clone();
+        let grant = match given.get("accessToken") {
+            Some(token) => format!("grant:{}", crate::grants::key_of(token.as_str().unwrap_or_default())),
+            None => "project".to_owned(),
+        };
         let expected = (root.to_path_buf(), rel.to_owned());
         let device = device.to_owned();
-        Arc::new(move || {
-            let (service, given, caller, expected, device) = (service.clone(), given.clone(), caller.clone(), expected.clone(), device.clone());
+        let authorize: crate::media_lease::Authorize = Arc::new(move || {
+            let (service, given, expected, device) = (service.clone(), given.clone(), expected.clone(), device.clone());
             Box::pin(async move {
                 let Some(service) = service.upgrade() else { return false };
                 if let Some(token) = given.get("accessToken") {
-                    let mixdog_core_api::call::Caller::Connection(connection) = caller else { return false };
                     let Some(grants) = service.phone_grants.get() else { return false };
-                    if (grants.credential_of)(connection).as_deref() != Some(device.as_str()) {
-                        return false;
-                    }
                     let (Some(token), Ok(root), Ok(rel)) = (token.as_str(), s(&given, "root"), s(&given, "rel")) else { return false };
-                    return grants.store.redeem(&device, connection.0, token, root, rel).await.is_ok_and(|granted| (granted.root, granted.rel) == expected);
+                    return grants.store.redeem_for_device(&device, token, root, rel).await.is_ok_and(|granted| (granted.root, granted.rel) == expected);
                 }
                 service.root(mixdog_protocol::Origin::Relay, &given).await.is_ok_and(|root| root == expected.0)
             })
-        })
+        });
+        (grant, authorize)
     }
 
     /// A paired phone's file named by its path: a file this device holds a live one-file grant for, or an entry of a registered
@@ -1583,11 +1585,35 @@ impl WorkspaceService {
             .map_err(|error| self.map_error(req, error))
     }
 
-    /// A paired phone's metadata read of pane `index` (`visualize_pane::file`).
-    pub async fn visualize_pane_file(&self, req: &CoreRequest, scope: crate::visualize_pane::PaneScope, index: usize) -> Result<Value, CoreError> {
-        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || crate::visualize_pane::file(&scope, index))
-            .await
-            .map_err(|error| self.map_error(req, error))
+    /// A paired phone's metadata read of pane `index` (`visualize_pane::file`). An image, audio or video pane also gets a lease the
+    /// relay media lane streams by range (Node's `authorizedMediaFile`), as a project file's preview does; a phone without the lane
+    /// reads ranges. The lease is that pane's own (`shown.pane`) and opens, reads and delivers only while `shown` holds (that pane
+    /// still shows that file): nothing of the file reaches the phone by it once the pane stopped showing it, as a range read is
+    /// refused once the tab closed.
+    pub async fn visualize_pane_file(
+        &self,
+        req: &CoreRequest,
+        scope: crate::visualize_pane::PaneScope,
+        index: usize,
+        shown: crate::media_lease::PaneHold,
+    ) -> Result<Value, CoreError> {
+        let lease = (req.ctx.origin == mixdog_protocol::Origin::Relay)
+            .then(|| self.phone_grants_for(req).ok().map(|(_, device, _)| (self.project_leases.clone(), device)))
+            .flatten();
+        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || {
+            let mut answer = crate::visualize_pane::file(&scope, index)?;
+            if let Some((leases, device)) = lease
+                && matches!(answer["kind"].as_str(), Some("image" | "audio" | "video"))
+                && let Some(pane) = scope.panes.get(index)
+            {
+                let root = crate::pathguard::canonical(&pane.root)?;
+                let (rel, mime) = (answer["rel"].as_str().unwrap_or_default().to_owned(), answer["mime"].as_str().unwrap_or_default().to_owned());
+                answer["mediaAssetId"] = Value::String(leases.mint_held(&root, &rel, &mime, &device, shown)?);
+            }
+            Ok(answer)
+        })
+        .await
+        .map_err(|error| self.map_error(req, error))
     }
 
     async fn relay_target(&self, req: &CoreRequest, root: &str, rel: &str) -> WsResult<RelayTarget> {

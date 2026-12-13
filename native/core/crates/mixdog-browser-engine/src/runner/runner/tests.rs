@@ -490,6 +490,55 @@ async fn a_navigate_reload_and_back_name_the_document_alone_on_a_page_with_an_ad
     }
 }
 
+/// The person typed into p1 after the agent's snapshot and went quiet: reloading p1 or moving it elsewhere would discard their
+/// input, so neither is sent until p1 is observed again.
+#[tokio::test]
+async fn a_reload_or_navigate_of_the_page_the_person_used_since_it_was_observed_is_not_sent_until_it_is_observed() {
+    for (input, kind) in [(json!({"reload": true}), "reload"), (json!({"url": "https://b.test/app"}), "url")] {
+        let host = Arc::new(FakeHost::scripted(vec![
+            resolved("p1"),
+            snapshot_answer(),
+            no_downloads(),
+            resolved("p1"),
+            resolved("p1"),
+            snapshot_answer(),
+            no_downloads(),
+            resolved("p1"),
+            Expect::ok("host/browser/page/navigate", json!({"facts": facts_with_dialog("p1", 3, "p1:2")})).with_params(json!({"pageId": "p1", "kind": kind})),
+        ]));
+        let engine = engine(&host, None);
+        let hold = engine.inner.ports.hold.clone();
+        run(&engine, "snapshot", json!({})).await.expect("snapshot");
+        hold.on_user_input(person("p1", true));
+        hold.on_user_input(person("p1", false));
+        let refused = run(&engine, "navigate", input.clone()).await.expect_err(kind);
+        assert!(refused.message_for_model.contains(USER_CHANGED_PAGE), "{kind}: {}", refused.message_for_model);
+        assert!(sent(&host, "host/browser/page/navigate").is_empty(), "{kind}: nothing was sent");
+        run(&engine, "snapshot", json!({})).await.expect("observed again");
+        run(&engine, "navigate", input).await.expect(kind);
+        host.finish().expect(kind);
+    }
+}
+
+/// The person's input on p1 holds back nothing that opens another page: a navigation in a tab it opens is sent.
+#[tokio::test]
+async fn a_navigate_into_a_page_the_person_never_used_is_sent_after_they_used_another() {
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved("p1"),
+        snapshot_answer(),
+        no_downloads(),
+        resolved_blank("p2", "live").with_params(json!({"background": true, "tab": {"pageId": "live"}, "open": {"reveal": false}})),
+        Expect::ok("host/browser/page/navigate", json!({"facts": facts_with_dialog("p2", 2, "p2:2")})).with_params(json!({"pageId": "p2", "kind": "url"})),
+    ]));
+    let engine = engine(&host, None);
+    let hold = engine.inner.ports.hold.clone();
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    hold.on_user_input(person("p1", true));
+    hold.on_user_input(person("p1", false));
+    run(&engine, "navigate", json!({"url": "https://b.test/app", "background": true, "tab": "live"})).await.expect("sent");
+    host.finish().expect("resolve, navigate");
+}
+
 fn refused_document(document: &str, seq: u64) -> Expect {
     let mut facts = page_facts("p1", seq);
     facts["documentId"] = json!(document);

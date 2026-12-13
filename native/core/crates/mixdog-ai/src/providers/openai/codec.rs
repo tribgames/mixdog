@@ -240,7 +240,8 @@ impl OpenAiCodec {
         let built = build_with(&self.config, request, effort);
         let known_tools = map_tool_names(&built.map, ToolNames::Named);
         let tool_names = map_rejection_tool_names(&built.map);
-        let sent_updates = if request.options.effort_projection.is_some() { SentUpdates::of(built.map.get("input")) } else { SentUpdates::default() };
+        let sent_updates = SentUpdates::of(built.map.get("input"));
+        let renewable = super::persistent::renewable(&built.map);
         let body = serde_json::to_vec(&Value::Object(built.map)).expect("a JSON object with string keys always serializes");
         let wire = WireRequest {
             transport: TransportKind::Http1,
@@ -249,7 +250,7 @@ impl OpenAiCodec {
             headers: self.headers(request, built.service_tier, built.cache_key.as_deref()),
             body,
         };
-        Ok(HttpEncoded { wire, service_tier: built.service_tier, known_tools, tool_names, sent_updates })
+        Ok(HttpEncoded { wire, service_tier: built.service_tier, known_tools, tool_names, sent_updates, renewable })
     }
 
     /// [`WireCodec::encode`] with the conversation's mid-turn effort updates.
@@ -286,6 +287,8 @@ pub(super) struct HttpEncoded {
     pub(super) known_tools: HashSet<String>,
     pub(super) tool_names: Vec<Option<String>>,
     pub(super) sent_updates: SentUpdates,
+    /// Whether a refusal of late tool results is answered by renewing this request ([`super::persistent::renewable`]).
+    pub(super) renewable: bool,
 }
 
 pub(super) struct WsEncoded {

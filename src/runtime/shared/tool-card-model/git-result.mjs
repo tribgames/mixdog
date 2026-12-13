@@ -17,3 +17,24 @@ export function gitTerminalStatus(text) {
   if (gitResultExitCode(text) !== null && !hasBenignExitOutcome(text)) return 'exit';
   return '';
 }
+
+// Codes that ask the user to decide (carry or leave the project folder's
+// changes, confirm a large repository): a question for them, not a failure.
+const WORKTREE_QUESTION_CODES = new Set(['WORKTREE_DIRTY_CHOICE', 'WORKTREE_LARGE_REPO_CONFIRM']);
+
+/** The worktree tool's coded refusal, `{ok:false, code, error}`, which it
+ *  answers on a call that went through; null for any other result. */
+export function worktreeRefusal(text) {
+  const body = String(text ?? '').trim();
+  if (!body.startsWith('{')) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.ok !== false) return null;
+  const code = typeof parsed.code === 'string' ? parsed.code : '';
+  const error = typeof parsed.error === 'string' ? parsed.error.trim() : '';
+  return { code, error, question: WORKTREE_QUESTION_CODES.has(code) };
+}

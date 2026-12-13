@@ -16,8 +16,8 @@ use crate::result_kind::ResultKind;
 use crate::result_kind::classify_result_kind;
 
 pub const OFFLOAD_PREFIX: &str = "[tool output offloaded:";
-pub const DEFAULT_THRESHOLD: usize = 50_000;
-const GREP_THRESHOLD: usize = 20_000;
+pub const DEFAULT_THRESHOLD: usize = mixdog_tools::fs::RESULT_INLINE_MAX;
+const GREP_THRESHOLD: usize = mixdog_tools::fs::GREP_INLINE_MAX;
 const SHELL_SESSION_THRESHOLD: usize = 30_000;
 pub const MESSAGE_MAX: usize = 200_000;
 pub const MIN_PART: usize = 2_000;
@@ -176,7 +176,7 @@ fn text_len(part: &ContentPart) -> usize {
     }
 }
 
-fn inline_len(content: &Content) -> usize {
+pub(crate) fn inline_len(content: &Content) -> usize {
     match content {
         Content::Text(t) => u16_len(t),
         Content::Parts(parts) => parts.iter().map(text_len).sum(),
@@ -399,7 +399,7 @@ pub fn threshold(tool: &str) -> usize {
 /// `SETUP_OUTPUT_MAX_BYTES` (`MIXDOG_SETUP_OUTPUT_MAX_BYTES`, 20 KiB): the setup result's cap and its inline-offload threshold.
 fn setup_threshold() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| mixdog_tools::github::positive_env_int(std::env::var("MIXDOG_SETUP_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
+        std::sync::LazyLock::new(|| mixdog_tools::env_int::positive_env_int(std::env::var("MIXDOG_SETUP_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
     *MAX
 }
 /// A result's per-tool offload (`force`: whatever its size). Errors stay inline

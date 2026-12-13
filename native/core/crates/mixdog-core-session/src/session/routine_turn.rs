@@ -384,6 +384,196 @@ mod tests {
         assert!(!directory.submit_session_message(&ThreadId::from("sess_none"), &json!("x"), "send_2", 0, &[], None).await);
     }
 
+    /// A turn that takes what is queued for it at each boundary the test opens (`open`), and ends at one where nothing is;
+    /// `took` is told when the input is durable and after each boundary.
+    fn take_at_each_boundary(rig: &Rig) -> (Arc<tokio::sync::Semaphore>, Arc<tokio::sync::Notify>) {
+        use crate::session::run::{DrainRequest, DrainStage, Priority};
+        let (open, took) = (Arc::new(tokio::sync::Semaphore::new(0)), Arc::new(tokio::sync::Notify::new()));
+        let (gate, said) = (open.clone(), took.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (gate, said) = (gate.clone(), said.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                said.notify_one();
+                loop {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                    let steers = run.port.take_steers(DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next }).await.expect("take");
+                    said.notify_one();
+                    if steers.is_empty() {
+                        return crate::session::RunOutcome::Completed(Box::default());
+                    }
+                }
+            })
+        }));
+        (open, took)
+    }
+
+    /// Whether a send from this turn to `target`'s home is refused as a hand-back, as `session send` checks it.
+    fn hand_back_refused(handle: &crate::session::handle::SessionHandle, target: &str) -> bool {
+        mixdog_agent::agent_tool::flow::spawn::assert_bot_chain_target(target, &handle.cell.turn_chain.bots(), "me", "session").is_err()
+    }
+
+    /// Bob's send starts the turn and cid's message joins it at a boundary, no person in between: the turn's hop rises to cid's
+    /// and its chain holds both, so neither bot is handed the work back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bots_message_joining_a_turn_a_bot_started_keeps_both_bots_from_a_hand_back() {
+        let rig = Rig::new();
+        let (open, took) = take_at_each_boundary(&rig);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        took.notified().await;
+        assert_eq!((handle.cell.turn_chain.hop(), hand_back_refused(&handle, "bob")), (1, true), "bob → me → bob");
+        assert!(directory.submit_session_message(&handle.id, &json!("From cid"), "send_2", 2, &["cid".to_owned()], Some("cid")).await);
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        open.add_permits(1);
+        took.notified().await;
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (2, vec!["bob".to_owned(), "cid".to_owned()]));
+        assert!(hand_back_refused(&handle, "bob") && hand_back_refused(&handle, "cid"));
+        open.add_permits(1);
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+
+    /// Bob's send starts the turn and the person types new work into it: the person is back between the bots, so the turn
+    /// goes on at no hop and no chain and may hand the person's work to bob.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_persons_message_joining_a_turn_a_bot_started_lets_it_hand_their_work_to_that_bot() {
+        let rig = Rig::new();
+        let (open, took) = take_at_each_boundary(&rig);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        took.notified().await;
+        assert!(hand_back_refused(&handle, "bob"));
+        assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        open.add_permits(1);
+        took.notified().await;
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (0, Vec::<String>::new()));
+        assert!(!hand_back_refused(&handle, "bob"));
+        open.add_permits(1);
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+
+    /// Bob's send starts the turn, the person types into it, then cid's message joins: the person's message took bob out of
+    /// the turn, so bob is no hand-back at all, while cid, whose message came after, is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bots_message_after_a_persons_reset_keeps_only_that_bot_from_a_hand_back() {
+        let rig = Rig::new();
+        let (open, took) = take_at_each_boundary(&rig);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        took.notified().await;
+        assert!(hand_back_refused(&handle, "bob"));
+        assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        open.add_permits(1);
+        took.notified().await;
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (0, Vec::<String>::new()));
+        assert!(directory.submit_session_message(&handle.id, &json!("From cid"), "send_3", 2, &["cid".to_owned()], Some("cid")).await);
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        open.add_permits(1);
+        took.notified().await;
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (2, vec!["cid".to_owned()]));
+        assert!(!hand_back_refused(&handle, "bob") && hand_back_refused(&handle, "cid"));
+        open.add_permits(1);
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+
+    /// How a turn takes in the message queued for it at a boundary.
+    #[derive(Clone, Copy)]
+    enum Steer {
+        /// Claimed, dequeued and stored in one write (`consume_steers`).
+        Consumed,
+        /// Reserved, sent to the model, then dequeued and stored (`reserve_steers` settled `Flushed`).
+        Flushed,
+    }
+
+    /// The first turn waits for `go`, takes in what is queued for it as `how` does, reports the outcome to `took` and ends once
+    /// `end` opens; every later turn ends at once.
+    #[allow(clippy::type_complexity)]
+    fn steer_once(
+        rig: &Rig,
+        how: Steer,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<Mutex<Option<Result<usize, crate::session::RunError>>>>) {
+        use crate::session::run::{DeliveryOutcome, DrainRequest, DrainStage, Priority};
+        let (go, took, end, first) =
+            (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()), Arc::new(AtomicBool::new(true)));
+        let outcome: Arc<Mutex<Option<Result<usize, crate::session::RunError>>>> = Arc::default();
+        let (gate, said, done, record) = (go.clone(), took.clone(), end.clone(), outcome.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (gate, said, done, record, first) = (gate.clone(), said.clone(), done.clone(), record.clone(), first.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                if first.swap(false, SeqCst) {
+                    gate.notified().await;
+                    let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                    let result = match how {
+                        Steer::Consumed => {
+                            let qids = run.port.peek_steers(presend).await.expect("peek").into_iter().flat_map(|steer| steer.queued_ids).collect();
+                            run.port.consume_steers(presend, qids, 1_000).await.map(|steers| steers.len())
+                        }
+                        Steer::Flushed => {
+                            let permit =
+                                run.port.reserve_steers(presend, None, 1_000, None, run.cancel.child_token()).await.expect("reserve").expect("a permit");
+                            let armed = permit.try_arm(vec![run.cancel.clone()]).expect("armed");
+                            armed.journal_intent().await.expect("the intent is stored");
+                            armed.mark_exposed();
+                            armed.finish(DeliveryOutcome::Flushed).await.expect("settled").map(|steers| steers.len())
+                        }
+                    };
+                    *record.lock().unwrap() = Some(result);
+                    said.notify_one();
+                    done.notified().await;
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        (go, took, end, outcome)
+    }
+
+    /// Bob's send starts the turn and the person types into it, but the write that stores the person's message fails: the message
+    /// is not part of the turn, so neither is the reset of the chain it would make. The turn keeps bob's hop and chain, in memory
+    /// and in the header, and still refuses to hand bob's work back to bob.
+    async fn a_persons_message_that_was_not_stored_leaves_the_bots_chain(how: Steer) {
+        use mixdog_store::schema::blob::Slot;
+        use mixdog_store::schema::record::Record;
+        let rig = Rig::new();
+        let (go, took, end, outcome) = steer_once(&rig, how);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        eventually_on!(&[&handle.cell.stepped], || (handle.turn_busy() && hand_back_refused(&handle, "bob")).then_some(())).await;
+        assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        let header_chain = || handle.cell.header.load().get("turnBotChain").cloned();
+        let before = header_chain();
+
+        let typed = |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body.to_string().contains("Give bob")));
+        *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(typed), false));
+        go.notify_one();
+        took.notified().await;
+        assert_eq!(outcome.lock().unwrap().take(), Some(Err(crate::session::RunError::NotApplied)), "the message was not stored");
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (1, vec!["bob".to_owned()]), "the turn is still bob's");
+        assert!(hand_back_refused(&handle, "bob"));
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        assert_eq!(header_chain(), before, "the header keeps the chain the stored conversation has");
+        assert!(!handle.cell.queued.load().is_empty(), "the message waits in the queue");
+        end.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_persons_message_whose_consume_was_not_stored_leaves_the_bots_chain() {
+        a_persons_message_that_was_not_stored_leaves_the_bots_chain(Steer::Consumed).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_persons_message_whose_flushed_steer_was_not_stored_leaves_the_bots_chain() {
+        a_persons_message_that_was_not_stored_leaves_the_bots_chain(Steer::Flushed).await;
+    }
+
     /// A fire behind a running turn waits in the queue (never steered into it); cancelled there it
     /// leaves the queue and never runs. Every wait below is on a signal (the script's own, or a step
     /// of the thread's actor), never on the clock, so a loaded machine cannot change the outcome.

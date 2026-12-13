@@ -15,8 +15,18 @@
 //!
 //! Nothing here runs on a read path: catalog reads load an `ArcSwap`
 //! snapshot, and the layer is applied when the catalog refreshes.
+//!
+//! The layer is kept beside the cache file as its projection (`<cache file>.projected`): the rows packed
+//! ([`ModelsDev::pack`]) with their index, stamped with the content of the cache file their rows were parsed from
+//! ([`Stamp::of_bytes`] of the very bytes read or written) and with the build that made them. A start reads the cache file,
+//! and when its content is the one a projection by this build was made from, takes the projection's rows and parses
+//! nothing; any other cache file is parsed (a first start, an upgrade, a file another process rewrote), and the parsed rows
+//! are then packed on the bulk CPU lane and the projection written, the layer taking the packed rows in place as soon as
+//! they are made. Two processes racing on the cache file can leave a projection that names content the file no longer
+//! holds, never one read as another content's: the next start parses.
 
 use crate::transport::deadlines::abort_signal;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -30,10 +40,13 @@ use futures::future::BoxFuture;
 use futures::future::Shared;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::WireRequest;
+use mixdog_rt::CpuBulk;
 use mixdog_rt::LaneToken;
 use tokio_util::sync::CancellationToken;
 
+use super::modelsdev::Kind;
 use super::modelsdev::ModelsDev;
+use super::modelsdev::Stamp;
 use crate::oauth::CredentialIo;
 use crate::transport::http::HttpSend;
 
@@ -57,12 +70,27 @@ struct State {
     stamped: bool,
     retry_at: u64,
     flight: Option<Shared<BoxFuture<'static, ()>>>,
+    /// The latest packing of a parsed layer ([`ModelsDevSource::pack_and_keep`]).
+    packing: Option<Shared<BoxFuture<'static, ()>>>,
+}
+
+/// The disk copy as a start reads it.
+struct Opened {
+    layer: Arc<ModelsDev>,
+    fetched_at: u64,
+    /// The content of the cache file as it was read.
+    source: Stamp,
+    /// Read from the projection: the rows are packed already.
+    packed: bool,
 }
 
 pub struct ModelsDevSource {
     http: Arc<dyn HttpSend>,
     url: String,
     path: PathBuf,
+    /// The layer's projection file, read in place of the cache file once one made from it exists.
+    projection: PathBuf,
+    kind: Kind,
     io: CredentialIo,
     /// The overlay's document parser: models.dev's, or LiteLLM's.
     parse: fn(&[u8]) -> Option<ModelsDev>,
@@ -70,6 +98,8 @@ pub struct ModelsDevSource {
     parse_cache: fn(&[u8]) -> Option<(ModelsDev, u64)>,
     label: &'static str,
     state: Mutex<State>,
+    /// The lane a parsed layer is packed on ([`Self::pack_on`]); without one, parsed rows stay as they are.
+    pack: std::sync::OnceLock<CpuBulk>,
 }
 
 pub const LITELLM_URL: &str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -82,35 +112,50 @@ impl ModelsDevSource {
     }
 
     pub fn with_url(http: Arc<dyn HttpSend>, url: String, data_dir: PathBuf, io: CredentialIo) -> Arc<Self> {
+        let path = data_dir.join(MODELS_DEV_CACHE_FILE);
         Arc::new(Self {
             http,
             url,
-            path: data_dir.join(MODELS_DEV_CACHE_FILE),
+            projection: projection_of(&path),
+            path,
+            kind: Kind::ModelsDev,
             io,
             parse: ModelsDev::parse,
             parse_cache: ModelsDev::parse_cache_slice,
             label: "models.dev ",
             state: Mutex::new(State::default()),
+            pack: std::sync::OnceLock::new(),
         })
     }
 
     /// The LiteLLM price table, fetched and cached under the same rules
     /// (`litellm-catalog.json`, six hours, a one-minute retry after a failure).
     pub fn litellm(http: Arc<dyn HttpSend>, data_dir: PathBuf, io: CredentialIo) -> Arc<Self> {
+        let path = data_dir.join(LITELLM_CACHE_FILE);
         Arc::new(Self {
             http,
             url: LITELLM_URL.to_owned(),
-            path: data_dir.join(LITELLM_CACHE_FILE),
+            projection: projection_of(&path),
+            path,
+            kind: Kind::Litellm,
             io,
             parse: ModelsDev::parse_litellm,
             parse_cache: ModelsDev::parse_litellm_cache_slice,
             label: "",
             state: Mutex::new(State::default()),
+            pack: std::sync::OnceLock::new(),
         })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Packs every layer this source parses from now on, on `lane`: the bulk CPU lane, as packing is a whole table's
+    /// compression and verification, unbounded by any read, and so never takes a thread from the byte-bounded reads a
+    /// session open waits on. The first lane given holds.
+    pub fn pack_on(&self, lane: CpuBulk) {
+        let _ = self.pack.set(lane);
     }
 
     /// The Anthropic OAuth route's model cache, in the data directory this source caches in.
@@ -133,39 +178,80 @@ impl ModelsDevSource {
         self.lock().retry_at != 0
     }
 
-    /// Reads and parses the cache file as a lane job in one slice pass; the transient file buffer
-    /// drops before the job returns, leaving only the packed arena resident.
-    async fn read_disk(&self) -> Option<(Arc<ModelsDev>, u64)> {
-        let path = self.path.clone();
-        let parse_cache = self.parse_cache;
-        let job = self
-            .io
-            .read
-            .submit(&CancellationToken::new(), move |_| {
-                let bytes = read_file(&path)?;
-                let (layer, fetched_at) = parse_cache(&bytes)?;
-                Some((Arc::new(layer), fetched_at))
-            })
-            .ok()?;
-        job.await.ok().flatten()
+    /// Opens the disk copy as a read-lane job ([`open_disk`]), waited for when the lane is busy rather than read as no copy.
+    /// The transient file buffer drops before the job returns.
+    async fn read_disk(&self) -> Option<Opened> {
+        let (path, projection, kind, parse_cache) = (self.path.clone(), self.projection.clone(), self.kind, self.parse_cache);
+        self.io.read_job(move |lane| Ok(open_disk(lane, &path, &projection, kind, parse_cache))).await.ok().flatten()
     }
 
     /// Boot: a stale-ok copy from disk; never replaces a layer a fetch
     /// already produced, and stays cold when no usable file exists. A copy with
     /// a non-zero `fetchedAt` not in the future counts toward the 6 h freshness
     /// window.
-    pub async fn warm_from_disk(&self) {
+    pub async fn warm_from_disk(self: &Arc<Self>) {
         if self.current().is_some() {
             return;
         }
-        if let Some((layer, fetched_at)) = self.read_disk().await {
+        let Some(opened) = self.read_disk().await else { return };
+        let adopted = {
             let mut state = self.lock();
-            if state.layer.is_none() {
+            let adopted = state.layer.is_none();
+            if adopted {
                 let now = now_ms();
-                state.layer = Some(layer);
-                state.cache_at = if fetched_at == 0 { now } else { fetched_at };
-                state.stamped = fetched_at != 0 && fetched_at <= now;
+                state.layer = Some(opened.layer.clone());
+                state.cache_at = if opened.fetched_at == 0 { now } else { opened.fetched_at };
+                state.stamped = opened.fetched_at != 0 && opened.fetched_at <= now;
             }
+            adopted
+        };
+        if adopted && !opened.packed {
+            self.pack_and_keep(opened.layer, opened.fetched_at, Some(opened.source));
+        }
+    }
+
+    /// Packs a parsed layer's rows as a bulk CPU job ([`Self::pack_on`]), the layer taking them in place as soon as they are
+    /// made, then writes its projection for the next start, stamped `source`: the content the rows were parsed from (none
+    /// writes no projection). A projection that is not written leaves the next start to parse the cache file again.
+    fn pack_and_keep(self: &Arc<Self>, layer: Arc<ModelsDev>, fetched_at: u64, source: Option<Stamp>) {
+        let Some(&lane) = self.pack.get() else { return };
+        let this = self.clone();
+        let packing = async move {
+            let cancel = CancellationToken::new();
+            let packed = layer.clone();
+            let Ok(job) = lane.submit_wait(&cancel, move |_| packed.pack()).await else { return };
+            let (Ok(true), Some(source)) = (job.await, source) else { return };
+            let (kind, projection) = (this.kind, this.projection.clone());
+            let written = this
+                .io
+                .write_job(move |lane| {
+                    let Some(bytes) = Stamp::build(lane).and_then(|build| layer.projection(kind, fetched_at, source, build)) else { return Ok(()) };
+                    let opts = mixdog_statefile::Opts { lock: true, fsync: false, ..mixdog_statefile::Opts::default() };
+                    mixdog_statefile::write_file(lane, &projection, &bytes, &opts).map(drop).map_err(std::io::Error::other)
+                })
+                .await;
+            if let Err(error) = written {
+                tracing::debug!("[model-catalog] {}projection not written: {error}", this.label);
+            }
+        }
+        .boxed()
+        .shared();
+        self.lock().packing = Some(packing.clone());
+        tokio::spawn(packing);
+    }
+
+    /// Whether a layer was parsed (or fetched) and set to be packed: a start that read the projection parsed nothing.
+    #[cfg(test)]
+    pub(crate) fn packing_started(&self) -> bool {
+        self.lock().packing.is_some()
+    }
+
+    /// Waits for the latest packing of a parsed layer to end.
+    #[cfg(test)]
+    pub(crate) async fn packed(&self) {
+        let packing = self.lock().packing.clone();
+        if let Some(packing) = packing {
+            packing.await;
         }
     }
 
@@ -201,26 +287,34 @@ impl ModelsDevSource {
         self.current()
     }
 
-    async fn fetch_once(&self) {
+    async fn fetch_once(self: &Arc<Self>) {
         match self.fetch().await {
             Ok((layer, body)) => {
                 let fetched_at = now_ms();
-                self.store_best_effort(fetched_at, body).await;
-                let mut state = self.lock();
-                state.layer = Some(layer);
-                state.cache_at = fetched_at;
-                state.stamped = fetched_at != 0;
-                state.retry_at = 0;
+                let source = self.store_best_effort(fetched_at, body).await;
+                {
+                    let mut state = self.lock();
+                    state.layer = Some(layer.clone());
+                    state.cache_at = fetched_at;
+                    state.stamped = fetched_at != 0;
+                    state.retry_at = 0;
+                }
+                self.pack_and_keep(layer, fetched_at, source);
             }
             Err(reason) => {
                 mixdog_rt::node_stderr!("[model-catalog] {}fetch failed: {reason}", self.label);
                 let disk = self.read_disk().await;
-                let mut state = self.lock();
-                state.stamped = false;
-                state.retry_at = now_ms() + RETRY_AFTER.as_millis() as u64;
-                if let Some((layer, fetched_at)) = disk {
-                    state.layer = Some(layer);
-                    state.cache_at = if fetched_at == 0 { now_ms() } else { fetched_at };
+                {
+                    let mut state = self.lock();
+                    state.stamped = false;
+                    state.retry_at = now_ms() + RETRY_AFTER.as_millis() as u64;
+                    if let Some(opened) = &disk {
+                        state.layer = Some(opened.layer.clone());
+                        state.cache_at = if opened.fetched_at == 0 { now_ms() } else { opened.fetched_at };
+                    }
+                }
+                if let Some(opened) = disk.filter(|opened| !opened.packed) {
+                    self.pack_and_keep(opened.layer, opened.fetched_at, Some(opened.source));
                 }
             }
         }
@@ -241,21 +335,56 @@ impl ModelsDevSource {
     }
 
     /// The body is stored verbatim: it already parsed. Not flushed: a copy the power took, or left unreadable, is fetched again.
-    async fn store_best_effort(&self, fetched_at: u64, body: Vec<u8>) {
+    /// Answers the stamp of the bytes written, the content the projection made of this body names.
+    async fn store_best_effort(&self, fetched_at: u64, body: Vec<u8>) -> Option<Stamp> {
         let path = self.path.clone();
-        let Ok(job) = self.io.write.submit(&CancellationToken::new(), move |lane| {
-            let mut out = format!("{{\"fetchedAt\":{fetched_at},\"data\":").into_bytes();
-            out.extend_from_slice(&body);
-            out.extend_from_slice(b"}\n");
-            let opts = mixdog_statefile::Opts { lock: true, fsync: false, ..mixdog_statefile::Opts::default() };
-            mixdog_statefile::write_file(lane, &path, &out, &opts).map(drop)
-        }) else {
-            return;
-        };
-        if let Ok(Err(error)) = job.await {
-            tracing::debug!("[model-catalog] models.dev cache not written: {error}");
+        let job = self
+            .io
+            .write
+            .submit(&CancellationToken::new(), move |lane| {
+                let mut out = format!("{{\"fetchedAt\":{fetched_at},\"data\":").into_bytes();
+                out.extend_from_slice(&body);
+                out.extend_from_slice(b"}\n");
+                let opts = mixdog_statefile::Opts { lock: true, fsync: false, ..mixdog_statefile::Opts::default() };
+                mixdog_statefile::write_file(lane, &path, &out, &opts).map(|_| Stamp::of_bytes(&out))
+            })
+            .ok()?;
+        match job.await {
+            Ok(Ok(stamp)) => Some(stamp),
+            Ok(Err(error)) => {
+                tracing::debug!("[model-catalog] models.dev cache not written: {error}");
+                None
+            }
+            Err(_) => None,
         }
     }
+}
+
+/// `<cache file>.projected`.
+fn projection_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".projected");
+    PathBuf::from(name)
+}
+
+/// The disk copy as a start reads it (blocking file I/O): the cache file, and in place of its parse the projection made from
+/// exactly its content by this build, when one is whole. `None` when there is no readable cache file. The cache file's
+/// bytes drop before the job returns.
+fn open_disk<P: mixdog_fsio::ReadProof>(
+    proof: &P,
+    path: &Path,
+    projection: &Path,
+    kind: Kind,
+    parse_cache: fn(&[u8]) -> Option<(ModelsDev, u64)>,
+) -> Option<Opened> {
+    let bytes = mixdog_fsio::read(proof, path).ok()?;
+    let source = Stamp::of_bytes(&bytes);
+    let stored = Stamp::build(proof).and_then(|build| ModelsDev::from_projection(&mixdog_fsio::read(proof, projection).ok()?, kind, source, build));
+    if let Some((layer, fetched_at)) = stored {
+        return Some(Opened { layer: Arc::new(layer), fetched_at, source, packed: true });
+    }
+    let (layer, fetched_at) = parse_cache(&bytes)?;
+    Some(Opened { layer: Arc::new(layer), fetched_at, source, packed: false })
 }
 
 #[allow(clippy::disallowed_methods, reason = "the body of a lane job")]

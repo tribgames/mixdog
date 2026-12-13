@@ -160,6 +160,12 @@ pub(crate) enum Effect {
         qid: String,
         task_id: Option<String>,
     },
+    /// The turn's hop and bot chain moved from `before` to `after` with this unit's message: a failure that withdraws the unit
+    /// puts them back.
+    ChainUndo {
+        before: super::delegation::TurnChain,
+        after: super::delegation::TurnChain,
+    },
 }
 
 pub(crate) struct Entry {

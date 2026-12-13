@@ -139,6 +139,8 @@ impl Tool for McpTool {
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let owner = ctx.thread_id.to_string();
+        // Until the error below is scrubbed: an answer may echo the token the call was sent with after it rotated.
+        let _secrets = self.server.hold_secrets();
         let called = self
             .server
             .call_tool_bound_in(self.scope.as_deref(), &owner, &self.entry.tool, args, &ctx.cancel, ctx.deadline, ctx.options.connector_account.as_ref())

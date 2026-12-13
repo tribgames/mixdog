@@ -580,4 +580,58 @@ mod tests {
             json!({ "sessionId": "sess_a", "to": "member", "accepted": true, "reportsBack": false, "reportsBackReason": NOT_BOT_REASON, "hop": 2 })
         );
     }
+
+    struct Ids;
+
+    #[async_trait]
+    impl mixdog_core_rooms::rooms::turn_host::RoomTurnHost for Ids {
+        fn room_id(&self) -> &str {
+            "room01"
+        }
+        fn poll_ms(&self) -> u64 {
+            1
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+        fn new_id(&self) -> String {
+            uuid::Uuid::new_v4().to_string()
+        }
+        fn republish(&self) {}
+        fn log(&self, _: &str) {}
+        async fn sleep(&self, _: u64) {}
+        async fn post(&self, _: Vec<Value>) -> Result<(), String> {
+            Ok(())
+        }
+        async fn read_snapshot(&self, _: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+    }
+
+    /// Member m asked b; b's answer back (`x`: m → b → m, hop 2) and c's own ask (`y`, hop 1) are taken in one turn of m's
+    /// under `x`'s id: the turn keeps every bot of both calls, the higher hop and m's own id, so m still cannot hand the work
+    /// back to b.
+    #[tokio::test]
+    async fn a_room_turn_answering_two_calls_under_one_id_keeps_every_callers_chain() {
+        use mixdog_core_rooms::rooms::calls::{CallFollow, RoomCall};
+        use mixdog_core_session::session::delegation::{TurnState, remember_submission};
+        let strings = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let followed: mixdog_services::task_reports::send::SubmissionFollow =
+            Arc::new(|_: String| -> futures::future::BoxFuture<'static, Result<(), String>> { Box::pin(async { Ok(()) }) });
+        let (x, y) = (format!("rcall_{}", uuid::Uuid::new_v4()), format!("rcall_{}", uuid::Uuid::new_v4()));
+        let mut calls = Vec::new();
+        for (id, hop, chain) in [(&x, 2, strings(&["m", "b"])), (&y, 1, strings(&["c"]))] {
+            // What `RoomSubmit` registers for each call before the room schedules it.
+            remember_submission(id, &chain);
+            let follow = Arc::new(RoomFollow { chain, follow: followed.clone() }) as Arc<dyn CallFollow>;
+            calls.push(RoomCall::new("m", id, hop, "", "", Some(follow)).0);
+        }
+        let call = mixdog_core_rooms::rooms::member_turn::combined_call(&Ids, "m", &calls);
+        assert_eq!((call.id.as_str(), call.hop), (x.as_str(), 2));
+        call.follow(&call.id).await.expect("followed");
+        let turn = TurnState::default();
+        turn.stamp(Some(&json!({ "hop": call.hop, "submissionIds": [&call.id] })));
+        assert_eq!((turn.hop(), turn.bots()), (2, strings(&["m", "b", "c"])));
+        assert!(assert_bot_chain_target("b", &turn.bots(), "m", "session").is_err(), "b is in m's chain");
+    }
 }

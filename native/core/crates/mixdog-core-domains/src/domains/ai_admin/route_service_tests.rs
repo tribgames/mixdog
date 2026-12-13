@@ -491,3 +491,98 @@ async fn session_only_explicit_null_context_tokens_does_not_restore_model_settin
         );
     }
 }
+
+/// Issue #562: a model whose default window is 20% of its largest, with 80% saved for it.
+fn windowed(live: Value) -> Value {
+    json!({
+        "config": { "modelSettings": { "openai/gpt-5": { "contextPercent": 80 }, "anthropic/claude-x": { "contextPercent": 50 } } },
+        "live": live,
+        "meta": { "id": "gpt-5", "provider": "openai", "contextWindow": 200000, "maxContextWindow": 1000000 }
+    })
+}
+
+fn saved_context(service: &RouteService, key: &str) -> (Value, Value) {
+    let settings = &service.config.agent()["modelSettings"][key];
+    (settings.get("contextPercent").cloned().unwrap_or(Value::Null), settings.get("contextTokens").cloned().unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_same_model_write_naming_no_window_keeps_a_session_without_one_on_the_default() {
+    let thread = ThreadId::from("t");
+    let (service, writer, _log, _dir) = rig(&windowed(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" }))).await;
+    for next in [
+        json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }),
+        json!({ "provider": "openai", "model": "gpt-5", "modelParameters": { "verbosity": "low" } }),
+    ] {
+        service.set_route(&thread, &obj(&next), &super::route_service::SetRouteOptions::default()).await.expect("the write is adopted");
+        let route = writer.route(&thread);
+        assert!(route.get("contextPercent").is_none(), "{next}: the saved 80% is not taken: {route:?}");
+        assert!(!truthy_tokens(&route), "{next}: no window is chosen: {route:?}");
+        assert_eq!(saved_context(&service, "openai/gpt-5"), (json!(80), Value::Null), "{next}: the model's saved window stays");
+    }
+    service.set_effort(&thread, &json!("medium"), false).await.expect("an effort change");
+    assert!(writer.route(&thread).get("contextPercent").is_none());
+    assert_eq!(saved_context(&service, "openai/gpt-5"), (json!(80), Value::Null), "an effort tuning leaves the saved window");
+}
+
+fn truthy_tokens(route: &Obj) -> bool {
+    route.get("contextTokens").is_some_and(|tokens| !tokens.is_null())
+}
+
+#[tokio::test]
+async fn a_same_model_write_naming_no_window_keeps_the_sessions_own_window_and_does_not_save_it() {
+    let thread = ThreadId::from("t");
+    for (live_window, key, want) in
+        [(json!({ "contextPercent": 50 }), "contextPercent", json!(50)), (json!({ "contextTokens": 300000 }), "contextTokens", json!(300000))]
+    {
+        let mut live = json!({ "provider": "openai", "model": "gpt-5", "effort": "high" });
+        live.as_object_mut().unwrap().extend(obj(&live_window));
+        let (service, writer, _log, _dir) = rig(&windowed(live)).await;
+        let next = obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }));
+        service.set_route(&thread, &next, &super::route_service::SetRouteOptions::default()).await.expect("the write is adopted");
+        assert_eq!(writer.route(&thread).get(key), Some(&want), "{live_window}: the session keeps its window");
+        assert_eq!(saved_context(&service, "openai/gpt-5"), (json!(80), Value::Null), "{live_window}: the model's saved window stays");
+    }
+    // A carried window equal to the default is no choice of the user's: the saved one stays.
+    let (service, writer, _log, _dir) = rig(&windowed(json!({ "provider": "openai", "model": "gpt-5", "contextPercent": 20 }))).await;
+    let next = obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }));
+    service.set_route(&thread, &next, &super::route_service::SetRouteOptions::default()).await.expect("the write is adopted");
+    assert_eq!(writer.route(&thread)["contextPercent"], json!(20));
+    assert_eq!(saved_context(&service, "openai/gpt-5"), (json!(80), Value::Null));
+}
+
+#[tokio::test]
+async fn a_new_session_or_another_model_takes_that_models_saved_window() {
+    let thread = ThreadId::from("t");
+    let (service, writer, _log, _dir) = rig(&windowed(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" }))).await;
+    let other = obj(&json!({ "provider": "anthropic", "model": "claude-x" }));
+    service.set_route(&thread, &other, &super::route_service::SetRouteOptions::default()).await.expect("another model is picked");
+    assert_eq!(writer.route(&thread)["contextPercent"], json!(50), "another model takes its saved window");
+    assert_eq!(saved_context(&service, "anthropic/claude-x"), (json!(50), Value::Null));
+
+    let (service, writer, _log, _dir) = rig(&windowed(json!({ "provider": "anthropic-oauth", "model": "" }))).await;
+    service.adopt_draft(&thread, &obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }))).await.expect("a new task's pick");
+    assert_eq!(writer.route(&thread)["contextPercent"], json!(80), "a new session takes the model's saved window");
+}
+
+#[tokio::test]
+async fn an_explicit_window_is_applied_and_saved_and_an_explicit_default_clears_the_saved_one() {
+    let thread = ThreadId::from("t");
+    let (service, writer, _log, _dir) = rig(&windowed(json!({ "provider": "openai", "model": "gpt-5" }))).await;
+    let pick = |window: Value| {
+        let mut next = json!({ "provider": "openai", "model": "gpt-5" });
+        next.as_object_mut().unwrap().extend(obj(&window));
+        obj(&next)
+    };
+    service.set_route(&thread, &pick(json!({ "contextPercent": 50 })), &super::route_service::SetRouteOptions::default()).await.unwrap();
+    assert_eq!(writer.route(&thread)["contextPercent"], json!(50));
+    assert_eq!(saved_context(&service, "openai/gpt-5"), (json!(50), Value::Null), "an explicit window is saved");
+
+    service.set_route(&thread, &pick(json!({ "contextTokens": 300000 })), &super::route_service::SetRouteOptions::default()).await.unwrap();
+    assert_eq!(writer.route(&thread)["contextTokens"], json!(300000));
+    assert_eq!(saved_context(&service, "openai/gpt-5"), (Value::Null, json!(300000)), "an explicit token count is saved");
+
+    service.set_route(&thread, &pick(json!({ "contextPercent": 20 })), &super::route_service::SetRouteOptions::default()).await.unwrap();
+    assert_eq!(writer.route(&thread)["contextPercent"], json!(20));
+    assert_eq!(saved_context(&service, "openai/gpt-5"), (Value::Null, Value::Null), "an explicit default clears the saved window");
+}

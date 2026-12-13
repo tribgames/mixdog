@@ -19,6 +19,7 @@ mod hoist;
 mod hygiene;
 mod invocation;
 mod jobs;
+pub mod path_locks;
 mod psfix;
 pub(crate) mod scan;
 pub(crate) mod settle;

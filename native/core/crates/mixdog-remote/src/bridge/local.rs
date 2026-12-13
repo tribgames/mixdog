@@ -1,13 +1,16 @@
 //! The in-process dialer (SPEC R25): when the target is this PC's own core, a phone's channel is
 //! one relay connection (`ConnectionOrigin::Relay { peer_id }`) in the core's connection table,
 //! and no socket is involved. The server's own heartbeat pings it at relay level; the relay
-//! server's sweep owns a silent phone, so the bridge answers the ping while the connection lives.
+//! server's sweep owns a silent phone, so the bridge answers the ping while the connection lives,
+//! and says it is alive on its own while it reads nothing (`Upstream::keep_alive`); meanwhile the connection's writer tells it
+//! the connection's end apart from what it still holds (`Upstream::end_signal`).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_app_server_transport::relay::{RelayEndpoint, RelayOut, open_relay};
 use mixdog_app_server_transport::{AcceptedConnection, ConnectionHub};
+use tokio_util::sync::CancellationToken;
 
 use super::{DialError, Dialer, Frame, UpEvent, Upstream};
 use crate::registry::DeviceRegistry;
@@ -80,5 +83,14 @@ impl Upstream for LocalUpstream {
 
     async fn close(&mut self, _code: u16) {
         self.endpoint = None;
+    }
+
+    async fn keep_alive(&mut self) -> Result<(), DialError> {
+        self.endpoint.as_ref().ok_or(DialError)?.send_activity().await.map_err(|_| DialError)
+    }
+
+    /// The connection's writer, cancelled as soon as the connection starts closing for any reason, ahead of what it still writes.
+    fn end_signal(&self) -> Option<CancellationToken> {
+        self.endpoint.as_ref().map(|endpoint| endpoint.connection().closed())
     }
 }

@@ -1,41 +1,26 @@
 //! Real host-side implementations of the agent run loop's environment seams.
 
-pub mod accounting_scope;
 pub mod admission;
 pub mod agent_dispatch;
 pub mod agent_home_deps;
 pub mod assemble;
-pub mod builder_env;
-pub mod config_hosts;
 pub mod dispatch_sessions;
 pub mod factory;
 mod failed_turn_rewind;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_fs;
 pub mod home_directory;
-pub mod hop_bindings;
-pub mod host_info;
-pub mod isolated_processes;
-pub mod ladder_sources;
 pub mod ledger_source;
-pub mod local_models;
 pub mod manual_compaction;
 pub mod mcp_fold;
 #[cfg(test)]
 mod mixy_readers_tests;
-#[cfg(test)]
-mod model_proxy_behaviour_tests;
-pub mod model_proxy_pc;
 pub mod prewarm;
-pub mod process;
 #[cfg(test)]
 mod process_tests;
 pub mod prompt_intake;
 pub mod provider_status_reader;
-pub mod proxy_providers;
-pub mod quota_channel;
 pub mod quota_history;
-pub mod quota_usage;
 pub mod rearm;
 pub mod resume_tools;
 pub mod route_surface;
@@ -45,9 +30,12 @@ pub mod session_tools;
 pub mod tool_exposure;
 pub mod tool_surface;
 pub mod usage_stats_feed;
-pub mod vault;
 pub mod watchdog;
 pub use mixdog_agent::message_row;
+pub use mixdog_core_host_adapters::{
+    accounting_scope, builder_env, config_hosts, hop_bindings, host_info, isolated_processes, ladder_sources, local_models, model_proxy_pc, process,
+    proxy_providers, quota_channel, quota_usage, single_flight, step_judge, vault,
+};
 pub use mixdog_core_host_media::{attachment_reference, attachment_store, media};
 pub mod agent_activity;
 pub mod agent_board;
@@ -140,10 +128,8 @@ pub mod shell_jobs;
 pub mod side_question_store;
 pub mod side_requests;
 pub mod side_wiring;
-pub mod single_flight;
 pub mod skill_session;
 pub mod steer;
-pub mod step_judge;
 pub mod summary_host;
 #[cfg(test)]
 mod summary_mode_tests;

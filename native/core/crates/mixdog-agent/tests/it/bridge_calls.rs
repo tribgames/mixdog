@@ -936,6 +936,7 @@ fn callback_of(event: &RunEvent, thread: &str) -> Option<Value> {
 /// - `Stage(ApprovalWait)`: the approval card's wait; Node's card is `onToolApproval`, compared whole as `cards` and on the timeline.
 /// - `Stage(Requesting)`: Node's admission scheduler and provider adapter raise it, and the recording's scripted `send` is neither.
 /// - `ToolCallObserved`: see `callbacks[ev=onAssistantToolCallObserved]` in [`NOT_COMPARED`].
+/// - `ToolCallArgsPreview`: a started call's streaming subject, shown live only; Node's live card had no callback for it.
 /// - `TurnEffort(None)`: the turn's effort the run publishes when it starts; Node's `runtime.turnEffort` is a getter a client reads,
 ///   not a callback, and these routes carry no effort snapshot (any other value fails the replay).
 /// - `ExecutionCalls`: Node's `rememberSensitiveValues` is a store call, not a callback the recording saw; the calls are the batch's.
@@ -952,6 +953,7 @@ fn uncompared(event: &RunEvent) -> bool {
             | RunEvent::Boundary { .. }
             | RunEvent::SubmissionStarted { .. }
             | RunEvent::ToolCallObserved { .. }
+            | RunEvent::ToolCallArgsPreview { .. }
             | RunEvent::ExecutionCalls(_)
             | RunEvent::TurnEffort(None)
     )

@@ -53,6 +53,13 @@ pub trait ImageCodec: Send + Sync {
 
     /// Whether `resizeImageBuffer(bytes, format)` takes the image (`Ok`) or the decoder rejects it.
     async fn validate(&self, bytes: &[u8], format: &str) -> Result<(), CodecError>;
+
+    /// An attachment's thumbnail: a JPEG fit inside `side` pixels at `quality`, decoded only within the bounds of image
+    /// import (`mixdog_imaging::encode_attachment_thumbnail`). `Ok(None)` is a picture its headers declare beyond them,
+    /// refused before any of it was decoded. A codec that cannot bound its decode has none to give.
+    async fn thumbnail(&self, _bytes: &[u8], _side: u32, _quality: u8) -> Result<Option<Encoded>, CodecError> {
+        Err(CodecError::Environment(None))
+    }
 }
 
 /// `targetDimensions(width, height, 'anthropic')`: the box the model sees the image in and whether

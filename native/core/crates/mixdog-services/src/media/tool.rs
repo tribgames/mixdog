@@ -63,7 +63,9 @@ pub trait MediaGraph: Send + Sync {
     /// `getMediaJob(id)`.
     fn get(&self, id: &str) -> Option<Value>;
     /// `cancelMediaJob(id)`: `{ id, canceled }`.
-    fn cancel(&self, id: &str) -> Value;
+    async fn cancel(&self, id: &str) -> Value;
+    /// [`cancel`](Self::cancel) done before it returns, for a call dropped as it is canceled: nothing waits for it.
+    fn cancel_now(&self, id: &str) -> Value;
     /// `resolveMediaFile(id, { variant: 'original' }).path`.
     async fn original_path(&self, asset_id: &str) -> Option<PathBuf>;
     /// `getMediaDefault(kind)`: the lane and model last generated with for `kind`.
@@ -154,8 +156,12 @@ impl MediaGraph for StudioGraph {
         self.jobs.get(id)
     }
 
-    fn cancel(&self, id: &str) -> Value {
-        self.jobs.cancel(id)
+    async fn cancel(&self, id: &str) -> Value {
+        self.jobs.cancel(id).await
+    }
+
+    fn cancel_now(&self, id: &str) -> Value {
+        self.jobs.cancel_now(id)
     }
 
     async fn original_path(&self, asset_id: &str) -> Option<PathBuf> {
@@ -1566,7 +1572,8 @@ pub struct MediaToolService {
     poll: Duration,
 }
 
-/// The tool wrapper may drop the waiting future as soon as cancellation fires.
+/// The tool wrapper may drop the waiting future as soon as cancellation fires: the job is then canceled before the drop
+/// returns, as no task would outlive a shutdown to finish it.
 struct WaitingJob<'a> {
     graph: &'a dyn MediaGraph,
     id: &'a str,
@@ -1576,7 +1583,7 @@ struct WaitingJob<'a> {
 impl Drop for WaitingJob<'_> {
     fn drop(&mut self) {
         if self.cancel.is_cancelled() {
-            self.graph.cancel(self.id);
+            self.graph.cancel_now(self.id);
         }
     }
 }
@@ -1671,7 +1678,7 @@ impl MediaToolService {
             "generate" => self.generate(args, cwd, session_id, cancel).await,
             "price" => self.price(args, cwd, session_id).await,
             "status" => self.status(args, cwd).await,
-            "cancel" => self.cancel(args),
+            "cancel" => self.cancel(args).await,
             "jobs" => Ok(self.jobs(args)),
             "dreamina" => self.dreamina().await,
             _ => self.gallery(action, args).await,
@@ -1689,7 +1696,12 @@ impl MediaToolService {
         let waiting = WaitingJob { graph: self.graph.as_ref(), id: &job_id, cancel };
         while job.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "running" | "queued")) {
             if cancel.is_cancelled() {
-                return Err(ToolFailure::new("generation canceled"));
+                let reply = self.graph.cancel(&job_id).await;
+                std::mem::forget(waiting);
+                return Err(ToolFailure::new(match reply["error"].as_str() {
+                    Some(error) => format!("the call was canceled, but the job was not: {error}"),
+                    None => "generation canceled".to_owned(),
+                }));
             }
             if Instant::now() >= give_up_at {
                 drop(waiting);
@@ -2210,7 +2222,7 @@ impl MediaToolService {
         Ok(Value::Object(view))
     }
 
-    fn cancel(&self, args: &Value) -> Done<Value> {
+    async fn cancel(&self, args: &Value) -> Done<Value> {
         let id = clean(args.get("job"));
         if id.is_empty() {
             return Err(ToolFailure::new("cancel requires job"));
@@ -2220,7 +2232,7 @@ impl MediaToolService {
         let Some(before) = self.graph.get(&id) else {
             return Err(ToolFailure::new(format!("job \"{id}\" is not known")));
         };
-        let cancel_reply = self.graph.cancel(&id);
+        let cancel_reply = self.graph.cancel(&id).await;
         let job = self.graph.get(&id).unwrap_or_else(|| before.clone());
         let mut out = Map::new();
         if dreamina_already_submitted(&before, &cancel_reply, &job) {
@@ -2238,9 +2250,13 @@ impl MediaToolService {
             return Ok(Value::Object(out));
         }
         let canceled = cancel_reply["canceled"] == json!(true);
-        out.insert("ok".into(), json!(true));
+        let failed = cancel_reply["error"].as_str();
+        out.insert("ok".into(), json!(failed.is_none()));
         out.extend(job_view(&job, self.now()));
         out.insert("canceled".into(), json!(canceled));
+        if let Some(error) = failed {
+            out.insert("cancelError".into(), json!(format!("The job was not canceled; its status above stands: {error}")));
+        }
         Ok(Value::Object(out))
     }
 
@@ -2693,6 +2709,40 @@ mod tests {
         assert_eq!(timeout_s, 180);
         assert_eq!((job["status"].as_str(), job["waitingFor"].as_str(), job["queuedAhead"].as_u64()), (Some("queued"), Some("laneSlot"), Some(0)));
         assert_eq!(job["waitingBehind"], json!([first["id"]]), "it names the job holding the lane's slot");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_canceled_call_has_canceled_its_held_job_when_the_drop_returns() {
+        use super::super::jobs::{GeneratedMedia, GenerationRequest, MediaGenerator, ResolvedMedia};
+        /// Refuses every send for a limit that clears within the job's hold.
+        struct Refusing;
+        #[async_trait]
+        impl MediaGenerator for Refusing {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, _: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                let mut failure = MediaFailure::new("refused by the provider", "MEDIA_RATE_LIMITED");
+                failure.wait = Some(super::super::upstream::ProviderWait::For(Duration::from_secs(60)));
+                Err(failure)
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let jobs = MediaJobs::new(store.clone(), Arc::new(Refusing), Some(4));
+        let id = text(&jobs.start(&json!({ "lane": "gemini", "kind": "image", "model": "m", "prompt": "draw" })).await.unwrap(), "id");
+        let record = super::super::hold::held_path(store.renditions_dir().parent().unwrap(), &id);
+        while !record.exists() {
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+        let graph = StudioGraph { jobs: jobs.clone(), store, accounts: None, dreamina: None };
+        let stop = CancellationToken::new();
+        stop.cancel();
+        drop(WaitingJob { graph: &graph, id: &id, cancel: &stop });
+        assert!(!record.exists(), "a restart after the drop finds no record to send the job from");
     }
 
     #[test]

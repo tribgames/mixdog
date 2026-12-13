@@ -245,6 +245,10 @@ pub struct ModelSelection {
     pub only_if_empty: Option<bool>,
 }
 
+/// `PromptPart::Image::paste_id` as it is read: a positive integer, else none (the field is a client's hint, never a refusal).
+fn paste_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_u64().filter(|id| *id > 0))
+}
 /// One part of a prompt (today's `DesktopPromptContent` array form).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -289,6 +293,11 @@ pub enum PromptPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         filename: Option<String>,
+        /// The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order
+        /// either is in. Anything but a positive integer names no entry and is left out.
+        #[serde(default, deserialize_with = "paste_id", skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional, type = "number"))]
+        paste_id: Option<u64>,
     },
     #[serde(rename_all = "camelCase")]
     File {

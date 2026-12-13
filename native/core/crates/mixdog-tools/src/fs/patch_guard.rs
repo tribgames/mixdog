@@ -442,33 +442,80 @@ async fn write_back(ctx: &ToolContext, s: &Snapshot) -> Result<(), String> {
     match ctx.files.write_with_mode(lane, request, s.mode()).await {
         Ok(_) => Ok(()),
         Err(e) if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) => {
+            // The batch stopped before this delete was made: the file is still what was captured.
+            let held = ctx.files.read(ctx.io.interactive, s.path.clone(), mixdog_core_api::domain::fs::ReadRange::default()).await;
+            if held.is_ok_and(|read| Some(read.bytes.as_slice()) == s.content.as_deref()) {
+                return Ok(());
+            }
             Err("another writer created a file here after the delete; it was left as it is and the deleted bytes were not restored".to_owned())
         }
         Err(e) => Err(write_message(&e, path)),
     }
 }
 
-/// Undoes the batch through the call's file service: every snapshotted path is written back (or removed when it did not
-/// exist). Returns the `path — reason` rows of what could not be restored.
+/// What a batch did at a snapshotted path, as far as it knows.
+pub(super) enum Change {
+    /// The batch removed it, or handed it to the native engine, which may have written or removed it: the path is put
+    /// back as it was.
+    Unknown,
+    /// The batch wrote this content there through the file service.
+    Wrote(Vec<u8>),
+    /// The batch changed nothing there.
+    None,
+}
+
+/// Takes back the content the batch wrote at `s`: only while the path still holds it. A path that holds anything else
+/// has been written by another writer since, and stays. For a file the batch created, the comparison and the removal
+/// are two steps: a save that lands between them is removed.
+async fn take_back(ctx: &ToolContext, s: &Snapshot, wrote: &[u8]) -> Result<(), String> {
+    if s.existed {
+        let request = WriteRequest {
+            path: s.path.clone(),
+            content: s.content.clone().unwrap_or_default(),
+            precondition: WritePrecondition::ContentEquals(wrote.to_vec()),
+        };
+        return match ctx.files.write_with_mode(ctx.io.durability, request, s.mode()).await {
+            Ok(_) => Ok(()),
+            Err(e) if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) => Ok(()),
+            Err(e) => Err(write_message(&e, s.path.as_path())),
+        };
+    }
+    let held = ctx.files.read(ctx.io.interactive, s.path.clone(), mixdog_core_api::domain::fs::ReadRange::default()).await;
+    if !held.is_ok_and(|read| read.bytes == wrote) {
+        return Ok(());
+    }
+    match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
+        Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
+        _ => Ok(()),
+    }
+}
+
+/// Undoes the batch through the call's file service: each snapshotted path is put back as its [`Change`] allows (written
+/// back, or removed when it did not exist). Returns the `path — reason` rows of what could not be restored.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-pub(super) async fn restore(ctx: &ToolContext, snapshots: Vec<Snapshot>) -> Result<(Vec<String>, Vec<Snapshot>), ToolError> {
+pub(super) async fn restore(ctx: &ToolContext, changes: Vec<(Snapshot, Change)>) -> Result<(Vec<String>, Vec<Snapshot>), ToolError> {
     let mut errors = Vec::new();
-    for s in &snapshots {
+    let mut snapshots = Vec::with_capacity(changes.len());
+    for (s, change) in changes {
         let shown = normalize_output_path(&s.path.as_path().to_string_lossy());
         let result = if let Some(o) = &s.omitted {
             let (path, described, size, modified) = (s.path.as_path().to_path_buf(), describe_omitted(o), o.stat_size, o.modified);
             on_lane(ctx, move || omitted_issue(&path, &described, size, modified)).await?.map_or(Ok(()), Err)
-        } else if s.existed {
-            write_back(ctx, s).await
         } else {
-            match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
-                Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
-                _ => Ok(()),
+            match &change {
+                Change::None => Ok(()),
+                Change::Wrote(wrote) => take_back(ctx, &s, wrote).await,
+                Change::Unknown if s.existed => write_back(ctx, &s).await,
+                Change::Unknown => match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
+                    Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
+                    _ => Ok(()),
+                },
             }
         };
         if let Err(reason) = result {
             errors.push(format!("{shown} — {reason}"));
         }
+        snapshots.push(s);
     }
     Ok((errors, snapshots))
 }

@@ -150,8 +150,9 @@ pub(super) struct PortSink {
     pub(super) base: Mutex<Base>,
 }
 
-/// The model context ahead of the turn's latest messages: the history the turn began on, then the context its last rewrite
-/// (`replace`) or reload of the stored history restarted at.
+/// The model context ahead of the turn's latest messages: the context the run began on (the history, the input and the rows
+/// the turn committed after it on an earlier route), then the context its last rewrite (`replace`) or reload of the stored
+/// history restarted at.
 #[derive(Default)]
 pub(super) struct Base {
     /// Each row with its item.

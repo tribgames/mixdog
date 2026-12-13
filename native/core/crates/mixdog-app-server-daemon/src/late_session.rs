@@ -515,7 +515,7 @@ impl mixdog_tools::orch::skill::SkillPort for LateSkills {
         thread: &ThreadId,
         name: &str,
         cwd: &mixdog_core_api::domain::common::AbsPath,
-        by_user: bool,
+        by_user: Option<&mixdog_protocol::TurnId>,
     ) -> Result<mixdog_tools::orch::skill::SkillLookup, mixdog_tools::orch::util::PortError> {
         self.port()?.load(thread, name, cwd, by_user).await
     }
@@ -674,7 +674,7 @@ mod tests {
     }
 }
 
-/// The `git` tool's `SessionWorktrees`, bound once the session workspaces exist. The tool pool is built before the directory and `SessionWorkspaces`
+/// The `worktree` tool's `SessionWorktrees`, bound once the session workspaces exist. The tool pool is built before the directory and `SessionWorkspaces`
 /// needs the directory (its `SessionWorkspaceHost`), a true cycle; this cell is bound right after the workspaces are built and listed in
 /// `verify_bound`, so an unbound call is unreachable once the server accepts. If it ever happened, the tool answers a typed failure.
 #[derive(Default)]

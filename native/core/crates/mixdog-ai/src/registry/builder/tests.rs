@@ -26,6 +26,33 @@ async fn id_of(b: &DefaultProviderBuilder, name: &str, cfg: Value) -> String {
     b.build(name, &cfg).await.unwrap_or_else(|e| panic!("{name}: {e}")).id().to_string()
 }
 
+struct NoResize;
+
+#[async_trait::async_trait]
+impl mixdog_core_api::domain::ext::ProfiledImageResizer for NoResize {
+    async fn resize_profiled(
+        &self,
+        _: &mixdog_protocol::ThreadId,
+        _: &[u8],
+        _: &str,
+        _: mixdog_core_api::domain::ext::ImageProfile,
+    ) -> Result<Option<mixdog_core_api::domain::ext::ResizedImage>, mixdog_core_api::domain::ext::ProfiledResizeError> {
+        Ok(None)
+    }
+}
+
+/// Every Messages engine of a builder, and of the per-key and per-account builders it spawns, fits images through one
+/// refit cache: the cache key holds the limits, which are the same for all of them.
+#[tokio::test]
+async fn messages_engines_share_one_image_refit_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = builder(&dir).with_images(Arc::new(NoResize));
+    let first = b.fitter().unwrap();
+    assert!(first.shares_cache_with(&b.fitter().unwrap()));
+    let mut child = DefaultProviderBuilder::new(b.env.clone());
+    child.images = b.images.clone();
+    assert!(first.shares_cache_with(&child.fitter().unwrap()));
+}
 #[test]
 fn account_plan_meters_ignore_endpoint_settings_that_do_not_change_transport() {
     let upper = json!({"baseURL":"https://gateway.example.invalid"});

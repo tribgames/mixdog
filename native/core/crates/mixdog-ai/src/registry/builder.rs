@@ -182,9 +182,9 @@ pub struct DefaultProviderBuilder {
     /// The roster walk of every custom provider's key pool (quota strikes, session bindings).
     key_rotation: AccountRotation,
     custom_rejected_history: Arc<custom::responses::RejectedHistory>,
-    /// The resizer every Messages engine fits its images with (`prepareAnthropicImages`); none where the host has no
-    /// extension host.
-    images: Option<Arc<dyn mixdog_core_api::domain::ext::ProfiledImageResizer>>,
+    /// What every Messages engine fits its images with (`prepareAnthropicImages`): one fitter, so the engines share
+    /// one refit cache; none where the host has no extension host.
+    images: Option<crate::providers::anthropic::images::ImageFitter>,
     /// The roster walk of the account providers' sends ([`Self::bind_account_rotation`]). The host's one rotation is
     /// built after the registry (it measures through the usage service, which reads the registry), so it arrives late.
     account_rotation: Arc<std::sync::OnceLock<AccountRotation>>,
@@ -234,13 +234,12 @@ impl DefaultProviderBuilder {
 
     /// Every Messages engine this builder builds fits its images with `resizer`.
     pub fn with_images(mut self, resizer: Arc<dyn mixdog_core_api::domain::ext::ProfiledImageResizer>) -> Self {
-        self.images = Some(resizer);
+        self.images = Some(crate::providers::anthropic::images::ImageFitter::new(resizer, self.env.gzip_lane));
         self
     }
 
-    /// The resizer with the lane its images are decoded on.
     fn fitter(&self) -> Option<crate::providers::anthropic::images::ImageFitter> {
-        self.images.clone().map(|resizer| crate::providers::anthropic::images::ImageFitter::new(resizer, self.env.gzip_lane))
+        self.images.clone()
     }
 
     /// A custom provider sends through its key roster (`createCustomKeyPoolProvider`): with additional API keys the
@@ -290,7 +289,7 @@ struct CustomOwnKey {
     name: String,
     cfg: Value,
     env: BuilderEnv,
-    images: Option<Arc<dyn mixdog_core_api::domain::ext::ProfiledImageResizer>>,
+    images: Option<crate::providers::anthropic::images::ImageFitter>,
     /// The provider's own adapter: a keyless endpoint (`auth: none`) reads no key, so it is fixed already.
     keyless: Arc<dyn ProviderAdapter>,
     rejected_history: Arc<custom::responses::RejectedHistory>,
@@ -1708,7 +1707,7 @@ struct OAuthEngines {
     provider: String,
     cfg: Value,
     env: BuilderEnv,
-    images: Option<Arc<dyn mixdog_core_api::domain::ext::ProfiledImageResizer>>,
+    images: Option<crate::providers::anthropic::images::ImageFitter>,
     rotation: Arc<std::sync::OnceLock<AccountRotation>>,
     snapshots: Arc<std::sync::OnceLock<Arc<dyn crate::warmer::gate::UsageSnapshots>>>,
     /// The provider's builder's table of listed models, which each account's engine shares.

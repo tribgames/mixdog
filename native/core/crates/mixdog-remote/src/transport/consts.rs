@@ -53,7 +53,8 @@ pub const PING_MS: u64 = 2_000;
 pub const MAX_IDLE_TIMEOUT_MS: f64 = 4_000.0 + 2_000.0;
 /// Offer to channel-open.
 pub const NEGOTIATION_TIMEOUT_MS: u64 = 39_500;
-/// Data-channel backpressure marks.
+/// Data-channel backpressure marks. The low mark is the relay's bulk gate, and a direct carrier's until the carrier reports
+/// its drain bound (`path::PathDrain`, reported as the carrier opens).
 pub const BUFFER_LOW_BYTES: usize = 1024 * 1024;
 pub const BUFFER_HIGH_BYTES: usize = RELAY_LEG_QUEUE_BYTES;
 /// Room on a direct carrier that app records leave free for the control lane.
@@ -82,10 +83,24 @@ pub const FRAGMENT_BYTES: usize = (MAX_RECORD_PLAINTEXT_BYTES - LONGEST_FRAGMENT
 /// The relay's single-frame policy ceiling, both directions.
 pub const MAX_APPLICATION_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FRAGMENTS: usize = MAX_APPLICATION_MESSAGE_BYTES.div_ceil(FRAGMENT_BYTES);
-/// Process-wide serialized bytes of large messages assembling at once.
+/// Message bytes per part of a large message on a binary-record session (`split::PART_TAG`): small enough that a message
+/// overtaking a large one waits for at most one part's seal.
+pub const PART_BYTES: usize = 256 * 1024;
+pub const MAX_PARTS: usize = MAX_APPLICATION_MESSAGE_BYTES.div_ceil(PART_BYTES);
+/// Outstanding bytes past which a part of a large message waits: the other half of the window stays free for the messages that
+/// overtake it, so one of them queues behind at most this much.
+pub const LARGE_OUTSTANDING_BYTES: usize = MAX_OUTSTANDING_BYTES / 2;
+/// Serialized bytes of large messages a receiver of the PC's replies assembles at once (the PC itself assembles none of its
+/// phones' messages: `split::AssemblyPool::for_phones`).
 pub const ASSEMBLY_POOL_BYTES: usize = MAX_APPLICATION_MESSAGE_BYTES + RELAY_LEG_QUEUE_BYTES;
 /// A large message with no new fragment for this long ends its session.
 pub const ASSEMBLY_IDLE_MS: u64 = 60_000;
+/// The slowest path the product supports: the transport bench's `poor 150ms 3%` row (150 ms round trip, 3 % loss each way),
+/// whose worst measured run moved 0.05 MB/s.
+pub const SLOWEST_PATH_BYTES_PER_SEC: u64 = 50_000;
+/// A large message must arrive at least this fast, after one idle clock of slack: one part takes 5.2 s on the slowest path and
+/// earns 10.5 s, so no assembly holds the pool longer than `ASSEMBLY_IDLE_MS` plus its size at this rate (64 MiB: 46 min).
+pub const ASSEMBLY_FLOOR_BYTES_PER_SEC: u64 = SLOWEST_PATH_BYTES_PER_SEC / 2;
 /// Longest diagnostic detail text a close signal or peer report carries.
 pub const MAX_DETAIL_CHARS: usize = 200;
 

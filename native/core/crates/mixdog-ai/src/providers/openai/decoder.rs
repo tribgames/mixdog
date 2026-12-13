@@ -1268,7 +1268,9 @@ impl ResponsesDecoder {
         }
         let stop = if self.refusals.seen() {
             out.push(StreamEvent::Refusal(self.refusals.text()));
-            Some(StopReason::Refusal)
+            // A deadline that ended the response outranks the refusal: its recovery would be a request the deadline rules
+            // out. The refusal's text is still told.
+            if stop == Some(super::persistent::stop()) { stop } else { Some(StopReason::Refusal) }
         } else {
             stop
         };
@@ -1371,6 +1373,16 @@ impl ResponsesDecoder {
         let collector = self.collector();
         if self.model.is_none() {
             self.model = Some(str_of(response, "model")).filter(|m| !m.is_empty()).map(str::to_owned);
+        }
+        if reason.eq_ignore_ascii_case(super::persistent::DEADLINE_REASON) {
+            // Persistent reasoning ran out of time before its next step: the turn ends with what it produced and says so. A
+            // response that made calls ended on a step the deadline let finish: the loop runs them and says so after.
+            self.finish_turn(response, Some(super::persistent::stop()), out);
+            if self.calls_emitted.is_empty() && !out.iter().any(|e| matches!(e, StreamEvent::ReturnedCalls(calls) if !calls.is_empty())) {
+                let shown = !self.nothing_streamed() || out.iter().any(|e| matches!(e, StreamEvent::FinalContent(t) if !t.is_empty()));
+                out.insert(out.len().saturating_sub(1), super::persistent::statement(shown));
+            }
+            return Ok(());
         }
         if is_max_output_reason(&reason) {
             // `holdIncompleteBundleItems`: a truncated call of the bundle stays in flight (the compatible fold has no such step).

@@ -305,6 +305,17 @@ async fn instructions_go_after_the_input_from_gpt_6_2_on() {
         assert!(!facts.facts(model).instructions_after_input, "{model}");
     }
 }
+
+/// With no catalog row loaded, only the model the public API documents is known to take persistent reasoning.
+#[tokio::test]
+async fn only_a_model_known_to_take_persistent_reasoning_is_told_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
+    for (model, known) in [("gpt-6.3-astra", true), ("gpt-6.3-astra-2026-11-20", true), ("gpt-6.2-astra", false), ("gpt-5.4", false)] {
+        assert_eq!(facts.facts(model).persistent_reasoning, known, "{model}");
+    }
+}
+
 #[tokio::test]
 async fn the_always_enable_switch_gives_every_model_adaptive_effort() {
     let dir = tempfile::tempdir().unwrap();

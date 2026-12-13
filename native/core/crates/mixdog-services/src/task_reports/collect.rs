@@ -376,31 +376,21 @@ struct Shown {
     mime: String,
 }
 
-/// `conversationAttachments(messages)`: the attachments a conversation already shows, newest last. Only what the runtime
-/// recorded in structured fields counts: a user message's stored reference parts and attachment records, and a room speech
-/// row's stored files. Assistant and tool messages hold what a model or tool wrote and never name one.
+/// `conversationAttachments(messages)`: the handles of the attachments a conversation already shows, newest last. Only what
+/// the runtime recorded in structured fields counts: a user message's attachment records and stored reference parts, and a
+/// room speech row's stored files. Assistant and tool messages hold what a model or tool wrote and never name one.
+///
+/// The resolution rule ([`shown_attachment`] reads it): a handle is a name and the bytes shown under it. A name resolves to
+/// the bytes most recently shown under that name; only a record or part that carries the name in its own message makes it
+/// newer, so other names sharing those bytes never move it. A part that carries no name never changes what any name
+/// resolves to: in a message that names its bytes it adds nothing, and elsewhere (a row stored before records held names)
+/// it is shown under the generic name `attachment`. An id resolves to its bytes, under the newest handle that shows them.
 fn conversation_attachments(messages: &Value) -> Vec<Shown> {
+    // `String(a || b).slice(0, limit)`, `None` when neither is truthy.
+    let text = |values: [Option<&Value>; 2], limit: usize| {
+        values.into_iter().flatten().find(|v| truthy(v)).map(|v| mixdog_js::slice_utf16(&value_to_string(v), limit))
+    };
     let mut found: Vec<Shown> = Vec::new();
-    // `String(a || b || fallback).slice(0, limit)`.
-    let text = |values: [Option<&Value>; 2], fallback: &str, limit: usize| {
-        let picked = values.into_iter().flatten().find(|v| truthy(v)).map_or_else(|| fallback.to_owned(), value_to_string);
-        mixdog_js::slice_utf16(&picked, limit)
-    };
-    let mut add = |id: Option<&Value>, kind: Option<&str>, name: [Option<&Value>; 2], mime: [Option<&Value>; 2]| {
-        let id = id.filter(|v| truthy(v)).map(value_to_string).unwrap_or_default();
-        if !is_attachment_id(&id) {
-            return;
-        }
-        let kind = match kind {
-            Some("image") => "image",
-            Some("text") => "text",
-            _ => "file",
-        };
-        // A later occurrence moves the id to the end: the order is recency.
-        found.retain(|shown| shown.id != id);
-        let mime = text(mime, if kind == "image" { "image/png" } else { "application/octet-stream" }, 100);
-        found.push(Shown { id, kind, name: text(name, "attachment", 200), mime });
-    };
     for message in messages.as_array().map_or(&[][..], Vec::as_slice) {
         let meta = message.get("meta");
         let user = message.get("role").and_then(Value::as_str) == Some("user");
@@ -410,6 +400,28 @@ fn conversation_attachments(messages: &Value) -> Vec<Shown> {
         if !user && !speech {
             continue;
         }
+        // What the message shows: (id, kind, name, type), its records first.
+        let mut shown: Vec<(String, &'static str, Option<String>, Option<String>)> = Vec::new();
+        let mut show = |id: Option<&Value>, kind: Option<&str>, name: Option<String>, mime: Option<String>| {
+            let id = id.filter(|v| truthy(v)).map(value_to_string).unwrap_or_default();
+            let kind = match kind {
+                Some("image") => "image",
+                Some("text") => "text",
+                _ => "file",
+            };
+            if is_attachment_id(&id) {
+                shown.push((id, kind, name, mime));
+            }
+        };
+        let records = crate::bots::delivery::rows::normalize_attachments(meta.and_then(|m| m.get("transcript")).and_then(|t| t.get("attachments")));
+        for record in &records {
+            show(
+                record.get("id"),
+                record.get("kind").and_then(Value::as_str),
+                text([record.get("name"), None], 200),
+                text([record.get("mimeType"), None], 100),
+            );
+        }
         let content = message.get("content").and_then(Value::as_array).filter(|_| user);
         let room_parts = room.and_then(|r| r.get("parts")).and_then(Value::as_array);
         for part in content.into_iter().flatten().chain(room_parts.into_iter().flatten()) {
@@ -417,11 +429,25 @@ fn conversation_attachments(messages: &Value) -> Vec<Shown> {
             if !part.get("attachmentRef").is_some_and(truthy) || (kind == "text" && !part.get("textKind").is_some_and(truthy)) {
                 continue;
             }
-            add(part.get("attachmentRef"), Some(kind), [part.get("filename"), part.get("name")], [part.get("mimeType"), part.get("mediaType")]);
+            let (name, mime) = (text([part.get("filename"), part.get("name")], 200), text([part.get("mimeType"), part.get("mediaType")], 100));
+            show(part.get("attachmentRef"), Some(kind), name, mime);
         }
-        let records = crate::bots::delivery::rows::normalize_attachments(meta.and_then(|m| m.get("transcript")).and_then(|t| t.get("attachments")));
-        for record in &records {
-            add(record.get("id"), record.get("kind").and_then(Value::as_str), [record.get("name"), None], [record.get("mimeType"), None]);
+        let named: Vec<String> = shown.iter().filter(|(_, _, name, _)| name.is_some()).map(|(id, ..)| id.clone()).collect();
+        for (id, kind, name, mime) in shown {
+            if name.is_none() && named.contains(&id) {
+                continue;
+            }
+            let name = name.unwrap_or_else(|| "attachment".to_owned());
+            if let Some(at) = found.iter().position(|handle| handle.id == id && handle.name == name) {
+                let handle = found.remove(at);
+                found.push(handle);
+                continue;
+            }
+            // A stored text part states no type: it takes the type its bytes were shown with.
+            let mime = mime
+                .or_else(|| found.iter().rev().find(|handle| handle.id == id).map(|handle| handle.mime.clone()))
+                .unwrap_or_else(|| (if kind == "image" { "image/png" } else { "application/octet-stream" }).to_owned());
+            found.push(Shown { id, kind, name, mime });
         }
     }
     found
@@ -805,11 +831,25 @@ fn handoff_references(refs: &Value) -> Result<Vec<&str>, String> {
     Ok(list)
 }
 
-/// The attachment of `known` a reference names: by its id, or the newest of that file name (an upload the model knows
-/// only by the name its prompt showed).
+/// The handle of `known` a reference names, by id or by name, as [`conversation_attachments`]' rule resolves it.
 fn shown_attachment<'a>(known: &'a [Shown], reference: &str) -> Option<&'a Shown> {
-    if is_attachment_id(reference) { known.iter().find(|s| s.id == reference) } else { known.iter().rev().find(|s| s.name == reference) }
+    known.iter().rev().find(|s| if is_attachment_id(reference) { s.id == reference } else { s.name == reference })
 }
+/// The refusal for `reference`, which no attachment of the conversation is named and no file is (`why`, the read's
+/// refusal): where the conversation shows attachments, it names every handle of them instead of saying no file exists. The
+/// list has no cap of its own: the conversation is the caller's model context, which its window already bounds, and the
+/// one meant may be any of them (an upload stored without a name has no other handle).
+fn unshown(why: String, reference: &str, known: &[Shown]) -> String {
+    if known.is_empty() || why != format!("attachment \"{reference}\" does not exist") {
+        return why;
+    }
+    let handles: Vec<String> = known.iter().rev().map(|shown| format!("\"{}\" {}", shown.name, shown.id)).collect();
+    format!(
+        "attachment \"{reference}\" is no file and names no attachment of this conversation; pass the id of the one meant (name id, newest first): {}",
+        handles.join(", ")
+    )
+}
+
 /// The references of `refs` that [`resolve_handoff_attachments`] reads as files: those the caller's conversation
 /// (`messages`) shows no attachment for.
 pub fn handoff_paths(refs: &Value, messages: &Value) -> Vec<String> {
@@ -854,7 +894,7 @@ pub fn resolve_handoff_attachments<L: IoLane>(
                 (shown.id.clone(), shown.kind, shown.name.clone(), shown.mime.clone(), size)
             }
             None => {
-                let file = read_contained(lane, reference, options, Reach::Named(outside)).map_err(refused)?;
+                let file = read_contained(lane, reference, options, Reach::Named(outside)).map_err(|why| refused(unshown(why, reference, &known)))?;
                 let Some(typ) = file.typ else {
                     return Err(refused(format!("attachment \"{reference}\" is not an image, PDF, Office or text file")));
                 };

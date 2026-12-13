@@ -2,7 +2,7 @@
 //! file outside every registered project, minted when the phone describes the path (or opens an attachment) and redeemed
 //! by the file calls that follow. Held per paired device (the credential, so a reconnect keeps the tokens the client
 //! already has), a token names one exact path and nothing else, each lives an hour (renewed when the same file is minted
-//! again), a grant minted for a conversation ends with it, and a device holds the newest [`MAX_GRANTS`]. The tokens
+//! again, or read by the device's media stream under it), a grant minted for a conversation ends with it, and a device holds the newest [`MAX_GRANTS`]. The tokens
 //! are random; only their SHA-256 keys the table, as `selectedFileGrantKey` does.
 
 use std::collections::HashMap;
@@ -103,8 +103,8 @@ pub struct GrantStore {
     listed: std::sync::OnceLock<ListedHook>,
 }
 
-/// `selectedFileGrantKey`.
-fn key_of(token: &str) -> String {
+/// `selectedFileGrantKey`: also what names the grant a media lease was minted under.
+pub(crate) fn key_of(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -244,10 +244,29 @@ impl GrantStore {
     /// (1..=128 characters), the grant being held, alive and its conversation present, then the two path
     /// arguments, then the requested path being exactly the granted file.
     pub async fn redeem(&self, credential: &str, connection: u64, token: &str, project_path: &str, rel_path: &str) -> WsResult<Granted> {
+        self.redeem_in(&|| Some(self.table(credential, connection)), token, project_path, rel_path, false).await
+    }
+
+    /// [`Self::redeem`] against the paired device's own table, whichever connection (or none) the device has now: what a lease
+    /// minted under the grant asks again while the device streams it, across its reconnections. An unpaired device has no table.
+    /// A grant redeemed this way is in use by its device's stream, so its hour starts again, as the lease's does.
+    pub async fn redeem_for_device(&self, credential: &str, token: &str, project_path: &str, rel_path: &str) -> WsResult<Granted> {
+        let table = || self.devices.lock().expect("grants").get(credential).cloned();
+        self.redeem_in(&table, token, project_path, rel_path, true).await
+    }
+
+    async fn redeem_in(
+        &self,
+        table: &(dyn Fn() -> Option<Arc<Table>> + Sync),
+        token: &str,
+        project_path: &str,
+        rel_path: &str,
+        renew: bool,
+    ) -> WsResult<Granted> {
         let token = required(token, "file access token", 128)?;
         let key = key_of(&token);
         let session_id = {
-            let grants = self.table(credential, connection);
+            let grants = table().ok_or_else(|| WsError::new(Reason::GrantUnavailable, UNAVAILABLE))?;
             let grants = grants.lock().expect("grants");
             grants.iter().find(|(held, _)| *held == key).map(|(_, grant)| grant.session_id.clone())
         };
@@ -257,7 +276,7 @@ impl GrantStore {
         };
         let now = self.clock.now();
         let granted = {
-            let table = self.table(credential, connection);
+            let table = table().ok_or_else(|| WsError::new(Reason::GrantUnavailable, UNAVAILABLE))?;
             let mut grants = table.lock().expect("grants");
             let at = grants.iter().position(|(held, _)| *held == key);
             let live = at.is_some_and(|at| grants[at].1.expires_at > now && !gone);
@@ -275,6 +294,14 @@ impl GrantStore {
         let requested = lexical(&base.join(rel));
         if !same_path(&granted, &requested) {
             return Err(WsError::new(Reason::GrantMismatch, MISMATCH));
+        }
+        if renew && let Some(table) = table() {
+            let mut grants = table.lock().expect("grants");
+            if let Some(at) = grants.iter().position(|(held, grant)| *held == key && grant.expires_at > now) {
+                let (key, mut grant) = grants.remove(at);
+                grant.expires_at = now + GRANT_TTL;
+                grants.push((key, grant));
+            }
         }
         let root = granted.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = granted.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -495,6 +522,30 @@ mod tests {
             assert_eq!(redeem(a.clone(), dir.clone(), "a.txt").await.unwrap_err().reason.code(), GRANT_UNAVAILABLE_CODE);
         }
         assert_ne!(store.mint("dev", 1, &base.join("a.txt"), "").await.unwrap(), a, "an expired grant is not reused");
+    }
+
+    /// A device's stream reading under a grant renews it, as its lease is renewed: playback in use outlives the hour. A read of
+    /// another path renews nothing, a grant unread for an hour still ends, and one whose conversation is gone ends at once.
+    #[tokio::test]
+    async fn a_grant_read_by_its_devices_stream_outlives_its_hour_and_one_unread_or_gone_ends() {
+        let (clock, catalog, store, base, dir) = selected_file_fixture();
+        let a = store.mint("dev", 1, &base.join("a.txt"), "s1").await.unwrap();
+        for _ in 0..3 {
+            clock.1.fetch_add(59 * 60_000, Ordering::SeqCst);
+            assert!(store.redeem_for_device("dev", &a, &dir, "a.txt").await.is_ok(), "read within an hour of the last read");
+        }
+        assert!(store.redeem_for_device("other", &a, &dir, "a.txt").await.is_err(), "another device");
+        clock.1.fetch_add(59 * 60_000, Ordering::SeqCst);
+        assert_eq!(store.redeem_for_device("dev", &a, &dir, "b.txt").await.unwrap_err().reason, Reason::GrantMismatch);
+        clock.1.fetch_add(2 * 60_000, Ordering::SeqCst);
+        assert_eq!(store.redeem_for_device("dev", &a, &dir, "a.txt").await.unwrap_err().reason.code(), GRANT_UNAVAILABLE_CODE, "an hour unread");
+
+        let b = store.mint("dev", 1, &base.join("b.txt"), "s2").await.unwrap();
+        clock.1.fetch_add(59 * 60_000, Ordering::SeqCst);
+        assert!(store.redeem_for_device("dev", &b, &dir, "b.txt").await.is_ok());
+        mixdog_core_api::state::CatalogObserver::published(&store, &["s2"]);
+        catalog.0.lock().unwrap().insert("s2".to_owned());
+        assert_eq!(store.redeem_for_device("dev", &b, &dir, "b.txt").await.unwrap_err().reason.code(), GRANT_UNAVAILABLE_CODE, "its conversation is gone");
     }
 
     #[tokio::test]

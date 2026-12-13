@@ -453,7 +453,7 @@ fn page_rows(filtered: Vec<Row>, plan: &SearchPlan) -> Vec<Row> {
 /// Largest recall text handed to a model.
 pub fn recall_output_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| mixdog_tools::github::positive_env_int(std::env::var("MIXDOG_RECALL_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
+        std::sync::LazyLock::new(|| mixdog_tools::env_int::positive_env_int(std::env::var("MIXDOG_RECALL_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
     *MAX
 }
 impl Recall {

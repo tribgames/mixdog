@@ -4,7 +4,9 @@
 use super::pipeline::Attempt;
 use super::pipeline::Failure;
 
-pub const DEFAULT_FETCH_MAX_LENGTH: u64 = 50_000;
+/// Below the longest answer that reaches the model whole ([`crate::fs::RESULT_INLINE_MAX`]) by the room the URL, title,
+/// range and continuation lines take, so a default window is not left as a preview.
+pub const DEFAULT_FETCH_MAX_LENGTH: u64 = 48_000;
 
 /// A page window.
 #[derive(Clone, Debug)]

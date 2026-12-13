@@ -42,6 +42,8 @@ pub(super) const MEDIA_PRICE_TIMEOUT: &str = "MEDIA_PRICE_TIMEOUT";
 pub(super) const JOB_ID_OPTION: &str = "__mixdogJobId";
 /// Internal option carrying a persisted [`DreaminaSubmission`] to resume after an app restart.
 pub(super) const RESUME_OPTION: &str = "__mixdogDreaminaResume";
+/// Internal option carrying who pays for the job ([`Dreamina::payer`] when it was submitted): a run is charged to no other.
+pub(super) const PAYER_OPTION: &str = "__mixdogDreaminaPayer";
 /// Shared cap on error text surfaced from Dreamina CLI replies and job snapshots.
 pub(super) const MAX_ERROR_CHARS: usize = 500;
 const CLI_NAME: &str = "dreamina-canvas";
@@ -138,6 +140,7 @@ const FOLLOWERS: usize = 2;
 
 const NOT_INSTALLED: &str = "The Dreamina CLI (dreamina-canvas) is not installed.";
 const NOT_CONNECTED: &str = "Dreamina is not connected. Connect it in Extensions → Connectors.";
+const PAYER_SWITCHED: &str = "The Dreamina account or space chosen in Mixdog changed after this job was started, so it was not charged to the one chosen now. Nothing was spent. Start it again to run it there.";
 const SIGN_IN_AGAIN: &str = "Dreamina needs you to sign in again. Reconnect it in Extensions → Connectors.";
 /// Why a charged run being followed waits: Dreamina answers about it only once the user signs in again.
 const SIGN_IN_TO_COLLECT: &str = "Dreamina needs you to sign in again before it hands over this charged generation. Reconnect it in Extensions → Connectors; Mixdog keeps asking and collects the result once you have.";
@@ -1249,6 +1252,11 @@ fn payer_of(space: &CliReply, account: &Value) -> Option<Payer> {
     })
 }
 
+/// Who pays for runs as the connection names it: the account and the space chosen in Mixdog; empty while not connected.
+fn payer_key(saved: &Saved) -> String {
+    if saved.connected { format!("{}\n{}", saved.account_key, saved.space) } else { String::new() }
+}
+
 /// How the user knows a space: a team by its name and id, the personal space by an empty id.
 fn space_label(team: &str, name: &str) -> String {
     match (team, name) {
@@ -1405,7 +1413,7 @@ pub struct DreaminaRequest<'a> {
     pub options: &'a Value,
     pub references: Vec<ImageReference>,
     /// Video and audio clips: a rework's source, or references a generation follows.
-    pub clips: &'a [MediaClip],
+    pub clips: Vec<MediaClip>,
     pub cancel: &'a CancellationToken,
     pub progress: &'a (dyn Fn(f64) + Send + Sync),
 }
@@ -1417,8 +1425,34 @@ fn counts_of(images: usize, clips: &[MediaClip]) -> Counts {
 
 impl DreaminaRequest<'_> {
     fn counts(&self) -> Counts {
-        counts_of(self.references.len(), self.clips)
+        counts_of(self.references.len(), &self.clips)
     }
+}
+
+/// A run Dreamina accepted and that is journaled, with what following it to its end needs: none of what it uploaded.
+enum Accepted {
+    Node(NodeRun),
+    Single(SingleRun),
+    Batch { submission: DreaminaSubmission, persist_key: String },
+}
+
+/// A generation's node run.
+struct NodeRun {
+    submission: DreaminaSubmission,
+    persist_key: String,
+    managed: bool,
+    cut_out: bool,
+    limit: i64,
+    total: i64,
+}
+
+/// A rework or a promotion: one run whose result is downloaded, charged on `charge_node` when it names one.
+struct SingleRun {
+    submission: DreaminaSubmission,
+    persist_key: String,
+    managed: bool,
+    credits: Option<i64>,
+    charge_node: Option<String>,
 }
 
 /// What a generation's price depends on for one account: everything but its wording and the content of its
@@ -2448,7 +2482,11 @@ impl Dreamina {
         let (dir, key) = (self.media_dir(), key.to_owned());
         let value = serde_json::to_value(submission)
             .map_err(|error| MediaFailure::new(bound_message(format!("Could not record Dreamina recovery state: {error}")), "MEDIA_STORAGE_ERROR"))?;
+        let batch = submission.kind == "batch";
         on_disk(self.io, move |_| {
+            if batch {
+                super::jobs::hide_batch_job(&dir, &key)?;
+            }
             mutate_submissions(&dir, |map| {
                 map.insert(key, value);
                 true
@@ -2489,6 +2527,11 @@ impl Dreamina {
 
     async fn call(&self, args: &[&str]) -> CliReply {
         self.cli.run(args.iter().map(|text| (*text).to_owned()).collect(), DEFAULT_PROCESS_TIMEOUT, None).await
+    }
+
+    /// Who pays for a run started now: the account and space chosen in Mixdog, bound to a job when it is submitted.
+    pub(super) async fn payer(&self) -> String {
+        payer_key(&self.saved().await)
     }
 
     async fn saved(&self) -> Saved {
@@ -3474,25 +3517,51 @@ impl Dreamina {
     /// Generates one image or video and takes its node off the canvas once the result is read. A
     /// generation that may still finish (canceled or not followed to its end) keeps its node, so the
     /// result stays on the Dreamina canvas.
-    pub async fn generate(self: &Arc<Self>, request: DreaminaRequest<'_>) -> Result<GeneratedMedia, MediaFailure> {
+    pub async fn generate(self: &Arc<Self>, mut request: DreaminaRequest<'_>) -> Result<GeneratedMedia, MediaFailure> {
         self.ensure_scratch_swept().await;
         let saved = self.saved().await;
         let work = ScratchGuard::new(&self.scratch, self.io);
         // A space switch waits for no run: it is refused while this one holds the gate.
         let _running = Released::new(self.runs.read().await, &self.cli.released);
+        let switched = match request.options.get(PAYER_OPTION).and_then(Value::as_str) {
+            Some(bound) => bound != payer_key(&self.saved().await),
+            None => false,
+        };
         let outcome = if let Some(submission) = request.options.get(RESUME_OPTION).and_then(|v| serde_json::from_value::<DreaminaSubmission>(v.clone()).ok()) {
             self.resume_submission(&request, submission, &saved, work.path()).await
-        } else if !saved.connected {
-            Err(MediaFailure::new(NOT_CONNECTED, "MEDIA_LANE_UNAUTHENTICATED"))
-        } else if let Err(failure) = self.check_payer().await {
-            Err(failure)
-        } else if is_edit(request.model) {
-            self.run_edit(&request, saved.credit_limit, work.path()).await
         } else {
-            self.run_node(&request, &saved.account_key, saved.credit_limit, work.path()).await
+            let accepted = if !saved.connected {
+                Err(MediaFailure::new(NOT_CONNECTED, "MEDIA_LANE_UNAUTHENTICATED"))
+            } else if switched {
+                Err(MediaFailure::new(PAYER_SWITCHED, "MEDIA_PAYER_CHANGED"))
+            } else if let Err(failure) = self.check_payer().await {
+                Err(failure)
+            } else if is_edit(request.model) {
+                self.run_edit(&request, saved.credit_limit, work.path()).await
+            } else {
+                self.run_node(&request, &saved.account_key, saved.credit_limit, work.path()).await
+            };
+            match accepted {
+                Ok(accepted) => {
+                    // A run may be followed for days: what it uploaded is not kept that long.
+                    request.references = Vec::new();
+                    request.clips = Vec::new();
+                    self.follow_accepted(accepted, &request, work.path()).await
+                }
+                Err(failure) => Err(failure),
+            }
         };
         work.cleanup().await;
         outcome
+    }
+
+    /// Follows an accepted run to its end and hands back what it made.
+    async fn follow_accepted(self: &Arc<Self>, accepted: Accepted, request: &DreaminaRequest<'_>, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
+        match accepted {
+            Accepted::Node(run) => self.follow_node(run, request, work).await,
+            Accepted::Single(run) => self.follow_single(run, request, work).await,
+            Accepted::Batch { mut submission, persist_key } => self.follow_batch(&mut submission, request, work, &persist_key).await,
+        }
     }
 
     /// Picks up a paid submission persisted before a restart: continues observing and downloads its result,
@@ -3606,9 +3675,9 @@ impl Dreamina {
     /// the rework on that node with the credit limit as the approved ceiling, follows it, downloads what it
     /// made and takes both nodes off the canvas. Dreamina names no price for a rework before it runs; the
     /// ceiling is what bounds it. A draft's promotion works on the draft's own node instead.
-    async fn run_edit(self: &Arc<Self>, request: &DreaminaRequest<'_>, limit: i64, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
+    async fn run_edit(self: &Arc<Self>, request: &DreaminaRequest<'_>, limit: i64, work: &Path) -> Result<Accepted, MediaFailure> {
         if request.model == EDIT_PROMOTE {
-            return self.run_promotion(request, limit, work).await;
+            return self.run_promotion(request, limit).await;
         }
         let edit = EDITS
             .iter()
@@ -3621,7 +3690,7 @@ impl Dreamina {
         let flags = rework_flags(edit, offer, request.options).map_err(|message| MediaFailure::new(message, "MEDIA_OPTION_UNSUPPORTED"))?;
         match edit.model {
             EDIT_VIDEO_EDIT => {
-                let [clip] = request.clips else {
+                let [clip] = request.clips.as_slice() else {
                     return Err(MediaFailure::new(
                         "A video edit works on exactly one video; give the pictures it names as references.",
                         "MEDIA_TOO_MANY_REFERENCES",
@@ -3642,7 +3711,7 @@ impl Dreamina {
                 return self.rework(edit, &Source::Clip(clip), flags, &request.references, request, limit, work).await;
             }
             EDIT_TRANSLATE => {
-                let ([clip], []) = (request.clips, request.references.as_slice()) else {
+                let ([clip], []) = (request.clips.as_slice(), request.references.as_slice()) else {
                     return Err(MediaFailure::new("A translation works on exactly one video.", "MEDIA_TOO_MANY_REFERENCES"));
                 };
                 if clip.kind != "video" {
@@ -3683,8 +3752,8 @@ impl Dreamina {
         request: &DreaminaRequest<'_>,
         limit: i64,
         work: &Path,
-    ) -> Result<GeneratedMedia, MediaFailure> {
-        let (cancel, progress) = (request.cancel, request.progress);
+    ) -> Result<Accepted, MediaFailure> {
+        let cancel = request.cancel;
         let node = node_id();
         let at = node.as_str();
         let title = source_title(request.prompt);
@@ -3767,13 +3836,22 @@ impl Dreamina {
         submission.output_node_id = output.clone();
         submission.credits = credits;
         let _ = self.record_submission(persist_key, &submission).await;
-        let finished = match self.observe(persist_key, &submit, &project, cancel, progress).await {
+        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: output }))
+    }
+
+    /// Follows a rework or a promotion to its end and downloads what it made; both its nodes come off the canvas once
+    /// its job has saved it.
+    async fn follow_single(self: &Arc<Self>, run: SingleRun, request: &DreaminaRequest<'_>, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
+        let SingleRun { submission, persist_key, managed, credits, charge_node } = run;
+        let persist_key = persist_key.as_str();
+        let (submit, project) = (submission.submit_id.as_str(), submission.project_id.as_str());
+        let finished = match self.observe(persist_key, submit, project, request.cancel, request.progress).await {
             Ok(finished) => finished,
             Err(failure) => {
                 if !managed {
                     self.forget_submission(persist_key).await;
                 }
-                return Err(if cancel.is_cancelled() { already_submitted_at(&submission) } else { post_submit_failure(&submission, failure) });
+                return Err(if request.cancel.is_cancelled() { already_submitted_at(&submission) } else { post_submit_failure(&submission, failure) });
             }
         };
         let resources = match succeeded(&finished) {
@@ -3787,7 +3865,7 @@ impl Dreamina {
             }
         };
         // A result that could not be downloaded stays on the canvas, to be taken from the Dreamina site.
-        let mut outputs = match self.download_all(&project, &resources, duration_seconds, work).await {
+        let mut outputs = match self.download_all(project, &resources, submission.duration_seconds, work).await {
             Ok(outputs) => outputs,
             Err(failure) => {
                 if !managed {
@@ -3796,8 +3874,8 @@ impl Dreamina {
                 return Err(post_submit_failure(&submission, failure));
             }
         };
-        if let Some(output) = &output {
-            self.record_charges(&project, output, &resources, &mut outputs).await;
+        if let Some(node) = &charge_node {
+            self.record_charges(project, node, &resources, &mut outputs).await;
         }
         let cleanup_nodes = cleanup_nodes_for(&submission, false);
         if managed {
@@ -3825,7 +3903,7 @@ impl Dreamina {
         request: &DreaminaRequest<'_>,
         limit: i64,
         work: &Path,
-    ) -> Result<GeneratedMedia, MediaFailure> {
+    ) -> Result<Accepted, MediaFailure> {
         let cancel = request.cancel;
         let nodes: Vec<String> = sources.iter().map(|_| node_id()).collect();
         let title = source_title(request.prompt);
@@ -3942,7 +4020,7 @@ impl Dreamina {
             return Err(MediaFailure { message: bound_message(format!("Dreamina refused every item: {}", failed_items(&submission.items))), ..first });
         }
         let _ = self.record_submission(&persist_key, &submission).await;
-        self.follow_batch(&mut submission, request, work, &persist_key).await
+        Ok(Accepted::Batch { submission, persist_key })
     }
 
     /// Follows every run of a batch not yet collected, each on its own, and hands back what each made marked with
@@ -4186,8 +4264,8 @@ impl Dreamina {
     /// Renders a draft in full: the draft's node, kept on the canvas when it was made, is promoted to the
     /// chosen resolution with the credit limit as the approved ceiling. The draft stays, to be promoted
     /// again; the final video's node is taken off once it is read.
-    async fn run_promotion(self: &Arc<Self>, request: &DreaminaRequest<'_>, limit: i64, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
-        let [clip] = request.clips else {
+    async fn run_promotion(self: &Arc<Self>, request: &DreaminaRequest<'_>, limit: i64) -> Result<Accepted, MediaFailure> {
+        let [clip] = request.clips.as_slice() else {
             return Err(MediaFailure::new("A promotion takes exactly one draft video.", "MEDIA_TOO_MANY_REFERENCES"));
         };
         let draft = clip
@@ -4256,47 +4334,10 @@ impl Dreamina {
         }
         let credits = data["authorizedCredits"].as_i64().or_else(|| data["totalMaxCredits"].as_i64());
         let output = data["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-        submission.output_node_id = output.clone();
+        submission.output_node_id = output;
         submission.credits = credits;
         let _ = self.record_submission(persist_key, &submission).await;
-        let finished = match self.observe(persist_key, &submit, project, request.cancel, request.progress).await {
-            Ok(finished) => finished,
-            Err(failure) => {
-                if !managed {
-                    self.forget_submission(persist_key).await;
-                }
-                return Err(if request.cancel.is_cancelled() { already_submitted_at(&submission) } else { post_submit_failure(&submission, failure) });
-            }
-        };
-        let resources = match succeeded(&finished) {
-            Ok(resources) => resources,
-            Err(failure) => {
-                for (project, node) in cleanup_nodes_for(&submission, false) {
-                    self.discard(&project, &node).await;
-                }
-                self.forget_submission(persist_key).await;
-                return Err(failure);
-            }
-        };
-        let outputs = match self.download_all(project, &resources, duration_seconds, work).await {
-            Ok(outputs) => outputs,
-            Err(failure) => {
-                if !managed {
-                    self.forget_submission(persist_key).await;
-                }
-                return Err(post_submit_failure(&submission, failure));
-            }
-        };
-        let cleanup_nodes = cleanup_nodes_for(&submission, false);
-        if managed {
-            register_pending_cleanup(persist_key, self.clone(), cleanup_nodes);
-        } else {
-            for (project, node) in cleanup_nodes {
-                self.discard(&project, &node).await;
-            }
-            self.forget_submission(persist_key).await;
-        }
-        Ok(GeneratedMedia { outputs, revised_prompt: None, usage: None, credits, warning: None })
+        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: None }))
     }
 
     /// Credits one generation of the request would cost: the price Dreamina last named for the same
@@ -4402,7 +4443,8 @@ impl Dreamina {
             let node_ref = node.clone();
             async move {
                 self.check_payer().await?;
-                let request = DreaminaRequest { kind, model, prompt, options, references: Vec::new(), clips: &[], cancel: &cancel, progress: &|_: f64| {} };
+                let request =
+                    DreaminaRequest { kind, model, prompt, options, references: Vec::new(), clips: Vec::new(), cancel: &cancel, progress: &|_: f64| {} };
                 let project = self.placed_with(&node_ref, &request, mode, flags, &work_path, PlaceOptions::preview(), Some(&placed_project)).await?;
                 let quoted = self.quote(&project, &node_ref, &cancel, PRICE_STEP_TIMEOUT).await;
                 *held(&placed_project) = None;
@@ -4616,7 +4658,7 @@ impl Dreamina {
         reply.data()["totalMaxCredits"].as_i64().ok_or_else(|| MediaFailure::new("Dreamina gave no price for the generation.", "MEDIA_UPSTREAM_FAILED"))
     }
 
-    async fn run_node(self: &Arc<Self>, request: &DreaminaRequest<'_>, account_key: &str, limit: i64, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
+    async fn run_node(self: &Arc<Self>, request: &DreaminaRequest<'_>, account_key: &str, limit: i64, work: &Path) -> Result<Accepted, MediaFailure> {
         let counts = request.counts();
         let (mode, flags) = self.plan(request.kind, request.model, counts, request.options).await?;
         let key = price_key(account_key, request.kind, request.model, &mode, &flags, counts, request.prompt);
@@ -4664,7 +4706,18 @@ impl Dreamina {
         let duration_seconds = (request.kind != "image").then(|| request.options["duration"].as_f64()).flatten();
         let managed = request.options.get(JOB_ID_OPTION).and_then(Value::as_str).is_some_and(|id| !id.is_empty());
         let persist_key = request.options.get(JOB_ID_OPTION).and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(&submit);
-        let mut submission = DreaminaSubmission {
+        let background_made = request.kind == "image" && request.options["background"] == "transparent" && !cut_out;
+        // Releases that do not know `backgroundMade` read a stopped first cutout as none owed, and submit none on recovery.
+        let stopped_cutout = CutoutSubmission {
+            index: 0,
+            submit_id: String::new(),
+            project_id: String::new(),
+            node_id: String::new(),
+            output_node_id: None,
+            credits: None,
+            failed: true,
+        };
+        let submission = DreaminaSubmission {
             kind: "node".to_owned(),
             submit_id: submit.clone(),
             project_id: project.clone(),
@@ -4673,9 +4726,9 @@ impl Dreamina {
             credits: Some(total),
             duration_seconds,
             canvas_url: self.saved().await.canvas_url,
-            cutouts: Vec::new(),
+            cutouts: if background_made { vec![stopped_cutout] } else { Vec::new() },
             handover: None,
-            background_made: request.kind == "image" && request.options["background"] == "transparent" && !cut_out,
+            background_made,
             items: Vec::new(),
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
@@ -4702,6 +4755,15 @@ impl Dreamina {
             self.discard(&project, &node).await;
             return Err(refused);
         }
+        Ok(Accepted::Node(NodeRun { submission, persist_key: persist_key.to_owned(), managed, cut_out, limit, total }))
+    }
+
+    /// Follows a generation's node run to its end, downloads what it made and cuts out the pictures it owes a cutout.
+    async fn follow_node(self: &Arc<Self>, run: NodeRun, request: &DreaminaRequest<'_>, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
+        let NodeRun { mut submission, persist_key, managed, cut_out, limit, total } = run;
+        let persist_key = persist_key.as_str();
+        let (submit, project, node) = (submission.submit_id.clone(), submission.project_id.clone(), submission.node_id.clone());
+        let duration_seconds = submission.duration_seconds;
         let operation = match self.observe(persist_key, &submit, &project, request.cancel, request.progress).await {
             Ok(operation) => operation,
             Err(failure) => {

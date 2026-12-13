@@ -74,7 +74,7 @@ fn tool_category(normalized: &str) -> &'static str {
         "recall" | "recall_memory" | "search_memories" | "remember" | "save_memory" | "update_memory" | "memory" => "Memory",
         "explore" => "Explore",
         "apply_patch" | "edit" | "strreplace" | "str_replace" | "str_replace_editor" | "search_replace" => "Patch",
-        "git" | "git_stage" | "github" => "Git",
+        "git" | "git_stage" | "worktree" | "github" => "Git",
         "bash" | "shell" | "shell_command" | "bash_session" | "job_wait" => "Shell",
         "task" => "Task",
         "agent" | "bridge" => "Agent",
@@ -666,8 +666,9 @@ fn git_stage_unit(a: &Value) -> WorkUnit {
     )
 }
 
+/// The `worktree` tool names its operation in `action`; the old git tool's worktree action named it in `worktree_action`.
 fn git_worktree_unit(a: &Value) -> WorkUnit {
-    let listing = picked_lower(a, &["worktree_action"]) == "list";
+    let listing = picked_lower(a, &["worktree_action", "action"]) == "list";
     unit_descriptor("Git", &UnitOverrides { active: "Managing", done: "Managed", noun: "worktree", effect: !listing, ..UnitOverrides::default() })
 }
 
@@ -795,6 +796,7 @@ fn tool_unit(normalized: &str, a: &Value) -> Option<WorkUnit> {
         "github" => github_unit(a),
         // Preserve the staging work unit when rendering historical transcripts.
         "git_stage" => git_stage_unit(a),
+        "worktree" => git_worktree_unit(a),
         "agent" | "bridge" => agent_unit(a),
         "task" => task_unit(a),
         "skill" | "skill_execute" | "skill_view" | "skills_list" | "use_skill" => skill_unit(a),
@@ -891,5 +893,19 @@ mod tests {
         assert_eq!(work("tidy", json!({ "action": "fix", "apply": true }))["effect"], true);
         assert_eq!(work("office", json!({ "action": "rollback" }))["active"], "Rolling back");
         assert_eq!(work("mcp__playwright__click", json!({ "name": "go" }))["noun"], "Playwright tool");
+    }
+
+    #[test]
+    fn worktree_operations_are_one_git_unit_old_rows_and_new_tool_alike() {
+        let managed =
+            json!({ "category": "Git", "active": "Managing", "done": "Managed", "noun": "worktree", "pluralNoun": "worktrees", "count": 1, "effect": true });
+        assert_eq!(work("git", json!({ "action": "worktree", "worktree_action": "enter" })), managed);
+        assert_eq!(work("worktree", json!({ "action": "snapshot" })), managed);
+        assert_eq!(work("worktree", json!({ "worktree_action": "merge" })), managed);
+        assert_eq!(work("git", json!({ "action": "worktree", "worktree_action": "list" }))["effect"], false);
+        assert_eq!(work("worktree", json!({ "action": "list" }))["effect"], false);
+        assert_eq!(classify_tool_category("worktree", &json!({})), "Git");
+        assert_eq!(work("git", json!({ "action": "stage", "change_ids": ["a", "b"] }))["done"], "Staged");
+        assert_eq!(work("git_stage", json!({}))["noun"], "change");
     }
 }

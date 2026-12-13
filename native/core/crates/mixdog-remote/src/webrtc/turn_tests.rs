@@ -884,7 +884,7 @@ impl Rig {
             CarrierEvent::Message { data, .. } => self.seen.at_desktop.push(data.to_vec()),
             CarrierEvent::Failed(fault) => self.seen.failed = Some(fault.to_string()),
             CarrierEvent::Connected { .. } => self.seen.connected = true,
-            CarrierEvent::Sent { .. } | CarrierEvent::Buffered { .. } => {}
+            CarrierEvent::Sent { .. } | CarrierEvent::Buffered { .. } | CarrierEvent::PairRtt { .. } | CarrierEvent::Window { .. } => {}
         }
     }
 

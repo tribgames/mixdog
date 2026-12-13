@@ -636,6 +636,12 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// The action kind this call performs outside the machine where a bot acts or a run owns the session (a schedule, a
+    /// webhook, a room), the only sessions the policy judges it in; an interactive coding session's call stays unclassified.
+    fn bot_outbound_kind(&self, _args: &JsonValue) -> Option<ActionKind> {
+        None
+    }
+
     /// Set by a tool that is only the name of another tool's call (the bridge's `call_tool`): the
     /// loop replaces such a call by its target before anything judges it, so every layer sees the
     /// target itself (Node `resolveExecutionToolCalls`).

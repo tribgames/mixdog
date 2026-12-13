@@ -13,9 +13,11 @@
 //! permanent delete; a `block` and a hook `deny` still deny.
 //!
 //! Whether a call is outbound is the tool's own typed answer
-//! (`Tool::outbound_kind`), passed in as [`GateCall::kind`].
+//! (`Tool::outbound_kind`, and where a bot acts or a run owns the session
+//! `Tool::bot_outbound_kind`: [`judged_kind`]), passed in as [`GateCall::kind`].
 
 use mixdog_core_api::domain::approval::ActionKind;
+use mixdog_core_api::domain::tool::Tool;
 use mixdog_protocol::ApprovalRemember;
 use serde_json::Value;
 
@@ -88,6 +90,14 @@ pub enum HookAction {
     Deny,
     Ask,
     Rewrite,
+}
+
+/// The kind `tool`'s call with `args` is judged by in the session of `facts`: the tool's own classification, and where a bot
+/// acts or a run owns the session (a schedule, a webhook, a room), the one it makes for those sessions alone
+/// (`Tool::bot_outbound_kind`). An interactive coding session judges a call by the first only, as it always has.
+pub fn judged_kind(facts: &SessionFacts, tool: &dyn Tool, args: &Value) -> Option<ActionKind> {
+    let bot_or_run = facts.acting_bot.is_some() || facts.run.is_some();
+    tool.outbound_kind(args).or_else(|| bot_or_run.then(|| tool.bot_outbound_kind(args)).flatten())
 }
 
 pub struct GateCall<'a> {

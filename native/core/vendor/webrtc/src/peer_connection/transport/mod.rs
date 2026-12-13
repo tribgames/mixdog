@@ -224,6 +224,10 @@ pub trait SctpTransport: crate::sealed::Sealed + Send + Sync + 'static {
     /// `None` until the association reaches the connected state, at which point it is the smaller
     /// of the negotiated inbound and outbound stream counts.
     async fn max_channels(&self) -> Result<Option<u16>>;
+
+    /// mixdog: the association's counters and its sender's congestion state; `None` before the
+    /// association exists. Not part of the W3C interface.
+    async fn association_stats(&self) -> Result<Option<(rtc::sctp::AssociationStats, rtc::sctp::Congestion)>>;
 }
 
 /// The DTLS transport over which RTP, RTCP and SCTP are sent and received.
@@ -404,6 +408,14 @@ impl SctpTransport for SctpTransportImpl {
             .sctp()
             .ok_or(Error::ErrSCTPTransportNotExisted)?
             .max_channels())
+    }
+
+    async fn association_stats(&self) -> Result<Option<(rtc::sctp::AssociationStats, rtc::sctp::Congestion)>> {
+        let peer_connection = self.inner.core.lock().await;
+        Ok(peer_connection
+            .sctp()
+            .ok_or(Error::ErrSCTPTransportNotExisted)?
+            .association_stats())
     }
 }
 

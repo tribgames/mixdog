@@ -29,6 +29,9 @@ pub fn append_stderr_tail(message: &str, tail: &str) -> String {
 pub type IncomingRx = mpsc::UnboundedReceiver<Incoming>;
 pub type IncomingTx = mpsc::UnboundedSender<Incoming>;
 
+/// A hold on secrets a request in flight may see echoed ([`Authorizer::hold_secrets`]).
+pub type SecretHold = Box<dyn Send + Sync>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
     /// Node's `ErrnoException` for a failed spawn: `spawn <command> <code>`.
@@ -108,6 +111,20 @@ pub trait Authorizer: Send + Sync {
     async fn token_as(&self) -> Result<Option<(u64, Option<String>)>, TransportError> {
         Ok(Some((self.sign_in(), self.token().await?)))
     }
+
+    /// The tokens an answer may echo now: the current ones, and every one current while a [`hold_secrets`] still held
+    /// was taken.
+    ///
+    /// [`hold_secrets`]: Self::hold_secrets
+    fn secrets(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Held by a request for as long as its answer may still be read: the tokens current from now until it drops
+    /// stay among [`secrets`](Self::secrets), however often they rotate meanwhile.
+    fn hold_secrets(&self) -> Option<SecretHold> {
+        None
+    }
 }
 
 /// One connection's use of an [`Authorizer`]: the sign-in the connection was opened as (the one its first token was
@@ -185,6 +202,14 @@ impl Authorizer for OpenedAs {
 
     fn sign_in(&self) -> u64 {
         self.opened_as().unwrap_or_else(|| self.inner.sign_in())
+    }
+
+    fn secrets(&self) -> Vec<String> {
+        self.inner.secrets()
+    }
+
+    fn hold_secrets(&self) -> Option<SecretHold> {
+        self.inner.hold_secrets()
     }
 }
 

@@ -16,7 +16,6 @@ use mixdog_protocol::ProviderId;
 use super::CatalogTraits;
 use super::ListingLookup;
 use super::ModelSource;
-use super::ModelsDev;
 use super::ModelsDevSource;
 use super::ProviderCatalog;
 use super::RefreshOutcome;
@@ -29,6 +28,12 @@ use super::store::Ask;
 use super::store::CatalogSnapshot;
 use crate::oauth::CredentialIo;
 use crate::transport::http::HttpSend;
+use mixdog_rt::CpuBulk;
+
+/// [`CatalogService::pass`]: held, both tables' rows are each decompressed once.
+pub struct TablesPass {
+    _tables: [Option<super::overlay::Passing>; 2],
+}
 
 /// `reg().getAllProviders()`: the registered providers by name, as they are when it is called.
 type RegisteredProviders = Box<dyn Fn() -> Vec<(ProviderId, Arc<dyn ProviderAdapter>)> + Send + Sync>;
@@ -183,10 +188,20 @@ impl CatalogService {
 
     /// The catalog as the daemon composes it, the one place that decides which layers it has: cold-started
     /// from `initial`, with the models.dev table, the LiteLLM table (`litellm-catalog.json`, fetched and cached
-    /// as models.dev is) and the roster files, all in the plugin data directory `data_dir`.
-    pub async fn composed(initial: CatalogSnapshot, sources: Vec<ModelSource>, http: Arc<dyn HttpSend>, data_dir: PathBuf, io: CredentialIo) -> Self {
+    /// as models.dev is) and the roster files, all in the plugin data directory `data_dir`. A table parsed from its cache file
+    /// or a fetch is packed on `pack` ([`ModelsDevSource::pack_on`]).
+    pub async fn composed(
+        initial: CatalogSnapshot,
+        sources: Vec<ModelSource>,
+        http: Arc<dyn HttpSend>,
+        data_dir: PathBuf,
+        io: CredentialIo,
+        pack: CpuBulk,
+    ) -> Self {
         let metadata = ModelsDevSource::new(http.clone(), data_dir.clone(), io);
         let litellm = ModelsDevSource::litellm(http, data_dir.clone(), io);
+        metadata.pack_on(pack);
+        litellm.pack_on(pack);
         // Both cached tables are read once and at once, each parsed on its own lane job.
         tokio::join!(metadata.warm_from_disk(), litellm.warm_from_disk());
         Self::over_warmed(initial, sources, metadata).attach_litellm(litellm).with_rosters(data_dir)
@@ -218,14 +233,50 @@ impl CatalogService {
     /// Runs `read` over the resident overlay tables and the roster files (what
     /// `getModelMetadataSync` reads); no I/O, never waits on a refresh.
     pub(super) fn with_lookup<R>(&self, read: impl FnOnce(&Lookup<'_>) -> R) -> R {
-        let litellm = self.litellm.as_ref().and_then(|s| s.current());
-        let models_dev = self.metadata.current();
+        let litellm = self.litellm.as_ref().and_then(|s| s.current()).map(|layer| layer.projected());
+        let models_dev = self.metadata.current().map(|layer| layer.projected());
         let rosters = self.rosters.load();
         read(&Lookup {
-            litellm: litellm.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
-            models_dev: models_dev.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
+            litellm: litellm.as_deref().unwrap_or(super::Overlay::empty()),
+            models_dev: models_dev.as_deref().unwrap_or(super::Overlay::empty()),
             rosters: &rosters,
         })
+    }
+
+    /// A pass over both tables until it is dropped ([`super::overlay::Overlay::passing`]): a read of many models (the
+    /// picker's rows) decompresses each packed row once however many of its lookups read it. Answers are unchanged.
+    pub fn pass(&self) -> TablesPass {
+        let table = |layer: Option<Arc<super::ModelsDev>>| layer.and_then(|layer| layer.projected().passing());
+        TablesPass { _tables: [table(self.metadata.current()), table(self.litellm.as_ref().and_then(|source| source.current()))] }
+    }
+
+    /// Waits for both tables' parsed rows to be packed and their projections written.
+    #[cfg(test)]
+    pub(super) async fn tables_packed(&self) {
+        self.metadata.packed().await;
+        if let Some(litellm) = &self.litellm {
+            litellm.packed().await;
+        }
+    }
+
+    /// Whether either table was parsed from its cache file (or fetched) rather than read from its projection.
+    #[cfg(test)]
+    pub(super) fn parsed_a_table(&self) -> bool {
+        self.metadata.packing_started() || self.litellm.as_ref().is_some_and(|source| source.packing_started())
+    }
+
+    /// Both tables are resident with their rows packed.
+    #[cfg(test)]
+    pub(super) fn tables_held_packed(&self) -> bool {
+        let packed = |layer: Option<Arc<super::ModelsDev>>| layer.is_some_and(|layer| layer.projected().is_packed());
+        packed(self.metadata.current()) && packed(self.litellm.as_ref().and_then(|source| source.current()))
+    }
+
+    /// No resident table holds its rows packed.
+    #[cfg(test)]
+    pub(super) fn tables_held_parsed(&self) -> bool {
+        let packed = |layer: Option<Arc<super::ModelsDev>>| layer.is_some_and(|layer| layer.projected().is_packed());
+        !packed(self.metadata.current()) && !packed(self.litellm.as_ref().and_then(|source| source.current()))
     }
 
     /// `(LiteLLM, models.dev)` fetch times, only when both tables are

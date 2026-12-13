@@ -758,6 +758,445 @@ async fn roster_owes_access_keys_and_survives_reload() {
         assert!(!reloaded.repair_required());
     });
 }
+
+/// Credential ids as the relay issues them, for the device-book tests.
+mod book {
+    use mixdog_remote::identity::ClientInfo;
+    use serde_json::json;
+
+    pub const X: &str = "0000000a";
+    pub const Y: &str = "0000000b";
+    pub const GONE: &str = "0000000c";
+    pub const LATE: &str = "0000000d";
+    pub const STRANGER: &str = "0000000e";
+    pub const NEWCOMER: &str = "0000000f";
+
+    /// A row of the relay's listing.
+    pub fn listed(id: &str) -> ClientInfo {
+        ClientInfo {
+            id: id.into(),
+            name: String::new(),
+            platform: String::new(),
+            browser: String::new(),
+            created_at: 0,
+            last_seen_at: 0,
+            online: false,
+            pending_removal: false,
+        }
+    }
+
+    /// The roster an earlier version wrote: the devices it listed, those whose unpair it queued, and the controller keys delivered.
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture written before the roster is loaded.")]
+    pub fn earlier_roster(path: &std::path::Path, ids: &[&str], pending: &[&str], controller_keys: &[(&str, String)]) {
+        let row = |id: &&str| json!({ "id": id, "name": "", "platform": "", "browser": "", "createdAt": 0, "lastSeenAt": 0 });
+        let keys: serde_json::Map<String, serde_json::Value> = controller_keys.iter().map(|(id, key)| ((*id).to_owned(), json!(key))).collect();
+        let roster = json!({ "clients": ids.iter().map(row).collect::<Vec<_>>(), "pendingRevokes": pending, "controllerKeys": keys, "repairRequired": false });
+        std::fs::write(path.join("clients.json"), roster.to_string()).unwrap();
+    }
+
+    /// A device key's public half and the credential id it is approved under.
+    pub fn device_key() -> (String, String) {
+        let key = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+        let id = mixdog_remote::e2ee::device_key_id(&key).unwrap();
+        (key, id)
+    }
+
+    /// Puts a directory where `name` is written, so that its reads and writes fail; the file it held is kept aside for [`unblock`].
+    #[allow(clippy::disallowed_methods, reason = "Test-only fault.")]
+    pub fn block(path: &std::path::Path, name: &str) {
+        let file = path.join(name);
+        if file.exists() {
+            std::fs::rename(&file, path.join("aside")).unwrap();
+        }
+        std::fs::create_dir(&file).unwrap();
+    }
+
+    /// Ends [`block`]: the file is back as it was.
+    #[allow(clippy::disallowed_methods, reason = "Test-only fault, undone.")]
+    pub fn unblock(path: &std::path::Path, name: &str) {
+        std::fs::remove_dir(path.join(name)).unwrap();
+        if path.join("aside").exists() {
+            std::fs::rename(path.join("aside"), path.join(name)).unwrap();
+        }
+    }
+}
+
+/// The device book an upgrade makes from an earlier version's roster: its devices (not one whose unpair is queued) are paired with
+/// no key; a credential it does not hold waits for the relay's first listing, which adds what it names this once, and is unpaired
+/// after it. A key binds once and for good, across a reload, and a second key is refused and recorded; an unpair forgets the device
+/// whatever the relay confirms, and no listing brings it back; a rotation leaves nothing paired.
+#[tokio::test]
+async fn the_device_book_binds_each_key_once_and_an_unpair_or_rotation_ends_it() {
+    use book::*;
+    use mixdog_remote::identity::roster::{Binding, DeviceCheck};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    earlier_roster(&path, &[X, Y, GONE], &[GONE], &[]);
+    let key_of = || mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    let (key, other) = (key_of(), key_of());
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Unbound, "paired before device keys");
+        assert_eq!(roster.device_check(GONE), DeviceCheck::Unpaired, "its unpair is queued");
+        assert_eq!(roster.device_check(LATE), DeviceCheck::NotListedYet, "the roster may have missed it");
+        assert_eq!(roster.device_check(""), DeviceCheck::Unpaired);
+        assert_eq!(roster.remember(lane, &[listed(X), listed(LATE), listed(GONE)]).unwrap(), [LATE], "taken in once");
+        assert_eq!(roster.device_check(LATE), DeviceCheck::Unbound, "the first listing names it");
+        assert_eq!(roster.device_check(GONE), DeviceCheck::Unpaired, "a listing does not undo an unpair");
+        assert!(roster.remember(lane, &[listed(X), listed(STRANGER)]).unwrap().is_empty());
+        assert_eq!(roster.device_check(STRANGER), DeviceCheck::Unpaired, "only the first listing adds devices");
+        assert_eq!(roster.device_check(Y), DeviceCheck::Unbound, "a later listing removes none");
+
+        assert_eq!(roster.bind_device(lane, X, &key, 5).unwrap(), Binding::Secured { earlier: true });
+        assert_eq!(roster.bind_device(lane, X, &key, 6).unwrap(), Binding::Bound, "the same key again");
+        assert_eq!(roster.bind_device(lane, X, &other, 7).unwrap(), Binding::Taken { recorded: true }, "another key");
+        assert_eq!(roster.bind_device(lane, STRANGER, &other, 8).unwrap(), Binding::Refused, "not a paired device");
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Bound(key.clone()), "the binding outlives a reload");
+        let security = roster.security();
+        let shown = &security[X];
+        assert_eq!((shown.state, shown.secured_at, shown.refused_at), ("secured", Some(5), Some(7)), "secured, and the refusal kept");
+        assert_eq!(security[Y].state, "open");
+        assert_eq!(roster.device_check(STRANGER), DeviceCheck::Unpaired, "the first listing stays taken in");
+
+        roster.queue_revoke(lane, X).unwrap();
+        let revocation = roster.revocation(X).unwrap();
+        roster.applied(lane, X, revocation).unwrap();
+        assert_eq!(roster.pending(), [String::from(GONE)], "the relay confirmed it: nothing of it is queued");
+        assert_eq!(roster.device_check(X), DeviceCheck::Unpaired, "unpaired, the relay's confirmation or not");
+        assert_eq!(roster.bind_device(lane, X, &key, 9).unwrap(), Binding::Refused, "its old key binds nothing");
+        assert!(roster.remember(lane, &[listed(X), listed(Y)]).unwrap().is_empty());
+        assert_eq!(roster.device_check(X), DeviceCheck::Unpaired, "a listing that names it again pairs nothing");
+        assert_eq!(roster.device_check(Y), DeviceCheck::Unbound, "the other device is untouched");
+
+        roster.clear(lane).unwrap();
+        for id in [X, Y, LATE] {
+            assert_eq!(roster.device_check(id), DeviceCheck::Unpaired, "nothing is paired after a rotation");
+        }
+    });
+}
+
+/// An approval here pairs nothing by itself: the credential is approved, with the digest of the secret sealed to its claimant, until
+/// the key whose id it is binds (the hello that presents the secret: `clients/table.rs`). An approval of an unpaired credential, an
+/// id the relay can put in another phone's claim, leaves it refused as unpaired by every other check and its unpair queued; the
+/// confirmation withdraws the unpair and binds the key. A device already paired keeps how it is taken; a rotation ends an approval.
+#[tokio::test]
+async fn an_approval_is_final_only_once_its_device_key_confirms_it() {
+    use book::*;
+    use mixdog_remote::e2ee::approval_secret;
+    use mixdog_remote::identity::roster::{Binding, DeviceCheck};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    earlier_roster(&path, &[X], &[], &[]);
+    let (key, approved) = device_key();
+    let (other, _) = device_key();
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        roster.remember(lane, &[listed(X)]).unwrap();
+        // Paired here once, then unpaired, its unpair not confirmed by the relay.
+        let (_, first) = approval_secret();
+        roster.approved(lane, &approved, &first, 1).unwrap();
+        assert_eq!(roster.bind_device(lane, &approved, &key, 2).unwrap(), Binding::Secured { earlier: false });
+        roster.queue_revoke(lane, &approved).unwrap();
+        assert_eq!(roster.device_check(&approved), DeviceCheck::Unpaired);
+
+        // The user approves a claim the relay put that id in.
+        let (_, digest) = approval_secret();
+        roster.approved(lane, &approved, &digest, 3).unwrap();
+        assert_eq!(roster.device_check(&approved), DeviceCheck::Approved(vec![digest.clone()]), "only its secret can confirm it");
+        assert_eq!(roster.pending(), [approved.clone()], "its unpair is still queued");
+        let reloaded = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(reloaded.device_check(&approved), DeviceCheck::Approved(vec![digest.clone()]), "written before it was sent");
+        assert_eq!(roster.bind_device(lane, &approved, &other, 4).unwrap(), Binding::Taken { recorded: true }, "no other key binds it");
+
+        // The phone that opened that approval confirms it.
+        assert_eq!(roster.bind_device(lane, &approved, &key, 5).unwrap(), Binding::Secured { earlier: false });
+        assert_eq!(roster.device_check(&approved), DeviceCheck::Bound(key.clone()));
+        assert!(roster.pending().is_empty() && roster.revocation(&approved).is_none(), "the unpair is withdrawn");
+        assert_eq!(Roster::load_with(lane, &path, true).unwrap().device_check(&approved), DeviceCheck::Bound(key.clone()), "and written");
+
+        let (_, again) = approval_secret();
+        roster.approved(lane, &approved, &again, 6).unwrap();
+        assert_eq!(roster.device_check(&approved), DeviceCheck::Bound(key.clone()), "approving a paired device again keeps its key");
+        roster.approved(lane, X, &again, 7).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Unbound, "and keeps a device paired before device keys as it is");
+
+        let (_, pending) = device_key();
+        roster.approved(lane, &pending, &again, 8).unwrap();
+        roster.clear(lane).unwrap();
+        assert_eq!(roster.device_check(&pending), DeviceCheck::Unpaired, "a rotation ends an approval not confirmed yet");
+    });
+}
+
+/// A rollback to an earlier version leaves the device book alone (that version never touches its file); the roster it rewrote is
+/// taken in once this version runs again: a device it paired meanwhile is a device paired before device keys, one it no longer lists
+/// is unpaired, a key bound before stays bound, and a device this version unpaired stays unpaired even though the earlier version's
+/// roster names it again.
+#[tokio::test]
+async fn a_rollback_keeps_the_device_book_and_its_roster_is_taken_in_once() {
+    use book::*;
+    use mixdog_remote::identity::roster::{Binding, DeviceCheck};
+    let (kept, dropped, former) = (X, Y, GONE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    earlier_roster(&path, &[kept, dropped, former], &[], &[]);
+    let key = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    let book = path.join("devices.json");
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        roster.remember(lane, &[listed(kept), listed(dropped), listed(former)]).unwrap();
+        assert_eq!(roster.bind_device(lane, kept, &key, 1).unwrap(), Binding::Secured { earlier: true });
+        roster.queue_revoke(lane, former).unwrap();
+        let revocation = roster.revocation(former).unwrap();
+        roster.applied(lane, former, revocation).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("clients.json")).unwrap()).unwrap();
+        assert_eq!(written["deviceBook"], true, "this version marks the roster it writes");
+        let book_before = std::fs::read(&book).unwrap();
+
+        // The earlier version: its listing names `former` again (a relay that lists an unpaired credential), no longer names
+        // `dropped`, and names `newcomer`, which it paired; it writes the roster without the mark and never opens the book.
+        earlier_roster(&path, &[kept, former, NEWCOMER], &[], &[]);
+        assert_eq!(std::fs::read(&book).unwrap(), book_before);
+
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(roster.device_check(kept), DeviceCheck::Bound(key.clone()), "its key stays bound across the rollback");
+        assert_eq!(roster.device_check(former), DeviceCheck::Unpaired, "unpaired here, whatever the earlier roster names");
+        assert_eq!(roster.device_check(dropped), DeviceCheck::Unpaired, "unpaired while rolled back");
+        assert_eq!(roster.device_check(NEWCOMER), DeviceCheck::Unbound, "paired while rolled back, before device keys");
+        assert!(roster.remember(lane, &[listed(kept), listed(former), listed(NEWCOMER), listed(dropped)]).unwrap().is_empty());
+        assert_eq!(roster.device_check(dropped), DeviceCheck::Unpaired, "and no listing after brings one back");
+        let reloaded = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(reloaded.device_check(NEWCOMER), DeviceCheck::Unbound, "taken in once and written");
+    });
+}
+
+/// A write of the device book or the roster that fails leaves memory saying what the files say, so a start finds the devices the
+/// PC last showed: a reset whose roster cannot be written beside an earlier version's roster (a start would take its devices back
+/// in from that roster, but for the book naming them), an unpair whose book cannot be written, and a confirmation that must withdraw
+/// a queued unpair while the roster cannot be written (the device stays approved, its unpair queued).
+#[tokio::test]
+async fn a_failed_write_leaves_memory_and_disk_with_the_same_devices() {
+    use book::*;
+    use mixdog_remote::e2ee::approval_secret;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    let fresh = || {
+        let dir = tempfile::tempdir().unwrap();
+        earlier_roster(dir.path(), &[X, Y], &[], &[]);
+        dir
+    };
+    let (reset, unpair, confirm) = (fresh(), fresh(), fresh());
+    let (reset_path, unpair_path, confirm_path) = (reset.path().to_path_buf(), unpair.path().to_path_buf(), confirm.path().to_path_buf());
+    let (key, approved) = device_key();
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &reset_path, true).unwrap();
+        block(&reset_path, "clients.json");
+        assert!(roster.clear(lane).is_err());
+        unblock(&reset_path, "clients.json");
+        assert_eq!(roster.device_check(Y), DeviceCheck::Unpaired, "the book's part of the reset is in force");
+        assert_eq!(Roster::load_with(lane, &reset_path, true).unwrap().device_check(Y), DeviceCheck::Unpaired, "and a start finds it");
+
+        let mut roster = Roster::load_with(lane, &unpair_path, true).unwrap();
+        block(&unpair_path, "devices.json");
+        assert!(roster.queue_revoke(lane, Y).is_err());
+        unblock(&unpair_path, "devices.json");
+        assert_eq!(roster.device_check(Y), DeviceCheck::Unbound, "the unpair not written is not in force");
+        assert_eq!(Roster::load_with(lane, &unpair_path, true).unwrap().device_check(Y), DeviceCheck::Unbound, "nor on disk");
+
+        let mut roster = Roster::load_with(lane, &confirm_path, true).unwrap();
+        let (_, digest) = approval_secret();
+        roster.queue_revoke(lane, &approved).unwrap();
+        roster.approved(lane, &approved, &digest, 1).unwrap();
+        block(&confirm_path, "clients.json");
+        assert!(roster.bind_device(lane, &approved, &key, 2).is_err());
+        unblock(&confirm_path, "clients.json");
+        let approval = DeviceCheck::Approved(vec![digest.clone()]);
+        assert_eq!((roster.device_check(&approved), roster.pending()), (approval.clone(), vec![approved.clone()]), "still approved, unpair queued");
+        let reloaded = Roster::load_with(lane, &confirm_path, true).unwrap();
+        assert_eq!((reloaded.device_check(&approved), reloaded.pending()), (approval, vec![approved.clone()]), "as on disk");
+    });
+}
+
+/// The device book is never made again from the relay's roster in place of one it cannot read or no longer has: a book that cannot
+/// be read fails the load and is not written over (its binding is there once it can be read); one that is damaged, or gone from
+/// beside a roster this version wrote, pairs nothing (a device it held unpaired is not paired again, a bound one not opened to the
+/// pairing secret) and asks for the pairing reset.
+#[tokio::test]
+async fn a_book_that_cannot_be_read_or_is_lost_is_not_made_again_from_the_relays_roster() {
+    use book::*;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    earlier_roster(&path, &[X, Y, GONE], &[], &[]);
+    let key = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        roster.remember(lane, &[listed(X), listed(Y), listed(GONE)]).unwrap();
+        roster.bind_device(lane, X, &key, 1).unwrap();
+        roster.queue_revoke(lane, GONE).unwrap();
+        let revocation = roster.revocation(GONE).unwrap();
+        roster.applied(lane, GONE, revocation).unwrap();
+        // The relay still lists the unpaired device; the roster this version writes keeps its listing.
+        roster.remember(lane, &[listed(X), listed(Y), listed(GONE)]).unwrap();
+        let book = std::fs::read(path.join("devices.json")).unwrap();
+
+        block(&path, "devices.json");
+        assert!(Roster::load_with(lane, &path, true).is_err(), "a book that cannot be read fails the load");
+        unblock(&path, "devices.json");
+        assert_eq!(std::fs::read(path.join("devices.json")).unwrap(), book, "and nothing was written over it");
+        let roster = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Bound(key.clone()), "its binding is there");
+        assert!(!roster.repair_required());
+
+        std::fs::remove_file(path.join("devices.json")).unwrap();
+        let lost = Roster::load_with(lane, &path, true).unwrap();
+        for id in [X, Y, GONE] {
+            assert_eq!(lost.device_check(id), DeviceCheck::Unpaired, "a lost book pairs nothing from the relay's roster");
+        }
+        assert!(lost.repair_required(), "and asks for the pairing reset");
+
+        std::fs::write(path.join("devices.json"), b"{ not json").unwrap();
+        let damaged = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(damaged.device_check(X), DeviceCheck::Unpaired, "a damaged book pairs nothing either");
+        assert!(damaged.repair_required());
+        assert!(path.join("devices.json.corrupt").exists(), "its bytes are kept aside");
+    });
+}
+
+/// Every lost or damaged book ends in the pairing reset, whatever the roster beside it says: one lost after a rollback to an earlier
+/// version rewrote the roster without this version's mark (the next start must not take that roster for an upgrade's), and a file
+/// that is no book this version wrote (`{}`, every member missing), which would otherwise wait for the relay's first listing again.
+#[tokio::test]
+async fn a_book_lost_after_a_rollback_or_left_empty_reaches_the_pairing_reset_too() {
+    use book::*;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    let (rolled, emptied) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rolled_path, emptied_path, _keep) = (rolled.path().to_path_buf(), emptied.path().to_path_buf(), (rolled, emptied));
+    let key = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    on_lane(move |lane| {
+        earlier_roster(&rolled_path, &[X, Y], &[], &[]);
+        let mut roster = Roster::load_with(lane, &rolled_path, true).unwrap();
+        roster.remember(lane, &[listed(X), listed(Y)]).unwrap();
+        roster.bind_device(lane, X, &key, 1).unwrap();
+        roster.queue_revoke(lane, Y).unwrap();
+        // Rolled back: the earlier version rewrites the roster without the mark (its relay still lists both); the book is lost.
+        earlier_roster(&rolled_path, &[X, Y], &[], &[]);
+        std::fs::remove_file(rolled_path.join("devices.json")).unwrap();
+        let lost = Roster::load_with(lane, &rolled_path, true).unwrap();
+        assert_eq!(lost.device_check(X), DeviceCheck::Unpaired, "a bound device is not opened to the pairing secret");
+        assert_eq!(lost.device_check(Y), DeviceCheck::Unpaired, "an unpaired one is not paired again");
+        assert!(lost.repair_required(), "the pairing reset follows");
+
+        earlier_roster(&emptied_path, &[X], &[], &[]);
+        Roster::load_with(lane, &emptied_path, true).unwrap().remember(lane, &[listed(X)]).unwrap();
+        std::fs::write(emptied_path.join("devices.json"), b"{}").unwrap();
+        let mut damaged = Roster::load_with(lane, &emptied_path, true).unwrap();
+        assert!(damaged.repair_required(), "a book with none of its members is damaged");
+        assert!(emptied_path.join("devices.json.corrupt").exists(), "and kept aside");
+        assert!(damaged.remember(lane, &[listed(X), listed(STRANGER)]).unwrap().is_empty(), "no listing is believed again");
+        assert_eq!(damaged.device_check(STRANGER), DeviceCheck::Unpaired);
+    });
+}
+
+/// An unpair whose book is written but whose roster cannot be is in force: the device is unpaired, its revocation queued and its
+/// controller key owed in memory, and a start, which finds neither in the roster, queues them again from the book.
+#[tokio::test]
+async fn an_unpair_the_book_holds_is_in_force_when_the_roster_after_it_cannot_be_written() {
+    use book::*;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let key = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    earlier_roster(&path, &[X, Y], &[], &[(Y, key.clone())]);
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        roster.remember(lane, &[listed(X), listed(Y)]).unwrap();
+        block(&path, "clients.json");
+        roster.queue_revoke(lane, Y).expect("in force: the book holds it");
+        unblock(&path, "clients.json");
+        assert_eq!(roster.device_check(Y), DeviceCheck::Unpaired);
+        assert_eq!((roster.pending(), roster.revocation(Y).is_some()), (vec![Y.to_owned()], true), "its revocation is queued");
+        assert_eq!(roster.owed_access().keys, [key.clone()], "its controller key is owed");
+
+        let reloaded = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(reloaded.device_check(Y), DeviceCheck::Unpaired, "a start finds it unpaired");
+        assert_eq!((reloaded.pending(), reloaded.revocation(Y).is_some()), (vec![Y.to_owned()], true), "and queues its revocation again");
+        assert_eq!(reloaded.owed_access().keys, [key], "and owes its key");
+        assert_eq!(reloaded.device_check(X), DeviceCheck::Unbound, "the other device is untouched");
+    });
+}
+
+/// Only an id an unpair can name is ever taken in: from an earlier version's roster (listed, or a controller key's), or from the
+/// relay's first listing. Every device the book holds can be removed again.
+#[tokio::test]
+async fn an_id_no_unpair_could_name_is_never_taken_in() {
+    use book::*;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    const MALFORMED: &str = "Not A Credential!";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let controller = mixdog_remote::e2ee::generate_claim_key_pair().public_key;
+    earlier_roster(&path, &[X, MALFORMED], &[], &[("also not one", controller)]);
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Unbound);
+        for id in [MALFORMED, "also not one"] {
+            assert_eq!(roster.device_check(id), DeviceCheck::NotListedYet, "not taken in from the roster");
+        }
+        assert_eq!(roster.remember(lane, &[listed(X), listed("zz-not-hex")]).unwrap(), Vec::<String>::new(), "nor from the first listing");
+        assert_eq!(roster.device_check("zz-not-hex"), DeviceCheck::Unpaired);
+        assert_eq!(roster.list().iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [X], "only what the book holds is listed");
+    });
+    let rows = mixdog_remote::clients::parse_client_list(&json!([{ "id": "0000000a" }, { "id": "Not A Credential!" }, { "id": "" }]));
+    assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["0000000a", "Not A Credential!"], "parsed as 1.5.5 parses it");
+    let kept: Vec<&str> = rows.iter().map(|row| row.id.as_str()).filter(|id| mixdog_remote::clients::is_credential_id(id)).collect();
+    assert_eq!(kept, ["0000000a"], "what a runtime with device keys on keeps of the relay's listing");
+}
+
+/// A device upgraded from an earlier version that never wrote a roster (its E2EE identity says phones may be paired) waits for the
+/// relay's first listing, which takes it in, rather than being refused for good; a new install, which has paired nothing, takes no
+/// device from any listing, and says so on disk before an identity exists to say otherwise.
+#[tokio::test]
+async fn an_upgrade_without_a_roster_takes_in_the_first_listing_and_a_new_install_none() {
+    use book::*;
+    use mixdog_remote::identity::roster::DeviceCheck;
+    let (upgraded, fresh) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (upgraded, fresh_path, _keep) = (upgraded.path().to_path_buf(), fresh.path().to_path_buf(), (upgraded, fresh));
+    on_lane(move |lane| {
+        load_or_create_e2ee_identity(lane, &upgraded).unwrap();
+        let mut roster = Roster::load_with(lane, &upgraded, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::NotListedYet, "not refused before the relay's listing");
+        assert_eq!(roster.remember(lane, &[listed(X)]).unwrap(), [X], "taken in from it");
+        assert_eq!(Roster::load_with(lane, &upgraded, true).unwrap().device_check(X), DeviceCheck::Unbound);
+
+        let mut roster = Roster::load_with(lane, &fresh_path, true).unwrap();
+        assert_eq!(roster.device_check(X), DeviceCheck::Unpaired, "a new install has paired nothing");
+        load_or_create_e2ee_identity(lane, &fresh_path).unwrap();
+        let mut reloaded = Roster::load_with(lane, &fresh_path, true).unwrap();
+        assert!(reloaded.remember(lane, &[listed(X)]).unwrap().is_empty(), "once its identity exists too");
+        assert!(roster.remember(lane, &[listed(X)]).unwrap().is_empty());
+        assert_eq!(reloaded.device_check(X), DeviceCheck::Unpaired);
+    });
+}
+
+/// The paired-device list is the book's: a device the relay leaves out of its listing is still shown (with no name), one whose
+/// unpair is queued is shown as being removed, and one the relay lists that is not paired here is not shown.
+#[tokio::test]
+async fn the_paired_device_list_shows_what_the_book_holds_whatever_the_relay_lists() {
+    use book::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    earlier_roster(&path, &[X, Y, GONE], &[], &[]);
+    on_lane(move |lane| {
+        let mut roster = Roster::load_with(lane, &path, true).unwrap();
+        let named = |id: &str, name: &str| mixdog_remote::identity::ClientInfo { name: name.into(), ..listed(id) };
+        roster.remember(lane, &[named(X, "Pixel"), named(Y, "iPad"), named(GONE, "Old")]).unwrap();
+        roster.queue_revoke(lane, GONE).unwrap();
+        // The relay hides Y, still paired here, and lists a stranger.
+        roster.remember(lane, &[named(X, "Pixel"), named(GONE, "Old"), named(STRANGER, "Relay's own")]).unwrap();
+        let shown: Vec<(String, String, bool)> = roster.list().into_iter().map(|row| (row.id, row.name, row.pending_removal)).collect();
+        assert_eq!(shown, [(X.to_owned(), "Pixel".to_owned(), false), (GONE.to_owned(), "Old".to_owned(), true), (Y.to_owned(), String::new(), false)]);
+    });
+}
 #[test]
 fn remote_section_publishes_the_whole_value_at_start_and_on_every_change() {
     use mixdog_remote::pair_code::PairCodeView;

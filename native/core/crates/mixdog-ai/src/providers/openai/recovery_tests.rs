@@ -580,3 +580,244 @@ async fn a_401_on_a_reused_socket_is_of_the_login_that_opened_it() {
     assert_eq!(source.served.load(Ordering::SeqCst), 2, "the second request was served the second login");
     assert_eq!(*source.rejected.lock().unwrap(), ["grant-a"]);
 }
+
+// persistent reasoning's deadline
+
+struct PersistentFacts;
+
+impl ModelFactsSource for PersistentFacts {
+    fn facts(&self, _: &str) -> ModelFacts {
+        ModelFacts { reasoning: Some(true), persistent_reasoning: true, ..ModelFacts::default() }
+    }
+}
+
+const DEADLINE_AT: &str = "2026-12-08T14:00:00Z";
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+fn deadline_ms() -> u64 {
+    mixdog_js::time::date_parse(DEADLINE_AT) as u64
+}
+
+fn persistent_adapter(now_ms: u64, http: Arc<Http>) -> OpenAiAdapter {
+    let context = Arc::new(SessionContext::with_sources(move || now_ms, || "request-id".into()));
+    OpenAiAdapter::new(
+        ProviderId::from("openai"),
+        OpenAiCodec::new(OpenAiConfig::api_key(true, Arc::new(PersistentFacts), context.clone()), TransportKind::Http1),
+        AdapterLinks {
+            http,
+            dial: ScriptedDial::with(Vec::new()),
+            context,
+            credentials: Arc::new(Keys::default()),
+            compress_lane: mixdog_rt::testing::tokens().cpu_bulk,
+            listing: ListingLookup::new(),
+        },
+    )
+    .with_mode(TransportMode::Auto)
+}
+
+/// One model step that called `lookup` and its result; `deadline` is the `reasoning_deadline` its response reported.
+fn step(n: usize, deadline: Option<(&str, &str)>) -> [ChatMessage; 2] {
+    let id = format!("call_{n}");
+    let mut call = ChatMessage::new(Role::Assistant, Content::Text(String::new().into()));
+    call.tool_calls.push(mixdog_core_api::domain::provider::ToolCall { id: id.clone(), name: "lookup".into(), arguments: json!({}), native_type: None });
+    let mut items = Vec::new();
+    if let Some((at, reason)) = deadline {
+        items.push(json!({"type": "reasoning_deadline", "id": format!("rd_{n}"), "deadline": at, "reason": reason}));
+    }
+    items.push(json!({"type": "function_call", "id": format!("fc_{n}"), "call_id": id, "name": "lookup", "arguments": "{}"}));
+    call.push_replay(mixdog_core_api::domain::provider::ProviderReplay {
+        owner: ProviderId::from(super::super::config::REPLAY_OWNER),
+        items: Value::Array(items),
+    });
+    let mut result = ChatMessage::new(Role::Tool, Content::Text("42".into()));
+    result.tool_call_id = Some(id);
+    [call, result]
+}
+
+fn persistent_turn(steps: impl IntoIterator<Item = [ChatMessage; 2]>) -> ModelRequest {
+    let mut messages = vec![ChatMessage::new(Role::User, Content::Text("migrate the schema".into()))];
+    messages.extend(steps.into_iter().flatten());
+    ModelRequest {
+        model: "gpt-6.3-astra".into(),
+        messages,
+        tools: Vec::new(),
+        options: RequestOptions { effort: Some("persistent".into()), session_id: Some("scope".into()), ..RequestOptions::default() },
+    }
+}
+
+fn input_types(body: &Value) -> Vec<String> {
+    body["input"].as_array().unwrap().iter().map(|item| item["role"].as_str().or(item["type"].as_str()).unwrap_or_default().to_owned()).collect()
+}
+
+fn renewal() -> Value {
+    json!({"type": "configuration_update", "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}})
+}
+
+fn ended_at_deadline(events: &[StreamEvent]) -> bool {
+    matches!(events.last(), Some(StreamEvent::Completed { stop: Some(mixdog_core_api::domain::provider::StopReason::Other(stop)), .. }) if stop == "reasoning_deadline_exceeded")
+}
+
+fn texts(events: &[StreamEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::TextDelta(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A deadline that runs out ends the turn finished, with what the model produced and a plain statement, whether the
+/// response says so as an incomplete response or as an error naming it; nothing is sent again.
+#[tokio::test]
+async fn a_turn_whose_persistent_deadline_runs_out_ends_finished_and_says_so() {
+    const INCOMPLETE: &str = r#"{"type":"response.incomplete","response":{"id":"r","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[]}}"#;
+    const NAMED: &str = r#"{"type":"error","error":{"code":"reasoning_deadline_exceeded","message":"Reasoning deadline exceeded."}}"#;
+    for end in [INCOMPLETE, NAMED] {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().push_back((200, sse(&[CREATED, TEXT, end])));
+        let adapter = persistent_adapter(deadline_ms(), http.clone());
+        let (events, error) = result(&adapter, persistent_turn([])).await;
+        assert!(error.is_none(), "{end}: {error:?}");
+        let shown = texts(&events);
+        assert_eq!(shown[0], "visible", "{end}");
+        assert_eq!(shown[1], format!("\n\n{}", persistent::DEADLINE_REACHED), "{end}");
+        assert!(ended_at_deadline(&events), "{end}");
+        assert_eq!(http.requests.lock().unwrap().len(), 1, "{end}: never sent again");
+    }
+}
+
+/// Tool results refused (HTTP 400) as sent after the deadline go once more, followed by the renewal, and the turn goes on;
+/// a refusal of the renewed request is the send's answer as the API gave it, never a deadline the turn reached.
+#[tokio::test]
+async fn late_tool_results_are_renewed_once_and_a_refusal_of_the_renewal_surfaces() {
+    let refused = || (400, json!({"error": {"type": "invalid_request_error", "message": "The reasoning deadline has passed."}}).to_string());
+    let http = Arc::new(Http::default());
+    http.replies.lock().unwrap().extend([refused(), (200, sse(&[CREATED, TEXT, DONE]))]);
+    let adapter = persistent_adapter(deadline_ms() + HOUR_MS, http.clone());
+    let (events, error) = result(&adapter, persistent_turn([step(1, None)])).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(texts(&events), ["visible"], "the turn goes on");
+    {
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(input_types(&requests[0]).last().map(String::as_str), Some("function_call_output"));
+        let mut renewed = requests[1]["input"].as_array().unwrap().clone();
+        assert_eq!(renewed.pop(), Some(renewal()), "the renewal follows the tool result");
+        assert_eq!(Value::Array(renewed), requests[0]["input"], "and nothing else changed");
+    }
+
+    let http = Arc::new(Http::default());
+    http.replies.lock().unwrap().extend([refused(), refused()]);
+    let adapter = persistent_adapter(deadline_ms() + HOUR_MS, http.clone());
+    let (events, error) = result(&adapter, persistent_turn([step(1, None)])).await;
+    let error = error.expect("the renewed request's refusal surfaces");
+    assert_eq!((error.status, error.kind), (Some(400), ErrorKind::InvalidRequest));
+    assert!(error.message.contains("The reasoning deadline has passed."), "{}", error.message);
+    assert!(texts(&events).is_empty(), "no deadline is said to be reached");
+    assert_eq!(http.requests.lock().unwrap().len(), 2, "renewed once, never again");
+
+    // A refusal that does not name the deadline, or names another part of the request, is the error it is.
+    for body in [
+        json!({"error": {"type": "invalid_request_error", "message": "Invalid request."}}),
+        json!({"error": {"type": "invalid_request_error", "message": "Invalid reasoning_deadline item.", "param": "input[1]"}}),
+    ] {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().push_back((400, body.to_string()));
+        let adapter = persistent_adapter(deadline_ms() + HOUR_MS, http.clone());
+        let (events, error) = result(&adapter, persistent_turn([step(1, None)])).await;
+        assert_eq!(error.map(|e| (e.status, e.kind)), Some((Some(400), ErrorKind::InvalidRequest)), "{body}");
+        assert!(texts(&events).is_empty(), "{body}");
+        assert_eq!(http.requests.lock().unwrap().len(), 1, "{body}");
+    }
+}
+
+/// A refusal is weighed by its status, kind and wording, and the request by what its encoding recorded, before the
+/// request is read: it is parsed only to renew it, and then once, whichever part of the request the refusal names. A
+/// request that is not persistent, continues no turn or already renews its deadline is never read.
+#[tokio::test]
+async fn a_refusal_parses_the_request_only_to_renew_it_and_then_once() {
+    let refusal = |message: &str, param: Option<&str>| {
+        let mut error = json!({"type": "invalid_request_error", "message": message});
+        if let Some(param) = param {
+            error["param"] = json!(param);
+        }
+        json!({ "error": error }).to_string()
+    };
+    let late = || refusal("The reasoning deadline has passed.", None);
+    let continuing = || persistent_turn([step(1, None)]);
+    let mut plain = continuing();
+    plain.options.effort = Some("max".into());
+    let cases = [
+        ("unrelated", refusal("Invalid request.", None), continuing(), false, 0),
+        ("unrelated part", refusal("Invalid request.", Some("input[0]")), continuing(), false, 0),
+        ("other part", refusal("Invalid reasoning_deadline item.", Some("input[0]")), continuing(), false, 0),
+        ("not persistent", late(), plain, false, 0),
+        ("no tool results", late(), persistent_turn([]), false, 0),
+        ("renewed already", late(), persistent_turn([step(1, Some((DEADLINE_AT, "turn_start")))]), false, 0),
+        ("late", late(), continuing(), true, 1),
+        ("late result", refusal("The reasoning deadline has passed.", Some("input[2]")), continuing(), true, 1),
+    ];
+    for (case, body, request, renews, parses) in cases {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().push_back((400, body));
+        if renews {
+            http.replies.lock().unwrap().push_back((200, sse(&[CREATED, TEXT, DONE])));
+        }
+        let adapter = persistent_adapter(deadline_ms() + HOUR_MS, http.clone());
+        REQUEST_PARSES.with(|count| count.set(0));
+        let (_, error) = result(&adapter, request).await;
+        assert_eq!(error.is_none(), renews, "{case}: {error:?}");
+        assert_eq!(REQUEST_PARSES.with(std::cell::Cell::get), parses, "{case}");
+        assert_eq!(http.requests.lock().unwrap().len(), if renews { 2 } else { 1 }, "{case}");
+    }
+}
+
+/// Tool results that continue a turn renew its deadline once half of it has passed (and when it has passed), as the
+/// server last reported it; a renewal the server acknowledged goes again where it went; a request that is not
+/// persistent carries none.
+#[tokio::test]
+async fn a_long_turn_renews_its_deadline_from_half_way() {
+    let sent = |now: u64, request: ModelRequest| async move {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().push_back((200, sse(&[CREATED, DONE])));
+        let (_, error) = result(&persistent_adapter(now, http.clone()), request).await;
+        assert!(error.is_none(), "{error:?}");
+        http.requests.lock().unwrap().remove(0)
+    };
+    let first = || persistent_turn([step(1, Some((DEADLINE_AT, "turn_start")))]);
+
+    let body = sent(deadline_ms() - 13 * HOUR_MS, first()).await;
+    assert_eq!(input_types(&body).last().map(String::as_str), Some("function_call_output"), "more than half left: no renewal");
+    for now in [deadline_ms() - 11 * HOUR_MS, deadline_ms() + HOUR_MS] {
+        let body = sent(now, first()).await;
+        assert_eq!(body["input"].as_array().unwrap().last(), Some(&renewal()), "{now}");
+        assert_eq!(body["tools"], json!([{"type": "clock"}]), "the clock goes with every request of the deadline");
+    }
+
+    // The second step's response acknowledged the renewal sent after the first step's result.
+    let later = "2026-12-09T03:00:00Z";
+    let body = sent(deadline_ms() - 11 * HOUR_MS, persistent_turn([step(1, Some((DEADLINE_AT, "turn_start"))), step(2, Some((later, "updated")))])).await;
+    assert_eq!(
+        input_types(&body),
+        [
+            "user",
+            "reasoning_deadline",
+            "function_call",
+            "function_call_output",
+            "configuration_update",
+            "reasoning_deadline",
+            "function_call",
+            "function_call_output"
+        ],
+        "restored before the response that acknowledged it; the new deadline has more than half left"
+    );
+    assert_eq!(body["input"][4], renewal());
+
+    let mut plain = first();
+    plain.options.effort = Some("max".into());
+    let body = sent(deadline_ms() + HOUR_MS, plain).await;
+    assert!(input_types(&body).iter().all(|kind| kind != "configuration_update"));
+    assert!(body.get("tools").is_none());
+    assert_eq!(body["reasoning"]["effort"], "max");
+}

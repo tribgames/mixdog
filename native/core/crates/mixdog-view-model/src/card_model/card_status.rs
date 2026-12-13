@@ -10,7 +10,7 @@ use super::background_task::background_task_failure_detail;
 use super::background_task::is_background_task_tool;
 use super::card_input::CardBase;
 use super::displayed_result::DisplayedResult;
-use super::git_result::git_terminal_status;
+use super::git_result::git_result_terminal_status;
 use super::media_result::media_terminal_status;
 use super::shell_surface::ShellStatusInput;
 use super::shell_surface::shell_display_status;
@@ -85,7 +85,7 @@ pub fn derive_card_status(base: &CardBase, surface: &CardSurface, display: &Disp
     } else {
         String::new()
     };
-    let git_status = if normalized_name == "git" { git_terminal_status(&display.displayed_result_text) } else { "" };
+    let git_status = git_result_terminal_status(normalized_name, &display.displayed_result_text);
     let call_failed = !base.pending && !is_outcome_unknown && (base.is_error || base.failed_count > 0.0);
     // A reported "completed" never outranks a failed call; every other reported outcome (cancelled, denied, failed) still
     // describes the call.
@@ -181,6 +181,12 @@ mod tests {
         assert_eq!(shell.terminal_status, "exit");
         let git = status_of("git", json!({}), json!({ "result": "## main\nexit 1\n", "isError": false }));
         assert_eq!(git.terminal_status, "exit");
+        let worktree = status_of("worktree", json!({ "action": "enter" }), json!({ "result": "error: not the Lead", "isError": false }));
+        assert_eq!(worktree.terminal_status, "failed");
+        let refused = json!({ "result": r#"{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes."}"# });
+        assert_eq!(status_of("worktree", json!({ "action": "remove" }), refused).terminal_status, "failed");
+        let asked = json!({ "result": r#"{"ok":false,"code":"WORKTREE_LARGE_REPO_CONFIRM","error":"confirm"}"# });
+        assert_eq!(status_of("worktree", json!({ "action": "enter" }), asked).terminal_status, "completed");
     }
 
     #[test]

@@ -17,7 +17,6 @@ use std::io::Cursor;
 use image::AnimationDecoder;
 use image::ImageDecoder;
 use image::codecs::gif::GifDecoder;
-use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use mixdog_image_egress::admission::Admission;
 use mixdog_image_egress::admission::AdmitError;
@@ -27,27 +26,40 @@ use mixdog_image_egress::admission::WORKER_BYTES;
 use crate::avif::is_hevc_heif;
 use crate::decode::DECODE_PIXEL_LIMIT;
 use crate::decode::Decoded;
+use crate::decode::Fit;
 use crate::decode::Format;
+use crate::decode::PNG_OPENING_BYTES;
+use crate::decode::decode_to_fit;
 use crate::decode::decode_within;
+use crate::decode::gif_animation_bytes;
+use crate::decode::gif_metadata_bytes;
+use crate::decode::png_reader;
+use crate::decode::png_rows;
 use crate::decode::rasterize_svg;
+use crate::decode::webp_hold;
 use crate::encode::encode_in_format;
 use crate::os_heic::HeicCodec;
 use crate::os_heic::HeicFailure;
 use crate::policy::IMAGE_MAX_HEIGHT;
 use crate::policy::IMAGE_MAX_WIDTH;
-use crate::resize::fit_inside_view;
+use crate::resize::fit_bytes;
+use crate::resize::fit_inside_owned;
 use mixdog_image_egress::ImageKind;
 
 /// Raise with any change that alters a verdict or a rendition; stored verdicts of an older version are re-run by migration.
 /// 2: a still beyond the tightest destination limits gets its rendition (JPEG for a JPEG), and a HEIC's orientation and colour
 /// profile are honoured or the file refused.
 /// 3: a rendition that would be beyond the size limit as PNG is a JPEG.
-pub const VALIDATOR_VERSION: u32 = 3;
+/// 4: an APNG's frames are decoded into one canvas buffer and not composited, so its canvas may take the whole budget, and as
+/// many frames as the caps allow; a PNG's metadata is read where it lies, whatever its size.
+pub const VALIDATOR_VERSION: u32 = 4;
 
 /// Hard caps, independent of each other.
 pub const MAX_FRAMES: u32 = 2000;
 pub const MAX_PAGES: u32 = 1000;
 pub const MAX_CUMULATIVE_PIXELS: u64 = 1 << 31;
+/// The largest canvas of a PNG, GIF or WebP: the decoder's canvas plus one RGBA frame.
+pub const CANVAS_PIXEL_LIMIT: u64 = DECODE_PIXEL_LIMIT / 4;
 
 /// What import learned about one original.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -114,7 +126,7 @@ fn count_frames<'a, D: AnimationDecoder<'a>>(decoder: D, cancel: &Cancel) -> Res
         if cancel.is_cancelled() {
             return Err(Reject::Cancelled);
         }
-        let frame = frame.map_err(|_| Reject::Corrupt)?;
+        let frame = frame.map_err(rejected)?;
         frames += 1;
         pixels += u64::from(frame.buffer().width()) * u64::from(frame.buffer().height());
         if frames > MAX_FRAMES || pixels > MAX_CUMULATIVE_PIXELS {
@@ -124,9 +136,47 @@ fn count_frames<'a, D: AnimationDecoder<'a>>(decoder: D, cancel: &Cancel) -> Res
     Ok(frames)
 }
 
+/// A PNG's animation frames and its canvas, every frame decoded into one canvas-sized buffer and discarded (a still is one
+/// picture, decoded later). The reader is opened as [`decode_within`] opens it, once what opening it allocates fits `budget`,
+/// and gathers no metadata; the buffer and the reader's rows, which it reuses from frame to frame, are charged from its header
+/// before the frames are read, so what is held is one frame's whatever their number.
+fn png_frames(bytes: &[u8], cancel: &Cancel, budget: u64) -> Result<(u32, (u32, u32)), Reject> {
+    let refused = |error: png::DecodingError| if matches!(error, png::DecodingError::LimitsExceeded) { Reject::TooLarge } else { Reject::Corrupt };
+    if PNG_OPENING_BYTES > budget {
+        return Err(Reject::TooLarge);
+    }
+    let mut reader = png_reader(bytes).map_err(refused)?;
+    let (width, height) = reader.info().size();
+    check_canvas(width, height)?;
+    let Some(control) = reader.info().animation_control else { return Ok((1, (width, height))) };
+    // `image` composites 8-bit frames only and refused a 16-bit animation as unsupported.
+    if reader.output_color_type().1 == png::BitDepth::Sixteen {
+        return Err(Reject::Corrupt);
+    }
+    let total = reader.output_buffer_size().ok_or(Reject::TooLarge)?;
+    budget.checked_sub(total as u64 + png_rows(&reader)).ok_or(Reject::TooLarge)?;
+    let mut buffer = vec![0u8; total];
+    // A default image with no frame control of its own is not one of the animation's frames.
+    if reader.info().frame_control.is_none() {
+        reader.next_frame(&mut buffer).map_err(refused)?;
+    }
+    let (mut frames, mut pixels) = (0u32, 0u64);
+    for _ in 0..control.num_frames {
+        if cancel.is_cancelled() {
+            return Err(Reject::Cancelled);
+        }
+        reader.next_frame(&mut buffer).map_err(refused)?;
+        frames += 1;
+        pixels += u64::from(width) * u64::from(height);
+        if frames > MAX_FRAMES || pixels > MAX_CUMULATIVE_PIXELS {
+            return Err(Reject::TooLarge);
+        }
+    }
+    Ok((frames, (width, height)))
+}
+
 fn check_canvas(width: u32, height: u32) -> Result<(), Reject> {
-    // The decoder's canvas plus one RGBA frame.
-    if u64::from(width) * u64::from(height) > DECODE_PIXEL_LIMIT / 4 { Err(Reject::TooLarge) } else { Ok(()) }
+    if u64::from(width) * u64::from(height) > CANVAS_PIXEL_LIMIT { Err(Reject::TooLarge) } else { Ok(()) }
 }
 
 fn tiff_pages(bytes: &[u8], cancel: &Cancel) -> Result<u32, Reject> {
@@ -158,16 +208,8 @@ pub fn kind_of(format: Format) -> ImageKind {
     }
 }
 
-/// The most bytes the fit of a width x height RGBA raster holds at once: the raster, the floats of the resize's first
-/// pass and of its second.
-fn fit_peak(width: u32, height: u32) -> u64 {
-    let (out_width, out_height) = crate::resize::output_size(width, height, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true);
-    let (w, h, ow, oh) = (u64::from(width), u64::from(height), u64::from(out_width), u64::from(out_height));
-    w * h * 4 + ((ow * h).min(w * oh) + ow * oh) * 4 * 4
-}
-
 /// Decode a HEIC with the OS codec and make its JPEG rendition, no larger than the provider box. The pixel cap given to the
-/// codec keeps the decoded raster within the budget before it is allocated; the resize peak is checked once the size is known.
+/// codec keeps the decoded raster within the budget before it is allocated; the resize is checked once the size is known.
 fn convert_heic(bytes: &[u8], budget: u64, codec: &dyn HeicCodec) -> Result<Validated, Reject> {
     let raster = codec.decode(bytes, budget / 8).map_err(|failure| match failure {
         HeicFailure::NoDecoder => Reject::HeicNoDecoder,
@@ -177,20 +219,21 @@ fn convert_heic(bytes: &[u8], budget: u64, codec: &dyn HeicCodec) -> Result<Vali
     if raster.width == 0 || raster.height == 0 || raster.data.len() as u64 != u64::from(raster.width) * u64::from(raster.height) * 4 {
         return Err(Reject::HeicUndecodable);
     }
-    if fit_peak(raster.width, raster.height) > budget {
+    if raster.data.len() as u64 + fit_bytes(raster.width, raster.height, 4, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true) > budget {
         return Err(Reject::TooLarge);
     }
     let (width, height) = (raster.width, raster.height);
-    let fitted = fit_inside_view(&raster, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true);
+    let fitted = fit_inside_owned(raster, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true);
     let jpeg = crate::encode::encode_jpeg(&fitted, crate::encode::DEFAULT_JPEG_QUALITY, 255);
     Ok(Validated { kind: ImageKind::Heic, width, height, frames: 1, rendition: Some((ImageKind::Jpeg, jpeg)) })
 }
 
 /// The picture fit inside the provider box: a JPEG stays a JPEG (a photograph as PNG would outgrow the limits it is made for),
 /// anything else becomes PNG, unless that PNG is itself beyond the tightest size a destination declares (a photograph saved
-/// as PNG): then it is the JPEG, as 1.4.5's resizer made it, so the rendition always reaches every destination.
-fn fit_rendition(decoded: &Decoded, format: Format) -> Result<(ImageKind, Vec<u8>), Reject> {
-    let raster = fit_inside_view(&decoded.raster, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true);
+/// as PNG): then it is the JPEG, as 1.4.5's resizer made it, so the rendition always reaches every destination. The picture is
+/// let go once it is fitted.
+fn fit_rendition(decoded: Decoded, format: Format) -> Result<(ImageKind, Vec<u8>), Reject> {
+    let raster = fit_inside_owned(decoded.raster, IMAGE_MAX_WIDTH, IMAGE_MAX_HEIGHT, true);
     // Transparency goes to black, as that resizer's JPEG had it.
     let jpeg = |quality: u8| (ImageKind::Jpeg, crate::encode::encode_jpeg(&raster, quality, 0));
     if format == Format::Jpeg {
@@ -254,31 +297,39 @@ pub fn with_base64<T>(base64: &str, admission: &Admission, cancel: &Cancel, then
     then(bytes, held)
 }
 
-/// How many pictures the file holds, every one decoded and discarded, and its canvas where the header gives one ((0, 0)
-/// for TIFF, AVIF and JPEG, whose size is the first picture's).
-fn count_pictures(bytes: &[u8], format: Format, cancel: &Cancel) -> Result<(u32, (u32, u32)), Reject> {
+/// How many pictures the file holds, every one decoded and discarded within `budget` bytes, and its canvas where the header
+/// gives one ((0, 0) for TIFF, AVIF and JPEG, whose size is the first picture's). A GIF's frames are counted from its blocks before
+/// the first is decoded, a PNG's by [`png_frames`], and an animated WebP's from its chunks.
+fn count_pictures(bytes: &[u8], format: Format, cancel: &Cancel, budget: u64) -> Result<(u32, (u32, u32)), Reject> {
     let mut known = (0u32, 0u32);
     let frames = match format {
         Format::Gif => {
+            // The decoder gathers the metadata as it opens and as its frames are counted.
+            let metadata = gif_metadata_bytes(bytes);
+            if metadata > budget {
+                return Err(Reject::TooLarge);
+            }
             let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| Reject::Corrupt)?;
             let (w, h) = decoder.dimensions();
             check_canvas(w, h)?;
             known = (w, h);
+            // The counting stops at the frame past the cap.
+            if gif_animation_bytes(bytes, w, h, MAX_FRAMES as usize + 1).saturating_add(metadata) > budget {
+                return Err(Reject::TooLarge);
+            }
             count_frames(decoder, cancel)?
         }
         Format::Png => {
-            let decoder = PngDecoder::new(Cursor::new(bytes)).map_err(|_| Reject::Corrupt)?;
-            let (w, h) = decoder.dimensions();
-            check_canvas(w, h)?;
-            known = (w, h);
-            if decoder.is_apng().map_err(|_| Reject::Corrupt)? {
-                let decoder = PngDecoder::new(Cursor::new(bytes)).map_err(|_| Reject::Corrupt)?;
-                count_frames(decoder.apng().map_err(|_| Reject::Corrupt)?, cancel)?
-            } else {
-                1
-            }
+            let (frames, canvas) = png_frames(bytes, cancel, budget)?;
+            known = canvas;
+            frames
         }
         Format::Webp => {
+            // Before the decoder, whose constructor walks every frame's header: an animation past the caps is refused unread.
+            let hold = webp_hold(bytes, budget, true).map_err(|_| Reject::Corrupt)?;
+            if !hold.frames_within(budget) {
+                return Err(Reject::TooLarge);
+            }
             let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|_| Reject::Corrupt)?;
             let (w, h) = decoder.dimensions();
             check_canvas(w, h)?;
@@ -298,15 +349,22 @@ fn count_pictures(bytes: &[u8], format: Format, cancel: &Cancel) -> Result<(u32,
     Ok((frames, known))
 }
 
+/// A decoder's refusal: beyond the allocation limit it was given, or corrupt.
+fn rejected(error: image::ImageError) -> Reject {
+    if matches!(error, image::ImageError::Limits(_)) { Reject::TooLarge } else { Reject::Corrupt }
+}
+
+/// What a decode of `input` bytes may be estimated to hold, beside them and the `held` bytes its caller has charged, within
+/// [`WORKER_BYTES`]: nothing when they leave nothing.
+pub(crate) fn decode_budget(input: u64, held: u64) -> Option<u64> {
+    WORKER_BYTES.checked_sub(input.checked_add(held)?).filter(|&budget| budget > 0)
+}
+
 /// [`validate`] for a caller that already holds the worker slot; `held` is what that caller has charged besides `bytes`.
 pub fn validate_held(bytes: &[u8], held: u64, admission: &Admission, cancel: &Cancel, codec: &dyn HeicCodec) -> Result<Validated, Reject> {
-    let input = bytes.len() as u64;
-    if input + held >= WORKER_BYTES {
-        return Err(Reject::TooLarge);
-    }
+    let budget = decode_budget(bytes.len() as u64, held).ok_or(Reject::TooLarge)?;
     let format = Format::sniff(bytes).ok_or(Reject::NotAnImage)?;
     admission.note_decode();
-    let budget = WORKER_BYTES - input - held;
     if format == Format::Avif && is_hevc_heif(bytes) {
         return convert_heic(bytes, budget, codec);
     }
@@ -317,7 +375,7 @@ pub fn validate_held(bytes: &[u8], held: u64, admission: &Admission, cancel: &Ca
         return Ok(Validated { kind: ImageKind::Svg, width: decoded.width, height: decoded.height, frames: 1, rendition: Some((ImageKind::Png, png)) });
     }
 
-    let (frames, known) = count_pictures(bytes, format, cancel)?;
+    let (frames, known) = count_pictures(bytes, format, cancel, budget)?;
     if frames == 0 {
         return Err(Reject::Corrupt);
     }
@@ -331,12 +389,15 @@ pub fn validate_held(bytes: &[u8], held: u64, admission: &Admission, cancel: &Ca
         };
         return Ok(Validated { kind: kind_of(format), width, height, frames, rendition: None });
     }
-    let decoded = decode_within(bytes, DECODE_PIXEL_LIMIT, budget).map_err(from_decode)?;
+    // The rendition may be made: its resize is held to the budget with the decode.
+    let fit = Fit { width: IMAGE_MAX_WIDTH, height: IMAGE_MAX_HEIGHT, upright: false };
+    let decoded = decode_to_fit(bytes, DECODE_PIXEL_LIMIT, budget, fit).map_err(from_decode)?;
     let direct = matches!(format, Format::Png | Format::Jpeg | Format::Webp);
     let (edge, base64) = mixdog_image_egress::policy::tightest_limits();
-    let oversize = decoded.width.max(decoded.height) > edge || mixdog_image_egress::policy::base64_len(input) > base64;
-    let rendition = if direct && !oversize { None } else { Some(fit_rendition(&decoded, format)?) };
-    Ok(Validated { kind: kind_of(format), width: decoded.width, height: decoded.height, frames: 1, rendition })
+    let oversize = decoded.width.max(decoded.height) > edge || mixdog_image_egress::policy::base64_len(bytes.len() as u64) > base64;
+    let (width, height) = (decoded.width, decoded.height);
+    let rendition = if direct && !oversize { None } else { Some(fit_rendition(decoded, format)?) };
+    Ok(Validated { kind: kind_of(format), width, height, frames: 1, rendition })
 }
 
 #[cfg(test)]

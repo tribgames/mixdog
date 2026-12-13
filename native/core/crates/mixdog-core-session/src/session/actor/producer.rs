@@ -193,6 +193,7 @@ impl SessionActor {
                     self.patch_spinner([("liveCall", figure)]);
                 }
             }
+            ProducerMsg::ToolArgs { turn, item, preview } => self.on_tool_args(&turn, item, preview),
             ProducerMsg::Shown { turn, shown } => {
                 if self.active(&turn) {
                     self.run_shown(turn, shown);
@@ -356,6 +357,8 @@ impl SessionActor {
                 if let Some(reset) = self.agent_session_reset() {
                     trailing.push(reset);
                 }
+                // The rewind and the loop the run's own turn opened, which leaves with that turn, are one unit.
+                self.outbox.begin_unit(false);
                 if trailing.is_empty() {
                     self.accept_record(record, Class::Normal, Display::None, notes, vec![Effect::ItemAck(ack)]);
                 } else {
@@ -367,6 +370,8 @@ impl SessionActor {
                         self.accept_record(reset, Class::Normal, Display::None, Vec::new(), effects);
                     }
                 }
+                self.remove_turns_loop(&|turn| taken.contains(turn));
+                self.outbox.end_unit();
                 self.reshow_owner_opens(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
             }
             ProducerMsg::TakeSteers { turn, request, reply } => {
@@ -458,7 +463,7 @@ impl SessionActor {
             }
             // `raiseTurnHop(opts.session, merged.transcriptMeta)` (`steering.mjs:145`): a
             // bot's message at a higher hop makes the running turn bot-descended at that hop.
-            self.cell.turn_chain.raise(pending::steered_meta(&entry));
+            self.cell.turn_chain.raise(pending::steered_meta(&entry).as_ref());
             let entry = delivered;
             out.push(pending::steered(qid.clone(), &entry));
             taken.push(qid);
@@ -499,7 +504,7 @@ impl SessionActor {
                 // Nothing that carries content is released back to the queue.
                 if !groups.is_empty() {
                     for meta in pending::group_metas(&deliver) {
-                        self.cell.turn_chain.raise(Some(meta));
+                        self.cell.turn_chain.raise(Some(&meta));
                     }
                     self.sync_turn_chain();
                     taken.extend(deliver.into_iter().map(|(qid, _)| qid));
@@ -865,7 +870,7 @@ impl SessionActor {
                     previously_uncertain.insert(qid.as_str().to_owned());
                 }
                 if let Some(meta) = pending::steered_meta(entry) {
-                    chain_metas.push(meta.clone());
+                    chain_metas.push(meta);
                 }
                 out.push(steered.clone());
             } else {
@@ -880,7 +885,7 @@ impl SessionActor {
             }
         }
         if !rest_pairs.is_empty() {
-            chain_metas.extend(pending::group_metas(&rest_pairs).into_iter().cloned());
+            chain_metas.extend(pending::group_metas(&rest_pairs));
             out.extend(pending::groups(&rest_pairs));
         }
         let stale = out.is_empty() || expected.as_deref().is_some_and(|exp| !Self::matches_expected_groups(&out, exp));
@@ -990,11 +995,11 @@ impl SessionActor {
             DeliveryOutcome::Flushed => {
                 // Commit exactly the frozen qids, rows, and optional deferred assistant reply to the original turn
                 // regardless of current route (`pendingRoute`) or whether the turn is still running.
+                let chain_before = self.cell.turn_chain.snapshot();
                 for meta in &attempt.chain_metas {
                     self.cell.turn_chain.raise(Some(meta));
                 }
                 self.steer_marked.retain(|qid| !attempt.qids.contains(qid));
-                self.sync_turn_chain();
                 if let Some(before) = attempt.before.as_ref() {
                     let segments = before.0.body.pointer("/meta/segments").and_then(Value::as_array).into_iter().flatten();
                     let named = segments.filter_map(|segment| segment.get("id").and_then(Value::as_str)).map(mixdog_core_api::ids::ItemId::from);
@@ -1054,6 +1059,7 @@ impl SessionActor {
                         self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
                     }
                 }
+                self.commit_turn_chain(first, chain_before);
                 let durable = if reply.is_some()
                     && let Some(entry) = self.outbox.last_durable_mut(first)
                 {
@@ -1490,22 +1496,22 @@ impl SessionActor {
             let _ = reply.send(Ok((Vec::new(), None)));
             return;
         }
+        let chain_before = self.cell.turn_chain.snapshot();
         let mut taken: Vec<QueuedId> = Vec::new();
         for &idx in &surviving {
             if idx < steered_count {
                 let (_, qid, entry, _) = &candidate_steered[idx];
-                self.cell.turn_chain.raise(pending::steered_meta(entry));
+                self.cell.turn_chain.raise(pending::steered_meta(entry).as_ref());
                 taken.push(qid.clone());
             }
         }
         self.steer_marked.retain(|qid| !taken.contains(qid));
         if !delivered_rest.is_empty() {
             for meta in pending::group_metas(&delivered_rest) {
-                self.cell.turn_chain.raise(Some(meta));
+                self.cell.turn_chain.raise(Some(&meta));
             }
             taken.extend(delivered_rest.into_iter().map(|(qid, _)| qid));
         }
-        self.sync_turn_chain();
         let out = delivered_out;
         if let Some(before) = prepared_before.as_ref() {
             let segments = before.0.body.pointer("/meta/segments").and_then(Value::as_array).into_iter().flatten();
@@ -1513,8 +1519,8 @@ impl SessionActor {
             self.committed_texts.extend(std::iter::once(before.0.iid.clone()).chain(named));
             self.mark_committing(&turn, &before.0);
         }
-        // Commit any deferred assistant reply, all dequeue records, and steer transcript rows in one atomic outbox unit
-        // so a crash can never leave a submission dequeued without its transcript row or out of order with the reply.
+        // Commit any deferred assistant reply, all dequeue records, steer transcript rows and the turn chain they move in one
+        // atomic outbox unit so a crash can never leave a submission dequeued without its transcript row or out of order with the reply.
         let first = self.outbox.next_id();
         self.outbox.begin_unit(false);
         if let Some(before) = prepared_before {
@@ -1565,6 +1571,7 @@ impl SessionActor {
                 self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
             }
         }
+        self.commit_turn_chain(first, chain_before);
         let (ack_tx, ack_rx) = oneshot::channel();
         let durable = if let Some(entry) = self.outbox.last_durable_mut(first) {
             // Use `MarkAck` (a client-answering durability effect) so recoverable journal write failures
@@ -1579,6 +1586,18 @@ impl SessionActor {
             self.try_unload();
         }
         let _ = reply.send(Ok((out, durable)));
+    }
+
+    /// The turn's hop and bot chain, moved from `before` by the messages of the unit begun at `first`, go with them: the header's
+    /// record of them is in that unit, and a failure that withdraws the unit puts them back ([`Effect::ChainUndo`]).
+    fn commit_turn_chain(&mut self, first: u64, before: super::super::delegation::TurnChain) {
+        self.sync_turn_chain();
+        let after = self.cell.turn_chain.snapshot();
+        if after != before
+            && let Some(entry) = self.outbox.last_durable_mut(first)
+        {
+            entry.effects.push(Effect::ChainUndo { before, after });
+        }
     }
 
     fn finish_steers(&mut self, turn: &TurnId, taken: &[QueuedId], dropped: &[QueuedId]) {

@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run programs, builds, tests and computation. Never use shell for dedicated-tool work: reads/search; git (-C <dir> for other folders); gh via github (except repo rename/settings, account switching); file changes→edit/apply_patch. Commands run in the foreground until completion. A read-type call placed after shell in one response runs only when shell ends; place independent reads before it. Command output is shown to you, not the user; put what they need in your reply.",
+  "description": "Run programs, builds, tests and computation. Never use shell for dedicated-tool work: Get-Content/cat/type→read; Select-String/findstr/rg→grep; Get-ChildItem/ls/dir→glob/list; file changes→edit/apply_patch. Git and gh run here with no pager, editor or prompt. Keep output small: status -sb; log --oneline -n N; diff --stat, then -U1 -- <paths>; gh --json/--jq, --limit, failed job logs only. Plain diff omits untracked files; config writes are repo-local only; partial staging: a patch and git apply --cached; worktrees: worktree (git worktree: list only). Commands run in the foreground until completion. A read-type call placed after shell in one response runs only when shell ends; place independent reads before it. Command output is shown to you, not the user; put what they need in your reply.",
   "inputSchema": {
     "type": "object",
     "properties": {

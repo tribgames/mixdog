@@ -71,7 +71,10 @@ impl MediaGraph for Graph {
         *n += 1;
         Some(snapshot)
     }
-    fn cancel(&self, id: &str) -> Value {
+    async fn cancel(&self, id: &str) -> Value {
+        self.cancel_now(id)
+    }
+    fn cancel_now(&self, id: &str) -> Value {
         self.canceled.lock().unwrap().push(id.to_owned());
         self.cancel_answer.lock().unwrap().take().unwrap_or_else(|| json!({"id": id, "canceled": true}))
     }

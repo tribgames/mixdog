@@ -1046,8 +1046,17 @@ pub(super) struct Outside {
     pub(super) already_carried: bool,
     /// Logical-turn compaction guard shared across native <-> outside route handoffs.
     pub(super) compaction_guard: CompactionGuard,
+    /// The Stop-hook continuations the turn already made on an earlier route, an agent's ([`OutsideHandover`]) or the
+    /// loop's (`RunFailure::stop_continuations`).
+    pub(super) stop_continuations: u32,
 }
 
+/// What a turn hands the route it moves to mid-turn. Its invariant: everything the turn accumulated that decides what its
+/// next step may do or sees goes with it, so the next route goes on as if the turn had never moved. That is the model
+/// context as the session stores it (the rows ahead of the input, the input, every row the turn added after it), the
+/// session's guard state as its record keeps it (repeat-failure guards, Todo check), and the turn's own budgets (its
+/// Stop-hook continuations). [`PreparedOutside::hand_over`] is its only maker; a hop of the loop onto an agent carries the
+/// same into [`Outside`].
 pub(super) struct OutsideHandover {
     pub(super) old_header: Header,
     pub(super) input_body: Value,
@@ -1060,6 +1069,9 @@ pub(super) struct OutsideHandover {
     pub(super) goal_reminder: Option<GoalReminder>,
     pub(super) notice: CarriedNotice,
     pub(super) guards: Arc<dyn TurnGuards>,
+    /// The Stop-hook continuations the turn made: the next route's Stop hooks are asked as continuations of them, within
+    /// the one budget of the turn.
+    pub(super) stop_continuations: u32,
 }
 
 pub(super) enum OutsideOutcome {
@@ -1340,6 +1352,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         committed_after_input,
         already_carried,
         compaction_guard,
+        stop_continuations,
     } = outside;
     let surface_now = surface.borrow().clone();
     let assembled = parts
@@ -1686,7 +1699,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         round_header: header,
         current_input: initial_outgoing_input,
         pending_terminal: None,
-        stop_continuations: 0,
+        stop_continuations,
         total_tool_calls: 0,
         total_iterations: 0,
         completed_rounds: 0,
@@ -2063,7 +2076,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     rows[at..].iter().any(|(iid, _)| !state.preloaded_ids.contains(iid))
                 });
                 if (goes_on || (!visible_output && !produced))
-                    && let Some(mut after_rows) = after_rows
+                    && let Some(after_rows) = after_rows
                 {
                     let produced = produced || state.loop_produced || state.completed_rounds > 0;
                     let leave_header = state.parts.live_header(&state.thread).unwrap_or_else(|| state.round_header.clone());
@@ -2091,81 +2104,29 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                         return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
                     }
                     match decision {
-                        mixdog_agent::env::RouteDecision::Switch(switch) => {
-                            if state.took_model_notice_this_round {
-                                state.compaction_guard.restore_model_notice();
-                            }
-                            drop(state.watchdog.take());
-                            state.hints.finish().await;
-                            state.progress.send_modify(|p| p.evict_terminal());
-                            state.asked.store(false, Ordering::SeqCst);
-                            let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
-                            let mut committed_after_input = answered_in_place(after_rows.split_off(at));
-                            if produced && let Some(row) = continuation_row(&state.port, &state.stored_rows, &switch.notice).await {
-                                committed_after_input.push(row);
-                            }
-                            let (stored_ids, prior) = after_rows.into_iter().unzip();
+                        mixdog_agent::env::RouteDecision::Switch(mut switch) => {
+                            let (handed, switch_bus) =
+                                state.hand_over(after_rows, produced, &switch.notice, leave_header, &mut switch.request.header, false).await;
                             return OutsideRoundStep::Switch(OutsideOutcome::SwitchLoop {
                                 preflight: Box::new(PreflightLoop {
                                     header: switch.request.header,
                                     provider: switch.provider,
                                     route: route_hop,
-                                    switch_bus: state.switch_bus.unwrap_or_default(),
+                                    switch_bus: switch_bus.unwrap_or_default(),
                                     landed: true,
                                     leave_old_agent: true,
                                 }),
                                 notice: (!switch.notice.is_empty()).then_some((switch.notice, switch.notice_payload)),
-                                state: Box::new(OutsideHandover {
-                                    old_header: leave_header,
-                                    input_body: state.ended_input,
-                                    stored_ids,
-                                    prior,
-                                    committed_after_input,
-                                    taken_over: None,
-                                    goal_reminder: state.goal_reminder,
-                                    notice: state.notice,
-                                    guards: state.guards,
-                                }),
+                                state: Box::new(handed),
                             });
                         }
-                        mixdog_agent::env::RouteDecision::Outside(moved) => {
-                            if state.took_model_notice_this_round {
-                                state.compaction_guard.restore_model_notice();
-                            }
-                            drop(state.watchdog.take());
-                            state.hints.finish().await;
-                            state.progress.send_modify(|p| p.evict_terminal());
-                            let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
-                            let mut committed_after_input = answered_in_place(after_rows.split_off(at));
-                            // The next agent starts without this agent's session: what the turn did reaches it as the
-                            // turn's context does when the loop hands a turn over.
-                            let taken_over = if produced {
-                                let mut taken = after_rows.clone();
-                                taken.push(state.turn_input.clone());
-                                taken.append(&mut committed_after_input);
-                                if let Some(row) = continuation_row(&state.port, &state.stored_rows, &moved.notice).await {
-                                    taken.push(row);
-                                }
-                                Some(taken)
-                            } else {
-                                None
-                            };
-                            let (stored_ids, prior) = after_rows.into_iter().unzip();
+                        mixdog_agent::env::RouteDecision::Outside(mut moved) => {
+                            let (handed, switch_bus) = state.hand_over(after_rows, produced, &moved.notice, leave_header, &mut moved.header, true).await;
                             return OutsideRoundStep::Switch(OutsideOutcome::SwitchOutside {
                                 header: moved.header,
                                 notice: (!moved.notice.is_empty()).then_some((moved.notice, moved.notice_payload)),
-                                switch_bus: state.switch_bus,
-                                state: Box::new(OutsideHandover {
-                                    old_header: leave_header,
-                                    input_body: state.ended_input,
-                                    stored_ids,
-                                    prior,
-                                    committed_after_input,
-                                    taken_over,
-                                    goal_reminder: state.goal_reminder,
-                                    notice: state.notice,
-                                    guards: state.guards,
-                                }),
+                                switch_bus,
+                                state: Box::new(handed),
                             });
                         }
                         mixdog_agent::env::RouteDecision::Surface(surface) => {
@@ -2209,6 +2170,76 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
             OutsideRoundStep::Finish(state, RunOutcome::Interrupted)
         }
     }
+}
+
+impl PreparedOutside {
+    /// The turn as it leaves its agent for the route of `next`, a header `to_agent` or the loop's, from the model context
+    /// `after_rows` the agent left: the [`OutsideHandover`] invariant. The guard state the session record keeps is written
+    /// now, so a process that dies before the next route saves its own reads it, and set on `next` and on `leave_header`,
+    /// the headers the next route is assembled from. `produced`: the turn did work, which the next model is told it goes
+    /// on from (`notice` says why it moved).
+    async fn hand_over(
+        self: Box<Self>,
+        mut after_rows: Vec<(ItemId, Value)>,
+        produced: bool,
+        notice: &str,
+        leave_header: Header,
+        next: &mut Header,
+        to_agent: bool,
+    ) -> (OutsideHandover, Option<Arc<RouteSwitchBus>>) {
+        let state = *self;
+        if state.took_model_notice_this_round {
+            state.compaction_guard.restore_model_notice();
+        }
+        drop(state.watchdog);
+        state.hints.finish().await;
+        state.progress.send_modify(|p| p.evict_terminal());
+        if !to_agent {
+            state.asked.store(false, Ordering::SeqCst);
+        }
+        let kept = outliving(&state.calls, state.guards.as_ref());
+        let _ =
+            state.end_port.save_header(mixdog_store::schema::record::HeaderChange { set: kept.clone(), unset: Vec::new(), patch: Default::default() }).await;
+        let mut old_header = leave_header;
+        old_header.extend(kept.clone());
+        next.extend(kept);
+        let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
+        let mut after_input = answered_in_place(after_rows.split_off(at));
+        if produced && let Some(row) = continuation_row(&state.port, &state.stored_rows, notice).await {
+            after_input.push(row);
+        }
+        // The next agent starts without this agent's session: what the turn did reaches it as the turn's context does
+        // when the loop hands a turn over.
+        let taken_over = (to_agent && produced).then(|| {
+            let mut taken = after_rows.clone();
+            taken.push(state.turn_input.clone());
+            taken.append(&mut after_input);
+            taken
+        });
+        let (stored_ids, prior) = after_rows.into_iter().unzip();
+        let handed = OutsideHandover {
+            old_header,
+            input_body: state.ended_input,
+            stored_ids,
+            prior,
+            committed_after_input: after_input,
+            taken_over,
+            goal_reminder: state.goal_reminder,
+            notice: state.notice,
+            guards: state.guards,
+            stop_continuations: state.stop_continuations,
+        };
+        (handed, state.switch_bus)
+    }
+}
+
+/// The guard state that outlives one turn, as the session record keeps it: the repeat-failure guards and the Todo check.
+fn outliving(calls: &HandedCalls, guards: &dyn TurnGuards) -> serde_json::Map<String, Value> {
+    let mut set = calls.repeat_saved();
+    if let Some(check) = guards.saved() {
+        set.insert("todoCheck".to_owned(), check);
+    }
+    set
 }
 
 /// Refreshes the persisted session header before a continuation round so the newly persisted ACP session id is
@@ -2287,10 +2318,7 @@ async fn finish_outside_turn(completion: OutsideCompletion, outcome: RunOutcome)
     // The guard state that outlives one turn lives on the session record, as the loop leaves it, and so does the turn's
     // result as its owner gets it: the last text the turn committed. A turn that did not finish, or committed no text,
     // leaves none, so the stored readers fall back to the rows.
-    let mut set = calls.repeat_saved();
-    if let Some(check) = guards.saved() {
-        set.insert("todoCheck".to_owned(), check);
-    }
+    let mut set = outliving(&calls, guards.as_ref());
     let mut unset = Vec::new();
     match &outcome {
         RunOutcome::Completed(result) if !mixdog_js::js_trim(result.report_content.as_deref().unwrap_or(&result.content)).is_empty() => {

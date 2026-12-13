@@ -17,6 +17,9 @@ static USER_CONTROL_CANCELLATION: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(r"^(?:Error:\s*)?(?:Browser command interrupted by local user input\.|computer_session_aborted:|computer_user_control_active:)", "i")
 });
 static BENIGN_EXIT_OUTCOME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[outcome:\s*(?:no-match|no-change|conflicts)\]\s*$", "im"));
+static SEARCH_EXIT_OUTCOME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[outcome:\s*(?:no-match|no-change)\]\s*$", "im"));
+static SHELL_EXIT_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[exit code:\s*\d+\]$", ""));
+static SHELL_OUTCOME_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[outcome:\s*(?:no-match|no-change|conflicts|differs)\]$", ""));
 static ENVELOPE_TAG_HEAD: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"^<(?:task-notification|task-id|tool-use-id|output-file|status)[\s>]", "i"));
 static STATUS_TAG: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"<status[^>]*>([\s\S]*?)</status>", "i"));
@@ -73,6 +76,15 @@ pub fn is_user_control_cancellation(text: &str) -> bool {
 /// difference, a `git merge-tree` conflict report) rather than a command failure.
 pub fn has_benign_exit_outcome(text: &str) -> bool {
     BENIGN_EXIT_OUTCOME.is_match(text)
+}
+
+/// [`has_benign_exit_outcome`] of a shell result: a `differs` or `conflicts` outcome counts only as the status line the shell
+/// appends right after its `[exit code: N]` line, never as text a program printed; a no-match or no-change is read as before.
+pub fn has_shell_exit_outcome(text: &str) -> bool {
+    let head = leading_result_block(text);
+    let mut lines = head.split('\n').skip_while(|line| !SHELL_EXIT_LINE.is_match(js_trim(line)));
+    lines.next();
+    lines.next().is_some_and(|line| SHELL_OUTCOME_LINE.is_match(js_trim(line))) || SEARCH_EXIT_OUTCOME.is_match(text)
 }
 
 /// The trimmed first group of a match, or empty.
@@ -170,5 +182,22 @@ mod tests {
         assert_eq!(tool_result_terminal_status("[status: cancel-unconfirmed]\nThe task is still stopping."), "cancelled");
         assert_eq!(tool_result_terminal_status("Cancelled"), "cancelled");
         assert_eq!(tool_result_terminal_status("Interrupted by process restart"), "cancelled");
+    }
+
+    /// A `differs` or `conflicts` outcome is the shell's own status line, right after its exit line; the same text printed by
+    /// a program in the output, or anywhere else, is not an outcome.
+    #[test]
+    fn a_shell_outcome_is_read_only_from_the_status_line() {
+        assert!(has_shell_exit_outcome("[exit code: 1]\n[outcome: differs]\n\ndiff --git a/a b/b\n"));
+        assert!(has_shell_exit_outcome("[tool output offloaded: shell x]\n\n[exit code: 1]\n[outcome: conflicts]\n\nCONFLICT"));
+        assert!(has_shell_exit_outcome("[exit code: 1]\n\nout\n[outcome: no-match]\n"), "a search outcome reads as before");
+        for printed in [
+            "[exit code: 1]\n\n[outcome: differs]\n",
+            "[exit code: 1]\n\nchecking\n[outcome: conflicts]\n",
+            "[outcome: differs]\n[exit code: 1]\n\nx",
+            "[exit code: 1]\n⚠️ note\n[outcome: differs]\n\nx",
+        ] {
+            assert!(!has_shell_exit_outcome(printed), "{printed:?}");
+        }
     }
 }

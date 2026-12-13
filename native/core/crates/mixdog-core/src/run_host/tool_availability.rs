@@ -14,13 +14,12 @@ use super::tool_surface::clean;
 use super::workflow_surface::denials::reaction_disabled;
 
 /// `FEATURE_GATED_TOOL_NAMES`: every tool a settings gate of `featureDisallowedToolsFor` can deny.
-pub const FEATURE_GATED_TOOL_NAMES: [&str; 16] = [
+pub const FEATURE_GATED_TOOL_NAMES: [&str; 15] = [
     "web_search",
     "web_fetch",
     "memory",
     "recall",
-    "git",
-    "github",
+    "worktree",
     "browser",
     "browser_devtools",
     "computer",
@@ -183,4 +182,35 @@ pub fn stage_connector_availability(session: &mut Header, thread: &ThreadId, per
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The Git feature switched off moves the `worktree` tool out of the surface, and back when it is on again; a `git`
+    /// a header denied before the tool retired is no gate any more, so it opens nothing.
+    #[test]
+    fn the_git_feature_gates_the_worktree_tool() {
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        let mut header: Header = json!({
+            "id": "s",
+            "tools": [tool("shell")],
+            "deferredToolCatalog": [tool("shell"), tool("worktree")],
+            "disallowedTools": ["git"],
+            "callerDisallowedTools": [],
+        })
+        .as_object()
+        .cloned()
+        .expect("object");
+        let off = vec!["worktree".to_owned()];
+        let moved = stage_tool_availability(&mut header, &off, &[], &[], 1).expect("the gate closed");
+        assert_eq!(moved, Moved { added: Vec::new(), removed: vec!["worktree".to_owned()] });
+        assert_eq!(header["disallowedTools"], json!(["git", "worktree"]));
+        assert_eq!(header["featureDeniedTools"], json!(["worktree"]));
+        let moved = stage_tool_availability(&mut header, &[], &[], &[], 2).expect("the gate opened");
+        assert_eq!(moved, Moved { added: vec!["worktree".to_owned()], removed: Vec::new() });
+        assert_eq!(header["disallowedTools"], json!(["git"]));
+        assert!(stage_tool_availability(&mut header, &[], &[], &[], 3).is_none(), "nothing else moves");
+    }
+}

@@ -975,6 +975,9 @@ pub(super) struct StatControl {
     fail_first_read: std::sync::atomic::AtomicBool,
     /// Written over the file just read, once: another writer that lands between a tool's read and its write.
     change_after_read: std::sync::Mutex<Option<Vec<u8>>>,
+    /// Written over the file about to be read through the file service, once: another writer that lands after a tool
+    /// read the file by another route.
+    change_before_read: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl StatControl {
@@ -1512,7 +1515,7 @@ async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
     let ctx = Arc::new(context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), Vec::new()).await);
     let referent = std::fs::canonicalize(root.as_path().join("real").join("a.txt")).unwrap();
     let referent = AbsPath::new(referent.to_string_lossy().trim_start_matches(r"\\?\")).unwrap();
-    let held = crate::git::path_locks::lock_paths(&[referent.as_path()], &ctx.cancel).await.unwrap();
+    let held = crate::exec::path_locks::lock_paths(&[referent.as_path()], &ctx.cancel).await.unwrap();
 
     let through_link = {
         let ctx = ctx.clone();
@@ -1521,7 +1524,7 @@ async fn an_edit_through_a_symlink_waits_for_the_referents_lock() {
             text_of(EditTool::new().call(&ctx, args).await)
         })
     };
-    crate::git::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
+    crate::exec::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
     assert!(!through_link.is_finished(), "an edit through a symlink ran under its referent's lock");
     drop(held);
     let (is_error, text) = through_link.await.unwrap();
@@ -1537,8 +1540,8 @@ async fn writes_to_one_path_wait_for_its_path_lock() {
     let ctx = Arc::new(context(&root).await);
     let readme = AbsPath::new(root.as_path().join("README.md")).unwrap();
 
-    // A holder of the README lock (a git write in that work tree, or another session's edit).
-    let held = crate::git::path_locks::lock_paths(&[readme.as_path()], &ctx.cancel).await.unwrap();
+    // A holder of the README lock (another session's edit).
+    let held = crate::exec::path_locks::lock_paths(&[readme.as_path()], &ctx.cancel).await.unwrap();
 
     let spawn_edit = |old: &'static str, new: &'static str, file: &'static str| {
         let ctx = ctx.clone();
@@ -1554,7 +1557,7 @@ async fn writes_to_one_path_wait_for_its_path_lock() {
     let (unrelated_error, text) = unrelated.await.unwrap();
     assert!(!unrelated_error, "{text}");
 
-    crate::git::path_locks::wait_for_path_lock_waiters(readme.as_path(), 2).await;
+    crate::exec::path_locks::wait_for_path_lock_waiters(readme.as_path(), 2).await;
     assert!(!first.is_finished() && !second.is_finished(), "edits ran under a held path lock");
     drop(held);
 
@@ -1712,7 +1715,7 @@ async fn apply_patch_through_a_junction_waits_for_the_referents_lock() {
     }
     let ctx = Arc::new(context_seeded(&root, local_ctx_files(), Vec::new()).await);
     let referent = super::advisory::canonical_lock_target(&root.as_path().join("alias").join("a.txt"));
-    let held = crate::git::path_locks::lock_paths(&[referent.as_path()], &ctx.cancel).await.unwrap();
+    let held = crate::exec::path_locks::lock_paths(&[referent.as_path()], &ctx.cancel).await.unwrap();
     let task = {
         let ctx = ctx.clone();
         tokio::spawn(async move {
@@ -1720,7 +1723,7 @@ async fn apply_patch_through_a_junction_waits_for_the_referents_lock() {
             text_of(ApplyPatchTool::new().call(&ctx, args).await)
         })
     };
-    crate::git::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
+    crate::exec::path_locks::wait_for_path_lock_waiters(referent.as_path(), 1).await;
     assert!(!task.is_finished(), "a patch through a junction ran under its referent's lock");
     drop(held);
     let (is_error, text) = task.await.unwrap();
@@ -2096,6 +2099,9 @@ impl FileService for StatFails {
         }
         if let Some(reads) = &self.3.reads {
             reads.lock().unwrap().push(path.clone());
+        }
+        if let Some(bytes) = self.3.change_before_read.lock().unwrap().take() {
+            std::fs::write(path.as_path(), bytes).unwrap();
         }
         let read = self.0.read(lane, path.clone(), range).await;
         if let Some(bytes) = self.3.change_after_read.lock().unwrap().take() {
@@ -2612,6 +2618,44 @@ async fn edit_overwrite_refuses_a_file_changed_during_the_call() {
     assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"theirs, longer\n");
 }
 
+/// `op: "delete"` removes the file it read: one another writer saved after that read stays, and the call says it changed.
+#[tokio::test]
+async fn edit_delete_leaves_a_file_saved_during_the_call() {
+    let (_dir, root) = small_dir();
+    let control = Arc::new(StatControl::default());
+    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"old\n".to_vec())]);
+    *control.change_before_read.lock().unwrap() = Some(b"theirs, longer\n".to_vec());
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "delete" })).await.unwrap_err();
+    assert!(refused.message_for_model.contains("changed on disk"), "{refused:?}");
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"theirs, longer\n");
+}
+
+/// A case-only `op: "move"` rewrites the one file both names reach: a save that lands after the call read it is kept.
+#[cfg(windows)]
+#[tokio::test]
+async fn edit_move_to_another_case_leaves_a_file_saved_during_the_call() {
+    let (_dir, root) = small_dir();
+    let control = Arc::new(StatControl::default());
+    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"old\n".to_vec())]);
+    *control.change_after_read.lock().unwrap() = Some(b"theirs, longer\n".to_vec());
+    let outcome = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": root.as_path().join("A.txt") })).await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"theirs, longer\n");
+}
+
+/// A batch that stops before its delete is made restores nothing there and names no other writer.
+#[tokio::test]
+async fn a_batch_stopped_before_its_delete_reports_no_other_writer() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-nope\n+X\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await);
+    assert!(is_error && !text.contains("another writer"), "{text}");
+    assert_eq!(std::fs::read(root.as_path().join("old.txt")).unwrap().as_slice(), b"keep\nme\n");
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"one\ntwo\n");
+}
+
 /// A call mixing an op with arguments it does not take, or naming `to` without `op: "move"`, is refused with the valid shape
 /// and changes nothing; a call without `op` keeps every empty-string rule: it creates a missing file, fills an empty one, and
 /// never overwrites one that has content.
@@ -2846,9 +2890,9 @@ fn the_output_caps_default_to_the_documented_sizes() {
             assert_eq!(got, default, "{name}");
         }
     }
-    assert_eq!(crate::github::positive_env_int(Some(" 4096kb"), 1), 4096);
-    assert_eq!(crate::github::positive_env_int(Some("0"), 7), 7);
-    assert_eq!(crate::github::positive_env_int(None, 7), 7);
+    assert_eq!(crate::env_int::positive_env_int(Some(" 4096kb"), 1), 4096);
+    assert_eq!(crate::env_int::positive_env_int(Some("0"), 7), 7);
+    assert_eq!(crate::env_int::positive_env_int(None, 7), 7);
 }
 #[tokio::test]
 async fn a_named_find_that_skips_folders_it_keeps_nothing_under_lists_what_a_full_walk_lists() {

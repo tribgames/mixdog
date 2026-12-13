@@ -63,14 +63,14 @@
   "remove_branch_not_owned": {
     "error": {
       "code": null,
-      "message": "git worktree remove: this session owns no managed worktree of branch other; git worktree list shows them",
+      "message": "worktree remove: this session owns no managed worktree of branch other; worktree list shows them",
       "details": null
     }
   },
   "remove_path_unmanaged": {
     "error": {
       "code": null,
-      "message": "git worktree remove: <REPO>/nowhere is not a Mixdog-managed worktree; unmanaged worktrees are not removed through the git tool",
+      "message": "worktree remove: <REPO>/nowhere is not a Mixdog-managed worktree; unmanaged worktrees are not removed through the worktree tool",
       "details": null
     }
   },
@@ -78,28 +78,28 @@
     "enter": {
       "error": {
         "code": null,
-        "message": "git worktree enter changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
+        "message": "worktree enter changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
         "details": null
       }
     },
     "return": {
       "error": {
         "code": null,
-        "message": "git worktree return changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
+        "message": "worktree return changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
         "details": null
       }
     },
     "merge": {
       "error": {
         "code": null,
-        "message": "git worktree merge changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
+        "message": "worktree merge changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
         "details": null
       }
     },
     "remove": {
       "error": {
         "code": null,
-        "message": "git worktree remove changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
+        "message": "worktree remove changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them",
         "details": null
       }
     }

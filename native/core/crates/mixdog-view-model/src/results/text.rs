@@ -29,7 +29,7 @@ static FRAMED_ERROR: LazyLock<JsRegex> = LazyLock::new(|| {
 static ERROR_PREFIX: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^error\s*:", "i"));
 static SHELL_EXIT_HEADER: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(
-        r"(^|\n)(?:(?:Error:\s*)?\[shell-run-failed\]\s*)?\[exit code:\s*\d+\][^\n]*\n{0,2}(?:\[outcome:\s*(?:no-match|no-change)\]\n{0,2})?(?:\[completed:[^\n]*\]\n{0,2})?",
+        r"(^|\n)(?:(?:Error:\s*)?\[shell-run-failed\]\s*)?\[exit code:\s*\d+\][^\n]*(?:\n\[outcome:\s*(?:differs|conflicts)\](?:\n|$))?\n{0,2}(?:\[outcome:\s*(?:no-match|no-change)\]\n{0,2})?(?:\[completed:[^\n]*\]\n{0,2})?",
         "i",
     )
 });
@@ -304,5 +304,13 @@ mod tests {
         assert_eq!(strip_shell_exit_header("[exit code: 1]\n\nout"), "out");
         assert_eq!(strip_shell_exit_header("a\nError: [shell-run-failed] [exit code: 2]\n[outcome: no-match]\n[completed: x]\nb"), "a\nb");
         assert_eq!(strip_shell_exit_header("no header"), "no header");
+    }
+
+    /// The shell's `differs` / `conflicts` status line goes with its exit header; the same text a program printed stays.
+    #[test]
+    fn a_differs_or_conflicts_status_line_goes_with_the_exit_header() {
+        assert_eq!(strip_shell_exit_header("[exit code: 1]\n[outcome: differs]\n\ndiff --git a/a b/a\n"), "diff --git a/a b/a\n");
+        assert_eq!(strip_shell_exit_header("[exit code: 1]\n[outcome: conflicts]"), "");
+        assert_eq!(strip_shell_exit_header("[exit code: 1]\n\n[outcome: differs]\nout"), "[outcome: differs]\nout");
     }
 }

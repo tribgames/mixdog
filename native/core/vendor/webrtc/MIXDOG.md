@@ -69,7 +69,8 @@ TURN relay candidates are gathered over TCP and TLS as well as UDP. Upstream's r
   (`TransactionId::new()`), as RFC 8489 §5 requires. Upstream's `TransactionId::default()` is all zeros; the path to
   Mixdog's STUN/TURN server never answers a Binding that carries it and then drops the flow it came on, so no
   server-reflexive candidate was gathered, and no UDP TURN allocation either, its client sharing that socket and server.
-- `src/peer_connection/transport/mod.rs`: the new module.
+- `src/peer_connection/transport/mod.rs`: the new module. `SctpTransport::association_stats()` (not part of the W3C
+  interface) hands up `rtc`'s association counters and congestion state (`../rtc-sctp/MIXDOG.md`).
 - `Cargo.toml`: `rustls` (the version `rtc` asks for) is a dependency; the examples, tests and dev-dependencies are
   dropped (their files are not copied).
 
@@ -91,8 +92,10 @@ Binding request against a stand-in STUN server that answers only a random transa
 
 When the pinned release gathers `turn:…?transport=tcp` and `turns:` itself, with caller-supplied TLS verification, the
 relay protocol on the candidate, a release on the owning connection, a candidate taken back when its connection is
-lost, a dropped connection that releases its allocations and a Binding request with a random transaction id (check:
+lost, a dropped connection that releases its allocations, a Binding request with a random transaction id and the SCTP
+association's counters on the transport (check:
 `turn_tests` and `a_stun_server_that_answers_only_random_transaction_ids_yields_a_server_reflexive_candidate` pass
-against the unpatched crate, with `with_turn_tls_config` replaced by its API), delete this directory, its
-`[patch.crates-io]` and `exclude` entries
-and its entry in `../audit-bases.lock`, then `../rtc`, `../rtc-ice` and `../rtc-turn` under their own conditions.
+against the unpatched crate, with `with_turn_tls_config` replaced by its API, and `mixdog-remote` still builds where it
+reads `association_stats()`), delete this directory, its `[patch.crates-io]` and `exclude` entries
+and its entry in `../audit-bases.lock`, then `../rtc`, `../rtc-ice`, `../rtc-sctp` and `../rtc-turn` under their own
+conditions.

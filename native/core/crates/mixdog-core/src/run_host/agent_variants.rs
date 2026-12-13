@@ -1,8 +1,8 @@
 //! The tools a delegated agent's session sees differently from the Lead (Node `bindAgentOwner`,
-//! `tools/builtin/builtin-tools.mjs`): `git` without the worktree operations only the Lead host runs,
-//! and `task` with the agent's wait default. Every other tool is itself.
+//! `tools/builtin/builtin-tools.mjs`): `worktree` with only the operations a worker may run (`list` and its own
+//! read-only snapshot), and `task` with the agent's wait default. Every other tool is itself.
 //!
-//! The tools carry their agent definition ([`Tool::agent_spec`]: the embedded `git.agent.json` and
+//! The tools carry their agent definition ([`Tool::agent_spec`]: the embedded `worktree.agent.json` and
 //! `task.agent.json`), and the turns an agent runs are sent it through `ToolSet::spec_of`. This is the
 //! header side: the definitions an agent-owned thread holds in its `tools` and catalogs.
 
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use mixdog_core_api::domain::tool::Tool;
 use serde_json::Value;
 
-/// The pool's `git` or `task` has no agent definition (`Tool::agent_spec`): a delegated agent's session
+/// The pool's `worktree` or `task` has no agent definition (`Tool::agent_spec`): a delegated agent's session
 /// would be sent the Lead's text, so the pool is refused instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VariantError {
@@ -34,9 +34,9 @@ impl From<VariantError> for String {
 }
 
 /// The tools Node's `bindAgentOwner` rebuilds for an agent.
-const AGENT_VARIANT_TOOLS: [&str; 2] = ["git", "task"];
+const AGENT_VARIANT_TOOLS: [&str; 2] = [mixdog_tools::git::WORKTREE_TOOL, "task"];
 
-/// Every `git` and `task` of the pool has its agent definition: checked when a pool is taken, so a
+/// Every `worktree` and `task` of the pool has its agent definition: checked when a pool is taken, so a
 /// tool that lost it fails the composition, not a delegated agent's turn. A pool without them passes.
 pub fn check_pool(pool: &[Arc<dyn Tool>]) -> Result<(), VariantError> {
     for tool in pool {
@@ -60,4 +60,20 @@ pub fn bind_agent_docs(docs: Vec<Value>, agent: &HashMap<String, Value>) -> Vec<
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use mixdog_tools::git::WorktreeTool;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A delegated agent's session holds the worker's `worktree` (list and its own snapshot), the Lead's the whole one.
+    #[test]
+    fn an_agent_holds_the_workers_worktree_definition() {
+        let pool: Vec<Arc<dyn Tool>> = vec![Arc::new(WorktreeTool::new())];
+        assert_eq!(check_pool(&pool), Ok(()));
+        let lead = pool[0].spec().definition();
+        let bound = bind_agent_docs(vec![lead.clone()], &agent_definitions(&pool));
+        assert_eq!(bound[0]["inputSchema"]["properties"]["action"]["enum"], json!(["list", "snapshot"]));
+        assert_eq!(lead["inputSchema"]["properties"]["action"]["enum"].as_array().map(Vec::len), Some(8));
+    }
+}

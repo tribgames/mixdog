@@ -486,6 +486,210 @@ async fn a_paired_devices_image_preview_is_leased_to_that_device_alone() {
     assert!(leases.open(&lease, "phone-2").await.is_none(), "another device is refused");
 }
 
+/// A paired device's video pane is leased for the media lane, which serves any window of it (a player reads an index at the end
+/// first), for as long as the pane shows that file: once its tab closed or it shows another file, a stream already open reads
+/// nothing more and the lease opens no more; a page pane is read by range and never leased.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_devices_visualize_video_pane_is_leased_to_that_device_alone_while_the_pane_shows_it() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use mixdog_workspace::visualize_pane::{PaneScope, TabPane};
+    let (env, _) = granted_env("granted-calls");
+    let video: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+    std::fs::write(env.root.join("clip.mp4"), &video).unwrap();
+    std::fs::write(env.root.join("page.html"), "<p>hi</p>").unwrap();
+    let pane = |kind: &str, name: &str| TabPane { kind: kind.into(), path: env.root.join(name), root: env.root.clone(), inline: false, version: None };
+    let scope = PaneScope { root: env.root.clone(), panes: vec![pane("video", "clip.mp4"), pane("html", "page.html")] };
+    let req = request("visualize/command", json!({}));
+    let open = Arc::new(AtomicBool::new(true));
+    let shown = mixdog_workspace::media_lease::PaneHold {
+        pane: "pane-0".into(),
+        shown: {
+            let open = open.clone();
+            Arc::new(move || open.load(Ordering::SeqCst))
+        },
+    };
+    let file = env.service.visualize_pane_file(&req, scope.clone(), 0, shown.clone()).await.unwrap();
+    assert_eq!((file["kind"].clone(), file["size"].clone()), (json!("video"), json!(3000)));
+    let lease = file["mediaAssetId"].as_str().expect("a paired device's video pane is leased").to_owned();
+    let leases = env.service.project_leases();
+    let served = leases.open(&lease, "phone-1").await.expect("the device's lease opens");
+    assert_eq!(served.mime(), "video/mp4");
+    assert_eq!(served.read(2990, 10).await.unwrap(), video[2990..].to_vec(), "the tail is served by range");
+    assert!(leases.open(&lease, "phone-2").await.is_none(), "another device is refused");
+
+    let commit = served.lease().expect("a lease").commit;
+    let mut delivered = 0;
+    assert!(commit(&mut || delivered += 1), "delivered while the pane shows the file");
+    open.store(false, Ordering::SeqCst);
+    assert!(!commit(&mut || delivered += 1), "bytes read while the pane showed the file are not delivered after it closed");
+    assert_eq!(delivered, 1);
+    assert_eq!(served.read(0, 10).await.unwrap_err().kind(), std::io::ErrorKind::NotFound, "the pane closed mid-stream");
+    assert!(leases.open(&lease, "phone-1").await.is_none(), "the pane closed");
+    open.store(true, Ordering::SeqCst);
+    let again = env.service.visualize_pane_file(&req, scope.clone(), 0, shown).await.unwrap();
+    assert_eq!(again["mediaAssetId"].as_str(), Some(lease.as_str()), "the pane shown again is resolved to its lease again");
+    let page = env
+        .service
+        .visualize_pane_file(&req, scope, 1, mixdog_workspace::media_lease::PaneHold { pane: "pane-1".into(), shown: Arc::new(|| true) })
+        .await
+        .unwrap();
+    assert!(page.get("mediaAssetId").is_none(), "a page is read by range: {page:?}");
+}
+
+type Attached = Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>;
+
+/// A paired-device env whose relay connections come and go: `attached` names each attached connection's credential (1 is `phone-1`'s,
+/// 2 is `phone-2`'s to begin with), and the conversation's project is the env's.
+fn reconnecting_env() -> (Env, PathBuf, Attached, Arc<mixdog_workspace::grants::GrantStore>) {
+    let env = env();
+    let attached: Attached = Arc::new(std::sync::Mutex::new(std::collections::HashMap::from([(1, "phone-1".to_owned()), (2, "phone-2".to_owned())])));
+    let store = Arc::new(mixdog_workspace::grants::GrantStore::new(Arc::new(mixdog_workspace::transfer::SystemClock), Arc::new(Listed(env.root.clone()))));
+    let credential_of = {
+        let attached = attached.clone();
+        Arc::new(move |connection: ConnectionId| attached.lock().unwrap().get(&connection.0).cloned())
+    };
+    env.service.set_phone_grants(store.clone(), credential_of);
+    let outside = env.root.parent().unwrap().join("reconnect-outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    (env, outside, attached, store)
+}
+
+async fn call_as(env: &Env, connection: u64, method: &'static str, params: Value) -> Result<Value, CoreError> {
+    let ctx = CallContext::connection(ConnectionId(connection), Origin::Relay, CancellationToken::new());
+    match env.service.call(CoreRequest { method: Method(method), params, op: None, ctx }).await? {
+        Reply::Value(v) => Ok(v),
+        Reply::Subscribe(_) => panic!("unexpected subscribe"),
+    }
+}
+
+/// A preview lease belongs to the paired device, not to the connection that resolved it: after that connection closed (the phone
+/// went to the background), the lease of a granted file still opens for the device's media lane and streams on, for no other
+/// device; the device's unpair ends it mid-stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_granted_preview_lease_streams_on_after_its_connection_closes_and_ends_with_the_pairing() {
+    let (env, outside, attached, store) = reconnecting_env();
+    std::fs::write(outside.join("pic.png"), PNG).unwrap();
+    let minted = call_as(&env, 1, "transfer/grant/mint", json!({ "path": outside.join("pic.png").to_string_lossy() })).await.unwrap();
+    let token = minted["accessToken"].as_str().unwrap().to_owned();
+    let previewed = call_as(&env, 1, "projectFs/previewFile", granted_target(&outside, "pic.png", &token)).await.unwrap();
+    let lease = previewed["mediaAssetId"].as_str().expect("a paired device's image is leased").to_owned();
+    attached.lock().unwrap().remove(&1);
+    env.service.connection_closed(&ConnectionId(1));
+    let leases = env.service.project_leases();
+    let stream = leases.open(&lease, "phone-1").await.expect("the device's lease opens after its connection closed");
+    assert_eq!(stream.read(4, 2).await.unwrap(), vec![1, 2]);
+    assert!(leases.open(&lease, "phone-2").await.is_none(), "another device");
+    store.revoke_device("phone-1");
+    assert_eq!(stream.read(6, 2).await.unwrap_err().kind(), std::io::ErrorKind::NotFound, "unpaired mid-stream");
+    assert!(leases.open(&lease, "phone-1").await.is_none());
+}
+
+/// Conversations a test removed: the catalog lists every other one.
+#[derive(Default)]
+struct Removed(std::sync::Mutex<std::collections::HashSet<String>>);
+
+#[async_trait::async_trait]
+impl mixdog_workspace::grants::SessionCatalog for Removed {
+    async fn has(&self, session_id: &str) -> mixdog_workspace::error::WsResult<bool> {
+        Ok(!self.0.lock().unwrap().contains(session_id))
+    }
+}
+
+/// A preview lease is authorized by the grant that minted it alone: one device opening a file through two conversations' grants
+/// holds a lease per grant, and removing one conversation ends exactly the leases its grant minted, whichever was minted last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_lease_is_authorized_by_the_grant_that_minted_it_alone() {
+    let env = env();
+    let catalog = Arc::new(Removed::default());
+    let store = Arc::new(mixdog_workspace::grants::GrantStore::new(Arc::new(mixdog_workspace::transfer::SystemClock), catalog.clone()));
+    env.service.set_phone_grants(store.clone(), Arc::new(|_: ConnectionId| Some("phone-1".to_owned())));
+    let outside = env.root.parent().unwrap().join("two-grants-outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for name in ["a.png", "b.png"] {
+        std::fs::write(outside.join(name), PNG).unwrap();
+    }
+    let lease_of = async |session: &str, name: &str| {
+        let minted = call_as(&env, 1, "transfer/grant/mint", json!({ "path": outside.join(name).to_string_lossy(), "sessionId": session })).await.unwrap();
+        let token = minted["accessToken"].as_str().unwrap().to_owned();
+        let previewed = call_as(&env, 1, "projectFs/previewFile", granted_target(&outside, name, &token)).await.unwrap();
+        previewed["mediaAssetId"].as_str().expect("a paired device's image is leased").to_owned()
+    };
+    let (first, second) = (lease_of("s-1", "a.png").await, lease_of("s-2", "a.png").await);
+    assert_ne!(first, second, "a lease per grant");
+    let (earlier, later) = (lease_of("s-3", "b.png").await, lease_of("s-4", "b.png").await);
+    mixdog_core_api::state::CatalogObserver::published(&*store, &["s-1", "s-2", "s-3", "s-4"]);
+    let leases = env.service.project_leases();
+    let stream = leases.open(&first, "phone-1").await.expect("the first grant's lease opens");
+    catalog.0.lock().unwrap().insert("s-1".to_owned());
+    assert_eq!(stream.read(4, 2).await.unwrap_err().kind(), std::io::ErrorKind::NotFound, "its grant ended mid-stream");
+    assert!(leases.open(&first, "phone-1").await.is_none(), "the ended grant's lease is not opened under the other grant");
+    let other = leases.open(&second, "phone-1").await.expect("the other grant's lease opens");
+    assert_eq!(other.read(4, 2).await.unwrap(), vec![1, 2]);
+    catalog.0.lock().unwrap().insert("s-4".to_owned());
+    assert!(leases.open(&later, "phone-1").await.is_none(), "the later grant ended");
+    let kept = leases.open(&earlier, "phone-1").await.expect("the earlier grant still holds its own lease");
+    assert_eq!(kept.read(4, 2).await.unwrap(), vec![1, 2]);
+}
+
+/// A phone's download belongs to its paired device: begun on one connection, it is read on from the offset the phone holds by the
+/// device's next connection after the first closed, by no connection of another device, and an unpair ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_download_is_read_on_from_its_offset_by_the_devices_next_connection_alone() {
+    use base64::Engine;
+    let encoded = |bytes: &[u8]| json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+    let (env, _, attached, store) = reconnecting_env();
+    std::fs::write(env.root.join("big.bin"), b"0123456789abcdef").unwrap();
+    let authorized = call_as(&env, 1, "transfer/authorizeRead", download(json!({ "kind": "file", "rel": "big.bin" }))).await.unwrap();
+    let leased = call_as(&env, 1, "transfer/redeemGrant", json!({ "grantId": authorized["grantId"] })).await.unwrap();
+    let range = |offset: u64| json!({ "transferId": leased["transferId"], "offset": offset, "length": 8, "version": leased["version"] });
+    assert_eq!(call_as(&env, 1, "transfer/readRange", range(0)).await.unwrap()["data"], encoded(b"01234567"));
+    attached.lock().unwrap().remove(&1);
+    env.service.connection_closed(&ConnectionId(1));
+    attached.lock().unwrap().insert(3, "phone-1".to_owned());
+    let rest = call_as(&env, 3, "transfer/readRange", range(8)).await.unwrap();
+    assert_eq!((rest["data"].clone(), rest["eof"].clone()), (encoded(b"89abcdef"), json!(true)));
+    assert!(call_as(&env, 2, "transfer/readRange", range(8)).await.is_err(), "another device");
+    store.revoke_device("phone-1");
+    assert!(call_as(&env, 3, "transfer/readRange", range(8)).await.is_err(), "unpaired");
+}
+
+/// The unpair as the relay reports it (the grant store told the device left, which tells the workspace) ends, in that one step, a
+/// download left waiting for its phone with no connection attached and a preview lease renewed by its last read with no stream
+/// open; the same credential id attached again afterwards reads neither, nor redeems the token it held.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpair_ends_a_waiting_download_and_an_unstreamed_lease_with_no_connection_attached() {
+    use base64::Engine;
+    let (env, outside, attached, store) = reconnecting_env();
+    std::fs::write(env.root.join("big.bin"), b"0123456789abcdef").unwrap();
+    std::fs::write(outside.join("pic.png"), PNG).unwrap();
+    let authorized = call_as(&env, 1, "transfer/authorizeRead", download(json!({ "kind": "file", "rel": "big.bin" }))).await.unwrap();
+    let leased = call_as(&env, 1, "transfer/redeemGrant", json!({ "grantId": authorized["grantId"] })).await.unwrap();
+    let range = |offset: u64| json!({ "transferId": leased["transferId"], "offset": offset, "length": 8, "version": leased["version"] });
+    let first = call_as(&env, 1, "transfer/readRange", range(0)).await.unwrap();
+    assert_eq!(first["data"], json!(base64::engine::general_purpose::STANDARD.encode(b"01234567")));
+    let minted = call_as(&env, 1, "transfer/grant/mint", json!({ "path": outside.join("pic.png").to_string_lossy() })).await.unwrap();
+    let token = minted["accessToken"].as_str().unwrap().to_owned();
+    let previewed = call_as(&env, 1, "projectFs/previewFile", granted_target(&outside, "pic.png", &token)).await.unwrap();
+    let lease = previewed["mediaAssetId"].as_str().expect("a paired device's image is leased").to_owned();
+    let leases = env.service.project_leases();
+    let stream = leases.open(&lease, "phone-1").await.expect("the device's lease opens");
+    assert_eq!(stream.read(4, 2).await.unwrap(), vec![1, 2], "read, so renewed");
+    drop(stream);
+    attached.lock().unwrap().remove(&1);
+    env.service.connection_closed(&ConnectionId(1));
+    assert_eq!(leases.len(), 1, "the lease outlives its connection");
+
+    store.revoke_device("phone-1");
+    assert!(leases.is_empty(), "the lease ended in the unpair's step");
+    attached.lock().unwrap().insert(4, "phone-1".to_owned());
+    assert!(leases.open(&lease, "phone-1").await.is_none(), "the same credential id after the unpair");
+    let refused = call_as(&env, 4, "transfer/readRange", range(8)).await.unwrap_err();
+    assert!(matches!(&refused, CoreError::DomainError { code, .. } if code.as_deref().is_some_and(|code| code.starts_with("file-download:"))), "{refused:?}");
+    assert!(call_as(&env, 4, "projectFs/previewFile", granted_target(&outside, "pic.png", &token)).await.is_err(), "the grant ended with the pairing");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pdf_preview_is_read_by_page_and_never_leased() {
     let (env, outside) = granted_env("granted-calls");
@@ -506,6 +710,28 @@ async fn a_preview_range_over_a_grant_names_the_granted_file_alone() {
     range["length"] = json!(2);
     let part = call(&env, "projectFs/previewRange", range).await.unwrap();
     assert_eq!((part["data"].clone(), part["offset"].clone(), part["size"].clone()), (json!("AQI="), json!(4), json!(8)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_range_names_its_content_where_size_and_time_cannot() {
+    let env = env();
+    let root = env.root.to_string_lossy().into_owned();
+    let file = env.root.join("take.wav");
+    std::fs::write(&file, [1u8; 64]).unwrap();
+    let range = |offset: u64| call(&env, "projectFs/previewRange", json!({ "root": root, "rel": "take.wav", "offset": offset, "length": 16 }));
+    let first = range(0).await.unwrap();
+    let next = range(16).await.unwrap();
+    assert!(first["version"].is_string(), "{first}");
+    assert_eq!(first["version"], next["version"], "the windows of one content share its version");
+    // Another recording of the same size put in its place with the first one's modification time, as a restore that keeps times.
+    let other = env.root.join("take.restore");
+    std::fs::write(&other, [2u8; 64]).unwrap();
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(mtime).unwrap();
+    std::fs::rename(&other, &file).unwrap();
+    let replaced = range(16).await.unwrap();
+    assert_eq!((&replaced["size"], &replaced["mtimeMs"]), (&next["size"], &next["mtimeMs"]), "size and time cannot tell them apart");
+    assert_ne!(replaced["version"], next["version"]);
 }
 
 /// `FIXED_NOW_MS` of `lib/phone-files-script.mjs`: the clock the Node recording ran on, given to the backups' clock.
@@ -1343,10 +1569,14 @@ async fn code_graph_queries_pass_the_tools_arguments_and_return_its_text() {
     assert_eq!(found, json!(format!("{root}|{}", json!({ "mode": "definition", "symbols": "main", "limit": 20 }))));
     let outline = call(&env, "project/codeGraph", json!({ "path": root, "mode": "outline", "query": "src/main.rs" })).await.unwrap();
     assert_eq!(outline, json!(format!("{root}|{}", json!({ "mode": "outline", "files": "src/main.rs", "limit": 200 }))));
-    for replaced in ["find_symbol", "symbols"] {
-        let refused = call(&env, "project/codeGraph", json!({ "path": root, "mode": replaced, "query": "main" })).await;
-        assert!(matches!(&refused, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "mode is invalid."), "{refused:?}");
+    // A 1.5.5 client's former names reach the tool as the current ones.
+    for (former, current) in [("find_symbol", found), ("symbols", outline)] {
+        let query = if former == "symbols" { "src/main.rs" } else { "main" };
+        let answered = call(&env, "project/codeGraph", json!({ "path": root, "mode": former, "query": query })).await.unwrap();
+        assert_eq!(answered, current, "{former}");
     }
+    let refused = call(&env, "project/codeGraph", json!({ "path": root, "mode": "callers", "query": "main" })).await;
+    assert!(matches!(&refused, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "mode is invalid."), "{refused:?}");
     let long = "x".repeat(257);
     let too_long = call(&env, "project/codeGraph", json!({ "path": root, "mode": "references", "query": long })).await;
     assert!(matches!(&too_long, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "Symbol is invalid."), "{too_long:?}");

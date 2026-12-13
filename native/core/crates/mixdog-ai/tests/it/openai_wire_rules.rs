@@ -421,6 +421,55 @@ fn the_reasoning_replay_switch_stops_reasoning_items_going_back_and_keeps_the_re
     assert_eq!(spelled_off, default);
 }
 
+// persistent reasoning
+
+/// Facts of a reasoning model; `persistent` says whether it is known to take persistent reasoning.
+struct Reasoning {
+    persistent: bool,
+}
+
+impl ModelFactsSource for Reasoning {
+    fn facts(&self, _model: &str) -> ModelFacts {
+        ModelFacts { reasoning: Some(true), reasoning_summaries: Some(false), persistent_reasoning: self.persistent, ..ModelFacts::default() }
+    }
+}
+
+/// The public API takes persistent reasoning as a deadline with the hosted clock and no effort, only for a model known to
+/// take it; anywhere else (an unknown model, the subscription route) the request runs at the route's default effort with
+/// neither. Any other effort carries neither.
+#[test]
+fn persistent_reasoning_goes_out_only_where_the_model_is_known_to_take_it() {
+    let mut persistent = request("gpt-6.3-astra", RequestOptions { effort: Some("persistent".into()), ..RequestOptions::default() });
+    persistent.tools = vec![lookup()];
+    let public =
+        |known: bool| OpenAiCodec::new(OpenAiConfig::api_key(false, Arc::new(Reasoning { persistent: known }), Arc::new(Ctx::default())), TransportKind::Http1);
+    let oauth = OpenAiCodec::new(
+        OpenAiConfig::codex(false, identity("inst-1"), Arc::new(Reasoning { persistent: true }), Arc::new(Ctx::default())),
+        TransportKind::Http1,
+    );
+    let clocks = |body: &Value| body["tools"].as_array().map_or(0, |tools| tools.iter().filter(|t| t["type"] == "clock").count());
+
+    let sent = body(&public(true), &persistent);
+    assert_eq!(sent["reasoning"], json!({"experimental": {"persistent": {"deadline": "24h"}}}));
+    assert_eq!(clocks(&sent), 1);
+    assert!(sent["tools"].as_array().unwrap().iter().any(|t| t["name"] == "lookup"), "the route's own tools stay");
+
+    for (route, codec) in [("unknown model", public(false)), ("subscription", oauth)] {
+        let sent = body(&codec, &persistent);
+        assert_eq!(sent["reasoning"], json!({"effort": "high"}), "{route}");
+        assert_eq!(clocks(&sent), 0, "{route}");
+        let mut plain = persistent.clone();
+        plain.options.effort = Some("max".into());
+        let sent = body(&codec, &plain);
+        assert_eq!(sent["reasoning"], json!({"effort": "max"}), "{route}");
+        assert_eq!(clocks(&sent), 0, "{route}");
+    }
+    let mut plain = persistent.clone();
+    plain.options.effort = Some("max".into());
+    let sent = body(&public(true), &plain);
+    assert_eq!((sent["reasoning"].clone(), clocks(&sent)), (json!({"effort": "max"}), 0));
+}
+
 // a cut stream
 
 #[test]

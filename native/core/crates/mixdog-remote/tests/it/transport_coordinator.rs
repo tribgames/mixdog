@@ -21,8 +21,10 @@ use mixdog_remote::transport::coordinator::SendResult;
 use mixdog_remote::transport::coordinator::Sent;
 use mixdog_remote::transport::coordinator::Settle;
 use mixdog_remote::transport::coordinator::StreamChannel;
+use mixdog_remote::transport::coordinator::prepare_send;
 use mixdog_remote::transport::signal::CloseReason;
 use mixdog_remote::transport::split::AssemblyPool;
+use mixdog_remote::transport::split::RecordFormat;
 use mixdog_remote::webrtc::config::Candidate;
 use mixdog_remote::webrtc::signal::Fingerprint;
 use mixdog_remote::webrtc::signal::candidate_json;
@@ -47,12 +49,13 @@ fn fingerprints() -> Vec<Fingerprint> {
     vec![Fingerprint { algorithm: "sha-256".into(), value: fingerprint_text() }]
 }
 
-fn make_box(magic: [u8; 4], sequence: u64, text: &str) -> Vec<u8> {
+fn make_box(magic: [u8; 4], sequence: u64, text: impl AsRef<[u8]>) -> Vec<u8> {
+    let text = text.as_ref();
     let mut out = Vec::with_capacity(40 + text.len());
     out.extend_from_slice(&magic);
     out.extend_from_slice(&sequence.to_be_bytes());
     out.extend_from_slice(&[0; 12]);
-    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(text);
     out.extend_from_slice(&[0; 16]);
     out
 }
@@ -147,7 +150,7 @@ struct ChannelFake {
 }
 
 impl StreamChannel for ChannelFake {
-    fn encrypt_binary(&mut self, plaintext: &str) -> Result<Vec<u8>, SealFault> {
+    fn encrypt_binary(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, SealFault> {
         match self.log.borrow().encrypt.as_deref() {
             Some("range") => return Err(SealFault::Oversize),
             Some("broken") => return Err(SealFault::Broken),
@@ -161,6 +164,11 @@ impl StreamChannel for ChannelFake {
             on_seal(self.encrypt_sequence);
         }
         Ok(make_box(APP_MAGIC, self.encrypt_sequence, plaintext))
+    }
+
+    /// A scenario with `"binary": true` stands for a session whose handshake settled `binaryRecords`.
+    fn record_format(&self) -> RecordFormat {
+        RecordFormat { deflate: false, binary: self.log.borrow().options["binary"] == true }
     }
 
     fn decrypt_json(&mut self, box_bytes: &[u8]) -> Result<Vec<u8>, ()> {
@@ -342,7 +350,12 @@ impl Host for HostFake {
         }
         self.log.borrow_mut().effects.push(with(json!({ "e": "peer-send", "channel": channel.name() }), bytes_record(message)));
         if channel == PeerChannel::App {
-            self.log.borrow_mut().direct_raw.push(message.to_vec());
+            let mut log = self.log.borrow_mut();
+            log.direct_raw.push(message.to_vec());
+            // A carrier queue that drains only when the test says so.
+            if log.options["directQueue"] == true {
+                log.buffered += message.len();
+            }
         }
         true
     }
@@ -499,6 +512,129 @@ fn an_attempt_ended_by_a_client_restart_logs_the_retry_the_restart_left() {
     let last = lines.iter().rev().find(|line| line.contains("direct-closed")).expect("the restarted attempt's line");
     assert!(last.contains("reason=superseded detail=restart generation=3 opened=false"), "{last}");
     assert!(last.ends_with("failures=0 next-attempt-ms=29000"), "{last}");
+}
+
+/// A direct path that carried the session and then failed names its round trips on its close line: the smoothed one of the
+/// transport's own pings on it and the selected pair's latest; the session's end names the relay's and the live path's.
+#[test]
+fn the_close_lines_name_the_round_trips_of_the_path() {
+    use mixdog_remote::webrtc::config::CandidatePair;
+    use mixdog_remote::webrtc::config::CandidateType;
+    use mixdog_remote::webrtc::config::TransportProtocol;
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "peerHost": true });
+    let now = Rc::new(Cell::new(0));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let session_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut pc = Coordinator::new(&session_id, channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let control =
+        |sequence: u64, text: &str| mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, sequence, text)).expect("a control message");
+    // The id of the latest ping sealed for the direct lane.
+    let last_direct_ping = |log: &Log| {
+        log.borrow().effects.iter().rev().find_map(|effect| {
+            (effect["e"] == "seal-control" && effect["lane"].as_str().is_some_and(|lane| lane.starts_with("direct:")) && effect["message"]["t"] == "ping")
+                .then(|| effect["message"]["id"].as_u64().expect("a ping id"))
+        })
+    };
+    let lines = |log: &Log| log.borrow().effects.iter().filter_map(|effect| effect["line"].as_str().map(str::to_owned)).collect::<Vec<String>>();
+    pc.tick();
+    pc.settle();
+    let connection = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 16]);
+    let direct = format!("direct:{connection}");
+    let prints: Vec<Value> = fingerprints().iter().map(Fingerprint::to_json).collect();
+    let answer = json!({ "v": 1, "sessionId": session_id, "connectionId": connection, "generation": 1, "t": "answer", "sdp": sdp(), "fingerprints": prints });
+    pc.receive("relay", &control(1, &canon(&answer)));
+    pc.settle();
+    let pair = CandidatePair {
+        local_type: CandidateType::Host,
+        remote_type: CandidateType::Srflx,
+        protocol: Some(TransportProtocol::Udp),
+        relay_protocol: None,
+        current_round_trip_time_ms: Some(12.5),
+        available_outgoing_bitrate: None,
+    };
+    pc.peer_open(&connection, Some(262_144.0), Some(pair));
+    pc.settle();
+    // The validation pong promotes the path; the next ping on it, two seconds on, is its first round trip.
+    let validation = last_direct_ping(&log).expect("the validation ping");
+    now.set(10);
+    pc.receive(&direct, &control(1, &mixdog_remote::transport::control::pong_json(validation)));
+    pc.settle();
+    assert!(lines(&log).iter().any(|line| line.contains("path=direct reason=channel-open")), "{:#?}", lines(&log));
+    now.set(2_010);
+    pc.tick();
+    pc.settle();
+    let ping = last_direct_ping(&log).filter(|id| *id != validation).expect("a keep-alive ping on the direct path");
+    now.set(2_050);
+    pc.receive(&direct, &control(2, &mixdog_remote::transport::control::pong_json(ping)));
+    pc.settle();
+    pc.peer_pair_rtt(&connection, Some(31.0));
+    pc.peer_pair_rtt(&connection, None);
+    pc.peer_failed(&connection, CloseReason::IceFailed, None);
+    pc.settle();
+    let all = lines(&log);
+    let closed = all.iter().find(|line| line.contains("direct-closed")).expect("the close line");
+    assert!(closed.contains(" srtt-ms=40.0 pair-rtt-ms=31.0 "), "{closed}");
+
+    pc.close(mixdog_remote::transport::coordinator::EndReason::SessionEnded);
+    let all = lines(&log);
+    let ended = all.iter().find(|line| line.contains(" ended reason=")).expect("the end line");
+    assert!(ended.ends_with(" direct-srtt-ms=- pair-rtt-ms=-"), "no direct path is live at the end: {ended}");
+    assert!(ended.contains(" relay-srtt-ms="), "{ended}");
+}
+
+/// A session that ends while its direct path is live names that path's round trips and its SCTP counters on its end line.
+#[test]
+fn the_end_line_names_the_live_direct_paths_pair_round_trip() {
+    use mixdog_remote::webrtc::config::CandidatePair;
+    use mixdog_remote::webrtc::config::CandidateType;
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "peerHost": true });
+    let now = Rc::new(Cell::new(0));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let session_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut pc = Coordinator::new(&session_id, channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let control =
+        |sequence: u64, text: &str| mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, sequence, text)).expect("a control message");
+    pc.tick();
+    pc.settle();
+    let connection = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 16]);
+    let prints: Vec<Value> = fingerprints().iter().map(Fingerprint::to_json).collect();
+    let answer = json!({ "v": 1, "sessionId": session_id, "connectionId": connection, "generation": 1, "t": "answer", "sdp": sdp(), "fingerprints": prints });
+    pc.receive("relay", &control(1, &canon(&answer)));
+    pc.settle();
+    let pair = CandidatePair {
+        local_type: CandidateType::Host,
+        remote_type: CandidateType::Host,
+        protocol: None,
+        relay_protocol: None,
+        current_round_trip_time_ms: Some(4.5),
+        available_outgoing_bitrate: None,
+    };
+    pc.peer_open(&connection, Some(262_144.0), Some(pair));
+    pc.settle();
+    let sctp = mixdog_remote::webrtc::config::SctpStats {
+        data_received: 40,
+        retransmits: 7,
+        fast_retransmits: 5,
+        timeouts: 2,
+        cwnd: 24_000,
+        ssthresh: 12_000,
+        rwnd: 5_000_000,
+        rto_ms: 260,
+        srtt_ms: 31,
+        bytes_pending: 0,
+    };
+    pc.peer_sctp_stats(&connection, Some(sctp));
+    pc.peer_sctp_stats(&connection, None);
+    pc.close(mixdog_remote::transport::coordinator::EndReason::SessionEnded);
+    let lines: Vec<String> = log.borrow().effects.iter().filter_map(|effect| effect["line"].as_str().map(str::to_owned)).collect();
+    let ended = lines.iter().find(|line| line.contains(" ended reason=")).expect("the end line");
+    assert!(ended.ends_with(" relay-srtt-ms=- direct-srtt-ms=- pair-rtt-ms=4.5"), "{ended}");
+    assert!(
+        ended.contains(" sctp=rtx:7,fast-rtx:5,t3:2,cwnd:24000,ssthresh:12000,rwnd:5000000,rto-ms:260,srtt-ms:31,data-in:40 "),
+        "the last counters the peer reported: {ended}"
+    );
 }
 
 /// The relay as one first-in first-out pipe under the test's clock: whatever the desktop hands it (the leg takes every write at once)
@@ -1009,5 +1145,697 @@ impl RelayPhone {
         coordinator.receive("relay", &mixdog_remote::transport::frame::encode_control(&ack).expect("a control message"));
         coordinator.settle();
         true
+    }
+}
+
+/// A coordinator and the phone on its relay carrier; `binary`: the session's handshake settled binary records.
+fn relay_session(binary: bool) -> (Log, Coordinator<ChannelFake, HostFake>, RelayPhone) {
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "binary": binary });
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let coordinator = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: Rc::new(Cell::new(1_000)) }, AssemblyPool::default());
+    let mut phone = RelayPhone::new();
+    phone.assembler = mixdog_remote::transport::split::MessageAssembler::with_format(AssemblyPool::default(), binary);
+    (log, coordinator, phone)
+}
+
+/// The reply of a byte-range read, attached, at its size of 9 MiB, the records the PC sends: still waiting for the window when a
+/// later message is sent.
+fn attached_range_reply() -> (String, mixdog_remote::transport::split::Prepared) {
+    let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 7 * 1024 * 1024]);
+    let text = format!(r#"{{"id":7,"result":{{"offset":0,"data":"{data}"}}}}"#);
+    let message = mixdog_remote::transport::attach::lift(&text, "result", "data").expect("attached");
+    (text, mixdog_remote::transport::split::prepare_attached(message).expect("prepared"))
+}
+
+/// A large message still waiting for the window when a streaming delta is sent: only an attached reply, which answers a byte-range
+/// read and so settles nothing but its own call, lets the delta be sealed between its parts, and only on a session with binary
+/// records. Everything else keeps its place: a reply given as text, whatever its method (`terminal/attach`'s replay cut, which the
+/// output after it continues; one the transport does not know; one that opens a subscription), a large notification (a snapshot
+/// the deltas after it build on) and a call. Without binary records every large message does, as before.
+#[test]
+fn a_small_message_overtakes_only_an_attached_range_reply_in_flight_on_a_binary_record_session() {
+    let (range, attached) = attached_range_reply();
+    let big = "x".repeat(9 * 1024 * 1024);
+    let replay_cut = format!(r#"{{"id":8,"result":{{"tabId":"t1","replay":"{big}","replayCut":{{"stream":3,"offset":40}}}}}}"#);
+    let unknown = format!(r#"{{"id":9,"result":{{"data":"{big}"}}}}"#);
+    let subscribing = format!(r#"{{"id":10,"result":{{"thread":{{"title":"{big}"}},"subscription":{{"id":"sub-1","mode":"snapshot"}}}}}}"#);
+    let notification = format!(r#"{{"method":"thread/updated","params":{{"data":"{big}"}}}}"#);
+    let call = format!(r#"{{"id":11,"method":"host/state/set","params":{{"data":"{big}"}}}}"#);
+    let delta = r#"{"method":"turn/delta","params":{"delta":"hi"}}"#;
+    for (binary, large, prepared, overtaken) in [
+        (true, &range, Some(&attached), true),
+        (true, &replay_cut, None, false),
+        (true, &unknown, None, false),
+        (true, &subscribing, None, false),
+        (true, &notification, None, false),
+        (true, &call, None, false),
+        (false, &range, None, false),
+    ] {
+        let (log, mut pc, mut phone) = relay_session(binary);
+        let options = || SendOptions { droppable: false, stream: None, meter: None, gate: None };
+        let sent = match prepared {
+            Some(prepared) => pc.send_prepared(prepared.clone(), options()),
+            None => pc.send(large, options()),
+        };
+        assert!(matches!(sent, Sent::Queued(_)), "queued");
+        pc.settle();
+        assert!(matches!(pc.send(delta, options()), Sent::Queued(_)), "queued");
+        pc.settle();
+        let delta_at = phone_order(&log).iter().position(|text| text == delta);
+        while phone.read_and_ack(&log, &mut pc) {}
+        let order: Vec<&str> = phone
+            .messages
+            .iter()
+            .map(|text| {
+                if text == delta {
+                    "delta"
+                } else if text == large {
+                    "large"
+                } else {
+                    "other"
+                }
+            })
+            .collect();
+        let expected = if overtaken { ["delta", "large"] } else { ["large", "delta"] };
+        assert_eq!(order, expected, "binary records: {binary}, {}", &large[..24]);
+        assert_eq!(delta_at.is_some(), overtaken, "the delta was on the wire before the large message was whole (binary records: {binary})");
+    }
+}
+
+/// On a binary-record session a message a write gate holds (a live-view picture) never overtakes a large reply, and nothing
+/// queued behind it does either: each is sealed in its order, the gate asked at the picture's write. With the gate closed by then
+/// the picture is refused whole and the delta behind it still arrives after the reply, with no hole in the stream.
+#[test]
+fn a_gated_message_on_a_binary_record_session_overtakes_nothing_and_nothing_overtakes_it() {
+    let (reply, attached) = attached_range_reply();
+    let frame = picture(1024);
+    let delta = r#"{"method":"turn/delta","params":{"delta":"hi"}}"#;
+    for open in [true, false] {
+        let (log, mut pc, mut phone) = relay_session(true);
+        let (allowed, _writes, gate) = write_gate();
+        for (ticket, (name, text, gated)) in
+            [("reply", reply.as_str(), false), ("picture", frame.as_str(), true), ("delta", delta, false)].into_iter().enumerate()
+        {
+            log.borrow_mut().tickets.insert(ticket as u64 + 1, json!({ "id": name }));
+            let options = SendOptions { droppable: false, stream: None, meter: None, gate: gated.then(|| gate.clone()) };
+            let sent = if name == "reply" { pc.send_prepared(attached.clone(), options) } else { pc.send(text, options) };
+            assert!(matches!(sent, Sent::Queued(queued) if queued == ticket as u64 + 1), "{name} queued");
+            pc.settle();
+        }
+        assert!(phone_order(&log).is_empty(), "nothing went ahead of the reply still in flight (gate open: {open})");
+        if !open {
+            allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        while phone.read_and_ack(&log, &mut pc) {}
+        let expected: Vec<&str> = if open { vec![reply.as_str(), frame.as_str(), delta] } else { vec![reply.as_str(), delta] };
+        assert!(phone.messages == expected, "each in its order (gate open: {open}): {} messages", phone.messages.len());
+        let settled = log.borrow().results.iter().find(|result| result["id"] == "picture").cloned();
+        let written =
+            if open { settled.as_ref().is_some_and(|result| result["ok"].as_u64().is_some()) } else { settled == Some(json!({ "id": "picture", "ok": null })) };
+        assert!(written, "the picture was written only while its gate was open: {settled:?}");
+        assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "ended"), "the session goes on");
+    }
+}
+
+/// The whole messages the relay carries so far, read as a phone would without acking: what reached the wire, in order.
+fn phone_order(log: &Log) -> Vec<String> {
+    let mut phone = RelayPhone::new();
+    phone.assembler = mixdog_remote::transport::split::MessageAssembler::with_format(AssemblyPool::default(), log.borrow().options["binary"] == true);
+    for raw in log.borrow().relay_raw.clone() {
+        if let Ok(mixdog_remote::transport::frame::Message::Record(record)) = mixdog_remote::transport::frame::decode_message(&raw) {
+            phone.receiver.accept(&record, 0);
+        }
+    }
+    while let Some((sequence, box_bytes)) = phone.receiver.next().map(|(sequence, bytes)| (sequence, bytes.to_vec())) {
+        let (_, plaintext) = open_box(&box_bytes, APP_MAGIC).expect("an application box");
+        phone.receiver.commit(sequence, 0).expect("in order");
+        if let mixdog_remote::transport::split::Assembly::Complete(bytes) = phone.assembler.accept(&plaintext, 0).expect("taken") {
+            phone.messages.push(String::from_utf8(bytes).expect("text"));
+        }
+    }
+    phone.messages
+}
+
+/// A binary-record session whose direct path opened and passed its validation ping at `now` 10: the coordinator, the clock and
+/// the connection id. `options` are the log's, `peerHost` and `binary` among them.
+fn direct_session(options: Value) -> (Log, Coordinator<ChannelFake, HostFake>, Rc<Cell<u64>>, String) {
+    let log = gated_log();
+    log.borrow_mut().options = options;
+    let now = Rc::new(Cell::new(0));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let session_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut pc = Coordinator::new(&session_id, channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    pc.tick();
+    pc.settle();
+    let connection = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 16]);
+    let prints: Vec<Value> = fingerprints().iter().map(Fingerprint::to_json).collect();
+    let answer = json!({ "v": 1, "sessionId": session_id, "connectionId": connection, "generation": 1, "t": "answer", "sdp": sdp(), "fingerprints": prints });
+    pc.receive("relay", &control_message(1, &canon(&answer)));
+    pc.settle();
+    pc.peer_open(&connection, Some(262_144.0), None);
+    pc.settle();
+    let validation = log
+        .borrow()
+        .effects
+        .iter()
+        .rev()
+        .find_map(|effect| {
+            (effect["e"] == "seal-control" && effect["lane"].as_str().is_some_and(|lane| lane.starts_with("direct:")) && effect["message"]["t"] == "ping")
+                .then(|| effect["message"]["id"].as_u64().expect("a ping id"))
+        })
+        .expect("the validation ping");
+    now.set(10);
+    pc.receive(&format!("direct:{connection}"), &control_message(1, &mixdog_remote::transport::control::pong_json(validation)));
+    pc.settle();
+    (log, pc, now, connection)
+}
+
+fn control_message(sequence: u64, text: &str) -> Vec<u8> {
+    mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, sequence, text)).expect("a control message")
+}
+
+/// A large reply whose first parts went on the direct path when that path failed: the rest, and whatever the phone had not
+/// acknowledged, go on the relay, and the phone delivers the reply once, byte for byte.
+#[test]
+fn a_large_message_arrives_whole_across_a_switch_from_the_direct_path_to_the_relay() {
+    let (log, mut pc, now, connection) = direct_session(json!({ "peerHost": true, "binary": true }));
+    let is_record = |raw: &[u8]| matches!(mixdog_remote::transport::frame::decode_message(raw), Ok(mixdog_remote::transport::frame::Message::Record(_)));
+    let data =
+        base64::engine::general_purpose::STANDARD.encode((0..2 * 1024 * 1024).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>());
+    let reply = format!(r#"{{"id":9,"result":{{"data":"{data}"}}}}"#);
+    let _ = pc.send(&reply, SendOptions { droppable: false, stream: None, meter: None, gate: None });
+    pc.settle();
+    let on_direct = log.borrow().direct_raw.clone();
+    assert!(on_direct.len() > 8, "the reply went on the direct path: {} messages", on_direct.len());
+    let mut phone = PhoneStream::new();
+    phone.assembler = mixdog_remote::transport::split::MessageAssembler::with_format(AssemblyPool::default(), true);
+    // Half of it reaches the phone; then the path fails.
+    for raw in &on_direct[..on_direct.len() / 2] {
+        phone.take(raw, "direct", 10);
+    }
+    pc.peer_failed(&connection, CloseReason::IceFailed, None);
+    pc.settle();
+
+    let (mut relay_taken, mut acks) = (log.borrow().relay_raw.len(), 1);
+    for at in (20..=30_000).step_by(25) {
+        now.set(at);
+        pc.tick();
+        pc.settle();
+        let fresh: Vec<Vec<u8>> = log.borrow().relay_raw[relay_taken..].to_vec();
+        relay_taken += fresh.len();
+        for raw in fresh.iter().filter(|raw| is_record(raw)) {
+            phone.take(raw, "relay", at);
+        }
+        if let Some(due) = phone.receiver.ack_due(at) {
+            phone.receiver.ack_sent(due.through);
+            acks += 1;
+            pc.receive("relay", &control_message(acks, &mixdog_remote::transport::control::ack_json(due.through, &due.ranges)));
+            pc.settle();
+        }
+        if !phone.delivered.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(phone.delivered.len(), 1, "the reply was delivered once");
+    let (_, carrier, text) = &phone.delivered[0];
+    assert_eq!(*carrier, "relay", "its last part came on the relay");
+    assert!(*text == reply, "the reply arrived byte for byte ({} of {} bytes)", text.len(), reply.len());
+}
+
+/// A streaming delta sent while a large reply streams on the direct path waits behind no more of the reply than what bulk may
+/// leave in the carrier's queue (`peer_window`, from the drain the carrier measured) and the one part admitted within it. Here the
+/// path drains 32 KiB a round trip, so the bound (two round trips' drain) is below one part: the delta is sealed right after the
+/// first part, and the next part enters once the queue drained to the bound. With the fixed 1 MiB gate four more parts went first.
+#[test]
+fn a_streaming_delta_waits_behind_at_most_one_part_of_a_large_reply_once_the_direct_carrier_reported_its_drain() {
+    let (log, mut pc, _now, connection) = direct_session(json!({ "peerHost": true, "binary": true, "directQueue": true }));
+    let bulk_bound = 2 * 32 * 1024;
+    pc.peer_window(&connection, bulk_bound);
+    pc.settle();
+    // A range reply, attached: each part is larger than the bound.
+    let data =
+        base64::engine::general_purpose::STANDARD.encode((0..2 * 1024 * 1024).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect::<Vec<u8>>());
+    let reply = format!(r#"{{"id":7,"result":{{"data":"{data}"}}}}"#);
+    let attached = mixdog_remote::transport::attach::lift(&reply, "result", "data").expect("attached");
+    let delta = r#"{"method":"turn/delta","params":{"delta":"hi"}}"#;
+    let options = || SendOptions { droppable: false, stream: None, meter: None, gate: None };
+    let _ = pc.send_prepared(mixdog_remote::transport::split::prepare_attached(attached).expect("prepared"), options());
+    pc.settle();
+    let _ = pc.send(delta, options());
+    pc.settle();
+    let sequences = || {
+        let mut seen: Vec<u64> = Vec::new();
+        for raw in &log.borrow().direct_raw {
+            if let Ok(mixdog_remote::transport::frame::Message::Record(record)) = mixdog_remote::transport::frame::decode_message(raw)
+                && seen.last() != Some(&record.sequence())
+            {
+                seen.push(record.sequence());
+            }
+        }
+        seen
+    };
+    assert_eq!(sequences(), [1, 2], "one part of the reply, then the delta");
+    let mut phone = PhoneStream::new();
+    phone.assembler = mixdog_remote::transport::split::MessageAssembler::with_format(AssemblyPool::default(), true);
+    for raw in log.borrow().direct_raw.clone() {
+        phone.take(&raw, "direct", 10);
+    }
+    assert!(phone.delivered.iter().any(|(_, _, text)| text == delta), "the phone has the delta");
+
+    log.borrow_mut().buffered = bulk_bound;
+    pc.peer_drain(&connection);
+    pc.settle();
+    assert_eq!(sequences(), [1, 2, 3], "the queue drained to the bound: the next part entered");
+}
+
+/// A session kept across its relay leg's end (`relay_detached`) and taken up by the phone's next leg (`relay_attached`): nothing is
+/// written or timed while it is kept; on the new leg each message, in both directions, is delivered once and in order — what the
+/// other end had before the gap is not delivered again, and what was sent during it arrives — with the same record sequences.
+#[test]
+fn a_kept_session_delivers_each_message_once_in_order_in_both_directions_after_its_relay_leg_returns() {
+    let log = gated_log();
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let mut pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let send = |pc: &mut Coordinator<ChannelFake, HostFake>, text: &str| {
+        assert!(matches!(pc.send(text, SendOptions { droppable: false, stream: None, meter: None, gate: None }), Sent::Queued(_)));
+        pc.settle();
+    };
+    let is_record = |raw: &[u8]| matches!(mixdog_remote::transport::frame::decode_message(raw), Ok(mixdog_remote::transport::frame::Message::Record(_)));
+    let records = |log: &Log, from: usize| -> Vec<Vec<u8>> { log.borrow().relay_raw[from..].iter().filter(|raw| is_record(raw)).cloned().collect() };
+    let phone_record =
+        |sequence: u64, text: &str| mixdog_remote::transport::frame::encode_record(&make_box(APP_MAGIC, sequence, text)).expect("a record").remove(0);
+    let control =
+        |sequence: u64, text: &str| mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, sequence, text)).expect("a control message");
+    let delivered = |log: &Log| -> Vec<String> {
+        log.borrow()
+            .effects
+            .iter()
+            .filter(|effect| effect["e"] == "deliver")
+            .map(|effect| effect["payload"]["m"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+
+    // Before the gap: the phone has the PC's a and b (its ack is lost with the leg); the PC has the phone's 1 and 2.
+    let mut phone = PhoneStream::new();
+    send(&mut pc, r#"{"m":"a"}"#);
+    send(&mut pc, r#"{"m":"b"}"#);
+    for raw in records(&log, 0) {
+        phone.take(&raw, "relay", 1_000);
+    }
+    for (sequence, text) in [(1, r#"{"m":"1"}"#), (2, r#"{"m":"2"}"#)] {
+        pc.receive("relay", &phone_record(sequence, text));
+        pc.settle();
+    }
+    assert_eq!(delivered(&log), ["1", "2"]);
+
+    pc.relay_detached();
+    pc.settle();
+    assert!(pc.relay_parked());
+    let written = log.borrow().relay_raw.len();
+    send(&mut pc, r#"{"m":"c"}"#);
+    for at in [2_000, 30_000, 120_000] {
+        now.set(at);
+        pc.tick();
+        pc.settle();
+    }
+    assert_eq!(log.borrow().relay_raw.len(), written, "nothing is written while the session is kept without a leg");
+
+    // The new leg: the PC sends its resume point at once; the phone acks what it has and resends what the PC never acked.
+    now.set(120_010);
+    pc.relay_attached();
+    pc.settle();
+    pc.receive("relay", &control(1, &mixdog_remote::transport::control::ack_json(2, &[])));
+    pc.settle();
+    for (sequence, text) in [(2, r#"{"m":"2"}"#), (3, r#"{"m":"3"}"#)] {
+        pc.receive("relay", &phone_record(sequence, text));
+        pc.settle();
+    }
+    let (mut acks, mut taken) = (1, written);
+    for at in (120_010..=150_000).step_by(25) {
+        now.set(at);
+        pc.tick();
+        pc.settle();
+        let fresh = records(&log, taken);
+        taken = log.borrow().relay_raw.len();
+        for raw in fresh {
+            phone.take(&raw, "relay", at);
+        }
+        if phone.delivered.len() == 3 {
+            if let Some(due) = phone.receiver.ack_due(at) {
+                phone.receiver.ack_sent(due.through);
+                acks += 1;
+                pc.receive("relay", &control(acks, &mixdog_remote::transport::control::ack_json(due.through, &due.ranges)));
+                pc.settle();
+            }
+            break;
+        }
+    }
+    let texts: Vec<&str> = phone.delivered.iter().map(|(_, _, text)| text.as_str()).collect();
+    assert_eq!(texts, [r#"{"m":"a"}"#, r#"{"m":"b"}"#, r#"{"m":"c"}"#], "the phone has each of the PC's messages once, in order");
+    assert!(phone.dropped.is_empty(), "what the phone acked on its return was not sent again: {:?}", phone.dropped);
+    assert_eq!(delivered(&log), ["1", "2", "3"], "the PC delivered the phone's resent 2 once, then 3");
+    assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "ended"), "the session went on");
+}
+
+/// A kept session commits nothing new to what its resume must replay: a message handed over while it is kept waits unsealed (no
+/// sequence taken, its bytes counted once), no media record is admitted, and on the new leg the message is sealed as the next
+/// record, behind those retained.
+#[test]
+fn a_kept_session_seals_nothing_until_its_leg_returns() {
+    let log = gated_log();
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let mut pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let options = || SendOptions { droppable: false, stream: None, meter: None, gate: None };
+    assert!(matches!(pc.send(r#"{"m":"a"}"#, options()), Sent::Queued(_)));
+    pc.settle();
+    assert_eq!(pc.next_sequence(), 2, "a is record 1");
+    let retained = pc.held_bytes();
+    assert!(retained > 0, "a stays retained until acknowledged");
+    assert!(pc.media_can_admit("stream-1"), "a carried session admits media");
+
+    pc.relay_detached();
+    pc.settle();
+    let late = r#"{"m":"b","pad":"................................"}"#;
+    assert!(matches!(pc.send(late, options()), Sent::Queued(_)));
+    pc.settle();
+    for at in [2_000, 60_000] {
+        now.set(at);
+        pc.tick();
+        pc.settle();
+    }
+    assert_eq!(pc.next_sequence(), 2, "nothing was sealed while kept");
+    assert_eq!(pc.held_bytes(), retained + late.len(), "the waiting message is held once, unsealed");
+    assert!(!pc.media_can_admit("stream-1"), "no media record is admitted while kept");
+
+    now.set(60_010);
+    pc.relay_attached();
+    pc.settle();
+    assert_eq!(pc.next_sequence(), 3, "on the new leg it is sealed as record 2");
+    assert!(pc.media_can_admit("stream-1"));
+    assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "ended"), "the session went on");
+}
+
+/// A droppable message (terminal output) handed to a kept session whose send window is full is not dropped: the phone that takes the
+/// session up skips its resync, so a message settled as dropped would be a hole it never fills. That holds for one queued while
+/// kept and for one handed over while kept whose packing ends only after the phone's resume ack on the new leg, an ack that
+/// released nothing. Both wait unsealed and, once an ack makes room, are sealed as the next records, in order.
+#[test]
+fn a_kept_session_drops_nothing_its_phone_would_miss() {
+    let log = gated_log();
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let mut pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let options = |droppable| SendOptions { droppable, stream: None, meter: None, gate: None };
+    let ack = |pc: &mut Coordinator<ChannelFake, HostFake>, control_sequence: u64, through: u64| {
+        let ack = mixdog_remote::transport::control::ack_json(through, &[]);
+        pc.receive("relay", &mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, control_sequence, &ack)).expect("a control message"));
+        pc.settle();
+    };
+    let filler = format!(r#"{{"m":"{}"}}"#, "x".repeat(32 << 10));
+    let fill = |pc: &mut Coordinator<ChannelFake, HostFake>| {
+        while pc.can_admit() {
+            assert!(matches!(pc.send(&filler, options(false)), Sent::Queued(_)));
+            pc.settle();
+        }
+    };
+    fill(&mut pc);
+    let delta = r#"{"method":"process/outputDelta","feed":{"id":"terminal"},"params":{"text":"ls"}}"#;
+    assert!(matches!(pc.send(delta, options(true)), Sent::Settled(Ok(None))), "on a leg, a full window drops it");
+    ack(&mut pc, 1, 1);
+    fill(&mut pc);
+    let sealed = pc.next_sequence();
+
+    pc.relay_detached();
+    pc.settle();
+    assert!(matches!(pc.send(delta, options(true)), Sent::Queued(_)), "kept, it is queued");
+    let packing = pc.hand_over(delta.len(), false);
+    pc.settle();
+    assert_eq!(pc.next_sequence(), sealed, "and waits unsealed");
+
+    now.set(60_000);
+    pc.relay_attached();
+    pc.settle();
+    ack(&mut pc, 2, 1);
+    assert!(!pc.can_admit(), "the resume ack released nothing");
+    let prepared = prepare_send(delta, pc.record_format(), 0).expect("prepared");
+    assert!(matches!(pc.send_handed(prepared, options(true), packing), Sent::Queued(_)), "packed after that ack, it is queued too");
+    assert_eq!(pc.next_sequence(), sealed);
+
+    ack(&mut pc, 3, sealed - 1);
+    assert_eq!(pc.next_sequence(), sealed + 2, "an ack made room: they are the next records");
+    assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "ended"), "the session went on");
+}
+
+/// The table keeps a session in one step and the session hears it (`relay_detached`) in the next. A message handed over between the
+/// two, which the table already admitted as kept (`hand_over` with `parked`), is kept: with the send window full it is queued, not
+/// dropped, and once the phone's resume ack on its new leg makes room it is sealed as the next record.
+#[test]
+fn a_message_handed_over_as_kept_before_the_session_hears_it_is_kept_is_not_dropped() {
+    let log = gated_log();
+    let now = Rc::new(Cell::new(1_000));
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let mut pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, AssemblyPool::default());
+    let options = |droppable| SendOptions { droppable, stream: None, meter: None, gate: None };
+    let filler = format!(r#"{{"m":"{}"}}"#, "x".repeat(32 << 10));
+    while pc.can_admit() {
+        assert!(matches!(pc.send(&filler, options(false)), Sent::Queued(_)));
+        pc.settle();
+    }
+    let sealed = pc.next_sequence();
+    let delta = r#"{"method":"process/outputDelta","feed":{"id":"terminal"},"params":{"text":"ls"}}"#;
+    let format = pc.record_format();
+    let prepared = || prepare_send(delta, format, 0).expect("prepared");
+    let handed = pc.hand_over(delta.len(), false);
+    assert!(matches!(pc.send_handed(prepared(), options(true), handed), Sent::Settled(Ok(None))), "handed over on a leg, a full window drops it");
+
+    assert!(!pc.relay_parked(), "the session has not heard it is kept");
+    let handed = pc.hand_over(delta.len(), true);
+    assert!(matches!(pc.send_handed(prepared(), options(true), handed), Sent::Queued(_)), "handed over as kept, it is queued");
+    pc.settle();
+    assert_eq!(pc.next_sequence(), sealed, "and waits unsealed");
+    pc.relay_detached();
+    pc.settle();
+
+    now.set(60_000);
+    pc.relay_attached();
+    pc.settle();
+    let ack = mixdog_remote::transport::control::ack_json(sealed - 1, &[]);
+    pc.receive("relay", &mixdog_remote::transport::frame::encode_control(&make_box(CONTROL_MAGIC, 1, &ack)).expect("a control message"));
+    pc.settle();
+    assert_eq!(pc.next_sequence(), sealed + 1, "the resume ack made room: it is the next record");
+    assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "ended"), "the session went on");
+}
+
+const MIB: usize = 1024 * 1024;
+
+/// The binary part `index` of a `count`-part message: `0x02 | u32 index | u32 count | bytes`.
+fn binary_part(index: u32, count: u32, bytes: usize) -> Vec<u8> {
+    let mut part = vec![0x02];
+    part.extend_from_slice(&index.to_be_bytes());
+    part.extend_from_slice(&count.to_be_bytes());
+    part.extend(std::iter::repeat_n(b'x', bytes));
+    part
+}
+
+/// A session of a binary-record peer over `pool`, at the clock `now`. Over `AssemblyPool::default()` it takes large messages, as a
+/// receiver of the PC's replies does; the PC's own sessions take none of their phones' (`AssemblyPool::for_phones`).
+fn binary_session(pool: &AssemblyPool, now: &Rc<Cell<u64>>) -> (Log, Coordinator<ChannelFake, HostFake>) {
+    let log = gated_log();
+    log.borrow_mut().options = json!({ "binary": true });
+    let channel = ChannelFake { log: log.clone(), encrypt_sequence: 0, control_sequence: 0, lanes: HashMap::new(), on_seal: None };
+    let pc = Coordinator::new("session-1", channel, HostFake { log: log.clone(), now: now.clone() }, pool.clone());
+    (log, pc)
+}
+
+/// The phone's record `sequence` carrying `plaintext`, whole on the relay.
+fn phone_sends(pc: &mut Coordinator<ChannelFake, HostFake>, sequence: u64, plaintext: &[u8]) {
+    for message in mixdog_remote::transport::frame::encode_record(&make_box(APP_MAGIC, sequence, plaintext)).expect("a record") {
+        pc.receive("relay", &message);
+    }
+    pc.settle();
+}
+
+fn end_reasons(log: &Log) -> Vec<Value> {
+    log.borrow().effects.iter().filter(|effect| effect["e"] == "ended").map(|effect| effect["reason"].clone()).collect()
+}
+
+/// One record `0x02 | u32 0 | u32 256 | 256 KiB` reserves 64 MiB of a pool that takes large messages. Whether the peer then goes quiet
+/// on its leg, is backgrounded (the session kept with no leg), or keeps dropping its leg and resuming before each 60 s pass, the
+/// session ends `assembly-stalled` 60 s after that part and the reservation is freed: keeping a session does not stop the clock and
+/// a resume does not restart it. Another phone's large message waiting for the room then assembles.
+#[test]
+fn a_stalled_assembly_ends_its_session_on_its_own_clock_kept_resumed_or_carried() {
+    #[derive(Debug, Clone, Copy)]
+    enum Then {
+        Quiet,
+        Backgrounded,
+        DropsAndResumes,
+    }
+    for then in [Then::Quiet, Then::Backgrounded, Then::DropsAndResumes] {
+        let pool = AssemblyPool::default();
+        let now = Rc::new(Cell::new(1_000));
+        let (log, mut pc) = binary_session(&pool, &now);
+        phone_sends(&mut pc, 1, &binary_part(0, 256, 256 * 1024));
+        assert_eq!(pool.used_bytes(), 64 * MIB, "the first part reserved its message's declared size ({then:?})");
+
+        let (other_log, mut other) = binary_session(&pool, &now);
+
+        // (detach, attach) instants of each gap; each resume comes before the window ends and each drop within 60 s of the resume.
+        let gaps: &[(u64, Option<u64>)] = match then {
+            Then::Quiet => &[],
+            Then::Backgrounded => &[(2_000, None)],
+            Then::DropsAndResumes => &[(2_000, Some(20_000)), (21_000, Some(40_000)), (41_000, Some(59_000)), (59_500, None)],
+        };
+        let mut gaps = gaps.iter().copied().peekable();
+        let mut attach_at = None;
+        for at in (1_000..=61_000).step_by(500) {
+            now.set(at);
+            if let Some(&(detach, attach)) = gaps.peek()
+                && detach == at
+            {
+                pc.relay_detached();
+                pc.settle();
+                attach_at = attach;
+                gaps.next();
+            }
+            if attach_at == Some(at) {
+                pc.relay_attached();
+                pc.settle();
+                attach_at = None;
+            }
+            if at == 30_000 {
+                phone_sends(&mut other, 1, &binary_part(0, 128, 256 * 1024));
+                assert_eq!(pool.used_bytes(), 64 * MIB, "another phone's 32 MiB message waits for the room ({then:?})");
+            }
+            pc.tick();
+            pc.settle();
+            other.tick();
+            other.settle();
+            if at < 61_000 {
+                assert!(end_reasons(&log).is_empty(), "the session goes on at {at} ms ({then:?})");
+                assert_eq!(pool.used_bytes(), 64 * MIB, "still reserved at {at} ms ({then:?})");
+            }
+        }
+        assert_eq!(end_reasons(&log), [json!("assembly-stalled")], "60 s after its last part the session ended ({then:?})");
+        assert!(pc.is_closed());
+        assert_eq!(pool.used_bytes(), 32 * MIB, "its reservation went, and the waiting message took its room ({then:?})");
+        assert!(end_reasons(&other_log).is_empty(), "the waiting phone's session goes on ({then:?})");
+        // Nothing more of the stalled message is taken: a later part finds the session ended.
+        phone_sends(&mut pc, 2, &binary_part(1, 256, 256 * 1024));
+        assert_eq!(pool.used_bytes(), 32 * MIB);
+        assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "deliver"), "nothing of the message was delivered ({then:?})");
+    }
+}
+
+/// A large message whose first part finds the pool full waits, pulling no further record, for at most the assembly clock: 60 s
+/// after it first waited its session ends `assembly-stalled` with nothing delivered and nothing reserved, kept or not.
+#[test]
+fn a_message_waits_for_assembly_room_at_most_the_assembly_clock() {
+    for kept in [false, true] {
+        let pool = AssemblyPool::default();
+        assert!(pool.try_reserve(64 * MIB), "another session's assembly holds the room");
+        let now = Rc::new(Cell::new(1_000));
+        let (log, mut pc) = binary_session(&pool, &now);
+        phone_sends(&mut pc, 1, &binary_part(0, 128, 256 * 1024));
+        phone_sends(&mut pc, 2, br#"{"method":"behind"}"#);
+        if kept {
+            pc.relay_detached();
+            pc.settle();
+        }
+        for at in [30_000, 60_999] {
+            now.set(at);
+            pc.tick();
+            pc.settle();
+            assert!(end_reasons(&log).is_empty(), "still waiting at {at} ms (kept: {kept})");
+        }
+        now.set(61_000);
+        pc.tick();
+        pc.settle();
+        assert_eq!(end_reasons(&log), [json!("assembly-stalled")], "the wait ended the session (kept: {kept})");
+        assert_eq!(pool.used_bytes(), 64 * MIB, "it reserved nothing (kept: {kept})");
+        assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "deliver"), "nothing behind it was delivered (kept: {kept})");
+    }
+}
+
+/// The trickle: a 256-part message whose parts come one every 59 s never lets the idle clock fire, and so held 64 MiB of the
+/// pool for 256 × 59 s (4.2 h), kept between parts or carried. A part earns only the 10.5 s half the slowest supported path
+/// needs for it, so once the 60 s of slack is spent the session ends `assembly-stalled`: 80.97 s after its first part, before
+/// its third. A phone that began waiting for the room within the last 60 s then takes it.
+#[test]
+fn a_trickling_assembly_ends_once_it_falls_below_the_slowest_supported_rate() {
+    for kept in [false, true] {
+        let pool = AssemblyPool::default();
+        let now = Rc::new(Cell::new(1_000));
+        let (log, mut pc) = binary_session(&pool, &now);
+        let (other_log, mut other) = binary_session(&pool, &now);
+        let mut sent = 0;
+        let mut ended_at = None;
+        for at in (1_000..=120_000).step_by(500) {
+            now.set(at);
+            if (at - 1_000) % 59_000 == 0 && !pc.is_closed() {
+                if kept && sent > 0 {
+                    pc.relay_attached();
+                    pc.settle();
+                }
+                sent += 1;
+                phone_sends(&mut pc, sent, &binary_part(sent as u32 - 1, 256, 256 * 1024));
+                assert_eq!(pool.used_bytes(), 64 * MIB, "the trickle holds its whole message's room (kept: {kept})");
+                if kept {
+                    pc.relay_detached();
+                    pc.settle();
+                }
+            }
+            if at == 30_000 {
+                phone_sends(&mut other, 1, &binary_part(0, 128, 256 * 1024));
+            }
+            pc.tick();
+            pc.settle();
+            other.tick();
+            other.settle();
+            if ended_at.is_none() && !end_reasons(&log).is_empty() {
+                ended_at = Some(at);
+            }
+        }
+        assert_eq!(sent, 2, "no third part was taken (kept: {kept})");
+        assert_eq!(ended_at, Some(82_000), "the first tick past 1 s + 60 s + two parts' 20.97 s ended it (kept: {kept})");
+        assert_eq!(end_reasons(&log), [json!("assembly-stalled")]);
+        assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "deliver"), "nothing of it was delivered (kept: {kept})");
+        assert_eq!(pool.used_bytes(), 32 * MIB, "its room went to the phone waiting for it (kept: {kept})");
+        assert!(end_reasons(&other_log).is_empty(), "the waiting phone's session goes on (kept: {kept})");
+    }
+}
+
+/// The sequence that once held 64 MiB of the PC's pool for 44 minutes and again at once, at the progress floor:
+/// `0x02 | u32 0 | u32 256 | 256 KiB`, then one part every 10 s, from two connections of the same credential. A conforming phone
+/// sends nothing in parts (its largest message is one record), so the PC refuses the first part: each session ends
+/// `protocol-error` with nothing reserved and nothing delivered, whatever the count (2 parts of the smallest message in parts, or
+/// 256). Another phone's one-record message is delivered all the while.
+#[test]
+fn the_pc_refuses_a_phone_message_in_parts_at_its_first_part_and_reserves_nothing() {
+    let pool = AssemblyPool::for_phones();
+    let now = Rc::new(Cell::new(1_000));
+    for count in [256, 5, 2] {
+        let (first_log, mut first) = binary_session(&pool, &now);
+        let (second_log, mut second) = binary_session(&pool, &now);
+        let (other_log, mut other) = binary_session(&pool, &now);
+        for index in 0..3u32 {
+            now.set(now.get() + 10_000);
+            for pc in [&mut first, &mut second] {
+                phone_sends(pc, u64::from(index) + 1, &binary_part(index, count, 256 * 1024));
+                pc.tick();
+                pc.settle();
+            }
+            phone_sends(&mut other, u64::from(index) + 1, format!(r#"{{"method":"turn/input","params":{{"i":{index}}}}}"#).as_bytes());
+            assert_eq!(pool.used_bytes(), 0, "nothing is reserved ({count} parts)");
+        }
+        for log in [&first_log, &second_log] {
+            assert_eq!(end_reasons(log), [json!("protocol-error")], "{count} parts");
+            assert!(log.borrow().effects.iter().all(|effect| effect["e"] != "deliver"), "nothing of it was delivered ({count} parts)");
+        }
+        assert!(end_reasons(&other_log).is_empty(), "the other phone's session goes on ({count} parts)");
+        assert_eq!(other_log.borrow().effects.iter().filter(|effect| effect["e"] == "deliver").count(), 3, "its messages were delivered");
     }
 }

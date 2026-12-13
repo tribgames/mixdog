@@ -69,6 +69,8 @@ pub struct ModelFacts {
     pub prompt_cache: PromptCacheLifetime,
     /// Codex route only: the catalog's `access_programs` value for the model.
     pub access_programs: Option<Value>,
+    /// Public API only: the model is known to take persistent reasoning (its catalog row, or its documentation, names it).
+    pub persistent_reasoning: bool,
 }
 
 /// Whether `model` takes top-level `instructions` after the input ([`ModelFacts::instructions_after_input`]): GPT 6.2 and

@@ -70,4 +70,9 @@ impl Upstream for WsUpstream {
         let frame = CloseFrame { code: CloseCode::from(code), reason: "".into() };
         let _ = self.socket.close(Some(frame)).await;
     }
+
+    /// An unsolicited Pong, which needs no answer (RFC 6455 §5.5.3); the core counts any frame as its peer's liveness.
+    async fn keep_alive(&mut self) -> Result<(), DialError> {
+        self.socket.send(Message::Pong(Default::default())).await.map_err(|_| DialError)
+    }
 }

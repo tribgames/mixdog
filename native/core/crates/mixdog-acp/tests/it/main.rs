@@ -20,6 +20,7 @@ use mixdog_acp::agents::Refusals;
 use mixdog_acp::files::TextFiles;
 use mixdog_acp::mcp::SessionTools;
 use mixdog_acp::preset::AgentPreset;
+use mixdog_acp::preset::BuildSource;
 use mixdog_acp::preset::Command;
 use mixdog_acp::preset::Distribution;
 use mixdog_acp::preset::Location;
@@ -671,6 +672,10 @@ fn service_files() -> mixdog_acp::files::ServiceFiles {
 struct Registry {
     /// The index it serves; `None` is a registry that cannot be reached.
     index: Mutex<Option<Value>>,
+    /// How many times its index was read.
+    index_reads: AtomicUsize,
+    /// The SHA-256 of the archive it serves; `None` serves one with the digest the build names.
+    serves: Mutex<Option<String>>,
     /// The archives it was asked for, in order.
     downloads: Mutex<Vec<String>>,
     /// A download that never ends.
@@ -705,6 +710,7 @@ impl Registry {
 #[async_trait]
 impl mixdog_acp::registry::RegistryFetcher for Registry {
     async fn index(&self, _url: &str) -> Result<Value, String> {
+        self.index_reads.fetch_add(1, Ordering::SeqCst);
         self.index.lock().unwrap().clone().ok_or_else(|| "the registry cannot be reached".to_owned())
     }
 
@@ -717,6 +723,10 @@ impl mixdog_acp::registry::RegistryFetcher for Registry {
         held: mixdog_acp::registry::Unpacking,
     ) -> Result<(), String> {
         self.downloads.lock().unwrap().push(build.archive.clone());
+        let served = self.serves.lock().unwrap().clone();
+        if let Some(digest) = served {
+            mixdog_acp::registry::check_digest(build, &digest)?;
+        }
         if self.hangs.load(Ordering::SeqCst) {
             std::fs::create_dir_all(into).map_err(|error| error.to_string())?;
             if self.lingers.load(Ordering::SeqCst) {
@@ -990,7 +1000,10 @@ impl World {
                 let mut preset = shipped.iter().find(|preset| preset.id == *id).expect("a shipped preset").clone();
                 // A session handed tools starts the fake in a folder of its own, which has no settings file.
                 preset.env.extend(lines.iter().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.to_owned(), value.to_owned())));
-                if let Distribution::Registry { helpers, .. } = &preset.distribution {
+                if let Distribution::Registry { helpers, source, .. } = &mut preset.distribution {
+                    // The suite's registry agent follows the fake registry's index; the shipped preset's held version
+                    // has tests of its own.
+                    *source = BuildSource::Index { index_url: "https://registry.example/registry.json".into(), agent_id: "antigravity-acp".into() };
                     let helpers = helpers.clone();
                     preset.env.push(("FAKE_AGENT_OFFICIAL".into(), "1".into()));
                     let version = settings.iter().find(|(name, _)| *name == "FAKE_AGENT_VERSION").map_or("1.5.2", |(_, version)| *version);
@@ -2072,10 +2085,11 @@ async fn drive_quota_turn(
 /// Official `agy_acp_server` sends a CCPA quota stop as a plain text chunk plus `end_turn` with no usage. Driven through
 /// `runs::drive` (the real `serve_with_refusal` -> `Agents::failure` chain), holding the chunk until turn end keeps
 /// visible output, `defer_final` and `output_produced` clean so outer failover can take over:
-/// - an exhausted quota report supplies its authoritative reset time;
-/// - a readable quota report that is silent about the model still classifies via the verbatim notice and parsed reset time;
-/// - a quota report that positively shows room for the model overrides the notice;
-/// - when no quota reader is ready, the verbatim notice classifies with its parsed reset time;
+/// - the server's own answer to `/usage` showing the model exhausted supplies its authoritative reset time;
+/// - an answer that is silent about the model still classifies via the verbatim notice and parsed reset time;
+/// - an answer that positively shows room for the model overrides the notice;
+/// - the CLI's report is of the CLI's own sign-in, never the server's: its room overrides nothing, and it is not run;
+/// - when the server cannot be asked, the verbatim notice classifies with its parsed reset time;
 /// - trailing whitespace-only message or thought chunks after the notice do not flush it back into reply text.
 #[tokio::test]
 async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_take_over() {
@@ -2097,34 +2111,38 @@ async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_t
         assert!(defer_final.lock().unwrap().is_none(), "defer_final must stay empty");
     };
 
-    // 1. Authoritative exhausted quota report.
-    let full = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
-    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", full)], |_, _| {});
-    assert_eq!(world.checked().await["state"], "ready");
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world, "quotanotice", "gemini-4-neon", now_ms).await;
-    assert_clean_for_failover(&surface, &output_produced, &defer_final);
-    let RunOutcome::Failed(spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    // The official server's own answer to `/usage`, as shipped: asked of a server of the read's own, under its sign-in.
+    let server_said = |limit: &str| {
+        let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE_TEXT", &format!("### Quota Limits\n{limit}"))], |_, _| {});
+        async move {
+            assert_eq!(world.checked().await["state"], "ready");
+            let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world, "quotanotice", "gemini-4-neon", now_ms).await;
+            assert_clean_for_failover(&surface, &output_produced, &defer_final);
+            assert_eq!((world.logged("usage prompt"), world.logged("usage")), (1, 0), "the server was asked, the CLI not run: {:?}", world.log());
+            outcome
+        }
+    };
+
+    // 1. Authoritative exhausted answer.
+    let gemini_spent = "- **Gemini Models**\n  - **Five Hour Limit Remaining:** 0% remaining (resets Jan 01, 2030, 05:00 UTC)";
+    let RunOutcome::Failed(spent) = server_said(gemini_spent).await else { panic!("expected a Failed outcome") };
     assert_eq!(spent.message, expected);
     assert_eq!(spent.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
     assert_eq!(spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(1_893_474_000_000_u64));
-    assert_eq!(world.logged("usage"), 1);
 
-    // 2. Readable quota report that is silent about the model that ran (only 3P bucket present): verbatim notice wins.
-    let silent = r#"{"groups":[{"buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2030-01-01T06:00:00Z"}]}]}"#;
-    let world_silent = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", silent)], |_, _| {});
-    assert_eq!(world_silent.checked().await["state"], "ready");
-    let cli_silent = world_silent.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("cli look silent", world_silent.agents.look(&cli_silent)).await, Some(Readiness::Ready { .. })));
-    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world_silent, "quotanotice", "gemini-4-neon", now_ms).await;
-    assert_clean_for_failover(&surface, &output_produced, &defer_final);
-    let RunOutcome::Failed(from_notice) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    // 2. An answer silent about the model that ran (only the other models' group): the verbatim notice wins.
+    let others_only = "- **Claude and GPT models**\n  - **Five Hour Limit Remaining:** 50% remaining (resets Jan 01, 2030, 06:00 UTC)";
+    let RunOutcome::Failed(from_notice) = server_said(others_only).await else { panic!("expected a Failed outcome") };
     assert_eq!(from_notice.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
     assert_eq!(from_notice.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
-    assert_eq!(world_silent.logged("usage"), 1, "report was read and found silent for gemini-4-neon");
 
-    // 3. Quota report positively showing remaining room for the model overrides the notice.
+    // 3. An answer positively showing remaining room for the model overrides the notice.
+    let gemini_left = "- **Gemini Models**\n  - **Five Hour Limit Remaining:** 40% remaining (resets Jan 01, 2030, 05:00 UTC)";
+    let RunOutcome::Failed(not_spent) = server_said(gemini_left).await else { panic!("expected a Failed outcome") };
+    assert!(not_spent.provider_error.is_none(), "the server's answer with room left must win: {not_spent:?}");
+
+    // 4. The CLI ready with a report showing room: it is the CLI's sign-in, which may be another account, so the notice
+    // still classifies the server's turn (whose own answer is silent about the model) and the CLI's report is not run.
     let left = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.4,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
     let world_left = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", left)], |_, _| {});
     assert_eq!(world_left.checked().await["state"], "ready");
@@ -2132,11 +2150,14 @@ async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_t
     assert!(matches!(within("cli look left", world_left.agents.look(&cli_left)).await, Some(Readiness::Ready { .. })));
     let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world_left, "quotanotice", "gemini-4-neon", now_ms).await;
     assert_clean_for_failover(&surface, &output_produced, &defer_final);
-    let RunOutcome::Failed(not_spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
-    assert!(not_spent.provider_error.is_none(), "quota report with room left must win: {not_spent:?}");
+    let RunOutcome::Failed(other_sign_in) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(other_sign_in.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"), "{other_sign_in:?}");
+    assert_eq!(other_sign_in.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
+    assert_eq!(world_left.logged("usage"), 0, "the CLI's report is not the server's account: {:?}", world_left.log());
+    assert_eq!(world_left.logged("usage prompt"), 1, "the server's own answer was asked: {:?}", world_left.log());
 
-    // 4. Without `antigravity-cli` ready (no quota report available), the verbatim notice classifies with parsed reset.
-    let official_only = World::official(&[]);
+    // 5. With a server that lists no `/usage` and no CLI, the verbatim notice classifies with its parsed reset.
+    let official_only = World::official(&[("FAKE_AGENT_NO_USAGE_COMMAND", "1")]);
     assert_eq!(official_only.checked().await["state"], "ready");
     let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&official_only, "quotanotice", "gemini-4-neon", now_ms).await;
     assert_clean_for_failover(&surface, &output_produced, &defer_final);
@@ -2144,7 +2165,7 @@ async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_t
     assert_eq!(parsed.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
     assert_eq!(parsed.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
 
-    // 5. Trailing whitespace-only message and thought chunks after the notice must not flush it into reply text.
+    // 6. Trailing whitespace-only message and thought chunks after the notice must not flush it into reply text.
     let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&official_only, "quotanoticews", "gemini-4-neon", now_ms).await;
     assert_clean_for_failover(&surface, &output_produced, &defer_final);
     let RunOutcome::Failed(ws_spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
@@ -2305,6 +2326,24 @@ async fn an_image_cancelled_by_the_server_while_the_quota_notice_is_held_is_a_ca
     assert!(world.agents.quota_stop(&world.preset.provider, "default").is_none(), "no stop is recorded");
 }
 
+/// An image prompt answered with a reply that quotes the quota notice at its end, its usage streamed as an update and
+/// none in the prompt's answer: the reply is no quota stop, as chat and web search decide it.
+#[tokio::test]
+async fn an_image_reply_quoting_the_quota_notice_with_its_usage_streamed_is_no_quota_stop() {
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let image_gen = mixdog_acp::image::AgentImageGen::new(world.agents.clone());
+    let request = mixdog_acp::image::AcpImageRequest {
+        provider: "acp-antigravity".into(),
+        prompt: "FAKE_IMG_QUOTA_QUOTED".into(),
+        aspect_ratio: None,
+        references: Vec::new(),
+    };
+    let err = within("the image", image_gen.generate(request, &CancellationToken::new())).await.expect_err("no image was made");
+    assert_ne!(err.kind, mixdog_acp::image::AcpImageErrorKind::Capacity, "{err:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_none(), "no stop is recorded");
+}
+
 /// A refusal with no notice is retried once; a quota notice answering that retry is the turn's spent quota, not a
 /// second refusal.
 #[tokio::test]
@@ -2332,13 +2371,14 @@ async fn a_refusal_without_the_quota_notice_stays_a_refusal() {
     assert!(world.agents.quota_stop(&world.preset.provider, "gemini-4-neon").is_none());
 }
 
-/// A normal answer (`end_turn` with usage) that ends on the words of the quota notice, streamed in pieces or as one
-/// chunk, is the reply: the turn completes with them in it, and no quota stop is recorded.
+/// A normal answer (`end_turn` with usage, in its answer or streamed as an update before it) that ends on the words of
+/// the quota notice, streamed in pieces or as one chunk, is the reply: the turn completes with them in it, and no quota
+/// stop is recorded, as web search and image generation decide it.
 #[tokio::test]
 async fn a_quota_notice_quoted_at_the_end_of_a_normal_answer_stays_the_reply_and_records_no_stop() {
     use mixdog_core_session::session::RunOutcome;
 
-    for prompt in ["quotanoticequoted", "quotanoticequotedwhole"] {
+    for prompt in ["quotanoticequoted", "quotanoticequotedwhole", "quotanoticequotedstreamed"] {
         let world = World::official(&[]);
         assert_eq!(world.checked().await["state"], "ready");
         let (outcome, surface, _, defer_final) = drive_quota_turn(&world, prompt, "gemini-4-neon", 1_700_000_000_000).await;
@@ -2383,6 +2423,28 @@ async fn a_held_chunk_is_kept_when_the_agent_cancels_its_prompt() {
     assert!(shown(&surface, "Usage Limit"), "the held chunk is kept: {:?}", surface.rows());
 }
 
+/// After a restart the agent keeps no stop, and a session's quota stop from before it stands for the account it was met
+/// by: the route's eligibility is unknown, so the session waits for the reset it recorded, or with none recorded for
+/// other evidence. Leaving that account makes the route eligible, which the hop takes over any recorded reset.
+#[tokio::test]
+async fn after_a_restart_leaving_the_account_makes_its_stopped_routes_eligible() {
+    use mixdog_core_run::run_host::hop_host::RegisteredEligibility;
+    use mixdog_core_run::run_host::hop_host::RouteEligibilitySource;
+    use mixdog_core_run::run_host::route_fallback::RouteEligibility;
+
+    let world = World::new(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let eligibility = RegisteredEligibility(Arc::new(AgentRouteFacts { inner: Arc::new(AnyCatalog), agents: world.agents.clone() }));
+    let provider = world.preset.provider.clone();
+    for model in ["claude-opus-5-5", "default"] {
+        assert_eq!(eligibility.eligibility(&provider, model, None).await, RouteEligibility::Unknown, "{model}: the stop stands for its account");
+    }
+    assert_eq!(within("the sign-out", world.agents.sign_out(&world.preset)).await, Ok(()));
+    for model in ["claude-opus-5-5", "default"] {
+        assert_eq!(eligibility.eligibility(&provider, model, None).await, RouteEligibility::Eligible, "{model}: the account it was met by is left");
+    }
+}
+
 /// A quota stop the agent reported is of the account it was signed in with: signing out forgets it.
 #[tokio::test]
 async fn signing_the_agent_out_forgets_its_quota_stop() {
@@ -2409,14 +2471,12 @@ async fn a_quota_reading_without_a_reset_keeps_the_reset_the_notice_states() {
     use mixdog_core_session::session::RunOutcome;
 
     let now_ms = 1_700_000_000_000_i64;
-    let exhausted = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0}]}]}"#;
-    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", exhausted)], |_, _| {});
+    let exhausted = "### Quota Limits\n- **Gemini Models**\n  - **Five Hour Limit Remaining:** 0% remaining";
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE_TEXT", exhausted)], |_, _| {});
     assert_eq!(world.checked().await["state"], "ready");
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
     let (outcome, _, _, _) = drive_quota_turn(&world, "quotanotice", "gemini-4-neon", now_ms).await;
     let RunOutcome::Failed(spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
-    assert_eq!(world.logged("usage"), 1, "the reading was taken");
+    assert_eq!(world.logged("usage prompt"), 1, "the server's own reading was taken");
     let reset_at = (now_ms + (3 * 86_400 + 8 * 3_600) * 1_000) as u64;
     assert_eq!(spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(reset_at));
     assert_eq!(world.agents.quota_stop(&world.preset.provider, "gemini-4-neon").and_then(|stop| stop.info.reset_at), Some(reset_at));
@@ -6720,6 +6780,159 @@ async fn the_official_server_is_installed_from_the_registry_and_kept_current_onl
     assert_eq!(world.registry.downloads().len(), 2);
 }
 
+/// The official server's preset as it ships: held at one version, the registry not followed.
+fn hold(preset: &mut AgentPreset, _: &std::path::Path) {
+    let shipped = mixdog_acp::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
+    let (Distribution::Registry { source: held, .. }, Distribution::Registry { source, .. }) = (shipped.distribution, &mut preset.distribution) else {
+        panic!("the official server is a registry agent")
+    };
+    *source = held;
+}
+
+/// The build of the held official server for this system, as the shipped preset names it; `None` on a system it has no
+/// build for (an Intel Mac, where the preset is unsupported).
+fn held_build() -> Option<mixdog_acp::preset::PinnedBuild> {
+    let shipped = mixdog_acp::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
+    let Distribution::Registry { source: BuildSource::Pinned { builds, .. }, .. } = shipped.distribution else { panic!("the official server is held") };
+    let target = mixdog_acp::registry::this_target()?;
+    builds.into_iter().find(|build| build.target == target)
+}
+
+/// On a system the held server has no build for, the shipped preset is unsupported: an install and a check fetch
+/// nothing, and Settings says so, naming no held version.
+async fn the_held_server_is_unsupported_here() {
+    let world = World::of(&["antigravity"], &[], hold);
+    world.registry.offer("1.5.29", ARCHIVE);
+    let _ = within("the install", world.agents.install()).await;
+    let agent = world.checked().await;
+    assert_eq!((&agent["state"], &agent["heldAt"]), (&json!("unsupported"), &Value::Null), "{agent}");
+    assert!(world.registry.downloads().is_empty(), "{:?}", world.registry.downloads());
+}
+
+/// A fresh install of the official server fetches the held 1.5.2 from Google's own address for this system, checked
+/// against the digest held for it, with the registry not read; Settings shows it held at that version.
+#[tokio::test]
+async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
+    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
+    let world = World::of(&["antigravity"], &[], hold);
+    let builds = builds_of(&world);
+    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
+    std::fs::remove_file(builds.join("installed.json")).expect("the install");
+    *world.registry.serves.lock().unwrap() = Some(pinned.sha256.clone());
+    within("the install", world.agents.install()).await.expect("the install");
+    assert_eq!(world.registry.downloads(), [pinned.archive.clone()]);
+    assert!(pinned.archive.starts_with("https://dl.google.com/agy-extensions/releases/") && pinned.archive.contains("/agy-acp-server-1.5.2-"), "{pinned:?}");
+    let installed = read_json(&builds.join("installed.json"));
+    assert_eq!((&installed["version"], &installed["sha256"]), (&json!("1.5.2"), &json!(pinned.sha256)), "{installed}");
+    let agent = world.agents.status()["agents"][0].clone();
+    assert_eq!((&agent["state"], &agent["version"], &agent["lastError"]), (&json!("ready"), &json!("1.5.2"), &Value::Null), "{agent}");
+    assert_eq!(agent["heldAt"], "1.5.2", "Settings shows the version it is held at");
+    assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
+}
+
+/// The registry's `antigravity-acp` now names another program at a newer version: an install of the official server
+/// still fetches the held build, never what the registry offers.
+#[tokio::test]
+async fn an_install_of_the_official_server_ignores_the_registrys_offer() {
+    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
+    let world = World::of(&["antigravity"], &[], hold);
+    let builds = builds_of(&world);
+    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
+    std::fs::remove_file(builds.join("installed.json")).expect("the install");
+    world.registry.offer("1.5.29", ARCHIVE);
+    within("the install", world.agents.install()).await.expect("the install");
+    assert_eq!(world.registry.downloads(), [pinned.archive]);
+    assert_eq!(read_json(&builds.join("installed.json"))["version"], "1.5.2");
+    assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
+}
+
+/// A working install of the held version is left exactly as it is by an install and by a check, whatever newer build
+/// the registry offers: nothing is downloaded and no update is tried.
+#[tokio::test]
+async fn an_existing_install_of_the_official_server_is_kept_as_it_is() {
+    if held_build().is_none() {
+        return the_held_server_is_unsupported_here().await;
+    }
+    let world = World::of(&["antigravity"], &[], hold);
+    let record = builds_of(&world).join("installed.json");
+    #[allow(clippy::disallowed_methods, reason = "a test reads the install record as it was")]
+    let before = std::fs::read_to_string(&record).expect("the install record");
+    world.registry.offer("1.5.29", ARCHIVE);
+    within("the install", world.agents.install()).await.expect("the install");
+    let agent = world.checked().await;
+    assert_eq!((&agent["state"], &agent["version"], &agent["lastError"]), (&json!("ready"), &json!("1.5.2"), &Value::Null), "{agent}");
+    assert_eq!(agent["heldAt"], "1.5.2", "Settings shows the version it is held at");
+    assert!(world.registry.downloads().is_empty(), "{:?}", world.registry.downloads());
+    #[allow(clippy::disallowed_methods, reason = "a test reads the install record after")]
+    let after = std::fs::read_to_string(&record).expect("the install record");
+    assert_eq!(after, before);
+}
+
+/// An install of the official server older than the held version is replaced by the held build at a check while it
+/// does not run; one newer than it is kept as it is, Settings naming the held version beside it.
+#[tokio::test]
+async fn an_older_install_of_the_official_server_is_replaced_by_the_held_build_and_a_newer_one_kept() {
+    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
+    let older = World::of(&["antigravity"], &[("FAKE_AGENT_VERSION", "1.5.1")], hold);
+    older.registry.offer("1.5.29", ARCHIVE);
+    #[allow(clippy::disallowed_methods, reason = "the fake names the version of the build it was unpacked as")]
+    std::fs::write(older.dir.path().join("version"), "1.5.2").expect("the fake's version");
+    let agent = older.checked().await;
+    assert_eq!(
+        (&agent["state"], &agent["version"], &agent["lastError"], &agent["heldAt"]),
+        (&json!("ready"), &json!("1.5.2"), &Value::Null, &json!("1.5.2")),
+        "{agent}"
+    );
+    assert_eq!(older.registry.downloads(), [pinned.archive]);
+    let builds = builds_of(&older);
+    assert_eq!(read_json(&builds.join("installed.json"))["version"], "1.5.2");
+    assert!(exists(&builds.join("1.5.2")) && !exists(&builds.join("1.5.1")), "the build replaced is removed");
+
+    let newer = World::of(&["antigravity"], &[("FAKE_AGENT_VERSION", "1.5.3")], hold);
+    newer.registry.offer("1.5.29", ARCHIVE);
+    let agent = newer.checked().await;
+    assert_eq!(
+        (&agent["state"], &agent["version"], &agent["lastError"], &agent["heldAt"]),
+        (&json!("ready"), &json!("1.5.3"), &Value::Null, &json!("1.5.2")),
+        "{agent}"
+    );
+    assert!(newer.registry.downloads().is_empty(), "{:?}", newer.registry.downloads());
+    assert_eq!(read_json(&builds_of(&newer).join("installed.json"))["version"], "1.5.3");
+}
+
+/// Where the official server is not supported, nothing is held for it: no build is offered and Settings names no held
+/// version.
+#[tokio::test]
+async fn an_unsupported_official_server_names_no_held_version() {
+    let world = World::of(&["antigravity"], &[], |preset, dir| {
+        hold(preset, dir);
+        let Distribution::Registry { supported, .. } = &mut preset.distribution else { panic!("the official server is a registry agent") };
+        *supported = false;
+    });
+    let agent = world.checked().await;
+    assert_eq!((&agent["state"], &agent["heldAt"]), (&json!("unsupported"), &Value::Null), "{agent}");
+    assert!(world.registry.downloads().is_empty(), "{:?}", world.registry.downloads());
+}
+
+/// An archive whose SHA-256 is not the one held for it is refused before anything of it is installed, and the install
+/// says why.
+#[tokio::test]
+async fn an_official_server_archive_with_another_digest_is_refused() {
+    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
+    let world = World::of(&["antigravity"], &[], hold);
+    let builds = builds_of(&world);
+    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
+    std::fs::remove_file(builds.join("installed.json")).expect("the install");
+    let other = "0".repeat(64);
+    *world.registry.serves.lock().unwrap() = Some(other.clone());
+    let failed = within("the install", world.agents.install()).await.expect_err("a refused archive");
+    let why = format!("the archive {} was refused: its SHA-256 is {other}, not the expected {}", pinned.archive, pinned.sha256);
+    assert_eq!(failed, format!("Antigravity could not be installed: {why}"));
+    let agent = world.agents.status()["agents"][0].clone();
+    assert_eq!((&agent["state"], &agent["lastError"]), (&json!("notInstalled"), &json!({ "action": "install", "message": why })), "{agent}");
+    assert!(!exists(&builds.join("installed.json")));
+}
+
 /// Turning the feature off ends a download of the official server at once, and the next install clears what it left.
 #[tokio::test]
 async fn turning_the_feature_off_ends_a_download_of_the_official_server() {
@@ -6844,54 +7057,54 @@ async fn the_next_install_waits_for_an_ended_unpack_before_it_clears_what_that_l
     assert!(!left.iter().any(|name| name.starts_with(".staging-")), "{left:?}");
 }
 
-/// The official server's quota comes from the Antigravity CLI preset's `/usage` report when the CLI is ready, and
-/// returns `None` when the CLI is missing or signed out (never reading `acp_token.json`).
+/// The official server signs in on its own, in a home Mixdog keeps: as shipped, each of its sessions runs a server of its
+/// own, and its quota is the answer to `/usage` of a server started for the read under that sign-in, which ends with
+/// the answer. It is never the Antigravity CLI's report, which is of the CLI's sign-in; the CLI's own quota is.
 #[tokio::test]
-async fn the_official_servers_quota_comes_from_the_antigravity_cli_report() {
+async fn the_official_servers_quota_is_never_the_antigravity_cli_report() {
     let world = World::of(&["antigravity", "antigravity-cli"], &[], |_, _| {});
+    assert_eq!(world.preset.scope, mixdog_acp::preset::ProcessScope::PerSessionServer, "the shipped configuration");
     let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
     assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
-    assert!(!world.agents.reports_usage(&world.preset), "CLI has not been checked yet");
-    assert_eq!(within("report before cli ready", world.agents.usage(&world.preset)).await, None);
-
+    assert!(world.agents.reports_usage(&world.preset), "its own sign-in is ready");
     assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    assert!(world.agents.reports_usage(&world.preset));
-    let report = within("the report", world.agents.usage(&world.preset)).await.expect("a ready CLI is asked").expect("the report");
-    assert!(report["groups"].as_array().is_some_and(|groups| !groups.is_empty()), "{report}");
+    let starts = world.logged("start acp");
+    let report = within("the official report", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
+    let weekly = &report["groups"].as_array().and_then(|groups| groups.last()).expect("a group")["buckets"][0];
+    assert_eq!((&weekly["id"], &weekly["remaining_fraction"]), (&json!("3p-weekly"), &json!(0.65)), "the server's own answer: {report}");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("start acp")), (0, 1, starts + 1), "{:?}", world.log());
 
-    // When the CLI is signed out, the official server reports no usage.
-    let signed_out = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_SIGNED_OUT", "1")], |_, _| {});
-    let cli_out = signed_out.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("official look", signed_out.agents.look(&signed_out.preset)).await, Some(Readiness::Ready { .. })));
-    assert!(matches!(within("cli signed out", signed_out.agents.look(&cli_out)).await, Some(Readiness::SignedOut { .. })));
-    assert!(!signed_out.agents.reports_usage(&signed_out.preset));
-    assert_eq!(within("no report when cli signed out", signed_out.agents.usage(&signed_out.preset)).await, None);
+    let report = within("the CLI's report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the report");
+    assert!(report["groups"].as_array().is_some_and(|groups| !groups.is_empty()), "{report}");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (1, 1));
 }
 
-/// While the official server serves a session, the quota is that server's own answer to its `/usage` command, on one
-/// session kept for it: the CLI's report, a new process of the CLI each time, is not run. With no session on the
-/// server the CLI's report is what is read, and no server is started for the quota.
+/// While the official server serves a session, its quota is that server's own answer to its `/usage` command, on one
+/// session kept for it. The CLI's quota is always the CLI's report, never that answer: the two sign in on their own. No
+/// server is started for the quota.
 #[tokio::test]
-async fn a_running_official_server_is_asked_the_quota_in_place_of_a_run_of_the_cli() {
+async fn a_running_official_server_answers_its_own_quota_and_never_the_clis() {
     let world = World::of(&["antigravity", "antigravity-cli"], &[], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
     let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
     assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
     assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    let weekly_of_the_others = |report: &Value| report["groups"].as_array().and_then(|groups| groups.last()).map(|group| group["buckets"][0].clone());
+    let first_bucket_of_the_last_group = |report: &Value| report["groups"].as_array().and_then(|groups| groups.last()).map(|group| group["buckets"][0].clone());
 
-    assert!(!world.agents.usage_in_use(&cli), "no session of the agent runs");
+    assert!(!world.agents.usage_in_use(&cli) && !world.agents.usage_in_use(&world.preset), "no session of either runs");
+    assert_eq!(within("no server", world.agents.usage(&world.preset)).await, None, "no server serves a session: none is started");
     within("the CLI's report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the report");
-    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (1, 0), "no server serves a session: the CLI reports");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (1, 0), "{:?}", world.log());
 
     let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
-    assert!(world.agents.usage_in_use(&cli) && world.agents.usage_in_use(&world.preset));
-    for preset in [&cli, &world.preset, &cli] {
-        let report = within("the server's answer", world.agents.usage(preset)).await.expect("the server is asked").expect("the report");
-        let weekly = weekly_of_the_others(&report).expect("the other models' weekly limit");
+    assert!(world.agents.usage_in_use(&world.preset) && !world.agents.usage_in_use(&cli), "the server's session moves its own quota alone");
+    for _ in 0..2 {
+        let report = within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
+        let weekly = first_bucket_of_the_last_group(&report).expect("the other models' weekly limit");
         assert_eq!((&weekly["id"], &weekly["remaining_fraction"], &weekly["reset_time"]), (&json!("3p-weekly"), &json!(0.65), &json!("2026-12-03T09:34:00Z")));
     }
-    assert_eq!(world.logged("usage"), 1, "the CLI's report was not run again: {:?}", world.log());
-    assert_eq!(world.logged("usage prompt"), 3);
+    let report = within("the CLI's report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the report");
+    assert_eq!(first_bucket_of_the_last_group(&report).map(|bucket| bucket["id"].clone()), Some(json!("gemini-weekly")), "the CLI's own report: {report}");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (2, 2), "{:?}", world.log());
     assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one for the quota: {:?}", world.log());
 }
 
@@ -6908,42 +7121,49 @@ async fn the_quota_session_is_asked_after_a_session_left_and_ends_with_the_serve
     world.answer_in(&a, &world.cwd(), "whoami").await;
     world.answer_in(&b, &world.cwd(), "whoami").await;
     let server = world.agents.running(&a).expect("a's agent").connection.clone();
-    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
 
     world.agents.release(&b);
-    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
     assert_eq!((world.logged("usage"), world.logged("usage prompt")), (0, 2), "the CLI's report was not run: {:?}", world.log());
 
     // A session after the leave opens on a new server and leaves again: A's server is asked on, on the same session.
     let c = ThreadId::from("sess_c");
     world.answer_in(&c, &world.cwd(), "whoami").await;
     let opened = world.logged("session/new");
-    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
     let server2 = world.agents.running(&c).expect("c's agent").connection.clone();
     world.agents.release(&c);
     within("the second server's exit", server2.exited().cancelled()).await;
-    within("the server's answer", world.agents.usage(&cli)).await.expect("the server is asked").expect("the report");
+    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
     assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/new")), (0, 4, opened), "{:?}", world.log());
 
     world.agents.release(&a);
     within("the server's exit", server.exited().cancelled()).await;
 }
 
-/// A server that does not list the command is never sent its text, which its model would be handed: the CLI reports.
+/// A server that does not list the command is never sent its text, which its model would be handed: the official
+/// server's quota cannot be read, and the CLI's report, another sign-in's, does not stand in for it. As shipped, each read
+/// tries a server of its own; shared, the server is tried once.
 #[tokio::test]
 async fn a_server_that_lists_no_usage_command_is_not_asked_the_quota() {
-    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_NO_USAGE_COMMAND", "1")], |preset, _| {
-        preset.scope = mixdog_acp::preset::ProcessScope::Shared;
-    });
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
-    for _ in 0..2 {
-        within("the report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the CLI's report");
+    for shared in [false, true] {
+        let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_NO_USAGE_COMMAND", "1")], |preset, _| {
+            if shared {
+                preset.scope = mixdog_acp::preset::ProcessScope::Shared;
+            }
+        });
+        let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+        assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
+        assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+        let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
+        let opened = world.logged("session/new");
+        for _ in 0..2 {
+            assert_eq!(within("the report", world.agents.usage(&world.preset)).await, None);
+        }
+        assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/prompt")), (0, 0, 0), "{:?}", world.log());
+        assert_eq!(world.logged("session/new"), opened + if shared { 1 } else { 2 }, "{:?}", world.log());
     }
-    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/prompt")), (2, 0, 0), "{:?}", world.log());
-    assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one try of the server: {:?}", world.log());
 }
 
 /// A sign-in page that sends the browser back to the official server's loopback listener can be finished from a browser
@@ -12047,8 +12267,9 @@ async fn per_session_server_app_stop_rejects_starts_and_awaits_opening_running_a
     assert!(world.processes.list().iter().all(|process| process.exit == Some(CLOSED)), "{:?}", world.log());
 }
 
-/// Prewarm (`start_ahead`) spawns zero processes for `PerSessionServer`, quota reads fall back to the CLI without
-/// spawning extra sessions on a live dedicated server, and failed or cancelled opens reap their trees cleanly.
+/// Prewarm (`start_ahead`) spawns zero processes for `PerSessionServer`, a quota read is the answer of a server of its
+/// own that ends with it, never a session added to a live dedicated server nor the CLI's report, and failed or cancelled
+/// opens reap their trees cleanly.
 #[tokio::test]
 async fn per_session_server_prewarm_quota_and_failed_or_cancelled_opens_leave_no_leaked_trees() {
     let pid_dir = tempfile::tempdir().expect("pid dir");
@@ -12068,13 +12289,19 @@ async fn per_session_server_prewarm_quota_and_failed_or_cancelled_opens_leave_no
     assert_eq!(world.logged("start acp"), starts_before, "prewarm must not start a PerSessionServer: {:?}", world.log());
     assert_eq!(recorded_server_trees(pid_dir.path()).len(), trees_before, "prewarm must not spawn any tree");
 
-    // 2. Quota read while a dedicated server session is live uses the CLI and never adds a session to the live tree.
+    // 2. A quota read while a dedicated server session is live is the answer of a server started for it, whose tree ends
+    // with the read; the live tree is given no second session, and the CLI's report, of the CLI's own sign-in, does not
+    // stand in for the server's.
     assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1 "));
     let conn_a = world.agents.running(&a).expect("a's session").connection.clone();
-    let report = within("quota read", world.agents.usage(&world.preset)).await.expect("quota result").expect("quota report");
-    assert!(report.get("groups").is_some(), "CLI quota report returned: {report:?}");
-    assert_eq!(world.logged("session/new"), opens_before + 1, "no second session opened on dedicated server for quota: {:?}", world.log());
-    assert_eq!(world.logged("start acp"), starts_before + 1, "no extra server spawned for quota: {:?}", world.log());
+    let trees_live = recorded_server_trees(pid_dir.path());
+    within("quota read", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
+    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (0, 1), "no CLI report was run for the server: {:?}", world.log());
+    assert_eq!(world.logged("session/new"), opens_before + 2, "the thread's session and the quota server's: {:?}", world.log());
+    assert_eq!(world.logged("start acp"), starts_before + 2, "one server started for the quota: {:?}", world.log());
+    for tree in recorded_server_trees(pid_dir.path()).into_iter().filter(|tree| !trees_live.contains(tree)) {
+        wait_tree_reaped("the quota server's tree", tree).await;
+    }
     assert!(!conn_a.exited().is_cancelled(), "live session tree unaffected by quota read");
     within("quota world shutdown", world.agents.shutdown()).await;
     for tree in recorded_server_trees(pid_dir.path()) {

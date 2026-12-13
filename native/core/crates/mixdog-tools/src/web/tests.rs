@@ -184,8 +184,8 @@ mod pagination {
     fn default_window_is_capped_and_marked() {
         let text = "x".repeat(60_000);
         let window = paginate(&text, 0, None);
-        assert_eq!((window.end, window.capped), (50_000, true));
-        assert!(continuation(&window).contains("startIndex:50000 for more"));
+        assert_eq!((window.end, window.capped), (48_000, true));
+        assert!(continuation(&window).contains("startIndex:48000 for more"));
         let asked = paginate(&text, 0, Some(100));
         assert!(!asked.capped);
         assert!(continuation(&asked).starts_with("\n\n[chars 0-100 of 60000;"));
@@ -405,8 +405,9 @@ mod tools {
         assert!(big_out.is_ok(), "{big_out:?}");
         let big = text(&big_out);
         assert!(big.contains("[response truncated at 10 MB]"), "{big}");
-        assert!(big.contains("range=0..50000/10485760"), "{big}");
-        assert!(big.contains(&"a".repeat(50_000)), "first window must be returned");
+        assert!(big.contains("range=0..48000/10485760"), "{big}");
+        assert!(big.contains(&"a".repeat(48_000)), "first window must be returned");
+        assert!(big.encode_utf16().count() <= crate::fs::RESULT_INLINE_MAX, "a default window reaches the model whole, not as a preview");
     }
     #[tokio::test]
     async fn declared_charset_is_decoded() {
@@ -896,8 +897,8 @@ mod tools {
         assert!(out.is_ok(), "{out:?}");
         let shown = text(&out);
         assert!(shown.contains("[response truncated at 10 MB]"), "{shown}");
-        assert!(shown.contains("range=0..50000/10485760"), "{shown}");
-        assert!(shown.contains(&"x".repeat(50_000)));
+        assert!(shown.contains("range=0..48000/10485760"), "{shown}");
+        assert!(shown.contains(&"x".repeat(48_000)));
     }
 
     #[tokio::test(start_paused = true)]

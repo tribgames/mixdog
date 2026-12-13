@@ -8,6 +8,7 @@
 //! re-enters the session. What those operations answer comes back through the same entry.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -15,38 +16,55 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
+use super::attach::ByteReplies;
+use super::attach::lift;
+use super::bulk::BulkReads;
+use super::bulk::Call;
 use super::consts::BUFFER_HIGH_BYTES;
 use super::consts::CONTROL_RESERVE_BYTES;
 use super::consts::MAX_ACK_DELAY_MS;
 use super::coordinator::Coordinator;
 use super::coordinator::EndReason;
 use super::coordinator::Ended;
+use super::coordinator::Handed;
 use super::coordinator::Host;
 use super::coordinator::LocalOffer;
 use super::coordinator::PeerChannel;
 use super::coordinator::PeerInit;
 use super::coordinator::SealFault;
+use super::coordinator::SendError;
 use super::coordinator::SendOptions;
 use super::coordinator::SendResult;
 use super::coordinator::Sent;
 use super::coordinator::Settle;
 use super::coordinator::StreamChannel;
 use super::coordinator::WriteGate;
+use super::coordinator::prepare_send;
 use super::media::MediaLink;
 use super::media::TransportMedia;
 use super::signal::CloseReason;
+use super::signal::Media;
 use super::split::AssemblyPool;
+use super::split::Prepared;
+use super::split::RecordFormat;
+use super::split::media_record;
+use super::split::packs_off_runtime;
+use super::split::prepare_attached;
 use crate::clients::table::Revocation;
 use crate::e2ee::Channel;
 use crate::e2ee::ControlLane;
@@ -69,8 +87,8 @@ use crate::webrtc::signal::certificate_matches;
 use crate::webrtc::signal::ice_servers_json;
 use crate::webrtc::signal::sdp_fingerprints;
 
-/// The process pool every session's large-message assembly shares.
-static ASSEMBLY_POOL: LazyLock<AssemblyPool> = LazyLock::new(AssemblyPool::default);
+/// What every session assembles of its phone's messages: none (`AssemblyPool::for_phones`).
+static ASSEMBLY_POOL: LazyLock<AssemblyPool> = LazyLock::new(AssemblyPool::for_phones);
 
 /// What a session needs from the runtime that owns the leg.
 pub trait SessionEnv: Send + Sync + 'static {
@@ -89,20 +107,35 @@ pub trait SessionEnv: Send + Sync + 'static {
     /// The phone said it is in the background (`close{suspended}`).
     fn background(&self, client_id: &str);
     fn media_sources(&self) -> Arc<dyn MediaSources>;
+    /// What a new direct peer is built with: a test puts its own sockets and runtime in place of the machine's.
+    #[cfg(test)]
+    fn peer_config(&self, ice_servers: Vec<IceServer>) -> PeerConfig {
+        PeerConfig::new(ice_servers)
+    }
 }
 
 // ---- the channel ------------------------------------------------------------------------------------------
 
 struct ChannelAdapter(Channel);
 
+impl ChannelAdapter {
+    fn format_of(channel: &Channel) -> RecordFormat {
+        RecordFormat { deflate: channel.compression(), binary: channel.binary_records() }
+    }
+}
+
 impl StreamChannel for ChannelAdapter {
-    fn encrypt_binary(&mut self, plaintext: &str) -> Result<Vec<u8>, SealFault> {
-        match self.0.seal(plaintext.as_bytes(), true) {
+    fn encrypt_binary(&mut self, packed: &[u8]) -> Result<Vec<u8>, SealFault> {
+        match self.0.seal_packed(packed, true) {
             Ok(Sealed::Binary(box_bytes)) => Ok(box_bytes),
             Ok(Sealed::Text(_)) | Err(E2eeError::Broken) => Err(SealFault::Broken),
             Err(E2eeError::TooLarge) => Err(SealFault::Oversize),
             Err(_) => Err(SealFault::Broken),
         }
+    }
+
+    fn record_format(&self) -> RecordFormat {
+        Self::format_of(&self.0)
     }
 
     fn decrypt_json(&mut self, box_bytes: &[u8]) -> Result<Vec<u8>, ()> {
@@ -146,13 +179,19 @@ struct Peer {
     connection: CarrierConnection,
     declared: Option<Vec<Fingerprint>>,
     certified: bool,
-    queued: usize,
+    /// Bytes handed to the connection and not yet reported written, by channel ([`slot`]).
+    queued: [usize; 2],
     buffered: [usize; 2],
 }
 
 impl Peer {
     fn load(&self) -> usize {
-        self.queued + self.buffered[0] + self.buffered[1]
+        self.queued[0] + self.queued[1] + self.buffered[0] + self.buffered[1]
+    }
+
+    /// The app channel's share of [`load`](Self::load).
+    fn app_load(&self) -> usize {
+        self.queued[slot(CarrierChannel::App)] + self.buffered[slot(CarrierChannel::App)]
     }
 }
 
@@ -252,8 +291,12 @@ impl Host for SessionHost {
     }
 
     fn peer_create(&mut self, init: &PeerInit) -> Result<(), ()> {
-        let (connection, events) = CarrierConnection::spawn(PeerConfig::new(init.ice_servers.clone()));
-        self.peers.insert(init.connection_id.clone(), Peer { connection, declared: None, certified: false, queued: 0, buffered: [0, 0] });
+        #[cfg(test)]
+        let config = self.env.peer_config(init.ice_servers.clone());
+        #[cfg(not(test))]
+        let config = PeerConfig::new(init.ice_servers.clone());
+        let (connection, events) = CarrierConnection::spawn(config);
+        self.peers.insert(init.connection_id.clone(), Peer { connection, declared: None, certified: false, queued: [0, 0], buffered: [0, 0] });
         let (session, id) = (self.session.clone(), init.connection_id.clone());
         tokio::spawn(pump_events(session, id, events));
         Ok(())
@@ -293,17 +336,21 @@ impl Host for SessionHost {
         if peer.declared.is_none() || peer.load() + message.len() > limit {
             return false;
         }
-        peer.queued += message.len();
         let channel = match channel {
             PeerChannel::App => CarrierChannel::App,
             PeerChannel::Control => CarrierChannel::Control,
         };
+        peer.queued[slot(channel)] += message.len();
         peer.connection.send(vec![CarrierItem { channel, data: Bytes::copy_from_slice(message) }]);
         true
     }
 
     fn peer_buffered(&mut self, connection_id: &str) -> usize {
         self.peers.get(connection_id).map_or(0, Peer::load)
+    }
+
+    fn peer_app_buffered(&mut self, connection_id: &str) -> usize {
+        self.peers.get(connection_id).map_or(0, Peer::app_load)
     }
 
     fn peer_close(&mut self, connection_id: &str, _reason: CloseReason) {
@@ -352,6 +399,52 @@ pub struct TransportSession {
     closed: AtomicBool,
     env: Arc<dyn SessionEnv>,
     client_id: String,
+    /// The phone's bulk reads, under a lock of their own: counted outside the coordinator's.
+    bulk: Mutex<BulkReads>,
+    /// The phone's calls whose replies carry bytes, on a binary-record session: those bytes go raw (`attach`).
+    byte_replies: Mutex<ByteReplies>,
+    /// How the records are made, read once from the channel: messages are prepared (split, compressed) before the coordinator is
+    /// locked.
+    format: RecordFormat,
+    /// Ids of this session's fragmented messages to the phone.
+    fragment_ids: AtomicU64,
+    /// Messages to the phone waiting for one ahead of them to be packed off the runtime.
+    packer: Mutex<Packer>,
+    /// Wakes the ticker from its sleep while the session is kept without a leg: on reattach, close or drop.
+    ticker_wake: Arc<Notify>,
+    /// How many times the ticker woke.
+    #[cfg(test)]
+    ticker_wakes: AtomicU64,
+}
+
+/// The messages waiting to be packed and handed to the coordinator, in the order they were sent, and whether a task is doing it.
+#[derive(Default)]
+struct Packer {
+    waiting: VecDeque<Unpacked>,
+    busy: bool,
+}
+
+struct Unpacked {
+    work: Work,
+    options: SendOptions,
+    waiter: oneshot::Sender<SendResult>,
+    /// Its place in what the session holds ([`TransportSession::hand_over`]).
+    handed: Handed,
+}
+
+enum Work {
+    /// A text that compresses or splits, and its fragment id.
+    Text(String, u64),
+    Ready(Result<Prepared, SendError>),
+}
+
+/// A message's records, made on the blocking pool when that compresses or splits it: work that grows with the message and would
+/// otherwise hold a runtime worker.
+async fn pack_text(text: String, format: RecordFormat, id: u64) -> Result<Prepared, SendError> {
+    if !packs_off_runtime(text.len(), format) {
+        return prepare_send(&text, format, id);
+    }
+    tokio::task::spawn_blocking(move || prepare_send(&text, format, id)).await.unwrap_or_else(|error| Err(SendError::Other(error.to_string())))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -385,17 +478,25 @@ impl TransportSession {
                 relay_control,
             };
             Self {
+                format: ChannelAdapter::format_of(&channel),
                 coordinator: Mutex::new(Coordinator::new(session_id, ChannelAdapter(channel), host, ASSEMBLY_POOL.clone())),
                 closed: AtomicBool::new(false),
                 env: env.clone(),
                 client_id: client_id.to_owned(),
+                bulk: Mutex::new(BulkReads::default()),
+                byte_replies: Mutex::new(ByteReplies::default()),
+                fragment_ids: AtomicU64::new(0),
+                packer: Mutex::default(),
+                ticker_wake: Arc::new(Notify::new()),
+                #[cfg(test)]
+                ticker_wakes: AtomicU64::new(0),
             }
         });
         let link = Arc::new(SessionLink { session: Arc::downgrade(&session) });
         let media = TransportMedia::under(link, env.media_sources(), media_key, Some(device), revocation);
         lock(&session.coordinator).set_media(Box::new(media));
         tokio::spawn(relay_writer(Arc::downgrade(&session), control_rx, app_rx));
-        tokio::spawn(ticker(Arc::downgrade(&session)));
+        tokio::spawn(ticker(Arc::downgrade(&session), session.ticker_wake.clone()));
         session
     }
 
@@ -403,18 +504,28 @@ impl TransportSession {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// The `bulk-reads` summary the session's end logs (`BulkReads::summary`).
+    pub fn bulk_summary(&self) -> Option<String> {
+        lock(&self.bulk).summary()
+    }
+
     /// Runs one operation on the coordinator, settles its continuations, then performs what the
     /// host asked for.
     fn run<R>(self: &Arc<Self>, operation: impl FnOnce(&mut Coord) -> R) -> R {
-        let (result, actions, closed) = {
+        let (result, actions, closed_as) = {
             let mut coordinator = lock(&self.coordinator);
             let result = operation(&mut coordinator);
             coordinator.settle();
             let actions = std::mem::take(&mut coordinator.host_mut().actions);
-            (result, actions, coordinator.is_closed())
+            (result, actions, coordinator.is_closed().then(|| coordinator.label().to_owned()))
         };
-        if closed {
-            self.closed.store(true, Ordering::Release);
+        if let Some(label) = closed_as
+            && !self.closed.swap(true, Ordering::AcqRel)
+        {
+            self.ticker_wake.notify_one();
+            if let Some(summary) = self.bulk_summary() {
+                mixdog_rt::node_stderr!("{label} {summary}");
+            }
         }
         for action in actions {
             self.perform(action);
@@ -425,6 +536,12 @@ impl TransportSession {
     fn perform(self: &Arc<Self>, action: Action) {
         match action {
             Action::Deliver(text) => {
+                if let Some(call) = Call::read(&text) {
+                    lock(&self.bulk).request(&call, Instant::now());
+                    if self.format.binary {
+                        lock(&self.byte_replies).request(&call);
+                    }
+                }
                 let (session, future) = (self.clone(), self.env.deliver(&self.client_id, text));
                 tokio::spawn(async move {
                     future.await;
@@ -453,22 +570,129 @@ impl TransportSession {
         self.send_gated(text, droppable, None)
     }
 
-    /// [`send`](Self::send) of a write `gate` may refuse (`SendOptions::gate`): `Ok(None)` when it did.
+    /// [`send`](Self::send) of a write `gate` may refuse (`SendOptions::gate`): `Ok(None)` when it did. The message takes its place
+    /// behind those sent before it now; one that compresses or splits is packed on the blocking pool ([`TransportSession::pack`]).
     pub fn send_gated(self: &Arc<Self>, text: &str, droppable: bool, gate: Option<WriteGate>) -> BoxFuture<'static, SendResult> {
+        let handed = self.hand_over(text, false);
+        self.send_handed(handed, text, droppable, gate)
+    }
+
+    /// Hands `text` over: from now until it is acknowledged or dropped the session holds it, counted once ([`held_bytes`]), and
+    /// one handed over while the session is kept without a leg, or while the caller has it kept (`parked`, decided in the caller's
+    /// own step, which may come before the session hears of it), is never dropped ([`Coord::hand_over`]). It goes on with
+    /// [`send_handed`](Self::send_handed). Only the coordinator's lock is taken, and nothing the environment does is run: a caller
+    /// may hand over in a step of its own.
+    ///
+    /// [`held_bytes`]: Self::held_bytes
+    pub fn hand_over(&self, text: &str, parked: bool) -> Handed {
+        lock(&self.coordinator).hand_over(text.len(), parked)
+    }
+
+    /// [`send_gated`](Self::send_gated) of a message `handed` over.
+    pub fn send_handed(self: &Arc<Self>, handed: Handed, text: &str, droppable: bool, gate: Option<WriteGate>) -> BoxFuture<'static, SendResult> {
+        let at = Instant::now();
+        let field = if self.format.binary { lock(&self.byte_replies).take(text) } else { None };
+        let attached = field.and_then(|field| lift(text, "result", field));
+        let bytes = attached.as_ref().map_or(text.len(), Vec::len);
+        lock(&self.bulk).reply(text, bytes, at);
         let (waiter, result) = oneshot::channel();
-        self.run(|c| match c.send(text, SendOptions { droppable, stream: None, meter: None, gate }) {
-            Sent::Settled(result) => {
-                let _ = waiter.send(result);
+        let id = || self.fragment_ids.fetch_add(1, Ordering::Relaxed) + 1;
+        let work = match attached {
+            Some(message) => Work::Ready(prepare_attached(message).map_err(|error| SendError::Other(error.to_string()))),
+            None if packs_off_runtime(text.len(), self.format) => Work::Text(text.to_owned(), id()),
+            None => Work::Ready(prepare_send(text, self.format, id())),
+        };
+        let options = SendOptions { droppable, stream: None, meter: None, gate };
+        let mut packer = lock(&self.packer);
+        match work {
+            Work::Ready(prepared) if !packer.busy => {
+                drop(packer);
+                self.submit(prepared, options, waiter, handed);
             }
-            Sent::Queued(ticket) => c.host_mut().wait_for(ticket, waiter),
-        });
-        Box::pin(async move { result.await.unwrap_or(Err(super::coordinator::SendError::Ended(EndReason::SessionEnded))) })
+            work => {
+                packer.waiting.push_back(Unpacked { work, options, waiter, handed });
+                if !packer.busy {
+                    packer.busy = true;
+                    tokio::spawn(self.clone().pack());
+                }
+            }
+        }
+        Box::pin(async move { result.await.unwrap_or(Err(SendError::Ended(EndReason::SessionEnded))) })
+    }
+
+    /// Packs the waiting messages in order and hands each to the coordinator, until none waits.
+    async fn pack(self: Arc<Self>) {
+        loop {
+            let next = {
+                let mut packer = lock(&self.packer);
+                let next = packer.waiting.pop_front();
+                packer.busy = next.is_some();
+                next
+            };
+            let Some(Unpacked { work, options, waiter, handed }) = next else { return };
+            let prepared = match work {
+                Work::Text(text, id) => pack_text(text, self.format, id).await,
+                Work::Ready(prepared) => prepared,
+            };
+            self.submit(prepared, options, waiter, handed);
+        }
+    }
+
+    /// Hands a packed message to the coordinator, which takes it out of its hand-over's count in the step that queues it.
+    fn submit(self: &Arc<Self>, prepared: Result<Prepared, SendError>, options: SendOptions, waiter: oneshot::Sender<SendResult>, handed: Handed) {
+        match prepared {
+            Err(error) => {
+                self.run(|c| c.unhand(handed));
+                let _ = waiter.send(Err(error));
+            }
+            Ok(prepared) => self.run(|c| match c.send_handed(prepared, options, handed) {
+                Sent::Settled(result) => {
+                    let _ = waiter.send(result);
+                }
+                Sent::Queued(ticket) => c.host_mut().wait_for(ticket, waiter),
+            }),
+        }
     }
 
     /// The phone's permission to view ended: a live-view message half in the stream ends the session
     /// ([`Coord::view_revoked`]).
     pub fn view_revoked(self: &Arc<Self>) {
         self.run(Coord::view_revoked);
+    }
+
+    /// The phone's relay leg ended and the session is kept for its return ([`Coord::relay_detached`]).
+    pub fn relay_detached(self: &Arc<Self>) {
+        self.run(Coord::relay_detached);
+    }
+
+    /// A new relay leg of the same phone carries the kept session ([`Coord::relay_attached`]).
+    pub fn relay_attached(self: &Arc<Self>) {
+        self.run(Coord::relay_attached);
+        self.ticker_wake.notify_one();
+    }
+
+    /// Whether the session is kept without a relay leg.
+    pub fn relay_parked(&self) -> bool {
+        lock(&self.coordinator).relay_parked()
+    }
+
+    /// The bytes the session holds for its phone ([`Coord::held_bytes`]), those handed over and still on their way into its queue
+    /// included.
+    pub fn held_bytes(&self) -> usize {
+        lock(&self.coordinator).held_bytes()
+    }
+
+    /// How many times the ticker has woken.
+    #[cfg(test)]
+    pub(crate) fn ticker_wakes(&self) -> u64 {
+        self.ticker_wakes.load(Ordering::Relaxed)
+    }
+
+    /// Messages queued for the stream and not yet in it, and whether a record would be admitted now.
+    #[cfg(test)]
+    pub(crate) fn backlog(&self) -> (usize, bool) {
+        let coordinator = lock(&self.coordinator);
+        (coordinator.diagnostics().queue_depth, coordinator.can_admit())
     }
 
     /// Ends the session from outside (client removed, revoked, replaced).
@@ -509,7 +733,7 @@ impl TransportSession {
             CarrierEvent::Sent { channel, bytes, buffered_amount } => {
                 let drained = c.host_mut().peers.get_mut(connection_id).is_some_and(|peer| {
                     let before = peer.load();
-                    peer.queued = peer.queued.saturating_sub(bytes);
+                    peer.queued[slot(channel)] = peer.queued[slot(channel)].saturating_sub(bytes);
                     peer.buffered[slot(channel)] = buffered_amount;
                     peer.load() < before
                 });
@@ -527,6 +751,11 @@ impl TransportSession {
                     c.peer_drain(connection_id);
                 }
             }
+            CarrierEvent::PairRtt { rtt_ms, sctp } => {
+                c.peer_pair_rtt(connection_id, rtt_ms);
+                c.peer_sctp_stats(connection_id, sctp);
+            }
+            CarrierEvent::Window { bulk_bound } => c.peer_window(connection_id, bulk_bound),
             // The fault's detail can quote the peer's SDP (its addresses): only its category is logged.
             CarrierEvent::Failed(fault) => c.peer_failed(connection_id, close_reason(fault.reason), Some(fault.reason.wire_name())),
         });
@@ -549,17 +778,33 @@ async fn relay_writer(session: Weak<TransportSession>, mut control: mpsc::Unboun
     }
 }
 
-/// The delayed-ack timer, loss recovery, probes, keep-alive and path health.
-async fn ticker(session: Weak<TransportSession>) {
+/// The delayed-ack timer, loss recovery, probes, keep-alive and path health. Sleeps while the session is kept with nothing to time
+/// ([`Coord::timers_idle`]) until `wake`.
+async fn ticker(session: Weak<TransportSession>, wake: Arc<Notify>) {
     let mut every = mixdog_rt::time::interval(Duration::from_millis(MAX_ACK_DELAY_MS));
     every.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
         let Some(session) = session.upgrade() else { return };
+        #[cfg(test)]
+        session.ticker_wakes.fetch_add(1, Ordering::Relaxed);
         if session.is_closed() {
             return;
         }
-        session.run(Coord::tick);
+        let idle = session.run(|c| {
+            c.tick();
+            c.timers_idle()
+        });
+        if idle {
+            drop(session);
+            wake.notified().await;
+        }
+    }
+}
+
+impl Drop for TransportSession {
+    fn drop(&mut self) {
+        self.ticker_wake.notify_one();
     }
 }
 
@@ -576,11 +821,57 @@ impl MediaLink for SessionLink {
 
     async fn send(&self, message: Value, stream: Option<&str>, permit: Option<Permit>, gated: bool) -> Result<bool, ()> {
         let session = self.session.upgrade().ok_or(())?;
+        let id = session.fragment_ids.fetch_add(1, Ordering::Relaxed) + 1;
+        let text = message.to_string();
+        let handed = session.hand_over(&text, false);
+        let prepared = match pack_text(text, session.format, id).await {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                session.run(|c| c.unhand(handed));
+                return Err(());
+            }
+        };
+        self.send_prepared(&session, prepared, stream, permit, gated, handed).await
+    }
+
+    async fn send_frame(&self, id: &str, frame: &[u8], stream: Option<&str>, permit: Option<Permit>, gated: bool) -> Result<bool, ()> {
+        let session = self.session.upgrade().ok_or(())?;
+        if !session.format.binary {
+            let message = Media::Chunk { id: id.to_owned(), frame: URL_SAFE_NO_PAD.encode(frame) }.to_json();
+            return self.send(message, stream, permit, gated).await;
+        }
+        let prepared = Prepared { records: vec![media_record(id, frame)], call_id: None, overtakable: false };
+        let handed = lock(&session.coordinator).hand_over(0, false);
+        self.send_prepared(&session, prepared, stream, permit, gated, handed).await
+    }
+
+    fn protocol_error(&self) {
+        // Called from inside the coordinator's own callback: ended on the next turn.
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            if let Some(session) = session.upgrade() {
+                session.run(Coord::media_protocol_error);
+            }
+        });
+    }
+}
+
+impl SessionLink {
+    /// Queues a prepared media message `handed` over.
+    async fn send_prepared(
+        &self,
+        session: &Arc<TransportSession>,
+        prepared: Prepared,
+        stream: Option<&str>,
+        permit: Option<Permit>,
+        gated: bool,
+        handed: Handed,
+    ) -> Result<bool, ()> {
         let (waiter, mut result) = oneshot::channel();
         let gate = permit.as_ref().filter(|_| gated).map(|permit| WriteGate(permit.commit_fn()));
         let options = SendOptions { droppable: false, stream: stream.map(str::to_owned), meter: None, gate };
         let mut queued = None;
-        session.run(|c| match c.send(&message.to_string(), options) {
+        session.run(|c| match c.send_handed(prepared, options, handed) {
             Sent::Settled(result) => {
                 let _ = waiter.send(result);
             }
@@ -611,15 +902,5 @@ impl MediaLink for SessionLink {
             Ok(Ok(sent)) => Ok(sent.is_some()),
             _ => Err(()),
         }
-    }
-
-    fn protocol_error(&self) {
-        // Called from inside the coordinator's own callback: ended on the next turn.
-        let session = self.session.clone();
-        tokio::spawn(async move {
-            if let Some(session) = session.upgrade() {
-                session.run(Coord::media_protocol_error);
-            }
-        });
     }
 }

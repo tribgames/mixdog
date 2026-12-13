@@ -19,8 +19,19 @@ use crate::service::admin_route::clean;
 use crate::service::admin_route::truthy;
 
 /// Every effort name a session may carry, weakest first (`ALL_EFFORT_LEVELS`,
-/// and the rejection store's `EFFORT_ORDER`).
-pub const ALL_EFFORT_LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/// and the rejection store's `EFFORT_ORDER`). `persistent` is last: it names a deadline
+/// for the model to work toward rather than a reasoning depth.
+pub const ALL_EFFORT_LEVELS: [&str; 9] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", PERSISTENT_EFFORT];
+
+/// Persistent reasoning (OpenAI Responses): offered only where the model's catalog row, or its documentation, names it.
+pub const PERSISTENT_EFFORT: &str = "persistent";
+
+/// Models the public API documents persistent reasoning for; its model list states no effort levels.
+fn api_documents_persistent(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    id.strip_prefix("gpt-6.3-astra")
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|date| date.starts_with(|c: char| c.is_ascii_digit())))
+}
 
 /// The default reasoning effort for any route where nobody chose a level.
 pub const DEFAULT_EFFORT: &str = "high";
@@ -80,6 +91,7 @@ fn family_options(family: &str) -> Option<&'static [&'static str]> {
 /// The levels to try, in order, when the requested one is not offered.
 fn fallbacks(effort: &str) -> &'static [&'static str] {
     match effort {
+        "persistent" => &["persistent", "max", "xhigh", "high", "medium", "low", "minimal"],
         "ultra" => &["ultra", "max", "xhigh", "high", "medium", "low", "minimal"],
         "max" => &["max", "xhigh", "high", "medium", "low", "minimal"],
         "xhigh" => &["xhigh", "high", "medium", "low", "minimal"],
@@ -102,6 +114,7 @@ fn label(level: &str) -> Option<&'static str> {
         "xhigh" => "Extra High",
         "max" => "Max",
         "ultra" => "Ultra",
+        "persistent" => "Persistent",
         _ => return None,
     })
 }
@@ -454,6 +467,20 @@ fn catalog_values(values: Vec<String>) -> Vec<String> {
 }
 
 fn catalog_effort_options(provider: &str, model: &Value) -> Vec<String> {
+    let mut options = declared_effort_options(provider, model);
+    if provider == "openai" && !options.is_empty() && !options.iter().any(|l| l == PERSISTENT_EFFORT) && api_documents_persistent(&clean(model.get("id"))) {
+        options.push(PERSISTENT_EFFORT.to_owned());
+    }
+    // Persistent reasoning has a wire shape only on the public OpenAI API; any other route (the subscription backend, whose
+    // client-side instructions, deadline and clock tools are not provided, or another provider whose roster lists it) does
+    // not offer it.
+    if provider != "openai" {
+        options.retain(|l| l != PERSISTENT_EFFORT);
+    }
+    options
+}
+
+fn declared_effort_options(provider: &str, model: &Value) -> Vec<String> {
     // Custom-provider rows declare their levels authoritatively: no
     // family/provider fallback.
     if truthy(model.get("customReasoning")) {
@@ -675,6 +702,9 @@ pub fn resolve_route_effort(input: &EffortResolveInput<'_>) -> Option<String> {
         let level = raw.to_lowercase();
         if let Some(meta) = resolved_meta {
             coerce_effort_for(input.provider, meta, &level, input.rejected).or_else(|| manual_anthropic_effort(input.provider, input.model, Some(meta), &level))
+        } else if level == PERSISTENT_EFFORT {
+            // Kept only where the model id alone shows the model takes it; otherwise it steps down along that ladder.
+            coerce_effort_for(input.provider, &serde_json::json!({ "id": input.model }), &level, input.rejected)
         } else {
             Some(level)
         }

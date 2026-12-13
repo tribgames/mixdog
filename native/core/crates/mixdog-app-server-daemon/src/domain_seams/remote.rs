@@ -148,7 +148,8 @@ impl SectionEvents {
         Self { cleanup: OnceLock::new(), pc_access: OnceLock::new(), app_feed: OnceLock::new(), log: OnceLock::new() }
     }
 
-    /// The daemon log: each phone socket's close is written there with the code and reason the relay read.
+    /// The daemon log: each phone socket's close is written there with the code and reason the relay read, and what happens to a
+    /// device's identity (a key bound, a key refused).
     pub fn bind_log(&self, log: LogLine) -> Result<(), &'static str> {
         self.log.set(log).map_err(|_| "the daemon log is already bound")
     }
@@ -221,8 +222,15 @@ impl RemoteEvents for SectionEvents {
         let Some(log) = self.log.get() else { return };
         let client: String = client_id.chars().take(8).collect();
         let code = code.map_or_else(|| "none".to_owned(), |code| code.to_string());
-        let reason: String = reason.chars().take(60).collect();
-        log(&format!("phone leg closed client={client} code={code} reason={reason:?}"));
+        // The reason is the peer's text: only this PC's word for it is logged.
+        let reason = mixdog_remote::webrtc::signal::close_detail_word(reason);
+        log(&format!("phone leg closed client={client} code={code} reason={reason}"));
+    }
+
+    fn device_identity(&self, line: &str) {
+        if let Some(log) = self.log.get() {
+            log(&format!("remote device identity: {line}"));
+        }
     }
 }
 
@@ -444,18 +452,36 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [("ui/relayPayloadRefused", serde_json::json!({ "bytes": 70_000_000, "limit": null }))]);
     }
 
+    /// The close reason is the peer's text: the log keeps the code and a word of this PC's for it, never the text itself.
     #[test]
-    fn a_phone_leaving_writes_the_relays_close_code_and_reason_to_the_daemon_log() {
+    fn a_phone_leaving_writes_the_close_code_and_a_word_of_this_pcs_for_its_reason_to_the_daemon_log() {
         let events = SectionEvents::new();
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink = lines.clone();
         events.bind_log(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()))).unwrap();
-        events.phone_left("0123456789abcdef", Some(4000), "keepalive unanswered");
+        events.phone_left("0123456789abcdef", Some(4000), "token=s3cr3t ice-pwd=abc");
+        events.phone_left("fedcba98", Some(1006), "NetworkError: offer v=0 o=-");
         events.phone_left("fedcba98", None, "");
+        let lines = lines.lock().unwrap();
         assert_eq!(
-            *lines.lock().unwrap(),
-            ["phone leg closed client=01234567 code=4000 reason=\"keepalive unanswered\"", "phone leg closed client=fedcba98 code=none reason=\"\"",]
+            *lines,
+            [
+                "phone leg closed client=01234567 code=4000 reason=other:24",
+                "phone leg closed client=fedcba98 code=1006 reason=NetworkError",
+                "phone leg closed client=fedcba98 code=none reason=other:0",
+            ]
         );
+        assert!(lines.iter().all(|line| !line.contains("s3cr3t") && !line.contains("offer")));
+    }
+
+    #[test]
+    fn what_happens_to_a_devices_identity_is_written_to_the_daemon_log() {
+        let events = SectionEvents::new();
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = lines.clone();
+        events.bind_log(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()))).unwrap();
+        events.device_identity("device 01234567 secured");
+        assert_eq!(*lines.lock().unwrap(), ["remote device identity: device 01234567 secured"]);
     }
 
     #[tokio::test]

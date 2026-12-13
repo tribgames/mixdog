@@ -108,11 +108,20 @@ impl HandoffAttachments {
     }
 
     /// Where the calling session's file `raw`, named from `cwd` as `what`, is read ([`admit_named`] against its folders).
+    /// `cwd` only places a relative name: it can be a folder the caller asked a worker to run in, so the name is made the
+    /// one path the session's `read` would read, and that path is judged and admitted from the session's own folder alone.
     pub async fn named_file(&self, thread: &ThreadId, cwd: &str, raw: &str, what: &str) -> Result<PathBuf, String> {
-        let (candidates, outside) = self.judged(thread, cwd, vec![js_trim(raw).to_owned()]).await;
-        let (scopes, cwd, raw, what) = (self.scopes.clone(), cwd.to_owned(), raw.to_owned(), what.to_owned());
+        let candidates = self.reads.folders(thread).await;
+        let value = js_trim(raw);
+        // `read` expands only these forms to the home folder; any other name, `~draft.md` included, is relative.
+        let home = value == "~" || value.starts_with("~/") || value.starts_with("~\\");
+        let path = if home { value.to_owned() } else { Path::new(cwd).join(value).to_string_lossy().into_owned() };
+        let own = candidates.first().cloned().unwrap_or_default();
+        let verdict = self.reads.read_unasked(thread, Path::new(&own), &path).await;
+        let outside = OutsideReads::from([(path.clone(), verdict)]);
+        let (scopes, what) = (self.scopes.clone(), what.to_owned());
         self.lane
-            .submit(&CancellationToken::new(), move |_| admit_named(&raw, &Options { cwd, roots: session_roots(&candidates), scopes }, &outside, &what))
+            .submit(&CancellationToken::new(), move |_| admit_named(&path, &Options { cwd: own, roots: session_roots(&candidates), scopes }, &outside, &what))
             .map_err(|error| format!("{error:?}"))?
             .await
             .map_err(|error| format!("{error:?}"))?
@@ -290,6 +299,98 @@ mod tests {
             free.resolve(&thread, &json!([secret]), &cwd, "agent").await,
             Err(format!("agent: attachment \"{secret}\" can hold credentials or secrets and is never attached"))
         );
+    }
+
+    /// A session's `read` that remembers what it was asked about, and from where.
+    struct Recorded {
+        reads: Reads,
+        asked: std::sync::Mutex<Vec<(PathBuf, String)>>,
+    }
+
+    #[async_trait]
+    impl CallerReads for Recorded {
+        async fn folders(&self, thread: &ThreadId) -> Vec<String> {
+            self.reads.folders(thread).await
+        }
+
+        async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String> {
+            self.asked.lock().unwrap().push((cwd.to_path_buf(), path.to_owned()));
+            self.reads.read_unasked(thread, cwd, path).await
+        }
+    }
+
+    /// A file named for a worker from a folder the caller asked it to run in is bounded by the caller's own folders: that
+    /// folder grants nothing. Outside them the caller's `read`, run from the caller's own folder, judges the file by its
+    /// full path: where it asks first the file is refused, where it runs unasked the file is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_folder_a_worker_is_sent_to_grants_nothing_to_a_named_file() {
+        let (dir, root, other) = tree().await;
+        let thread = ThreadId::from("sess_a");
+        let worker = other.to_string_lossy().into_owned();
+        let outside = other.join("outside.md");
+        let own = root.to_string_lossy().into_owned();
+        let caller = |reads: Reads| Arc::new(Recorded { reads, asked: std::sync::Mutex::default() });
+        let handoff = |reads: Arc<Recorded>| HandoffAttachments {
+            messages: Arc::new(Held(Vec::new())),
+            reads,
+            lane: mixdog_rt::testing::tokens().durability_io,
+            data_dir: dir.path().join("data"),
+            scopes: Vec::new(),
+        };
+        let asks = caller(asking(vec![own.clone()]));
+        let attachments = handoff(asks.clone());
+        let full = outside.to_string_lossy().into_owned();
+        for named in [full.clone(), "outside.md".to_owned()] {
+            assert_eq!(
+                attachments.named_file(&thread, &worker, &named, "file").await,
+                Err(format!(
+                    "file \"{full}\" is outside this session's folders, and this session's `read` does not open it without asking: tool \"read\" denied: it asks before it runs (approval requested by hook)"
+                ))
+            );
+        }
+        assert_eq!(*asks.asked.lock().unwrap(), [(root.clone(), full.clone()), (root.clone(), full)], "judged from the caller's folder by its full path");
+        assert_eq!(attachments.named_file(&thread, &worker, &root.join("notes.md").to_string_lossy(), "file").await, Ok(root.join("notes.md")));
+
+        let free = handoff(caller(Reads { folders: vec![own], verdict: Ok(()) }));
+        assert_eq!(free.named_file(&thread, &worker, "outside.md", "file").await, Ok(outside), "a session whose `read` runs unasked reads it");
+    }
+
+    /// The resolver of a caller whose folder is `own` and whose `read` runs unasked, remembering what that `read` was
+    /// asked about.
+    fn free_caller(own: &Path, data_dir: PathBuf) -> (HandoffAttachments, Arc<Recorded>) {
+        let reads = Arc::new(Recorded { reads: Reads { folders: vec![own.to_string_lossy().into_owned()], verdict: Ok(()) }, asked: Default::default() });
+        let attachments = HandoffAttachments {
+            messages: Arc::new(Held(Vec::new())),
+            reads: reads.clone(),
+            lane: mixdog_rt::testing::tokens().durability_io,
+            data_dir,
+            scopes: Vec::new(),
+        };
+        (attachments, reads)
+    }
+
+    /// A worker sent to a network share takes no file of it from a local caller: the share is refused as the caller's
+    /// own `read` refuses it, by name or relative to that folder, before anything is contacted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worker_on_a_network_share_gets_no_brief_the_callers_read_refuses() {
+        let (dir, root, _) = tree().await;
+        let (attachments, _) = free_caller(&root, dir.path().join("data"));
+        let share = "//127.0.0.1/mixdog-absent-share/proj";
+        for named in [format!("{share}/brief.md"), "brief.md".to_owned()] {
+            let refused = attachments.named_file(&ThreadId::from("sess_a"), share, &named, "file").await.unwrap_err();
+            assert!(refused.starts_with("file \"") && refused.contains("cannot be read in this session: ") && refused.contains("UNC"), "{named}: {refused}");
+        }
+    }
+
+    /// A name that only starts with `~` is relative, as `read` takes it: the path the caller's `read` is asked about is the
+    /// worker folder's file that is then read, never the bare name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_name_starting_with_a_tilde_is_judged_as_the_path_that_is_read() {
+        let (dir, root, other) = tree().await;
+        let (attachments, reads) = free_caller(&root, dir.path().join("data"));
+        let read = attachments.named_file(&ThreadId::from("sess_a"), &other.to_string_lossy(), "~draft.md", "file").await.expect("admitted");
+        assert_eq!(read, other.join("~draft.md"));
+        assert_eq!(*reads.asked.lock().unwrap(), [(root, read.to_string_lossy().into_owned())]);
     }
 
     /// `~/` names the home folder, as it does to `read`: a file the project keeps under a folder named `~` is not it.

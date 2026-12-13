@@ -6,6 +6,7 @@ use futures::{SinkExt, StreamExt};
 use mixdog_remote::clients::{ClaimBindings, ClaimStep, ClientTable, ReadyContext, Received, challenge_flags};
 use mixdog_remote::e2ee::{Challenge, ClientHandshakeOptions, Sealed, ServerIdentity, Wire, create_client_handshake};
 use mixdog_remote::identity::DeviceIdentity;
+use mixdog_remote::identity::roster::DeviceCheck;
 use mixdog_remote::leg::frame::{Payload, json_frame};
 use mixdog_remote::leg::{ControlRequests, Inbound, LegConfig, LegEvent, Outgoing, RelayCaps, open_envelopes, run_leg};
 use serde_json::{Map, Value, json};
@@ -160,26 +161,37 @@ async fn leg_pairs_and_serves_a_phone(relay_port: u16) {
         }
     }
 
-    // Pairing by claim: the phone claims with a throwaway key, this PC approves sealed to that
-    // key only, and the phone opens the box with the pairing material and the phone credential.
+    // Pairing by claim, with device keys on: the phone claims with a throwaway key, this PC approves sealed to that key only, and
+    // the phone opens the box with the pairing material and the phone credential. The id it claims is its device key's: the relay
+    // takes it, registers it and names it as is.
     let server = ServerIdentity::generate();
     let pair = mixdog_remote::e2ee::generate_claim_key_pair();
-    let phone_id = uuid::Uuid::new_v4().to_string();
+    let device_key = {
+        use p256::elliptic_curve::Generate;
+        p256::SecretKey::generate()
+    };
+    let device_public = {
+        use base64::Engine;
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(device_key.public_key().to_sec1_point(false).as_bytes())
+    };
+    let phone_id = mixdog_remote::e2ee::device_key_id(&device_public).unwrap();
     let device_id = config_device_id.clone();
     let origin = format!("http://127.0.0.1:{relay_port}");
     let body = json!({"deviceId": device_id, "clientId": phone_id, "publicKey": pair.public_key, "name": "Test phone"});
     let (status, answer) = http(relay_port, "POST", "/claim", Some(&origin), Some(&body.to_string())).await;
     assert_eq!(status, 202, "{answer}");
     let claim_id = serde_json::from_str::<Value>(&answer).unwrap()["claimId"].as_str().unwrap().to_owned();
-    let mut bindings = ClaimBindings::default();
+    let mut bindings = ClaimBindings::new(true);
     let request = loop {
         let Inbound::ClientClaim(envelope) = next(&mut inbound).await else { continue };
         let ClaimStep::Ask(request) = bindings.deliver(&envelope, now_ms()) else { panic!("claim not asked") };
         break request;
     };
     assert_eq!(request.claim_id, claim_id);
-    assert_eq!(request.name, "Test phone");
-    out_tx.send(text(bindings.answer(&claim_id, true, &server.pairing()))).await.unwrap();
+    assert_eq!((request.name.as_str(), request.client_id.as_str()), ("Test phone", phone_id.as_str()), "the claim names the device key's id");
+    let (secret, digest) = mixdog_remote::e2ee::approval_secret();
+    out_tx.send(text(bindings.approve(&claim_id, &server.pairing(), Some(&secret)))).await.unwrap();
     let approved = loop {
         let (status, answer) = http(relay_port, "GET", &format!("/claim/{claim_id}"), None, None).await;
         assert_eq!(status, 200);
@@ -190,7 +202,9 @@ async fn leg_pairs_and_serves_a_phone(relay_port: u16) {
         mixdog_rt::time::sleep(Duration::from_millis(50)).await;
     };
     let sealed_box: mixdog_remote::e2ee::SealedBox = serde_json::from_value(approved["sealed"].clone()).unwrap();
-    let material = mixdog_remote::e2ee::open_sealed_pairing(&sealed_box, &pair).expect("sealed to this phone only");
+    let opened = mixdog_remote::e2ee::open_sealed_approval(&sealed_box, &pair).expect("sealed to this phone only");
+    assert_eq!((opened.client_id.as_deref(), opened.approval.as_deref()), (Some(phone_id.as_str()), Some(secret.as_str())), "the id and secret it approves");
+    let material = opened.material;
     assert_eq!(material.pairing_secret, server.pairing().pairing_secret);
     assert!(mixdog_remote::e2ee::open_sealed_pairing(&sealed_box, &mixdog_remote::e2ee::generate_claim_key_pair()).is_none());
     let phone_token = approved["token"].as_str().unwrap().to_owned();
@@ -207,13 +221,19 @@ async fn leg_pairs_and_serves_a_phone(relay_port: u16) {
         }
     };
     let mut table = ClientTable::default();
-    let challenge = table.open(&client_id, &phone_id, &challenge_flags(caps.binary_frames(), false, false)).unwrap();
+    let mut flags = challenge_flags(caps.binary_frames(), false, false);
+    flags.push(mixdog_remote::clients::DEVICE_KEY_OFFER);
+    let challenge = table.open(&client_id, &phone_id, &flags).unwrap();
+    // Approved on this version, not confirmed yet: the credential takes the device key whose id it is with the approval's secret.
+    table.set_device(&client_id, table.generation_of(&client_id).unwrap(), DeviceCheck::Approved(vec![digest]));
     out_tx.send(text(json_frame(&client_id, &challenge))).await.unwrap();
 
-    // The phone reads the challenge and answers with its hello.
+    // The phone reads the challenge and answers with its hello, signed with its device key and presenting the approval's secret.
     let Some(Ok(Message::Text(received))) = phone.next().await else { panic!("expected the challenge") };
     let parsed = Challenge::parse(serde_json::from_str(received.as_str()).unwrap()).unwrap();
-    let (hello, mut phone_channel) = create_client_handshake(&material, &parsed, ClientHandshakeOptions::default()).unwrap();
+    let options =
+        ClientHandshakeOptions { device_key: Some(device_key.clone()), hello_fields: vec![("deviceApproval".into(), json!(secret))], ..Default::default() };
+    let (hello, mut phone_channel) = create_client_handshake(&material, &parsed, options).unwrap();
     phone.send(Message::Text(hello.to_string().into())).await.unwrap();
 
     let routing = Map::new();
@@ -225,6 +245,7 @@ async fn leg_pairs_and_serves_a_phone(relay_port: u16) {
             other => panic!("handshake did not complete: {other:?}"),
         }
     };
+    assert_eq!(table.take_binding(&client_id, table.generation_of(&client_id).unwrap()).as_deref(), Some(device_public.as_str()), "its key binds");
     for frame in sealed {
         out_tx.send(text(frame_envelope(&client_id, &frame))).await.unwrap();
     }

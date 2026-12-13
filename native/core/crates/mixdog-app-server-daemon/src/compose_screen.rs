@@ -175,4 +175,4 @@ pub(crate) mod live;
 
 #[cfg(windows)]
 #[path = "compose_screen_service.rs"]
-mod service;
+pub(crate) mod service;

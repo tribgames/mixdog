@@ -609,6 +609,7 @@ impl ModelListService {
         let developer = config.get("developer").cloned().unwrap_or(Value::Null);
         let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());
         let facts = CatalogRowFacts::new(&self.catalog, snapshot, &self.unsupported, &config);
+        let _pass = self.catalog.pass();
         let mut rows: Vec<Value> = rows
             .iter()
             .filter(|row| provider_available(row.get("provider").and_then(Value::as_str).unwrap_or_default(), client_mode, &developer))
@@ -630,6 +631,7 @@ impl ModelListService {
 pub(super) fn loaded_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot) -> Vec<Obj> {
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
+    let _pass = catalog.pass();
     for (provider, records) in &snapshot.models {
         let name = provider.as_str();
         for record in records {

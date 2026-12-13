@@ -88,6 +88,7 @@ pub use sanitize::Context as SanitizeContext;
 pub use sanitize::sanitize_model_list;
 pub use sanitize::stale_months;
 pub use service::CatalogService;
+pub use service::TablesPass;
 pub use sources::FullProviderConfig;
 pub use sources::ModelSource;
 pub use sources::ProviderEntry;
@@ -111,3 +112,5 @@ pub use traits::ModelTraits;
 mod composed_tests;
 #[cfg(test)]
 mod failures_tests;
+#[cfg(test)]
+mod projection_tests;

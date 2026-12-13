@@ -52,6 +52,10 @@ fn compact_failure_notice(error: &Value) -> String {
     if error.is_null() || js_trim(&value_to_string(error)).is_empty() {
         return "Compact failed.".to_owned();
     }
+    // The core already named the summary route and presented its cause: read again, a size cause would stand alone.
+    if let Some(named) = error.as_str().filter(|text| text.starts_with("Compact failed on ")) {
+        return named.to_owned();
+    }
     let options = PresentOptions { surface: "compact", max: Some(320.0), ..PresentOptions::default() };
     let reason = present_error_text(Some(error), &options);
     if reason.is_empty() || reason == "Unknown error" {

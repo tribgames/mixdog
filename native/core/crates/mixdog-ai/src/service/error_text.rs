@@ -328,6 +328,18 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     {
         return cap_text(&one_line(&strip_error_prefix(&error.message)), options.max.unwrap_or(240.0));
     }
+    // A route-scoped compaction failure names its route whatever its cause; the conversation's own too-large messages it
+    // wraps keep their wording.
+    if !compact_cause_surface
+        && error.descriptor.is_none()
+        && error.code != "TOOL_SURFACE_EXCEEDS_CONTEXT"
+        && !error.message.contains("(TOOL_SURFACE_EXCEEDS_CONTEXT)")
+        && !error.message.contains("(LATEST_TURN_EXCEEDS_CONTEXT)")
+        && let Some(found) = re!(r"(?s)^agent compact failed \(([^()]+), stage=[^()]*\)(?:: (.*))?$").captures(error.message.trim())
+    {
+        let (provider, model) = found[1].split_once('/').unwrap_or(("", &found[1]));
+        return compact_route_failure_text(provider, model, found.get(2).map_or("", |cause| cause.as_str()));
+    }
     let presentation = describe_error(error);
     if matches!(presentation.kind, "image-size" | "payload-size" | "request" | "model-unavailable" | "tool-schema") {
         return presentation.summary;
@@ -445,6 +457,48 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     let text = re!(r"\s+").replace_all(&text, " ").trim().to_owned();
     let safe = safe_error_details(&text);
     cap_text(if safe.is_empty() { "Unknown error" } else { &safe }, max)
+}
+
+/// A compaction that failed on a summary route, as the user reads it: the route by provider name and model, and the cause in
+/// the words it is presented with anywhere else.
+pub fn compact_route_failure_text(provider: &str, model: &str, cause: &str) -> String {
+    let route = [provider_display_name(provider), model.to_owned()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let presented = present_error_text(&ErrorView::message(cause.trim()), &PresentOptions { surface: "turn".into(), ..PresentOptions::default() });
+    // A limit's cause is given in words that tell when it lifts; the untyped reading above would reduce them to the bare fact.
+    let words = own_words(cause);
+    let cause = if presented.contains("quota/rate limit hit") && !words.is_empty() { words } else { presented };
+    if cause == "Unknown error" || cause == "Compact failed." {
+        return format!("Compact failed on {route}.");
+    }
+    format!("Compact failed on {route}: {cause}")
+}
+
+/// A provider failure as the cause of another failure (a compaction's): the sentence its kind, delivery and fault say, with the
+/// provider's own message when it is one (a structured body's `"message"`, or text that is no body at all). A rate limit or a
+/// spent quota carries that message after the sentence, as an agent task hands it on: it is where a reset time is told.
+pub fn provider_cause_text(error: &ProviderError) -> String {
+    let own = own_words(&error.message);
+    let view = ErrorView { message: own.clone(), ..ErrorView::from(error) };
+    let sentence = present_error_text(&view, &PresentOptions { surface: "agent".into(), ..PresentOptions::default() });
+    if own.is_empty() || sentence.contains(&own) || !(error.kind.is_quota() || error.kind == ErrorKind::RateLimited) {
+        return sentence;
+    }
+    format!("{}: {own}", sentence.trim_end_matches('.'))
+}
+
+/// The words of a failure's message, without any body it carries: a structured body's `"message"`, else the text before the
+/// first JSON or markup, on one line and bounded. Empty when the message is only a body.
+pub fn own_words(message: &str) -> String {
+    let own = json_message(message).or_else(|| plain_message(message)).unwrap_or_default();
+    cap_text(&one_line(&safe_error_details(&own)), 300.0)
+}
+
+/// A failure's message up to the first JSON or markup in it. The status heading an adapter puts before a response's text
+/// (`OpenAI 403: `, `429 `) is not part of it.
+fn plain_message(message: &str) -> Option<String> {
+    let text = re!(r"^(?:[^{<\n]*?\b[0-9]{3}\s*:\s*|[0-9]{3}\s+)").replace(message.trim(), "").into_owned();
+    let words = text.split(['{', '<']).next().unwrap_or_default().trim().trim_end_matches([':', ',', ';', '-']).trim_end();
+    (!words.is_empty()).then(|| words.to_owned())
 }
 
 /// `errorLine`: `Error: <text>` unless the text already starts that way.

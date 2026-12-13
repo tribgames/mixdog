@@ -855,6 +855,82 @@ async fn the_row_that_closes_a_loop_lands_with_the_headers_letting_go_of_it() {
     eventually_on!(&[&*rig.store.committed], || (!rig.store.stored_header(&handle.id)?.contains_key(HEADER_KEY)).then_some(())).await;
 }
 
+/// The rows that say a loop settled: an end that closed its loop, or the row that closed it between turns.
+fn settlements(handle: &SessionHandle) -> Vec<Row> {
+    rows(handle).into_iter().filter(|row| matches!(row, Row::End(_, Some(_)) | Row::Done(..))).collect()
+}
+
+/// The process is killed at any write of the normal close of a loop's last turn (a report's turn, not the loop's opener): the
+/// store keeps any prefix of the records written, a batch a kill cut included, the end that settles the loop stored ahead of the
+/// header's letting go of it. The next open of each such log shows the loop settled once and keeps no loop open; once that end
+/// is stored, its settlement is the one shown, not one as of the reopen.
+#[tokio::test(start_paused = true)]
+async fn a_kill_at_any_write_of_a_loops_last_turn_close_leaves_it_settled_once() {
+    use mixdog_store::schema::blob::Slot;
+
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    plan(&next, &[("a1", AGENT, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start an agent", "op-1").await;
+    shown(&handle, 1).await;
+    // The report's turn runs, its draft written, when the process may die.
+    let (launched, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    {
+        let mut next = lock(&next);
+        (next.launched, next.gate) = (Some(launched.clone()), Some(gate.clone()));
+    }
+    at(&rig, 5_000);
+    reported(&directory, &provenance, &next, &id, "a1", WorkState::Completed, 4_000).await;
+    launched.notified().await;
+    let started = || rig.store.records(&id).iter().filter(|(_, record)| matches!(record, Record::Run(run) if run.phase == RunPhase::Started)).count();
+    eventually_on!(&[&handle.cell.stepped], || (started() == 2 && rig.store.draft_files(&id).len() == 1).then_some(())).await;
+    let running: Vec<Record> = rig.store.records(&id).into_iter().map(|(_, record)| record).collect();
+    let drafts = lock(&rig.store.drafts).clone();
+    gate.notify_one();
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, Some(5_000)), "the report's turn closes the loop");
+    let keeps_loop = |rig: &Rig| rig.store.stored_header(&id).is_some_and(|header| header.contains_key(HEADER_KEY));
+    eventually_on!(&[&*rig.store.committed], || (!keeps_loop(&rig)).then_some(())).await;
+
+    let written: Vec<Record> = rig.store.records(&id).into_iter().skip(running.len()).map(|(_, record)| record).collect();
+    let settled = written
+        .iter()
+        .position(|record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body.get(LOOP_SETTLED_AT).is_some())))
+        .expect("the end that settles the loop");
+    let let_go = written
+        .iter()
+        .position(
+            |record| matches!(record, Record::Meta(meta) if matches!(&meta.change, Slot::Inline(change) if change.unset.iter().any(|key| key == HEADER_KEY))),
+        )
+        .expect("the header lets go of the loop");
+    assert!(settled < let_go, "the end is stored ahead of the header's letting go of the loop: {written:?}");
+
+    for cut in 0..=written.len() {
+        let killed = Rig::new();
+        killed.store.seed(&id, running.iter().chain(&written[..cut]).cloned().collect());
+        *lock(&killed.store.drafts) = drafts.clone();
+        at(&killed, 60_000);
+        let reopened = SessionDirectory::new(killed.deps());
+        let opened = reopened.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+        eventually_on!(&[&opened.cell.stepped, &killed.store.committed], || {
+            (opened.recovered() && settled_idle(&opened) && opened.cell.handed.load(SeqCst) == 0 && !keeps_loop(&killed)).then_some(())
+        })
+        .await;
+        let shown = settlements(&opened);
+        assert_eq!(shown.len(), 1, "killed after {cut} of {} records: the loop settles once: {shown:?}", written.len());
+        if cut > settled {
+            assert_eq!(shown, [end(1_000, Some(5_000))], "killed after {cut} of {} records: the stored settlement stands", written.len());
+        }
+        reopened.shutdown().await;
+        let again = SessionDirectory::new(killed.deps());
+        let stored = again.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+        assert_eq!(settlements(&stored), shown, "killed after {cut} of {} records: the settlement shown is the one stored", written.len());
+        again.shutdown().await;
+    }
+}
+
 /// Work that let go of a session's loop while the session was not loaded (here the restart's reconcile let a shell job go
 /// before anything opened the session) is seen once the session opens: its loop closes as of that work's end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -880,4 +956,428 @@ async fn work_let_go_of_while_the_session_was_not_loaded_closes_its_loop_when_it
     let handle = second.open_handle(&id, &CallContext::internal("test")).await.expect("open");
     assert_eq!(shown(&handle, 2).await, [end(1_000, None), done(1_000, 4_000)]);
     assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+}
+
+/// A Lead's follow-up waits in a running worker's queue, the Lead's loop waiting for it, when the process dies. After the restart a
+/// header write opens the worker cold and lets go of it: it unloads, its queue still owing the follow-up. The follow-up holds the
+/// Lead's loop through that unload and the worker's next load, runs once, and the loop closes after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_queued_on_a_worker_holds_its_loop_across_a_restart_and_the_workers_unload() {
+    use mixdog_core_ports::ports::threads::ThreadState;
+    use mixdog_store::schema::blob::Slot;
+
+    let rig = Rig::new();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("work-provenance.json");
+    let (first, provenance, next) = process(&rig, &path).await;
+    let lead = start_thread(&first).await;
+    let worker = start_thread(&first).await;
+    // The worker is at work when the follow-up reaches it, and still is when the process dies.
+    let (working, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    {
+        let mut next = lock(&next);
+        (next.launched, next.gate) = (Some(working.clone()), Some(gate.clone()));
+    }
+    at(&rig, 500);
+    turn(&worker, "keep at work", "op-w1").await;
+    working.notified().await;
+    let follow_up = request("turn/start", json!({ "threadId": worker.id, "opId": "op-w2", "input": { "prompt": "follow up" } }), "op-w2");
+    let Reply::Value(queued) = worker.request(follow_up).await.expect("queued") else { panic!("a value") };
+    let qid = queued["queuedId"].as_str().expect("queued on the busy worker").to_owned();
+    let mut send = record("queued-send-1", AGENT, lead.id.as_str(), None, None);
+    (send.operation, send.worker_session_id, send.queued_id) = (Some("queued-send".into()), Some(worker.id.as_str().to_owned()), Some(qid));
+    let _sent = provenance.admit(send).await.expect("admitted");
+    at(&rig, 1_000);
+    turn(&lead, "send a follow-up", "op-1").await;
+    assert_eq!(shown(&lead, 1).await, [end(1_000, None)], "the follow-up holds the Lead's loop");
+    let waits = |rig: &Rig| rig.store.stored_header(&lead.id)?.get(HEADER_KEY)?["work"].as_array()?.iter().any(|work| work == "queued-send-1").then_some(());
+    eventually_on!(&[&*rig.store.committed], || waits(&rig)).await;
+    eventually_on!(&[&worker.cell.stepped], || (worker.cell.queue.load().len() == 1 && rig.store.draft_files(&worker.id).len() == 1).then_some(())).await;
+
+    // The process dies here: its logs, its drafts and its provenance as they stand.
+    let (lead_id, worker_id) = (lead.id.clone(), worker.id.clone());
+    let killed = Rig::new();
+    for id in [&lead_id, &worker_id] {
+        killed.store.seed(id, rig.store.records(id).into_iter().map(|(_, record)| record).collect());
+    }
+    *lock(&killed.store.drafts) = lock(&rig.store.drafts).clone();
+    let restarted = dir.path().join("restarted.json");
+    std::fs::copy(&path, &restarted).expect("the provenance on disk");
+    at(&killed, 60_000);
+    let provenance = WorkProvenanceStore::open(restarted, mixdog_rt::testing::tokens().durability_io).await.expect("provenance");
+    let second = Arc::new(SessionDirectory::new(killed.deps()));
+    second.set_provenance(provenance.clone());
+    launching(&killed, &provenance);
+    let lead = second.open_handle(&lead_id, &CallContext::internal("test")).await.expect("open");
+
+    // A write to the stale worker's header opens it cold and lets go of it: it unloads, the follow-up still queued.
+    let threads = super::thread_state::SessionThreads::new(second.clone());
+    threads.patch_header(&worker_id, serde_json::Map::from_iter([("title".to_owned(), json!("worker"))]), Vec::new()).await.expect("patched");
+    eventually_on!(&[second.left()], || second.handle(&worker_id).is_none().then_some(())).await;
+    // Its next load waits for the unloaded actor to be gone.
+    let worker = second.open_handle(&worker_id, &CallContext::internal("test")).await.expect("open");
+    let holds = |thread: &ThreadId| provenance.holding(thread.as_str()).into_iter().map(|held| held.work.task_id).collect::<Vec<_>>();
+    assert_eq!(holds(&lead_id), ["queued-send-1"], "the follow-up holds the Lead's loop through the worker's unload and its next load");
+    assert!(lead.cell.header.load().contains_key(HEADER_KEY), "the Lead's loop is open");
+
+    attached_runtime(&worker, 7).await;
+    eventually_on!(&[&worker.cell.stepped], || (worker.cell.queue.load().is_empty() && settled_idle(&worker)).then_some(())).await;
+    let ran = |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["role"] == "user" && body.to_string().contains("follow up")));
+    assert_eq!(killed.store.records(&worker_id).iter().filter(|(_, record)| ran(record)).count(), 1, "the follow-up runs once");
+    let closed = shown(&lead, 2).await;
+    assert!(matches!(closed[1], Row::Done(Some(1_000), Some(_))), "the Lead's loop closes once its follow-up ran: {closed:?}");
+    assert!(holds(&lead_id).is_empty());
+}
+
+/// What a history change takes from the conversation.
+#[derive(Clone, Copy)]
+enum Removal {
+    Clear,
+    Rewind,
+}
+
+/// The request that removes the first turn in view (with a clear, every turn), as a person's.
+fn removal_request(handle: &SessionHandle, removal: Removal) -> CoreRequest {
+    match removal {
+        Removal::Clear => request("thread/clear", json!({ "threadId": handle.id, "opId": "op-r" }), "op-r"),
+        Removal::Rewind => {
+            let first = handle.view_items()[0].id().clone();
+            request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-r", "itemId": first }), "op-r")
+        }
+    }
+}
+
+/// The rows once a turn's end is shown and the session settled.
+async fn after(handle: &SessionHandle) -> Vec<Row> {
+    eventually_on!(&[&handle.cell.stepped], || (settled_idle(handle) && rows(handle).iter().any(|row| matches!(row, Row::End(..)))).then(|| rows(handle))).await
+}
+
+/// A turn starts a shell job and ends, its loop held open by the job; then the conversation loses that turn. The loop goes with it,
+/// unsettled, and no later turn joins it. The job runs on: neither a clear nor a rewind stops background work, and it is still this
+/// thread's work, so it holds the loop a later turn opens while it runs; its end shows no closing of the removed turn's loop.
+async fn a_removed_turns_loop_goes_with_it(removal: Removal) {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a shell job", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 2_000);
+    handle.request(removal_request(&handle, removal)).await.expect("the turn is removed");
+    eventually_on!(&[&handle.cell.stepped], || (rows(&handle).is_empty() && settled_idle(&handle)).then_some(())).await;
+    assert_eq!(open_loop(&handle), (None, None), "neither the header nor the runtime section keeps the removed turn's loop");
+    match removal {
+        Removal::Clear => {
+            at(&rig, 4_000);
+            ended(&next, &provenance, "s1", WorkState::Completed, 3_000).await;
+            at(&rig, 5_000);
+            turn(&handle, "next", "op-2").await;
+            assert_eq!(after(&handle).await, [end(5_000, Some(5_000))], "the job's end closed nothing; the next turn is a loop of its own");
+        }
+        Removal::Rewind => {
+            at(&rig, 5_000);
+            turn(&handle, "next", "op-2").await;
+            assert_eq!(after(&handle).await, [end(5_000, None)], "a loop of its own, which the job still running holds");
+            at(&rig, 8_000);
+            ended(&next, &provenance, "s1", WorkState::Completed, 7_000).await;
+            assert_eq!(shown(&handle, 2).await, [end(5_000, None), done(5_000, 7_000)]);
+        }
+    }
+    assert!(!rig.store.stored_header(&handle.id).expect("the header").contains_key(HEADER_KEY));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_takes_the_loop_its_turns_opened() {
+    a_removed_turns_loop_goes_with_it(Removal::Clear).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rewind_takes_the_loop_a_turn_it_removed_opened() {
+    a_removed_turns_loop_goes_with_it(Removal::Rewind).await;
+}
+
+/// The turn that opened the loop is older than the rows in view (a view of two rows, three turns after it) when a rewind to its
+/// prompt, named from the stored history, removes it: the loop goes with it, and the next turn opens a loop of its own, which the
+/// job still running holds.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_takes_the_loop_of_a_turn_older_than_the_rows_in_view() {
+    use mixdog_store::schema::blob::Slot;
+
+    let rig = Rig::new();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.limits.view_items = 2;
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let provenance = WorkProvenanceStore::in_memory();
+    directory.set_provenance(provenance.clone());
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let kind = |record: &Record, kind: &str| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["kind"] == kind));
+    let ends = || rig.store.records(&id).iter().filter(|(_, record)| kind(record, "turndone")).count();
+    plan(&next, &[("s1", SHELL, false)]);
+    for (n, op) in ["op-1", "op-2", "op-3", "op-4"].into_iter().enumerate() {
+        at(&rig, 1_000 * (n as u64 + 1));
+        turn(&handle, "work", op).await;
+        eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (settled_idle(&handle) && ends() == n + 1).then_some(())).await;
+    }
+    let (opener, prompt) = rig
+        .store
+        .records(&id)
+        .into_iter()
+        .find_map(|(_, record)| match record {
+            Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["role"] == "user") => {
+                Some((item.turn.as_ref().expect("a turn's prompt").as_str().to_owned(), item.iid.as_str().to_owned()))
+            }
+            _ => None,
+        })
+        .expect("the first prompt");
+    let opener_rows = rig
+        .store
+        .records(&id)
+        .iter()
+        .filter(|(_, record)| matches!(record, Record::Item(item) if item.turn.as_ref().is_some_and(|turn| turn.as_str() == opener)))
+        .count();
+    assert!(handle.view_items().len() <= 2 && opener_rows > 0, "the view holds two rows of the three turns after the one that opened the loop");
+    assert_eq!(open_loop(&handle), (Some(1_000), Some(1_000)));
+
+    handle.request(request("thread/rewind", json!({ "threadId": id, "opId": "op-r", "itemId": prompt }), "op-r")).await.expect("rewind");
+    eventually_on!(&[&handle.cell.stepped], || (rows(&handle).is_empty() && settled_idle(&handle)).then_some(())).await;
+    assert_eq!(open_loop(&handle), (None, None), "the loop goes with the turn that opened it");
+    at(&rig, 9_000);
+    turn(&handle, "next", "op-5").await;
+    assert_eq!(after(&handle).await, [end(9_000, None)], "a loop of its own, which the job still running holds");
+}
+
+/// A clear or a rewind that removes the turn that opened the loop is not stored: its write fails and it is withdrawn, the history
+/// and the header as they were. The loop goes on as the header keeps it, and the job's end closes it.
+async fn a_withdrawn_removal_leaves_the_loop_as_stored(removal: Removal) {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a shell job", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 2_000);
+    *lock(&rig.store.fail_when) = Some((Box::new(|record: &Record| matches!(record, Record::Rewind(_))), false));
+    assert!(handle.request(removal_request(&handle, removal)).await.is_err(), "the removal is not stored");
+    assert!(lock(&rig.store.fail_when).is_none(), "its write failed");
+    at(&rig, 5_000);
+    ended(&next, &provenance, "s1", WorkState::Completed, 4_000).await;
+    assert_eq!(shown(&handle, 2).await, [end(1_000, None), done(1_000, 4_000)], "the loop the header kept closes as its job ends");
+    assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_clear_leaves_the_loop_as_stored() {
+    a_withdrawn_removal_leaves_the_loop_as_stored(Removal::Clear).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_rewind_leaves_the_loop_as_stored() {
+    a_withdrawn_removal_leaves_the_loop_as_stored(Removal::Rewind).await;
+}
+
+/// The removal sent and held at the store, accepted but not stored, until the sender says go; the task answers whether it was
+/// stored. The clear here is a runtime's own, which keeps no copy of the conversation: the write held is the clear's.
+async fn held_removal(rig: &Rig, handle: &Arc<SessionHandle>, removal: Removal) -> (tokio::task::JoinHandle<bool>, std::sync::mpsc::Sender<()>) {
+    let (arrived, go) = (Arc::new(Notify::new()), std::sync::mpsc::channel());
+    *lock(&rig.store.commit_gate) = Some((arrived.clone(), go.1));
+    let mut req = removal_request(handle, removal);
+    if matches!(removal, Removal::Clear) {
+        req.ctx = CallContext::internal("test");
+    }
+    let removing = {
+        let handle = handle.clone();
+        tokio::spawn(async move { handle.request(req).await.is_ok() })
+    };
+    arrived.notified().await;
+    (removing, go.0)
+}
+
+/// What was sent to the actor's inbox before this is taken in: a read it answers at once is answered.
+async fn taken_in(handle: &SessionHandle) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.inbox.send(super::actor::Inbox::ForkPlan { idle: false, tx }).await.expect("the actor runs");
+    let _ = rx.await;
+}
+
+fn ledger(handle: &SessionHandle) -> Vec<String> {
+    lock(&handle.cell.stop_ledger).clone()
+}
+
+/// The job holding the loop of the turn a clear or a rewind removes ends while that removal's write is held; the write then fails
+/// and the removal is withdrawn. The loop is as stored, and its job has ended: it closes as of that end.
+async fn a_job_ended_during_a_withdrawn_removal_closes_its_loop(removal: Removal) {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a shell job", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 2_000);
+    let (removing, go) = held_removal(&rig, &handle, removal).await;
+    at(&rig, 5_000);
+    ended(&next, &provenance, "s1", WorkState::Completed, 4_000).await;
+    taken_in(&handle).await;
+    rig.store.fail_next.store(true, SeqCst);
+    go.send(()).expect("released");
+    assert!(!removing.await.expect("the removal ran"), "the removal is not stored");
+    assert_eq!(shown(&handle, 2).await, [end(1_000, None), done(1_000, 4_000)], "the loop as stored closes as of its job's end");
+    assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_ended_during_a_withdrawn_clear_closes_its_loop() {
+    a_job_ended_during_a_withdrawn_removal_closes_its_loop(Removal::Clear).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_ended_during_a_withdrawn_rewind_closes_its_loop() {
+    a_job_ended_during_a_withdrawn_removal_closes_its_loop(Removal::Rewind).await;
+}
+
+/// Another device's message arrives while a clear or a rewind that removes the turn that opened the loop waits for its write: its
+/// turn waits for that write, since whether it joins the loop or opens its own depends on it. Withdrawn, the history keeps the loop
+/// as stored and the turn joins it; stored, the loop went with its opener and the turn opens its own, which the job still holds.
+async fn a_turn_sent_during_a_removal_waits_for_its_write(removal: Removal, stored: bool) {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a shell job", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 2_000);
+    let (removing, go) = held_removal(&rig, &handle, removal).await;
+    let admitted = || ledger(&handle).iter().filter(|event| event.starts_with("run:admitted:")).count();
+    let before = admitted();
+    at(&rig, 3_000);
+    let sending = {
+        let handle = handle.clone();
+        tokio::spawn(async move { turn(&handle, "meanwhile", "op-2").await })
+    };
+    // The message's start is decided: held behind the removal's write, or admitted ahead of it.
+    eventually_on!(&[&handle.cell.stepped], || (admitted() > before || ledger(&handle).iter().any(|event| event.starts_with("run:deferred:"))).then_some(()))
+        .await;
+    rig.store.fail_next.store(!stored, SeqCst);
+    go.send(()).expect("released");
+    assert_eq!(removing.await.expect("the removal ran"), stored);
+    sending.await.expect("the message was sent");
+    let (opened, kept) = if stored { (3_000, Vec::new()) } else { (1_000, vec![end(1_000, None)]) };
+    let mut expected = kept;
+    expected.push(end(opened, None));
+    assert_eq!(shown(&handle, expected.len()).await, expected, "the message's turn is of the loop the stored history keeps");
+    at(&rig, 6_000);
+    ended(&next, &provenance, "s1", WorkState::Completed, 5_000).await;
+    expected.push(done(opened, 5_000));
+    assert_eq!(shown(&handle, expected.len()).await, expected);
+    assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_sent_during_a_withdrawn_clear_joins_the_loop_as_stored() {
+    a_turn_sent_during_a_removal_waits_for_its_write(Removal::Clear, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_sent_during_a_withdrawn_rewind_joins_the_loop_as_stored() {
+    a_turn_sent_during_a_removal_waits_for_its_write(Removal::Rewind, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_sent_during_a_stored_rewind_opens_a_loop_of_its_own() {
+    a_turn_sent_during_a_removal_waits_for_its_write(Removal::Rewind, true).await;
+}
+
+/// A rewind of the turn whose shell job holds the loop is held at the store; the job finishes, then another device's message
+/// is sent, its start waiting for the rewind's write; the write fails. The loop is as stored, and its job finished before the
+/// message was sent: it closes as of that finish, and the message's turn opens a loop of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_loop_whose_job_finished_closes_before_a_message_sent_meanwhile() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a shell job", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 2_000);
+    let (removing, go) = held_removal(&rig, &handle, Removal::Rewind).await;
+    at(&rig, 5_000);
+    ended(&next, &provenance, "s1", WorkState::Completed, 4_000).await;
+    taken_in(&handle).await;
+    at(&rig, 6_000);
+    let sending = {
+        let handle = handle.clone();
+        tokio::spawn(async move { turn(&handle, "meanwhile", "op-2").await })
+    };
+    eventually_on!(&[&handle.cell.stepped], || ledger(&handle).iter().any(|event| event.starts_with("run:deferred:")).then_some(())).await;
+    rig.store.fail_next.store(true, SeqCst);
+    go.send(()).expect("released");
+    assert!(!removing.await.expect("the removal ran"), "the removal is not stored");
+    sending.await.expect("the message was sent");
+    assert_eq!(shown(&handle, 3).await, [end(1_000, None), done(1_000, 4_000), end(6_000, Some(6_000))]);
+    assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+}
+
+/// A prompt with no output yet is stopped and handed back to the composer while a channel message, which runs unasked, waits
+/// in the queue: the prompt's turn opened the loop and leaves the conversation, so the loop leaves with it. The channel
+/// message's turn opens a loop of its own, at its own start. `producer`: the run rewinds its prompt itself before it ends.
+async fn a_reclaimed_prompt_takes_its_loop_from_a_message_queued_behind_it(producer: bool) {
+    let (rig, directory, _provenance) = rigged();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            if matches!(&run.input.prompt, PromptContent::Text(text) if text == "draft") {
+                run.cancel.cancelled().await;
+                if producer {
+                    run.port.closing().prompt_rewound(run.input_item.clone()).await.expect("the prompt is rewound");
+                }
+                return RunOutcome::Interrupted;
+            }
+            answer()
+        })
+    }));
+    let handle = start_thread(&directory).await;
+    at(&rig, 1_000);
+    let draft = json!({ "threadId": handle.id, "opId": "op-1", "input": { "prompt": "draft", "options": { "clientSubmissionId": "sub1" } } });
+    handle.request(request("turn/start", draft, "op-1")).await.expect("started");
+    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
+    at(&rig, 2_000);
+    let (durable, saved) = tokio::sync::oneshot::channel();
+    let channel = super::actor::Inbox::TaskNotification {
+        surface: "channel".into(),
+        task_id: String::new(),
+        status: "completed".into(),
+        text: "a channel message".into(),
+        origin: Some(super::completions::ORIGIN_CHANNEL),
+        hop: 0,
+        live: true,
+        durable: Some(durable),
+        hold: None,
+    };
+    handle.inbox.send(channel).await.expect("the actor runs");
+    saved.await.expect("answered").expect("queued durably");
+    at(&rig, 3_000);
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: connection() }).await.expect("stop");
+    assert_eq!(stopped["restoreText"], json!("draft"), "the prompt is handed back: {stopped}");
+    let ran = eventually_on!(&[&handle.cell.stepped], || {
+        (handle.cell.queue.load().is_empty() && rows(&handle).len() == 1 && settled_idle(&handle)).then(|| rows(&handle))
+    })
+    .await;
+    assert_eq!(ran, [end(3_000, Some(3_000))], "the channel message's turn is a loop of its own");
+    assert_eq!(open_loop(&handle), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_a_stop_hands_back_takes_its_loop_from_a_message_queued_behind_it() {
+    a_reclaimed_prompt_takes_its_loop_from_a_message_queued_behind_it(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_its_run_rewinds_takes_its_loop_from_a_message_queued_behind_it() {
+    a_reclaimed_prompt_takes_its_loop_from_a_message_queued_behind_it(true).await;
 }

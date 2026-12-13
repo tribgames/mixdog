@@ -410,17 +410,17 @@ mod tests {
     }
 
     /// A session prompt's composition for `cwd`, the environment tail of it.
-    fn tail_input(cwd: &Option<String>, has_git_tool: bool) -> SessionPromptInput<'_> {
-        SessionPromptInput { session_id: "s1", provider: "anthropic", model: "claude", cwd: cwd.as_deref(), has_git_tool, ..Default::default() }
+    fn tail_input(cwd: &Option<String>, git_context: bool) -> SessionPromptInput<'_> {
+        SessionPromptInput { session_id: "s1", provider: "anthropic", model: "claude", cwd: cwd.as_deref(), git_context, ..Default::default() }
     }
 
-    fn tail_job(cwd: Option<String>, has_git_tool: bool) -> ComposeJob<String> {
+    fn tail_job(cwd: Option<String>, git_context: bool) -> ComposeJob<String> {
         let (read_cwd, assemble_cwd) = (cwd.clone(), cwd.clone());
         ComposeJob {
-            wants: session_prompt_wants(&tail_input(&cwd, has_git_tool)),
-            reads: Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_files(&tail_input(&read_cwd, has_git_tool), &paths)),
+            wants: session_prompt_wants(&tail_input(&cwd, git_context)),
+            reads: Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_files(&tail_input(&read_cwd, git_context), &paths)),
             assemble: Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| {
-                compose_session_prompt(&tail_input(&assemble_cwd, has_git_tool), &paths, sources).environment_tail
+                compose_session_prompt(&tail_input(&assemble_cwd, git_context), &paths, sources).environment_tail
             }),
         }
     }
@@ -575,7 +575,7 @@ mod tests {
                         agent_mode,
                         tool_free_role,
                         allow_tools: tool_free_role.then_some(no_tools.as_slice()),
-                        has_git_tool: !tool_free_role,
+                        git_context: !tool_free_role,
                         cwd: Some(&cwd),
                         config: Some(&config),
                         ..Default::default()

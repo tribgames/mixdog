@@ -78,8 +78,7 @@ fn tool_mode_resolved(spec: Option<&Value>) -> bool {
 
 /// Node's `SETTING_GATED_TOOL_NAMES` (`builtin-features.mjs`): the tools a user setting turns off. The desktop-bridge tools
 /// (`browser`, `browser_devtools`, `computer`, `terminal`) are gated by bridge presence, not by this list, and `react` answers for itself.
-pub const SETTING_GATED_TOOL_NAMES: [&str; 11] =
-    ["web_search", "web_fetch", "memory", "recall", "git", "github", "office", "media", "tidy", "visualize", "explore"];
+pub const SETTING_GATED_TOOL_NAMES: [&str; 10] = ["web_search", "web_fetch", "memory", "recall", "worktree", "office", "media", "tidy", "visualize", "explore"];
 
 /// `settingDisabledIn`'s gate name for `name`: `web_fetch` keeps its gate under the transports it is routed to
 /// (`local_fetch`, `image_fetch`); `None` when no setting gates the tool.

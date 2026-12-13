@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::error::WsError;
 use crate::error::WsResult;
+use crate::ident::handle_stat_with_version;
 use crate::ident::mtime_ms;
 use crate::inplace::open_authorized_ro;
 use crate::nodeerr::AtPath;
@@ -127,9 +128,10 @@ pub fn preview_range(root: &Path, rel: &str, offset: u64, length: u64) -> WsResu
 }
 
 /// The window of an opened (and authorized) file that [`preview_range`] answers; a visualize pane's read is the same answer
-/// (`visualize_pane::range`).
+/// (`visualize_pane::range`). `version` names the file's content by device, inode, change time, modification time and size: a
+/// reader joins windows only of one `version`, since size and modification time alone survive a replacement that keeps its time.
 pub(crate) fn read_window(file: &mut std::fs::File, absolute: &Path, mime: &str, offset: u64, length: u64) -> WsResult<Value> {
-    let meta = file.metadata().at("fstat", absolute)?;
+    let (meta, stamp) = handle_stat_with_version(file).at("fstat", absolute)?;
     let wanted = length.min(meta.len().saturating_sub(offset)) as usize;
     let mut bytes = vec![0u8; wanted];
     let mut filled = 0;
@@ -150,5 +152,6 @@ pub(crate) fn read_window(file: &mut std::fs::File, absolute: &Path, mime: &str,
         "offset": offset,
         "mtimeMs": mtime_ms(&meta),
         "size": meta.len(),
+        "version": format!("{}:{}:{}:{}:{}", stamp.dev, stamp.ino, stamp.ctime_ns, stamp.mtime_ns, stamp.size),
     }))
 }

@@ -22,7 +22,7 @@ fn denied_by_features(config: Value, present: &FeatureFacts) -> Vec<String> {
 fn on_a_bare_install_every_optional_tool_is_denied() {
     assert_eq!(
         denied_by_features(json!({}), &NOTHING_PRESENT),
-        ["memory", "recall", "git", "github", "browser", "browser_devtools", "computer", "terminal", "office", "tidy", "visualize", "explore"]
+        ["memory", "recall", "worktree", "browser", "browser_devtools", "computer", "terminal", "office", "tidy", "visualize", "explore"]
     );
 }
 
@@ -31,7 +31,7 @@ fn git_on_the_path_allows_git_alone() {
     let present = FeatureFacts { git: true, ..NOTHING_PRESENT };
     assert_eq!(
         denied_by_features(json!({}), &present),
-        ["memory", "recall", "github", "browser", "browser_devtools", "computer", "terminal", "office", "tidy", "visualize", "explore"]
+        ["memory", "recall", "browser", "browser_devtools", "computer", "terminal", "office", "tidy", "visualize", "explore"]
     );
 }
 

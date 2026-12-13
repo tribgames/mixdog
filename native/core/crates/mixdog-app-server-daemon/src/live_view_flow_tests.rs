@@ -94,6 +94,126 @@ async fn an_unpaired_viewer_stops_the_pictures_at_once() {
     assert_eq!(view_requests(&desktop).last().map(|(on, _)| *on), Some(false));
 }
 
+fn signal_call(connection: u64, signal: Value) -> CoreRequest {
+    CoreRequest {
+        method: Method("browser/webrtcSignal"),
+        params: json!({ "signal": signal }),
+        op: None,
+        ctx: CallContext::connection(ConnectionId(connection), Origin::Relay, tokio_util::sync::CancellationToken::new()),
+    }
+}
+
+/// A view that fails leaves the phone's close reason, this PC's own close and every refused phone signal in `daemon.log`.
+#[tokio::test]
+async fn a_failed_view_leaves_its_reasons_in_the_daemon_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Arc::new(Desktop(Mutex::default()));
+    let service = service(&desktop, dir.path());
+    service.call(stream_call(1, true)).await.unwrap();
+    let geometry = json!({ "generation": 1, "cssWidth": 1920, "cssHeight": 1080, "deviceScaleFactor": 1, "pixelWidth": 1920, "pixelHeight": 1080 });
+    let _ = service.notify(Method("host/browser/page"), json!({ "tabId": "sess_1", "documentId": "p1:1", "geometry": geometry }), ConnectionId(0));
+    let source = json!({ "kind": "browser", "sessionId": "sess_1" });
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "ready", "receiveCodecs": ["video/VP8"] }))).await.unwrap();
+    let close = json!({
+        "v": 1, "source": source, "connectionId": "connection-id-0001", "generation": 1,
+        "type": "close", "reason": "ice-failed", "detail": "checks failed",
+    });
+    service.call(signal_call(1, close)).await.unwrap();
+    assert!(service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "bogus" }))).await.is_err());
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let logged = |start: &str, needles: &[&str]| lines.iter().any(|line| line.starts_with(start) && needles.iter().all(|needle| line.contains(needle)));
+    assert!(logged("[mixdog-remote-webrtc] viewer-closed ", &["\"reason\":\"ice-failed\"", "\"detail\":\"other:13\"", "\"source\":\"browser\""]), "{lines:?}");
+    assert!(logged("[mixdog-remote-webrtc] failed ", &["\"reason\":\"ice-failed\"", "\"state\":\"negotiating\""]), "{lines:?}");
+    assert!(logged("[mixdog-remote-webrtc] state ", &["\"to\":\"cooldown\""]), "{lines:?}");
+    assert!(logged("[mixdog-remote-webrtc] signal-refused ", &["\"type\":\"other\""]), "{lines:?}");
+}
+
+/// What a paired phone says in a close or a refused signal reaches `daemon.log` only as words of this PC's.
+#[tokio::test]
+async fn a_phones_close_detail_and_refused_signal_type_never_reach_the_daemon_log_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Arc::new(Desktop(Mutex::default()));
+    let service = service(&desktop, dir.path());
+    service.call(stream_call(1, true)).await.unwrap();
+    let geometry = json!({ "generation": 1, "cssWidth": 1920, "cssHeight": 1080, "deviceScaleFactor": 1, "pixelWidth": 1920, "pixelHeight": 1080 });
+    let _ = service.notify(Method("host/browser/page"), json!({ "tabId": "sess_1", "documentId": "p1:1", "geometry": geometry }), ConnectionId(0));
+    let source = json!({ "kind": "browser", "sessionId": "sess_1" });
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "ready", "receiveCodecs": ["video/VP8"] }))).await.unwrap();
+    let detail = "OperationError: m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ice-pwd:s3cretPwd0123456789abcd\nBearer eyJhbGciOiJIUzI1NiJ9.e30.sig";
+    let close = json!({
+        "v": 1, "source": source, "connectionId": "connection-id-0001", "generation": 1,
+        "type": "close", "reason": "unsupported", "detail": detail,
+    });
+    service.call(signal_call(1, close)).await.unwrap();
+    assert!(service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "x\n[mixdog] forged" }))).await.is_err());
+    assert!(service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "a=ice-pwd:s3cret" }))).await.is_err());
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    let logged = |start: &str, needles: &[&str]| lines.iter().any(|line| line.starts_with(start) && needles.iter().all(|needle| line.contains(needle)));
+    assert!(logged("[mixdog-remote-webrtc] viewer-closed ", &["\"reason\":\"unsupported\"", "\"detail\":\"OperationError\""]), "{lines:?}");
+    let refused = lines.iter().filter(|line| line.starts_with("[mixdog-remote-webrtc] signal-refused ")).collect::<Vec<_>>();
+    assert_eq!(refused.len(), 2, "{lines:?}");
+    assert!(refused.iter().all(|line| line.contains("\"type\":\"other\"")), "{lines:?}");
+    for leaked in ["m=video", "ice-pwd", "s3cret", "Bearer", "eyJ", "forged", "\\n", "\\r", "\n"] {
+        assert!(lines.iter().all(|line| !line.contains(leaked)), "leaked {leaked:?}: {lines:?}");
+    }
+}
+
+/// The screen or session a phone names is its own text: a view's lines carry only the source's kind.
+#[tokio::test]
+async fn a_phones_screen_and_session_ids_never_reach_the_daemon_log() {
+    const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9-s3cretToken";
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Arc::new(Desktop(Mutex::default()));
+    let service = service(&desktop, dir.path());
+    let stream = CoreRequest { params: json!({ "sessionId": TOKEN, "on": true, "request": { "maxWidth": 1170, "maxHeight": 2532 } }), ..stream_call(1, true) };
+    service.call(stream).await.unwrap();
+    let geometry = json!({ "generation": 1, "cssWidth": 1920, "cssHeight": 1080, "deviceScaleFactor": 1, "pixelWidth": 1920, "pixelHeight": 1080 });
+    let _ = service.notify(Method("host/browser/page"), json!({ "tabId": TOKEN, "documentId": "p1:1", "geometry": geometry }), ConnectionId(0));
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    let browser = json!({ "kind": "browser", "sessionId": TOKEN });
+    service.call(signal_call(1, json!({ "v": 1, "source": browser, "type": "ready", "receiveCodecs": ["video/VP8"] }))).await.unwrap();
+    let close = json!({ "v": 1, "source": browser, "connectionId": "connection-id-0001", "generation": 1, "type": "close", "reason": "ice-failed" });
+    service.call(signal_call(1, close)).await.unwrap();
+    for screen_id in [TOKEN, "0\n[mixdog] forged", "\u{1b}[2J\u{7}"] {
+        let ready = json!({ "v": 1, "source": { "kind": "screen", "screenId": screen_id }, "type": "ready", "receiveCodecs": ["video/VP8"] });
+        let _ = service.call(signal_call(1, ready)).await;
+    }
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert!(lines.iter().any(|line| line.starts_with("[mixdog-remote-webrtc] viewer-closed ") && line.contains("\"source\":\"browser\"")), "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line.starts_with("[mixdog-remote-webrtc] signal-refused ")).count(), 3, "{lines:?}");
+    for leaked in ["eyJ", "s3cret", "forged", "\\n", "\n", "\\u001b", "\u{1b}", "\\u0007", "\u{7}"] {
+        assert!(lines.iter().all(|line| !line.contains(leaked)), "leaked {leaked:?}: {lines:?}");
+    }
+}
+
+/// A screen a phone names that does not start (a display that is not there, the start's error quoting the id) is logged with
+/// neither the id nor the error's text.
+#[cfg(windows)]
+#[test]
+fn a_hostile_screen_id_that_fails_to_start_never_reaches_the_daemon_log() {
+    use crate::compose_screen::service::screen_log;
+    let hostile = "eyJhbGciOiJIUzI1NiJ9-s3cretToken\r\n[mixdog] forged \u{1b}[2J\u{7}";
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    for error in [format!("unknown display {hostile}"), format!("remote screen denied: {hostile}"), "remote screen denied: display-removed".to_owned()] {
+        screen_log(json!({ "type": "start-failed", "clientId": "7", "screenId": hostile, "error": error }));
+    }
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines.iter().all(|line| line.starts_with("[mixdog-remote-screen] start-failed ") && !line.contains("screenId")), "{lines:?}");
+    assert!(lines[0].contains("\"error\":\"other:"), "{lines:?}");
+    assert!(lines[1].contains("\"error\":\"denied:other\""), "{lines:?}");
+    assert!(lines[2].contains("\"error\":\"denied:display-removed\""), "{lines:?}");
+    for leaked in ["eyJ", "s3cret", "forged", "unknown display", "\\r", "\\n", "\r", "\n", "\\u001b", "\u{1b}", "\\u0007", "\u{7}"] {
+        assert!(lines.iter().all(|line| !line.contains(leaked)), "leaked {leaked:?}: {lines:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_relay_closing_ends_every_stream() {
     let dir = tempfile::tempdir().unwrap();

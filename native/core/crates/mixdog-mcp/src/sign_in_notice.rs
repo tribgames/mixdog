@@ -44,6 +44,14 @@ impl Authorizer for NoticingAuthorizer {
         self.inner.sign_in()
     }
 
+    fn secrets(&self) -> Vec<String> {
+        self.inner.secrets()
+    }
+
+    fn hold_secrets(&self) -> Option<crate::transport::SecretHold> {
+        self.inner.hold_secrets()
+    }
+
     async fn token(&self) -> Result<Option<String>, TransportError> {
         self.inner.token().await
     }

@@ -15,13 +15,29 @@ const COMPRESS_MIN_BYTES: usize = 512;
 pub const MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn pack_plaintext(body: &[u8], compress: bool) -> Result<Vec<u8>, E2eeError> {
+    pack_at(body, compress, Compression::default())
+}
+
+/// [`pack_plaintext`] at level 2, for the parts of a large message, often mostly base64 that only Huffman coding shrinks.
+/// Level 1 writes every block with deflate's fixed codes, 8 bits for each base64 character, so it shrinks base64 not at
+/// all; level 2 is the fastest that builds each block's own codes (tests/it/transport_binary_records.rs measures them).
+pub fn pack_plaintext_fast(body: &[u8], compress: bool) -> Result<Vec<u8>, E2eeError> {
+    pack_at(body, compress, Compression::new(2))
+}
+
+/// Whether packing a body of `len` bytes deflates it.
+pub fn deflates(len: usize, compress: bool) -> bool {
+    compress && len >= COMPRESS_MIN_BYTES
+}
+
+fn pack_at(body: &[u8], compress: bool, level: Compression) -> Result<Vec<u8>, E2eeError> {
     if body.len() > MAX_PLAINTEXT_BYTES {
         return Err(E2eeError::TooLarge);
     }
-    if !compress || body.len() < COMPRESS_MIN_BYTES {
+    if !deflates(body.len(), compress) {
         return Ok(body.to_vec());
     }
-    let mut encoder = DeflateEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
+    let mut encoder = DeflateEncoder::new(Vec::with_capacity(body.len() / 2), level);
     let deflated = encoder.write_all(body).and_then(|()| encoder.finish()).map_err(|_| E2eeError::Invalid("deflate failed"))?;
     if deflated.len() + 1 >= body.len() {
         return Ok(body.to_vec());

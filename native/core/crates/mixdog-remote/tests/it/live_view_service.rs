@@ -889,7 +889,7 @@ async fn a_viewer_that_leaves_closes_its_connection_stops_an_unwanted_source_and
 async fn a_peer_that_reports_a_failure_or_a_vanished_sender_sends_its_viewers_back_to_the_jpeg_view() {
     let (host, env) = host();
     host.signal("c1", &ready(&browser()), &[]).await.unwrap();
-    host.sender_event(SenderEvent::Failed { connection_id: CONN.to_owned(), reason: CloseReason::IceFailed });
+    host.sender_event(SenderEvent::Failed { connection_id: CONN.to_owned(), reason: CloseReason::IceFailed, detail: None });
     let signals = env.signals.lock().unwrap().clone();
     assert_eq!(signals.last().unwrap().1, desktop(json!({ "type": "close", "reason": "ice-failed" })));
 

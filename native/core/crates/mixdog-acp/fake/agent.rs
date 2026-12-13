@@ -339,6 +339,17 @@ impl Agent {
             answer(&id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        // A reply quoting the notice at its end, its usage streamed as an update and the prompt closed with no usage of
+        // its own.
+        if text.contains("FAKE_IMG_QUOTA_QUOTED") {
+            self.say("When the quota runs out the agent shows:\n\n");
+            for piece in QUOTA_PIECES {
+                self.say(piece);
+            }
+            self.update(json!({ "sessionUpdate": "usage_update", "used": 500, "size": 10000 }));
+            answer(&id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         // The notice held when the server cancels the prompt on its own, with no usage.
         if text.contains("FAKE_IMG_QUOTA_CANCELLED") {
             for piece in QUOTA_PIECES {
@@ -430,11 +441,11 @@ impl Agent {
         }
         self.session().prompted = true;
         // The official server's own `/usage` command: the account's quota as text, with no turn (`FAKE_AGENT_USAGE_TEXT`:
-        // what it says instead).
+        // what it says instead). It says nothing of the Gemini models its turns run, so a quota notice of a turn stands.
         if official() && text == "/usage" {
             log("usage prompt");
             let said = setting("FAKE_AGENT_USAGE_TEXT").unwrap_or_else(|| {
-                "### Session Usage\n- **Session total:** data not available yet\n\n### Quota Limits\n- **Gemini Models**\n  *(Models within this group: Gemini A)*\n  - **Weekly Limit Remaining:** 100% remaining (resets Dec 08, 2026, 15:10 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining (resets Dec 02, 2026, 01:58 UTC)\n- **Claude and GPT models**\n  *(Models within this group: Claude Opus 5.5)*\n  - **Weekly Limit Remaining:** 65% remaining (resets Dec 03, 2026, 09:34 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining".to_owned()
+                "### Session Usage\n- **Session total:** data not available yet\n\n### Quota Limits\n- **Claude and GPT models**\n  *(Models within this group: Claude Opus 5.5)*\n  - **Weekly Limit Remaining:** 65% remaining (resets Dec 03, 2026, 09:34 UTC)\n  - **Five Hour Limit Remaining:** 100% remaining".to_owned()
             });
             // In two chunks, as a server streams its answer.
             let (head, tail) = said.split_at(said.len() / 2);
@@ -1431,6 +1442,16 @@ impl Agent {
                     self.say(&QUOTA_PIECES.concat());
                 }
                 answer(&id, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A normal answer that quotes the quota notice at its end, its usage streamed as an update and the prompt
+            // closed with no usage of its own.
+            "quotanoticequotedstreamed" => {
+                self.say("When the quota runs out the agent shows:\n\n");
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                self.update(json!({ "sessionUpdate": "usage_update", "used": 500, "size": 10000 }));
+                answer(&id, json!({ "stopReason": "end_turn" }));
             }
             // A quota stop mid-turn while a call of the agent's own is still running: the call never reports its end.
             "quotanoticeopen" => {

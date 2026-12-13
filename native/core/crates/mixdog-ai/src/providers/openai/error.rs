@@ -99,7 +99,9 @@ pub(super) fn kind_from_code(code: &str) -> Option<ErrorKind> {
         | "not_found_error"
         | "model_not_found"
         | "model_not_supported"
-        | "unsupported_parameter" => ErrorKind::InvalidRequest,
+        | "unsupported_parameter"
+        // A persistent deadline that ran out is the request's end, never a failure to send again.
+        | "reasoning_deadline_exceeded" => ErrorKind::InvalidRequest,
         _ => return None,
     })
 }

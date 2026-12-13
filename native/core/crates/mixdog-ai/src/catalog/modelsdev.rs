@@ -5,25 +5,127 @@
 //! modalities, limits, rates and capabilities.
 
 use std::collections::BTreeMap;
+use std::hash::Hasher;
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
 
 use super::overlay::Overlay;
+use super::overlay::Reader;
+use super::overlay::put_u32;
 use super::record::MetadataSource;
 use super::record::ModelRecord;
 
-#[derive(Clone, Default, Debug)]
+#[derive(Default, Debug)]
 pub struct ModelsDev {
     /// Each provider's own package, the one fact its model rows do not carry; the models are read from `projected`.
     provider_npm: BTreeMap<ProviderId, Option<String>>,
     /// The overlay as the metadata lookup reads it (`model-catalog-projection.mjs`):
     /// the narrowed models.dev document, or the narrowed LiteLLM one for the
-    /// layer [`ModelsDev::parse_litellm`] builds, packed into one flat arena ([`Overlay`]).
-    projected: Overlay,
+    /// layer [`ModelsDev::parse_litellm`] builds, packed into one flat arena ([`Overlay`]). A parsed layer's rows are
+    /// replaced in place by the same rows packed ([`ModelsDev::pack`]), for every holder of the layer at once.
+    projected: ArcSwap<Overlay>,
     /// A digest of the projected document this layer was parsed from (0 for one built in a test): two fetches or disk reads
     /// of the same document have the same digest ([`ModelsDev::digest`]).
     digest: u64,
+}
+
+/// Which table a projection file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Litellm = 1,
+    ModelsDev = 2,
+}
+
+/// What a projection was made from, in three words. Of a cache file: its length and the first 128 bits of the SHA-256 of
+/// its content, taken from the very bytes the rows were parsed from or written as ([`Stamp::of_bytes`]), so a projection
+/// can name no other file's content. Of the running executable: its length, its modification time and a hash of its first
+/// and last [`STAMP_EDGE`] bytes ([`Stamp::build`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp([u64; 3]);
+
+const STAMP_EDGE: u64 = 4096;
+
+impl Stamp {
+    pub(crate) fn of_bytes(bytes: &[u8]) -> Self {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(bytes);
+        let word = |at: usize| u64::from_le_bytes(digest[at..at + 8].try_into().expect("eight bytes"));
+        Self([bytes.len() as u64, word(0), word(8)])
+    }
+
+    /// The running executable's: rows another build projected are not read, whatever rules that build had.
+    pub(crate) fn build<P: mixdog_fsio::ReadProof>(proof: &P) -> Option<Self> {
+        use std::io::Read;
+        use std::io::Seek;
+        let mut file = mixdog_fsio::File::open(proof, &std::env::current_exe().ok()?).ok()?;
+        let meta = file.metadata(proof).ok()?;
+        let modified_ns = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+        let len = meta.len();
+        let mut edge = vec![0; usize::try_from(STAMP_EDGE.min(len)).ok()?];
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        file.read_exact(&mut edge).ok()?;
+        hasher.write(&edge);
+        file.seek(std::io::SeekFrom::Start(len - edge.len() as u64)).ok()?;
+        file.read_exact(&mut edge).ok()?;
+        hasher.write(&edge);
+        Some(Self([len, modified_ns, hasher.finish()]))
+    }
+
+    fn words(self) -> [u64; 3] {
+        self.0
+    }
+
+    fn from_words(words: [u64; 3]) -> Self {
+        Self(words)
+    }
+
+    /// A stamp this one is not: another build's, or another content's.
+    #[cfg(test)]
+    pub(crate) fn other(self) -> Self {
+        let [len, a, b] = self.0;
+        Self([len, a, !b])
+    }
+}
+
+const PROJECTION_MAGIC: &[u8; 8] = b"MXCATPK1";
+const PROJECTION_FORMAT: u64 = 1;
+/// The header's words after the magic: the format, the kind, the digest, the fetch time, the source stamp's three words
+/// and the build stamp's, the lengths of the package, key, index, dictionary and frame sections, then the checksum of
+/// every other byte.
+const HEADER_WORDS: usize = 16;
+const SOURCE_AT: usize = 4;
+const BUILD_AT: usize = 7;
+const SECTIONS_AT: usize = 10;
+const HEADER: usize = PROJECTION_MAGIC.len() + HEADER_WORDS * 8;
+const CHECKSUM_AT: usize = HEADER - 8;
+
+fn header_word(header: &[u8], i: usize) -> u64 {
+    let at = PROJECTION_MAGIC.len() + i * 8;
+    u64::from_le_bytes(header[at..at + 8].try_into().expect("eight bytes"))
+}
+
+fn header_stamp(header: &[u8], at: usize) -> Stamp {
+    Stamp::from_words([header_word(header, at), header_word(header, at + 1), header_word(header, at + 2)])
+}
+
+fn checksum(header: &[u8], body: &[u8]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(&header[..CHECKSUM_AT]);
+    hasher.write(body);
+    hasher.finish()
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    put_u32(out, text.len() as u32);
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn read_str<'a>(reader: &mut Reader<'a>) -> Option<&'a str> {
+    let len = reader.u32()? as usize;
+    std::str::from_utf8(reader.take(len)?).ok()
 }
 
 fn strings(value: Option<&JsonValue>) -> Vec<String> {
@@ -32,7 +134,6 @@ fn strings(value: Option<&JsonValue>) -> Vec<String> {
 
 /// A deterministic digest of the projected content, identical between raw-body and cache-envelope parses.
 fn digest_of_layer(provider_npm: &BTreeMap<ProviderId, Option<String>>, projected: &Overlay) -> u64 {
-    use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hasher.write_usize(provider_npm.len());
     for (provider, npm) in provider_npm {
@@ -526,7 +627,7 @@ impl ModelsDev {
         }
         let projected = document.builder.finish_models_dev(providers);
         let digest = digest_of_layer(&provider_npm, &projected);
-        Self { provider_npm, projected, digest }
+        Self { provider_npm, projected: ArcSwap::from_pointee(projected), digest }
     }
 
     fn from_litellm_document(document: stream::LitellmDocument) -> Self {
@@ -534,7 +635,7 @@ impl ModelsDev {
         let projected = document.builder.finish_litellm(rows);
         let provider_npm = BTreeMap::new();
         let digest = digest_of_layer(&provider_npm, &projected);
-        Self { provider_npm, projected, digest }
+        Self { provider_npm, projected: ArcSwap::from_pointee(projected), digest }
     }
 
     /// `None` when `bytes` is not the models.dev document (an object of
@@ -578,8 +679,128 @@ impl ModelsDev {
     }
 
     /// The narrowed overlay document the metadata lookup reads.
-    pub fn projected(&self) -> &Overlay {
-        &self.projected
+    pub fn projected(&self) -> Arc<Overlay> {
+        self.projected.load_full()
+    }
+
+    /// Packs this layer's rows ([`Overlay::pack`]) and puts them in place of the parsed ones, for every holder of the layer:
+    /// each read sees either the parsed rows or the packed ones, which answer alike. `false` when the rows were packed
+    /// already or did not pack.
+    pub(crate) fn pack(&self) -> bool {
+        let Some(packed) = self.projected.load().pack() else { return false };
+        self.projected.store(Arc::new(packed));
+        true
+    }
+
+    /// This layer's projection file, made from the cache file content `source` stamps ([`Stamp::of_bytes`] of the bytes
+    /// this layer was parsed from), by the build `build` stamps: `None` while its rows are not packed.
+    pub(crate) fn projection(&self, kind: Kind, fetched_at: u64, source: Stamp, build: Stamp) -> Option<Vec<u8>> {
+        let overlay = self.projected.load();
+        let (keys, dictionary, frames) = overlay.packed_sections()?;
+        let mut packages = Vec::new();
+        put_u32(&mut packages, self.provider_npm.len() as u32);
+        for (provider, npm) in &self.provider_npm {
+            put_str(&mut packages, provider.as_str());
+            match npm {
+                Some(npm) => {
+                    packages.push(1);
+                    put_str(&mut packages, npm);
+                }
+                None => packages.push(0),
+            }
+        }
+        let mut index = Vec::new();
+        overlay.encode_index(&mut index);
+        let [source_0, source_1, source_2] = source.words();
+        let [build_0, build_1, build_2] = build.words();
+        let words = [
+            PROJECTION_FORMAT,
+            kind as u64,
+            self.digest,
+            fetched_at,
+            source_0,
+            source_1,
+            source_2,
+            build_0,
+            build_1,
+            build_2,
+            packages.len() as u64,
+            keys.len() as u64,
+            index.len() as u64,
+            dictionary.len() as u64,
+            frames.len() as u64,
+        ];
+        let mut out = Vec::with_capacity(HEADER + packages.len() + keys.len() + index.len() + dictionary.len() + frames.len());
+        out.extend_from_slice(PROJECTION_MAGIC);
+        for word in words {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&[0; 8]);
+        for section in [&packages[..], keys.as_bytes(), &index[..], dictionary, frames] {
+            out.extend_from_slice(section);
+        }
+        let sum = checksum(&out[..HEADER], &out[HEADER..]);
+        out[CHECKSUM_AT..HEADER].copy_from_slice(&sum.to_le_bytes());
+        Some(out)
+    }
+
+    /// The layer a projection file holds, with its fetch time: `None` unless the file is whole (its checksum agrees and its
+    /// sections fill it exactly), holds `kind`, and was made from the cache file content `source` stamps (the file as it reads
+    /// now) by the build `build` stamps. Nothing is parsed: the rows stay packed.
+    pub(crate) fn from_projection(bytes: &[u8], kind: Kind, source: Stamp, build: Stamp) -> Option<(Self, u64)> {
+        let header = bytes.get(..HEADER)?;
+        if &header[..PROJECTION_MAGIC.len()] != PROJECTION_MAGIC {
+            return None;
+        }
+        let word = |i: usize| header_word(header, i);
+        if word(0) != PROJECTION_FORMAT || word(1) != kind as u64 || header_stamp(header, SOURCE_AT) != source || header_stamp(header, BUILD_AT) != build {
+            return None;
+        }
+        let body = &bytes[HEADER..];
+        if checksum(header, body) != word(HEADER_WORDS - 1) {
+            return None;
+        }
+        let mut sections = Reader(body);
+        let mut section = |i: usize| sections.take(usize::try_from(word(SECTIONS_AT + i)).ok()?);
+        let (packages, keys, index, dictionary, frames) = (section(0)?, section(1)?, section(2)?, section(3)?, section(4)?);
+        if !sections.0.is_empty() {
+            return None;
+        }
+        let mut reader = Reader(packages);
+        let mut provider_npm = BTreeMap::new();
+        for _ in 0..reader.u32()? {
+            let provider = ProviderId::from(read_str(&mut reader)?);
+            let npm = match reader.take(1)?[0] {
+                0 => None,
+                _ => Some(read_str(&mut reader)?.to_owned()),
+            };
+            provider_npm.insert(provider, npm);
+        }
+        if !reader.0.is_empty() {
+            return None;
+        }
+        let keys = std::str::from_utf8(keys).ok()?.into();
+        let overlay = Overlay::from_sections(keys, index, dictionary.into(), frames.into())?;
+        Some((Self { provider_npm, projected: ArcSwap::from_pointee(overlay), digest: word(2) }, word(3)))
+    }
+
+    /// A projection file restamped as made from `source` by `build`, its checksum made again: a file another build left.
+    #[cfg(test)]
+    pub(crate) fn restamp(bytes: &mut [u8], source: Stamp, build: Stamp) {
+        for (at, stamp) in [(SOURCE_AT, source), (BUILD_AT, build)] {
+            for (i, word) in stamp.words().into_iter().enumerate() {
+                let at = PROJECTION_MAGIC.len() + (at + i) * 8;
+                bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let sum = checksum(&bytes[..HEADER], &bytes[HEADER..]);
+        bytes[CHECKSUM_AT..HEADER].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// The stamps a projection file states: of the cache file it was made from, and of the build that made it.
+    #[cfg(test)]
+    pub(crate) fn stamps(bytes: &[u8]) -> (Stamp, Stamp) {
+        (header_stamp(bytes, SOURCE_AT), header_stamp(bytes, BUILD_AT))
     }
 
     /// The package the document states for `provider` itself, when it states one.
@@ -595,7 +816,7 @@ impl ModelsDev {
     }
 
     fn row_of(&self, provider: &ProviderId, id: &str) -> Option<ModelRecord> {
-        let row = self.projected.model(provider.as_str(), id)?;
+        let row = self.projected.load().model(provider.as_str(), id)?;
         let mut record = ModelRecord::new(provider.clone(), id);
         record.source = MetadataSource::ModelsDev;
         record.family = row.get("family").and_then(JsonValue::as_str).map(str::to_owned);

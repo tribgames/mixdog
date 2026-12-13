@@ -71,7 +71,7 @@ fn continue_case(want_error: bool) -> Value {
             "live": { "effortAuto": true, "effort": null, "fast": false, "model": "gpt-5", "modelParameters": {}, "preset": null, "provider": "anthropic-oauth" },
             "meta": { "contextWindow": 128000, "id": "x", "maxContextWindow": 200000, "name": "Model X", "provider": "y", "serviceTiers": ["ultrafast"], "supportsFastMode": false },
             "request": { "effort": "bogus", "fast": false, "model": "o3", "provider": " openai " },
-            "error": "effort must be one of auto, none, minimal, low, medium, high, xhigh, max, ultra"
+            "error": "effort must be one of auto, none, minimal, low, medium, high, xhigh, max, ultra, persistent"
         })
     } else {
         json!({

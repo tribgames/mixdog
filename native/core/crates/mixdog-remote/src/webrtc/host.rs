@@ -141,9 +141,12 @@ pub enum SenderEvent {
         connection_id: String,
         certificate: Option<Value>,
     },
+    /// The connection failed; `detail` is this PC's account of why its side could not start, never the peer connection's own
+    /// fault text (that can quote the phone's SDP).
     Failed {
         connection_id: String,
         reason: CloseReason,
+        detail: Option<String>,
     },
     Channel {
         connection_id: String,
@@ -867,7 +870,11 @@ impl LiveHost {
                 self.frame_done(&source_key, frame_id, ok);
                 return;
             }
-            SenderEvent::Failed { connection_id, reason } => routed(&connection_id).map(|e| (e.clone(), e.viewer.sender_failed(&connection_id, reason))),
+            SenderEvent::Failed { connection_id, reason, detail } => routed(&connection_id).map(|e| {
+                self.shared.env.report("peer-failed", json!({ "source": e.source_key, "reason": reason.wire_name(), "detail": detail }));
+                let result = e.viewer.sender_failed(&connection_id, reason);
+                (e, result)
+            }),
             SenderEvent::Channel { connection_id, text, received_at } => {
                 routed(&connection_id).map(|e| (e.clone(), e.viewer.channel(&connection_id, &text, received_at)))
             }

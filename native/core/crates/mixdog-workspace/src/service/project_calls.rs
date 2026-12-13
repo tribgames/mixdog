@@ -190,7 +190,12 @@ impl WorkspaceService {
         let params = &req.params;
         let cancel = req.ctx.cancel.clone();
         let value = |v: Value| Ok(Reply::Value(v));
-        let mode = s(params, "mode")?;
+        // 1.5.5 clients send the former names of `definition` and `outline`.
+        let mode = match s(params, "mode")? {
+            "find_symbol" => "definition",
+            "symbols" => "outline",
+            mode => mode,
+        };
         let query = s(params, "query")?.trim();
         // Node's `codeGraphQueryIn`: the same checks, arguments and text.
         let outline = mode == "outline";

@@ -50,8 +50,9 @@ impl RawKey {
     fn new(body: &str, flags: &str) -> Self {
         Self {
             // `:(?!:)` leaves path separators (`auth::refresh`) intact while keeping `=`, `==`, `===`, and single `:` redacting.
-            from_start: JsRegex::new_static(&format!(r#"((?:^|[\s,{{(?&])["']?{body}["']?\s*(?::(?!:)|=)\s*)"#), flags),
-            after: JsRegex::new_static(&format!(r#"((?:[\s,{{(?&])["']?{body}["']?\s*(?::(?!:)|=)\s*)"#), flags),
+            // A PowerShell environment assignment (`$env:API_TOKEN = …`) opens its key after the drive-like `$env:`.
+            from_start: JsRegex::new_static(&format!(r#"((?:^|[\s,{{(?&]|\$[Ee][Nn][Vv]:)["']?{body}["']?\s*(?::(?!:)|=)\s*)"#), flags),
+            after: JsRegex::new_static(&format!(r#"((?:[\s,{{(?&]|\$[Ee][Nn][Vv]:)["']?{body}["']?\s*(?::(?!:)|=)\s*)"#), flags),
         }
     }
 
@@ -311,6 +312,18 @@ pub(super) fn redact_arguments(arguments: &JsonValue) -> Option<JsonValue> {
             redact_value(&mut copy, "").then_some(copy)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_raw_secret_string;
+
+    #[test]
+    fn a_powershell_environment_assignment_of_a_secret_is_masked() {
+        assert_eq!(redact_raw_secret_string(r#"$env:GITHUB_TOKEN="gh-value-1"; npm publish"#), "$env:GITHUB_TOKEN=[redacted]; npm publish");
+        assert_eq!(redact_raw_secret_string("$Env:API_KEY = abc123 ; deploy"), "$Env:API_KEY = [redacted] ; deploy");
+        assert_eq!(redact_raw_secret_string(r#"$env:PATH = "C:\bin""#), r#"$env:PATH = "C:\bin""#, "a variable that names no secret stays");
     }
 }
 

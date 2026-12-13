@@ -801,7 +801,7 @@ impl PromptSources for RealSources<'_> {
     }
     fn git_line(&self, cwd: Option<&str>) -> String {
         if !self.git_present() {
-            return "- Git startup state: git is not installed here; git tool calls fail until something installs it.".to_owned();
+            return "- Git startup state: git is not installed here; git commands fail until something installs it.".to_owned();
         }
         let shown = shown_cwd(cwd);
         let Some((root, git_dir)) = self.files.repository_root(&shown) else {

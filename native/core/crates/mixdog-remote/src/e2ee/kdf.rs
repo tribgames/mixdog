@@ -78,6 +78,26 @@ pub(crate) fn verify_hello_proof(
     mac.verify_slice(&unb64(proof).map_err(|_| E2eeError::Auth)?).map_err(|_| E2eeError::Auth)
 }
 
+/// What a phone's device key signs: the hello's own ids and the transcript, under a purpose of its own.
+pub(crate) fn device_payload(challenge: &str, server_public: &str, client_public: &str, transcript: &str) -> Vec<u8> {
+    format!("{CONTEXT}\0device\0{challenge}\0{server_public}\0{client_public}\0{transcript}").into_bytes()
+}
+
+/// The base64url P1363 signature (`r||s`, as WebCrypto makes it) of `payload` by a device key.
+pub(crate) fn device_signature(key: &SecretKey, payload: &[u8]) -> String {
+    use p256::ecdsa::signature::Signer;
+    let signature: p256::ecdsa::Signature = p256::ecdsa::SigningKey::from(key).sign(payload);
+    b64(&signature.to_bytes())
+}
+
+/// Whether `signature` is the device key `public`'s signature of `payload`.
+pub(crate) fn verify_device_signature(public: &str, signature: &str, payload: &[u8]) -> Result<(), E2eeError> {
+    use p256::ecdsa::signature::Verifier;
+    let key = p256::ecdsa::VerifyingKey::from(parse_public_key(public).map_err(|_| E2eeError::Auth)?);
+    let signature = p256::ecdsa::Signature::from_slice(&unb64(signature).map_err(|_| E2eeError::Auth)?).map_err(|_| E2eeError::Auth)?;
+    key.verify(payload, &signature).map_err(|_| E2eeError::Auth)
+}
+
 /// Stable JSON: object keys sorted, as the TS side's `canonicalJson`.
 pub(crate) fn canonical_json(value: &Value, out: &mut String) {
     match value {
@@ -109,11 +129,12 @@ pub(crate) fn canonical_json(value: &Value, out: &mut String) {
     }
 }
 
-/// SHA-256 over the challenge as offered and the hello as sent, without its proof.
+/// SHA-256 over the challenge as offered and the hello as sent, without its proof and device signature (both made over it).
 pub(crate) fn handshake_transcript(challenge: &Value, hello: &Value) -> String {
     let mut unsigned = hello.clone();
     if let Some(map) = unsigned.as_object_mut() {
         map.shift_remove("proof");
+        map.shift_remove("deviceSignature");
     }
     let mut text = format!("{CONTEXT}\0transcript\0");
     canonical_json(challenge, &mut text);

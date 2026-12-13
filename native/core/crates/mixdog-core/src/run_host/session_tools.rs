@@ -26,7 +26,7 @@ use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit
 type Tools = Vec<Arc<dyn Tool>>;
 
 /// `BUILTIN_TOOLS` in definition order.
-const BUILTIN: [&str; 10] = ["read", "edit", "shell", "git", "github", "task", "grep", "glob", "find", "list"];
+const BUILTIN: [&str; 8] = ["read", "edit", "shell", "task", "grep", "glob", "find", "list"];
 const PATCH: &str = "apply_patch";
 const CODE_GRAPH: &str = "code_graph";
 /// `FILESYSTEM_TOOL_NAMES`.
@@ -115,6 +115,7 @@ const STANDALONE_ORDER: &[&str] = &[
     "media",
     "tidy",
     "visualize",
+    "worktree",
     "explore",
     "setup",
     "ask_user",
@@ -176,7 +177,11 @@ pub fn resolve(pool: &[Arc<dyn Tool>], mcp: Tools, request: &Resolve<'_>) -> Too
                     "tools:filesystem" => chosen.extend(by_names(&FILESYSTEM)),
                     "tools:readonly" => chosen.extend(readonly.iter().cloned()),
                     "tools:shell" | "tools:analysis" => chosen.extend(by_names(&["shell", "task"])),
-                    "tools:git" => chosen.extend(by_names(&["git", "shell", "task"])),
+                    // Git runs in the shell; the managed worktrees are the deferred `worktree` tool's.
+                    "tools:git" => {
+                        chosen.extend(by_names(&["shell", "task"]));
+                        chosen.extend(merged.iter().filter(|t| name(t) == mixdog_tools::git::WORKTREE_TOOL).cloned());
+                    }
                     "tools:mcp" => chosen.extend(merged.iter().cloned()),
                     // Name-pattern match: `recall` is reached through `tools:mcp` only.
                     "tools:websearch" => chosen.extend(merged.iter().filter(|t| SEARCH.is_match(name(t))).cloned()),
@@ -237,6 +242,10 @@ impl Tool for EditDialect {
 
     fn outbound_kind(&self, args: &Value) -> Option<ActionKind> {
         self.inner.outbound_kind(args)
+    }
+
+    fn bot_outbound_kind(&self, args: &Value) -> Option<ActionKind> {
+        self.inner.bot_outbound_kind(args)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
@@ -540,6 +549,10 @@ impl Tool for Retained {
         self.handler.as_ref().and_then(|tool| tool.outbound_kind(args))
     }
 
+    fn bot_outbound_kind(&self, args: &Value) -> Option<ActionKind> {
+        self.handler.as_ref().and_then(|tool| tool.bot_outbound_kind(args))
+    }
+
     fn runnable(&self) -> bool {
         self.handler.as_ref().is_some_and(|tool| tool.runnable())
     }
@@ -614,8 +627,8 @@ mod tests {
     }
 
     fn stub(name: &str) -> Arc<dyn Tool> {
-        // `git` and `task` have the definition delegated agents are sent, as the real ones do.
-        if matches!(name, "git" | "task") { Arc::new(Agented(spec_of(name))) } else { Arc::new(Stub(spec_of(name))) }
+        // `worktree` and `task` have the definition delegated agents are sent, as the real ones do.
+        if matches!(name, "worktree" | "task") { Arc::new(Agented(spec_of(name))) } else { Arc::new(Stub(spec_of(name))) }
     }
 
     fn names(tools: &[Arc<dyn Tool>]) -> Vec<String> {
@@ -675,6 +688,24 @@ mod tests {
             let request = Resolve { tool_spec: spec.as_ref(), model: "", skills_listed: false, agent_owned: false, schema_allowed: None, disallowed: &[] };
             assert!(!names(&resolve(&pool, Vec::new(), &request)).contains(&"local_fetch".to_owned()), "{spec:?}");
         }
+    }
+
+    /// `tools:git` is Git's bundle now that Git runs in the shell: the shell, its jobs and the deferred `worktree` tool, and
+    /// nothing of another bundle; an agent-owned session resolves `worktree` too (its definition is the agent's).
+    #[test]
+    fn the_git_bundle_is_the_shell_and_the_worktree_tool() {
+        let pool = vec![stub("read"), stub("shell"), stub("task"), stub("github"), stub("worktree"), stub("memory")];
+        for agent_owned in [false, true] {
+            let spec = json!(["tools:git"]);
+            let request = Resolve { tool_spec: Some(&spec), model: "", skills_listed: false, agent_owned, schema_allowed: None, disallowed: &[] };
+            let mut resolved = names(&resolve(&pool, Vec::new(), &request));
+            resolved.sort();
+            assert_eq!(resolved, ["shell", "task", "worktree"], "agent_owned: {agent_owned}");
+            let full = Resolve { tool_spec: None, ..request };
+            assert!(names(&resolve(&pool, Vec::new(), &full)).contains(&"worktree".to_owned()), "agent_owned: {agent_owned}");
+        }
+        assert!(internal_tools(&pool).iter().any(|tool| name(tool) == "worktree"), "worktree is a standalone tool, deferred like the others");
+        assert!(!is_builtin("worktree") && !is_builtin("git"));
     }
 
     /// `readOnlyFilesystemTools()` holds `code_graph` (`tool-resolution.mjs:96`), but only of a pool it is registered in: the explorer host keeps one snapshot at `bind`,

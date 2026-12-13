@@ -15,6 +15,7 @@
 use mixdog_core_api::work_provenance::Holding;
 use mixdog_core_api::work_provenance::WorkKind;
 use mixdog_core_api::work_provenance::WorkState;
+use mixdog_protocol::ThreadItem;
 use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::HeaderChange;
 use serde_json::Map;
@@ -31,6 +32,9 @@ pub(crate) const BACKGROUND_REMAINING: &str = "backgroundRemaining";
 pub(crate) const HEADER_KEY: &str = "turnLoop";
 /// The kind of the row that closes a loop between turns.
 pub(crate) const LOOP_DONE: &str = "loopdone";
+/// The key of the row that closes a loop for the turn that opened it: with the loop's start, it names the loop the row closed. A
+/// row stored before it was recorded names the loop by its start alone.
+pub(crate) const LOOP_TURN: &str = "loopTurnId";
 /// The runtime stage of a worker waiting for execution capacity: its agent shows as queued.
 const CAPACITY_WAIT: &str = "resource_wait";
 
@@ -54,6 +58,22 @@ impl OpenLoop {
     /// Something of the loop ended at `at`: one of its turns, or work it waited on.
     pub(crate) fn ended(&mut self, at: i64) {
         self.settled_at = self.settled_at.max(at);
+    }
+}
+
+/// The closing a loop is owed until a row carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Closing {
+    /// The turn whose end closed it opened it too: that end shows the closing, else none does.
+    pub opener: bool,
+    pub turn: String,
+    pub started_at: i64,
+    pub settled_at: i64,
+}
+
+impl Closing {
+    pub(crate) fn of(closed: OpenLoop, opener: bool) -> Self {
+        Self { opener, turn: closed.turn, started_at: closed.started_at, settled_at: closed.settled_at }
     }
 }
 
@@ -94,8 +114,8 @@ pub(crate) fn stamp(row: &mut Map<String, Value>, end: LoopEnd) {
 }
 
 /// The row `id` that closes a loop between turns.
-pub(crate) fn done_row(id: &str, started_at: i64, settled_at: i64) -> Value {
-    json!({ "kind": LOOP_DONE, "id": id, LOOP_STARTED_AT: started_at, LOOP_SETTLED_AT: settled_at })
+pub(crate) fn done_row(id: &str, closing: &Closing) -> Value {
+    json!({ "kind": LOOP_DONE, "id": id, LOOP_STARTED_AT: closing.started_at, LOOP_SETTLED_AT: closing.settled_at, LOOP_TURN: closing.turn })
 }
 
 /// The loop the header keeps open.
@@ -106,6 +126,23 @@ pub(crate) fn stored(header: &Header) -> Option<OpenLoop> {
     let settled_at = stored.get("settledAt").and_then(Value::as_i64).unwrap_or(started_at);
     let work = stored.get("work").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     Some(OpenLoop { turn, started_at, settled_at, work })
+}
+
+/// The loop the header keeps open, unless `rows` hold the row that closed it (an end carrying its settlement, or a [`LOOP_DONE`]
+/// row): the store keeps a prefix of a batch a kill cut, so that row can be stored while the header's letting go of the loop,
+/// written after it, is not.
+pub(crate) fn kept<'a>(header: &Header, rows: impl IntoIterator<Item = &'a ThreadItem>) -> Option<OpenLoop> {
+    let open = stored(header)?;
+    let names = |ext: &Map<String, Value>| {
+        ext.get(LOOP_STARTED_AT).and_then(Value::as_i64) == Some(open.started_at)
+            && ext.get(LOOP_TURN).is_none_or(|turn| turn.as_str() == Some(open.turn.as_str()))
+    };
+    let closed = |item: &ThreadItem| match item {
+        ThreadItem::StatusRow { kind, meta, .. } => kind == LOOP_DONE && names(&meta.ext),
+        ThreadItem::TurnEnd { meta, .. } => meta.ext.contains_key(LOOP_SETTLED_AT) && names(&meta.ext),
+        _ => false,
+    };
+    (!rows.into_iter().any(closed)).then_some(open)
 }
 
 /// The header change that keeps `open` for a reload, or drops a kept loop once none is open; `None` when the header says so.
@@ -184,9 +221,52 @@ mod tests {
 
     #[test]
     fn the_row_that_closes_a_loop_between_turns_reads_back_as_a_status_row() {
-        let ThreadItem::StatusRow { kind, meta, .. } = item(done_row("d1", 1000, 7000)) else { panic!("a status row") };
+        let closing = Closing { opener: false, turn: "t0".into(), started_at: 1000, settled_at: 7000 };
+        let ThreadItem::StatusRow { kind, meta, .. } = item(done_row("d1", &closing)) else { panic!("a status row") };
         assert_eq!(kind, LOOP_DONE);
-        assert_eq!((meta.ext.get(LOOP_STARTED_AT), meta.ext.get(LOOP_SETTLED_AT)), (Some(&json!(1000)), Some(&json!(7000))));
+        assert_eq!(
+            (meta.ext.get(LOOP_STARTED_AT), meta.ext.get(LOOP_SETTLED_AT), meta.ext.get(LOOP_TURN)),
+            (Some(&json!(1000)), Some(&json!(7000)), Some(&json!("t0")))
+        );
+    }
+
+    /// A header still keeping a loop whose closing row is stored (a kill cut the batch between the two) keeps none; a closing row
+    /// of another loop, even one that started at the same moment, leaves it kept.
+    #[test]
+    fn a_loop_whose_closing_row_is_stored_is_not_kept() {
+        let open = OpenLoop::opened("t1", 1000);
+        let header = header_change(&Header::new(), Some(&open)).expect("kept").set;
+        let closed = |turn: &str| item(done_row("d1", &Closing { opener: false, turn: turn.into(), started_at: 1000, settled_at: 3000 }));
+        assert_eq!(kept(&header, &[closed("t0")]), Some(open.clone()));
+        assert_eq!(kept(&header, std::iter::empty()), Some(open));
+        assert_eq!(kept(&header, &[closed("t0"), closed("t1")]), None);
+    }
+
+    /// An end that settled the header's loop is its closing too (a kill cut the batch between the end and the header's letting go of
+    /// it): the loop is not kept. An end that left its loop open, or settled another, leaves it kept; an end or a closing row
+    /// stored before the opener was recorded names the loop by its start.
+    #[test]
+    fn a_loop_whose_settling_end_is_stored_is_not_kept() {
+        let open = OpenLoop::opened("t1", 1000);
+        let header = header_change(&Header::new(), Some(&open)).expect("kept").set;
+        let end = |started_at: i64, settled_at: Option<i64>, turn: Option<&str>| {
+            let mut row = Map::new();
+            for (key, value) in [("kind", json!("turndone")), ("id", json!("e1")), ("status", json!("done")), ("elapsedMs", json!(300))] {
+                row.insert(key.into(), value);
+            }
+            stamp(&mut row, LoopEnd { started_at, settled_at });
+            if let Some(turn) = turn {
+                row.insert(LOOP_TURN.into(), json!(turn));
+            }
+            item(Value::Object(row))
+        };
+        assert_eq!(kept(&header, &[end(1000, None, None)]), Some(open.clone()), "the loop stayed open after it");
+        assert_eq!(kept(&header, &[end(1000, Some(4000), Some("t0"))]), Some(open.clone()), "another loop's opener");
+        assert_eq!(kept(&header, &[end(900, Some(4000), None)]), Some(open.clone()), "another loop's start");
+        assert_eq!(kept(&header, &[end(1000, Some(4000), Some("t1"))]), None);
+        assert_eq!(kept(&header, &[end(1000, Some(4000), None)]), None);
+        let legacy = json!({ "kind": LOOP_DONE, "id": "d1", LOOP_STARTED_AT: 1000, LOOP_SETTLED_AT: 4000 });
+        assert_eq!(kept(&header, &[item(legacy)]), None);
     }
 
     #[test]

@@ -1734,6 +1734,13 @@ impl SessionHandle {
         let Some((stored, previous)) = self.stored_rewind(params.item_id.as_str(), &req.ctx.cancel).await? else {
             return Err(CoreError::ItemNotFound { thread_id: self.id.clone(), item_id: params.item_id });
         };
+        // An open loop goes with the rewind when it removes the turn that opened it, however old that turn: the turns it
+        // removes are read from the stored history, not only from the rows in view. So do the user's invocations of skills
+        // reserved for them made in those turns, and the cards of work those turns launched.
+        let wanted = [super::turn_loop::HEADER_KEY, super::skill_grants::USER_INVOKED_KEY, super::owner_opens::VISUAL_OPENS_KEY]
+            .iter()
+            .any(|key| self.cell.header.load().contains_key(*key));
+        let turns = if wanted { self.rewound_turns(&stored, &req.ctx.cancel).await? } else { Vec::new() };
         // The actor refuses a target read at another revision than the one the history stands at.
         req.params["target"] = json!({
             "revision": stored.rev,
@@ -1742,6 +1749,7 @@ impl SessionHandle {
             "removed": stored.cut.removed,
             "messages": stored.cut.messages,
             "previous": previous,
+            "turns": turns,
         });
         let preview = RewindPreview { revision, item: mixdog_core_api::ids::ItemId::from(stored.target.iid), text: stored.target.text };
         // Nothing is committed yet: a cancelled request leaves the restore's reads where they wait.

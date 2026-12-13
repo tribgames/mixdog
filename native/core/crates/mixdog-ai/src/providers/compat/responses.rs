@@ -215,7 +215,7 @@ impl CompatResponsesCodec {
             && let Some(effort) = self.wire_effort(request, info)
         {
             let requested = mixdog_js::js_trim(request.options.effort.as_deref().unwrap_or_default()).to_lowercase();
-            profile.reasoning = Some(ReasoningSpec { summary: false, default_effort: None, effort_aliases: vec![(requested, effort)] });
+            profile.reasoning = Some(ReasoningSpec { summary: false, default_effort: None, effort_aliases: vec![(requested, effort)], persistent: false });
         }
         profile
     }

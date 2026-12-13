@@ -1119,7 +1119,9 @@ impl Run {
                     record_in_flight_id_rename(&mut in_flight_starts, from, to);
                 }
                 StreamEvent::ToolCallArgsDelta { id, delta } => {
-                    record_in_flight_args_delta(&mut in_flight_starts, id, delta);
+                    if let Some((call_id, preview)) = record_in_flight_args_delta(&mut in_flight_starts, id, delta) {
+                        self.emit(RunEvent::ToolCallArgsPreview { id: call_id, preview });
+                    }
                 }
                 _ => {}
             }
@@ -1859,6 +1861,8 @@ struct InFlightToolStart {
     name: String,
     compat_synthesized: bool,
     raw_args: String,
+    /// What the call's row shows of its arguments while they stream; none for a tool with no known subject.
+    preview: Option<crate::tool_args_preview::ArgsPreview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1907,14 +1911,17 @@ fn record_in_flight_id_rename(in_flight: &mut [InFlightToolStart], from: &str, t
     }
 }
 
-/// Tracks streamed argument fragments against their exact in-flight start id without heuristic guessing.
-fn record_in_flight_args_delta(in_flight: &mut [InFlightToolStart], id: &str, delta: &str) {
+/// Tracks streamed argument fragments against their exact in-flight start id without heuristic guessing; the id of the
+/// provisional call the fragment belongs to, as its start was observed, with the preview of its arguments when the
+/// fragment changed it. A preview that can no longer change reads no fragment.
+fn record_in_flight_args_delta(in_flight: &mut [InFlightToolStart], id: &str, delta: &str) -> Option<(String, serde_json::Value)> {
     if id.is_empty() {
-        return;
+        return None;
     }
-    if let Some(entry) = in_flight.iter_mut().find(|entry| entry.raw_id == id || entry.renamed_raw_id.as_deref() == Some(id)) {
-        entry.raw_args.push_str(delta);
-    }
+    let entry = in_flight.iter_mut().find(|entry| entry.raw_id == id || entry.renamed_raw_id.as_deref() == Some(id))?;
+    entry.raw_args.push_str(delta);
+    let preview = entry.preview.as_mut().filter(|preview| !preview.settled())?.feed(delta)?;
+    Some((entry.resolved_id.clone(), preview))
 }
 
 /// Builds a provisional `ToolCall` for `StreamEvent::ToolCallStart`,
@@ -1942,6 +1949,7 @@ fn provisional_tool_call(
         name: name.to_owned(),
         compat_synthesized: is_compat_synthesized_id(id),
         raw_args: String::new(),
+        preview: crate::tool_args_preview::ArgsPreview::new(name),
     });
     Some(provisional)
 }
@@ -2852,6 +2860,65 @@ mod provisional_tool_call_tests {
         );
         let assistant_call_ids: Vec<String> = committed.iter().flat_map(|msg| msg.tool_calls().iter().map(|c| c.id.clone())).collect();
         assert_eq!(assistant_call_ids, vec!["call_a".to_owned()], "only completed call A commits; unfinished call B is omitted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_streamed_call_raises_its_subject_preview_bounded_by_the_preview_not_the_arguments() {
+        let body = format!("\"content\":\"{}\"}}", "x".repeat(4096));
+        let mut attempt_1 = vec![
+            StreamEvent::ToolCallStart { id: "call_a".into(), name: "write".into() },
+            StreamEvent::ToolCallArgsDelta { id: "call_a".into(), delta: "{\"file_".into() },
+            StreamEvent::ToolCallArgsDelta { id: "call_unknown".into(), delta: "{}".into() },
+            StreamEvent::ToolCallArgsDelta { id: "call_a".into(), delta: "path\":\"a.rs\",".into() },
+        ];
+        // The body after the subject, a fragment at a time, as a large write streams.
+        attempt_1.extend(
+            body.as_bytes().chunks(16).map(|chunk| StreamEvent::ToolCallArgsDelta { id: "call_a".into(), delta: String::from_utf8(chunk.to_vec()).unwrap() }),
+        );
+        attempt_1.extend([
+            StreamEvent::ToolCallStart { id: "call_b".into(), name: "deploy".into() },
+            StreamEvent::ToolCallArgsDelta { id: "call_b".into(), delta: "{\"token\":\"s3cr3t\"}".into() },
+            StreamEvent::ToolCallDone(ToolCall {
+                id: "call_a".into(),
+                name: "write".into(),
+                arguments: json!({ "file_path": "a.rs", "content": "x".repeat(4096) }),
+                native_type: None,
+            }),
+            StreamEvent::ToolCallDone(ToolCall { id: "call_b".into(), name: "deploy".into(), arguments: json!({ "token": "s3cr3t" }), native_type: None }),
+            StreamEvent::ToolCallArgsDelta { id: "call_a".into(), delta: "late".into() },
+            StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+        ]);
+        let (events, committed) = run_scripted_attempts(vec![
+            attempt_1,
+            vec![StreamEvent::TextDelta("done".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
+        ])
+        .await;
+
+        let start = events
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolCallObserved { call, provisional: true, .. } => Some(call.id.clone()),
+                _ => None,
+            })
+            .expect("provisional start");
+        let previews: Vec<(String, serde_json::Value)> = events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolCallArgsPreview { id, preview } => Some((id.clone(), preview.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            previews,
+            vec![(start, json!({ "file_path": "a.rs" }))],
+            "the started call's subject once, under its provisional id: nothing of its body, of a tool with no known subject, or after it completed"
+        );
+        let arguments: Vec<serde_json::Value> = committed.iter().flat_map(|msg| msg.tool_calls().iter().map(|c| c.arguments.clone())).collect();
+        assert_eq!(
+            arguments,
+            vec![json!({ "file_path": "a.rs", "content": "x".repeat(4096) }), json!({ "token": "s3cr3t" })],
+            "the committed calls carry the completed arguments"
+        );
     }
 
     async fn run_scripted_attempts(attempts: Vec<Vec<StreamEvent>>) -> (Vec<RunEvent>, Vec<AgentMessage>) {

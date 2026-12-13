@@ -475,6 +475,46 @@ async fn a_queued_message_taken_back_and_sent_again_is_told_its_missing_original
     assert_eq!(missing_marks(&handle), [2], "one note, on the message that ran, of both images that lost theirs");
 }
 
+/// A queued message sent as [b.png/X (id 2), b.png/Y (id 3), a.png/X (id 1)], two of them the same bytes, taken back: each
+/// image keeps the entry it was sent as and comes back to the composer in the place it was sent at. The paste id each part
+/// was sent with is what ties them; the queue keeps it through the typed submission.
+#[tokio::test(start_paused = true)]
+async fn a_queued_message_taken_back_gives_each_image_its_sent_place_though_two_hold_the_same_bytes() {
+    let (_rig, deps, gate, _seen) = queue_rig();
+    let directory = super::SessionDirectory::new(deps);
+    let handle = super::tests::start_thread(&directory).await;
+    use base64::Engine as _;
+    let png = |seed: u8| {
+        let data = (0..16 * 16).flat_map(|i| [(i as u8).wrapping_add(seed), ((i * 3) as u8).wrapping_add(seed), 90]).collect();
+        let raster = mixdog_imaging::decode::Raster { width: 16, height: 16, has_alpha: false, data };
+        base64::engine::general_purpose::STANDARD.encode(mixdog_imaging::encode::encode_in_format(&raster, mixdog_imaging::Format::Png).expect("png"))
+    };
+    let (x, y) = (png(1), png(2));
+    use mixdog_core_api::ThreadHandle as _;
+    assert_eq!(super::tests::turn(&handle, "first", "op-first").await["kind"], "started");
+    let part = |data: &str, paste: u64| json!({ "type": "image", "data": data, "mimeType": "image/png", "pasteId": paste });
+    let entry = |id: u64, name: &str| json!({ "id": id, "type": "image", "mediaType": "image/png", "sizeBytes": 7, "filename": name });
+    let params = json!({
+        "threadId": handle.id, "opId": "op-look",
+        "input": {
+            "prompt": [{ "type": "text", "text": "look" }, part(&x, 2), part(&y, 3), part(&x, 1)],
+            "options": { "pastedImages": { "1": entry(1, "a.png"), "2": entry(2, "b.png"), "3": entry(3, "b.png") } },
+        },
+    });
+    let Reply::Value(queued) = handle.request(request("turn/start", params, Some(2))).await.unwrap() else { panic!("a value") };
+    assert_eq!(queued["kind"], "queued");
+    let take_back = json!({ "threadId": handle.id, "opId": "op-take-back", "queuedId": queued["queuedId"], "restore": true });
+    let Reply::Value(restored) = handle.request(request("thread/queue/delete", take_back, Some(3))).await.unwrap() else { panic!("a value") };
+    let images = restored["pastedImages"].as_object().expect("images");
+    let mut sent: Vec<(&Value, &str)> = images.iter().map(|(key, image)| (&image["order"], key.as_str())).collect();
+    sent.sort_by_key(|(order, _)| order.as_u64());
+    assert_eq!(sent, [(&json!(0), "2"), (&json!(1), "3"), (&json!(2), "1")], "{restored}");
+    let content = |key: &str| images[key]["content"].as_str().expect("the image's bytes");
+    assert!(content("1") == content("2") && content("2") != content("3"), "each entry keeps its own bytes: {restored}");
+    gate.notify_one();
+    super::tests::caught_up(&handle).await;
+}
+
 /// A message that lost an original fails on exhausted quota and is retried: the retry runs the visible message again with
 /// no row of its own, so it neither adds a note nor takes the message's away.
 #[tokio::test(start_paused = true)]

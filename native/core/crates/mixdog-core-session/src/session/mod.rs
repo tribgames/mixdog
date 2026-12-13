@@ -113,6 +113,7 @@ pub mod secret_input;
 pub mod setup_facts;
 pub mod setup_ui;
 pub mod shell_jobs;
+pub mod skill_grants;
 mod spinner;
 #[cfg(test)]
 mod start_hold_tests;
@@ -133,6 +134,7 @@ pub mod thread_settings;
 pub mod thread_switches;
 #[cfg(test)]
 mod toast_tests;
+mod tool_args_preview;
 pub mod tool_events;
 pub(crate) mod undo;
 #[cfg(test)]
@@ -152,7 +154,7 @@ pub mod turn_warm;
 pub use routine_turn::SendSettle;
 pub mod agent_route;
 pub mod approval_notification;
-pub mod composer_image;
+pub use mixdog_core_session_input::composer_image;
 mod context_lens;
 pub mod delegated_host;
 #[cfg(test)]
@@ -160,7 +162,7 @@ mod durability_invariant_tests;
 pub mod gateway_usage;
 pub mod goal_recovery_host;
 pub mod handoff_questions;
-pub mod image_gate;
+pub use mixdog_core_session_input::image_gate;
 pub mod image_overlay_store;
 pub mod image_recovery;
 pub mod image_recovery_service;
@@ -171,7 +173,7 @@ pub mod new_task;
 pub mod node_hidden;
 pub mod notices;
 pub mod prompt_history;
-pub mod prompt_submission;
+pub use mixdog_core_session_input::prompt_submission;
 pub mod quota_lane;
 pub mod quota_resume_host;
 pub mod quota_resume_scheduler;
@@ -188,7 +190,7 @@ pub mod runtime_hooks;
 mod seams;
 pub mod session_options;
 pub mod session_title;
-pub mod staged_originals;
+pub use mixdog_core_session_input::staged_originals;
 mod state;
 pub mod store;
 mod surface;
@@ -219,8 +221,8 @@ mod turn_snapshots_tests;
 mod usage_books;
 mod usage_metadata;
 pub mod user_cwd;
-pub mod user_facts;
-pub mod user_text;
+pub use mixdog_core_session_input::user_facts;
+pub use mixdog_core_session_input::user_text;
 mod view;
 mod window;
 pub mod worktree;
@@ -342,23 +344,8 @@ pub use self::transcript::StoredRows;
 use mixdog_core_base::approvals::ApprovalIds;
 use mixdog_core_base::approvals::Devices;
 
-/// What a turn submission's attachments meet before the message is accepted (`session-turns.mjs` `submitAdmitted`:
-/// `preparePromptSubmissionForProvider`): `Err` is the text the submit is refused with (a PDF over 20 MiB, one the
-/// parser rejects, one over 100 pages for a route that sends PDFs natively). `provider` is the thread's route.
-#[async_trait::async_trait]
-pub trait PromptIntake: Send + Sync {
-    async fn admit(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, params: &serde_json::Value) -> Result<(), String>;
-}
-
-/// An intake that takes every message (a composition without a document inspector).
-pub struct AdmitAll;
-
-#[async_trait::async_trait]
-impl PromptIntake for AdmitAll {
-    async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, _: &serde_json::Value) -> Result<(), String> {
-        Ok(())
-    }
-}
+pub use mixdog_core_session_input::AdmitAll;
+pub use mixdog_core_session_input::PromptIntake;
 
 pub use mixdog_core_api::StartHold;
 

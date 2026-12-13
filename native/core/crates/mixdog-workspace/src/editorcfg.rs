@@ -582,7 +582,8 @@ mod tests {
         let source = dir.path().join("notes.md").to_string_lossy().into_owned();
         let path = backups.path_of(&source).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, r#"{"content":"Draft reply \ud83d","expectedContent":"Draft reply\n","updatedAt":1794355203000}"#).unwrap();
+        let draft = format!(r#"{{"content":"Draft reply \ud83d","expectedContent":"Draft reply\n","updatedAt":{}}}"#, now_ms());
+        std::fs::write(&path, draft).unwrap();
         let read = backups.read(&source).unwrap();
         assert_eq!((read["content"].as_str(), read["expectedContent"].as_str()), (Some("Draft reply \u{fffd}"), Some("Draft reply\n")));
         assert!(path.exists());

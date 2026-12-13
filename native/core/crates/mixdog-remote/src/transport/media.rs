@@ -52,8 +52,20 @@ pub trait MediaLink: Send + Sync + 'static {
     /// under the permit: asked at the write, in one step with sealing and pushing (as a `WriteGate`), and when it refuses nothing is
     /// sealed (`Ok(false)`).
     async fn send(&self, message: Value, stream: Option<&str>, permit: Option<Permit>, gated: bool) -> Result<bool, ()>;
+    /// [`send`](Self::send) of one `chunk`'s frame. By default its JSON message, the frame in base64url; a session that
+    /// speaks binary records carries the frame's bytes as they are.
+    async fn send_frame(&self, id: &str, frame: &[u8], stream: Option<&str>, permit: Option<Permit>, gated: bool) -> Result<bool, ()> {
+        let message = Media::Chunk { id: id.to_owned(), frame: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(frame) }.to_json();
+        self.send(message, stream, permit, gated).await
+    }
     /// The phone broke the media bound: the session ends as for any other protocol violation.
     fn protocol_error(&self);
+}
+
+/// What one delivery carries: a media message, or a `chunk`'s frame.
+enum Delivery {
+    Message(Media),
+    Frame(Vec<u8>),
 }
 
 struct Stream {
@@ -187,7 +199,7 @@ impl<L: MediaLink> Inner<L> {
     /// `bytes`: a delivery of the file's bytes (a 200 head, the meta, a segment), committed under the stream's permit as the write
     /// gate of its record, after the last wait for room: a revoked credential or an ended lease seals nothing and ends the stream
     /// (a record already in the sequence is never dropped to leave a hole: the coordinator ends the session instead).
-    async fn deliver(&self, stream: &Stream, message: Media, bytes: bool) {
+    async fn deliver(&self, stream: &Stream, delivery: Delivery, bytes: bool) {
         loop {
             self.admissible(stream).await;
             if stream.is_aborted() {
@@ -201,7 +213,11 @@ impl<L: MediaLink> Inner<L> {
             // released by it as a delivery is); only the bytes are also committed under it.
             let permit = self.authority(stream);
             let seen = self.generation();
-            let sent = match self.link.send(message.to_json(), Some(&stream.id), Some(permit.clone()), bytes).await {
+            let sent = match &delivery {
+                Delivery::Message(message) => self.link.send(message.to_json(), Some(&stream.id), Some(permit.clone()), bytes).await,
+                Delivery::Frame(frame) => self.link.send_frame(&stream.id, frame, Some(&stream.id), Some(permit.clone()), bytes).await,
+            };
+            let sent = match sent {
                 Ok(sent) => sent,
                 Err(()) => {
                     Self::abort(stream);
@@ -298,20 +314,19 @@ impl<L: MediaLink> MediaOutput for StreamOutput<L> {
     }
 
     async fn head(&mut self, status: u16) {
-        self.inner.deliver(&self.stream, Media::Head { id: self.stream.id.clone(), status }, status == 200).await;
+        self.inner.deliver(&self.stream, Delivery::Message(Media::Head { id: self.stream.id.clone(), status }), status == 200).await;
     }
 
     async fn chunk(&mut self, frame: Vec<u8>) {
-        let frame = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(frame);
-        self.inner.deliver(&self.stream, Media::Chunk { id: self.stream.id.clone(), frame }, true).await;
+        self.inner.deliver(&self.stream, Delivery::Frame(frame), true).await;
     }
 
     async fn end(&mut self) {
-        self.inner.deliver(&self.stream, Media::End { id: self.stream.id.clone() }, false).await;
+        self.inner.deliver(&self.stream, Delivery::Message(Media::End { id: self.stream.id.clone() }), false).await;
     }
 
     async fn error(&mut self) {
-        self.inner.deliver(&self.stream, Media::Error { id: self.stream.id.clone() }, false).await;
+        self.inner.deliver(&self.stream, Delivery::Message(Media::Error { id: self.stream.id.clone() }), false).await;
     }
 }
 

@@ -825,6 +825,65 @@ pub enum ClientSignal {
     },
 }
 
+/// The phone's own error names (`String(error)` of a failed WebRTC call starts with one).
+const PHONE_ERROR_NAMES: &[&str] = &[
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "RTCError",
+    "OperationError",
+    "InvalidStateError",
+    "InvalidAccessError",
+    "InvalidModificationError",
+    "NotSupportedError",
+    "NotAllowedError",
+    "NotFoundError",
+    "NotReadableError",
+    "NetworkError",
+    "AbortError",
+    "TimeoutError",
+    "DataError",
+    "UnknownError",
+    "QuotaExceededError",
+];
+
+/// A phone's close detail as a word of this PC's: the detail is the phone's text (an error can quote an SDP, ICE credentials or a
+/// token), so only a detail the phone's viewer is known to send, the name of the error it carries, or `other:<UTF-16 length>` is
+/// ever logged.
+pub fn close_detail_word(detail: &str) -> String {
+    let fixed = match detail {
+        "answer without a fingerprint" => Some("answer-without-fingerprint"),
+        "offer while promoted" => Some("offer-while-promoted"),
+        _ if detail.starts_with("unexpected channel ") => Some("unexpected-channel"),
+        _ if detail.starts_with("promote in ") => Some("promote-out-of-state"),
+        _ if detail.starts_with("promote-ack not delivered") => Some("promote-ack-not-delivered"),
+        _ => {
+            let name = detail.split_once(':').map_or(detail, |(name, _)| name);
+            PHONE_ERROR_NAMES.iter().copied().find(|known| *known == name)
+        }
+    };
+    fixed.map_or_else(|| format!("other:{}", utf16_len(detail)), str::to_owned)
+}
+
+/// A phone signal's `type` as a word of this PC's: one of the types a phone may send, `none` without one, `other` for anything else.
+pub fn signal_type_word(signal: &Value) -> &'static str {
+    match signal.get("type").map(Value::as_str) {
+        None => "none",
+        Some(Some("ready")) => "ready",
+        Some(Some("geometry-ack")) => "geometry-ack",
+        Some(Some("resize-request")) => "resize-request",
+        Some(Some("answer")) => "answer",
+        Some(Some("candidate")) => "candidate",
+        Some(Some("media-ready")) => "media-ready",
+        Some(Some("promote-ack")) => "promote-ack",
+        Some(Some("demote-ack")) => "demote-ack",
+        Some(Some("close")) => "close",
+        Some(_) => "other",
+    }
+}
+
 impl ClientSignal {
     pub fn source(&self) -> &Source {
         match self {

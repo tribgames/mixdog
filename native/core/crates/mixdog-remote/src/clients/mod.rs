@@ -22,8 +22,20 @@ pub fn challenge_flags(binary_frames: bool, deflate: bool, transport: bool) -> V
     }
     if binary_frames && transport {
         flags.push("transportWebrtc");
+        flags.push("binaryRecords");
+        flags.push("resume");
     }
     flags
+}
+
+/// The challenge member a runtime with device keys on ([`crate::DEVICE_KEYS`]) adds to [`challenge_flags`]: a phone that holds a
+/// device key presents it and signs the handshake with it (the identity the PC binds the phone's credential to).
+pub const DEVICE_KEY_OFFER: &str = "deviceKey";
+
+/// Whether `value` has the form of a credential id the relay issues and an unpair names (`revoke-client`): with device keys on, a
+/// device is only ever taken in under an id it can also be removed by.
+pub fn is_credential_id(value: &str) -> bool {
+    (8..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-')
 }
 
 /// `list-clients` payload rows → display records (offline unless the caller marks them).

@@ -101,19 +101,19 @@ impl WorkspaceService {
         let lease = (req.ctx.origin == mixdog_protocol::Origin::Relay)
             .then(|| {
                 self.phone_grants_for(req).ok().map(|(_, credential, _)| {
-                    let authorize = self.preview_authority(req, &root, &rel, &credential);
-                    (self.project_leases.clone(), credential, authorize)
+                    let authority = self.preview_authority(req, &root, &rel, &credential);
+                    (self.project_leases.clone(), credential, authority)
                 })
             })
             .flatten();
         value(
             run_fallible(self.lanes.interactive, &cancel, move || {
                 let mut preview = crate::preview::preview_file(&root, &rel)?;
-                if let Some((leases, device, authorize)) = lease
+                if let Some((leases, device, (grant, authorize))) = lease
                     && preview["kind"] != "pdf"
                 {
                     let mime = preview["mime"].as_str().unwrap_or_default().to_owned();
-                    preview["mediaAssetId"] = Value::String(leases.mint_with_authority(&root, &rel, &mime, &device, Some(authorize))?);
+                    preview["mediaAssetId"] = Value::String(leases.mint_with_authority(&root, &rel, &mime, &device, grant, authorize)?);
                 }
                 Ok(preview)
             })

@@ -9,8 +9,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::git::path_locks::PathLocks;
-use crate::git::path_locks::lock_paths;
+use crate::exec::path_locks::PathLocks;
+use crate::exec::path_locks::lock_paths;
 
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::common::EventSource;
@@ -29,21 +29,21 @@ pub(crate) use super::path_admit::Access;
 /// Model-facing byte cap of one tool result (`TOOL_OUTPUT_MAX_BYTES`, `MIXDOG_TOOL_OUTPUT_MAX_BYTES`).
 pub(crate) fn output_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| crate::github::positive_env_int(std::env::var("MIXDOG_TOOL_OUTPUT_MAX_BYTES").ok().as_deref(), 50 * 1024));
+        std::sync::LazyLock::new(|| crate::env_int::positive_env_int(std::env::var("MIXDOG_TOOL_OUTPUT_MAX_BYTES").ok().as_deref(), 50 * 1024));
     *MAX
 }
 
 /// Model-facing byte cap of locator tools: find, glob, list (`LOCATOR_OUTPUT_MAX_BYTES`, `MIXDOG_LOCATOR_OUTPUT_MAX_BYTES`).
 pub(crate) fn locator_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| crate::github::positive_env_int(std::env::var("MIXDOG_LOCATOR_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
+        std::sync::LazyLock::new(|| crate::env_int::positive_env_int(std::env::var("MIXDOG_LOCATOR_OUTPUT_MAX_BYTES").ok().as_deref(), 20 * 1024));
     *MAX
 }
 
 /// Model-facing byte cap of grep (`GREP_OUTPUT_MAX_BYTES`, `MIXDOG_GREP_OUTPUT_MAX_BYTES`).
 pub(crate) fn grep_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| crate::github::positive_env_int(std::env::var("MIXDOG_GREP_OUTPUT_MAX_BYTES").ok().as_deref(), 48 * 1024));
+        std::sync::LazyLock::new(|| crate::env_int::positive_env_int(std::env::var("MIXDOG_GREP_OUTPUT_MAX_BYTES").ok().as_deref(), 48 * 1024));
     *MAX
 }
 
@@ -207,8 +207,8 @@ pub(crate) async fn write_guarded(
     }
 }
 
-/// What a write tool holds for its whole read-modify-write: the shared per-path locks (the ones a
-/// mutating git call holds on its work tree) and Node's cross-process advisory lock. The advisory
+/// What a write tool holds for its whole read-modify-write: the shared per-path locks (which the
+/// other write tools take too) and Node's cross-process advisory lock. The advisory
 /// lock is released first.
 #[must_use = "the paths stay locked while the guard lives"]
 pub(crate) struct WriteLocks {

@@ -467,6 +467,29 @@ async fn a_stored_warm_sends_the_body_the_session_last_sent_with_its_deferred_to
     assert!(!p.world.directory.deps().cache_tail.loaded(id.as_str()), "the book the warm's read opened is not left open");
 }
 
+/// A loaded session at rest lets go of the request its last turn sent, the side-question slot and the warm chain on one stored
+/// read: the slot reads it back from the store as it was sent, and the chain's warm still sends the body the session last sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rested_session_lets_go_of_its_sent_request_and_still_warms_the_body_it_sent() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let (provider, mut heard) = claude("anthropic", Vec::new());
+    let (p, id, handed) = armed(&provider, &mut heard, &store, data.path(), anthropic()).await;
+    let fork = p.world.store.side_material(&id).await.map(|(material, _)| (*material.request).clone()).expect("the slot holds the sent request");
+    assert!(p.world.store.holds_sent(&id), "nothing is let go when the turn ends");
+    // The rest hook's work, as the composition runs it.
+    p.world.store.rest(&id).await;
+    assert!(!p.world.store.holds_sent(&id), "the slot let go of the sent request");
+    assert!(p.world.store.saved_request(&id).is_some(), "the slot's facts stay");
+    let read_back = p.world.store.side_material(&id).await.map(|(material, _)| (*material.request).clone());
+    assert_eq!(read_back.as_ref(), Some(&mixdog_agent::without_tail_reminder(&fork)), "a side question forks the request it was sent with");
+    assert!(p.world.directory.handle(&id).is_some(), "the session is still loaded");
+    p.advance(SENT + HOUR - MINUTE).await;
+    let warms = lock(&provider.warms);
+    assert_eq!(warms.len(), 1, "the chain warms");
+    assert_eq!(body(&provider, &warms[0]), body(&provider, &handed), "the body the session last sent");
+}
+
 /// The account that holds the cache is not the one the session's sends would go to now: the warm is not sent and the chain
 /// ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -481,6 +504,26 @@ async fn a_warm_whose_account_moved_is_not_sent_and_ends_the_chain() {
     p.advance(SENT + HOUR - MINUTE).await;
     assert!(lock(&provider.warms).is_empty(), "nothing was sent to the account that does not hold the cache");
     assert!(p.warmer.chain_state(id.as_str()).is_none(), "the chain ended");
+}
+
+/// A route pinned to an account other than the provider's selected one: its sends stay on the pin, so its warm does too and
+/// the chain goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_sessions_warm_goes_to_its_pinned_account_not_the_selected_one() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let (provider, mut heard) = claude("anthropic-oauth", vec![answered(Some(OTHER_ACCOUNT), false)]);
+    let header = json!({ "provider": "anthropic-oauth", "model": "claude-opus-5-5", "account": OTHER_ACCOUNT });
+    let (p, id, handed) = armed(&provider, &mut heard, &store, data.path(), header).await;
+    assert_eq!(handed.options.account_pin.as_deref(), Some(OTHER_ACCOUNT), "the send carries the route's pin");
+    p.accounts.register("anthropic-oauth", ACCOUNT, "A", false).await.unwrap();
+    p.accounts.register("anthropic-oauth", OTHER_ACCOUNT, "B", false).await.unwrap();
+    let manual_on_a =
+        mixdog_ai::accounts::AccountChange { selected_id: Some(ACCOUNT.into()), policy: Some(mixdog_ai::accounts::Policy::Manual), ..Default::default() };
+    p.accounts.change("anthropic-oauth", manual_on_a).await.unwrap();
+    p.advance(SENT + HOUR - MINUTE).await;
+    assert_eq!(lock(&provider.warms).len(), 1, "the warm went out on the pinned account that holds the cache");
+    assert_eq!(p.warmer.chain_state(id.as_str()).map(|chain| chain.account_id), Some(OTHER_ACCOUNT.to_owned()), "the chain goes on");
 }
 
 /// A route change ends the chain and its touch: the cached prefix is the old route's.

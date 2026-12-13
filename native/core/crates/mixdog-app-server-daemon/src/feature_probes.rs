@@ -196,15 +196,15 @@ mod tests {
         let facts = probes_over(std::env::var("PATH").unwrap()).read().await.unwrap();
         assert!(facts.git);
         let denied = feature_disallowed_tools(&config.agent(), &facts, &|_| None, ToolProfile::Interactive);
-        assert!(!denied.iter().any(|t| t == "git"), "local git tool must be offered: {denied:?}");
-        assert!(!denied.iter().any(|t| t == "github"), "github tool must be offered: {denied:?}");
+        assert!(!denied.iter().any(|t| t == "worktree"), "the worktree tool must be offered: {denied:?}");
+        assert!(!denied.iter().any(|t| t == "github"), "no tool named github is gated, nor offered: {denied:?}");
         cancel.cancel();
     }
 
-    /// On a gh-only machine (no local git executable), enabling Git & GitHub saves the preference, offers `github`,
-    /// denies `git`, and reports the missing-git reason separately in `toolModules.git`.
+    /// On a gh-only machine (no local git executable), enabling Git & GitHub saves the preference, denies `worktree`, gates
+    /// no shell (where `gh` runs), and reports the missing-git reason separately in `toolModules.git`.
     #[tokio::test]
-    async fn gh_only_machine_saves_preference_offers_github_and_reports_missing_git_reason() {
+    async fn gh_only_machine_saves_preference_keeps_the_shell_and_reports_missing_git_reason() {
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
         let (modules, config) = modules_with(dir.path(), false, &cancel).await;
@@ -221,8 +221,8 @@ mod tests {
         let facts = probes_over(no_git.path().to_string_lossy().into_owned()).read().await.unwrap();
         assert!(!facts.git);
         let denied = feature_disallowed_tools(&config.agent(), &facts, &|_| None, ToolProfile::Interactive);
-        assert!(denied.iter().any(|t| t == "git"), "local git tool must stay denied without git CLI: {denied:?}");
-        assert!(!denied.iter().any(|t| t == "github"), "github tool must be offered on a gh-only machine: {denied:?}");
+        assert!(denied.iter().any(|t| t == "worktree"), "the worktree tool must stay denied without git CLI: {denied:?}");
+        assert!(!denied.iter().any(|t| t == "shell" || t == "git" || t == "github"), "the Git gate denies no shell: {denied:?}");
         cancel.cancel();
     }
 
@@ -236,7 +236,7 @@ mod tests {
         async fn seed(&self, _: &ThreadId, header: &Header) -> Result<Header, String> {
             let facts = self.probes.read().await.map_err(String::from)?;
             let denied = feature_disallowed_tools(&self.config.agent(), &facts, &|_| None, ToolProfile::Interactive);
-            let pool = ["read", "edit", "shell", "git", "github"];
+            let pool = ["read", "edit", "shell", "worktree"];
             let kept: Vec<Value> = pool.iter().filter(|name| !denied.iter().any(|d| d == **name)).map(|name| json!({ "name": name })).collect();
             let mut next = header.clone();
             next.insert("tools".into(), Value::Array(kept));
@@ -255,7 +255,7 @@ mod tests {
     }
 
     /// A new conversation's tool gate answers from the file PATH holds and never starts it: this `git` cannot run, so only a
-    /// gate that does not start it offers the `git` tool, and `thread/start` waits on no child.
+    /// gate that does not start it offers the `worktree` tool, and `thread/start` waits on no child.
     #[tokio::test]
     #[allow(clippy::disallowed_methods, reason = "test setup: places the file on the test PATH")]
     async fn thread_start_finds_git_on_path_without_starting_it() {
@@ -285,11 +285,10 @@ mod tests {
             let thread_id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
             let header = directory.stored_header(&thread_id).await.expect("stored header");
             let tools: Vec<&str> = header["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-            assert_eq!(tools.contains(&"git"), git_on, "local git follows the switch once git is on PATH (git_on={git_on}): {tools:?}");
+            assert_eq!(tools.contains(&"worktree"), git_on, "the worktree tool follows the switch once git is on PATH (git_on={git_on}): {tools:?}");
             for kept in ["read", "edit", "shell"] {
                 assert!(tools.contains(&kept), "tool {kept} must remain intact (git_on={git_on}): {tools:?}");
             }
-            assert_eq!(tools.contains(&"github"), git_on, "github follows the Git & GitHub switch (git_on={git_on}): {tools:?}");
         }
         cancel.cancel();
     }

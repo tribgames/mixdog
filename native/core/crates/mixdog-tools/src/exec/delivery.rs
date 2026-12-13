@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use mixdog_js::cut_utf16;
 use mixdog_js::utf16_len;
 
+use super::benign::is_line_ending_warning;
 use super::text::CarriageReturnFolder;
 use super::text::count_newlines;
 use super::text::escape_harness_tags;
@@ -42,6 +43,30 @@ pub struct Omitted<'a> {
 /// The omission marker, identical on every delivery path, the log path last.
 pub fn omission_marker(omitted: &Omitted<'_>) -> String {
     format!("[… {} lines, {} omitted — read with offset/limit or grep, full log: {}]", omitted.lines, format_kb(omitted.bytes as u64), omitted.path)
+}
+
+/// Fewest line-ending warnings that give way to a count, as a run of identical lines folds
+/// (`fold_consecutive_duplicate_lines`).
+const LINE_ENDING_WARNINGS_FOLDED: usize = 3;
+
+/// Stderr's git line-ending warnings, when there are enough to fold, shown as one count line where
+/// the first stood; the other lines keep their order and the log keeps every warning.
+pub fn collapse_line_ending_warnings(text: Cow<'_, str>) -> Cow<'_, str> {
+    let count = text.lines().filter(|line| is_line_ending_warning(line)).count();
+    if count < LINE_ENDING_WARNINGS_FOLDED {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut marked = false;
+    for chunk in text.split_inclusive('\n') {
+        if !is_line_ending_warning(chunk.strip_suffix('\n').unwrap_or(chunk)) {
+            out.push_str(chunk);
+        } else if !marked {
+            marked = true;
+            let _ = writeln!(out, "... [{count} git line-ending warnings omitted]");
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Step 1 for one chunk: ANSI stripped, then `\r` frames folded.
@@ -297,7 +322,8 @@ pub fn delivery_full_chars() -> f64 {
     *FULL
 }
 /// Step 3 when only the two ends of a long range were read: `total_*` describe the whole range.
-pub fn edges_piece(head_text: &str, tail_text: &str, total_bytes: usize, total_lines: usize, path: &str) -> Piece<'static> {
+/// `stderr` folds each end's line-ending warnings after the cut, so the marker still counts the middle.
+pub fn edges_piece(head_text: &str, tail_text: &str, total_bytes: usize, total_lines: usize, path: &str, stderr: bool) -> Piece<'static> {
     let head_text = head_text.to_owned();
     let tail_text = tail_text.to_owned();
     let path = path.to_owned();
@@ -314,14 +340,21 @@ pub fn edges_piece(head_text: &str, tail_text: &str, total_bytes: usize, total_l
                 bytes: total_bytes.saturating_sub(head.len()).saturating_sub(tail.len()),
                 path: &path,
             };
-            join_head_tail(&head, &tail, &omitted)
+            join_head_tail(&displayed(&head, stderr), &displayed(&tail, stderr), &omitted)
         }),
     }
 }
+
+/// What a shown part of a piece displays: a `stderr` part folds its line-ending warnings, after the
+/// cut, so markers and counts still describe the raw text.
+fn displayed(part: &str, stderr: bool) -> Cow<'_, str> {
+    if stderr { collapse_line_ending_warnings(Cow::Borrowed(part)) } else { Cow::Borrowed(part) }
+}
+
 /// Steps 2, 3 and 5 on prepared text. `path` names where the whole (uncut) text can be read.
-pub fn text_piece(text: &str, path: &str) -> Piece<'static> {
+pub fn text_piece(text: &str, path: &str, stderr: bool) -> Piece<'static> {
     let (shown, cut) = shape_text(Cow::Borrowed(text), false);
-    shaped_piece(Cow::Owned(shown.into_owned()), cut, path)
+    shaped_piece(Cow::Owned(shown.into_owned()), cut, path, stderr)
 }
 
 fn shape_text(text: Cow<'_, str>, fold: bool) -> (Cow<'_, str>, usize) {
@@ -331,7 +364,7 @@ fn shape_text(text: Cow<'_, str>, fold: bool) -> (Cow<'_, str>, usize) {
     (shown, cut)
 }
 
-fn shaped_piece<'a>(shown: Cow<'a, str>, cut: usize, path: &str) -> Piece<'a> {
+fn shaped_piece<'a>(shown: Cow<'a, str>, cut: usize, path: &str, stderr: bool) -> Piece<'a> {
     let suffix = if cut > 0 {
         let sep = if shown.ends_with('\n') { "" } else { "\n" };
         format!("{sep}{}\n", omission_marker(&Omitted { lines: 0, bytes: cut, path }))
@@ -345,7 +378,7 @@ fn shaped_piece<'a>(shown: Cow<'a, str>, cut: usize, path: &str) -> Piece<'a> {
         natural,
         render: Box::new(move |budget, full_budget| {
             if natural <= budget {
-                return format!("{shown}{suffix}");
+                return format!("{}{suffix}", displayed(&shown, stderr));
             }
             let scale = budget / full_budget;
             let (head, head_units) = head_cut(&shown, scale);
@@ -357,16 +390,17 @@ fn shaped_piece<'a>(shown: Cow<'a, str>, cut: usize, path: &str) -> Piece<'a> {
                 let partial = usize::from(head.split) + usize::from(tail.split);
                 (count_newlines(middle), middle.len() + partial * '\u{fffd}'.len_utf8())
             };
-            join_head_tail(&head.head(&shown), &tail.tail(&shown), &Omitted { lines, bytes, path: &path })
+            join_head_tail(&displayed(&head.head(&shown), stderr), &displayed(&tail.tail(&shown), stderr), &Omitted { lines, bytes, path: &path })
         }),
     }
 }
 /// Steps 1–5 for a whole string.
 pub fn shell_text_piece<'a>(text: &'a str, path: &str) -> Piece<'a> {
-    stripped_shell_piece(ansi_stripped(text), path)
+    stripped_shell_piece(ansi_stripped(text), path, false)
 }
 
-pub(super) fn stripped_shell_piece<'a>(text: Cow<'a, str>, path: &str) -> Piece<'a> {
+/// `stderr`: the shown parts fold git's line-ending warnings ([`collapse_line_ending_warnings`]).
+pub(super) fn stripped_shell_piece<'a>(text: Cow<'a, str>, path: &str, stderr: bool) -> Piece<'a> {
     let (shown, cut) = shape_text(text, true);
-    shaped_piece(shown, cut, path)
+    shaped_piece(shown, cut, path, stderr)
 }

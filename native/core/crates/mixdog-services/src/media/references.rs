@@ -64,6 +64,14 @@ impl Reference {
             _ => None,
         }
     }
+
+    /// The entry [`from_json`](Self::from_json) reads back.
+    pub fn to_json(&self) -> Value {
+        match &self.source {
+            ReferenceSource::Base64(data) => serde_json::json!({ "base64": data, "name": self.name }),
+            ReferenceSource::Stored(digest) => serde_json::json!({ "ref": digest, "name": self.name }),
+        }
+    }
 }
 
 /// The reference list of one job and the most the model takes.

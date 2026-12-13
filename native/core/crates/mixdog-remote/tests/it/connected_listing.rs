@@ -88,6 +88,10 @@ async fn a_read_before_open_is_followed_by_a_ready_publication_without_another_r
     let dir = tempfile::tempdir().unwrap();
     let (port, open, mut asked, answer) = silent_relay().await;
     let wake = Arc::new(Wake::default());
+    // A device this PC paired (an earlier version's roster names it): the list shows what the device book holds.
+    let roster = json!({ "clients": [{ "id": "0123456789abcdef0123456789abcdef", "name": "", "platform": "", "browser": "", "createdAt": 0, "lastSeenAt": 0 }],
+        "pendingRevokes": [], "controllerKeys": {}, "repairRequired": false });
+    std::fs::write(dir.path().join("clients.json"), roster.to_string()).unwrap();
     let runtime = runtime(dir.path(), port, wake.clone());
     runtime.start(true).await.unwrap();
     runtime.list_if_unanswered().await;

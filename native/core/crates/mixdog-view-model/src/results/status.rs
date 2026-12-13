@@ -23,6 +23,8 @@ use crate::results::aggregate_detail::format_aggregate_detail_steps;
 use crate::results::classification::is_read_only_navigation_miss;
 use crate::results::git_media::git_result_error;
 use crate::results::git_media::git_result_exit_code;
+use crate::results::git_media::is_git_result_tool;
+use crate::results::git_media::worktree_refusal;
 use crate::results::read_rows::read_rows_for_display;
 use crate::results::text::ErrorPresenter;
 use crate::results::text::strip_shell_exit_header;
@@ -35,6 +37,7 @@ use crate::tool_primitives::text_of;
 use crate::tool_primitives::text_or_empty;
 use crate::tool_primitives::truthy;
 use crate::tool_status::has_benign_exit_outcome;
+use crate::tool_status::has_shell_exit_outcome;
 use crate::tool_status::normalize_tool_terminal_status;
 use crate::tool_status::tool_result_terminal_status;
 use crate::tool_surface::AggregateEntry;
@@ -100,7 +103,13 @@ pub fn tool_call_outcome(message: &Value, raw_text: &str) -> ToolCallOutcome {
         return ToolCallOutcome { is_call_error: false, is_exit_error: false, exit_code: None };
     }
     let tool_name = picked_text(message, &["toolName", "name"]);
-    if normalize_tool_name(&tool_name) == "git" {
+    let normalized = normalize_tool_name(&tool_name);
+    if is_git_result_tool(&normalized) {
+        if normalized == "worktree"
+            && let Some(refusal) = worktree_refusal(raw_text)
+        {
+            return ToolCallOutcome { is_call_error: !refusal.question, is_exit_error: false, exit_code: None };
+        }
         if let Some(exit) = git_result_exit_code(raw_text) {
             return ToolCallOutcome { is_call_error: false, is_exit_error: !has_benign_exit_outcome(raw_text), exit_code: Some(exit) };
         }
@@ -111,7 +120,7 @@ pub fn tool_call_outcome(message: &Value, raw_text: &str) -> ToolCallOutcome {
     if let Some(exit) = shell_command_exit_code(raw_text) {
         // Every completed shell result carries `[exit code: N]`, 0 included. A non-zero code is a command failure unless
         // execution marked a known successful no-match or no-change outcome.
-        let benign = exit != 0.0 && has_benign_exit_outcome(raw_text);
+        let benign = exit != 0.0 && has_shell_exit_outcome(raw_text);
         return ToolCallOutcome { is_call_error: false, is_exit_error: exit != 0.0 && !benign, exit_code: Some(exit) };
     }
     if is_read_only_navigation_miss(&tool_name, raw_text) {
@@ -521,6 +530,12 @@ mod tests {
         let git = tool_call_outcome(&json!({ "name": "git" }), "## main\nexit 1\nx");
         assert_eq!((git.is_exit_error, git.exit_code), (true, Some(1.0)));
         assert!(tool_call_outcome(&json!({ "name": "git" }), "error: command failed: git x").is_call_error);
+        assert!(tool_call_outcome(&json!({ "name": "worktree" }), "error: not the Lead").is_call_error);
+        let unmerged = r#"{"ok":false,"code":"WORKTREE_UNMERGED","error":"not merged"}"#;
+        assert!(tool_call_outcome(&json!({ "name": "worktree" }), unmerged).is_call_error, "a coded refusal is a failed call");
+        assert!(!tool_call_outcome(&json!({ "name": "git" }), unmerged).is_call_error, "an old git worktree row reads as it did");
+        let choice = r#"{"ok":false,"code":"WORKTREE_DIRTY_CHOICE","error":"choose"}"#;
+        assert!(!tool_call_outcome(&json!({ "name": "worktree" }), choice).is_call_error, "a question for the user is no failure");
         assert_eq!(outcome.to_value()["exitCode"], json!(1));
     }
 

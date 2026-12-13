@@ -3379,8 +3379,7 @@ async fn finish_turn(
             // A held trailing chunk is a failure notice when it closes a usage-less prompt (`failure_mark`) or matches
             // the agent's verbatim in-band quota-exhausted notice (`quota_notice_prefix`); anything else is reply text.
             let quirks = &session.preset.quirks;
-            let usage = answer.as_ref().is_some_and(|answer| answer.get("usage").is_some());
-            let notice = match notice::end(&mut reply.held, quirks, answer.as_ref(), usage) {
+            let notice = match notice::end(&mut reply.held, quirks, answer.as_ref(), reply.saw_live_usage) {
                 Some(notice::HeldEnd::Notice(said)) => Some(said),
                 Some(notice::HeldEnd::Reply(text)) => {
                     let _ = reply.text(&text).await;

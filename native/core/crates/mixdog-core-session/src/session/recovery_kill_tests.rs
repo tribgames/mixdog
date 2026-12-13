@@ -194,6 +194,7 @@ async fn assert_recovered_once(reopened: &Arc<super::SessionHandle>) {
     let count = |wanted: &dyn Fn(&serde_json::Value) -> bool| items.iter().filter(|item| wanted(item)).count();
     assert_eq!(count(&|item| item["type"] == "toolCall" && item["run"]["result"] == result), 1, "the same unconfirmed result once: {items:?}");
     assert_eq!(count(&|item| item["type"] == "turnEnd" && item["status"] == "cancelled"), 1, "the cancelled end of the turn once: {items:?}");
+    assert_eq!(count(&|item| item["type"] == "statusRow" && item["kind"] == "loopdone"), 0, "the end closes the turn's loop, once: {items:?}");
 }
 #[allow(clippy::disallowed_methods, reason = "the parent starts the child from this test binary and reads its output on a thread")]
 fn run_child(dir: &Path, stage: &str, point: Option<usize>, thread: Option<&str>) -> Ended {
@@ -411,7 +412,7 @@ mod a_second_kill_during_the_recovery_leaves_each_row_once {
     use super::second_kills_after;
 
     /// The first point no test below starts from.
-    const PAST_THE_LAST: usize = 8;
+    const PAST_THE_LAST: usize = 9;
 
     #[test]
     fn after_a_first_kill_at_point_0() {
@@ -439,6 +440,7 @@ mod a_second_kill_during_the_recovery_leaves_each_row_once {
         after_a_first_kill_at_point_5: 5,
         after_a_first_kill_at_point_6: 6,
         after_a_first_kill_at_point_7: 7,
+        after_a_first_kill_at_point_8: 8,
     }
 
     #[test]

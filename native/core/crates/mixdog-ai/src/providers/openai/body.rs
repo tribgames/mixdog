@@ -112,6 +112,8 @@ pub(super) fn build_with_tool_outputs(
             summary: caps.reasoning_summaries,
             default_effort: Some(crate::effort::DEFAULT_EFFORT.to_owned()),
             effort_aliases: vec![("ultra".to_owned(), "max".to_owned())],
+            // Only the public API takes persistent reasoning as a request setting.
+            persistent: !codex && facts.persistent_reasoning,
         }),
         store: config.store,
         stream: true,
@@ -141,6 +143,7 @@ pub(super) fn build_with_tool_outputs(
         &BuildInputs {
             effort,
             keep_full_tool_outputs,
+            now_ms: Some(config.context.now_unix_ms()),
             prompt_cache_key: Some(&derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String),
             ..BuildInputs::new(request)
         },

@@ -984,9 +984,7 @@ impl mixdog_acp::registry::RegistryFetcher for RegistryDownloads {
         }
         self.write(archive, held, first, unpacking.clone()).await?;
         let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-        if digest != build.sha256 {
-            return Err(format!("the archive's SHA-256 is {digest}, not the registry's {}", build.sha256));
-        }
+        mixdog_acp::registry::check_digest(build, &digest)?;
         let (archive, into) = (archive.to_path_buf(), into.to_path_buf());
         let programs: Vec<String> = std::iter::once(&build.cmd).chain(&build.helpers).cloned().collect();
         let from = build.archive.clone();
@@ -1331,6 +1329,53 @@ mod tests {
             #[allow(clippy::disallowed_methods, reason = "a test looks at what was unpacked")]
             let mode = std::fs::metadata(dir.path().join("c").join(program)).expect("unpacked").permissions().mode();
             assert_eq!(mode & 0o111, 0o111, "{program}");
+        }
+    }
+
+    /// An archive whose SHA-256 is not the one its build names is refused before anything of it is unpacked, the refusal
+    /// naming both digests.
+    #[tokio::test]
+    async fn a_build_archive_with_another_digest_is_refused_before_it_is_unpacked() {
+        use sha2::Digest;
+        let zip = stored_zip(&[("agy_acp_server.exe", b"server")]);
+        let actual: String = sha2::Sha256::digest(&zip).iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", zip.len()).into_bytes();
+        answer.extend(zip);
+        let (port, served, _) = answering(answer).await;
+        let dir = tempfile::tempdir().expect("a folder");
+        let archive = format!("http://127.0.0.1:{port}/agy-acp-server.zip");
+        let expected = "ab".repeat(32);
+        let into = dir.path().join("build");
+        let refused =
+            local_downloads(STALL_TIMEOUT).unpack(&build_at(archive.clone(), expected.clone(), &[]), &dir.path().join("archive"), &into, unpacking()).await;
+        assert_eq!(refused, Err(format!("the archive {archive} was refused: its SHA-256 is {actual}, not the expected {expected}")));
+        #[allow(clippy::disallowed_methods, reason = "a test looks at what was unpacked")]
+        let unpacked = into.exists();
+        assert!(!unpacked, "nothing of a refused archive is unpacked");
+        served.await.expect("the server");
+    }
+
+    /// A download whose body ends short, before the length its answer named or with none named, unpacks nothing.
+    #[tokio::test]
+    async fn a_build_download_cut_short_unpacks_nothing() {
+        use sha2::Digest;
+        let zip = stored_zip(&[("agy_acp_server.exe", b"server")]);
+        let sha256: String = sha2::Sha256::digest(&zip).iter().map(|byte| format!("{byte:02x}")).collect();
+        let half = &zip[..zip.len() / 2];
+        let dir = tempfile::tempdir().expect("a folder");
+        for (case, head) in [
+            ("named", format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", zip.len())),
+            ("unnamed", "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_owned()),
+        ] {
+            let (port, served, _) = answering([head.as_bytes(), half].concat()).await;
+            let into = dir.path().join(case);
+            let build = build_at(format!("http://127.0.0.1:{port}/agy-acp-server.zip"), sha256.clone(), &[]);
+            let cut = local_downloads(STALL_TIMEOUT).unpack(&build, &dir.path().join(format!("{case}.zip")), &into, unpacking()).await;
+            assert!(cut.is_err(), "{case}: {cut:?}");
+            #[allow(clippy::disallowed_methods, reason = "a test looks at what was unpacked")]
+            let unpacked = into.exists();
+            assert!(!unpacked, "{case}: nothing of a download cut short is unpacked");
+            served.await.expect("the server");
         }
     }
 

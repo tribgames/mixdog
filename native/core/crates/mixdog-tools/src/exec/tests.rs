@@ -665,6 +665,28 @@ pub(super) fn ctx(rig: &Rig, call: &str) -> ToolContext {
         review: Some(rig.review.clone()),
     }
 }
+/// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of
+/// bots and runs alone (never for every session), and no other command: a read, a mention as data, a call without a command.
+#[tokio::test]
+async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_gate() {
+    use mixdog_core_api::domain::approval::ActionKind;
+    let rig = rig();
+    let shell = Arc::new(ShellTool::new(rig.runtime.clone()));
+    let tools: Vec<Arc<dyn Tool>> = std::iter::once(shell.clone() as Arc<dyn Tool>).chain(ForeignShellTool::of(&shell)).collect();
+    for tool in &tools {
+        let name = tool.spec().name.clone();
+        let kind = |command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command, "cwd": "repo" }));
+        assert_eq!(tool.outbound_kind(&serde_json::json!({ "command": "gh pr merge 7" })), None, "{name}: no classification for every session");
+        assert_eq!(kind("gh issue comment 3 -b thanks"), Some(ActionKind::Comment), "{name}");
+        assert_eq!(kind("gh pr review 7 --approve"), Some(ActionKind::Review), "{name}");
+        assert_eq!(kind("gh pr merge 7 --squash"), Some(ActionKind::Delete), "{name}");
+        assert_eq!(kind("gh api -X DELETE repos/o/r/releases/5"), Some(ActionKind::Delete), "{name}");
+        for other in ["gh pr view 7", "gh run list", "git status", "npm test", "echo 'gh pr merge 7'"] {
+            assert_eq!(kind(other), None, "{name}: {other}");
+        }
+        assert_eq!(tool.bot_outbound_kind(&serde_json::json!({})), None, "{name}");
+    }
+}
 /// A job's logs are created after their ownership record, which shows the job running until it is marked ended.
 #[tokio::test]
 async fn a_jobs_log_record_shows_it_running_until_it_ends() {

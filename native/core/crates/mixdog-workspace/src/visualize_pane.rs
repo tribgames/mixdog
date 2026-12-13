@@ -209,8 +209,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// `visualizePaneFile`: what pane `index` loads. The file is the pane's own, relative to its root; an HTML pane also carries the
 /// content identity its page cache is keyed on (`live` or `v<version>`, and the sha-256 of the bytes) when it is within
-/// [`PAGE_MAX_BYTES`]. (The media-lane lease Node added for image, audio and video panes is not issued: the encrypted media lane is
-/// not served, and a phone without it reads ranges.)
+/// [`PAGE_MAX_BYTES`]. The media-lane lease of an image, audio or video pane is the service's (`visualize_pane_file`).
 pub fn file(scope: &PaneScope, index: usize) -> WsResult<Value> {
     let pane = scope.panes.get(index).ok_or_else(|| WsError::plain("This visualize pane is closed."))?;
     let root = canonical(&pane.root)?;

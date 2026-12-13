@@ -507,24 +507,39 @@ impl SessionActor {
                 self.start_run(input, originals_missing, op_ref, Some(reply), plan.prompt, typed);
             }
             PlanKind::StartWake(batch, op_ref, submission) => self.start_completion(batch, op_ref, Some(reply), Some(submission)),
-            PlanKind::Records(records, extra) => {
-                let last = records.len().saturating_sub(1);
-                let mut reply = Some(reply);
-                for (index, (record, class, display, notes)) in records.into_iter().enumerate() {
-                    let mut effects = Vec::new();
-                    if index == last {
-                        effects.extend(reply.take());
-                        effects.extend(plan.after.map(|publish| Effect::RecomputePrompts { publish }));
-                    }
-                    self.accept_record(record, class, display, notes, effects);
-                }
-                for change in extra {
-                    self.accept_view(change, Vec::new());
-                }
-                if let Some(prompt) = plan.prompt {
-                    self.persist_prompt(prompt);
-                }
+            PlanKind::Records(records, extra) => self.apply_records(records, extra, reply, plan.after, plan.prompt, None),
+            PlanKind::Removal(records, extra, removed) => self.apply_records(records, extra, reply, plan.after, plan.prompt, Some(&removed)),
+        }
+    }
+
+    /// A plan's records, then the open loop as the turns it removes leave it ([`Self::remove_turns_loop`]), then its view changes.
+    fn apply_records(
+        &mut self,
+        records: Vec<(Record, Class, Display, Vec<Note>)>,
+        extra: Vec<Change>,
+        reply: Effect,
+        after: Option<bool>,
+        prompt: Option<String>,
+        removed: Option<&Removed>,
+    ) {
+        let last = records.len().saturating_sub(1);
+        let mut reply = Some(reply);
+        for (index, (record, class, display, notes)) in records.into_iter().enumerate() {
+            let mut effects = Vec::new();
+            if index == last {
+                effects.extend(reply.take());
+                effects.extend(after.map(|publish| Effect::RecomputePrompts { publish }));
             }
+            self.accept_record(record, class, display, notes, effects);
+        }
+        if let Some(removed) = removed {
+            self.remove_turns_loop(&|turn| removed.takes(turn));
+        }
+        for change in extra {
+            self.accept_view(change, Vec::new());
+        }
+        if let Some(prompt) = prompt {
+            self.persist_prompt(prompt);
         }
     }
 
@@ -908,8 +923,12 @@ impl SessionActor {
         // What the whole lineage loses, not what of it is in view.
         let value = json!({ "text": text, "removed": target.get("removed"), "messages": target.get("messages") });
         let record = Record::Rewind(RewindRecord { to_ordinal: ordinal, reason: RewindReason::Rewind, op: self.op_ref(req, Some(&value))? });
-        let taken = self.turns_from(ordinal);
-        let cards = self.owner_opens_after_rewind(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
+        // The turns it takes, the stored history's beyond the rows in view included: every cleanup of what a turn leaves goes by
+        // these (its cards, the user's invocations of skills, the loop it opened).
+        let mut taken = self.turns_from(ordinal);
+        taken.extend(target.get("turns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+        let cut = |turn: Option<&str>| turn.is_some_and(|turn| taken.contains(turn));
+        let cards = self.owner_opens_after_rewind(ordinal, &cut);
         self.transcript_rewritten = true;
         // The saved request carried the truncated transcript (`session-crud.mjs:475`).
         self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
@@ -924,7 +943,10 @@ impl SessionActor {
             records.push((reset, Class::Normal, Display::None, Vec::new()));
         }
         records.extend(cards.into_iter().map(|(record, display)| (record, Class::Normal, display, Vec::new())));
-        Ok(Plan { kind: PlanKind::Records(records, vec![Change::PromptWithout(text)]), value, after: Some(false), prompt: None })
+        let extra = vec![Change::PromptWithout(text)];
+        let grants = self.skill_grants_after_rewind(&cut);
+        records.extend(grants.map(|record| (record, Class::Normal, Display::None, Vec::new())));
+        Ok(Plan { kind: PlanKind::Removal(records, extra, Removed::Turns(taken)), value, after: Some(false), prompt: None })
     }
 
     pub(super) fn clear(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
@@ -951,8 +973,8 @@ impl SessionActor {
             }
         }
         // An external agent's session still holds the cleared conversation; the cards of work it launched go with it (the
-        // copy a clear keeps records them).
-        for key in [crate::session::turn_ops::AGENT_SESSION, crate::session::owner_opens::VISUAL_OPENS_KEY] {
+        // copy a clear keeps records them), and so do the user's invocations of skills reserved for them.
+        for key in [crate::session::turn_ops::AGENT_SESSION, crate::session::owner_opens::VISUAL_OPENS_KEY, crate::session::skill_grants::USER_INVOKED_KEY] {
             if self.projected.header.contains_key(key) {
                 change.set.shift_remove(key);
                 if !change.unset.iter().any(|unset| unset == key) {
@@ -978,12 +1000,9 @@ impl SessionActor {
         self.supersede_quota_resume();
         // A cleared session starts with no toasts (`emptySessionPatch`), and none of the old ones expires (`beginTuiReset`, `session-reset.mjs:50`).
         self.cancel_toast_timers();
-        Ok(Plan {
-            kind: PlanKind::Records(records, vec![Change::Section(Section::Toasts(Vec::new())), Change::Section(Section::ActiveTools(None))]),
-            value,
-            after: Some(true),
-            prompt: None,
-        })
+        let extra = vec![Change::Section(Section::Toasts(Vec::new())), Change::Section(Section::ActiveTools(None))];
+        // Every turn goes, those older than the window in view included.
+        Ok(Plan { kind: PlanKind::Removal(records, extra, Removed::All), value, after: Some(true), prompt: None })
     }
 
     fn name_set(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {

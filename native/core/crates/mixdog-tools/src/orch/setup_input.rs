@@ -124,7 +124,7 @@ pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
     };
     let action = given;
     if action == "connect_connector" && args.get("connector").and_then(Value::as_str).is_some_and(|c| mixdog_js::js_trim(c).to_lowercase() == "github") {
-        return Err(refuse("GitHub uses the signed-in GitHub CLI; no connector needed. Use the github tool or Settings → Git.".to_owned()));
+        return Err(refuse("GitHub uses the signed-in GitHub CLI; no connector needed. Use gh in the shell or Settings → Git.".to_owned()));
     }
     let empty = Map::new();
     let object = args.as_object().unwrap_or(&empty);

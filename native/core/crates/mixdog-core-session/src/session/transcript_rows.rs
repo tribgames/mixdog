@@ -119,14 +119,22 @@ pub fn normalize_attachments(value: Option<&Value>) -> Vec<Value> {
     let Some(Value::Array(list)) = value else {
         return Vec::new();
     };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
     for raw in list {
         let id = text_field(raw, "id");
-        if !is_hex64(id) || seen.contains(id) || out.len() >= 64 {
+        // One record per name the bytes were shown under: identical bytes sent under two names are two attachments. A repeat
+        // replaces the earlier record and takes the newest place: the order is the order sent, which a name resolves by.
+        let name = clip(raw.get("name").unwrap_or(&Value::Null), "attachment", 200);
+        if !is_hex64(id) {
             continue;
         }
-        seen.insert(id.to_owned());
+        match out.iter().position(|kept| kept["id"] == id && kept["name"] == name.as_str()) {
+            Some(at) => {
+                out.remove(at);
+            }
+            None if out.len() >= 64 => continue,
+            None => {}
+        }
         let kind = match text_field(raw, "kind") {
             k @ ("image" | "file" | "text") => k,
             _ => "file",
@@ -136,7 +144,7 @@ pub fn normalize_attachments(value: Option<&Value>) -> Vec<Value> {
             "id": id,
             "attachmentRef": id,
             "kind": kind,
-            "name": clip(raw.get("name").unwrap_or(&Value::Null), "attachment", 200),
+            "name": name,
             "mimeType": clip(raw.get("mimeType").unwrap_or(&Value::Null), "application/octet-stream", 100),
             "size": if size.is_finite() && size >= 0.0 { num_value(size) } else { json!(0) },
         });

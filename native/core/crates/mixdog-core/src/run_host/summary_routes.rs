@@ -83,9 +83,19 @@ impl SummaryRoutes {
         Self { host }
     }
 
-    /// `summaryRoute`: the provider, its model and the window the summary request must fit. Only
-    /// the Maintainer's step initializes providers (`resolveMaintainerRoute`); the session and
-    /// lighter steps run on the conversation's own provider, which is already there.
+    /// The provider can send `model`: a route without both names, or whose provider is not there, is unavailable. Only the
+    /// Maintainer's step initializes providers (`resolveMaintainerRoute`); the session and lighter steps run on the
+    /// conversation's own provider, which is already there.
+    async fn ensure_ready(&self, step: RouteStep, provider: &str, model: &str) -> Result<(), SummaryFailure> {
+        let ready = !provider.is_empty() && !model.is_empty() && self.host.provider_ready(provider, step == RouteStep::Maintainer).await?;
+        if !ready {
+            let shown = |text: &str| if text.is_empty() { "unknown".to_owned() } else { text.to_owned() };
+            return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", shown(provider), shown(model))));
+        }
+        Ok(())
+    }
+
+    /// `summaryRoute`: the provider, its model and the window the summary request must fit.
     async fn route(
         &self,
         step: RouteStep,
@@ -95,11 +105,7 @@ impl SummaryRoutes {
         effort: Option<String>,
         account_pin: Option<&str>,
     ) -> Result<SummaryRoute, SummaryFailure> {
-        let ready = !provider.is_empty() && !model.is_empty() && self.host.provider_ready(provider, step == RouteStep::Maintainer).await?;
-        if !ready {
-            let shown = |text: &str| if text.is_empty() { "unknown".to_owned() } else { text.to_owned() };
-            return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", shown(provider), shown(model))));
-        }
+        self.ensure_ready(step, provider, model).await?;
         let session = self.host.session();
         let same_model = provider == session.provider && model == session.model;
         let context_window = match session.context_window.filter(|w| *w > 0) {
@@ -118,12 +124,16 @@ impl SummaryRoutes {
         })
     }
 
+    /// `model: resolveHandoffSummaryModel(sessionRef) || model` (`pre-send-compact.mjs`, `compaction-runner.mjs`), then
+    /// `resolveSessionRoute`: the session's provider with that model.
+    fn session_model(session: &SessionRoute) -> &str {
+        session.summary_model.as_deref().filter(|model| !model.is_empty()).unwrap_or(&session.model)
+    }
+
     async fn session_route(&self) -> Result<SummaryRoute, SummaryFailure> {
-        // `model: resolveHandoffSummaryModel(sessionRef) || model` (`pre-send-compact.mjs`, `compaction-runner.mjs`), then
-        // `resolveSessionRoute`: the session's provider with that model. The window is the conversation's own only for its own model.
+        // The window is the conversation's own only for its own model.
         let session = self.host.session();
-        let model = session.summary_model.as_deref().filter(|model| !model.is_empty()).unwrap_or(&session.model);
-        self.route(RouteStep::Session, &session.provider, model, false, None, session.account.as_deref()).await
+        self.route(RouteStep::Session, &session.provider, Self::session_model(&session), false, None, session.account.as_deref()).await
     }
 }
 
@@ -146,12 +156,14 @@ impl RouteResolver for SummaryRoutes {
             // other provider, without a saved catalog, when none is listed, or when the
             // conversation already runs on it.
             RouteStep::Lighter => {
-                let session = self.session_route().await?;
-                let catalog = self.host.saved_catalog(&session.provider_name).await.unwrap_or_default();
-                let account = self.host.session().account;
-                match lighter_subscription_model(&session.provider_name, &catalog) {
-                    Some(lighter) if lighter != session.model => {
-                        self.route(RouteStep::Lighter, &session.provider_name, &lighter, false, None, account.as_deref()).await.map(Some)
+                // The session step's route is only compared against: it is checked as that step checks it, and no sender is made for it.
+                let session = self.host.session();
+                let model = Self::session_model(&session);
+                self.ensure_ready(RouteStep::Session, &session.provider, model).await?;
+                let catalog = self.host.saved_catalog(&session.provider).await.unwrap_or_default();
+                match lighter_subscription_model(&session.provider, &catalog) {
+                    Some(lighter) if lighter != model => {
+                        self.route(RouteStep::Lighter, &session.provider, &lighter, false, None, session.account.as_deref()).await.map(Some)
                     }
                     _ => Ok(None),
                 }

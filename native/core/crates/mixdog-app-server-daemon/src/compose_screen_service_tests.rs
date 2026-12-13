@@ -75,6 +75,35 @@ fn the_pills_stop_ends_the_session_of_its_display() {
 }
 
 #[test]
+fn a_screen_session_that_did_not_start_leaves_a_daemon_log_line_and_nothing_else_does() {
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    screen_log(json!({ "type": "start-failed", "clientId": "7", "screenId": "0", "error": "the display is not listed" }));
+    screen_log(json!({ "type": "started", "clientId": "7", "screenId": "0" }));
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("[mixdog-remote-screen] start-failed "), "{lines:?}");
+    assert!(lines[0].contains("\"error\":\"other:25\"") && lines[0].contains("\"clientId\":\"7\""), "{lines:?}");
+    assert!(!lines[0].contains("screenId"), "{lines:?}");
+}
+
+/// The screen id a phone asked for is its own text: a start that failed is logged without it.
+#[test]
+fn a_failed_start_reaches_the_daemon_log_without_the_phones_screen_id() {
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    screen_log(
+        json!({ "type": "start-failed", "clientId": "7", "screenId": "eyJhbGciOiJIUzI1NiJ9-s3cretToken\n[forged]", "error": "remote screen denied: display-removed" }),
+    );
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("\"error\":\"denied:display-removed\""), "{lines:?}");
+    for leaked in ["eyJ", "s3cret", "forged", "\\n", "\n"] {
+        assert!(!lines[0].contains(leaked), "leaked {leaked:?}: {lines:?}");
+    }
+}
+
+#[test]
 fn every_install_state_of_pc_access_keeps_its_name_for_the_phone() {
     use HelperState as From;
     use InstallState as To;

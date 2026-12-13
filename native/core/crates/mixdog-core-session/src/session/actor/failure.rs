@@ -20,6 +20,13 @@ impl SessionActor {
             refused = Some(coded("session", SUBMIT_REFUSED, "The message could not be saved, so it was not sent."));
         }
         let error = refused.as_ref().unwrap_or(error);
+        if !self.removal_withdrawn(entry.id)
+            && let Change::Record { record, .. } = &entry.change
+            && let Record::Meta(meta) = &**record
+            && matches!(&meta.change, Slot::Inline(change) if change.unset.iter().any(|key| key == super::super::turn_loop::HEADER_KEY))
+        {
+            self.loop_withdrawn = true;
+        }
         for effect in entry.effects {
             match effect {
                 effect @ (Effect::Reply { .. } | Effect::Kept { .. } | Effect::Stored { .. }) => {
@@ -74,6 +81,7 @@ impl SessionActor {
                 // The draft is what recovers the run when its records do not land: it is written still.
                 Effect::Draft(write, ack) => self.draft_push(write, ack),
                 Effect::WakeNotification { .. } => {}
+                Effect::ChainUndo { before, after } => self.cell.turn_chain.undo(before, &after),
             }
         }
     }
@@ -164,6 +172,7 @@ impl SessionActor {
             }
         }
         self.rebuild_projected();
+        self.loop_as_stored();
         if !notes.is_empty() || header_moved {
             self.publish(notes);
         }
@@ -217,6 +226,7 @@ impl SessionActor {
         }
         self.generation += 1;
         self.projected = self.acked.clone();
+        self.loop_as_stored();
     }
 
     /// A write failed while the thread is closed. The close rule (Node's `finishClose`: a close whose barrier did not land

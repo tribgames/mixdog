@@ -484,7 +484,19 @@ impl McpGlue {
         let catalog = self.catalog_at(cwd).await;
         *lock(&self.plugin_servers) =
             catalog.servers.iter().filter(|(name, _)| catalog.sources.get(*name) == Some(&json!("plugin"))).map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.forget_unbound_sign_ins(&catalog);
         catalog
+    }
+
+    /// A fallback sign-in object ([`Self::oauth_of`]) goes once no configured server or account binds its credential.
+    fn forget_unbound_sign_ins(&self, catalog: &Catalog) {
+        let mut bound = std::collections::HashSet::new();
+        for (name, cfg) in &catalog.servers {
+            let Ok(config) = McpServerConfig::from_entry(name, cfg, &self.env) else { continue };
+            bound.extend(config.oauth.iter().map(|binding| binding.credential_key.clone()));
+            bound.extend(config.accounts.iter().filter_map(|account| account.server.oauth.as_ref()).map(|binding| binding.credential_key.clone()));
+        }
+        lock(&self.oauths).retain(|key, _| bound.contains(key));
     }
 
     /// The configured servers for a working folder (`resolveMcpServerCatalog` at `cwd`).
@@ -1130,6 +1142,9 @@ impl LoginBackend for Bridge {
         let (connected, error) = glue.reconnect_one(name).await;
         let account_error = if target.is_some() { glue.account_error(&catalog, name) } else { String::new() };
         if connected && account_error.is_empty() {
+            if transactional && let Some(oauth) = glue.oauth_for(&catalog, name) {
+                oauth.keep_switch();
+            }
             return (true, None);
         }
         if transactional {
@@ -1558,7 +1573,10 @@ impl McpRuntime for McpGlue {
     async fn clear_oauth(&self, cfg: &Value) -> Result<bool, String> {
         self.runtime_scoped(async {
             let Some(oauth) = self.oauth_of(cfg) else { return Ok(false) };
-            oauth.sign_out(true).await.map_err(|e| e.to_string())
+            let revoked = oauth.sign_out(true).await.map_err(|e| e.to_string());
+            // A fallback object holds nothing a later sign-in needs: the next use makes a new one.
+            lock(&self.oauths).retain(|_, held| !Arc::ptr_eq(held, &oauth));
+            revoked
         })
         .await
     }

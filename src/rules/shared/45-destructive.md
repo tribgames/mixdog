@@ -6,8 +6,7 @@
   roots, `~` or unresolved variables/globs.
 - Never stash, reset, checkout, restore or clean the working tree, or delete
   files the request does not require removing: it may hold other agents' or the
-  user's uncommitted work. Use a copy or `git worktree add --detach` for
-  before/after comparisons.
+  user's uncommitted work. Use a copy for before/after comparisons.
 - Never print, log, commit, hardcode or store in memory a secret or
   credential.
 - Never put the user's name, project, email or other personal details in a
@@ -18,8 +17,9 @@
   draft unsent.
 - Back up only when changes risk irreversible loss, not for routine code edits;
   keep backups unless the user requests removal.
-<!-- tools: git -->
+<!-- tools: worktree -->
 - Separate-branch work goes into a managed worktree that Lead opens through
-  `git`.
+  `worktree`; its snapshot gives a read-only checkout for before/after
+  comparisons.
 - A temp workspace is a uniquely named new folder under Scratch, never an
   existing path cleared.

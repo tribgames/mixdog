@@ -23,9 +23,13 @@ pub mod track;
 pub mod viewer;
 
 #[cfg(test)]
+mod bulk_bench;
+#[cfg(test)]
 mod interop;
 #[cfg(test)]
 mod screen_host_tests;
+#[cfg(test)]
+mod send_queue_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

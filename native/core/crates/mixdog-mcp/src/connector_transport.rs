@@ -403,8 +403,11 @@ impl AccountGroup {
         };
         let server = self.servers.iter().find(|server| server.name() == chosen.name).expect("chosen connection");
         let progress = params["_meta"].get("progressToken").cloned().map(|token| progress_relay(token, tx));
+        // The account's own sign-in issued the token its answer may echo: the connector has none to scrub it with.
+        let _secrets = server.hold_secrets();
         let mut result = match server.call_account(conversation, tool, args, cancel, progress).await {
-            Ok(result) => {
+            Ok(mut result) => {
+                server.scrub_reported(&mut result);
                 self.choice.record(&chosen.name, &AccountReport::default());
                 if result.get("isError") != Some(&Value::Bool(true)) {
                     let parts = result["content"]

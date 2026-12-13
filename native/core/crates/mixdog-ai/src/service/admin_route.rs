@@ -472,7 +472,7 @@ pub fn save_model_settings(config: &mut Obj, route: &Obj, fast_capable: bool) {
     } else if (10.0..=100.0).contains(&requested) && !is_default {
         next.insert("contextPercent".into(), jnum(percent));
         del(&mut next, "contextTokens");
-    } else {
+    } else if route.contains_key("contextPercent") || route.contains_key("contextTokens") {
         del(&mut next, "contextPercent");
         del(&mut next, "contextTokens");
     }
@@ -1174,5 +1174,19 @@ mod admin_route_tests {
         let cleared = resolve_route(&config, &clear, &|_, _| true).unwrap();
         assert_eq!(cleared.get("routeFallbacks"), Some(&json!([])));
         assert_eq!(cleared.get("routeFallbackSource"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn save_model_settings_keeps_the_saved_window_unless_the_route_names_one() {
+        let saved = |route: Value| {
+            let mut config = obj(json!({ "modelSettings": { "p/m": { "contextPercent": 80 } } }));
+            save_model_settings(&mut config, &obj(route), true);
+            config["modelSettings"]["p/m"].clone()
+        };
+        let kept = saved(json!({ "provider": "p", "model": "m", "effort": "low", "contextDefaultPercent": 20 }));
+        assert_eq!((kept["contextPercent"].clone(), kept["effort"].clone()), (json!(80), json!("low")), "a route naming no window keeps it");
+        assert!(saved(json!({ "provider": "p", "model": "m", "contextPercent": 20, "contextDefaultPercent": 20 })).get("contextPercent").is_none());
+        assert!(saved(json!({ "provider": "p", "model": "m", "contextTokens": null })).get("contextPercent").is_none());
+        assert_eq!(saved(json!({ "provider": "p", "model": "m", "contextPercent": 50, "contextDefaultPercent": 20 }))["contextPercent"], json!(50));
     }
 }

@@ -318,12 +318,22 @@ impl Relay {
         self.inbox.lock().await.take(wanted).await
     }
 }
+/// The credentials the tests' phones are paired under, named by the roster an earlier version wrote: the device book is made with
+/// both paired and no device key bound, so a phone that presents none connects on the pairing secret, as before device keys.
+pub const PAIRED: [&str; 2] = ["aaaaaaa1", "bbbbbbb2"];
 /// A runtime over the remote-access files in `dir`, dialing the relay at `ws://127.0.0.1:{port}`.
 pub fn runtime_for(dir: PathBuf, port: u16, dialer: Arc<dyn Dialer>) -> RemoteRuntime {
     runtime_with(dir, port, dialer, Arc::new(DeviceRegistry::default()))
 }
-/// [`runtime_for`] over a registry the caller shares with its dialer.
+/// [`runtime_for`] over a registry the caller shares with its dialer. Unless `dir` holds a roster, the [`PAIRED`] phones are paired.
 pub fn runtime_with(dir: PathBuf, port: u16, dialer: Arc<dyn Dialer>, registry: Arc<DeviceRegistry>) -> RemoteRuntime {
+    let roster = dir.join("clients.json");
+    if !roster.exists() {
+        let clients: Vec<Value> =
+            PAIRED.iter().map(|id| json!({ "id": id, "name": "", "platform": "", "browser": "", "createdAt": 0, "lastSeenAt": 0 })).collect();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(roster, json!({ "clients": clients, "pendingRevokes": [], "controllerKeys": {}, "repairRequired": false }).to_string()).unwrap();
+    }
     let cfg = RuntimeConfig {
         dir: dir.clone(),
         relay_url: Some(format!("ws://127.0.0.1:{port}")),

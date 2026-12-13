@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 /// `HEADLESS_MODEL_TOOL_NAMES` (`tool-profile.mjs:10`).
-const HEADLESS_MODEL_TOOL_NAMES: [&str; 17] = [
+const HEADLESS_MODEL_TOOL_NAMES: [&str; 16] = [
     "find",
     "glob",
     "list",
@@ -25,8 +25,7 @@ const HEADLESS_MODEL_TOOL_NAMES: [&str; 17] = [
     "read",
     "edit",
     "apply_patch",
-    "git",
-    "github",
+    "worktree",
     "shell",
     "task",
     "load_tool",
@@ -38,7 +37,7 @@ const HEADLESS_MODEL_TOOL_NAMES: [&str; 17] = [
 
 /// A headless session that may delegate (`disallowDelegation: false`, an exec run with a route profile): the headless
 /// tools and `agent`.
-const HEADLESS_DELEGATING_MODEL_TOOL_NAMES: [&str; 18] = [
+const HEADLESS_DELEGATING_MODEL_TOOL_NAMES: [&str; 17] = [
     "find",
     "glob",
     "list",
@@ -47,8 +46,7 @@ const HEADLESS_DELEGATING_MODEL_TOOL_NAMES: [&str; 18] = [
     "read",
     "edit",
     "apply_patch",
-    "git",
-    "github",
+    "worktree",
     "shell",
     "task",
     "load_tool",

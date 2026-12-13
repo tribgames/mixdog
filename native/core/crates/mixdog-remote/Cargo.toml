@@ -64,6 +64,10 @@ mixdog-relay = { workspace = true, features = ["test-support"] }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net", "test-util"] }
 tempfile = { workspace = true }
+# The bulk bench (src/webrtc/bulk_bench.rs) sizes its loopback sockets' buffers so only its shim drops datagrams.
+socket2 = { workspace = true }
+# transport_binary_records measures deflate's Huffman-only strategy beside flate2's levels.
+zlib-rs = { workspace = true }
 # The stand-in TURN server of src/webrtc/turn_tests.rs: its TLS listener and the test CA that signs it.
 rcgen = { workspace = true }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }

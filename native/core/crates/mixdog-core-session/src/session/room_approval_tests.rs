@@ -59,6 +59,23 @@ fn offered(input: Value) -> Value {
     normalize_tool_approval_request(input.as_object().expect("a request"), "1", 0)["remember"].clone()
 }
 
+/// The command a shell card is approved as reaches the row whole: newlines, quotes and spacing as it will run, longer than a
+/// detail line, cut only at the card's own limit; a mail card's detail lines are trimmed and capped as before.
+#[test]
+fn a_shell_cards_command_reaches_the_row_whole() {
+    use mixdog_core_api::domain::approval::ActionKind;
+    use mixdog_tools::policy::OutboundCard;
+    let command = format!("  gh pr merge 7 --body \"it's \\\"done\\\"\"\n<# {} #>\n\tgh pr comment 3 -b 'x'  \n", "y".repeat(300));
+    let card = |command: &str| OutboundCard::build("shell", &json!({ "command": command }), ActionKind::Delete).to_json();
+    let row =
+        |outbound: Value| normalize_tool_approval_request(json!({ "kind": "outbound", "name": "shell", "outbound": outbound }).as_object().unwrap(), "1", 0);
+    assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command }));
+    let long = "z".repeat(40_005);
+    assert_eq!(row(card(&long))["outbound"]["details"]["command"], json!("z".repeat(40_000)));
+    let mail = json!({ "category": "email", "target": "t", "account": "a", "payload": "", "editable": [], "details": { "to": format!(" a\n{} ", "b".repeat(250)), "note": "x" } });
+    assert_eq!(row(mail)["outbound"]["details"], json!({ "to": format!("a\n{}", "b".repeat(198)) }));
+}
+
 /// Regression: the row took its scopes from the list it carried and judged the category only without a tool key, so a
 /// payment carrying a tool key kept what it listed and an outbound row with no tool kept scopes nothing could store.
 #[test]

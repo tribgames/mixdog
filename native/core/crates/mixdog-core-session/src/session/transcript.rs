@@ -470,32 +470,55 @@ mod tests {
     }
 }
 
+/// The stored attachments the row of a queued prompt `entry` records (`meta.transcript.attachments`), as the row of a turn
+/// it starts records them ([`RecordTranscript::user_message`] of its submission, the originals it lost dropped).
+pub(crate) fn entry_attachments(entry: &Value) -> Vec<Value> {
+    let Ok(prompt) = serde_json::from_value::<PromptContent>(entry.get("message").cloned().unwrap_or(Value::Null)) else { return Vec::new() };
+    let mut input = TurnInput { prompt, options: entry.get("options").and_then(|options| serde_json::from_value(options.clone()).ok()) };
+    super::staged_originals::drop_missing(&mut input, &super::staged_originals::missing_of(entry));
+    stored_attachments(&input)
+}
+
+/// The records of a prompt's stored attachments, in the order the prompt sent them: one for each name the prompt shows its
+/// bytes under, so a name the model was shown for this message finds these bytes, whatever other names share them. Each part
+/// carries its own name (the intake names an image part after the pasted entry tied to it), so the parts are the records in
+/// content order, a repeat of a name and bytes taking the later place when the records are normalized. A pasted entry adds a
+/// record only for what no part shows: an entry no part was tied to, or, in a prompt taken in before parts carried their
+/// names, the name of an unnamed image part holding its bytes.
 fn stored_attachments(input: &TurnInput) -> Vec<Value> {
     let options = input.options.as_ref();
     let bare = |reference: &str| reference.trim_start_matches("sha256:").to_owned();
     let mut stored: Vec<Value> = Vec::new();
-    let mut unnamed: Vec<Value> = Vec::new();
+    // The records of image parts that name no file, by position in `stored`: a pasted entry's name is theirs to take.
+    let mut unnamed: Vec<usize> = Vec::new();
     if let PromptContent::Parts(parts) = &input.prompt {
         for part in parts {
-            if let Some(entry) = part_attachment(part, options.and_then(|o| o.attachment_sizes.as_ref())).filter(|e| !stored.iter().any(|s| s["id"] == e["id"]))
-            {
-                if matches!(part, PromptPart::Image { filename: None, .. }) {
-                    unnamed.push(entry["id"].clone());
-                }
-                stored.push(entry);
+            let Some(entry) = part_attachment(part, options.and_then(|o| o.attachment_sizes.as_ref())) else { continue };
+            if matches!(part, PromptPart::Image { filename: None, .. }) {
+                unnamed.push(stored.len());
             }
+            stored.push(entry);
         }
     }
-    for image in options.and_then(|o| o.pasted_images.as_ref()).into_iter().flat_map(|m| m.values()) {
+    // A prompt taken in before parts carried their names holds no other tie than the order the intake paired its entries in
+    // (`Object.entries`: ids ascending as numbers).
+    let mut pasted: Vec<(&String, &_)> = options.and_then(|o| o.pasted_images.as_ref()).into_iter().flatten().collect();
+    pasted.sort_by_key(|(key, _)| super::prompt_submission::js_array_index(key).map_or((1, 0), |index| (0, index)));
+    for (_, image) in pasted {
         let Some(reference) = image.attachment_ref.as_deref() else {
             continue;
         };
         let id = bare(reference);
-        // The prompt names a pasted image only in its caption: the unnamed part of the same bytes takes that name.
-        if let Some(part) = stored.iter_mut().find(|s| s["id"] == id.as_str()) {
-            if unnamed.iter().any(|u| u == id.as_str()) && image.filename.as_deref().is_some_and(|name| !name.is_empty()) {
-                part["name"] = json!(image.filename);
-            }
+        let name = image.filename.as_deref().filter(|name| !name.is_empty());
+        // Bytes already recorded under this name, or a nameless entry for bytes already recorded, add nothing.
+        if stored.iter().any(|s| s["id"] == id.as_str() && name.is_none_or(|name| s["name"] == name)) {
+            continue;
+        }
+        // The prompt names a pasted image only in its caption: the first unnamed part of the same bytes takes that name.
+        if let Some(name) = name
+            && let Some(at) = unnamed.iter().position(|&index| stored[index]["id"] == id.as_str())
+        {
+            stored[unnamed.remove(at)]["name"] = json!(name);
             continue;
         }
         let mut entry = json!({
@@ -514,6 +537,10 @@ fn stored_attachments(input: &TurnInput) -> Vec<Value> {
         let file = text.source.as_deref() == Some("file");
         let name =
             text.filename.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| (if file { "attachment.txt" } else { "pasted-text.txt" }).to_owned());
+        // The text part its placeholder became is recorded already, where the placeholder stood: the entry adds nothing.
+        if stored.iter().any(|s| s["id"] == bare(reference).as_str() && s["name"] == name.as_str()) {
+            continue;
+        }
         stored.push(json!({
             "id": bare(reference), "kind": "text", "name": name,
             "mimeType": text.mime_type.as_deref().filter(|mime| !mime.is_empty()).unwrap_or("text/plain"), "size": text.size_bytes.unwrap_or(0),

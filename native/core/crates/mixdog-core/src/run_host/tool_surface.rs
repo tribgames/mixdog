@@ -16,11 +16,10 @@ use super::tool_exposure::{
 };
 
 /// Canonical route order: locator, path, content, symbol, read, edit, execute.
-pub(super) const ROUTE_TOOL_ORDER: [&str; 13] =
-    ["explore", "find", "glob", "list", "grep", "code_graph", "read", "edit", "apply_patch", "git", "github", "shell", "task"];
+pub(super) const ROUTE_TOOL_ORDER: [&str; 11] = ["explore", "find", "glob", "list", "grep", "code_graph", "read", "edit", "apply_patch", "shell", "task"];
 
 /// Measured call counts (3-day trace window): order the unrouted tail and feed `deferredToolUsage`.
-const MEASURED_TOOL_USAGE: [(&str, u64); 15] = [
+const MEASURED_TOOL_USAGE: [(&str, u64); 14] = [
     ("read", 710),
     ("code_graph", 520),
     ("grep", 500),
@@ -29,7 +28,6 @@ const MEASURED_TOOL_USAGE: [(&str, u64); 15] = [
     ("list", 430),
     ("edit", 400),
     ("apply_patch", 400),
-    ("git", 0),
     ("agent", 330),
     ("shell", 81),
     ("cwd", 2),
@@ -41,7 +39,7 @@ const MEASURED_TOOL_USAGE: [(&str, u64); 15] = [
 const DEFAULT_FULL_TOOLS: [&str; 12] =
     ["find", "glob", "list", "grep", "code_graph", "read", "edit", "apply_patch", "web_search", "todo", "Skill", "load_tool"];
 const DEFAULT_READONLY_TOOLS: [&str; 10] = ["find", "glob", "list", "grep", "code_graph", "read", "web_search", "todo", "Skill", "load_tool"];
-pub(crate) const DEFAULT_LEAD_TOOLS: [&str; 19] = [
+pub(crate) const DEFAULT_LEAD_TOOLS: [&str; 18] = [
     "explore",
     "find",
     "glob",
@@ -51,7 +49,6 @@ pub(crate) const DEFAULT_LEAD_TOOLS: [&str; 19] = [
     "read",
     "edit",
     "apply_patch",
-    "git",
     "shell",
     "task",
     "agent",
@@ -66,7 +63,7 @@ pub(crate) const DEFAULT_LEAD_TOOLS: [&str; 19] = [
 /// Tools a read-only session may call by name, whatever their annotations.
 const READONLY_TOOL_NAMES: [&str; 10] = ["read", "list", "grep", "find", "glob", "code_graph", "web_search", "web_fetch", "recall", "Skill"];
 
-pub(super) const SELECT_ALIASES: [(&str, &[&str]); 10] = [
+pub(super) const SELECT_ALIASES: [(&str, &[&str]); 8] = [
     ("filesystem", &["read", "list", "grep", "find", "glob"]),
     ("websearch", &["web_search", "web_fetch"]),
     ("web", &["web_fetch", "web_search"]),
@@ -75,8 +72,6 @@ pub(super) const SELECT_ALIASES: [(&str, &[&str]); 10] = [
     ("graph", &["code_graph"]),
     ("code", &["code_graph"]),
     ("shell", &["shell", "task"]),
-    ("git", &["git"]),
-    ("github", &["github"]),
 ];
 
 static SELECT_PREFIX: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^select\s*:", "i"));
@@ -102,6 +97,11 @@ pub trait SurfaceHost: Send + Sync {
     /// moves while the core runs and retires nothing. A host with no registry answers yes.
     fn runs(&self, _name: &str) -> bool {
         true
+    }
+    /// The stored entry of the registered tool `name` (its agent definition for an agent-owned session), which a session that
+    /// held its retired predecessor is given ([`RETIRED_SUCCESSORS`]). A host with no registry has none.
+    fn definition(&self, _name: &str, _agent_owned: bool) -> Option<Value> {
+        None
     }
 }
 
@@ -397,6 +397,24 @@ pub(super) fn entry_withdrawn(tool: &Value, withdrawn: &dyn Fn(&str, &str) -> bo
 /// The stored entry lists (`tools` and both catalogs).
 const ENTRY_KEYS: [&str; 3] = ["tools", "deferredToolCatalog", "deferredLateToolCatalog"];
 
+/// A retired built-in whose work a later tool took over: a stored session that held it is offered the successor, and an
+/// allowlist that named it allows the successor in its place. Only that tool: `git`'s plain commands run in the shell, which an
+/// allowlist without `shell` never gains.
+const RETIRED_SUCCESSORS: [(&str, &str); 1] = [("git", mixdog_tools::git::WORKTREE_TOOL)];
+
+/// A retired built-in no tool took over (`gh` runs in the shell): a stored session loses it at once, as one owed a successor
+/// does, and an allowlist that named it loses that entry and gains nothing; one left empty allows nothing.
+const RETIRED_WITHOUT_SUCCESSOR: [&str; 1] = ["github"];
+
+/// The built-ins whose text changed with those retirements: a session that loses a retired tool has their stored definitions
+/// refreshed in the same migration, so the model reads where the retired work went.
+const REFRESHED_WITH_RETIREMENT: [&str; 2] = ["shell", "web_fetch"];
+
+/// Whether a stored session that holds the retired built-in `name` loses it at once instead of at the cold fold.
+fn retired_at_once(name: &str) -> bool {
+    RETIRED_SUCCESSORS.iter().any(|(retired, _)| *retired == name) || RETIRED_WITHOUT_SUCCESSOR.contains(&name)
+}
+
 /// The one function that yields a session's surviving entries: `session` with every entry `retired` judges gone removed from the
 /// entry lists, entry by entry and before anything is selected by name. Both repair and the retired-name list use its result.
 pub(super) fn surviving_entries(session: &Value, retired: &dyn Fn(&Value) -> bool) -> Value {
@@ -495,12 +513,14 @@ impl ToolSurface<'_> {
     }
 
     pub(super) fn repair(&self, session: &mut Value) -> bool {
+        let carried = self.carry_allowance(session);
         let withdrawal = self.host.withdrawal();
         let kept = surviving_entries(session, &|tool| self.entry_retired(tool, &withdrawal));
         // A name leaves the stored lists only when entries carried it and none survives; a built-in with no entry left in this
         // build leaves too.
         let surviving = entry_names(&kept);
         let lost: HashSet<String> = entry_names(session).into_iter().filter(|name| !surviving.contains(name)).collect();
+        let successors = self.successor_entries(session, &lost, &surviving);
         let mut removed = false;
         let Some(map) = session.as_object_mut() else { return false };
         for key in ENTRY_KEYS {
@@ -511,6 +531,13 @@ impl ToolSurface<'_> {
                 removed = true;
             }
         }
+        if !successors.is_empty()
+            && let Some(Value::Array(catalog)) = map.get_mut("deferredToolCatalog")
+        {
+            catalog.extend(successors);
+            removed = true;
+        }
+        let kept_name = |name: &str| !lost.contains(name) && (name.starts_with("mcp__") || self.host.defined(name));
         for key in [
             "deferredSelectedTools",
             "deferredDiscoveredTools",
@@ -518,14 +545,113 @@ impl ToolSurface<'_> {
             "deferredDefaultTools",
             "deferredAnnouncedTools",
             "nativeDeferredDiscovery",
+            "skillLoadedTools",
         ] {
             if let Some(Value::Array(items)) = map.get_mut(key) {
                 let before = items.len();
-                items.retain(|name| name.as_str().is_none_or(|name| !lost.contains(name) && (name.starts_with("mcp__") || self.host.defined(name))));
+                items.retain(|name| name.as_str().is_none_or(kept_name));
                 removed |= items.len() != before;
             }
         }
-        removed
+        // A tool the turn-boundary notice would still announce, as added or as removed.
+        if let Some(Value::Object(delta)) = map.get_mut("pendingDeferredToolDelta") {
+            let mut changed = false;
+            if let Some(Value::Array(added)) = delta.get_mut("added") {
+                let before = added.len();
+                added.retain(|entry| kept_name(&clean(entry.get("name"))));
+                changed |= added.len() != before;
+            }
+            // A connected server's tool that left is still announced as removed; a built-in this build no longer has is not.
+            if let Some(Value::Array(gone)) = delta.get_mut("removed") {
+                let before = gone.len();
+                gone.retain(|name| name.as_str().is_none_or(|name| name.starts_with("mcp__") || self.host.defined(name)));
+                changed |= gone.len() != before;
+            }
+            let empty = |key: &str| delta.get(key).and_then(Value::as_array).is_none_or(Vec::is_empty);
+            if changed {
+                removed = true;
+                if empty("added") && empty("removed") {
+                    map.shift_remove("pendingDeferredToolDelta");
+                }
+            }
+        }
+        let refreshed = lost.iter().any(|name| retired_at_once(name)) && self.refresh_retirement_texts(session);
+        removed || carried || refreshed
+    }
+
+    /// The stored entries of [`REFRESHED_WITH_RETIREMENT`] replaced by the registered definitions (the agent's for an agent-owned
+    /// session, its edit dialect bound) where their description changed; whether any was.
+    fn refresh_retirement_texts(&self, session: &mut Value) -> bool {
+        let agent_owned = super::route_surface::is_agent_owner(session);
+        let model = clean(session.get("model"));
+        let held = session.as_object().is_some_and(|map| holds_edit_tool(map, &model));
+        let current: Vec<Value> = REFRESHED_WITH_RETIREMENT.iter().filter_map(|name| self.host.definition(name, agent_owned)).collect();
+        let current = filter_model_edit_tools(&current, &model, held);
+        let mut changed = false;
+        for key in ENTRY_KEYS {
+            let Some(Value::Array(items)) = session.get_mut(key) else { continue };
+            for item in items.iter_mut().filter(|item| StoredTool::decode(item).publisher().is_none()) {
+                if let Some(fresh) = current.iter().find(|tool| tool_name(tool) == tool_name(item))
+                    && fresh.get("description") != item.get("description")
+                {
+                    *item = fresh.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// The entries of the successors `session` is owed for the retired tools in `lost`: those it holds no entry of and its policy
+    /// lets it run (a denied one, the Git feature switched off among them, stays out).
+    fn successor_entries(&self, session: &Value, lost: &HashSet<String>, surviving: &HashSet<String>) -> Vec<Value> {
+        let agent_owned = super::route_surface::is_agent_owner(session);
+        RETIRED_SUCCESSORS
+            .iter()
+            .filter(|(retired, successor)| lost.contains(*retired) && !surviving.contains(*successor) && permitted_by_session_policy(session, successor))
+            .filter_map(|(_, successor)| self.host.definition(successor, agent_owned))
+            .collect()
+    }
+
+    /// The entries of `tools` that name a retired tool a stored session loses at once: what a step replacing a stored tool list
+    /// keeps for the surface after it, which then sees the migration as the stored header holds it ([`Self::retires_at_once`]).
+    pub(super) fn owed_entries(&self, tools: Option<&Value>) -> Vec<Value> {
+        let withdrawal = self.host.withdrawal();
+        tools
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|tool| retired_at_once(&tool_name(tool)) && self.entry_retired(tool, &withdrawal))
+            .cloned()
+            .collect()
+    }
+
+    /// A stored allowlist (`schemaAllowedTools`) that names a retired tool with a successor ([`RETIRED_SUCCESSORS`]) names the
+    /// successor in its place; one that names a retired tool without one ([`RETIRED_WITHOUT_SUCCESSOR`]) loses that entry and
+    /// stays a list, however short. Whether it changed.
+    pub(super) fn carry_allowance(&self, session: &mut Value) -> bool {
+        let Some(Value::Array(allowed)) = session.get_mut("schemaAllowedTools") else { return false };
+        let named = |allowed: &[Value], name: &str| allowed.iter().position(|entry| entry.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(name)));
+        let mut changed = false;
+        for (retired, successor) in RETIRED_SUCCESSORS {
+            if self.host.defined(retired) {
+                continue;
+            }
+            let Some(at) = named(allowed, retired) else { continue };
+            if named(allowed, successor).is_some() {
+                allowed.remove(at);
+            } else {
+                allowed[at] = json!(successor);
+            }
+            changed = true;
+        }
+        for retired in RETIRED_WITHOUT_SUCCESSOR.into_iter().filter(|retired| !self.host.defined(retired)) {
+            while let Some(at) = named(allowed, retired) {
+                allowed.remove(at);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The built-ins a stored session still holds that the build no longer defines: what [`Self::repair`] will remove.
@@ -545,6 +671,27 @@ impl ToolSurface<'_> {
             }
         }
         retired
+    }
+
+    /// Whether `session` holds a retired tool it loses at once ([`RETIRED_SUCCESSORS`], [`RETIRED_WITHOUT_SUCCESSOR`]): unlike
+    /// another retirement, which a warm resume leaves for the cold fold, the surface is rebuilt at once, so the model is never
+    /// sent a tool that answers "no longer registered", nor kept from the one that replaced it.
+    pub fn retires_at_once(&self, session: &Value) -> bool {
+        self.retired_names(session).iter().any(|name| retired_at_once(name))
+    }
+
+    /// Whether a deferred-tool roster (`<available-deferred-tools>`) in the prompt text `text` lists a retired tool a stored
+    /// session loses at once, by its own line (`- name` or `- name: description`).
+    pub(super) fn roster_lists_retired(&self, text: &str) -> bool {
+        let retired: Vec<&str> =
+            RETIRED_SUCCESSORS.iter().map(|(retired, _)| *retired).chain(RETIRED_WITHOUT_SUCCESSOR).filter(|name| !self.host.defined(name)).collect();
+        text.split("<available-deferred-tools>").skip(1).any(|block| {
+            let block = block.split("</available-deferred-tools>").next().unwrap_or_default();
+            block
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("- "))
+                .any(|item| retired.contains(&item.split_once(':').map_or(item, |(name, _)| name).trim()))
+        })
     }
 
     fn stored_names(session: &Value) -> Vec<String> {
@@ -732,8 +879,10 @@ impl ToolSurface<'_> {
         if !session.get("tools").is_some_and(Value::is_array) {
             return;
         }
-        // Retirement alone is not a migration. A real exposure migration is already rebuilding the cached surface.
-        let migrating = super::tool_exposure::tool_exposure_migration_needed(session, options.provider.as_deref(), &self.load_tool_def());
+        // Retirement alone is not a migration. A real exposure migration is already rebuilding the cached surface, and a
+        // retired tool a session loses at once rebuilds it without that tool (and with its successor, if it has one).
+        let migrating =
+            super::tool_exposure::tool_exposure_migration_needed(session, options.provider.as_deref(), &self.load_tool_def()) || self.retires_at_once(session);
         if !migrating && !self.retired_names(session).is_empty() {
             return;
         }
@@ -1248,30 +1397,14 @@ mod tests {
         }
     }
 
-    const GATED_LEAD_TOOLS: [&str; 4] = ["browser", "browser_devtools", "memory", "recall"];
+    const GATED_LEAD_TOOLS: [&str; 5] = ["browser", "browser_devtools", "memory", "recall", "worktree"];
     const LEAD_PROVIDERS: [(&str, bool); 2] = [("custom-11111111-1111-4111-8111-111111111111", true), ("anthropic", false)];
 
     fn new_lead_session(surface: &ToolSurface<'_>, provider: &str) -> Value {
         let schema = json!({ "type": "object", "properties": {} });
         let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
-        let eager = [
-            "find",
-            "glob",
-            "list",
-            "grep",
-            "code_graph",
-            "read",
-            "edit",
-            "git",
-            "shell",
-            "task",
-            "agent",
-            "ask_user",
-            "web_search",
-            "todo",
-            "Skill",
-            "load_tool",
-        ];
+        let eager =
+            ["find", "glob", "list", "grep", "code_graph", "read", "edit", "shell", "task", "agent", "ask_user", "web_search", "todo", "Skill", "load_tool"];
         let held: Vec<Value> = eager.iter().chain(GATED_LEAD_TOOLS.iter()).chain(["computer"].iter()).map(|name| tool(name)).collect();
         let mut session = json!({ "provider": provider, "model": "smoke", "toolSpec": "full", "tools": held });
         surface.apply(&mut session, "lead", &[], &ApplyOptions { provider: None, model: None, disallowed: vec!["computer".to_owned()] });
@@ -1328,11 +1461,97 @@ mod tests {
             assert_eq!(session.get("toolExposureMode").and_then(Value::as_str) == Some(TOOL_EXPOSURE_BRIDGE), bridge, "{provider}: the exposure");
             let mut core: Vec<&str> = defined.iter().map(String::as_str).filter(|name| *name != "call_tool").collect();
             core.sort_unstable();
-            let mut expected = vec!["find", "glob", "list", "grep", "code_graph", "read", "edit", "git", "shell", "task", "agent", "web_search"];
+            let mut expected = vec!["find", "glob", "list", "grep", "code_graph", "read", "edit", "shell", "task", "agent", "web_search"];
             expected.extend(["Skill", "ask_user", "load_tool", "todo"]);
             expected.sort_unstable();
             assert_eq!(core, expected, "{provider}: the tools a new Lead session's request defines");
         }
+    }
+
+    /// A host whose registry lacks `git`, the tool 1.5.6 retired (`worktree` and `shell` are registered).
+    struct WithoutGit;
+    impl SurfaceHost for WithoutGit {
+        fn bridge_tools(&self) -> Vec<Value> {
+            lead_host().0
+        }
+        fn mcp_server_instructions(&self, _scope: Option<&str>) -> Value {
+            json!({})
+        }
+        fn defined(&self, name: &str) -> bool {
+            name != "git"
+        }
+        fn runs(&self, name: &str) -> bool {
+            self.defined(name)
+        }
+    }
+
+    /// A session 1.5.5 stored holds `git` (that release's definition) in every list and no `worktree`: the repair drops `git`
+    /// from the definitions, both catalogs and every name list, whether the surface is resumed (`restore`, which does not wait
+    /// for the cold fold here), applied cold, rebuilt for the other provider (native <-> bridge) or only repaired (the warm
+    /// fold). Every rebuild catalogues `worktree` deferred, and nothing names `shell` in `git`'s place.
+    #[test]
+    fn a_stored_git_tool_leaves_every_list_and_hands_nothing_to_shell() {
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        let git: Value = serde_json::from_str(include_str!("testdata/git-tool-1.5.5.json")).expect("the 1.5.5 git definition");
+        let names = json!(["git", "read"]);
+        let keys = [
+            "tools",
+            "deferredToolCatalog",
+            "deferredLateToolCatalog",
+            "deferredSelectedTools",
+            "deferredDiscoveredTools",
+            "deferredCallableTools",
+            "deferredDefaultTools",
+            "deferredAnnouncedTools",
+            "nativeDeferredDiscovery",
+        ];
+        let surface = ToolSurface { host: &WithoutGit, clock: &Fixed };
+        for ((provider, _), (other, _)) in LEAD_PROVIDERS.iter().zip(LEAD_PROVIDERS.iter().rev()) {
+            let session = json!({
+                "provider": provider,
+                "model": "smoke",
+                "toolSpec": "full",
+                "tools": [tool("read"), git, tool("shell")],
+                "deferredToolCatalog": [tool("read"), git, tool("shell")],
+                "deferredLateToolCatalog": [git],
+                "deferredSelectedTools": names,
+                "deferredDiscoveredTools": ["git"],
+                "deferredCallableTools": names,
+                "deferredDefaultTools": names,
+                "deferredAnnouncedTools": ["git"],
+                "nativeDeferredDiscovery": ["git"],
+            });
+            assert_eq!(surface.retired_names(&session), ["git"]);
+            assert!(surface.retires_at_once(&session));
+            // The standalone tools a resume and a new surface are handed, and the tools a route change resolves to.
+            let standalone = [tool("worktree")];
+            let mut resumed = session.clone();
+            surface.restore(&mut resumed, "lead", &standalone, &ApplyOptions { provider: Some((*provider).to_owned()), ..ApplyOptions::default() });
+            let mut cold = session.clone();
+            surface.apply(&mut cold, "lead", &standalone, &ApplyOptions::default());
+            let mut switched = session.clone();
+            switched["tools"] = json!([tool("read"), tool("shell"), tool("worktree")]);
+            surface.rebuild_for_provider(&mut switched, other);
+            let mut warm = session.clone();
+            assert!(surface.repair(&mut warm));
+            for (case, repaired) in [("resumed", &resumed), ("cold", &cold), ("switched", &switched), ("warm", &warm)] {
+                assert!(surface.retired_names(repaired).is_empty(), "{provider} {case}");
+                for key in keys {
+                    assert!(!repaired.get(key).is_some_and(|list| list.to_string().contains("\"git\"")), "{provider} {case}: {key} {}", repaired[key]);
+                }
+            }
+            for (case, rebuilt) in [("resumed", &resumed), ("cold", &cold), ("switched", &switched)] {
+                assert!(tool_names_of(rebuilt, "deferredToolCatalog").contains(&"worktree".to_owned()), "{provider} {case}");
+                assert!(!tool_names_of(rebuilt, "tools").contains(&"worktree".to_owned()), "{provider} {case}: worktree is never eager");
+                assert!(!rebuilt["deferredCallableTools"].to_string().contains("worktree"), "{provider} {case}");
+                assert!(surface.pool_tool_names(rebuilt).contains(&"worktree".to_owned()), "{provider} {case}: the roster lists it");
+            }
+        }
+        // A stored selection or a profile naming `git` selects nothing in its place.
+        assert_eq!(expand_selection_names(&["git".to_owned()]), ["git"]);
+        let catalog: Vec<Value> = ["read", "shell", "task", "worktree"].iter().map(|name| tool(name)).collect();
+        assert!(canonical_deferred_tool_names(&catalog, &["git".to_owned()]).is_empty());
     }
 
     /// A resume is not a boundary for availability: the stored `tools` are installed as stored, whether the tool can run at that

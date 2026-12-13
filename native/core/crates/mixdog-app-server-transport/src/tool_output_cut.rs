@@ -257,7 +257,7 @@ mod tests {
             let cut = first_item(&cut_frame(frame(Some("thread/snapshot"), item.clone()), &SHOWN));
             (item, cut)
         };
-        for tool_name in ["agent", "git", "grep", "edit", "memory"] {
+        for tool_name in ["agent", "git", "worktree", "grep", "edit", "memory"] {
             let (item, cut) = named(tool_name, &text);
             assert_eq!(cut, item, "{tool_name}: its facts are not carried, so its output is sent whole");
         }
@@ -268,6 +268,9 @@ mod tests {
         let with_exit = format!("{text}[exit code: 1]");
         let (item, cut) = named("bash", &with_exit);
         assert_eq!(cut, item, "a command's exit line is what its summary reads");
+        let patch = format!("[exit code: 0]\n\ndiff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,400 +1,400 @@\n{}", "-x\n+y\n".repeat(400));
+        let (item, cut) = named("shell", &patch);
+        assert_eq!(cut, item, "a shell git diff opens with its exit line, so the phone's diff card reads the whole patch");
         let mut failed = tool(&text);
         failed["run"]["isError"] = json!(true);
         let cut = first_item(&cut_frame(frame(Some("thread/snapshot"), failed.clone()), &SHOWN));

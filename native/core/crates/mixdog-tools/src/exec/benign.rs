@@ -188,8 +188,17 @@ pub fn strip_probe_wrappers(tokens: Vec<String>) -> Vec<String> {
 static AMBIGUOUS: LazyLock<JsRegex> = LazyLock::new(|| cs(r"\$\(|\$\{|<\(|>\(|`|\\\s*(?:\||&|;|\n)"));
 static OR_CHAIN: LazyLock<JsRegex> = LazyLock::new(|| cs(r"\|\|"));
 
+/// Whether the `#` at `chars[i]` opens a line comment: it starts a word.
+pub(super) fn opens_line_comment(chars: &[char], i: usize) -> bool {
+    chars[i] == '#'
+        && (i == 0 || {
+            let p = chars[i - 1];
+            super::scan::is_js_space(p) || matches!(p, ';' | '&' | '|' | '(')
+        })
+}
+
 /// A comment ends at the newline; later lines are still live commands.
-fn strip_shell_comment(text: &str) -> String {
+pub(super) fn strip_shell_comment(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut quote: Option<char> = None;
@@ -204,12 +213,7 @@ fn strip_shell_comment(text: &str) -> String {
         } else if ch == '\'' || ch == '"' {
             quote = Some(ch);
             out.push(ch);
-        } else if ch == '#'
-            && (i == 0 || {
-                let p = chars[i - 1];
-                super::scan::is_js_space(p) || matches!(p, ';' | '&' | '|' | '(')
-            })
-        {
+        } else if opens_line_comment(&chars, i) {
             match (i..chars.len()).find(|&k| chars[k] == '\n') {
                 None => break,
                 Some(nl) => i = nl - 1,
@@ -226,46 +230,83 @@ const SEARCH_HEADS: [&str; 6] = ["select-string", "sls", "grep", "egrep", "fgrep
 const GIT_DIFF_EXIT_SIGNAL_FLAGS: [&str; 3] = ["--exit-code", "--quiet", "--check"];
 const GIT_GLOBAL_VALUE_OPTS: [&str; 7] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"];
 
+/// The whole line git prints for a file it would convert, filtered as the old git tool did.
+static LINE_ENDING_WARNING: LazyLock<JsRegex> = LazyLock::new(|| {
+    cs(r"^warning: in the working copy of '.*', (?:LF will be replaced by CRLF|CRLF will be replaced by LF) the next time Git touches it\r?$")
+});
+
+pub(super) fn is_line_ending_warning(line: &str) -> bool {
+    LINE_ENDING_WARNING.is_match(line)
+}
+
+/// Whether every non-blank line of `stderr` is a line-ending warning.
+pub(super) fn only_line_ending_warnings(stderr: &str) -> bool {
+    stderr.lines().all(|line| js_trim(line).is_empty() || is_line_ending_warning(line))
+}
+
 fn normalize_head(token: &str) -> String {
     let lower = token.to_lowercase();
     let no_ext = lower.strip_suffix(".exe").unwrap_or(&lower);
     no_ext.rsplit(['\\', '/']).next().unwrap_or("").to_owned()
 }
 
-/// `_isBenignSearchExitOne`.
-pub fn is_benign_search_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str) -> bool {
-    if signal || exit_code != 1 || !js_trim(stderr).is_empty() {
-        return false;
+/// `_isBenignSearchExitOne`, and the git tool's outcomes: what an exit 1 stands for when the
+/// command's last stage is a search that found nothing (`no-match`, also `git diff
+/// --exit-code/--quiet/--check` reporting a difference), or when the whole command is one `git diff
+/// --no-index` whose patch is the answer (`differs`) or one conflicted `git merge-tree` reporting
+/// them (`conflicts`): behind a chain or a pipe the exit 1 may be another program's. A search needs
+/// an empty stderr; git's outcomes stand beside its line-ending warnings. `None` when the exit is
+/// a failure; `has_stdout`: the command printed something.
+pub fn benign_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str, has_stdout: bool) -> Option<&'static str> {
+    if signal || exit_code != 1 {
+        return None;
     }
+    let quiet = js_trim(stderr).is_empty();
+    let only_warnings = quiet || only_line_ending_warnings(stderr);
     let text = strip_shell_comment(command);
     if AMBIGUOUS.is_match(&text) {
-        return false;
+        return None;
     }
     let segments = split_segments(&text);
-    let Some(last_segment) = segments.last() else { return false };
+    let last_segment = segments.last()?;
     if segments.len() > 1 && OR_CHAIN.is_match(&text) {
-        return false;
+        return None;
     }
     let stages = split_pipeline_segments(last_segment);
     let last = stages.last().unwrap_or(last_segment);
-    let Some(raw) = tokenize(last) else { return false };
-    let tokens = strip_probe_wrappers(raw);
-    let Some(first) = tokens.first() else { return false };
-    let head = normalize_head(first);
+    // PowerShell's call operator runs the program after it.
+    let words: Vec<String> = tokenize(last)?.into_iter().skip_while(|token| token == "&").collect();
+    // A later `&` starts another command beside this one; `2>&1` is a redirection.
+    let beside = words
+        .iter()
+        .enumerate()
+        .any(|(at, word)| word.contains('&') && !(word.starts_with('&') && !word[1..].contains('&') && at > 0 && words[at - 1].starts_with('>')));
+    let sole = segments.len() == 1 && stages.len() == 1 && !beside;
+    let tokens = strip_probe_wrappers(words);
+    let head = normalize_head(tokens.first()?);
     if SEARCH_HEADS.contains(&head.as_str()) {
-        return true;
+        return quiet.then_some("no-match");
     }
-    if head != "git" {
-        return false;
+    if head != "git" || !only_warnings {
+        return None;
     }
     let mut i = 1;
     while i < tokens.len() && tokens[i].starts_with('-') {
         i += if GIT_GLOBAL_VALUE_OPTS.contains(&tokens[i].as_str()) && !tokens[i].contains('=') { 2 } else { 1 };
     }
+    let args = tokens.get(i + 1..).unwrap_or_default();
     match tokens.get(i).map(String::as_str) {
-        Some("grep") => true,
-        Some("diff") => tokens[i + 1..].iter().any(|t| GIT_DIFF_EXIT_SIGNAL_FLAGS.contains(&t.as_str())),
-        _ => false,
+        Some("grep") => Some("no-match"),
+        Some("merge-tree") => (sole && has_stdout).then_some("conflicts"),
+        Some("diff") => {
+            let flags = &args[..args.iter().position(|a| a == "--").unwrap_or(args.len())];
+            if sole && has_stdout && flags.iter().any(|a| a == "--no-index") {
+                Some("differs")
+            } else {
+                args.iter().any(|t| GIT_DIFF_EXIT_SIGNAL_FLAGS.contains(&t.as_str())).then_some("no-match")
+            }
+        }
+        _ => None,
     }
 }
 
@@ -274,27 +315,91 @@ mod tests {
     use super::*;
 
     // Node's own cases (`destructive-warning.test.mjs`, benign search exit).
+    fn benign(command: &str, exit_code: i32, signal: bool, stderr: &str) -> bool {
+        benign_exit_one(command, exit_code, signal, stderr, false) == Some("no-match")
+    }
+
     #[test]
     fn comments_end_at_newline_and_only_start_a_word() {
-        assert!(is_benign_search_exit_one("grep x f # note", 1, false, ""));
-        assert!(is_benign_search_exit_one("grep x f;# note", 1, false, ""));
-        assert!(!is_benign_search_exit_one("grep x f # note\nfalse", 1, false, ""));
-        assert!(is_benign_search_exit_one("false; echo a#b; grep x f", 1, false, ""));
-        assert!(!is_benign_search_exit_one("grep x f; echo a#b", 1, false, ""));
+        assert!(benign("grep x f # note", 1, false, ""));
+        assert!(benign("grep x f;# note", 1, false, ""));
+        assert!(!benign("grep x f # note\nfalse", 1, false, ""));
+        assert!(benign("false; echo a#b; grep x f", 1, false, ""));
+        assert!(!benign("grep x f; echo a#b", 1, false, ""));
     }
 
     #[test]
     fn only_a_provable_search_stage_with_exit_one_is_benign() {
-        assert!(is_benign_search_exit_one("cat f | grep x", 1, false, "  \n"));
-        assert!(is_benign_search_exit_one("git --no-pager diff --exit-code", 1, false, ""));
-        assert!(is_benign_search_exit_one("git -C d grep x", 1, false, ""));
-        assert!(is_benign_search_exit_one("C:\\bin\\Grep.EXE x f", 1, false, ""));
-        assert!(!is_benign_search_exit_one("git diff", 1, false, ""));
-        assert!(!is_benign_search_exit_one("grep x f || true", 1, false, ""));
-        assert!(!is_benign_search_exit_one("grep x f", 2, false, ""));
-        assert!(!is_benign_search_exit_one("grep x f", 1, true, ""));
-        assert!(!is_benign_search_exit_one("grep x f", 1, false, "err"));
-        assert!(!is_benign_search_exit_one("echo $(grep x f)", 1, false, ""));
-        assert!(!is_benign_search_exit_one("grep 'x f", 1, false, ""));
+        assert!(benign("cat f | grep x", 1, false, "  \n"));
+        assert!(benign("git --no-pager diff --exit-code", 1, false, ""));
+        assert!(benign("git -C d grep x", 1, false, ""));
+        assert!(benign("C:\\bin\\Grep.EXE x f", 1, false, ""));
+        assert!(!benign("git diff", 1, false, ""));
+        assert!(!benign("grep x f || true", 1, false, ""));
+        assert!(!benign("grep x f", 2, false, ""));
+        assert!(!benign("grep x f", 1, true, ""));
+        assert!(!benign("grep x f", 1, false, "err"));
+        assert!(!benign("echo $(grep x f)", 1, false, ""));
+        assert!(!benign("grep 'x f", 1, false, ""));
+    }
+
+    /// The two outcomes the git tool had: a `--no-index` diff's patch and a conflicted merge-tree's report are results.
+    #[test]
+    fn a_no_index_patch_and_merge_tree_conflicts_are_results_not_failures() {
+        assert_eq!(benign_exit_one("git diff --no-index a.txt b.txt", 1, false, "", true), Some("differs"));
+        assert_eq!(benign_exit_one("git -C r merge-tree --write-tree main topic", 1, false, "", true), Some("conflicts"));
+        assert_eq!(benign_exit_one("git diff --no-index a.txt b.txt", 1, false, "", false), None);
+        assert_eq!(benign_exit_one("git merge-tree main topic", 1, false, "fatal: x", true), None);
+        assert_eq!(benign_exit_one("git diff -- --no-index", 1, false, "", true), None);
+    }
+
+    /// The outcomes hold through PowerShell's call operator and beside the line-ending warnings git prints (which the old
+    /// git tool filtered); any other stderr is still a failure.
+    #[test]
+    fn git_outcomes_hold_after_the_call_operator_and_beside_line_ending_warnings() {
+        assert_eq!(benign_exit_one("& git merge-tree --write-tree main topic", 1, false, "", true), Some("conflicts"));
+        assert_eq!(benign_exit_one("& 'C:\\Git\\cmd\\git.exe' diff --no-index a b", 1, false, "", true), Some("differs"));
+        let crlf = "warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it\r\n";
+        assert_eq!(benign_exit_one("git diff --no-index a.txt b.txt", 1, false, crlf, true), Some("differs"));
+        assert_eq!(benign_exit_one("git diff --exit-code", 1, false, crlf, false), Some("no-match"));
+        assert_eq!(benign_exit_one("git diff --no-index a b", 1, false, &format!("{crlf}error: could not access 'b'\n"), true), None);
+        assert_eq!(benign_exit_one("grep x f", 1, false, crlf, false), None);
+    }
+
+    /// Only git's whole sentence is a line-ending warning: a line that starts like it, or says more after it, is not.
+    #[test]
+    fn a_line_ending_warning_is_the_whole_sentence() {
+        for line in [
+            "warning: in the working copy of 'a b.txt', LF will be replaced by CRLF the next time Git touches it",
+            "warning: in the working copy of 'a.txt', CRLF will be replaced by LF the next time Git touches it\r",
+        ] {
+            assert!(is_line_ending_warning(line), "{line:?}");
+        }
+        for line in [
+            "warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it; aborting",
+            "warning: in the working copy of a.txt LF will be replaced soon",
+            "warning: in the working copy of 'a.txt', LF will be replaced by CRLF",
+        ] {
+            assert!(!is_line_ending_warning(line), "{line:?}");
+            assert!(!only_line_ending_warnings(line), "{line:?}");
+            assert_eq!(benign_exit_one("git diff --exit-code", 1, false, line, false), None, "{line:?}");
+        }
+    }
+
+    /// Behind a chain or in a pipeline the exit 1 may be another program's: a `--no-index` diff or merge-tree there keeps its
+    /// plain exit status.
+    #[test]
+    fn a_git_outcome_needs_the_whole_command_to_be_that_git() {
+        for command in [
+            "echo checking && test -f missing && git diff --no-index a b",
+            "test -f missing; git merge-tree --write-tree main topic",
+            "false | git diff --no-index a b",
+            "git merge-tree --write-tree main topic | cat",
+            "git diff --no-index a a & python -c 'raise SystemExit(1)'",
+            "git diff --no-index a a 2>&1& python -c 'raise SystemExit(1)'",
+        ] {
+            assert_eq!(benign_exit_one(command, 1, false, "", true), None, "{command}");
+        }
+        assert_eq!(benign_exit_one("git diff --no-index a b 2>&1", 1, false, "", true), Some("differs"));
     }
 }

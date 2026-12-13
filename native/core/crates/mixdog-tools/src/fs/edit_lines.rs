@@ -18,7 +18,7 @@ use super::view::is_view_header;
 use super::view::locate;
 
 /// What `edit`'s description adds while the line-edit setting is on.
-const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], line numbers of a read/edit view, inclusive; view=TAG from its [path#TAG] line keeps them valid after the file changes; text is the whole new content of those lines (\"\" deletes).";
+const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], line numbers of rows a read, search or edit showed whole, inclusive; text is the whole new content of those lines (\"\" deletes).";
 /// What `read`'s description adds while the line-edit setting is on.
 const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
 
@@ -28,7 +28,7 @@ pub(super) fn edit_line_spec(base: &ToolSpec) -> ToolSpec {
     if let Some(properties) = spec.input_schema.get_mut("properties").and_then(JsonValue::as_object_mut) {
         properties.insert(
             "view".to_owned(),
-            serde_json::json!({ "type": "string", "description": "The TAG of the [path#TAG] line the line numbers come from (an edit's or refusal's stands below its rows); with it an edit still lands on those lines after the file changed. Without it the numbers are those of the file's newest read, and the edit is refused if the file changed or was edited since." }),
+            serde_json::json!({ "type": "string", "description": "The TAG of the [path#TAG] line the line numbers come from (an edit's or refusal's stands below its rows); with it the lines are followed through this session's own edits and, after the file changed otherwise, found again where their text or the lines right beside them still tell which they are. Without it the numbers are those earlier responses' reads, searches and edits showed, and a line that has moved or changed since is refused." }),
         );
         properties.insert(
             "edits".to_owned(),
@@ -237,9 +237,10 @@ pub(super) enum NoView<'a> {
     Changed(&'a str),
 }
 
-/// Places `ops`, numbered in `view`, in `cur`. `by_name`: the call named the view; otherwise it is the file's newest read
-/// view, of the file's bytes now, holding only the rows earlier responses delivered, and only those may be named.
-pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, cur: &[String], ops: &[LineOp]) -> Planned {
+/// Places `ops`, numbered in `view`, in `cur`. `by_name`: the call named the view; otherwise it is the file as it is now,
+/// holding only the rows earlier responses delivered that still stand at their numbers, and only those may be named.
+/// `via`: where the view's lines stand in `cur` as the session's own edits left them ([`ViewStore::via`]).
+pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, cur: &[String], via: Option<&[Option<usize>]>, ops: &[LineOp]) -> Planned {
     let last = cur.len() as u64;
     let clamp = |a: u64, b: u64| (a.min(last.max(1)), b.min(last).max(a.min(last.max(1)).saturating_sub(1)));
     let view = match view {
@@ -247,15 +248,13 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
         Err(why) => {
             let reason = match why {
                 NoView::Missing(Some(latest)) => format!(
-                    "without view the line numbers are those of {path}'s newest read view, #{latest}, and the file has changed since it showed that text: name the view they come from (view keeps them valid after a change), or take them from the rows below"
+                    "without view the line numbers are those of {path}'s newest read view, #{latest}, and the file has changed since it showed that text: name the view they come from (a named view's lines are followed through this session's edits), or take them from the rows below"
                 ),
-                NoView::Missing(None) => {
-                    format!(
-                        "no read or edit of this session showed {path}, so its line numbers name no row shown (a row a search showed must be read first); check the rows below"
-                    )
-                }
+                NoView::Missing(None) => format!(
+                    "no line of {path} is held as a read, a search or an edit showed it to you: none was shown, the line shown has changed since, or its result reached you in part; take the numbers from the rows below"
+                ),
                 NoView::NotRead => format!(
-                    "without view the line numbers are taken only from a read, and no read of {path} is held, only results of edits, which may have reached you only in part: name the view the numbers come from, or take them from the rows below"
+                    "without view the line numbers are those a read, a search or an edit's result showed you whole, and of {path} only results that may have reached you in part are held: name the view the numbers come from, or take them from the rows below"
                 ),
                 NoView::Unnumbered(read) => format!(
                     "without view the line numbers are taken only from a read an earlier response delivered, and this caller does not number its responses: name the view they come from ({path}'s newest read view is #{read}), or take them from the rows below"
@@ -283,7 +282,6 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
     };
     let tag = &view.tag;
     let len = view.lines.len() as u64;
-    let same = *view.lines == cur;
     let mut reasons = Vec::new();
     let mut spans = Vec::new();
     // The current lines each entry names (its range, or its anchor), which a refusal shows whole.
@@ -291,6 +289,8 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
     let mut clipped = Vec::new();
     let mut mapped = Vec::new();
     let mut moved = Vec::new();
+    // How far each run told apart only by the lines beside it moved: they are taken where they moved together.
+    let mut shifts = Vec::new();
     // The output budget the rows of a refusal share.
     let mut room = output_max_bytes();
     for op in ops {
@@ -307,16 +307,16 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
             named.push(clamp(a, b));
             continue;
         }
-        let place = if a > b || same { Place::At(a as usize - 1) } else { locate(&view.lines, cur, a as usize, b as usize) };
+        let place = if a > b { Place::At(a as usize - 1) } else { locate(&view.lines, cur, via, a as usize, b as usize) };
         let count = (b + 1 - a) as usize;
         // Where the named lines stand now: their place, each place they may be (as many as the budget shows), or a guess.
         let guess = || {
-            let begin = estimate(&view.lines, cur, a as usize, b as usize).map_or(a, |p| p as u64 + 1);
+            let begin = estimate(&view.lines, cur, via, a as usize, b as usize).map_or(a, |p| p as u64 + 1);
             clamp(begin, begin + (b - a))
         };
         let heres: Vec<(u64, u64)> = match &place {
-            Place::At(p) => vec![((p + 1) as u64, (p + count) as u64)],
-            Place::Gone => vec![guess()],
+            Place::At(p) | Place::Near(p) => vec![((p + 1) as u64, (p + count) as u64)],
+            Place::Gone | Place::Edited => vec![guess()],
             Place::Ambiguous(at) => {
                 let mut runs = Vec::new();
                 for &p in at {
@@ -341,10 +341,16 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
             named.extend(heres.iter().copied());
         }
         let unshown = |what: String, one: bool| {
+            if view.changed {
+                return format!(
+                    "without view the line numbers are those of {path}'s newest read view, #{tag}, and the file has changed since it showed that text so that {what} is no longer the line shown: name the view they come from (a named view's lines are followed through this session's edits), or take them from the rows below"
+                );
+            }
             let (was, at) = if one { ("was", "that number") } else { ("were", "those numbers") };
-            let newest = if by_name { String::new() } else { format!(", {path}'s newest read view as earlier responses delivered it,") };
+            let newest = if by_name { String::new() } else { format!(", {path} as earlier responses delivered it,") };
+            let by = "a read, a search or an edit";
             format!(
-                "{what} of #{tag}{newest} {was} not shown at {at} by a read or edit (a row a search showed must be read first; for a line an edit moved since, name the view its number comes from); check the rows below"
+                "{what} of #{tag}{newest} {was} not shown at {at} by {by} (for a line an edit moved since, name the view its number comes from); check the rows below"
             )
         };
         match op.kind {
@@ -358,8 +364,11 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
             }
             Kind::Replace { .. } | Kind::Insert { .. } => {}
         }
+        if let Place::Near(p) = place {
+            shifts.push(p as i64 + 1 - a as i64);
+        }
         match place {
-            Place::At(p) => {
+            Place::At(p) | Place::Near(p) => {
                 let (start, end) = match op.kind {
                     Kind::Replace { .. } => (p, p + count),
                     Kind::Insert { anchor: 0, .. } => (0, 0),
@@ -380,16 +389,27 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
                 reasons.push(format!("{describe} of #{tag}: that text is no longer in the file"));
                 spans.push(here);
             }
+            Place::Edited => {
+                reasons.push(format!(
+                    "{describe} of #{tag}: an edit of this session since that view changed or removed it; the rows below show the file there now"
+                ));
+                spans.push(here);
+            }
             Place::Ambiguous(at) => {
                 let times = at.len();
                 let rows = if heres.len() < times { format!("the rows below show the first {}", heres.len()) } else { "the rows below show each".to_owned() };
                 reasons.push(format!(
-                    "{describe} of #{tag}: that text is in the file {times} time{} and no stretch of the view around it is there exactly once; {rows}: name the one you mean",
+                    "{describe} of #{tag}: the file was changed since that view by other than this session's edits, that text repeats (it is in the file {times} time{} now) and the lines right above and below it do not tell which copy the view showed there; {rows}: take the number from them",
                     if times == 1 { "" } else { "s" }
                 ));
                 spans.extend(heres);
             }
         }
+    }
+    if shifts.windows(2).any(|pair| pair[0] != pair[1]) {
+        reasons.push(format!(
+            "since #{tag} the file was changed by other than this session's edits, and lines of it whose text repeats are placed only where they moved together, which the ones named did not: take the numbers from the rows below"
+        ));
     }
     let whole = whole_within(cur, &named, room);
     for (n, here) in clipped {
@@ -504,7 +524,8 @@ fn eol_of(segment: &str) -> Option<&'static str> {
 }
 
 /// Writes `mapped` (non-overlapping) into `content`. Untouched lines keep their bytes; a new line ends as the line it
-/// replaces or stands beside does, and the file keeps whether it ends with a line break.
+/// replaces does (past the last one replaced, as that one), an inserted one as the line it stands beside, and the file
+/// keeps whether it ends with a line break.
 pub(super) fn apply(content: &str, mapped: &[Mapped]) -> Applied {
     let segments: Vec<&str> = content.split_inclusive('\n').collect();
     let file_eol = segments.iter().find_map(|s| eol_of(s)).unwrap_or("\n");
@@ -522,9 +543,9 @@ pub(super) fn apply(content: &str, mapped: &[Mapped]) -> Applied {
     let mut map = vec![None; segments.len()];
     let mut changed = Vec::new();
     let mut write = |pieces: &mut Vec<String>, m: &Mapped| {
-        let eol = eol_near(m.start);
+        let last = if m.insert { m.start } else { m.end.saturating_sub(1).max(m.start) };
         let first = pieces.len() as u64 + 1;
-        pieces.extend(m.text.iter().map(|line| format!("{line}{eol}")));
+        pieces.extend(m.text.iter().enumerate().map(|(k, line)| format!("{line}{}", eol_near((m.start + k).min(last)))));
         changed.push((first, first + m.text.len() as u64 - 1));
     };
     let mut i = 0;

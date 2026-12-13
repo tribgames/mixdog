@@ -1,0 +1,41 @@
+{
+  "name": "worktree",
+  "title": "Worktree",
+  "trigger": "Lead-managed Git worktrees: list them, or a read-only snapshot of a commit; not ordinary git (shell).",
+  "annotations": {
+    "title": "Worktree",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "description": "The Lead's managed Git worktrees; ordinary git runs in shell, where of git worktree only list runs. list: the managed worktrees; snapshot: turn-scoped read-only checkout of a commit for before/after comparisons, gone when the turn ends. The Lead does every other worktree operation.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "list",
+          "snapshot"
+        ]
+      },
+      "commit": {
+        "type": "string",
+        "description": "snapshot: commit to check out read-only; default HEAD."
+      },
+      "confirm_large": {
+        "type": "boolean",
+        "description": "snapshot: user confirmed WORKTREE_LARGE_REPO_CONFIRM."
+      },
+      "repository": {
+        "type": "string",
+        "description": "snapshot/list: folder of the repository to act on; default the session's folder."
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "additionalProperties": false
+  }
+}

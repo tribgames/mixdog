@@ -1,21 +1,34 @@
 use std::collections::VecDeque;
+use std::sync::OnceLock;
+use std::sync::Weak;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use mixdog_core_api::domain::computer::ScreenInput as InputOp;
 use mixdog_core_api::domain::media::FrameSourceKind;
 use mixdog_core_api::domain::media::MediaError;
 use mixdog_core_api::domain::media::PixelFormat;
 use mixdog_core_api::domain::media::VideoFrame;
+use mixdog_core_api::domain::mock::MockComputerBackend;
 use mixdog_remote::webrtc::capture::Shot;
 use mixdog_remote::webrtc::config::Candidate;
 use mixdog_remote::webrtc::config::IceServer;
 use mixdog_remote::webrtc::host::HostEnv;
 use mixdog_remote::webrtc::host::Picture;
+use mixdog_remote::webrtc::signal::ClientSignal;
 use mixdog_remote::webrtc::signal::DesktopSignal;
 use mixdog_remote::webrtc::signal::Source;
+use mixdog_tools::desktop::pc_access_helper::PcAccessHelper;
 use mixdog_tools::desktop::screen_source::HelperPictureFrame;
+use mixdog_tools::desktop::screen_source::IndicatorState;
+use mixdog_tools::desktop::screen_source::InputDesktop;
 use mixdog_tools::desktop::screen_source::PixelArea;
+use mixdog_tools::desktop::screen_source::ScreenAccessEnd;
+use mixdog_tools::desktop::screen_source::ScreenIndicatorPort;
+use mixdog_tools::desktop::screen_source::ScreenInputHost;
+use mixdog_tools::desktop::screen_source::ScreenSources;
+use mixdog_tools::desktop::screen_source::ScreenSourcesDeps;
 use mixdog_tools::desktop::screen_source::VideoArea;
 use serde_json::json;
 
@@ -23,10 +36,15 @@ use super::*;
 use crate::live_view::ScreenEnd;
 
 const KEY: &str = "screen:0";
+const PHONE: ConnectionId = ConnectionId(7);
 
 #[derive(Default)]
 struct Env {
     closed: Mutex<Vec<String>>,
+    /// The screens a phone's signal resolves to, and the tracks its peers open (the live view's own).
+    live: OnceLock<Weak<ScreenLive>>,
+    /// Each peer's track: an `Err` ends the connection as `sender-failed`.
+    opened: Mutex<Vec<Result<(), String>>>,
 }
 
 impl HostEnv for Env {
@@ -36,11 +54,15 @@ impl HostEnv for Env {
         Box::pin(async { Ok(()) })
     }
 
-    fn source(&self, _source: &Source, _client: &str, _signal: &str) -> Option<Arc<dyn VideoSource>> {
-        None
+    fn source(&self, source: &Source, _client: &str, signal: &str) -> Option<Arc<dyn VideoSource>> {
+        let Source::Screen { screen_id } = source else { return None };
+        self.live.get()?.upgrade()?.source(screen_id, PHONE, signal == "ready")
     }
 
-    fn open(&self, _connection_id: &str, _source_key: &str, _ice_servers: &[IceServer], _receive_codecs: &[String]) {}
+    fn open(&self, _connection_id: &str, source_key: &str, _ice_servers: &[IceServer], _receive_codecs: &[String]) {
+        let track = self.live.get().and_then(Weak::upgrade).ok_or_else(|| "no screens".to_owned()).and_then(|live| live.track(source_key));
+        lock(&self.opened).push(track.map(drop));
+    }
 
     fn answer(&self, _connection_id: &str, _sdp: &str) {}
 
@@ -319,4 +341,190 @@ fn a_frame_of_an_ended_session_does_not_displace_the_current_one_and_a_closed_qu
     queue.event(None, Op::Capture("a".into()));
     queue.close();
     assert!(queue.take().is_none());
+}
+
+/// A session's input host: it serves at once and reports nothing.
+struct InputHost;
+
+impl ScreenInputHost for InputHost {
+    fn start(&self) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn input(&self, _op: InputOp) -> BoxFuture<'static, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn cursor(&self) -> BoxFuture<'static, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["0".to_owned(), "0".to_owned()]) })
+    }
+
+    fn desktop(&self) -> Option<InputDesktop> {
+        None
+    }
+
+    fn session(&self) -> Option<u32> {
+        None
+    }
+
+    fn on_desktop(&self, _listener: Arc<dyn Fn(&InputDesktop) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
+        Box::new(|| {})
+    }
+
+    fn on_exit(&self, _listener: Arc<dyn Fn(&()) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
+        Box::new(|| {})
+    }
+
+    fn stop(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn kill(&self) {}
+}
+
+struct Pill;
+
+impl ScreenIndicatorPort for Pill {
+    fn show(&self, _state: IndicatorState) {}
+
+    fn update(&self, _controlling: bool) {}
+
+    fn hide(&self) {}
+}
+
+/// The live view's sink, bound once the live view exists: the sessions are made before it.
+#[derive(Default)]
+struct Bound(OnceLock<Arc<dyn ScreenSink>>);
+
+impl ScreenSink for Bound {
+    fn for_session(&self, id: u64) -> Option<Arc<dyn ScreenSink>> {
+        self.0.get()?.for_session(id)
+    }
+
+    fn geometry_changed(&self, key: &str, geometry: Option<Value>) {
+        if let Some(sink) = self.0.get() {
+            sink.geometry_changed(key, geometry);
+        }
+    }
+
+    fn capture_changed(&self, key: &str) {
+        if let Some(sink) = self.0.get() {
+            sink.capture_changed(key);
+        }
+    }
+
+    fn channel_push(&self, key: &str, message: Value) {
+        if let Some(sink) = self.0.get() {
+            sink.channel_push(key, message);
+        }
+    }
+
+    fn drawn_track(&self, key: &str, drawn: bool) {
+        if let Some(sink) = self.0.get() {
+            sink.drawn_track(key, drawn);
+        }
+    }
+
+    fn frame(&self, key: &str, frame: ScreenFrame) {
+        if let Some(sink) = self.0.get() {
+            sink.frame(key, frame);
+        }
+    }
+}
+
+/// The PC's real screen sessions, over one 1920×1080 display.
+struct Sessions {
+    sources: ScreenSources,
+    sink: Arc<Bound>,
+}
+
+#[async_trait]
+impl PhoneScreens for Sessions {
+    async fn displays(&self) -> Result<Value, String> {
+        Ok(Value::Array(self.sources.displays().await))
+    }
+
+    async fn grant(&self, connection: ConnectionId) -> Result<(), String> {
+        let id = connection.0.to_string();
+        self.sources.grant(&id, &id, "Phone")?;
+        self.sources.displays().await;
+        Ok(())
+    }
+
+    fn withdraw(&self, connection: ConnectionId, _ended: ScreenEnd) {
+        self.sources.withdraw(&connection.0.to_string(), ScreenAccessEnd::Revoked);
+    }
+
+    fn resolve(&self, screen_id: &str, connection: ConnectionId, ready: bool) -> Option<Arc<ScreenViewer>> {
+        self.sources.resolve(screen_id, &connection.0.to_string(), ready)
+    }
+
+    fn capture(&self, screen_id: &str) -> Result<Box<dyn MediaFrameSource>, String> {
+        self.sources.capture(screen_id).map_err(|error| format!("{error:?}"))
+    }
+
+    fn attach(&self, sink: Arc<dyn ScreenSink>) {
+        assert!(self.sink.0.set(sink).is_ok(), "the sessions are bound once");
+    }
+}
+
+/// A granted phone, the PC's real screen sessions and the live-view host the phone's signals reach.
+async fn phone() -> (Arc<ScreenLive>, Arc<Env>, Arc<Sessions>) {
+    mixdog_rt::testing::tokens();
+    let sink = Arc::new(Bound::default());
+    let sources = ScreenSources::new(ScreenSourcesDeps {
+        backend: Arc::new(MockComputerBackend::default()),
+        displays: None,
+        installer: Arc::new(PcAccessHelper::new(std::env::temp_dir().join("mixdog-screen-live-tests-no-helper.exe"))),
+        input_host: Arc::new(|| Arc::new(InputHost) as Arc<dyn ScreenInputHost>),
+        indicator: Arc::new(|| Arc::new(Pill) as Arc<dyn ScreenIndicatorPort>),
+        pc_access: None,
+        pixels: None,
+        sink: sink.clone(),
+        log: Arc::new(|_| {}),
+    });
+    let screens = Arc::new(Sessions { sources, sink });
+    let env = Arc::new(Env::default());
+    let live = ScreenLive::new(LiveHost::new(env.clone()), screens.clone());
+    screens.attach(live.sink());
+    assert!(env.live.set(Arc::downgrade(&live)).is_ok());
+    screens.grant(PHONE).await.expect("the phone is granted its screen");
+    (live, env, screens)
+}
+
+fn size_of(live: &ScreenLive) -> Option<LockedSize> {
+    lock(&live.core.feeds).get(KEY).and_then(|feed| feed.size)
+}
+
+/// The phone's `ready` makes the session and opens its peer in one host turn, which the queued geometry event cannot enter.
+#[tokio::test]
+async fn a_fresh_screens_ready_opens_its_track_before_the_sessions_geometry_event_is_applied() {
+    let (live, env, _screens) = phone().await;
+    let ready = ClientSignal::Ready {
+        source: Source::Screen { screen_id: "0".into() },
+        receive_codecs: vec!["video/VP8".into()],
+        video_limit: None,
+        viewer_attempt: Some(1),
+    };
+    live.core.host.signal(&PHONE.0.to_string(), &ready, &[]).await.expect("the ready is taken");
+    assert_eq!(*lock(&env.opened), vec![Ok(())], "one peer opened its track and none failed as sender-failed");
+    assert_eq!(size_of(&live), Some(LockedSize { width: 1920, height: 1080 }));
+}
+
+#[tokio::test]
+async fn a_fresh_session_takes_its_own_geometry_not_the_size_of_the_session_before() {
+    let (live, _env, screens) = phone().await;
+    let first = live.source("0", PHONE, true).and_then(|page| page.screen_session()).expect("the first session");
+    let previous = lock(&live.core.feeds).get(KEY).and_then(|feed| feed.viewer.clone()).expect("the first session's feed");
+    let client = PHONE.0.to_string();
+    screens.sources.withdraw(&client, ScreenAccessEnd::Revoked);
+    screens.sources.grant(&client, &client, "Phone").expect("granted again");
+    let next = until(|| screens.sources.resolve("0", &client, true).filter(|viewer| viewer.id() != first)).await;
+    // Under the host turn no queued event of either session is applied: the feed still holds the first session's size.
+    live.core.host.screen_event(|| {
+        lock(&live.core.feeds).insert(KEY.to_owned(), Feed { size: Some(LockedSize { width: 8, height: 4 }), viewer: Some(previous), ..Feed::default() });
+        let page = live.source("0", PHONE, true).expect("the next session");
+        assert_eq!(page.screen_session(), Some(next.id()));
+        assert_eq!(size_of(&live), Some(LockedSize { width: 1920, height: 1080 }));
+    });
 }

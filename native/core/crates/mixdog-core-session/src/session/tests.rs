@@ -3958,7 +3958,7 @@ async fn a_rewind_hands_back_the_prompts_attachments_and_counts_the_one_that_is_
     );
     assert_eq!(
         value["pastedImages"],
-        json!({ "2": { "id": 2, "type": "image", "mediaType": "image/png", "attachmentRef": stored.image, "sizeBytes": 3, "content": "AQID" } }),
+        json!({ "2": { "id": 2, "type": "image", "mediaType": "image/png", "attachmentRef": stored.image, "sizeBytes": 3, "order": 0, "content": "AQID" } }),
         "{value}"
     );
     assert_eq!(value["content"], json!([{ "type": "file", "data": "JVBERi0xLjc=", "mimeType": "application/pdf", "filename": "r.pdf" }]), "{value}");

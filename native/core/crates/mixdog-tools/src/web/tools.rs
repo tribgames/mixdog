@@ -781,7 +781,7 @@ fn fetch_schema(url_description: &str) -> JsonValue {
                 "description": url_description,
             },
             "startIndex": { "type": "integer", "minimum": 0, "description": "Character offset." },
-            "maxLength": { "type": "integer", "minimum": 0, "description": "Default 50000; 0 unlimited." },
+            "maxLength": { "type": "integer", "minimum": 0, "description": "Default 48000; 0 unlimited." },
         },
         "required": ["url"],
         "additionalProperties": false,
@@ -892,7 +892,7 @@ web_tool!(
     "web_fetch",
     "Mixdog Web Fetch",
     Some("Page or docs body from a known URL; not discovery (web_search)."),
-    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Non-loopback private or sign-in-only URLs fail; use an authenticated tool (github, a connected MCP server) for those.",
+    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Non-loopback private or sign-in-only URLs fail; use an authenticated route (gh in shell, a connected MCP server) for those.",
     fetch_schema(
         "Public or loopback URL(s): <=10 public (extras dropped), <=8 all-loopback or all-image (rejected if over); separate loopback and public calls; other private addresses fail."
     ),

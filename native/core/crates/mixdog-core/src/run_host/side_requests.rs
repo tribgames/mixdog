@@ -430,7 +430,7 @@ impl RequestFork {
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),
-            Err(error) => Err(SummaryFailure::Failed(error.into_message())),
+            Err(error) => Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error))),
         }
     }
 }

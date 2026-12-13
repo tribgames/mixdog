@@ -4,7 +4,7 @@
 use mixdog_remote::transport::consts::{BUFFER_LOW_BYTES, CHUNK_BYTES, MAX_CONTROL_PLAINTEXT_BYTES, MAX_RECORDS_IN_FLIGHT, RECORD_EXPIRY_MS};
 use mixdog_remote::transport::control::{Ack, Authenticated, Control, Repair, ack_json, read_control, repair_json};
 use mixdog_remote::transport::frame::RecordMessage;
-use mixdog_remote::transport::path::RttEstimate;
+use mixdog_remote::transport::path::{DRAIN_FLOOR_BYTES, PathDrain, RttEstimate};
 use mixdog_remote::transport::receiver::{AcceptResult, AckDue, Receiver};
 use mixdog_remote::transport::sender::{Admission, Due, Sender};
 use mixdog_remote::transport::signal::{Media, Role, Signal, parse_signal, read_media};
@@ -147,13 +147,45 @@ fn the_probe_timeout_doubles_with_each_probe_and_restarts_after_an_ack() {
 }
 
 #[test]
-fn a_bulk_record_is_admitted_only_while_the_carrier_queue_is_low() {
+fn a_bulk_record_is_admitted_only_while_the_carrier_queue_is_within_its_bulk_bound() {
     let sender = Sender::new();
-    let bulk = |buffered_amount| Admission { stream: Some("media-1"), buffered_amount };
+    let bulk = |buffered_amount| Admission { stream: Some("media-1"), buffered_amount, bulk_bound: BUFFER_LOW_BYTES, ..Admission::default() };
     assert!(sender.can_admit(&bulk(0)));
     assert!(sender.can_admit(&bulk(BUFFER_LOW_BYTES)));
     assert!(!sender.can_admit(&bulk(BUFFER_LOW_BYTES + 1)));
-    assert!(sender.can_admit(&Admission { stream: None, buffered_amount: BUFFER_LOW_BYTES + 1 }), "an ordinary record ignores the queue");
+    assert!(sender.can_admit(&Admission { buffered_amount: BUFFER_LOW_BYTES + 1, ..Admission::default() }), "an ordinary record ignores the queue");
+}
+
+#[test]
+fn the_bulk_bound_is_two_round_trips_of_the_fastest_recent_drain_and_never_below_its_floor() {
+    let mut drain = PathDrain::default();
+    assert_eq!(drain.bound(0.0), DRAIN_FLOOR_BYTES, "nothing measured yet");
+    drain.note(0.0, 0, Some(100.0));
+    drain.note(50.0, 50_000, Some(100.0));
+    assert_eq!(drain.bound(50.0), DRAIN_FLOOR_BYTES, "no reading spans a round trip yet");
+    drain.note(100.0, 100_000, Some(100.0));
+    assert_eq!(drain.bound(100.0), 200_000, "1000 bytes a millisecond over a 100 ms round trip, twice");
+    drain.note(150.0, 150_000, Some(300.0));
+    assert_eq!(drain.bound(150.0), 200_000, "a queue lengthening the smoothed round trip does not grow the bound");
+    drain.note(200.0, 160_000, Some(100.0));
+    assert_eq!(drain.bound(200.0), 200_000, "a slower sample (a recovery's silence) keeps the fastest one");
+    assert_eq!(drain.bound(5_201.0), DRAIN_FLOOR_BYTES, "five seconds on, the samples left the window");
+}
+
+/// The round trip is the shortest of the window, however it is reached: a sample that expires hands the minimum to the
+/// shortest one still within it, not to the reading that happened to come next.
+#[test]
+fn the_round_trip_of_the_bulk_bound_is_the_shortest_of_the_last_ten_seconds() {
+    let mut drain = PathDrain::default();
+    // Acknowledged at 10 000 bytes a millisecond throughout.
+    drain.note(0.0, 0, Some(20.0));
+    drain.note(9_000.0, 90_000_000, Some(21.0));
+    drain.note(10_100.0, 101_000_000, Some(200.0));
+    assert_eq!(drain.bound(10_100.0), 420_000, "20 ms left the window; 21 ms, read 1.1 s ago, is the shortest within it");
+    drain.note(19_100.0, 191_000_000, Some(200.0));
+    assert_eq!(drain.bound(19_100.0), 4_000_000, "21 ms left the window too");
+    drain.note(19_200.0, 192_000_000, Some(50.0));
+    assert_eq!(drain.bound(19_200.0), 1_000_000, "a shorter reading takes over at once");
 }
 
 struct Rtt;

@@ -1,12 +1,11 @@
-//! The git tool's managed-worktree surface (`git-worktree-tool.mjs`). Agents never create
-//! unmanaged worktrees: `action:"worktree"` drives the Lead session's managed worktree, and a
-//! raw `git worktree …` command maps onto a managed operation instead of running.
+//! The `worktree` tool's operations (`git-worktree-tool.mjs`). Agents never create unmanaged
+//! worktrees: every operation drives a Mixdog-managed one.
 //!
-//! Lead mutations — `action:"worktree"` enter, return, merge, remove and raw `git worktree add`,
-//! Lead `add --detach` snapshots and `remove <path>` — run through [`SessionWorktrees`] so the
-//! session runtime enforces its workspace guards and project resolution. Read-only `list`,
-//! `prune`, and a delegated worker's `add --detach` snapshot use `mixdog-scm`'s [`Worktrees`].
-//! A caller the session runtime does not claim as the Lead is no Lead.
+//! Lead mutations — enter, return, merge, remove (by session, branch or path), add (a branch worktree
+//! the session does not move into) and the Lead's snapshot — run through [`SessionWorktrees`] so the
+//! session runtime enforces its workspace guards and project resolution. Read-only `list`, `prune`,
+//! and a delegated worker's snapshot use `mixdog-scm`'s [`Worktrees`]. A caller the session runtime
+//! does not claim as the Lead is no Lead.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,7 +14,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_protocol::JsonValue;
+use mixdog_rt::MaintenanceIo;
 use mixdog_scm::error::ScmFailure;
+use mixdog_scm::exec::ExecOutput;
+use mixdog_scm::git::Git;
+use mixdog_scm::git::RunOptions;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
 use mixdog_scm::worktree::retention::SnapshotRetention;
@@ -23,11 +26,6 @@ use mixdog_scm::worktree::texts::failure_json;
 use serde_json::Map;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
-
-use super::argv::Plan;
-use super::argv::resolve;
-use super::run::Runner;
-use super::run::fail;
 
 type Object = Map<String, JsonValue>;
 
@@ -42,11 +40,11 @@ pub enum SessionOp {
     Merge { session_id: Option<String>, tx_id: String },
     /// Remove the session's worktree (or, with `branch`, the one it owns on that branch).
     Remove { session_id: Option<String>, branch: Option<String>, force: bool, tx_id: String },
-    /// `git worktree remove <path>`: managed removal through the owning session's lane.
+    /// Remove the managed worktree at `path` through the owning session's lane.
     RemovePath { path: String, force: bool },
-    /// `git worktree add`: managed branch worktree resolved against the session's Project.
+    /// A managed branch worktree resolved against the session's Project; the session stays where it is.
     Add { branch: String, create: bool, start_point: Option<String>, confirm_large: bool, tx_id: String, repo_common_dir: Option<String> },
-    /// Lead `git worktree add --detach`: read-only snapshot resolved against the session's Project.
+    /// The Lead's read-only snapshot resolved against the session's Project.
     Snapshot { commit: String, confirm_large: bool, tx_id: String, repo_common_dir: Option<String> },
 }
 
@@ -59,7 +57,7 @@ pub trait SessionWorktrees: Send + Sync {
     async fn run(&self, op: SessionOp, caller_session_id: &str, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure>;
 }
 
-/// What the `git` tool needs to manage worktrees.
+/// What the `worktree` tool needs to manage worktrees.
 pub struct WorktreeServices {
     pub worktrees: Arc<Worktrees>,
     /// Who keeps a worktree, read again for every list and prune (Node's `maintenanceScope`):
@@ -70,7 +68,7 @@ pub struct WorktreeServices {
 }
 
 /// A failed operation: a plain message from the tool or a failure from `mixdog-scm`.
-pub(super) enum Failure {
+enum Failure {
     Plain(String),
     Scm(ScmFailure),
 }
@@ -85,20 +83,22 @@ fn plain(message: impl Into<String>) -> Failure {
     Failure::Plain(message.into())
 }
 
+fn fail(message: &str) -> String {
+    format!("error: {message}")
+}
+
+/// One call: who asks, from where, and the git it probes the repository with.
 pub(super) struct Env<'a> {
-    pub runner: &'a Runner<'a>,
+    pub git: Git,
+    pub lane: MaintenanceIo,
+    pub cancel: &'a CancellationToken,
     pub session_id: String,
     pub tool_call_id: String,
+    pub cwd: PathBuf,
     pub services: Option<&'a Arc<WorktreeServices>>,
-    /// The user accepted the large-repository size (`confirm_large:true`).
-    pub confirm_large: bool,
 }
 
 impl Env<'_> {
-    fn cancel(&self) -> &CancellationToken {
-        self.runner.cancel
-    }
-
     async fn is_lead(&self) -> bool {
         match self.services {
             Some(s) => s.sessions.is_lead(&self.session_id).await,
@@ -107,19 +107,45 @@ impl Env<'_> {
     }
 
     /// The services of the Lead session; a caller none claims is no Lead.
-    async fn lead(&self, what: &str) -> Result<&Arc<WorktreeServices>, Failure> {
-        let refused = || plain(format!("{what} belongs to the Lead session; delegated workers cannot create, change or remove worktrees"));
+    async fn lead(&self, action: &str) -> Result<&Arc<WorktreeServices>, Failure> {
+        let refused = || plain(format!("worktree {action} belongs to the Lead session; delegated workers cannot create, change or remove worktrees"));
         let services = self.services.ok_or_else(refused)?;
         if services.sessions.is_lead(&self.session_id).await { Ok(services) } else { Err(refused()) }
     }
+
+    /// Blocking filesystem work as a maintenance-lane job; `None` when the call was cancelled or the lane refused it.
+    async fn blocking<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        mixdog_scm::repo::on_lane(self.lane, self.cancel, job).await.ok()
+    }
 }
 
-const WORKTREE_TOOL_ACTIONS: [&str; 6] = ["enter", "return", "merge", "remove", "list", "prune"];
+const ACTIONS: [&str; 8] = ["enter", "return", "merge", "remove", "add", "snapshot", "list", "prune"];
 const CARRY_CHOICES: [&str; 2] = ["leave", "carry"];
-pub(super) const WORKTREE_INPUT_FIELDS: [&str; 7] = ["worktree_action", "session_id", "name", "branch", "create", "carry", "force"];
-const ADD_BARE_FLAGS: [&str; 10] = ["-q", "--quiet", "-f", "--force", "--lock", "--checkout", "--track", "--no-track", "--guess-remote", "--no-guess-remote"];
-const FIXED_LOCATION_SUBCOMMANDS: [&str; 4] = ["move", "lock", "unlock", "repair"];
-const SCOPED_CONFIG: [&str; 2] = ["-c", "core.longpaths=true"];
+/// Every argument, with the actions it applies to.
+const FIELDS: [(&str, &[&str]); 12] = [
+    ("session_id", &["enter", "return", "merge", "remove"]),
+    ("name", &["enter"]),
+    ("branch", &["enter", "remove", "add"]),
+    ("create", &["enter", "add"]),
+    ("start_point", &["add"]),
+    ("carry", &["enter"]),
+    ("commit", &["snapshot"]),
+    ("path", &["remove"]),
+    ("force", &["remove"]),
+    ("dry_run", &["prune"]),
+    ("confirm_large", &["enter", "add", "snapshot"]),
+    ("repository", &["add", "snapshot", "list", "prune"]),
+];
+const SCOPED_CONFIG: [&str; 4] = ["-c", "core.longpaths=true", "-c", "core.quotepath=false"];
+
+/// Whether a `worktree` call changes anything: every action but `list` and a dry-run `prune`.
+pub fn worktree_call_mutates(args: &JsonValue) -> bool {
+    match args.get("action").and_then(JsonValue::as_str) {
+        Some("list") => false,
+        Some("prune") => args.get("dry_run") != Some(&JsonValue::Bool(true)),
+        _ => true,
+    }
+}
 
 fn ok_json(data: Object) -> String {
     let mut out = Object::new();
@@ -154,6 +180,15 @@ fn str_field<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
     object.get(key).and_then(JsonValue::as_str)
 }
 
+/// A string argument, trimmed; none when absent or empty.
+fn text_arg(input: &Object, key: &str) -> Option<String> {
+    str_field(input, key).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn flag(input: &Object, key: &str) -> bool {
+    input.get(key) == Some(&JsonValue::Bool(true))
+}
+
 fn request(entries: Vec<(&str, JsonValue)>) -> Object {
     let mut out = Object::new();
     for (key, value) in entries {
@@ -164,14 +199,30 @@ fn request(entries: Vec<(&str, JsonValue)>) -> Object {
 
 /// A failed operation for the model: coded worktree refusals as JSON with their details and
 /// next step (`mixdog-scm`'s texts), everything else as `error: …`.
-fn failure_text(error: &Failure, raw: bool) -> String {
+fn failure_text(error: &Failure) -> String {
     match error {
         Failure::Plain(message) => fail(message),
-        Failure::Scm(scm) => failure_json(scm, raw).map_or_else(|| fail(&scm.to_string()), |value| value.to_string()),
+        Failure::Scm(scm) => failure_json(scm, false).map_or_else(|| fail(&scm.to_string()), |value| value.to_string()),
     }
 }
 
 // ---- paths -------------------------------------------------------------------------------
+
+/// `path.resolve(base, rel)`: lexical, no filesystem access.
+fn resolve(base: &Path, rel: &str) -> PathBuf {
+    let joined = if Path::new(rel).is_absolute() { PathBuf::from(rel) } else { base.join(rel) };
+    let mut out = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
 
 fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
@@ -188,10 +239,6 @@ fn same_path(left: &str, right: &str) -> bool {
 
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_owned()
-}
-
-fn basename(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 struct GitWorktree {
@@ -237,187 +284,53 @@ fn transition_result(fields: Object, result: JsonValue) -> String {
     ok_json(out)
 }
 
-fn tx_id_of(env: &Env<'_>, discriminator: &str) -> String {
+fn tx_id_of(env: &Env<'_>, action: &str) -> String {
     let id = env.tool_call_id.trim();
-    if id.is_empty() { String::new() } else { format!("{id}:{discriminator}") }
+    if id.is_empty() { String::new() } else { format!("{id}:{action}") }
 }
 
-async fn session_op(env: &Env<'_>, op: SessionOp) -> Result<JsonValue, Failure> {
-    let lead = env.lead(&format!("git worktree_action {}", op_name(&op))).await?;
-    Ok(lead.sessions.run(op, &env.session_id, env.cancel()).await?)
-}
+// ---- input -------------------------------------------------------------------------------
 
-fn op_name(op: &SessionOp) -> &'static str {
-    match op {
-        SessionOp::Enter { .. } => "enter",
-        SessionOp::Return { .. } => "return",
-        SessionOp::Merge { .. } => "merge",
-        SessionOp::Remove { .. } => "remove",
-        SessionOp::RemovePath { .. } => "remove-path",
-        SessionOp::Add { .. } => "add",
-        SessionOp::Snapshot { .. } => "snapshot",
-    }
-}
-
-fn worktrees_object(rows: Vec<JsonValue>) -> Object {
-    request(vec![("worktrees", JsonValue::Array(rows))])
-}
-
-async fn raw_remove(plan: &Plan, env: &Env<'_>) -> Result<String, Failure> {
-    let mut force = false;
-    let mut positional: Vec<&String> = Vec::new();
-    for value in &plan.args[1..] {
-        if value == "-f" || value == "--force" {
-            force = true;
-        } else if value.starts_with('-') {
-            return Err(plain(format!("git worktree remove: option {value} is not supported")));
-        } else {
-            positional.push(value);
-        }
-    }
-    if positional.len() != 1 {
-        return Err(plain("git worktree remove requires exactly one <path>"));
-    }
-    let lead = env.lead("git worktree remove").await?;
-    let path = resolve(&plan.cwd, positional[0]);
-    let shown = path.to_string_lossy().into_owned();
-    let result = lead.sessions.run(SessionOp::RemovePath { path: shown.clone(), force }, &env.session_id, env.cancel()).await?;
-    Ok(transition_result(request(vec![("mapped", json!(plan.command)), ("path", json!(shown))]), result))
-}
-
-/// `git worktree prune` arguments, all validated before anything runs.
-fn parse_prune_args(args: &[String]) -> Result<bool, Failure> {
-    let mut dry_run = false;
-    for value in args {
-        if value == "-n" || value == "--dry-run" {
-            dry_run = true;
-        } else if value == "-v" || value == "--verbose" {
-        } else if value.starts_with('-') {
-            return Err(plain(format!("git worktree prune: option {value} is not supported (managed prune takes -n/--dry-run and -v/--verbose)")));
-        } else {
-            return Err(plain(format!("git worktree prune: unexpected argument {value}")));
-        }
-    }
-    Ok(dry_run)
-}
-
-fn worktree_help(sub: &str) -> Option<&'static str> {
-    Some(match sub {
-        "add" => {
-            "git worktree add [-b <branch>] [--detach] <path> [<commit-ish>]: a managed worktree for the branch (the session stays put), or a read-only snapshot for a detached commit."
-        }
-        "remove" => "git worktree remove [-f] <path>: the managed removal of that worktree.",
-        "list" => "git worktree list [-v]: managed worktrees plus the repository's other worktrees. --porcelain stays raw git.",
-        "prune" => {
-            "git worktree prune [-n|--dry-run] [-v]: the managed prune of this repository (clean, merged worktrees no session retains); -n only lists what it would remove."
-        }
-        _ => return None,
-    })
-}
-
-/// `-h`/`--help` before any `--` answers instead of the operation running.
-fn wants_help(args: &[String]) -> bool {
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    args[..end].iter().any(|v| v == "-h" || v == "--help")
-}
-
-fn check_list_args(args: &[String]) -> Result<(), Failure> {
-    for value in args {
-        if value == "-v" || value == "--verbose" {
-            continue;
-        }
-        return Err(plain(format!(
-            "git worktree list: {}",
-            if value.starts_with('-') { format!("option {value} is not supported") } else { format!("unexpected argument {value}") }
-        )));
-    }
-    Ok(())
-}
-
-pub(super) struct Mapped {
-    pub text: String,
-    pub failed: bool,
-}
-
-// ---- action:"worktree" ---------------------------------------------------------------------
-
-/// Validation of `action:"worktree"` input; the problem text, or none.
-fn worktree_input_error(input: &Object) -> Option<String> {
-    let action = input.get("worktree_action").and_then(JsonValue::as_str);
-    let Some(action) = action.filter(|a| WORKTREE_TOOL_ACTIONS.contains(a)) else {
-        return Some(format!("git action:worktree requires worktree_action: {}", WORKTREE_TOOL_ACTIONS.join(", ")));
+/// Validation of the call's arguments; the problem text, or none.
+fn input_error(input: &Object) -> Option<String> {
+    let Some(action) = str_field(input, "action").filter(|a| ACTIONS.contains(a)) else {
+        return Some(format!("worktree requires action: {}", ACTIONS.join(", ")));
     };
-    for field in ["command", "diff_id", "change_ids", "include_stage_ids", "output_limit"] {
-        if input.contains_key(field) {
-            return Some(format!("git action:worktree does not take {field}"));
+    if let Some(field) = input.keys().find(|key| *key != "action" && !FIELDS.iter().any(|(name, _)| name == key)) {
+        return Some(format!("worktree does not take {field}"));
+    }
+    if let Some((field, allowed)) = FIELDS.iter().find(|(field, allowed)| input.contains_key(*field) && !allowed.contains(&action)) {
+        return Some(format!("{field} applies to action {}, not {action}", allowed.join(", ")));
+    }
+    let blank = |field: &str| input.get(field).is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()));
+    for (field, what) in [
+        ("session_id", "a session id"),
+        ("branch", "a branch name"),
+        ("start_point", "a commit"),
+        ("commit", "a commit"),
+        ("path", "a path"),
+        ("repository", "a folder"),
+    ] {
+        if blank(field) {
+            return Some(format!("{field} must be {what}"));
         }
-    }
-    let only = |field: &str, allowed: &[&str]| {
-        (input.contains_key(field) && !allowed.contains(&action)).then(|| format!("{field} applies to worktree_action {}, not {action}", allowed.join(", ")))
-    };
-    let misplaced = only("session_id", &["enter", "return", "merge", "remove"])
-        .or_else(|| only("name", &["enter"]))
-        .or_else(|| only("branch", &["enter", "remove"]))
-        .or_else(|| only("create", &["enter"]))
-        .or_else(|| only("carry", &["enter"]))
-        .or_else(|| only("confirm_large", &["enter"]))
-        .or_else(|| only("force", &["remove"]));
-    if misplaced.is_some() {
-        return misplaced;
-    }
-    if let Some(id) = input.get("session_id")
-        && id.as_str().is_none_or(|s| s.trim().is_empty())
-    {
-        return Some("session_id must be a session id".to_owned());
-    }
-    if input.contains_key("create") && !truthy(input.get("branch")) {
-        return Some("create needs branch".to_owned());
-    }
-    if let Some(branch) = input.get("branch")
-        && branch.as_str().is_none_or(|s| s.trim().is_empty())
-    {
-        return Some("branch must be a branch name".to_owned());
-    }
-    if truthy(input.get("branch")) && (input.contains_key("name") || input.contains_key("carry")) {
-        return Some("branch excludes name and carry (the branch names the worktree; changes stay in the project folder)".to_owned());
     }
     if let Some(carry) = input.get("carry")
         && !carry.as_str().is_some_and(|c| CARRY_CHOICES.contains(&c))
     {
         return Some("carry must be leave or carry".to_owned());
     }
-    if action == "remove" && input.contains_key("branch") && input.contains_key("session_id") {
-        return Some("branch names one of this session's own worktrees; it excludes session_id".to_owned());
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn input(value: JsonValue) -> Object {
-        object(value)
-    }
-
-    #[test]
-    fn input_validation_texts() {
-        assert_eq!(worktree_input_error(&input(json!({}))).unwrap(), "git action:worktree requires worktree_action: enter, return, merge, remove, list, prune");
-        assert_eq!(worktree_input_error(&input(json!({"worktree_action": "list", "command": "git x"}))).unwrap(), "git action:worktree does not take command");
-        assert_eq!(
-            worktree_input_error(&input(json!({"worktree_action": "merge", "force": true}))).unwrap(),
-            "force applies to worktree_action remove, not merge"
-        );
-        assert_eq!(worktree_input_error(&input(json!({"worktree_action": "enter", "create": true}))).unwrap(), "create needs branch");
-        assert!(worktree_input_error(&input(json!({"worktree_action": "enter", "branch": "b", "create": true}))).is_none());
-    }
-
-    #[test]
-    fn plain_failures_read_as_errors_and_coded_ones_as_json() {
-        assert_eq!(failure_text(&plain("boom"), false), "error: boom");
-        let coded = Failure::Scm(mixdog_scm::worktree::errors::dirty(Some("w".into()), None, Some(2), None));
-        let text = failure_text(&coded, false);
-        assert!(text.starts_with(r#"{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes.""#));
+    let has = |field: &str| input.contains_key(field);
+    match action {
+        "enter" if has("create") && !has("branch") => Some("create needs branch".to_owned()),
+        "enter" if has("branch") && (has("name") || has("carry")) => {
+            Some("branch excludes name and carry (the branch names the worktree; changes stay in the project folder)".to_owned())
+        }
+        "add" if !has("branch") => Some("add needs branch".to_owned()),
+        "add" if has("start_point") && !flag(input, "create") => Some("start_point needs create:true (an existing branch is checked out as it is)".to_owned()),
+        "remove" if has("path") && (has("branch") || has("session_id")) => Some("path names the worktree; it excludes branch and session_id".to_owned()),
+        "remove" if has("branch") && has("session_id") => Some("branch names one of this session's own worktrees; it excludes session_id".to_owned()),
+        _ => None,
     }
 }
 
@@ -436,9 +349,10 @@ impl WorktreeServices {
         self.worktrees.retention((self.live)(), stored, cancel).await
     }
 }
+
 /// `canonicalPath`: the real path of the nearest existing ancestor plus the rest. Blocking:
 /// only [`canonical_paths`] calls it, inside a maintenance-lane job.
-#[allow(clippy::disallowed_methods, reason = "runs only as a maintenance-lane job body (Runner::blocking)")]
+#[allow(clippy::disallowed_methods, reason = "runs only as a maintenance-lane job body (Env::blocking)")]
 fn canonical_path(value: &str) -> String {
     let full = resolve(&std::env::current_dir().unwrap_or_default(), if value.is_empty() { "." } else { value });
     let mut head = full.clone();
@@ -453,45 +367,51 @@ fn canonical_path(value: &str) -> String {
     let rest = full.strip_prefix(&head).unwrap_or(Path::new(""));
     if rest.as_os_str().is_empty() { real } else { real.join(rest) }.to_string_lossy().into_owned()
 }
+
 /// The canonical form of each path, off the async workers.
 async fn canonical_paths(env: &Env<'_>, values: Vec<String>) -> Vec<String> {
     let fallback = values.clone();
-    env.runner.blocking(move || values.iter().map(|v| canonical_path(v)).collect()).await.unwrap_or(fallback)
+    env.blocking(move || values.iter().map(|v| canonical_path(v)).collect()).await.unwrap_or(fallback)
 }
+
 // ---- git probes --------------------------------------------------------------------------
 
-async fn git_probe(env: &Env<'_>, cwd: &Path, args: &[&str]) -> super::run::GitRun {
-    let argv: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    let scoped: Vec<String> = SCOPED_CONFIG.iter().map(|s| (*s).to_owned()).collect();
-    env.runner.run_in(cwd, &scoped, &argv, false).await
+async fn git_probe(env: &Env<'_>, cwd: &Path, args: &[&str]) -> Result<ExecOutput, ScmFailure> {
+    let argv: Vec<&str> = SCOPED_CONFIG.iter().chain(args).copied().collect();
+    env.git.outcome(env.cancel, cwd, &argv, &RunOptions::read()).await
 }
+
+/// stdout of a probe that exited 0.
+async fn probe_text(env: &Env<'_>, cwd: &Path, args: &[&str]) -> Option<String> {
+    git_probe(env, cwd, args).await.ok().filter(ExecOutput::success).map(|output| output.stdout_text())
+}
+
 /// Repository facts in `cwd` from git itself (`None` outside a repository).
 async fn repository_at(env: &Env<'_>, cwd: &Path) -> Option<String> {
-    let probe = git_probe(env, cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await;
-    if !probe.succeeded() {
-        return None;
-    }
-    canonical_paths(env, vec![first_line(&probe.out())]).await.pop()
+    let out = probe_text(env, cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+    canonical_paths(env, vec![first_line(&out)]).await.pop()
 }
+
 async fn local_branch_exists(env: &Env<'_>, cwd: &Path, branch: &str) -> bool {
     let reference = format!("refs/heads/{branch}");
-    git_probe(env, cwd, &["rev-parse", "--verify", "--quiet", &reference]).await.succeeded()
+    probe_text(env, cwd, &["rev-parse", "--verify", "--quiet", &reference]).await.is_some()
 }
+
 /// Full commit id of commit-ish `value` resolved in `cwd`.
 async fn commit_in(env: &Env<'_>, cwd: &Path, value: &str) -> Option<String> {
     if value.is_empty() || value.starts_with('-') {
         return None;
     }
     let spec = format!("{value}^{{commit}}");
-    let run = git_probe(env, cwd, &["rev-parse", "--verify", "--quiet", &spec]).await;
-    run.succeeded().then(|| first_line(&run.out()))
+    probe_text(env, cwd, &["rev-parse", "--verify", "--quiet", &spec]).await.map(|out| first_line(&out))
 }
+
 async fn list_git_worktrees(env: &Env<'_>, cwd: &Path) -> Result<Vec<GitWorktree>, Failure> {
     let args = ["worktree", "list", "--porcelain", "-z"];
-    let run = git_probe(env, cwd, &args).await;
-    if !run.succeeded() {
+    let run = git_probe(env, cwd, &args).await?;
+    if !run.success() {
         let detail = {
-            let text = if run.err().is_empty() { run.out() } else { run.err() };
+            let text = if run.stderr.is_empty() { run.stdout_text() } else { run.stderr_text() };
             let text = text.trim().to_owned();
             if text.is_empty() { "no diagnostic".to_owned() } else { text }
         };
@@ -500,7 +420,7 @@ async fn list_git_worktrees(env: &Env<'_>, cwd: &Path) -> Result<Vec<GitWorktree
     }
     let mut out: Vec<GitWorktree> = Vec::new();
     let mut current: Option<GitWorktree> = None;
-    for field in run.out().split('\0') {
+    for field in run.stdout_text().split('\0') {
         if field.is_empty() {
             out.extend(current.take());
             continue;
@@ -527,6 +447,7 @@ async fn list_git_worktrees(env: &Env<'_>, cwd: &Path) -> Result<Vec<GitWorktree
     }
     Ok(out)
 }
+
 // ---- listing -----------------------------------------------------------------------------
 
 /// Managed rows of the repository at `cwd` (every repository outside one) plus the
@@ -540,7 +461,7 @@ async fn list_rows(env: &Env<'_>, cwd: &Path) -> Result<Vec<JsonValue>, Failure>
             let of_repo = |row: &JsonValue| {
                 scope.as_ref().is_none_or(|scope| row["repoCommonDir"].as_str().is_some_and(|dir| mixdog_scm::locks::path_key(Path::new(dir)) == *scope))
             };
-            s.rows(env.cancel()).await?.into_iter().filter(of_repo).collect()
+            s.rows(env.cancel).await?.into_iter().filter(of_repo).collect()
         }
         None => Vec::new(),
     };
@@ -609,92 +530,81 @@ fn unmanaged_row(worktree: &GitWorktree) -> JsonValue {
     }
     JsonValue::Object(out)
 }
-// ---- raw `git worktree …` ------------------------------------------------------------------
 
-struct AddArgs {
-    branch: Option<String>,
-    reset: bool,
-    detach: bool,
-    path: String,
-    commitish: Option<String>,
+// ---- operations --------------------------------------------------------------------------
+
+/// The folder an operation acts in: `repository` (resolved against the session's folder), else the session's folder.
+fn work_dir(env: &Env<'_>, input: &Object) -> PathBuf {
+    text_arg(input, "repository").map_or_else(|| env.cwd.clone(), |dir| resolve(&env.cwd, &dir))
 }
 
-fn parse_add_args(args: &[String]) -> Result<AddArgs, Failure> {
-    let mut branch: Option<String> = None;
-    let mut reset = false;
-    let mut detach = false;
-    let mut positional: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < args.len() {
-        let value = args[index].as_str();
-        if value == "--" {
-            positional.extend(args[index + 1..].iter().cloned());
-            break;
-        }
-        if value == "-b" || value == "-B" {
-            index += 1;
-            branch = args.get(index).cloned().filter(|b| !b.is_empty());
-            reset = value == "-B";
-            if branch.is_none() {
-                return Err(plain(format!("git worktree add: {value} requires a branch name")));
-            }
-        } else if value == "--reason" {
-            index += 1;
-        } else if value.starts_with("--reason=") {
-        } else if value == "--detach" || value == "-d" {
-            detach = true;
-        } else if value == "--orphan" || value == "--no-checkout" {
-            return Err(plain(format!("git worktree add: {value} is not supported for managed worktrees")));
-        } else if ADD_BARE_FLAGS.contains(&value) {
-        } else if value.starts_with('-') {
-            return Err(plain(format!("git worktree add: option {value} is not supported for managed worktrees")));
-        } else {
-            positional.push(value.to_owned());
-        }
-        index += 1;
-    }
-    let path = positional.first().cloned();
-    let commitish = positional.get(1).cloned();
-    let Some(path) = path.filter(|_| positional.len() <= 2) else {
-        return Err(plain("git worktree add requires <path> [<commit-ish>]"));
-    };
-    if detach && branch.is_some() {
-        return Err(plain("git worktree add: --detach excludes -b/-B"));
-    }
-    Ok(AddArgs { branch, reset, detach, path, commitish })
+/// The repository holding `dir`, or the refusal naming the folder.
+async fn repository(env: &Env<'_>, action: &str, dir: &Path) -> Result<String, Failure> {
+    repository_at(env, dir).await.ok_or_else(|| plain(format!("worktree {action}: {} is not a git repository", dir.display())))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn add_snapshot(
-    env: &Env<'_>,
-    services: &Arc<WorktreeServices>,
-    plan: &Plan,
-    wanted: &str,
-    tx_id: &str,
-    repo_common_dir: String,
-    is_lead: bool,
-    mapped: Object,
-) -> Result<String, Failure> {
-    let Some(commit) = commit_in(env, &plan.cwd, wanted).await else {
-        return Err(plain(format!("git worktree add: {wanted} is not a commit")));
-    };
-    // A Lead's snapshot resolves the session's Project through the session runtime;
-    // a delegated worker's snapshot is held by its own session and removed when its turn settles.
-    let entry = if is_lead {
-        services
-            .sessions
-            .run(
-                SessionOp::Snapshot { commit, confirm_large: env.confirm_large, tx_id: tx_id.to_owned(), repo_common_dir: Some(repo_common_dir) },
-                &env.session_id,
-                env.cancel(),
-            )
-            .await?
+/// A managed branch worktree the session does not move into: an existing local branch checked out as
+/// it is, or (`create`) a new branch from `start_point` (default `HEAD`).
+async fn add(env: &Env<'_>, lead: &Arc<WorktreeServices>, input: &Object) -> Result<String, Failure> {
+    let branch = text_arg(input, "branch").unwrap_or_default();
+    let create = flag(input, "create");
+    let dir = work_dir(env, input);
+    let repo = repository(env, "add", &dir).await?;
+    let exists = local_branch_exists(env, &dir, &branch).await;
+    let start_point = if create {
+        if exists {
+            return Err(plain(format!("worktree add: a branch named '{branch}' already exists (omit create to check it out)")));
+        }
+        let from = text_arg(input, "start_point").unwrap_or_else(|| "HEAD".to_owned());
+        Some(commit_in(env, &dir, &from).await.ok_or_else(|| plain(format!("worktree add: {from} is not a commit")))?)
     } else {
-        services.worktrees.create_worker_snapshot(&env.session_id, &plan.cwd, &commit, tx_id, env.confirm_large, env.cancel()).await?
+        if !exists {
+            return Err(plain(format!("worktree add: there is no local branch '{branch}' (create:true makes it)")));
+        }
+        None
+    };
+    let op = SessionOp::Add {
+        branch: branch.clone(),
+        create,
+        start_point,
+        confirm_large: flag(input, "confirm_large"),
+        tx_id: tx_id_of(env, "add"),
+        repo_common_dir: Some(repo),
+    };
+    let added = lead.sessions.run(op, &env.session_id, env.cancel).await?;
+    let mut out = request(vec![("action", json!("add"))]);
+    merge(&mut out, object(added));
+    out.insert(
+        "note".into(),
+        json!(format!(
+            "Managed worktree at the path above, retained by this session. The session did not move; action:\"enter\" with branch:\"{branch}\" moves it there."
+        )),
+    );
+    Ok(ok_json(out))
+}
+
+/// A turn-scoped read-only snapshot of `commit` (default `HEAD`): the Lead's resolves the session's
+/// Project through the session runtime; a delegated worker's is held by its own session.
+async fn snapshot(env: &Env<'_>, input: &Object) -> Result<String, Failure> {
+    let is_lead = env.is_lead().await;
+    let dir = work_dir(env, input);
+    let repo = repository(env, "snapshot", &dir).await?;
+    let Some(services) = env.services else {
+        return Err(plain("worktree snapshot: managed worktrees are unavailable in this runtime"));
+    };
+    let wanted = text_arg(input, "commit").unwrap_or_else(|| "HEAD".to_owned());
+    let Some(commit) = commit_in(env, &dir, &wanted).await else {
+        return Err(plain(format!("worktree snapshot: {wanted} is not a commit")));
+    };
+    let (tx_id, confirm_large) = (tx_id_of(env, "snapshot"), flag(input, "confirm_large"));
+    let entry = if is_lead {
+        let op = SessionOp::Snapshot { commit, confirm_large, tx_id, repo_common_dir: Some(repo) };
+        services.sessions.run(op, &env.session_id, env.cancel).await?
+    } else {
+        services.worktrees.create_worker_snapshot(&env.session_id, &dir, &commit, &tx_id, confirm_large, env.cancel).await?
     };
     let entry = object(entry);
-    let mut out = mapped;
-    out.insert("snapshot".into(), json!(true));
+    let mut out = request(vec![("action", json!("snapshot")), ("snapshot", json!(true))]);
     for (key, from) in [("path", "path"), ("commit", "baseCommit"), ("worktreeId", "id")] {
         if let Some(v) = entry.get(from) {
             out.insert(key.into(), v.clone());
@@ -702,188 +612,139 @@ async fn add_snapshot(
     }
     out.insert(
         "note".into(),
-        json!("Managed read-only snapshot at the path above (not the one requested); it is removed when this turn ends, and changes made in it are discarded. The session did not move."),
+        json!(
+            "Managed read-only snapshot at the path above; it is removed when this turn ends, and changes made in it are discarded. The session did not move."
+        ),
     );
     Ok(ok_json(out))
 }
 
-/// The branch a managed worktree checks out, whether it is created, and its start commit.
-async fn branch_to_check_out(env: &Env<'_>, plan: &Plan, args: AddArgs) -> Result<(String, bool, Option<String>), Failure> {
-    let AddArgs { branch, reset, path, commitish, .. } = args;
-    let Some(requested) = branch else {
-        // git's convenience: no branch named, so the branch is the commit-ish (an existing
-        // local branch) or the path's last segment.
-        let chosen = commitish.unwrap_or_else(|| basename(&resolve(&plan.cwd, &path)));
-        let create = !local_branch_exists(env, &plan.cwd, &chosen).await;
-        let start_point = if create { commit_in(env, &plan.cwd, "HEAD").await } else { None };
-        return Ok((chosen, create, start_point));
-    };
-    if local_branch_exists(env, &plan.cwd, &requested).await {
-        return Err(plain(if reset {
-            format!(
-                "git worktree add: -B would reset the existing branch {requested}; managed worktrees never reset a branch (omit -B to check it out as it is)"
-            )
-        } else {
-            format!("git worktree add: a branch named '{requested}' already exists (omit -b to check it out)")
-        }));
-    }
-    let from = commitish.clone().unwrap_or_else(|| "HEAD".to_owned());
-    let Some(start) = commit_in(env, &plan.cwd, &from).await else {
-        return Err(plain(format!("git worktree add: {} is not a commit", commitish.unwrap_or_else(|| "undefined".to_owned()))));
-    };
-    Ok((requested, true, Some(start)))
-}
-
-async fn raw_add(plan: &Plan, env: &Env<'_>) -> Result<String, Failure> {
-    let args = parse_add_args(&plan.args[1..])?;
-    let is_lead = env.is_lead().await;
-    if !is_lead && !args.detach {
-        return Err(plain(
-            "git worktree add belongs to the Lead session; a delegated worker may only make a read-only snapshot: git worktree add --detach <path> [<commit>]",
-        ));
-    }
-    let Some(repo) = repository_at(env, &plan.cwd).await else {
-        return Err(plain(format!("git worktree add: {} is not a git repository", plan.cwd.display())));
-    };
-    let tx_id = tx_id_of(env, &plan.command);
-    let mapped = request(vec![("mapped", json!(plan.command)), ("requestedPath", json!(resolve(&plan.cwd, &args.path).to_string_lossy()))]);
-    // A detached checkout, or a commit-ish that names no local branch: a snapshot.
-    let mut snapshot_commit: Option<String> = None;
-    if args.detach {
-        snapshot_commit = Some(args.commitish.clone().unwrap_or_else(|| "HEAD".to_owned()));
-    } else if args.branch.is_none()
-        && let Some(c) = &args.commitish
-        && !local_branch_exists(env, &plan.cwd, c).await
-    {
-        snapshot_commit = Some(c.clone());
-    }
-    let Some(services) = env.services else {
-        return Err(plain("git worktree add: managed worktrees are unavailable in this runtime"));
-    };
-    if let Some(wanted) = snapshot_commit {
-        return add_snapshot(env, services, plan, &wanted, &tx_id, repo, is_lead, mapped).await;
-    }
-    let (target_branch, create, start_point) = branch_to_check_out(env, plan, args).await?;
-    let added = services
-        .sessions
-        .run(
-            SessionOp::Add { branch: target_branch.clone(), create, start_point, confirm_large: env.confirm_large, tx_id, repo_common_dir: Some(repo) },
-            &env.session_id,
-            env.cancel(),
-        )
-        .await?;
-    let mut out = mapped;
-    merge(&mut out, object(added));
-    out.insert(
-        "note".into(),
-        json!(format!("Managed worktree at the path above (not the one requested), retained by this session. The session did not move; worktree_action:\"enter\" with branch:\"{target_branch}\" moves it there.")),
-    );
-    Ok(ok_json(out))
-}
-async fn raw_prune(plan: &Plan, env: &Env<'_>) -> Result<String, Failure> {
-    let dry_run = parse_prune_args(&plan.args[1..])?;
-    let lead = env.lead("git worktree prune").await?;
-    if dry_run {
-        let rows = list_rows(env, &plan.cwd).await?;
+/// Prune acts on one repository, never on every repository the store knows: outside one it is refused.
+async fn prune(env: &Env<'_>, lead: &Arc<WorktreeServices>, input: &Object) -> Result<String, Failure> {
+    let dir = work_dir(env, input);
+    let repo = repository(env, "prune", &dir).await?;
+    if flag(input, "dry_run") {
+        let rows = list_rows(env, &dir).await?;
         let removable: Vec<JsonValue> = rows.into_iter().filter(|row| row.get("removable").is_some_and(|v| truthy(Some(v)))).collect();
-        return Ok(ok_json(request(vec![("mapped", json!(plan.command)), ("dryRun", json!(true)), ("wouldRemove", JsonValue::Array(removable))])));
+        return Ok(ok_json(request(vec![("action", json!("prune")), ("dryRun", json!(true)), ("wouldRemove", JsonValue::Array(removable))])));
     }
-    let repo = repository_at(env, &plan.cwd).await;
-    let retention = lead.retention(env.cancel()).await?;
-    let result = lead.worktrees.prune(repo.as_deref().map(Path::new), &retention, false, env.cancel()).await?;
-    let mut out = request(vec![("mapped", json!(plan.command))]);
+    let retention = lead.retention(env.cancel).await?;
+    let result = lead.worktrees.prune(Some(Path::new(&repo)), &retention, false, env.cancel).await?;
+    let mut out = request(vec![("action", json!("prune"))]);
     merge(&mut out, object(result));
     Ok(ok_json(out))
 }
-/// A raw `git worktree …` command as its managed operation, or `None` for the one form that
-/// still runs as git (`list --porcelain`).
-pub(super) async fn execute_raw_worktree(plan: &Plan, env: &Env<'_>) -> Option<Mapped> {
-    let sub = plan.args.first().map(String::as_str).unwrap_or("");
-    if let Some(help) = worktree_help(sub)
-        && wants_help(&plan.args[1..])
-    {
-        return Some(Mapped { text: ok_json(request(vec![("mapped", json!(plan.command)), ("help", json!(help))])), failed: false });
-    }
-    if sub == "list" && plan.args.iter().any(|a| a == "--porcelain") {
-        return None;
-    }
-    let outcome: Result<String, Failure> = async {
-        match sub {
-            "list" => {
-                check_list_args(&plan.args[1..])?;
-                let rows = list_rows(env, &plan.cwd).await?;
-                let mut out = request(vec![("mapped", json!(plan.command))]);
-                merge(&mut out, worktrees_object(rows));
-                Ok(ok_json(out))
+
+/// The session transitions: enter, return, merge, and remove by session, branch or path.
+async fn transition(env: &Env<'_>, lead: &Arc<WorktreeServices>, action: &str, input: &Object) -> Result<String, Failure> {
+    let session_id = text_arg(input, "session_id");
+    let branch = text_arg(input, "branch");
+    let tx_id = tx_id_of(env, action);
+    let mut fields = request(vec![("action", json!(action))]);
+    let op = match action {
+        "enter" => SessionOp::Enter {
+            session_id: session_id.clone(),
+            name: str_field(input, "name").map(str::to_owned),
+            branch,
+            create: flag(input, "create"),
+            carry: str_field(input, "carry").map(str::to_owned),
+            confirm_large: flag(input, "confirm_large"),
+            tx_id,
+        },
+        "return" => SessionOp::Return { session_id: session_id.clone(), tx_id },
+        "merge" => SessionOp::Merge { session_id: session_id.clone(), tx_id },
+        _ => match text_arg(input, "path") {
+            Some(path) => {
+                let shown = resolve(&env.cwd, &path).to_string_lossy().into_owned();
+                fields.insert("path".into(), json!(shown));
+                SessionOp::RemovePath { path: shown, force: flag(input, "force") }
             }
-            "add" => raw_add(plan, env).await,
-            "remove" => raw_remove(plan, env).await,
-            "prune" => raw_prune(plan, env).await,
-            s if FIXED_LOCATION_SUBCOMMANDS.contains(&s) => Ok(fail(&format!(
-                "git worktree {sub} is refused: Mixdog-managed worktrees stay at their fixed, locked locations. Use git worktree list/remove/prune or action:\"worktree\""
-            ))),
-            _ => Ok(fail(&format!(
-                "git worktree {} is not supported; use add, remove, list, prune or action:\"worktree\"",
-                if sub.is_empty() { "(no subcommand)" } else { sub }
-            ))),
-        }
+            None => SessionOp::Remove { session_id: session_id.clone(), branch, force: flag(input, "force"), tx_id },
+        },
+    };
+    let result = lead.sessions.run(op, &env.session_id, env.cancel).await?;
+    if let Some(id) = &session_id {
+        fields.insert("sessionId".into(), json!(id));
     }
-    .await;
-    Some(match outcome {
-        Ok(text) => {
-            let refused = text.starts_with("error: ");
-            Mapped { text, failed: refused }
-        }
-        Err(error) => Mapped { text: failure_text(&error, true), failed: true },
-    })
+    Ok(transition_result(fields, result))
 }
-/// `action:"worktree"`: one managed-worktree operation of the caller's (or `session_id`'s)
-/// session.
-pub(super) async fn execute_worktree_action(input: &Object, work_dir: &Path, env: &Env<'_>) -> String {
-    if let Some(problem) = worktree_input_error(input) {
+
+/// One `worktree` call: the operation of the caller's (or `session_id`'s) session it names.
+pub(super) async fn execute(args: JsonValue, env: &Env<'_>) -> String {
+    let JsonValue::Object(input) = args else {
+        return fail("worktree requires an arguments object");
+    };
+    if let Some(problem) = input_error(&input) {
         return fail(&problem);
     }
-    let action = input.get("worktree_action").and_then(JsonValue::as_str).unwrap_or_default().to_owned();
+    let action = str_field(&input, "action").unwrap_or_default().to_owned();
     let outcome: Result<String, Failure> = async {
-        if action == "list" {
-            let rows = list_rows(env, work_dir).await?;
-            let mut out = request(vec![("worktree_action", json!(action))]);
-            merge(&mut out, worktrees_object(rows));
-            return Ok(ok_json(out));
-        }
-        let lead = env.lead(&format!("git worktree_action {action}")).await?;
-        let session_id = input.get("session_id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let branch = input.get("branch").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let flag = |key: &str| input.get(key) == Some(&json!(true));
-        let mut fields = request(vec![("worktree_action", json!(action))]);
-        if action == "prune" {
-            let repo = repository_at(env, work_dir).await;
-            let retention = lead.retention(env.cancel()).await?;
-            let result = lead.worktrees.prune(repo.as_deref().map(Path::new), &retention, false, env.cancel()).await?;
-            merge(&mut fields, object(result));
-            return Ok(ok_json(fields));
-        }
-        let tx_id = tx_id_of(env, &action);
-        let op = match action.as_str() {
-            "enter" => SessionOp::Enter {
-                session_id: session_id.clone(),
-                name: input.get("name").and_then(JsonValue::as_str).map(str::to_owned),
-                branch,
-                create: flag("create"),
-                carry: input.get("carry").and_then(JsonValue::as_str).map(str::to_owned),
-                confirm_large: flag("confirm_large"),
-                tx_id,
+        match action.as_str() {
+            "list" => {
+                let rows = list_rows(env, &work_dir(env, &input)).await?;
+                Ok(ok_json(request(vec![("action", json!(action)), ("worktrees", JsonValue::Array(rows))])))
+            }
+            "snapshot" => snapshot(env, &input).await,
+            "add" => match env.lead(&action).await {
+                Ok(lead) => add(env, lead, &input).await,
+                Err(_) => Err(plain("worktree add belongs to the Lead session; a delegated worker may only make a read-only snapshot (action:\"snapshot\")")),
             },
-            "return" => SessionOp::Return { session_id: session_id.clone(), tx_id },
-            "merge" => SessionOp::Merge { session_id: session_id.clone(), tx_id },
-            _ => SessionOp::Remove { session_id: session_id.clone(), branch, force: flag("force"), tx_id },
-        };
-        let result = session_op(env, op).await?;
-        if let Some(id) = &session_id {
-            fields.insert("sessionId".into(), json!(id));
+            "prune" => prune(env, env.lead(&action).await?, &input).await,
+            _ => transition(env, env.lead(&action).await?, &action, &input).await,
         }
-        Ok(transition_result(fields, result))
     }
     .await;
-    outcome.unwrap_or_else(|error| failure_text(&error, false))
+    outcome.unwrap_or_else(|error| failure_text(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(value: JsonValue) -> Object {
+        object(value)
+    }
+
+    #[test]
+    fn input_validation_texts() {
+        let problem = |value: JsonValue| input_error(&input(value));
+        assert_eq!(problem(json!({})).unwrap(), "worktree requires action: enter, return, merge, remove, add, snapshot, list, prune");
+        assert_eq!(problem(json!({"action": "list", "command": "git x"})).unwrap(), "worktree does not take command");
+        assert_eq!(problem(json!({"action": "list", "worktree_action": "list"})).unwrap(), "worktree does not take worktree_action");
+        assert_eq!(problem(json!({"action": "merge", "force": true})).unwrap(), "force applies to action remove, not merge");
+        assert_eq!(problem(json!({"action": "list", "commit": "HEAD"})).unwrap(), "commit applies to action snapshot, not list");
+        assert_eq!(problem(json!({"action": "enter", "create": true})).unwrap(), "create needs branch");
+        assert_eq!(problem(json!({"action": "add"})).unwrap(), "add needs branch");
+        assert_eq!(
+            problem(json!({"action": "add", "branch": "b", "start_point": "HEAD"})).unwrap(),
+            "start_point needs create:true (an existing branch is checked out as it is)"
+        );
+        assert_eq!(problem(json!({"action": "remove", "path": "../w", "branch": "b"})).unwrap(), "path names the worktree; it excludes branch and session_id");
+        assert_eq!(problem(json!({"action": "snapshot", "commit": " "})).unwrap(), "commit must be a commit");
+        assert!(problem(json!({"action": "enter", "branch": "b", "create": true})).is_none());
+        assert!(problem(json!({"action": "add", "branch": "b", "create": true, "start_point": "HEAD", "confirm_large": true})).is_none());
+        assert!(problem(json!({"action": "prune", "dry_run": true})).is_none());
+    }
+
+    #[test]
+    fn only_list_and_a_dry_run_prune_read() {
+        for (args, mutates) in [
+            (json!({"action": "list"}), false),
+            (json!({"action": "prune", "dry_run": true}), false),
+            (json!({"action": "prune"}), true),
+            (json!({"action": "snapshot"}), true),
+            (json!({"action": "enter", "branch": "b"}), true),
+            (json!({}), true),
+        ] {
+            assert_eq!(worktree_call_mutates(&args), mutates, "{args}");
+        }
+    }
+
+    #[test]
+    fn plain_failures_read_as_errors_and_coded_ones_as_json() {
+        assert_eq!(failure_text(&plain("boom")), "error: boom");
+        let coded = Failure::Scm(mixdog_scm::worktree::errors::dirty(Some("w".into()), None, Some(2), None));
+        let text = failure_text(&coded);
+        assert!(text.starts_with(r#"{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes.""#));
+    }
 }

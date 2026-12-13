@@ -474,15 +474,18 @@ impl<'a>
                 // Pure accounting: SCTP released (acked or abandoned) `n_bytes` of
                 // this channel's outgoing buffer. Decrement the synchronous send
                 // back-pressure counter; do NOT forward the event further.
-                if let Some(dc) = self.data_channels.get_by_stream_mut(&stream_id) {
-                    dc.outstanding_bytes = dc.outstanding_bytes.saturating_sub(n_bytes);
-                }
-            }
-            // The SCTP layer knows only stream ids; the application-facing events name the
-            // channel by handle, like every other event it receives. This is the layer that
-            // owns the mapping, so the translation happens here.
-            RTCEventInternal::SCTPBufferedAmountLow(_association_handle, stream_id) => {
-                if let Some(channel_id) = self.data_channels.handle_of_stream(&stream_id) {
+                let Some(dc) = self.data_channels.get_by_stream_mut(&stream_id) else {
+                    return Ok(());
+                };
+                let before = dc.outstanding_bytes;
+                dc.outstanding_bytes = before.saturating_sub(n_bytes);
+                // mixdog: the low event follows the count the channel reports, every byte handed to `send` (W3C
+                // `bufferedAmount`), not the SCTP stream's, which leaves out what is still on its way to it (../../MIXDOG.md).
+                let low = dc.buffered_amount_low_threshold as usize;
+                if before > low
+                    && dc.outstanding_bytes <= low
+                    && let Some(channel_id) = self.data_channels.handle_of_stream(&stream_id)
+                {
                     self.ctx.event_outs.push_back(TaggedRTCEventInternal {
                         now,
                         event: RTCEventInternal::RTCPeerConnectionEvent(
@@ -493,6 +496,8 @@ impl<'a>
                     });
                 }
             }
+            // mixdog: the stream's own low event is left unforwarded; the channel's follows its released bytes above.
+            RTCEventInternal::SCTPBufferedAmountLow(..) => {}
 
             RTCEventInternal::SCTPBufferedAmountHigh(_association_handle, stream_id) => {
                 if let Some(channel_id) = self.data_channels.handle_of_stream(&stream_id) {

@@ -56,6 +56,7 @@ pub mod tail_rules;
 pub mod text;
 pub mod text_only;
 pub mod todo;
+pub mod tool_args_preview;
 pub mod tools;
 pub mod web_route;
 

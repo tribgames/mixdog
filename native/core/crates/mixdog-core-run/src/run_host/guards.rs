@@ -128,11 +128,10 @@ pub fn is_shell_tool(name: &str) -> bool {
     matches!(strip_mcp(name), "shell" | "bash_session")
 }
 
-/// `_isGitMutationTool`: an unknown github action counts as a mutation.
+/// `_isGitMutationTool`: a `worktree` call that changes anything.
 pub fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
     match strip_mcp(name).to_lowercase().as_str() {
-        "git" => mixdog_tools::git::git_call_mutates(args),
-        "github" => mixdog_tools::github::github_call_mutates(args),
+        "worktree" => mixdog_tools::git::worktree_call_mutates(args),
         _ => false,
     }
 }
@@ -143,7 +142,7 @@ fn is_agent_work(name: &str, args: &JsonValue) -> bool {
 }
 
 /// `_isMutationTool(name, args) || _isShellTool(name)`: the work a todo list tracks — file
-/// edits, command execution, mutating git/github requests and delegated agent work.
+/// edits, command execution, managed-worktree changes and delegated agent work.
 pub fn is_mutating_call(name: &str, args: &JsonValue) -> bool {
     let lowered = strip_mcp(name).to_lowercase();
     lowered == "apply_patch" || lowered == "edit" || is_git_mutation(name, args) || is_shell_tool(name) || is_agent_work(name, args)

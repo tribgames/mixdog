@@ -6,14 +6,30 @@
 //! resident footprint near the raw projected text size and avoids fragmenting the system heap with ~35k small allocations
 //! at boot. Rows keep their member order and numbers exactly (`preserve_order`, `float_roundtrip`), so a parsed row is the
 //! value the document held.
+//!
+//! A packed overlay ([`Overlay::pack`], or one read back from its projection file) keeps only the keys in its arena: each
+//! row is its own zstd frame, compressed against a dictionary of rows sampled from the same document, and a read
+//! decompresses that one frame. Every row stays in memory, at about a seventh of its text, so no read touches the disk and
+//! none can miss a row the document holds.
 
+use std::collections::HashMap;
 use std::hash::Hasher;
+use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use serde_json::Map;
 use serde_json::Value;
+use zstd::zstd_safe;
 
 const EMPTY_SLOT: u32 = u32::MAX;
+/// The most row text a packed overlay's dictionary samples.
+const DICTIONARY_BYTES: usize = 64 * 1024;
+/// The level rows are packed at: packing runs off every read path, and a frame decompresses as fast at any level.
+const PACK_LEVEL: i32 = 9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Span {
@@ -26,6 +42,10 @@ impl Span {
     fn slice(self, arena: &str) -> &str {
         let start = self.start as usize;
         &arena[start..start + self.len as usize]
+    }
+
+    fn end(self) -> usize {
+        self.start as usize + self.len as usize
     }
 }
 
@@ -40,8 +60,10 @@ struct ProviderIndex {
 
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
-    /// All keys and compact projected JSON rows packed contiguously.
+    /// All keys, and (unless the rows are packed) the compact projected JSON rows, packed contiguously.
     arena: Box<str>,
+    /// The rows as compressed frames: when set, a row span indexes these frames rather than `arena`.
+    packed: Option<Arc<Packed>>,
     /// LiteLLM: `(key, row_json)` in document order.
     rows: Box<[(Span, Span)]>,
     /// Open-addressed hash table over `rows` (power-of-2 length, or empty).
@@ -54,6 +76,208 @@ pub struct Overlay {
     model_entries: Box<[(Span, Span)]>,
     /// models.dev: all per-provider open-addressed hash slots packed contiguously.
     model_slots: Box<[u32]>,
+}
+
+/// Every row of a document as its own zstd frame, all compressed against one dictionary of the document's rows.
+pub(crate) struct Packed {
+    frames: Box<[u8]>,
+    dictionary: Box<[u8]>,
+    /// Decompression states and their text buffers, one taken per read and put back after it, so readers on several
+    /// threads decompress side by side; a raw-content dictionary costs nothing to load per frame.
+    scratch: Mutex<Vec<Scratch>>,
+    /// The passes over the whole table now running ([`Passing`]).
+    passes: AtomicUsize,
+    /// While a pass runs, each row read once, by frame: a pass decompresses a row once however often it reads it.
+    memo: Mutex<HashMap<u32, Value>>,
+}
+
+struct Scratch {
+    context: zstd_safe::DCtx<'static>,
+    text: Vec<u8>,
+}
+
+/// The text buffer a read puts back for the next: a larger one, left by an unusually long row, is let go instead.
+const SCRATCH_KEPT: usize = 64 * 1024;
+
+impl std::fmt::Debug for Packed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Packed").field("frames", &self.frames.len()).field("dictionary", &self.dictionary.len()).finish()
+    }
+}
+
+impl Packed {
+    fn new(frames: Box<[u8]>, dictionary: Box<[u8]>) -> Self {
+        Self { frames, dictionary, scratch: Mutex::new(Vec::new()), passes: AtomicUsize::new(0), memo: Mutex::new(HashMap::new()) }
+    }
+
+    /// `read` over the row text of the frame at `span`, decompressed into a reused buffer.
+    fn with_bytes<R>(&self, span: Span, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let frame = self.frames.get(span.start as usize..span.end())?;
+        let size = usize::try_from(zstd_safe::get_frame_content_size(frame).ok()??).ok()?;
+        let taken = self.scratch.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let mut scratch = taken.unwrap_or_else(|| Scratch { context: zstd_safe::DCtx::create(), text: Vec::new() });
+        scratch.text.clear();
+        scratch.text.reserve(size);
+        let answer = scratch.context.decompress_using_dict(&mut scratch.text, frame, &self.dictionary).ok().map(|_| read(&scratch.text));
+        if scratch.text.capacity() > SCRATCH_KEPT {
+            scratch.text = Vec::new();
+        }
+        self.scratch.lock().unwrap_or_else(PoisonError::into_inner).push(scratch);
+        answer
+    }
+
+    fn value(&self, span: Span) -> Value {
+        let passing = self.passes.load(Ordering::Acquire) > 0;
+        if passing && let Some(value) = self.memo.lock().unwrap_or_else(PoisonError::into_inner).get(&span.start) {
+            return value.clone();
+        }
+        let value = self.with_bytes(span, parse).unwrap_or(Value::Null);
+        if passing {
+            let mut memo = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+            // Checked under the lock the last pass clears it under, so nothing outlives the passes.
+            if self.passes.load(Ordering::Acquire) > 0 {
+                memo.insert(span.start, value.clone());
+            }
+        }
+        value
+    }
+}
+
+/// A pass over a packed table ([`Overlay::passing`]): while one is held, every row read is decompressed once and kept,
+/// and the rows kept are let go with the last pass.
+pub(crate) struct Passing(Arc<Packed>);
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        let mut memo = self.0.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = if self.0.passes.fetch_sub(1, Ordering::AcqRel) == 1 { std::mem::take(&mut *memo) } else { HashMap::new() };
+        drop(memo);
+        // The rows are let go outside the lock: a reader on another thread never waits for them.
+        drop(kept);
+    }
+}
+
+/// Builds a packed overlay's keys and frames from a resident one, remembering which row each frame was made from.
+struct Packer<'a> {
+    source: &'a Overlay,
+    keys: String,
+    frames: Vec<u8>,
+    scratch: Vec<u8>,
+    context: zstd_safe::CCtx<'static>,
+    dictionary: Option<zstd_safe::CDict<'static>>,
+    made: Vec<(Span, Span)>,
+}
+
+impl Packer<'_> {
+    fn key(&mut self, key: Span) -> Span {
+        let source = self.source;
+        let start = u32::try_from(self.keys.len()).expect("catalog overlay exceeds 4 GiB");
+        self.keys.push_str(key.slice(&source.arena));
+        Span { start, len: key.len }
+    }
+
+    fn row(&mut self, row: Span) -> Option<Span> {
+        let source = self.source;
+        let text = row.slice(&source.arena).as_bytes();
+        self.scratch.clear();
+        self.scratch.reserve(zstd_safe::compress_bound(text.len()));
+        match &self.dictionary {
+            Some(dictionary) => self.context.compress_using_cdict(&mut self.scratch, text, dictionary),
+            None => self.context.compress(&mut self.scratch, text, PACK_LEVEL),
+        }
+        .ok()?;
+        let frame = Span { start: u32::try_from(self.frames.len()).ok()?, len: u32::try_from(self.scratch.len()).ok()? };
+        self.frames.extend_from_slice(&self.scratch);
+        self.made.push((row, frame));
+        Some(frame)
+    }
+
+    fn entry(&mut self, (key, row): (Span, Span)) -> Option<(Span, Span)> {
+        Some((self.key(key), self.row(row)?))
+    }
+}
+
+/// Rows spread evenly across the document, concatenated up to [`DICTIONARY_BYTES`]: what each packed row is compressed
+/// against.
+fn sample_rows(arena: &str, rows: &[Span]) -> Vec<u8> {
+    let total: usize = rows.iter().map(|row| row.len as usize).sum();
+    let mut sample = Vec::with_capacity(total.min(DICTIONARY_BYTES));
+    for row in rows.iter().step_by((total / DICTIONARY_BYTES).max(1)) {
+        let text = row.slice(arena).as_bytes();
+        if sample.len() + text.len() > DICTIONARY_BYTES {
+            break;
+        }
+        sample.extend_from_slice(text);
+    }
+    sample
+}
+
+pub(crate) fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_span(out: &mut Vec<u8>, span: Span) {
+    put_u32(out, span.start);
+    put_u32(out, span.len);
+}
+
+/// A cursor over a projection file's section.
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(head)
+    }
+
+    pub(crate) fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn span(&mut self) -> Option<Span> {
+        Some(Span { start: self.u32()?, len: self.u32()? })
+    }
+
+    /// A count of items of `size` bytes each, when that many remain.
+    fn count(&mut self, size: usize) -> Option<usize> {
+        let count = self.u32()? as usize;
+        (count <= self.0.len() / size).then_some(count)
+    }
+}
+
+/// The overlay over `arena` (and `packed`, when the rows are frames) with its hash tables built.
+fn assemble(arena: Box<str>, packed: Option<Arc<Packed>>, rows: Vec<(Span, Span)>, raw_providers: Vec<(Span, Vec<(Span, Span)>)>) -> Overlay {
+    let row_slots = build_slots(&arena, rows.len(), |i| rows[i].0).into_boxed_slice();
+    let total_models: usize = raw_providers.iter().map(|(_, m)| m.len()).sum();
+    let total_slots: usize = raw_providers.iter().map(|(_, m)| slots_len_for(m.len())).sum();
+    let mut providers = Vec::with_capacity(raw_providers.len());
+    let mut model_entries = Vec::with_capacity(total_models);
+    let mut model_slots = Vec::with_capacity(total_slots);
+    for (name, models) in raw_providers {
+        let entries_start = model_entries.len() as u32;
+        let entries_len = models.len() as u32;
+        let slots_start = model_slots.len() as u32;
+        let slots = build_slots(&arena, models.len(), |i| models[i].0);
+        let slots_len = slots.len() as u32;
+        model_entries.extend(models);
+        model_slots.extend(slots);
+        providers.push(ProviderIndex { name, entries_start, entries_len, slots_start, slots_len });
+    }
+    let provider_slots = build_slots(&arena, providers.len(), |i| providers[i].name).into_boxed_slice();
+    Overlay {
+        arena,
+        packed,
+        rows: rows.into_boxed_slice(),
+        row_slots,
+        providers: providers.into_boxed_slice(),
+        provider_slots,
+        model_entries: model_entries.into_boxed_slice(),
+        model_slots: model_slots.into_boxed_slice(),
+    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -139,46 +363,11 @@ impl ArenaBuilder {
     }
 
     pub(crate) fn finish_litellm(self, rows: Vec<(Span, Span)>) -> Overlay {
-        let arena = self.arena.into_boxed_str();
-        let row_slots = build_slots(&arena, rows.len(), |i| rows[i].0).into_boxed_slice();
-        Overlay {
-            arena,
-            rows: rows.into_boxed_slice(),
-            row_slots,
-            providers: Box::new([]),
-            provider_slots: Box::new([]),
-            model_entries: Box::new([]),
-            model_slots: Box::new([]),
-        }
+        assemble(self.arena.into_boxed_str(), None, rows, Vec::new())
     }
 
     pub(crate) fn finish_models_dev(self, raw_providers: Vec<(Span, Vec<(Span, Span)>)>) -> Overlay {
-        let arena = self.arena.into_boxed_str();
-        let total_models: usize = raw_providers.iter().map(|(_, m)| m.len()).sum();
-        let total_slots: usize = raw_providers.iter().map(|(_, m)| slots_len_for(m.len())).sum();
-        let mut providers = Vec::with_capacity(raw_providers.len());
-        let mut model_entries = Vec::with_capacity(total_models);
-        let mut model_slots = Vec::with_capacity(total_slots);
-        for (name, models) in raw_providers {
-            let entries_start = model_entries.len() as u32;
-            let entries_len = models.len() as u32;
-            let slots_start = model_slots.len() as u32;
-            let slots = build_slots(&arena, models.len(), |i| models[i].0);
-            let slots_len = slots.len() as u32;
-            model_entries.extend(models);
-            model_slots.extend(slots);
-            providers.push(ProviderIndex { name, entries_start, entries_len, slots_start, slots_len });
-        }
-        let provider_slots = build_slots(&arena, providers.len(), |i| providers[i].name).into_boxed_slice();
-        Overlay {
-            arena,
-            rows: Box::new([]),
-            row_slots: Box::new([]),
-            providers: providers.into_boxed_slice(),
-            provider_slots,
-            model_entries: model_entries.into_boxed_slice(),
-            model_slots: model_slots.into_boxed_slice(),
-        }
+        assemble(self.arena.into_boxed_str(), None, Vec::new(), raw_providers)
     }
 }
 
@@ -240,9 +429,9 @@ pub(crate) fn holds(row: &Value) -> bool {
     held(row)
 }
 
-fn parse(text: &str) -> Value {
+fn parse(text: &[u8]) -> Value {
     // Every row was written by `ArenaBuilder::push_json` from a value, so it parses back.
-    serde_json::from_str(text).unwrap_or(Value::Null)
+    serde_json::from_slice(text).unwrap_or(Value::Null)
 }
 
 /// A row is read only when it is truthy (`catModels[id] || null`); every held row is an object, which is.
@@ -307,16 +496,44 @@ impl Overlay {
         (&self.model_entries[e_start..e_end], &self.model_slots[s_start..s_end])
     }
 
+    /// `read` over the text of the row at `span`: the arena's slice, or its frame decompressed.
+    fn with_row_bytes<R>(&self, span: Span, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        match &self.packed {
+            None => Some(read(span.slice(&self.arena).as_bytes())),
+            Some(packed) => packed.with_bytes(span, read),
+        }
+    }
+
+    fn row_value(&self, span: Span) -> Value {
+        match &self.packed {
+            None => parse(span.slice(&self.arena).as_bytes()),
+            Some(packed) => packed.value(span),
+        }
+    }
+
+    /// A pass over this table (a listing, a picker read): until it is dropped, each row is decompressed once however often
+    /// it is read. `None` for rows that are not packed, which a read slices as they are.
+    pub(crate) fn passing(&self) -> Option<Passing> {
+        let packed = self.packed.as_ref()?;
+        packed.passes.fetch_add(1, Ordering::AcqRel);
+        Some(Passing(packed.clone()))
+    }
+
+    fn hash_entry(&self, hasher: &mut impl Hasher, (k, v): (Span, Span)) {
+        let ks = k.slice(&self.arena);
+        hasher.write_usize(ks.len());
+        hasher.write(ks.as_bytes());
+        self.with_row_bytes(v, |vs| {
+            hasher.write_usize(vs.len());
+            hasher.write(vs);
+        });
+    }
+
     /// Deterministic hash of every kept key and row in document order.
     pub(crate) fn hash_into(&self, hasher: &mut impl Hasher) {
         hasher.write_usize(self.rows.len());
-        for &(k, v) in &self.rows {
-            let ks = k.slice(&self.arena);
-            let vs = v.slice(&self.arena);
-            hasher.write_usize(ks.len());
-            hasher.write(ks.as_bytes());
-            hasher.write_usize(vs.len());
-            hasher.write(vs.as_bytes());
+        for &entry in &self.rows {
+            self.hash_entry(hasher, entry);
         }
         hasher.write_usize(self.providers.len());
         for provider in &self.providers {
@@ -325,21 +542,118 @@ impl Overlay {
             hasher.write(name.as_bytes());
             let (entries, _) = self.provider_slice(provider);
             hasher.write_usize(entries.len());
-            for &(k, v) in entries {
-                let ks = k.slice(&self.arena);
-                let vs = v.slice(&self.arena);
-                hasher.write_usize(ks.len());
-                hasher.write(ks.as_bytes());
-                hasher.write_usize(vs.len());
-                hasher.write(vs.as_bytes());
+            for &entry in entries {
+                self.hash_entry(hasher, entry);
             }
         }
+    }
+
+    /// The same document with every row packed into its own frame and only the keys left in the arena. `None` for an
+    /// overlay already packed, or when a frame does not read back as exactly the row it was made from.
+    pub(crate) fn pack(&self) -> Option<Overlay> {
+        if self.packed.is_some() {
+            return None;
+        }
+        let all: Vec<Span> = self.rows.iter().chain(self.model_entries.iter()).map(|&(_, row)| row).collect();
+        let dictionary = sample_rows(&self.arena, &all);
+        let mut packer = Packer {
+            source: self,
+            keys: String::new(),
+            frames: Vec::new(),
+            scratch: Vec::new(),
+            context: zstd_safe::CCtx::create(),
+            dictionary: (!dictionary.is_empty()).then(|| zstd_safe::CDict::create(&dictionary, PACK_LEVEL)),
+            made: Vec::with_capacity(all.len()),
+        };
+        let rows = self.rows.iter().map(|&entry| packer.entry(entry)).collect::<Option<Vec<_>>>()?;
+        let mut providers = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let name = packer.key(provider.name);
+            let (entries, _) = self.provider_slice(provider);
+            providers.push((name, entries.iter().map(|&entry| packer.entry(entry)).collect::<Option<Vec<_>>>()?));
+        }
+        let Packer { keys, frames, made, .. } = packer;
+        let packed = Arc::new(Packed::new(frames.into_boxed_slice(), dictionary.into_boxed_slice()));
+        if !made.iter().all(|&(row, frame)| packed.with_bytes(frame, |text| text == row.slice(&self.arena).as_bytes()) == Some(true)) {
+            return None;
+        }
+        Some(assemble(keys.into_boxed_str(), Some(packed), rows, providers))
+    }
+
+    /// What a projection file keeps of a packed overlay besides its index ([`Self::encode_index`]): the keys, the
+    /// dictionary and the frames. `None` while the rows are not packed.
+    pub(crate) fn packed_sections(&self) -> Option<(&str, &[u8], &[u8])> {
+        let packed = self.packed.as_ref()?;
+        Some((&self.arena, &packed.dictionary, &packed.frames))
+    }
+
+    /// The index as a projection file keeps it: the rows, then each provider with its entries.
+    pub(crate) fn encode_index(&self, out: &mut Vec<u8>) {
+        put_u32(out, self.rows.len() as u32);
+        for &(k, v) in &self.rows {
+            put_span(out, k);
+            put_span(out, v);
+        }
+        put_u32(out, self.providers.len() as u32);
+        for provider in &self.providers {
+            put_span(out, provider.name);
+            let (entries, _) = self.provider_slice(provider);
+            put_u32(out, entries.len() as u32);
+            for &(k, v) in entries {
+                put_span(out, k);
+                put_span(out, v);
+            }
+        }
+    }
+
+    /// A packed overlay read back from a projection file's sections: `None` unless the index reads to its very end and
+    /// every key and frame it names lies inside its section.
+    pub(crate) fn from_sections(keys: Box<str>, index: &[u8], dictionary: Box<[u8]>, frames: Box<[u8]>) -> Option<Overlay> {
+        let key_inside = |span: Span| span.end() <= keys.len() && keys.is_char_boundary(span.start as usize) && keys.is_char_boundary(span.end());
+        let entry = |reader: &mut Reader<'_>| {
+            let (key, row) = (reader.span()?, reader.span()?);
+            (key_inside(key) && row.end() <= frames.len()).then_some((key, row))
+        };
+        let mut reader = Reader(index);
+        let count = reader.count(16)?;
+        let rows = (0..count).map(|_| entry(&mut reader)).collect::<Option<Vec<_>>>()?;
+        let count = reader.count(12)?;
+        let mut providers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = reader.span().filter(|span| key_inside(*span))?;
+            let count = reader.count(16)?;
+            providers.push((name, (0..count).map(|_| entry(&mut reader)).collect::<Option<Vec<_>>>()?));
+        }
+        if !reader.0.is_empty() {
+            return None;
+        }
+        Some(assemble(keys, Some(Arc::new(Packed::new(frames, dictionary))), rows, providers))
+    }
+
+    /// The bytes this overlay holds: the arena, the index tables, and once packed the frames, the dictionary and the
+    /// decompression states and buffers its reads keep.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let tables = (self.rows.len() + self.model_entries.len()) * size_of::<(Span, Span)>()
+            + (self.row_slots.len() + self.provider_slots.len() + self.model_slots.len()) * size_of::<u32>()
+            + self.providers.len() * size_of::<ProviderIndex>();
+        let packed = self.packed.as_ref().map_or(0, |packed| {
+            let scratch = packed.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+            packed.frames.len() + packed.dictionary.len() + scratch.iter().map(|s| s.context.sizeof() + s.text.capacity()).sum::<usize>()
+        });
+        self.arena.len() + tables + packed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_packed(&self) -> bool {
+        self.packed.is_some()
     }
 
     /// The LiteLLM row under `key`.
     pub fn row(&self, key: &str) -> Option<Value> {
         let idx = lookup_slot(&self.arena, &self.row_slots, key, |i| self.rows[i].0)?;
-        Some(parse(self.rows[idx].1.slice(&self.arena)))
+        Some(self.row_value(self.rows[idx].1))
     }
 
     #[cfg(test)]
@@ -352,7 +666,7 @@ impl Overlay {
         let provider = self.provider_index(provider)?;
         let (entries, slots) = self.provider_slice(provider);
         let idx = lookup_slot(&self.arena, slots, id, |i| entries[i].0)?;
-        Some(parse(entries[idx].1.slice(&self.arena)))
+        Some(self.row_value(entries[idx].1))
     }
 
     pub fn has_model(&self, provider: &str, id: &str) -> bool {
@@ -370,7 +684,7 @@ impl Overlay {
     pub fn provider_models(&self, provider: &str) -> Option<Map<String, Value>> {
         let provider = self.provider_index(provider)?;
         let (entries, _) = self.provider_slice(provider);
-        Some(entries.iter().map(|&(k, v)| (k.slice(&self.arena).to_owned(), parse(v.slice(&self.arena)))).collect())
+        Some(entries.iter().map(|&(k, v)| (k.slice(&self.arena).to_owned(), self.row_value(v))).collect())
     }
 }
 

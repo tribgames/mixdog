@@ -38,6 +38,12 @@ impl Containment {
         os::terminate(&self.os);
     }
 
+    /// Windows: whether every process of the job has exited (the job's own count; `false` when it cannot be read).
+    #[cfg(windows)]
+    pub fn emptied(&self) -> bool {
+        os::emptied(&self.os)
+    }
+
     /// Unix: whether the leader has exited and is still unreaped (a zombie).
     #[cfg(unix)]
     pub(crate) fn exited_unreaped(&self) -> bool {
@@ -74,8 +80,11 @@ mod os {
     use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    use windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION;
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+    use windows_sys::Win32::System::JobObjects::JobObjectBasicAccountingInformation;
     use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
+    use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
     use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
@@ -124,6 +133,21 @@ mod os {
         // SAFETY: the job handle is open until `release`.
         unsafe {
             TerminateJobObject(handle.0 as HANDLE, 1);
+        }
+    }
+
+    pub(super) fn emptied(handle: &Handle) -> bool {
+        // SAFETY: the job handle is open until `release`; the structure is plain data the call fills.
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let read = QueryInformationJobObject(
+                handle.0 as HANDLE,
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast::<c_void>(),
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            );
+            read != 0 && info.ActiveProcesses == 0
         }
     }
 

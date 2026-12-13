@@ -363,7 +363,7 @@ fn ensure_feature_state(
         if let Some(reason) = git_unavailable_reason
             && let Some(obj) = result.as_object_mut()
         {
-            obj.insert("note".into(), Value::String(format!("Preference saved (GitHub tool enabled), but {reason}")));
+            obj.insert("note".into(), Value::String(format!("Preference saved (Git & GitHub enabled), but {reason}")));
         }
         return Ok(result);
     }
@@ -446,7 +446,7 @@ impl ToolService for SetupService {
         {
             return Err(PortError::Failed {
                 capability: "setup".into(),
-                message: "GitHub uses the signed-in GitHub CLI; no connector needed. Use the github tool or Settings → Git.".into(),
+                message: "GitHub uses the signed-in GitHub CLI; no connector needed. Use gh in the shell or Settings → Git.".into(),
             });
         }
         self.authorize(call.thread, action, args).await?;

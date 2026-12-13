@@ -217,6 +217,11 @@ impl ImageFitter {
         Self { resizer, lane, cache: Arc::new(Mutex::new(RefitCache::new(max_entries, max_bytes))) }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shares_cache_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cache, &other.cache)
+    }
+
     /// `None` when the lane never ran the job (full, wedged, or the job was dropped).
     async fn on_lane<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Option<R> {
         let cancel = CancellationToken::new();

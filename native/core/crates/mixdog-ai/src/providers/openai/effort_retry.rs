@@ -15,8 +15,9 @@ fn input_index(param: &str) -> Option<usize> {
     rest[..rest.find(']')?].parse().ok()
 }
 
+/// A mid-conversation effort update; a persistent deadline's renewal is a `configuration_update` too, and is none.
 fn is_update(item: &Value) -> bool {
-    item.get("type").and_then(Value::as_str) == Some("configuration_update")
+    item.get("type").and_then(Value::as_str) == Some("configuration_update") && !super::persistent::is_renewal(item)
 }
 
 fn rejects_effort_value(code: Option<&str>, param: Option<&str>, text: &str) -> bool {
@@ -34,30 +35,42 @@ fn rejects_effort_value(code: Option<&str>, param: Option<&str>, text: &str) -> 
 }
 
 /// Indexes in the frame actually sent, not in the full input from which a
-/// WebSocket delta was derived.
+/// WebSocket delta was derived: its effort updates and its tool results.
 #[derive(Clone, Default)]
-pub(super) struct SentUpdates(Vec<usize>);
+pub(super) struct SentUpdates {
+    updates: Vec<usize>,
+    results: Vec<usize>,
+}
 
 impl SentUpdates {
     pub(super) fn of(input: Option<&Value>) -> Self {
-        Self(input.and_then(Value::as_array).into_iter().flatten().enumerate().filter_map(|(index, item)| is_update(item).then_some(index)).collect())
+        let items = || input.and_then(Value::as_array).into_iter().flatten().enumerate();
+        Self {
+            updates: items().filter_map(|(index, item)| is_update(item).then_some(index)).collect(),
+            results: items().filter_map(|(index, item)| super::persistent::is_tool_result(item).then_some(index)).collect(),
+        }
     }
 
     pub(super) fn rejected(&self, error: &ProviderError, param: Option<&str>) -> bool {
-        if self.0.is_empty() || error.status != Some(400) {
+        if self.updates.is_empty() || error.status != Some(400) {
             return false;
         }
         let text = error.message.to_ascii_lowercase();
         if ["clear_at", "clear-at", "turn-scoped"].iter().any(|part| text.contains(part)) || rejects_effort_value(error.code.as_deref(), param, &text) {
             return false;
         }
-        if param.and_then(input_index).is_some_and(|index| self.0.contains(&index)) {
+        if param.and_then(input_index).is_some_and(|index| self.updates.contains(&index)) {
             return true;
         }
         if ["mid-conversation", "configuration_update", "reasoning_effort_update"].iter().any(|part| text.contains(part)) {
             return true;
         }
         text.contains("output_config")
+    }
+
+    /// Whether a refusal's `param` names a part of the request other than a tool result it sent.
+    pub(super) fn names_other(&self, param: Option<&str>) -> bool {
+        param.is_some_and(|param| input_index(param).is_none_or(|index| !self.results.contains(&index)))
     }
 }
 

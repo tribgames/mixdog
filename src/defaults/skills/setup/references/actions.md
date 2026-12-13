@@ -57,7 +57,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `set_worktree_settings` — Worktree defaults: new tasks on the current branch or a new worktree, branch prefix, large-repository warning size, automatic cleanup
 - `set_network_proxy` — Network proxy for AI services: follow the system / proxy variables, a manual proxy address with exceptions, or always direct (`status network-proxy` reports the mode and the route in effect)
 - `forget_provider_auth` — Remove stored provider authentication (one OAuth account at a time, or an API-key provider's key)
-- `set_provider_account` — Select, rename, or reorder OAuth accounts, set automatic switching or the switching policy, allow paid credits, or cap one account's usage (`usageCap`: 10–90 in steps of 10; `100`/`null` removes it)
+- `set_provider_account` — Select, rename, or reorder OAuth accounts, set automatic switching or the switching policy, allow paid credits, or cap one account's usage (`usageCap: {id, percent}`, both required: `percent` 10–90 in steps of 10; `100` or `null` removes the cap)
 - `set_developer_option` — Developer options (approvals, risk-gated providers); `allowAllActions` can only be turned off
 - `connect_connector` — Connect a catalog service (Notion, Linear, Gmail, …; not GitHub, which is the GitHub CLI) for the user: shows a connect card (sign-in, key sheet, or app-password dialog)
 - `add_mcp_server` — Add an MCP server
@@ -232,7 +232,8 @@ key's source.
   actions") can be turned off here, but turning it on is refused even then:
   only the person turns it on, so `open developer`.
 - `set_quota_auto_resume` is read back as `quotaAutoResume` in `status
-  providers`; turning it off cancels pending resumes.
+  providers`; turning it off cancels the resumes it queued itself. A resume the
+  user reserved stays and still runs at the reset.
 - `set_model_preferences` (`hidden`, `favorite`; omitted = unchanged) matches
   Model management. `list_models` rows show `hidden` / `favorite`; a hidden
   custom-provider model no longer appears in `list_models`.
@@ -430,7 +431,13 @@ markers are read with `status desktop`.
   `skinOuterTransparency` (window frame, titlebar, rail, sidebar, side dock),
   `skinMainTransparency` (conversation area and its cards), or `skinTransparency`
   to set both; and `colorTheme`
-  (an imported theme id from `status appearance` `colorThemes`, or `"builtin"`).
+  (an id from `status appearance` `colorThemes`: `"builtin"`, a read-only
+  preset (`preset: true`, each with a light and a dark variant):
+  `preset:tidewater`, `preset:almanac`, `preset:mossgrove`, `preset:lupine`,
+  `preset:basalt`, `preset:catppuccin`, `preset:dracula`,
+  `preset:everforest`, `preset:gruvbox`, `preset:kanagawa`, `preset:nord`,
+  `preset:one`, `preset:rose-pine`, `preset:solarized`,
+  `preset:tokyo-night`; or an imported theme's id).
   Also `timeFormat` (system|12h|24h), `sidePanelPosition` (right|bottom|auto),
   `uiScale` (0.85–1.5, step 0.05), `codeSize` (10–20), `codeLigatures`
   (bool) and `chatTextSize` (small|default|large|extra-large). Also

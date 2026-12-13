@@ -488,6 +488,40 @@ mod tests {
         directory.shutdown().await;
     }
 
+    /// A turn launches the work whose open is the lead's card, then a Stop hands the turn's prompt back before the model said
+    /// anything (the rows in view then hold none of the turn's): the turn leaves the conversation, and the card of the work it
+    /// launched goes with it, not shown again by a new row.
+    #[tokio::test(start_paused = true)]
+    async fn the_card_of_a_turn_a_stop_hands_back_goes_with_it() {
+        let rig = Rig::new();
+        rig.set_script(Arc::new(|run| {
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                run.cancel.cancelled().await;
+                crate::session::seams::RunOutcome::Interrupted
+            })
+        }));
+        let directory = directory(&rig);
+        let provenance = WorkProvenanceStore::in_memory();
+        directory.set_provenance(provenance.clone());
+        let lead = start_thread(&directory).await;
+        let owner = lead.id.as_str().to_owned();
+        crate::session::tests::turn(&lead, "show me a page", "op-1").await;
+        let running = eventually_on!(&[&lead.cell.stepped], || lead.cell.run.load_full()).await.turn.as_str().to_owned();
+        launched(&provenance, "task_w1", &owner, &running, None, "sess_w1", "turn_w1").await;
+        directory.opened(open("sess_w1", "turn_w1", "call_1", &owner)).await.expect("stored");
+        eventually_on!(&[&lead.cell.stepped], || (live_cards(&lead).len() == 1).then_some(())).await;
+
+        let stop = mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx: crate::session::tests::connection() };
+        let stopped = lead.stop(stop).await.expect("stop");
+        assert_eq!(stopped["restoreText"], json!("show me a page"), "the prompt is handed back: {stopped}");
+        eventually_on!(&[&lead.cell.stepped], || crate::session::tests::settled_idle(&lead).then_some(())).await;
+        settled(&lead).await;
+        assert_eq!(live_cards(&lead), Vec::<Value>::new(), "the card went with the turn that launched its work");
+        assert!(entries(&lead.cell.header.load()).next().is_none(), "the header keeps no card of it");
+        directory.shutdown().await;
+    }
+
     /// A conversation with a launch and the card of an open of its work.
     async fn launched_conversation(directory: &SessionDirectory, provenance: &WorkProvenanceStore, id: &str) -> Arc<SessionHandle> {
         let ctx = CallContext::internal("test");

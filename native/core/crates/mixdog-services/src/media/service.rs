@@ -388,7 +388,7 @@ impl MediaService {
             "media/listMediaLanes" => Ok(self.jobs.lanes_with_budget(lanes_budget(&params)).await),
             "media/startMediaJob" => self.jobs.start(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
             "media/getMediaPrice" => self.jobs.price(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
-            "media/cancelMediaJob" => Ok(self.jobs.cancel(id)),
+            "media/cancelMediaJob" => Ok(self.jobs.cancel(id).await),
             "media/listMediaAssets" => Ok(store
                 .run(move |s| {
                     s.list_assets(

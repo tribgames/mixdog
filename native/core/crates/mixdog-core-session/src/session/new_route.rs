@@ -63,6 +63,15 @@ pub(super) fn record_route(header: &Map<String, Value>, legacy_switch_on: bool) 
     if let Some(account) = header.get("account").filter(|account| truthy(Some(account))) {
         request.insert("account".into(), account.clone());
     }
+    // The window the session recorded, or none: a resumed session does not take the one its model saved since.
+    for key in ["contextPercent", "contextTokens"] {
+        if let Some(window) = header.get(key).filter(|window| truthy(Some(window))) {
+            request.insert(key.into(), window.clone());
+        }
+    }
+    if !request.contains_key("contextPercent") && !request.contains_key("contextTokens") {
+        request.insert("contextTokens".into(), Value::Null);
+    }
     Some(request)
 }
 
@@ -129,26 +138,29 @@ mod tests {
     fn a_records_route_asks_for_what_the_record_holds() {
         let header = |value: Value| value.as_object().cloned().expect("header");
         let bare = record_route(&header(json!({ "provider": "p", "model": "m", "effort": null })), false).expect("a route");
-        assert_eq!(Value::Object(bare), json!({ "provider": "p", "model": "m", "fast": false, "effortAuto": false, "modelParameters": {} }));
+        assert_eq!(
+            Value::Object(bare),
+            json!({ "provider": "p", "model": "m", "fast": false, "effortAuto": false, "modelParameters": {}, "contextTokens": null })
+        );
         let pre_update_off = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high", "autoEffort": true })), false).expect("a route");
         assert_eq!(
             Value::Object(pre_update_off),
-            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": false, "modelParameters": {} })
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": false, "modelParameters": {}, "contextTokens": null })
         );
         let unflagged_on = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high" })), true).expect("a route");
         assert_eq!(
             Value::Object(unflagged_on),
-            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {} })
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {}, "contextTokens": null })
         );
         let pre_update_on = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high", "autoEffort": true })), true).expect("a route");
         assert_eq!(
             Value::Object(pre_update_on),
-            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {} })
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {}, "contextTokens": null })
         );
         let explicit_auto = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high", "effortAuto": true })), false).expect("a route");
         assert_eq!(
             Value::Object(explicit_auto),
-            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {} })
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {}, "contextTokens": null })
         );
         let held = header(json!({
             "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false,
@@ -156,7 +168,7 @@ mod tests {
         }));
         assert_eq!(
             Value::Object(record_route(&held, true).expect("a route")),
-            json!({ "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false, "modelParameters": { "context": "1m" } })
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false, "modelParameters": { "context": "1m" }, "contextPercent": 30 })
         );
         assert_eq!(record_route(&header(json!({ "provider": "p", "model": "" })), true), None);
     }
@@ -190,6 +202,10 @@ mod tests {
         assert!(pick.get("effortAuto").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "new_route_resume_tests.rs"]
+mod resume_tests;
 
 /// The route keys `buildSessionRecord` / `createSession` write at creation and a route change does
 /// not (`session-record.mjs:121`, `session-lifecycle.mjs:227`), made from the route the session is

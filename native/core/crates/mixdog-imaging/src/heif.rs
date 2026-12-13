@@ -113,21 +113,24 @@ pub(crate) enum Transform {
 
 /// `colr`.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Colour {
+pub(crate) enum Colour<'a> {
     /// `nclx`: the matrix coefficients code and whether the range is full.
     Nclx { matrix: u16, full_range: bool },
-    /// `prof` or `rICC`: an ICC profile.
-    Icc(Vec<u8>),
+    /// `prof` or `rICC`: an ICC profile, where it lies in the file (a property may be associated many times; it is never copied).
+    Icc(&'a [u8]),
 }
 
 /// What the container says about the primary item.
 #[derive(Default, Debug)]
-pub(crate) struct Container {
+pub(crate) struct Container<'a> {
     /// The `infe` item type of the primary item (`av01`, `hvc1`, ...).
     pub item_type: Option<[u8; 4]>,
     pub transforms: Vec<Transform>,
-    pub colours: Vec<Colour>,
+    pub colours: Vec<Colour<'a>>,
 }
+
+/// The most properties an association can name: its index is 15 bits.
+const PROPERTY_INDICES: usize = 0x7fff;
 
 fn primary_item_id(meta: &[u8]) -> Option<u32> {
     let pitm = find(meta, b"pitm")?;
@@ -198,25 +201,25 @@ fn clean_aperture(body: &[u8]) -> Option<CleanAperture> {
     })
 }
 
-fn colour(body: &[u8]) -> Option<Colour> {
+fn colour(body: &[u8]) -> Option<Colour<'_>> {
     match body.get(..4)? {
         b"nclx" => Some(Colour::Nclx { matrix: be16(body, 8)?, full_range: body.get(10)? & 0x80 != 0 }),
-        b"prof" | b"rICC" => Some(Colour::Icc(body[4..].to_vec())),
+        b"prof" | b"rICC" => Some(Colour::Icc(&body[4..])),
         _ => None,
     }
 }
 
-/// Reads the primary item's description out of `bytes`.
-pub(crate) fn read(bytes: &[u8]) -> Container {
+/// Reads the primary item's description out of `bytes`, copying nothing of it and listing no property: what is kept is the 255
+/// associations an item has at most, each property found where its index places it among the first an association can name.
+pub(crate) fn read(bytes: &[u8]) -> Container<'_> {
     let mut container = Container::default();
     let Some(meta) = find(bytes, b"meta").and_then(|body| body.get(4..)) else { return container };
     let Some(item) = primary_item_id(meta) else { return container };
     container.item_type = item_type_of(meta, item);
     let Some(iprp) = find(meta, b"iprp") else { return container };
     let (Some(ipco), Some(ipma)) = (find(iprp, b"ipco"), find(iprp, b"ipma")) else { return container };
-    let properties: Vec<Boxed<'_>> = boxes(ipco).collect();
     for index in associations(ipma, item).unwrap_or_default() {
-        let Some(property) = index.checked_sub(1).and_then(|at| properties.get(at)) else { continue };
+        let Some(property) = index.checked_sub(1).filter(|&at| at < PROPERTY_INDICES).and_then(|at| boxes(ipco).nth(at)) else { continue };
         match &property.kind {
             b"clap" => container.transforms.extend(clean_aperture(property.body).map(Transform::Crop)),
             b"irot" => {
@@ -308,8 +311,9 @@ mod tests {
     #[test]
     fn an_icc_profile_and_a_zero_turn_are_told_apart() {
         let icc = whole(b"colr", &[b"prof".as_slice(), &[1, 2, 3]].concat());
-        let container = read(&file(b"av01", &[icc, whole(b"irot", &[4])]));
-        assert_eq!(container.colours, [Colour::Icc(vec![1, 2, 3])]);
+        let bytes = file(b"av01", &[icc, whole(b"irot", &[4])]);
+        let container = read(&bytes);
+        assert_eq!(container.colours, [Colour::Icc(&[1, 2, 3])]);
         assert!(container.transforms.is_empty());
     }
 

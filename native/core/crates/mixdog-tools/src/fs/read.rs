@@ -1325,6 +1325,8 @@ struct PendingView {
     lines: Arc<Vec<String>>,
     raw: super::view::Hash,
     rows: super::view::Shown,
+    /// [`super::view::lines_cost`] of the file's text.
+    cost: usize,
 }
 
 tokio::task_local! {
@@ -1608,6 +1610,13 @@ impl ReadTool {
         let bytes = guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await.ok()?.ok()?.bytes;
         // `edit` refuses text that does not decode cleanly, so such a file gets no view.
         let ReadText::Text { text, invalid_bytes: 0, .. } = decode_for_read(&bytes) else { return None };
+        // What the views this answer waits on hold together stays within what the store may keep: past it a file gets no
+        // view, before its lines are split.
+        let cost = super::view::lines_cost(&text);
+        let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.cost).sum());
+        if held.saturating_add(cost) > super::view::MAX_TOTAL_BYTES {
+            return None;
+        }
         let lines = Arc::new(super::view::text_lines(&text));
         let rows = super::view::shown_by_rows(body, &lines)?;
         let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
@@ -1619,6 +1628,7 @@ impl ReadTool {
             lines,
             raw: super::view::digest_bytes(&bytes),
             rows,
+            cost,
         };
         PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
         Some(tagged)
@@ -1640,8 +1650,12 @@ impl ReadTool {
         let mut kept = std::collections::HashSet::new();
         for view in pending {
             if delivered(view)
-                && views.record(&scope, &view.key, Arc::clone(&view.lines), view.raw, &view.rows, super::view::Source::Read(ctx.options.response)).is_some()
+                && let Some(tag) =
+                    views.record(&scope, &view.key, Arc::clone(&view.lines), view.raw, &view.rows, super::view::Source::Read(ctx.options.response))
             {
+                if let Some(response) = ctx.options.response {
+                    views.note_delivery(&scope, &view.key, &tag, &view.rows, response, ctx.call_id.as_str());
+                }
                 kept.insert(view.header.as_str());
             }
         }

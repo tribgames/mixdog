@@ -3125,12 +3125,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         calls: call_board.clone(),
         exec: b.exec.clone(),
     });
-    // The `git` tool's `SessionWorktrees` (`WorktreeServices.sessions`): a late cell, bound right after `SessionWorkspaces` is built (it needs the directory) and in `verify_bound`.
+    // The `worktree` tool's `SessionWorktrees` (`WorktreeServices.sessions`): a late cell, bound right after `SessionWorkspaces` is built (it needs the directory) and in `verify_bound`.
     let late_workspaces = Arc::new(crate::late_session::LateWorkspaces::default());
     // ---- the tool pool: `orch::register::tools(Services{..})` ----
     // Inputs the pool and the later stages both hold (moved up from where they were first needed): the one SCM engine, the turn review, the config document.
     // The ONE SCM engine (git and `gh` through the process manager): the turn review's git runner, `Worktrees` (and so the worktree maintenance, the workspace
-    // sessions, the project service, the setup and the git tool) and the scm domain service take the same `Arc`. `<data>/scm-scratch` is review scratch only
+    // sessions, the project service, the setup and the worktree tool) and the scm domain service take the same `Arc`. `<data>/scm-scratch` is review scratch only
     // (flip-worktree-2): commit scratch is `<os tmp>/mixdog-commit-<pid>-*`, swept per commit by dead pid, so there is no boot sweep (`boot_sweep` is removed).
     let scm = mixdog_scm::engine::Scm::new(b.process_manager.clone(), b.tokens.maintenance_io, b.data_dir.join("scm-scratch"));
     // The pane's and menus' git requests are waited for: they do not queue behind the turn reviews on the maintenance lane.
@@ -3805,9 +3805,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         snapshot_cleanups.cancel_hook(),
     ));
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
-    // Node's `BUILTIN_TOOLS` in its order (`builtin-tools.mjs:95`: read, edit, shell, git, github, task, grep, glob, find, list), then `PATCH_TOOL_DEFS` (`apply_patch`), then the web defs
+    // Node's `BUILTIN_TOOLS` in its order (`builtin-tools.mjs:95`: read, edit, shell, git, github, task, grep, glob, find, list) less `git` and `github`, whose
+    // work runs in the shell (`worktree` keeps the managed worktrees), then `PATCH_TOOL_DEFS` (`apply_patch`), then the web defs
     // (`collectStandaloneToolDefs`: web_search, web_fetch, local_fetch, image_fetch), after `code_graph`; the surfaces sort them into route order (`session_tools::route_rank`).
-    // `read`, `edit` and `apply_patch` share the ONE `ReadState`; `shell` and `task` the ONE `ExecRuntime`; `git` the engine's repository locks and the ONE `Worktrees`.
+    // `read`, `edit` and `apply_patch` share the ONE `ReadState`; `shell` and `task` the ONE `ExecRuntime`; `worktree` the ONE `Worktrees`.
     // Not here: `recall` and `memory`, which have no `Tool` implementation anywhere in the tree.
     let ext_pool: Arc<dyn mixdog_core_api::domain::ext::ExtPool> = b.ext_host.clone();
     let image_resizer: Arc<dyn mixdog_core_api::domain::ext::ImageResizer> = Arc::new(mixdog_exthost::ExtImageCodec::new(ext_pool.clone()));
@@ -3818,7 +3819,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let shell = Arc::new(mixdog_tools::exec::ShellTool::new(b.exec.clone()));
     tool_pool.extend(mixdog_tools::exec::ForeignShellTool::of(&shell));
     tool_pool.push(shell);
-    tool_pool.push(Arc::new(mixdog_tools::git::GitTool::with_locks(scm.locks.clone()).with_worktrees(Arc::new(mixdog_tools::git::WorktreeServices {
+    // Git runs in the shell; the managed worktrees are the deferred `worktree` tool's.
+    tool_pool.push(Arc::new(mixdog_tools::git::WorktreeTool::new().with_worktrees(Arc::new(mixdog_tools::git::WorktreeServices {
         worktrees: worktrees.clone(),
         stored: worktree_sessions.clone(),
         live: {
@@ -3827,14 +3829,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         },
         sessions: late_workspaces.clone(), // bound right after `SessionWorkspaces` is built; in `verify_bound`
     }))));
-    // The agent's `github` is the desktop's GitHub client (one write queue per repository), its raw results kept in the data directory.
-    tool_pool.push(Arc::new(mixdog_tools::github::GithubTool::new(scm.github.clone(), Some(b.data_dir.clone()))));
     // `task` also lists, reads, waits for and cancels the agent tasks (the job board's rows), as Node's did, and the tool calls
     // that went on in the background.
     tool_pool.push(Arc::new(
         mixdog_tools::exec::TaskTool::new(b.exec.clone()).with_agent_tasks(Arc::new(job_board.clone())).with_agent_tasks(Arc::new(call_board.clone())),
     ));
-    tool_pool.push(Arc::new(mixdog_tools::fs::GrepTool::new()));
+    tool_pool.push(Arc::new(mixdog_tools::fs::GrepTool::new().with_state(read_state.clone())));
     tool_pool.push(Arc::new(mixdog_tools::fs::GlobTool::new()));
     tool_pool.push(Arc::new(mixdog_tools::fs::FindTool::new()));
     tool_pool.push(Arc::new(mixdog_tools::fs::ListTool::new()));
@@ -4578,22 +4578,21 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                             late_live_rooms.clone(),
                             session_ext_host.clone(),
                         );
-                        let (rested_reuses, rested_sides, rested_warmer) = (reuses.clone(), side_store.clone(), warmer.clone());
+                        let (rested_reuses, rested_sides) = (reuses.clone(), side_store.clone());
                         let (routes, exclusions, logins, delegated, deleted_goals) =
                             (session_routes.clone(), exclusions.clone(), session_saved_logins.clone(), session_delegated.clone(), early_goals.clone());
                         let ended_providers = registry.clone();
                         let (ended_shell_strip, deleted_shell_strip) = (forget_shell_strip.clone(), forget_shell_strip.clone());
                         mixdog_core_session::session::purge::SessionReleases {
-                            // The thread rested: drop its reusable read-text cache, cached last side-question request/response, and any reproducible warm payload.
+                            // The thread rested: drop its reusable read-text cache; its last side-question request and the warm chain's copy become the stored form (one store read for both).
                             rested: vec![
                                 Arc::new(move |id: &str| rested_reuses.release_rested(id)),
-                                Arc::new(move |id: &str| rested_sides.release_rested(&mixdog_core_api::ids::ThreadId::from(id))),
                                 Arc::new(move |id: &str| {
                                     if tokio::runtime::Handle::try_current().is_ok() {
-                                        let warmer = rested_warmer.clone();
-                                        let id = id.to_owned();
-                                        drop(mixdog_rt::spawn("cache-warm.release-rested", mixdog_rt::TaskClass::Work, async move {
-                                            warmer.release_rested(&id).await;
+                                        let sides = rested_sides.clone();
+                                        let id = mixdog_core_api::ids::ThreadId::from(id);
+                                        drop(mixdog_rt::spawn("side-question.rest", mixdog_rt::TaskClass::Work, async move {
+                                            sides.rest(&id).await;
                                         }));
                                     }
                                 }),
@@ -5774,7 +5773,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // decorated view (`RoomSummaries::publish_room`, `thread/roomView/updated`), `DirectoryRoomDaemon::read_snapshot` carries `member_approval` as the snapshot's `toolApproval`, and
     // `late_room_members` hands a resolved approval back to the rooms. A client answers the member's request as the response to its server request (P §8.3), not through a room method.
     // The workspaces (wp-session-32): the project registry is the concrete `WorkspaceService`; `ProjectConnectors` and the agent connector API share ONE
-    // `ConnectorCatalog`; `SessionWorkspaces` is one value for the project service, the thread scm service, `ThreadSettingsParts` and the git tool.
+    // `ConnectorCatalog`; `SessionWorkspaces` is one value for the project service, the thread scm service, `ThreadSettingsParts` and the worktree tool.
     let project_registry: Arc<dyn mixdog_core_session::project::service::Registry> = workspace.clone();
     let connector_catalog: Arc<dyn mixdog_core_agents::agents::connector_api::ConnectorCatalog> =
         Arc::new(mixdog_core_agents::agents::connector_api::McpConnectors::new(mcp.mcp_domain.clone(), connector_policy.clone()));
@@ -5819,6 +5818,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             move || prompt_config_slice(&config.full())["instructionFiles"].clone()
         }),
         config: config.clone(),
+        feature_denied: run_workflow_surface.clone(),
     });
     let workspaces = mixdog_core_session::session::worktree::SessionWorkspaces::new(
         worktrees.clone(),

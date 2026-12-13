@@ -566,6 +566,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_picture_accepted_under_version_3_is_accepted_again_when_revalidated() {
+        let world = World::new();
+        for format in [Format::Png, Format::Jpeg, Format::Gif, Format::Webp, Format::Tiff, Format::Avif] {
+            let accepted = world.import(picture(format, 40, 30), "picture").await.unwrap();
+            assert!(matches!(accepted.outcome, Outcome::Accepted { .. }), "{format:?}");
+            // The verdict as version 3 recorded it, and no current one.
+            let vault = world.vault();
+            let older = Manifest { validator_version: 3, ..accepted.clone() };
+            std::fs::write(vault.manifest_path(&accepted.original, 3), older.encode()).unwrap();
+            std::fs::remove_file(vault.manifest_path(&accepted.original, VALIDATOR_VERSION)).unwrap();
+            assert_eq!(world.lookup(&accepted.original).await, Lookup::Stale { version: 3 }, "{format:?}");
+            // Validated again from the stored original, as a stale reference is.
+            let reference = accepted.original.clone();
+            let again = on_lane(world.tokens.durability_io, &CancellationToken::new(), move |lane| {
+                vault.import_blob_ref(lane, &reference, "picture", &Cancel::default())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!((again.validator_version, &again.outcome), (VALIDATOR_VERSION, &accepted.outcome), "{format:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_permanent_refusal_is_recorded_and_not_revalidated() {
         let world = World::new();
         let mut bad = picture(Format::Png, 64, 64);

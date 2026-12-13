@@ -56,6 +56,13 @@ fn claim_key(private: &SecretKey, peer: &str, client_public: &str, ephemeral: &s
 }
 
 pub fn seal_pairing(material: &PairingMaterial, client_public_key: &str) -> Result<SealedBox, E2eeError> {
+    seal_pairing_for(material, client_public_key, None, None)
+}
+
+/// [`seal_pairing`] naming the credential id the approval is for (`clientId`), which the claimant checks is the id it claimed with
+/// (the relay carried it and could have changed it), and the approval secret (`approval`, [`super::approval_secret`]) the claimant
+/// presents in its first hello: until then the approval is not final.
+pub fn seal_pairing_for(material: &PairingMaterial, client_public_key: &str, client_id: Option<&str>, approval: Option<&str>) -> Result<SealedBox, E2eeError> {
     if !is_claim_public_key(client_public_key) {
         return Err(E2eeError::Invalid("Invalid approval key."));
     }
@@ -63,21 +70,45 @@ pub fn seal_pairing(material: &PairingMaterial, client_public_key: &str) -> Resu
     let ephemeral_public = public_key_b64(&ephemeral.public_key());
     let key = claim_key(&ephemeral, client_public_key, client_public_key, &ephemeral_public)?;
     let nonce: [u8; 12] = random();
-    let body = json!({"version": material.version, "serverPublicKey": material.server_public_key, "pairingSecret": material.pairing_secret});
+    let mut body = json!({"version": material.version, "serverPublicKey": material.server_public_key, "pairingSecret": material.pairing_secret});
+    if let Some(client_id) = client_id {
+        body["clientId"] = client_id.into();
+    }
+    if let Some(approval) = approval {
+        body["approval"] = approval.into();
+    }
     let ciphertext = cipher(&key).encrypt(Nonce::from_slice(&nonce), body.to_string().as_bytes()).map_err(|_| E2eeError::Auth)?;
     Ok(SealedBox { version: VERSION, ephemeral_public_key: ephemeral_public, nonce: b64(&nonce), ciphertext: b64(&ciphertext) })
 }
 
 /// `None` for anything that does not open: a refused approval, never a half-applied pairing.
 pub fn open_sealed_pairing(sealed: &SealedBox, pair: &ClaimKeyPair) -> Option<PairingMaterial> {
+    open_sealed_approval(sealed, pair).map(|opened| opened.material)
+}
+
+/// An approval as its claimant opens it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedApproval {
+    pub material: PairingMaterial,
+    /// The credential id it approves, when it names one.
+    pub client_id: Option<String>,
+    /// The approval secret, when it carries one.
+    pub approval: Option<String>,
+}
+
+/// [`open_sealed_pairing`] with the members that bind the approval to one device.
+pub fn open_sealed_approval(sealed: &SealedBox, pair: &ClaimKeyPair) -> Option<OpenedApproval> {
     if sealed.version != VERSION || !is_claim_public_key(&sealed.ephemeral_public_key) {
         return None;
     }
     let key = claim_key(&pair.secret, &sealed.ephemeral_public_key, &pair.public_key, &sealed.ephemeral_public_key).ok()?;
     let nonce = unb64(&sealed.nonce).ok().filter(|n| n.len() == 12)?;
     let plaintext = cipher(&key).decrypt(Nonce::from_slice(&nonce), unb64(&sealed.ciphertext).ok()?.as_slice()).ok()?;
-    let parsed: PairingMaterial = serde_json::from_slice(&plaintext).ok()?;
-    (parsed.version == VERSION && is_b64url_len(&parsed.server_public_key, 87) && is_b64url_len(&parsed.pairing_secret, 43)).then_some(parsed)
+    let body: serde_json::Value = serde_json::from_slice(&plaintext).ok()?;
+    let material: PairingMaterial = serde_json::from_value(body.clone()).ok()?;
+    let valid = material.version == VERSION && is_b64url_len(&material.server_public_key, 87) && is_b64url_len(&material.pairing_secret, 43);
+    let text = |name: &str| body[name].as_str().map(str::to_owned);
+    valid.then(|| OpenedApproval { material, client_id: text("clientId"), approval: text("approval") })
 }
 
 fn web_push_key(private: &SecretKey, peer: &str, secret: &str, server_public: &str, ephemeral: &str) -> Result<[u8; 32], E2eeError> {

@@ -13,6 +13,7 @@
 //! could not do the work (there is no encoder for the format, or memory ran out).
 
 pub mod avif;
+mod avif_container;
 pub mod cache;
 mod color;
 pub mod decode;
@@ -29,9 +30,13 @@ pub mod svg_limits;
 pub mod tool_image;
 pub mod tool_jpeg;
 pub mod validate;
+mod webp_lossless;
 
 pub use cache::CacheStats;
 pub use cache::image_resize_cache_stats;
+pub use color::CONVERSION_BYTES;
+pub use color::CONVERSION_TAGS_LIMIT;
+pub use color::PROFILE_LIMIT;
 pub use color::rgb_to_srgb;
 pub use decode::DECODE_PIXEL_LIMIT;
 pub use decode::DEFAULT_PIXEL_LIMIT;
@@ -51,6 +56,8 @@ pub use policy::openai_image_patch_count;
 pub use policy::superseding_image_metadata_text;
 pub use tool_jpeg::EncodedJpeg;
 pub use tool_jpeg::FittedToolJpeg;
+pub use tool_jpeg::attachment_thumbnail_admitted;
+pub use tool_jpeg::encode_attachment_thumbnail;
 pub use tool_jpeg::encode_tool_image_jpeg;
 pub use tool_jpeg::fit_tool_image_jpeg;
 pub use tool_jpeg::run_tool_jpeg_ladder;

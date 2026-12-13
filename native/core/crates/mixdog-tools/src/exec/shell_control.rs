@@ -45,6 +45,15 @@ impl ShellControl {
         &self.runtime
     }
 
+    /// Settles `id` as `state`: confirmed stopped once the settlement is stored.
+    async fn settled_stop(&self, id: &str, state: WorkState) -> StopOutcome {
+        let Some(prov) = self.runtime.provenance() else { return StopOutcome::ConfirmedStopped };
+        match prov.settle(id, state, self.runtime.now_ms()).await {
+            Ok(()) => StopOutcome::ConfirmedStopped,
+            Err(error) => StopOutcome::Unconfirmed { reason: format!("{error}; the stop of shell task {id} could not be recorded") },
+        }
+    }
+
     /// Scoped stop of one shell task (`task_id`) for turn-scoped undo: cancels queued or running
     /// execution, awaits real exit and confirmed process-tree/survivor termination, and returns
     /// an honest outcome (never treating absence from the live registry as proof of exit).
@@ -62,10 +71,7 @@ impl ShellControl {
                         {
                             return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} still alive after cancel") };
                         }
-                        if let Some(prov) = self.runtime.provenance() {
-                            prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
-                        }
-                        return StopOutcome::ConfirmedStopped;
+                        return self.settled_stop(id, WorkState::Cancelled).await;
                     }
                     CancelOutcome::Pending | CancelOutcome::Unconfirmed => {
                         return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} could not be confirmed terminated") };
@@ -73,10 +79,7 @@ impl ShellControl {
                     CancelOutcome::NotFound => {
                         let still_live = self.runtime.config.survivors.as_ref().is_some_and(|w| w.survivors(&job.handle).is_some());
                         if !job.is_running() && !job.termination_pending() && !still_live {
-                            if let Some(prov) = self.runtime.provenance() {
-                                prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
-                            }
-                            return StopOutcome::ConfirmedStopped;
+                            return self.settled_stop(id, WorkState::Cancelled).await;
                         }
                         return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} not confirmed stopped") };
                     }
@@ -108,10 +111,7 @@ impl ShellControl {
                     return StopOutcome::Unconfirmed { reason: format!("surviving descendants of shell task {id} remain alive") };
                 }
             }
-            if let Some(prov) = self.runtime.provenance() {
-                prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
-            }
-            return StopOutcome::ConfirmedStopped;
+            return self.settled_stop(id, WorkState::Cancelled).await;
         }
         // An active unconfirmed termination hold is never confirmed stopped.
         if self.hold(id).is_some() {
@@ -119,10 +119,7 @@ impl ShellControl {
         }
         // Not in live registry: check durable .owner.json record before classifying honestly.
         if let Some(Some(_terminal)) = self.runtime.kept_status(owner, id, &CancellationToken::new()).await {
-            if let Some(prov) = self.runtime.provenance() {
-                prov.mark_settled(id, WorkState::Completed, self.runtime.now_ms()).await;
-            }
-            return StopOutcome::ConfirmedStopped;
+            return self.settled_stop(id, WorkState::Completed).await;
         }
         if record_is_prior_runtime {
             StopOutcome::UnavailableAfterRestart { reason: format!("shell task {id} was started before restart and has no confirmed terminal exit") }

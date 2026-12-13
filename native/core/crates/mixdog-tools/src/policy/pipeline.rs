@@ -43,6 +43,7 @@ use super::gate::OUTBOUND_APPROVAL_REASON;
 use super::gate::PolicySettings;
 use super::gate::SessionFacts;
 use super::gate::decide;
+use super::gate::judged_kind;
 use super::gate::unanswered_hook_ask;
 use super::grants::GrantStore;
 use super::grants::SESSION_GRANTED_DECISION;
@@ -353,7 +354,7 @@ impl ToolPolicy {
         let account = bound.as_ref().map(|bound| bound.label.as_str()).or_else(|| rq.account.filter(|_| call_name == name));
 
         let called = if call_name == name { resolved } else { rq.tools.resolve(rq.surface.mcp_scope.as_deref(), &call_name) };
-        let kind = called.and_then(|tool| tool.outbound_kind(&call_args));
+        let kind = called.and_then(|tool| judged_kind(rq.facts, tool.as_ref(), &call_args));
         let cx = GateCx {
             facts: rq.facts,
             settings: rq.settings,
@@ -427,7 +428,7 @@ impl ToolPolicy {
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     pub async fn runs_unasked(&self, rq: AuthorizeRequest<'_>) -> Result<(), ToolError> {
         let name = rq.name;
-        let kind = self.session_refusal(&rq).await?.and_then(|tool| tool.outbound_kind(&rq.args));
+        let kind = self.session_refusal(&rq).await?.and_then(|tool| judged_kind(rq.facts, tool.as_ref(), &rq.args));
         let asks = |reason: &str| denied(name, ToolErrorCode::DeniedByPolicy { rule: "asks-first".into() }, &format!(": it asks before it runs ({reason})"));
         let decision = self.run_hook(&rq).await?.unwrap_or_default();
         match decision.action {
@@ -701,6 +702,7 @@ mod tests {
     struct TestTool {
         spec: ToolSpec,
         kind: Option<ActionKind>,
+        bot_kind: Option<ActionKind>,
     }
 
     #[async_trait]
@@ -713,8 +715,27 @@ mod tests {
             self.kind
         }
 
+        fn bot_outbound_kind(&self, _args: &Value) -> Option<ActionKind> {
+            self.bot_kind
+        }
+
         async fn call(&self, _ctx: &ToolContext, _args: Value) -> ToolOutcome {
             Ok(ToolOutput::default())
+        }
+    }
+
+    fn spec_of(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: String::new(),
+            input_schema: json!({}),
+            annotations: ToolAnnotations::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
         }
     }
 
@@ -723,19 +744,13 @@ mod tests {
 
     impl Tools {
         fn with(mut self, name: &str, kind: Option<ActionKind>) -> Self {
-            let spec = ToolSpec {
-                name: name.into(),
-                title: None,
-                trigger: None,
-                public: true,
-                aliases: Vec::new(),
-                description: String::new(),
-                input_schema: json!({}),
-                annotations: ToolAnnotations::default(),
-                parallel_safe: true,
-                exclusive_with: Vec::new(),
-            };
-            self.0.push((name.into(), Arc::new(TestTool { spec, kind })));
+            self.0.push((name.into(), Arc::new(TestTool { spec: spec_of(name), kind, bot_kind: None })));
+            self
+        }
+
+        /// A tool whose calls are classified only where a bot acts or a run owns the session, as the shell's `gh` writes are.
+        fn with_bot(mut self, name: &str, kind: ActionKind) -> Self {
+            self.0.push((name.into(), Arc::new(TestTool { spec: spec_of(name), kind: None, bot_kind: Some(kind) })));
             self
         }
     }
@@ -1242,6 +1257,68 @@ mod tests {
         assert_eq!(decisions, ["run-allowed", "run-forbidden"]);
     }
 
+    /// A GitHub write run through the shell, with the kind `ShellTool::bot_outbound_kind` gives it (a comment, a review, a merge or
+    /// deletion): a schedule or webhook run comments and reviews without a card, inside the bot's permissions, and never merges
+    /// or deletes; a bot acting in a conversation is asked before each; a coding Lead's command runs as any command does.
+    #[tokio::test]
+    async fn a_gh_write_in_the_shell_is_decided_by_who_runs_it() {
+        let args = json!({"command": "gh pr merge 7"});
+        let lead = SessionFacts { agent_id: "lead".into(), life: Some("life".into()), ..SessionFacts::default() };
+        for kind in [ActionKind::Comment, ActionKind::Review, ActionKind::Delete] {
+            let shell = || Harness::new(Tools::default().with_bot("shell", kind));
+            for run in [RunKind::Schedule, RunKind::Webhook] {
+                let h = shell();
+                let unattended = SessionFacts { run: Some(run), ..bot() };
+                let result = h.run(&h.policy(None), &unattended, "shell", args.clone()).await;
+                if kind == ActionKind::Delete {
+                    let err = result.expect_err("a merge or deletion is never done in a run");
+                    assert_eq!(err.code, ToolErrorCode::DeniedByPolicy { rule: "run-forbidden".into() }, "{run:?}");
+                } else {
+                    result.expect("a comment or review runs on the run's grant");
+                }
+                assert!(h.asks().is_empty(), "{kind:?} {run:?}: a run never shows a card");
+            }
+            let h = shell();
+            h.answer(decided(true, None));
+            h.run(&h.policy(None), &bot(), "shell", args.clone()).await.expect("approved on the card");
+            assert_eq!(h.asks().len(), 1, "{kind:?}: an acting bot is asked");
+            let h = shell();
+            h.answer(decided(true, None));
+            let room = SessionFacts { run: Some(RunKind::Room), ..bot() };
+            h.run(&h.policy(None), &room, "shell", args.clone()).await.expect("approved on the card");
+            assert_eq!(h.asks().len(), 1, "{kind:?}: a room run is asked");
+            let h = shell();
+            h.run(&h.policy(None), &lead, "shell", args.clone()).await.expect("a coding Lead is not gated");
+            assert!(h.asks().is_empty(), "{kind:?}: a coding Lead is not asked");
+        }
+    }
+
+    /// An interactive coding Lead's shell call is judged as it was before `gh` writes were classified, whatever the command:
+    /// a hook's ask on it offers this conversation and every agent, and the remembered `tool:shell` answers the next one, a
+    /// merge included. The classification exists only where a bot acts or a run owns the session.
+    #[tokio::test]
+    async fn a_coding_leads_gh_write_is_judged_as_any_shell_command() {
+        let lead = SessionFacts { agent_id: "lead".into(), life: Some("life".into()), ..SessionFacts::default() };
+        let tool = TestTool { spec: spec_of("shell"), kind: None, bot_kind: Some(ActionKind::Delete) };
+        let merge = json!({"command": "gh pr merge 7"});
+        assert_eq!(judged_kind(&lead, &tool, &merge), None, "an interactive Lead's call is unclassified");
+        for facts in [bot(), SessionFacts { run: Some(RunKind::Schedule), ..lead.clone() }, SessionFacts { run: Some(RunKind::Room), ..bot() }] {
+            assert_eq!(judged_kind(&facts, &tool, &merge), Some(ActionKind::Delete), "{facts:?}");
+        }
+        let h = Harness::new(Tools::default().with_bot("shell", ActionKind::Delete));
+        let hook: Arc<dyn PreToolHook> =
+            Arc::new(FixedHook(Ok(Some(HookDecision { action: HookAction::Ask, reason: Some("shell needs a look".into()), ..HookDecision::default() }))));
+        h.answer(decided(true, Some(ApprovalRemember::Always)));
+        let policy = h.policy(Some(hook));
+        h.run(&policy, &lead, "shell", merge.clone()).await.expect("first");
+        h.run(&policy, &lead, "shell", json!({"command": "gh repo delete o/r --yes"})).await.expect("remembered");
+        let asks = h.asks();
+        assert_eq!(asks.len(), 1, "the remembered tool:shell answers the second");
+        assert_eq!(asks[0].payload["grantAction"], "tool:shell");
+        assert_eq!(asks[0].remember, [ApprovalRemember::Session, ApprovalRemember::Always]);
+        assert_eq!(asks[0].action_kind, None, "the card carries no category");
+    }
+
     #[tokio::test]
     async fn a_hook_ask_on_the_lead_is_remembered_per_tool() {
         let tools = Tools::default().with("shell", None);
@@ -1353,7 +1430,7 @@ mod tests {
             parallel_safe: true,
             exclusive_with: Vec::new(),
         };
-        let run: Arc<dyn Tool> = Arc::new(TestTool { spec, kind: None });
+        let run: Arc<dyn Tool> = Arc::new(TestTool { spec, kind: None, bot_kind: None });
         let edit: Arc<dyn Tool> = Arc::new(crate::fs::EditTool::new());
         let patch: Arc<dyn Tool> = Arc::new(crate::fs::ApplyPatchTool::new());
         let write: Arc<dyn Tool> = Arc::new(crate::fs::WriteTool::new());

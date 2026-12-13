@@ -361,6 +361,12 @@ pub(crate) async fn ended(mut done: watch::Receiver<bool>) {
     let _ = done.wait_for(|done| *done).await;
 }
 
+/// How a quota read is answered: by the agent's running server, which is asked the command, or by a run of its CLI.
+enum Asked<'a> {
+    Server(&'a str),
+    Run(Launch),
+}
+
 /// What the CLI's quota report `ran` printed: its `command.data`, else why it failed, in its own words.
 fn command_report(ran: Result<Ran, Fault>) -> Result<Value, String> {
     let ran = ran.map_err(|fault| fault.to_string())?;
@@ -1589,49 +1595,33 @@ impl Agents {
     fn tell(&self, preset_id: &str, event: AccountEvent) {
         if event != AccountEvent::Askable {
             self.forget_quota_stops(preset_id);
-            for owner in self.parts.presets.iter().filter(|other| other.usage_server.as_ref().is_some_and(|server| server.preset_id == preset_id)) {
-                self.forget_quota_stops(&owner.id);
-            }
         }
         let Some(told) = self.account_changed.get() else { return };
         told(preset_id, event);
-        // The quota a server answers is kept under the preset that asks it there: that reading is of this account too.
-        if event != AccountEvent::Askable {
-            for owner in self.parts.presets.iter().filter(|other| other.usage_server.as_ref().is_some_and(|server| server.preset_id == preset_id)) {
-                told(&owner.id, event);
-            }
-        }
     }
 
-    /// The preset whose CLI runs the quota report for `preset`, its arguments, and the launch restrictions it carries.
-    fn usage_command<'a>(&'a self, preset: &'a AgentPreset) -> Option<(&'a AgentPreset, &'a [String], &'a [String], bool)> {
+    /// The preset whose sign-in `preset`'s quota is read under: itself, or the one its report is delegated to.
+    pub(crate) fn meter<'a>(&'a self, preset: &'a AgentPreset) -> Option<&'a AgentPreset> {
         match preset.usage.as_ref()? {
-            UsageReport::Command { args, env_remove, no_child_processes } => Some((preset, args.as_slice(), env_remove.as_slice(), *no_child_processes)),
+            UsageReport::Command { .. } | UsageReport::Server { .. } => Some(preset),
             UsageReport::FromPreset { preset_id } => {
                 let source = self.parts.presets.iter().find(|other| other.id == *preset_id)?;
-                match source.usage.as_ref()? {
-                    UsageReport::Command { args, env_remove, no_child_processes } => {
-                        Some((source, args.as_slice(), env_remove.as_slice(), *no_child_processes))
-                    }
-                    UsageReport::FromPreset { .. } => None,
-                }
+                matches!(source.usage, Some(UsageReport::Command { .. } | UsageReport::Server { .. })).then_some(source)
             }
         }
     }
 
     /// Whether an agent that reads `preset`'s quota runs a session now: the quota moves only while one does.
     pub fn usage_in_use(&self, preset: &AgentPreset) -> bool {
-        let Some((source, _, _, _)) = self.usage_command(preset) else { return false };
-        let reads_it = |id: &str| {
-            self.parts.presets.iter().any(|other| other.id == id && self.usage_command(other).is_some_and(|(theirs, _, _, _)| theirs.id == source.id))
-        };
+        let Some(source) = self.meter(preset) else { return false };
+        let reads_it = |id: &str| self.parts.presets.iter().any(|other| other.id == id && self.meter(other).is_some_and(|theirs| theirs.id == source.id));
         lock(&self.sessions).values().any(|session| !session.gone().is_cancelled() && reads_it(&session.preset.id))
     }
 
     /// Whether `preset`'s quota can be read now: the feature is on, the preset (and the CLI preset it reads through,
     /// when delegated) was last found ready (installed, current, signed in). Nothing is started to find that out.
     pub fn reports_usage(&self, preset: &AgentPreset) -> bool {
-        let Some((source, _, _, _)) = self.usage_command(preset) else {
+        let Some(source) = self.meter(preset) else {
             return false;
         };
         if !self.enabled() {
@@ -1642,80 +1632,78 @@ impl Agents {
         ready(&preset.id) && (source.id == preset.id || ready(&source.id))
     }
 
-    /// The quota of the account `preset`'s agent is signed in with, as its CLI's report gives it (`command.data`).
-    /// `None` where it cannot be asked now: [`Self::reports_usage`] says no, or the CLI is being checked or updated,
-    /// and once the feature is turned off or the agent signed out while it is asked (which ends the CLI's run).
-    /// `Some(Err)` is a report that failed, in its own words.
+    /// The quota of the account `preset`'s agent is signed in with, as its CLI's report gives it (`command.data`), or as
+    /// its server answers it ([`crate::quota`]). `None` where it cannot be asked now: [`Self::reports_usage`] says no, the
+    /// CLI is being checked or updated, or a shared server of the agent serves no session, and once the feature is turned
+    /// off or the agent signed out while it is asked (which ends the CLI's run). `Some(Err)` is a report that failed, in
+    /// its own words.
     pub async fn usage(self: &Arc<Self>, preset: &AgentPreset) -> Option<Result<Value, String>> {
         self.usage_until(preset, &CancellationToken::new()).await
     }
 
     /// [`Self::usage`], ended by `stop` (`None`) and by the time a provider's own usage request is given (`Some(Err)`).
     pub async fn usage_until(self: &Arc<Self>, preset: &AgentPreset, stop: &CancellationToken) -> Option<Result<Value, String>> {
-        let (source, args, env_remove, no_child_processes) = self.usage_command(preset)?;
+        let source = self.meter(preset)?;
         if !self.enabled() {
             return None;
         }
         let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
-        let (read, cancel) = (self.next_check.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
+        let (read, cancel) = (self.next_check.fetch_add(1, Ordering::SeqCst), CancellationToken::new());
         // A run of the CLI is held against an update of it, as a session's start is.
-        let (program, restrict_children, server, _starting) = {
+        let (asked, _starting) = {
             let mut slots = lock(&self.slots);
             if source.id != preset.id && !matches!(slots.get(&preset.id).and_then(|slot| slot.readiness.as_ref()), Some(Readiness::Ready { .. })) {
                 return None;
             }
-            // The server that answers the quota itself, where it is ready: asked first, while it serves a session.
-            let server = source.usage_server.as_ref().and_then(|server| {
-                let ready = matches!(slots.get(&server.preset_id).and_then(|slot| slot.readiness.as_ref()), Some(Readiness::Ready { .. }));
-                let preset = self.parts.presets.iter().find(|other| other.id == server.preset_id)?;
-                ready.then_some((preset, server.command.as_str()))
-            });
             let slot = slots.get_mut(&source.id)?;
             if slot.running.is_some() || !matches!(slot.readiness, Some(Readiness::Ready { .. })) {
                 return None;
             }
-            slot.usage_reads.push((read, cancel.clone()));
-            slot.starting += 1;
-            let starting = Starting { agents: self.clone(), preset: source.id.clone() };
-            let fallback_program = || slot.program.clone().unwrap_or_else(|| Program::at(source.command.clone()));
-            let (program, restrict_children) = match &slot.usage_target {
-                UsageTarget::Direct => (fallback_program(), no_child_processes),
-                UsageTarget::Scoop(target) => (target.clone(), no_child_processes),
-                UsageTarget::Launcher => (fallback_program(), false),
+            let (asked, starting) = match source.usage.as_ref()? {
+                // A server started for the read alone is held against an update of the agent, as a run of the CLI is.
+                UsageReport::Server { command } => {
+                    let starting = (source.scope == ProcessScope::PerSessionServer).then(|| {
+                        slot.starting += 1;
+                        Starting { agents: self.clone(), preset: source.id.clone() }
+                    });
+                    (Asked::Server(command.as_str()), starting)
+                }
+                UsageReport::Command { args, env_remove, no_child_processes } => {
+                    slot.starting += 1;
+                    let starting = Starting { agents: self.clone(), preset: source.id.clone() };
+                    let fallback_program = || slot.program.clone().unwrap_or_else(|| Program::at(source.command.clone()));
+                    let (program, restrict_children) = match &slot.usage_target {
+                        UsageTarget::Direct => (fallback_program(), *no_child_processes),
+                        UsageTarget::Scoop(target) => (target.clone(), *no_child_processes),
+                        UsageTarget::Launcher => (fallback_program(), false),
+                    };
+                    let mut full_args = program.args;
+                    full_args.extend(args.iter().cloned());
+                    let launch = Launch {
+                        program: program.path,
+                        args: full_args,
+                        env: source.env.clone(),
+                        env_remove: env_remove.clone(),
+                        cwd,
+                        no_child_processes: restrict_children,
+                    };
+                    (Asked::Run(launch), Some(starting))
+                }
+                UsageReport::FromPreset { .. } => return None,
             };
+            slot.usage_reads.push((read, cancel.clone()));
             if source.id != preset.id
                 && let Some(target) = slots.get_mut(&preset.id)
             {
                 target.usage_reads.push((read, cancel.clone()));
             }
-            // A read the server answers ends with that server's account as well.
-            if let Some((server, _)) = server
-                && server.id != preset.id
-                && server.id != source.id
-                && let Some(asked) = slots.get_mut(&server.id)
-            {
-                asked.usage_reads.push((read, cancel.clone()));
-            }
-            (program, restrict_children, server, starting)
-        };
-        let asked_preset = server.map(|(server, _)| server.id.as_str());
-        let mut full_args = program.args;
-        full_args.extend(args.iter().cloned());
-        let launch = Launch {
-            program: program.path,
-            args: full_args,
-            env: source.env.clone(),
-            env_remove: env_remove.to_vec(),
-            cwd,
-            no_child_processes: restrict_children,
+            (asked, starting)
         };
         let asked = async {
-            if let Some((server, command)) = server
-                && let Some(report) = self.asked_report(server, command).await
-            {
-                return Ok(report);
+            match asked {
+                Asked::Server(command) => self.asked_report(source, command).await.map(Ok),
+                Asked::Run(launch) => Some(command_report(run_to_exit(&self.parts.processes, launch).await)),
             }
-            command_report(run_to_exit(&self.parts.processes, launch).await)
         };
         // An ended read drops the run, which ends the CLI's process.
         let answered = tokio::select! {
@@ -1725,15 +1713,18 @@ impl Agents {
             () = mixdog_rt::time::sleep(std::time::Duration::from_millis(mixdog_ai::service::usage_antigravity::REQUEST_TIMEOUT_MS)) => {
                 Some(Err(format!("{}'s quota report took longer than {} s.", preset.label, mixdog_ai::service::usage_antigravity::REQUEST_TIMEOUT_MS / 1_000)))
             }
-            answered = asked => Some(answered),
+            answered = asked => answered,
         };
         {
             let mut slots = lock(&self.slots);
-            for id in [Some(source.id.as_str()), Some(preset.id.as_str()), asked_preset].into_iter().flatten() {
+            for id in [source.id.as_str(), preset.id.as_str()] {
                 if let Some(slot) = slots.get_mut(id) {
                     slot.usage_reads.retain(|(id, _)| *id != read);
                 }
             }
+        }
+        if let Some(Ok(report)) = &answered {
+            self.end_quota_stops_with_room(source, report, read);
         }
         answered
     }
@@ -1840,6 +1831,12 @@ mod tests {
         /// A program name that simulates a launcher requiring a child process: any spawn of this
         /// program with `no_child_processes = true` exits non-zero as if blocked by `ActiveProcessLimit = 1`.
         launcher_program: Option<String>,
+        /// What its quota report gives as `command.data`; no groups when `None`.
+        usage_data: Option<Value>,
+        /// Its quota report prints nothing until `release_usage()` is called; `usage_asked` tells it ran.
+        hold_usage: bool,
+        held_usage: Mutex<Vec<mpsc::UnboundedSender<ProcessEvent>>>,
+        usage_asked: tokio::sync::Notify,
         spawns: Mutex<Vec<RecordedSpawn>>,
         events: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
         senders: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
@@ -1858,6 +1855,27 @@ mod tests {
             }
             count
         }
+
+        fn usage_report(&self, tx: &mpsc::UnboundedSender<ProcessEvent>) {
+            usage_answer(tx, self.usage_data.clone().unwrap_or_else(|| json!({ "groups": [] })));
+        }
+
+        fn release_usage(&self) {
+            for tx in self.held_usage.lock().unwrap().drain(..) {
+                self.usage_report(&tx);
+            }
+        }
+
+        /// Answers the held report asked `nth` (from 0) among those still held with `data`.
+        fn answer_usage(&self, nth: usize, data: Value) {
+            usage_answer(&self.held_usage.lock().unwrap().remove(nth), data);
+        }
+    }
+
+    fn usage_answer(tx: &mpsc::UnboundedSender<ProcessEvent>, data: Value) {
+        let body = json!({ "status": "SUCCESS", "command": { "data": data } }).to_string();
+        let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: format!("{body}\n").into_bytes() });
+        let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
 
     #[async_trait]
@@ -1886,9 +1904,12 @@ mod tests {
                 let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"1.5.16\n".to_vec() });
                 let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
             } else if args.iter().any(|arg| arg == "/usage") {
-                let body = json!({ "status": "SUCCESS", "command": { "data": { "groups": [] } } }).to_string();
-                let _ = tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: format!("{body}\n").into_bytes() });
-                let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+                if self.hold_usage {
+                    self.held_usage.lock().unwrap().push(tx);
+                    self.usage_asked.notify_one();
+                } else {
+                    self.usage_report(&tx);
+                }
             } else {
                 self.senders.lock().unwrap().insert(request.handle.0.clone(), tx);
                 self.acp_started.notify_one();
@@ -2064,8 +2085,10 @@ mod tests {
         assert_eq!(runs, expected);
     }
 
+    /// The official server keeps its sign-in in a home of Mixdog's and the CLI its own: the server's quota is never the
+    /// CLI's report, whatever state the CLI is in, and the CLI's own read still runs its report.
     #[tokio::test]
-    async fn official_preset_reads_usage_from_ready_cli_and_none_when_cli_missing_or_signed_out() {
+    async fn the_official_servers_quota_is_never_read_from_the_clis_report() {
         let _ = mixdog_rt::testing::tokens();
         let presets = crate::preset::builtin();
         let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
@@ -2092,23 +2115,420 @@ mod tests {
         let ready = || Readiness::Ready { version: "1.5.2".into(), models: Models::default() };
         lock(&agents.slots).entry(official.id.clone()).or_default().readiness = Some(ready());
 
-        // CLI missing or signed out: official preset reports no usage and spawns nothing.
-        for cli_state in [Readiness::NotInstalled, Readiness::SignedOut { version: "1.5.16".into(), message: "sign in".into() }] {
+        // Whether the CLI is missing, signed out or signed in, the official server's quota is its own (a server of its own
+        // is asked, which this rig cannot give a temp folder to start in) and the CLI's report is not run.
+        for cli_state in [Readiness::NotInstalled, Readiness::SignedOut { version: "1.5.16".into(), message: "sign in".into() }, ready()] {
             lock(&agents.slots).entry(cli.id.clone()).or_default().readiness = Some(cli_state);
-            assert!(!agents.reports_usage(&official));
-            assert_eq!(agents.usage(&official).await, None);
+            assert!(agents.reports_usage(&official));
+            let stop = CancellationToken::new();
+            let read = agents.usage_until(&official, &stop);
+            tokio::pin!(read);
+            let answered = tokio::select! {
+                answered = &mut read => answered,
+                () = processes.acp_started.notified() => {
+                    stop.cancel();
+                    read.await
+                }
+            };
+            assert_eq!(answered, None);
         }
-        assert!(processes.spawns.lock().unwrap().is_empty());
+        let spawns = processes.spawns.lock().unwrap().clone();
+        assert!(spawns.iter().all(|spawn| !spawn.args.iter().any(|arg| arg == "/usage")), "the CLI's report is another sign-in's: {spawns:?}");
+        processes.spawns.lock().unwrap().clear();
 
-        // CLI ready: official preset reads usage through `agy --print /usage --output-format json`.
-        lock(&agents.slots).entry(cli.id.clone()).or_default().readiness = Some(ready());
-        assert!(agents.reports_usage(&official));
-        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
-
+        assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
         let spawns = processes.spawns.lock().unwrap().clone();
         assert_eq!(spawns.len(), 1, "{spawns:?}");
         assert_eq!(spawns[0].args, ["--print", "/usage", "--output-format", "json"]);
         assert!(spawns[0].env_set.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
+    }
+
+    /// A sign-in made outside Mixdog raises no account event: a quota stop the account before met is over once a reading
+    /// of the account the CLI runs under now shows room for the model. A stop the reading shows nothing of, and one of
+    /// the official server's own sign-in, stay.
+    #[tokio::test]
+    async fn a_reading_with_room_ends_the_stop_the_account_signed_out_of_outside_mixdog_met() {
+        let _ = mixdog_rt::testing::tokens();
+        let presets = crate::preset::builtin();
+        let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
+        let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset").clone();
+        // The new account's report: the other models' weekly limit untouched.
+        let room = json!({ "groups": [{ "name": "Claude and GPT models", "buckets": [
+            { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1, "reset_time": "2030-01-08T03:00:00Z" },
+        ] }] });
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(room.clone()), ..AgyProbeProcesses::default() });
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets,
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        let ready = || Readiness::Ready { version: "1.5.16".into(), models: Models::default() };
+        for preset in [&official, &cli] {
+            lock(&agents.slots).entry(preset.id.clone()).or_default().readiness = Some(ready());
+        }
+        // The stops the account before met, its weekly limit spent until a day far ahead.
+        let reset_at = 4_102_444_800_000_u64;
+        for (preset, model) in [(&cli, "claude-opus-5-5"), (&cli, "default"), (&official, "claude-opus-5-5")] {
+            let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(reset_at), limit_scope: None, hold: None };
+            let stop = mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: "Usage Limit Reached".into() };
+            agents.record_quota_stop(&preset.id, model, stop, Vec::new(), agents.next_check.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        let stop_ends = |preset: &AgentPreset, model: &str| agents.quota_stop(&preset.provider, model).and_then(|stop| stop.info.reset_at);
+
+        assert_eq!(agents.usage(&cli).await, Some(Ok(room)));
+        assert_eq!(stop_ends(&cli, "claude-opus-5-5"), Some(0), "the new account has room: the route is eligible again");
+        assert_eq!(stop_ends(&cli, "default"), Some(reset_at), "a reading names no model a default route runs");
+        assert_eq!(stop_ends(&official, "claude-opus-5-5"), Some(reset_at), "the official server's sign-in is another");
+    }
+
+    /// A reading is of the quota when it was taken: a stop a turn met after the read began may be newer than what the
+    /// read found, and the read's room does not end it. A stop from before the read still ends.
+    #[tokio::test]
+    async fn a_reading_begun_before_a_stop_does_not_end_it() {
+        let _ = mixdog_rt::testing::tokens();
+        let presets = crate::preset::builtin();
+        let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset").clone();
+        let room = json!({ "groups": [{ "name": "Claude and GPT models", "buckets": [
+            { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1, "reset_time": "2030-01-08T03:00:00Z" },
+        ] }] });
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(room.clone()), hold_usage: true, ..AgyProbeProcesses::default() });
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets,
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        lock(&agents.slots).entry(cli.id.clone()).or_default().readiness = Some(Readiness::Ready { version: "1.5.16".into(), models: Models::default() });
+        let reset_at = 4_102_444_800_000_u64;
+        let stop = || {
+            let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(reset_at), limit_scope: None, hold: None };
+            mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: "Usage Limit Reached".into() }
+        };
+        let stop_ends = |model: &str| agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at);
+
+        let now = || agents.next_check.load(std::sync::atomic::Ordering::SeqCst);
+        agents.record_quota_stop(&cli.id, "claude-opus-5-5", stop(), Vec::new(), now());
+        let read = agents.usage(&cli);
+        tokio::pin!(read);
+        tokio::select! {
+            answered = &mut read => panic!("the report is held: {answered:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        // The report was asked; a turn then meets the limit, before the report answers with the room it found.
+        agents.record_quota_stop(&cli.id, "claude-sonnet-5", stop(), Vec::new(), now());
+        processes.release_usage();
+        assert_eq!(read.await, Some(Ok(room)));
+        assert_eq!(stop_ends("claude-opus-5-5"), Some(0), "the stop before the read is over");
+        assert_eq!(stop_ends("claude-sonnet-5"), Some(reset_at), "the stop met after the read began stays");
+    }
+
+    /// The agents over the CLI's preset whose quota notice is known, with `processes` for its runs, the CLI read ready.
+    fn quota_agents(processes: Arc<AgyProbeProcesses>) -> (Arc<Agents>, AgentPreset) {
+        let _ = mixdog_rt::testing::tokens();
+        let mut presets = crate::preset::builtin();
+        let cli = presets.iter_mut().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset");
+        cli.quirks.quota_notice_prefix = Some(QUOTA_NOTICE.into());
+        let cli = cli.clone();
+        let cwd = std::env::temp_dir();
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets,
+            processes,
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        lock(&agents.slots).entry(cli.id.clone()).or_default().readiness = Some(Readiness::Ready { version: "1.5.16".into(), models: Models::default() });
+        (agents, cli)
+    }
+
+    const QUOTA_NOTICE: &str = "Usage Limit Reached\n\nYou have reached your current quota for this period.";
+
+    /// What a turn's failure on `model` with the agent's quota notice is, its quota read until `stop`.
+    async fn notice_failure(agents: &Arc<Agents>, cli: &AgentPreset, model: &str, stop: &CancellationToken) -> mixdog_protocol::TurnError {
+        let message = format!("{QUOTA_NOTICE} Your limit will reset in 3 days, 8 hours.");
+        let check = crate::agents::QuotaCheck { model, current: None, now_ms: crate::image::now_ms(), stop };
+        agents.failure(cli, message, None, Value::Null, Some(check)).await
+    }
+
+    fn kind(error: &mixdog_protocol::TurnError) -> Option<&str> {
+        error.provider_error.as_ref().map(|detail| detail.kind.as_str())
+    }
+
+    /// A sign-in to another account during the quota read of a turn's failure ends the read: the notice the account
+    /// before told never becomes a stop of the new one, which reads as eligible. A stop recorded before the account
+    /// changed is over too: the order of the read's end, the account change and the record does not matter.
+    #[tokio::test]
+    async fn a_quota_notice_whose_read_an_account_change_ended_records_no_stop() {
+        let processes = Arc::new(AgyProbeProcesses { hold_usage: true, ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes.clone());
+        let stop_ends = |model: &str| agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at);
+        let turn = CancellationToken::new();
+
+        let failed = notice_failure(&agents, &cli, "claude-opus-5-5", &turn);
+        tokio::pin!(failed);
+        tokio::select! {
+            failed = &mut failed => panic!("the read is held: {failed:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        // The read ends with the account it was of, while the turn itself goes on.
+        agents.account_left(&cli.id, crate::agents::AccountEvent::SignedIn);
+        let failed = failed.await;
+        assert_ne!(kind(&failed), Some("quota_exhausted"), "{failed:?}");
+        assert_eq!(stop_ends("claude-opus-5-5"), Some(0), "the route is eligible on the new account");
+
+        // The other order: the stop is recorded on the account, which is then left.
+        let failed = notice_failure(&agents, &cli, "claude-sonnet-5", &turn);
+        tokio::pin!(failed);
+        tokio::select! {
+            failed = &mut failed => panic!("the read is held: {failed:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        processes.release_usage();
+        let failed = failed.await;
+        assert_eq!(kind(&failed), Some("quota_exhausted"), "{failed:?}");
+        assert!(stop_ends("claude-sonnet-5").is_some_and(|reset| reset > 0), "the stop is the account's");
+        agents.account_left(&cli.id, crate::agents::AccountEvent::SignedIn);
+        assert_eq!(stop_ends("claude-sonnet-5"), Some(0), "the stop is over for the new account");
+    }
+
+    /// After a restart no stop is kept, and a session's quota stop from before it stands for the account it was met by:
+    /// the route's eligibility is unknown, whether or not the stop had a reset. An account change, or a reading of the
+    /// account signed in now that shows room for the model, makes the route eligible again; a stop the new account then
+    /// meets with no known reset leaves it unknown, and one with a reset makes it exhausted.
+    #[tokio::test]
+    async fn after_a_restart_an_account_change_or_a_reading_with_room_makes_a_stopped_route_eligible() {
+        let room = json!({ "groups": [{ "name": "Claude and GPT models", "buckets": [
+            { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1, "reset_time": "2030-01-08T03:00:00Z" },
+        ] }] });
+        let (agents, cli) = quota_agents(Arc::new(AgyProbeProcesses::default()));
+        assert!(agents.quota_stop(&cli.provider, "claude-opus-5-5").is_none(), "the stop before the restart stands");
+        agents.account_left(&cli.id, crate::agents::AccountEvent::SignedIn);
+        for model in ["claude-opus-5-5", "default"] {
+            assert_eq!(agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at), Some(0), "{model}: eligible on the new account");
+        }
+        let unknown = || {
+            let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: None, limit_scope: None, hold: None };
+            mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: QUOTA_NOTICE.into() }
+        };
+        let now = agents.next_check.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(agents.record_quota_stop(&cli.id, "claude-opus-5-5", unknown(), Vec::new(), now));
+        assert_eq!(agents.quota_stop(&cli.provider, "claude-opus-5-5").map(|stop| stop.info.reset_at), Some(None), "the new account's own stop");
+
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(room.clone()), ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes);
+        assert_eq!(agents.usage(&cli).await, Some(Ok(room)));
+        assert_eq!(agents.quota_stop(&cli.provider, "claude-opus-5-5").and_then(|stop| stop.info.reset_at), Some(0), "the reading shows room");
+        assert!(agents.quota_stop(&cli.provider, "default").is_none(), "a reading names no model a default route runs");
+        assert!(agents.quota_stop(&cli.provider, "gemini-4-neon").is_none(), "nor one it says nothing of");
+    }
+
+    /// Of two readings of the account taken over each other, the one begun later is kept: a reading begun first that
+    /// answers last, spent or saying nothing of the model, never takes the place of the later one's room.
+    #[tokio::test]
+    async fn a_reading_begun_earlier_never_replaces_one_begun_after_it() {
+        let bucket = |remaining: u8| {
+            json!({ "groups": [{ "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": remaining, "reset_time": "2030-01-08T03:00:00Z" },
+            ] }] })
+        };
+        for older in [bucket(0), json!({ "groups": [] })] {
+            let processes = Arc::new(AgyProbeProcesses { hold_usage: true, ..AgyProbeProcesses::default() });
+            let (agents, cli) = quota_agents(processes.clone());
+            let stop_ends = || agents.quota_stop(&cli.provider, "claude-opus-5-5").and_then(|stop| stop.info.reset_at);
+            // The dashboard's read is asked first, then a turn's.
+            let (first, second) = (agents.usage(&cli), agents.usage(&cli));
+            tokio::pin!(first, second);
+            for read in [&mut first, &mut second] {
+                tokio::select! {
+                    answered = read => panic!("the report is held: {answered:?}"),
+                    () = processes.usage_asked.notified() => {}
+                }
+            }
+            processes.answer_usage(1, bucket(1));
+            assert_eq!(second.await, Some(Ok(bucket(1))));
+            assert_eq!(stop_ends(), Some(0), "the later reading shows room");
+            processes.answer_usage(0, older.clone());
+            assert_eq!(first.await, Some(Ok(older.clone())));
+            assert_eq!(stop_ends(), Some(0), "the earlier reading, answered last, does not replace it: {older}");
+        }
+    }
+
+    /// A report with the Gemini models' shared limit at `gemini_left` and the other models' at `others_left`.
+    fn shared_limits(gemini_left: f64, others_left: f64) -> Value {
+        json!({ "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": gemini_left, "reset_time": "2030-01-01T05:00:00Z" },
+            ] },
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": others_left, "reset_time": "2030-01-01T06:00:00Z" },
+            ] },
+        ] })
+    }
+
+    /// A stop met on one model holds every model on that model's own limit, and none on another: as a turn on Gemini 4
+    /// Neon records it, as a reading taken after a restart shows it, and until the account changes or a newer reading
+    /// shows room, which end it for all of them together.
+    #[tokio::test]
+    async fn a_stop_holds_every_model_on_the_spent_limit_and_none_on_another() {
+        let gemini_reset = 1_893_474_000_000_u64;
+        let (gemini, others) = (["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"], ["claude-opus-5-5", "gpt-oss-120b-medium"]);
+        let spent = shared_limits(0.0, 1.0);
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(spent.clone()), ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes);
+        let stop_ends = |agents: &Arc<Agents>, model: &str| agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at);
+        let turn = CancellationToken::new();
+        let failed = notice_failure(&agents, &cli, "gemini-4-neon", &turn).await;
+        assert_eq!(kind(&failed), Some("quota_exhausted"), "{failed:?}");
+        for model in gemini {
+            assert_eq!(stop_ends(&agents, model), Some(gemini_reset), "{model}: on the spent limit");
+        }
+        for model in others {
+            assert!(stop_ends(&agents, model).is_none_or(|reset| reset == 0), "{model}: on another limit");
+        }
+
+        // After a restart, a reading of the same account shows the same.
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(spent.clone()), ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes);
+        assert_eq!(agents.usage(&cli).await, Some(Ok(spent.clone())));
+        for model in gemini {
+            assert_eq!(stop_ends(&agents, model), Some(gemini_reset), "{model}: on the spent limit after a restart");
+        }
+        for model in others {
+            assert!(stop_ends(&agents, model).is_none_or(|reset| reset == 0), "{model}: on another limit after a restart");
+        }
+        // The account changes: every stop it met is over.
+        agents.account_left(&cli.id, crate::agents::AccountEvent::SignedIn);
+        for model in gemini.iter().chain(&others) {
+            assert_eq!(stop_ends(&agents, model), Some(0), "{model}: the account it was met by is left");
+        }
+
+        // A newer reading with room ends the stop for every model on the limit.
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(spent.clone()), hold_usage: true, ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes.clone());
+        let failed = notice_failure(&agents, &cli, "gemini-4-neon", &turn);
+        tokio::pin!(failed);
+        tokio::select! {
+            failed = &mut failed => panic!("the read is held: {failed:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        processes.answer_usage(0, spent.clone());
+        assert_eq!(kind(&failed.await), Some("quota_exhausted"));
+        assert_eq!(stop_ends(&agents, "gemini-4-carbon"), Some(gemini_reset));
+        let read = agents.usage(&cli);
+        tokio::pin!(read);
+        tokio::select! {
+            answered = &mut read => panic!("the report is held: {answered:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        processes.answer_usage(0, shared_limits(1.0, 1.0));
+        assert_eq!(read.await, Some(Ok(shared_limits(1.0, 1.0))));
+        for model in gemini {
+            assert_eq!(stop_ends(&agents, model), Some(0), "{model}: the newer reading shows room");
+        }
+    }
+
+    /// A report with the Gemini models' weekly limit and the other models' five-hour limit both spent, each with its own
+    /// reset, or with none where it is `None`.
+    fn both_spent(gemini_reset: Option<&str>, others_reset: Option<&str>) -> Value {
+        let bucket = |id: &str, name: &str, window: &str, reset: Option<&str>| {
+            let mut bucket = json!({ "id": id, "name": name, "window": window, "remaining_fraction": 0.0 });
+            if let Some(reset) = reset {
+                bucket["reset_time"] = json!(reset);
+            }
+            bucket
+        };
+        json!({ "groups": [
+            { "name": "Gemini Models", "buckets": [bucket("gemini-weekly", "Weekly Limit Remaining", "weekly", gemini_reset)] },
+            { "name": "Claude and GPT models", "buckets": [bucket("3p-5h", "Five Hour Limit Remaining", "5h", others_reset)] },
+        ] })
+    }
+
+    /// Two limits spent at once, each with its own reset: a Gemini refusal holds the Gemini models until Gemini's reset,
+    /// and the Claude and GPT models only until their own limit's, never Gemini's.
+    #[tokio::test]
+    async fn each_spent_limit_holds_its_own_models_until_its_own_reset() {
+        let (gemini_reset, others_reset) = (1_893_992_400_000_u64, 1_893_477_600_000_u64);
+        let spent = both_spent(Some("2030-01-07T05:00:00Z"), Some("2030-01-01T06:00:00Z"));
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(spent), ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes);
+        let stop_ends = |model: &str| agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at);
+        let failed = notice_failure(&agents, &cli, "gemini-4-neon", &CancellationToken::new()).await;
+        assert_eq!(kind(&failed), Some("quota_exhausted"), "{failed:?}");
+        for model in ["gemini-4-neon", "gemini-4-carbon"] {
+            assert_eq!(stop_ends(model), Some(gemini_reset), "{model}: on the Gemini limit");
+        }
+        for model in ["claude-opus-5-5", "claude-sonnet-5"] {
+            assert_eq!(stop_ends(model), Some(others_reset), "{model}: on its own limit, not Gemini's");
+        }
+    }
+
+    /// The server's reading shows the limit spent with no reset while its notice states one: the stop keeps the notice's
+    /// reset for every model on the limit, and so does a later reading that still shows the limit spent and names none.
+    /// Only a reading with room ends it.
+    #[tokio::test]
+    async fn a_reading_still_spent_with_no_reset_keeps_the_reset_the_notice_stated() {
+        let spent = both_spent(None, None);
+        let processes = Arc::new(AgyProbeProcesses { usage_data: Some(spent.clone()), hold_usage: true, ..AgyProbeProcesses::default() });
+        let (agents, cli) = quota_agents(processes.clone());
+        let stop_ends = |model: &str| agents.quota_stop(&cli.provider, model).and_then(|stop| stop.info.reset_at);
+        let turn = CancellationToken::new();
+        let failed = notice_failure(&agents, &cli, "gemini-4-neon", &turn);
+        tokio::pin!(failed);
+        tokio::select! {
+            failed = &mut failed => panic!("the read is held: {failed:?}"),
+            () = processes.usage_asked.notified() => {}
+        }
+        processes.answer_usage(0, spent.clone());
+        assert_eq!(kind(&failed.await), Some("quota_exhausted"));
+        let notice_reset = stop_ends("gemini-4-neon").expect("the notice's reset");
+        assert!(notice_reset > u64::try_from(crate::image::now_ms()).unwrap_or_default(), "{notice_reset}");
+        assert_eq!(stop_ends("gemini-4-carbon"), Some(notice_reset), "the same limit lifts when the notice says");
+
+        for (report, ends) in [(spent.clone(), Some(notice_reset)), (shared_limits(1.0, 1.0), Some(0))] {
+            let read = agents.usage(&cli);
+            tokio::pin!(read);
+            tokio::select! {
+                answered = &mut read => panic!("the report is held: {answered:?}"),
+                () = processes.usage_asked.notified() => {}
+            }
+            processes.answer_usage(0, report.clone());
+            assert_eq!(read.await, Some(Ok(report.clone())));
+            for model in ["gemini-4-neon", "gemini-4-carbon"] {
+                assert_eq!(stop_ends(model), ends, "{model} after {report}");
+            }
+        }
     }
 
     /// The agents' CLI is the user's own program. Under a profile that never turned the agents on in Providers, the
@@ -2259,7 +2679,7 @@ mod tests {
             registry: None,
         });
 
-        // Mark the earlier official step done so CLI refresh, login and delegated usage all run.
+        // Mark the earlier official step done so CLI refresh and login run.
         lock(&agents.slots).entry(official.id.clone()).or_default().readiness = Some(Readiness::Ready {
             version: "1.5.2".into(),
             models: Models { available: vec![AgentModel { id: "gemini-3-pro".into(), name: "Gemini".into() }], ..Models::default() },
@@ -2275,9 +2695,9 @@ mod tests {
         let login = agents.begin_login(&cli).await.expect("CLI login starts");
         login.cancel();
 
-        // Direct and delegated quota reads.
+        // The CLI's quota read; the official server's is never the CLI's report.
         assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
-        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+        assert_eq!(agents.usage(&official).await, None, "the official server's quota is not the CLI's report");
 
         let spawns = processes.spawns.lock().unwrap().clone();
         let expected_usage_env_remove: Vec<String> = if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() };
@@ -2289,7 +2709,7 @@ mod tests {
         let acp_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["acp", "--disable-telemetry"]).collect();
         let login_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["acp", "--login"]).collect();
 
-        assert_eq!(usage_spawns.len(), 2, "expected direct and delegated usage reads: {spawns:?}");
+        assert_eq!(usage_spawns.len(), 1, "expected the CLI's own usage read alone: {spawns:?}");
         assert!(!version_spawns.is_empty(), "expected version check spawn: {spawns:?}");
         assert!(!update_spawns.is_empty(), "expected update spawn: {spawns:?}");
         assert!(!acp_spawns.is_empty(), "expected ACP probe spawn: {spawns:?}");
@@ -2424,7 +2844,7 @@ mod tests {
     }
 
     /// Direct executable (vendor installer / WinGet): `--version` answers under the one-process
-    /// limit with no fallback; direct and delegated quota reads stay restricted, while update,
+    /// limit with no fallback; the CLI's quota read stays restricted, while update,
     /// ACP session probe and login run unrestricted.
     #[tokio::test]
     async fn direct_executable_is_verified_in_one_process_and_runs_restricted_quota_read() {
@@ -2480,7 +2900,7 @@ mod tests {
         login.cancel();
 
         assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
-        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+        assert_eq!(agents.usage(&official).await, None, "the official server's quota is not the CLI's report");
 
         let spawns = processes.spawns.lock().unwrap().clone();
         let version_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["--version"]).collect();
@@ -2504,7 +2924,7 @@ mod tests {
         assert_eq!(login_spawns[0].program, "agy");
         assert!(!login_spawns[0].no_child_processes);
 
-        assert_eq!(usage_spawns.len(), 2, "{spawns:?}");
+        assert_eq!(usage_spawns.len(), 1, "{spawns:?}");
         for spawn in usage_spawns {
             assert_eq!(spawn.program, "agy", "{spawn:?}");
             assert_eq!(spawn.args, ["--print", "/usage", "--output-format", "json"], "{spawn:?}");
@@ -2569,7 +2989,7 @@ mod tests {
         login.cancel();
 
         assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
-        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+        assert_eq!(agents.usage(&official).await, None, "the official server's quota is not the CLI's report");
 
         let spawns = processes.spawns.lock().unwrap().clone();
         let version_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args == ["--version"]).collect();
@@ -2594,7 +3014,7 @@ mod tests {
         assert_eq!(login_spawns[0].program, "agy");
         assert!(!login_spawns[0].no_child_processes);
 
-        assert_eq!(usage_spawns.len(), 2, "{spawns:?}");
+        assert_eq!(usage_spawns.len(), 1, "{spawns:?}");
         for spawn in usage_spawns {
             assert_eq!(spawn.program, "agy", "{spawn:?}");
             assert_eq!(spawn.args, ["--print", "/usage", "--output-format", "json"], "{spawn:?}");
@@ -2603,7 +3023,7 @@ mod tests {
     }
 
     /// Scoop shim (`agy.exe` + `agy.shim`): resolved from disk to the real target and its shim
-    /// args for both the restricted `--version` probe and restricted direct/delegated quota reads,
+    /// args for both the restricted `--version` probe and the restricted quota read,
     /// while readiness, update, ACP session probe and login keep using `agy` unrestricted.
     #[tokio::test]
     async fn scoop_shim_resolves_target_for_restricted_version_and_quota_while_other_runs_keep_shim() {
@@ -2665,7 +3085,7 @@ mod tests {
         login.cancel();
 
         assert_eq!(agents.usage(&cli).await, Some(Ok(json!({ "groups": [] }))));
-        assert_eq!(agents.usage(&official).await, Some(Ok(json!({ "groups": [] }))));
+        assert_eq!(agents.usage(&official).await, None, "the official server's quota is not the CLI's report");
 
         let spawns = processes.spawns.lock().unwrap().clone();
         let version_spawns: Vec<&RecordedSpawn> = spawns.iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--version")).collect();
@@ -2692,7 +3112,7 @@ mod tests {
         assert!(!login_spawns[0].no_child_processes);
 
         let expected_usage_args = ["--from-shim", "val 1", "--print", "/usage", "--output-format", "json"];
-        assert_eq!(usage_spawns.len(), 2, "{spawns:?}");
+        assert_eq!(usage_spawns.len(), 1, "{spawns:?}");
         for spawn in usage_spawns {
             assert_eq!(spawn.program, expected_target, "{spawn:?}");
             assert_eq!(spawn.args, expected_usage_args, "{spawn:?}");

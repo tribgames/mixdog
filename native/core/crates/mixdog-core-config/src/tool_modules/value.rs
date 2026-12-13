@@ -11,7 +11,7 @@ pub(super) type Doc = Map<String, Value>;
 pub const INSTRUCTION_FILES_MODES: [&str; 4] = ["all", "agents", "claude", "off"];
 pub const AUTO_EFFORT_BASES: [&str; 3] = ["low", "medium", "high"];
 pub const LOCAL_PROVIDER_ID: &str = "mixdog-local";
-pub const GIT_UNAVAILABLE: &str = "Git executable was not found on PATH; the local git tool is unavailable.";
+pub const GIT_UNAVAILABLE: &str = "Git executable was not found on PATH; local Git features are unavailable.";
 
 /// What the config cannot tell: the runtime state the host reads (on its own lanes).
 #[derive(Debug, Clone, PartialEq)]

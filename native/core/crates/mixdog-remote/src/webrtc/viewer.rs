@@ -33,6 +33,7 @@ use super::signal::ScreenMessage;
 use super::signal::Source;
 use super::signal::TransportState;
 use super::signal::certificate_value_matches;
+use super::signal::close_detail_word;
 use super::signal::num_json;
 use super::signal::sdp_fingerprints;
 
@@ -214,6 +215,9 @@ impl<E: ViewerEffects> Machine<'_, E> {
     fn fail(&mut self, reason: CloseReason) -> Step {
         let Some(failed) = self.i.connection.as_ref().map(|c| c.id.clone()) else { return Ok(()) };
         self.e.close(&failed);
+        if matches!(self.i.state, TransportState::Negotiating | TransportState::Connected | TransportState::Promoting | TransportState::Webrtc) {
+            self.e.report("failed", json!({ "reason": reason.wire_name(), "state": self.i.state.name(), "generation": self.i.generation }));
+        }
         match self.i.state {
             TransportState::Negotiating | TransportState::Connected => {
                 self.clear_timer();
@@ -529,7 +533,18 @@ impl<E: ViewerEffects> Viewer<E> {
                     m.move_to(TransportState::Cooldown)?;
                     m.start_pending()
                 }
-                ClientSignal::Close { reason, .. } => m.fail(*reason),
+                ClientSignal::Close { reason, detail, .. } => {
+                    m.e.report(
+                        "viewer-closed",
+                        json!({
+                            "reason": reason.wire_name(),
+                            "detail": detail.as_deref().map(close_detail_word),
+                            "state": state.name(),
+                            "generation": connection.generation,
+                        }),
+                    );
+                    m.fail(*reason)
+                }
                 ClientSignal::Ready { .. } | ClientSignal::CancelScreen { .. } | ClientSignal::GeometryAck { .. } | ClientSignal::ResizeRequest { .. } => {
                     Ok(())
                 }

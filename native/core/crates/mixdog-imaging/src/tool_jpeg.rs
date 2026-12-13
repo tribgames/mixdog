@@ -5,14 +5,25 @@
 
 use crate::decode::DECODE_PIXEL_LIMIT;
 use crate::decode::DEFAULT_PIXEL_LIMIT;
+use crate::decode::Fit;
+use crate::decode::Format;
 use crate::decode::Raster;
+use crate::decode::admit_within;
 use crate::decode::decode;
+use crate::decode::decode_to_fit;
+use crate::decode::webp_hold;
 use crate::encode::encode_jpeg;
 use crate::error::ImagingError;
+use crate::error::PIXEL_LIMIT;
+use crate::error::UNSUPPORTED_FORMAT;
 use crate::policy::Dimensions;
 use crate::policy::Profile;
 use crate::policy::target_dimensions;
+use crate::resize::fit_inside_owned;
 use crate::resize::fit_inside_view;
+use crate::still::orient;
+use crate::validate::CANVAS_PIXEL_LIMIT;
+use crate::validate::decode_budget;
 
 /// `TOOL_IMAGE_TARGET_BASE64_SIZE`: 256 KiB of base64.
 pub const TOOL_IMAGE_TARGET_BASE64_SIZE: usize = 256 * 1024;
@@ -47,6 +58,45 @@ pub fn encode_tool_image_jpeg(bytes: &[u8], width: u32, height: u32, allow_enlar
     }
     let decoded = decode(bytes, DEFAULT_PIXEL_LIMIT)?;
     Ok(encode_raster(&decoded.raster, width, height, allow_enlargement, quality))
+}
+
+/// The thumbnail of a stored attachment (`desktop/attachment/thumbnail`): a JPEG, white-flattened, fit inside `side` pixels and
+/// turned upright by its orientation (a phone photograph is stored on its side). Its bytes come from a paired device, so it is
+/// decoded only within what image import accepts a picture within ([`crate::validate`]): a JPEG of at most [`DECODE_PIXEL_LIMIT`]
+/// pixels, a PNG, GIF or WebP canvas of at most [`CANVAS_PIXEL_LIMIT`], and the decode and the fit estimated, from the headers
+/// before any pixel buffer is allocated, to hold no more than import's admission estimate leaves beside the input
+/// ([`WORKER_BYTES`](mixdog_image_egress::admission::WORKER_BYTES) less its bytes); a picture beyond them fails with the
+/// pixel-limit sentence, any other type as unsupported. Only the first frame
+/// is decoded. The picture is let go once it is fitted, and the fit is turned.
+pub fn encode_attachment_thumbnail(bytes: &[u8], side: u32, quality: u8) -> Result<EncodedJpeg, ImagingError> {
+    let fit = Fit { width: side, height: side, upright: true };
+    let (pixel_limit, budget) = attachment_bounds(bytes)?;
+    let decoded = decode_to_fit(bytes, pixel_limit, budget, fit)?;
+    // The box is square, so the turned picture fits it as the fitted one does.
+    let upright = orient(fit_inside_owned(decoded.raster, side, side, true), decoded.orientation);
+    Ok(EncodedJpeg { data: encode_jpeg(&upright, quality, 255), width: upright.width, height: upright.height })
+}
+
+/// The pixel limit of the attachment's type and the budget its bytes leave, as import computes it.
+fn attachment_bounds(bytes: &[u8]) -> Result<(u64, u64), ImagingError> {
+    let pixel_limit = match Format::sniff(bytes) {
+        Some(Format::Jpeg) => DECODE_PIXEL_LIMIT,
+        Some(Format::Png | Format::Gif | Format::Webp) => CANVAS_PIXEL_LIMIT,
+        _ => return Err(ImagingError::invalid(UNSUPPORTED_FORMAT)),
+    };
+    let budget = decode_budget(bytes.len() as u64, 0).ok_or_else(|| ImagingError::invalid(PIXEL_LIMIT))?;
+    Ok((pixel_limit, budget))
+}
+
+/// Whether [`encode_attachment_thumbnail`] would decode `bytes` rather than refuse them, for bytes handed to a renderer as they are
+/// when the decode cannot be asked for: its admission, made from the headers as it makes it, with nothing decoded. There is no box
+/// here, so the fit is not counted: near the edge of the budget the thumbnail may still refuse a picture this takes, by what
+/// fitting it inside the box allocates. The bytes are handed over whole, so a WebP animation is admitted by every frame as import
+/// admits it, not only by the first the thumbnail decodes.
+pub fn attachment_thumbnail_admitted(bytes: &[u8]) -> bool {
+    let Ok((pixel_limit, budget)) = attachment_bounds(bytes) else { return false };
+    let every_frame = Format::sniff(bytes) != Some(Format::Webp) || webp_hold(bytes, budget, true).is_ok_and(|hold| hold.frames_within(budget));
+    every_frame && admit_within(bytes, pixel_limit, budget).is_ok()
 }
 
 /// One JPEG ladder result at the model profile's display box.
@@ -126,7 +176,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode::Format;
     use crate::encode::encode_in_format;
     use crate::policy::base64_len;
 

@@ -218,8 +218,10 @@ impl SessionActor {
                 }
                 let loop_end = self.close_loop(&turn, at);
                 self.stamp_end(&mut end, loop_end);
-                let _ = self.store_end(&turn, end, Vec::new());
+                // The header lets go of the loop ahead of the end that closes it: a kill between the two leaves the end to the next
+                // open, which closes the loop its draft names; the other order leaves an end stored under a loop still kept open.
                 self.end_stored(loop_end);
+                let _ = self.store_end(&turn, end, Vec::new());
             }
             let record = Record::Run(RunRecord {
                 rid: id(&rid),
@@ -244,6 +246,7 @@ impl SessionActor {
             self.remove_draft_when_durable(&rid, Some(end));
         }
         self.close_unfinalized();
+        self.write_loop_closing();
         self.outbox.end_unit();
         // The recovery's records are durable (or failed) before the session is served: its last entry carries the ack, which a
         // failed save fails rather than holds (a held recovery would be served unsaved).
@@ -264,8 +267,13 @@ impl SessionActor {
     pub(super) fn recovery_ended(&mut self) {
         self.recovering = false;
         if let Some(ready) = self.opened.take() {
-            // A recovery whose save failed left its runs open: they are closed now, ahead of anything the session takes next.
+            // A recovery whose save failed left its runs open: they are closed now, ahead of anything the session takes next, of
+            // the loop the header still keeps (the failed recovery's close of it was undone with it).
+            if !self.projected.runs.is_empty() {
+                self.turn_loop = super::super::turn_loop::kept(&self.projected.header, self.projected.window.iter().map(|row| row.item.as_ref()));
+            }
             self.close_unfinalized();
+            self.write_closing_stored();
             // The crashed runs are finalized: an owed Stop outcome is finished, never its work run.
             self.recover_stops();
             // Resume or abandon any durable in-flight undo from disk evidence before normal work resumes.
@@ -390,6 +398,8 @@ impl SessionActor {
             });
             let close = self.accept_record_entry(record, Class::Control, Display::None, Vec::new(), Vec::new());
             self.remove_draft_when_durable(&rid, Some(close));
+            // A run given up ends its turn with no end row: the loop it was of closes as such a turn's does.
+            let _ = self.close_loop(&TurnId::from(rid), at);
         }
     }
 }

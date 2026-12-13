@@ -77,6 +77,7 @@ use mixdog_remote::webrtc::signal::Geometry;
 use mixdog_remote::webrtc::signal::Resize;
 use mixdog_remote::webrtc::signal::Source;
 use mixdog_remote::webrtc::signal::VideoLimit;
+use mixdog_remote::webrtc::signal::signal_type_word;
 use mixdog_remote::webrtc::sources::FrameSink;
 use mixdog_remote::webrtc::sources::frame_feed;
 use mixdog_rt::MediaThread;
@@ -254,6 +255,14 @@ fn host_error(error: HostError) -> String {
 
 fn client_connection(client: &str) -> Option<ConnectionId> {
     client.parse().ok().map(ConnectionId)
+}
+
+fn source_kind_word(source_key: &str) -> &'static str {
+    match source_key.split_once(':').map(|(kind, _)| kind) {
+        Some("browser") => "browser",
+        Some("screen") => "screen",
+        _ => "other",
+    }
 }
 
 fn source_key(session: &str) -> String {
@@ -649,7 +658,8 @@ impl Peers for RtcPeers {
         events: Box<dyn Fn(SenderEvent) + Send + Sync>,
     ) -> Result<(), String> {
         let (peer, mut rx) = LiveViewConnection::spawn(PeerConfig::new(ice_servers.to_vec()), receive_codecs.to_vec(), source, self.media_thread)
-            .map_err(|error| error.to_string())?;
+            // Words of this PC's for the log: the error can quote the ICE servers' credentials.
+            .map_err(|_| "the peer connection did not start".to_owned())?;
         lock(&self.peers).insert(connection_id.to_owned(), Arc::new(peer));
         let id = connection_id.to_owned();
         mixdog_rt::spawn("live-view-events", TaskClass::Work, async move {
@@ -665,7 +675,8 @@ impl Peers for RtcPeers {
                     LiveViewEvent::Channel { text, received_at_ms } => {
                         SenderEvent::Channel { connection_id: id.clone(), text, received_at: received_at_ms as f64 }
                     }
-                    LiveViewEvent::Failed(fault) => SenderEvent::Failed { connection_id: id.clone(), reason: close_reason(fault.reason) },
+                    // The fault's detail can quote the phone's SDP: its reason names it.
+                    LiveViewEvent::Failed(fault) => SenderEvent::Failed { connection_id: id.clone(), reason: close_reason(fault.reason), detail: None },
                 };
                 events(routed);
             }
@@ -753,10 +764,9 @@ impl HostEnv for LiveEnv {
         });
         let started = shared.and_then(|shared| inner.peers.open(connection_id, ice_servers, receive_codecs, shared, events));
         if let Err(detail) = started {
-            tracing::warn!(detail, id, "the live-view peer did not start");
             // The viewer is locked while it opens its connection: the failure reaches it from a task of its own.
             mixdog_rt::spawn("live-view-peer-failed", TaskClass::Work, async move {
-                inner.host().sender_event(SenderEvent::Failed { connection_id: id, reason: CloseReason::SenderFailed });
+                inner.host().sender_event(SenderEvent::Failed { connection_id: id, reason: CloseReason::SenderFailed, detail: Some(detail) });
             });
         }
     }
@@ -811,8 +821,13 @@ impl HostEnv for LiveEnv {
         let _ = (source_key, session);
     }
 
-    fn report(&self, event: &str, data: Value) {
-        tracing::info!(target: "remote-webrtc", event, %data);
+    /// A daemon log line, not `tracing`: the daemon keeps only errors of that, and a failed view's reasons must reach `daemon.log`.
+    fn report(&self, event: &str, mut data: Value) {
+        // A source's session or screen id is the phone's text: only its kind is logged.
+        if let Some(source) = data.get_mut("source") {
+            *source = json!(source_kind_word(source.as_str().unwrap_or_default()));
+        }
+        mixdog_rt::node_stderr!("[mixdog-remote-webrtc] {event} {data}");
     }
 
     fn new_connection_id(&self) -> String {
@@ -939,8 +954,15 @@ impl DomainService for LiveViewService {
             "browser/webrtcSignal" => {
                 let params: BrowserWebrtcSignalParams = serde_json::from_value(req.params).map_err(invalid)?;
                 let relay = self.inner.relay();
-                let signal = relay.accept(&client, &params.signal).map_err(domain_error)?;
-                relay.forward(&client, &signal, connection.0).await.map_err(domain_error)?;
+                let forwarded = match relay.accept(&client, &params.signal) {
+                    Ok(signal) => relay.forward(&client, &signal, connection.0).await,
+                    Err(refused) => Err(refused),
+                };
+                if let Err(error) = &forwarded {
+                    let kind = signal_type_word(&params.signal);
+                    mixdog_rt::node_stderr!("[mixdog-remote-webrtc] signal-refused {}", json!({ "type": kind, "error": error }));
+                }
+                forwarded.map_err(domain_error)?;
                 Ok(Reply::Value(json!({})))
             }
             "browser/screenDisplays" => {

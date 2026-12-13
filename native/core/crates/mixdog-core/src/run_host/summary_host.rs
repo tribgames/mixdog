@@ -587,7 +587,10 @@ impl SummarySender for RouteSummarySender {
                 let effort = mixdog_js::js_trim(&call.shape.effort);
                 let effort = (!effort.is_empty()).then_some(effort);
                 let started_at = deps.clock.now_ms();
-                let answer = agent.ask(&call.model, effort, system, prompt).await.map_err(SummaryFailure::Failed)?;
+                let answer = agent
+                    .ask(&call.model, effort, system, prompt)
+                    .await
+                    .map_err(|error| SummaryFailure::Failed(mixdog_ai::service::error_text::own_words(&error)))?;
                 let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
                 deps.record_acp_completion(
                     AcpUsageScope {

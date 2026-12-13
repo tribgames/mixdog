@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::results::git_media::git_result_error;
 use crate::results::git_media::git_result_exit_code;
 use crate::results::git_media::media_result_summary;
+use crate::results::git_media::worktree_refusal;
 use crate::tool_primitives::AGENT_SURFACE_BRIEF_MAX;
 use crate::tool_primitives::coalesce;
 use crate::tool_primitives::compact_parts;
@@ -727,6 +728,14 @@ fn summarize_git_result(input: &ResultInput<'_>) -> Option<String> {
     Some(first.map_or_else(|| no_output(translate), |line| truncate_single_line(line, AGENT_SURFACE_BRIEF_MAX)))
 }
 
+/// `summarizeWorktreeResult`: a refusal says why, or what the user is asked to decide.
+fn summarize_worktree_result(input: &ResultInput<'_>) -> Option<String> {
+    match worktree_refusal(input.text) {
+        Some(refusal) if !refusal.error.is_empty() => Some(truncate_single_line(&refusal.error, AGENT_SURFACE_BRIEF_MAX)),
+        _ => summarize_git_result(input),
+    }
+}
+
 fn summarize_code_graph_result(input: &ResultInput<'_>) -> Option<String> {
     if let Some(found) = CODE_GRAPH_COUNT.captures(input.text) {
         let (number, noun) = (found.get(1).unwrap_or_default(), js_to_lowercase(found.get(2).unwrap_or_default()));
@@ -916,6 +925,7 @@ fn summarizer_for(normalized: &str) -> Option<fn(&ResultInput<'_>) -> Option<Str
         "list" | "ls" => summarize_list_result,
         "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => summarize_shell_result,
         "git" => summarize_git_result,
+        "worktree" => summarize_worktree_result,
         "code_graph" => summarize_code_graph_result,
         "web_fetch" | "fetch" => summarize_fetch_result,
         "search_query" | "image_query" | "web_search" | "web_search_call" => summarize_search_result,
@@ -1114,6 +1124,11 @@ mod tests {
         assert_eq!(summary("task", json!({}), "(no agents or tasks)"), Some("No agents or tasks".into()));
         assert_eq!(summary("code_graph", json!({}), "found 4 callers"), Some("4 callers".into()));
         assert_eq!(summary("git", json!({}), "## main\nexit 128\nfatal"), Some("Exit 128".into()));
+        assert_eq!(summary("worktree", json!({ "action": "enter" }), "error: not the Lead"), Some("error: not the Lead".into()));
+        assert_eq!(summary("worktree", json!({ "action": "list" }), "{\"ok\":true}"), Some("Ok".into()));
+        let unmerged = r#"{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged.","next":"x"}"#;
+        assert_eq!(summary("worktree", json!({ "action": "remove" }), unmerged), Some("The worktree branch has commits that are not merged.".into()));
+        assert_eq!(summary("git", json!({ "action": "worktree" }), unmerged), Some("Failed".into()), "an old git worktree row reads as it did");
         assert_eq!(summary("ask_user", json!({}), "User has answered your questions: A. You can now continue with these answers in mind."), Some("A.".into()));
         assert_eq!(summary("mystery", json!({}), "x"), None);
         assert_eq!(summary("session", json!({}), "{\"ok\":true}"), Some("Ok".into()));

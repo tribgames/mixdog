@@ -31,7 +31,6 @@ use crate::locks::RepoLocks;
 use crate::repo;
 use crate::repo::RepoIdentity;
 use crate::repo::on_lane;
-use crate::stage_select::DiffSnapshots;
 
 pub struct Scm {
     pub git: Git,
@@ -39,8 +38,6 @@ pub struct Scm {
     pub locks: Arc<RepoLocks>,
     pub lane: MaintenanceIo,
     pub github: Arc<GhClient>,
-    /// Diffs that handed out change ids for `action:stage`.
-    pub snapshots: Arc<DiffSnapshots>,
     /// Owned by this core: the review inspections' scratch.
     scratch_dir: PathBuf,
     /// Where commit transactions build their scratch index (the OS temp folder, as Node).
@@ -85,7 +82,6 @@ impl Scm {
             inspector: Arc::new(GitInspector::new(git.clone(), scratch_dir.join("review"))),
             git,
             github: Arc::new(GhClient::new(runner, locks.clone())),
-            snapshots: DiffSnapshots::new(),
             scratch_dir,
             commit_root: std::env::temp_dir(),
             locks,

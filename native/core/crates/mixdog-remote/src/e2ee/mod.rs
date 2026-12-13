@@ -10,15 +10,21 @@ mod control;
 mod handshake;
 mod kdf;
 mod pack;
+mod resume;
 mod sealed;
 
 pub use channel::{Channel, ControlOpen, Sealed, Wire};
 pub use control::ControlLane;
-pub use handshake::{Challenge, ClientHandshakeOptions, ServerIdentity, accept_client_hello, create_client_handshake, is_hello, secret_from_jwk};
-pub use pack::{MAX_PLAINTEXT_BYTES, pack_plaintext, unpack_plaintext};
+pub use handshake::{
+    Challenge, ClientHandshakeOptions, ServerIdentity, accept_client_hello, create_client_handshake, is_hello, offer_withheld, secret_from_jwk,
+};
+pub use pack::{MAX_PLAINTEXT_BYTES, deflates, pack_plaintext, pack_plaintext_fast, unpack_plaintext};
+pub use resume::{
+    RESUME_REFUSED_TYPE, RESUME_TYPE, RESUMED_TYPE, ResumeKey, ResumeSide, is_resume, resume_message, resume_refused_message, resumed_message, verify_resumed,
+};
 pub use sealed::{
-    ClaimKeyPair, PairingMaterial, SealedBox, WebPushKeys, generate_claim_key_pair, is_claim_public_key, open_sealed_pairing, open_web_push_keys, seal_pairing,
-    seal_web_push_keys,
+    ClaimKeyPair, OpenedApproval, PairingMaterial, SealedBox, WebPushKeys, generate_claim_key_pair, is_claim_public_key, open_sealed_approval,
+    open_sealed_pairing, open_web_push_keys, seal_pairing, seal_pairing_for, seal_web_push_keys,
 };
 
 use base64::Engine;
@@ -68,4 +74,35 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
 /// `[A-Za-z0-9_-]{len}` exactly.
 pub(crate) fn is_b64url_len(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The credential id a phone claims its pairing under: SHA-256 of its device key's raw public point, in lowercase hex (64
+/// characters, a relay routing id). An approval of that id is an approval of that key alone. `None` for a value that is no P-256
+/// point.
+pub fn device_key_id(public_key: &str) -> Option<String> {
+    use sha2::Digest;
+    kdf::parse_public_key(public_key).ok()?;
+    let digest = sha2::Sha256::digest(unb64(public_key).ok()?);
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Whether a credential id has the form of a device key's id ([`device_key_id`]).
+pub fn is_device_key_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A new approval secret and its [`approval_digest`]: the secret is sealed to the claimant with its approval and presented
+/// (`deviceApproval`) in the first hello signed with the device key whose id was approved; only the phone that opened the approval
+/// holds it. The PC keeps the digest.
+pub fn approval_secret() -> (String, String) {
+    use sha2::Digest;
+    let secret = b64(&random::<32>());
+    let digest = b64(&sha2::Sha256::digest(secret.as_bytes()));
+    (secret, digest)
+}
+
+/// What the PC keeps of an approval secret: its SHA-256, base64url. `None` for a value that is no approval secret.
+pub fn approval_digest(secret: &str) -> Option<String> {
+    use sha2::Digest;
+    is_b64url_len(secret, 43).then(|| b64(&sha2::Sha256::digest(secret.as_bytes())))
 }

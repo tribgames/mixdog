@@ -354,6 +354,16 @@ fn manual_tail(working: &mut Header, now: f64) {
     working.insert("updatedAt".into(), number(now));
 }
 
+/// The failure a manual pass records for a compaction that failed: one on a summary route names that route and its cause,
+/// as a turn's failure does.
+fn failure_message(error: CompactError) -> String {
+    match error {
+        CompactError::Overflow(message) | CompactError::Failed(message) => message,
+        CompactError::RouteFailed(cause, route) => mixdog_ai::service::error_text::compact_route_failure_text(&route.provider, &route.model, &cause),
+        CompactError::Aborted => "compact aborted".to_owned(),
+    }
+}
+
 impl HostManualCompaction {
     fn now(&self) -> f64 {
         self.parts.clock.now_ms() as f64
@@ -521,7 +531,8 @@ impl HostManualCompaction {
         };
         let output = match compacted {
             Ok(output) => output,
-            Err(CompactError::Overflow(message) | CompactError::Failed(message) | CompactError::RouteFailed(message, _)) => {
+            Err(error @ (CompactError::Overflow(_) | CompactError::Failed(_) | CompactError::RouteFailed(..))) => {
+                let message = failure_message(error);
                 return self.record_failure(thread, &snapshot, &session_messages, &plan, None, (&message, Some(&message))).await.map(Some);
             }
             Err(CompactError::Aborted) => {
@@ -650,10 +661,7 @@ impl ManualCompaction for HostManualCompaction {
             latest_user_prefix: "",
             spent: None,
         };
-        let output = compactor.compact(request).await.map_err(|error| match error {
-            CompactError::Overflow(message) | CompactError::Failed(message) | CompactError::RouteFailed(message, _) => failed(DOMAIN, message),
-            CompactError::Aborted => failed(DOMAIN, "compact aborted"),
-        })?;
+        let output = compactor.compact(request).await.map_err(|error| failed(DOMAIN, failure_message(error)))?;
         Ok(Some(output.messages.iter().map(row_of).collect()))
     }
 

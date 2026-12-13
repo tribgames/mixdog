@@ -46,3 +46,11 @@ fn a_users_own_compaction_summarizes_whatever_the_conversation_measures() {
     let unset = Header::new();
     assert_eq!(pass_header(&unset, true)["compaction"], json!({ "conversationThresholdTokens": 1 }));
 }
+
+/// A manual pass whose summary route was refused with a 429 records that route and the provider's cause.
+#[test]
+fn a_manual_pass_refused_with_a_429_names_the_summary_route() {
+    let route = mixdog_agent::env::CompactRoute { provider: "openai-oauth".into(), model: "gpt-5-mini".into() };
+    let message = failure_message(CompactError::RouteFailed("Provider is rate-limited (retry in 90s).".into(), route));
+    assert_eq!(message, "Compact failed on OpenAI OAuth gpt-5-mini: Provider is rate-limited (retry in 90s).");
+}

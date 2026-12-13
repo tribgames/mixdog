@@ -27,6 +27,8 @@ use mixdog_protocol::ApprovalRemember;
 use mixdog_protocol::ConnectionKind;
 use mixdog_tools::policy::action::GrantKey;
 use mixdog_tools::policy::action::parse_kind;
+use mixdog_tools::policy::card::COMMAND_DETAIL;
+use mixdog_tools::policy::card::command_detail;
 use mixdog_tools::policy::offer::Caller;
 use mixdog_tools::policy::offer::Card;
 use mixdog_tools::policy::offer::offered_scopes;
@@ -266,6 +268,10 @@ fn add_outbound_fields(input: &Obj, fields: &mut Obj) {
         let outbound = &input["outbound"];
         let details = outbound.get("details").filter(|d| d.is_object());
         let mut shown = Obj::new();
+        // A shell call's command, whole and as it will run; every other detail is a trimmed line of the whitelist.
+        if let Some(command) = command_detail(details) {
+            shown.insert(COMMAND_DETAIL.into(), json!(command));
+        }
         for name in DETAIL_FIELDS {
             let value = details.and_then(|d| d.get(name));
             if !text(value, TEXT_LIMIT).is_empty() {

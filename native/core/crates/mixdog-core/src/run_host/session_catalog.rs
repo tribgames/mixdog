@@ -682,6 +682,40 @@ mod tests {
         assert_eq!(set.resolve("computer").expect("a loaded tool is callable").spec().name, "computer");
     }
 
+    /// The deferred `worktree` tool: listed in the catalog only, `load_tool` makes it callable and a call resolves to the
+    /// registered tool; on the bridge exposure `call_tool` reaches it by name with its arguments, and a `git` name no longer
+    /// resolves to anything.
+    #[tokio::test]
+    async fn the_deferred_worktree_tool_is_loaded_by_load_tool_and_reached_by_call_tool() {
+        let worktree: Arc<dyn mixdog_core_api::domain::tool::Tool> = Arc::new(mixdog_tools::git::WorktreeTool::new());
+        let session = catalog_session(&["read", "shell", "worktree"], None);
+        assert!(!session["tools"].to_string().contains("worktree"), "deferred: no request defines it before a load");
+        let (answer, header, set) = load_then_set(&session, Arc::new(Without("")), vec![stub("read"), worktree.clone()], &["worktree"]).await;
+        assert_eq!(answer["loaded"], json!(["worktree"]));
+        assert!(header["deferredCallableTools"].as_array().expect("callable").iter().any(|name| name == "worktree"));
+        assert_eq!(set.resolve("worktree").expect("a loaded tool is callable").spec().name, "worktree");
+        let (missing, _, _) = load_then_set(&session, Arc::new(Without("")), vec![stub("read"), worktree], &["git"]).await;
+        assert_eq!(missing["missing"], json!(["git"]));
+
+        let bridged = catalog_session(&["read", "shell", "worktree"], Some(super::super::tool_exposure::TOOL_EXPOSURE_BRIDGE));
+        let store = Store::of(&bridged);
+        let thread = ThreadId::from("t1");
+        let catalog = Arc::new(SessionCatalog::new(store.clone(), store.clone(), store, Arc::new(NoRouteExclusions), Arc::new(Without("")), Arc::new(Now)));
+        assert_eq!(catalog.resolve_call(&thread, "worktree"), CallResolution::Deferred("worktree".to_owned()));
+        assert_eq!(catalog.resolve_call(&thread, "git"), CallResolution::NotFound);
+        struct Never;
+        #[async_trait]
+        impl mixdog_tools::orch::bridge::ToolDispatcher for Never {
+            async fn dispatch(&self, _: &mixdog_core_api::domain::tool::ToolContext, _: &str, _: Value) -> mixdog_core_api::domain::tool::ToolOutcome {
+                unreachable!("projection only")
+            }
+        }
+        let call = mixdog_tools::orch::bridge::CallTool::new(catalog, Arc::new(Never));
+        let projected =
+            mixdog_core_api::domain::tool::CallProjection::project(&call, &thread, &json!({ "name": "worktree", "arguments": { "action": "list" } }));
+        assert_eq!(projected, Ok(("worktree".to_owned(), json!({ "action": "list" }))));
+    }
+
     /// A deferred tool whose host is absent: `load_tool` does not load it and says why, and a call to it by name is answered
     /// with the same reason, not as unknown; the bridge's describe and `call_tool` say the same.
     #[tokio::test]

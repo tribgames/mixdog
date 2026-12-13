@@ -81,6 +81,9 @@ mod stream_cut_burst_cases;
 #[path = "loop_behaviours.rs"]
 mod loop_behaviours;
 
+#[path = "persistent_deadline.rs"]
+mod persistent_deadline;
+
 // ---------------------------------------------------------------------------
 // Scripted provider
 // ---------------------------------------------------------------------------
@@ -5491,6 +5494,63 @@ async fn an_offloaded_returned_error_keeps_its_failure_row() {
     assert!(result.message.is_error, "a returned error is an error message");
     let stored = mixdog_agent::message_row::message_of(&mixdog_agent::message_row::row_of(result)).unwrap();
     assert_eq!(format!("{:?}", stored.message), format!("{:?}", result.message));
+}
+
+/// The model responses whose results the loop reports as cut short.
+#[derive(Default)]
+struct Cuts(Mutex<Vec<u64>>);
+#[async_trait]
+impl ResultReuse for Cuts {
+    async fn lookup(&self, _call: &ToolCall, _cwd: &Path, _touch: bool) -> Option<Reused> {
+        None
+    }
+    fn results_cut(&self, response: u64, calls: &[String]) {
+        assert_eq!(calls, ["c1"], "the call whose result was offloaded, and no other");
+        self.0.lock().unwrap().push(response);
+    }
+}
+
+/// Answers 100,000 characters and notes the model response its call was of.
+struct LongOfResponse(ToolSpec, Arc<Mutex<Vec<Option<u64>>>>);
+#[async_trait]
+impl Tool for LongOfResponse {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    async fn call(&self, ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+        self.1.lock().unwrap().push(ctx.options.response);
+        Ok(ToolOutput { parts: vec![ToolPart::Text("x".repeat(100_000))], ..ToolOutput::default() })
+    }
+}
+
+/// The response reported cut short is the one the offloaded call was of, streamed ahead of the batch or run by it, not the
+/// response the loop has moved on to by the time it offloads.
+#[tokio::test]
+async fn a_response_whose_result_is_offloaded_is_reported_cut_short_and_one_delivered_whole_is_not() {
+    for (name, streamed, cut) in [("big", true, true), ("big", false, true), ("echo", false, false)] {
+        // A small call beside it, delivered whole: it is no call the report names.
+        let of = |id: &str, name: &str| ToolCall { id: id.into(), name: name.into(), arguments: json!({ "p": id }), native_type: None };
+        let both = vec![of("c1", name), of("c2", "echo")];
+        let handed: Vec<Step> = if streamed {
+            both.into_iter().map(|call| Step::Event(StreamEvent::ToolCallDone(call))).collect()
+        } else {
+            vec![Step::Event(StreamEvent::ReturnedCalls(both))]
+        };
+        let mut reply = handed;
+        reply.push(done(StopReason::ToolUse));
+        let mut h = Harness::new(vec![turn(reply), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let cuts = Arc::new(Cuts::default());
+        h.reuse = Some(cuts.clone());
+        h.artifacts = Some(Arc::new(Persisting));
+        let mut big = Echo(Echo::tool().spec().clone());
+        big.0.name = "big".into();
+        let called = Arc::new(Mutex::new(Vec::new()));
+        finish(h.run(config(), vec![Arc::new(LongOfResponse(big.0, called.clone())), Echo::tool()], vec![AgentMessage::user("go")])).await;
+        let reported: Vec<Option<u64>> = cuts.0.lock().unwrap().iter().copied().map(Some).collect();
+        let expected = if cut { called.lock().unwrap().clone() } else { Vec::new() };
+        assert_eq!(reported, expected, "{name} streamed={streamed}");
+        assert_eq!(reported.len(), usize::from(cut), "{name} streamed={streamed}");
+    }
 }
 
 /// Every step of a call's post-processing as one sequence: its failure row and its cache write.

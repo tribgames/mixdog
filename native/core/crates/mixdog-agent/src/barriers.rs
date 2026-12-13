@@ -2,8 +2,8 @@
 //!
 //! - an `edit` waits for the earlier edits of its file and of a move's destination (an edit whose file cannot be told waits for every earlier edit,
 //!   and later edits of any file wait for it);
-//! - a mutation waits for the earlier git/github mutations (repository-wide effects);
-//! - a shell command or a git/github mutation waits for every earlier mutation, and is skipped, not run, when one of
+//! - a mutation waits for the earlier repository mutations (a managed-worktree change: repository-wide effects);
+//! - a shell command or a repository mutation waits for every earlier mutation, and is skipped, not run, when one of
 //!   them failed (the shell would verify work that was not done).
 //!
 //! Nothing else holds a call back: not its tool's kind, not an approval card another call is waiting on.
@@ -35,8 +35,7 @@ pub(crate) fn is_edit(name: &str) -> bool {
 /// `_isGitMutationTool`.
 pub(crate) fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
     match bare(name).to_lowercase().as_str() {
-        "git" => mixdog_tools::git::git_call_mutates(args),
-        "github" => mixdog_tools::github::github_call_mutates(args),
+        "worktree" => mixdog_tools::git::worktree_call_mutates(args),
         _ => false,
     }
 }
@@ -61,7 +60,7 @@ struct Started {
     /// `Some(keys)` for an edit: its files (see [`edit_path_keys`]), or `None` when it names none.
     edit: Option<Option<Vec<String>>>,
     mutation: bool,
-    /// `Some(None)` for a reuse invalidator with unknown write targets (`shell`, `git` mutation, malformed edit);
+    /// `Some(None)` for a reuse invalidator with unknown write targets (`shell`, a repository mutation, malformed edit);
     /// `Some(Some(paths))` when its writes are provably contained within `paths`.
     reuse_writes: Option<Option<Vec<String>>>,
     git_mutation: bool,
@@ -299,10 +298,10 @@ mod tests {
         let shell = serde_json::json!({ "command": "cargo test" });
         let git_mut = serde_json::json!({ "command": "git checkout -- ." });
 
-        // Unknown write scopes (`shell`, mutating `git`) conservatively affect every read.
+        // Unknown write scopes (`shell`) conservatively affect every read.
         assert!(may_affect_read("shell", &shell, "read", &serde_json::json!({ "file_path": "src/b.rs" }), cwd));
         assert!(may_affect_read("shell", &shell, "glob", &serde_json::json!({ "pattern": "docs/*.md" }), cwd));
-        assert!(may_affect_read("git", &git_mut, "read", &serde_json::json!({ "file_path": "src/b.rs" }), cwd));
+        assert!(may_affect_read("shell", &git_mut, "read", &serde_json::json!({ "file_path": "src/b.rs" }), cwd));
 
         // Disjoint declared targets do not overlap.
         assert!(!may_affect_read("edit", &edit_a, "read", &serde_json::json!({ "file_path": "src/b.rs" }), cwd));
@@ -445,7 +444,7 @@ fn patch_touched_paths(patch: &str) -> Vec<String> {
 }
 
 /// The declared filesystem paths written by `name`/`args`, or `None` when the call's write scope cannot be bounded
-/// (such as `shell`, `git` mutations, or unparseable arguments).
+/// (such as `shell`, repository mutations, or unparseable arguments).
 pub(crate) fn write_targets(name: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<String>> {
     match bare(name).to_lowercase().as_str() {
         "edit" | "write" => {

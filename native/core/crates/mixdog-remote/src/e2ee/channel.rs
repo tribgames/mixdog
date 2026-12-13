@@ -57,7 +57,13 @@ pub struct Channel {
     pub(crate) role: Role,
     pub(crate) key: Aes256Gcm,
     pub(crate) compression: bool,
+    /// Both peers declared `binaryRecords` on a transport session: large messages and media frames travel as binary records.
+    pub(crate) binary_records: bool,
     pub(crate) media_key: Option<[u8; 32]>,
+    /// Both peers declared `resume` on a transport session: the key its return on a new relay leg is proven with.
+    pub(crate) resume_key: Option<super::ResumeKey>,
+    /// Server side: the device key the phone's hello presented and signed this handshake with.
+    pub(crate) device_key: Option<String>,
     pub(crate) transport: Option<TransportKeys>,
     pub(crate) handshake: HandshakeState,
     send_sequence: u64,
@@ -131,7 +137,10 @@ impl Channel {
             role,
             key: cipher(&key),
             compression,
+            binary_records: false,
             media_key,
+            resume_key: None,
+            device_key: None,
             transport,
             handshake,
             send_sequence: 0,
@@ -145,6 +154,26 @@ impl Channel {
 
     pub fn transport_enabled(&self) -> bool {
         self.transport.is_some()
+    }
+
+    /// Whether both peers inflate what the other deflates.
+    pub fn compression(&self) -> bool {
+        self.compression
+    }
+
+    /// Whether the handshake settled binary records (`binaryRecords`); never without a transport session.
+    pub fn binary_records(&self) -> bool {
+        self.binary_records
+    }
+
+    /// The session's resume key; `None` unless both ends declared `resume` on a transport session.
+    pub fn resume_key(&self) -> Option<&super::ResumeKey> {
+        self.resume_key.as_ref()
+    }
+
+    /// Server side: the device key the hello presented, its signature over this handshake checked; `None` when it presented none.
+    pub fn device_key(&self) -> Option<&str> {
+        self.device_key.as_deref()
     }
 
     /// The session's media key; `None` unless the challenge offered `mediaE2ee`.
@@ -186,23 +215,42 @@ impl Channel {
 
     /// Seals one application message (`plaintext` is the JSON text of the frame, byte for byte).
     pub fn seal(&mut self, plaintext: &[u8], binary: bool) -> Result<Sealed, E2eeError> {
+        self.sealable()?;
+        // Everything that can refuse runs before the sequence is assigned.
+        if self.transport.is_some() && plaintext.len() > TRANSPORT_MAX_PLAINTEXT_BYTES {
+            return Err(E2eeError::TooLarge);
+        }
+        let packed = pack_plaintext(plaintext, self.compression)?;
+        self.seal_box(&packed, binary)
+    }
+
+    /// [`seal`](Self::seal) of a plaintext the caller already packed (`pack_plaintext`), so its compression ran wherever the
+    /// caller chose rather than at the seal.
+    pub fn seal_packed(&mut self, packed: &[u8], binary: bool) -> Result<Sealed, E2eeError> {
+        self.sealable()?;
+        if self.transport.is_some() && packed.len() > TRANSPORT_MAX_PLAINTEXT_BYTES {
+            return Err(E2eeError::TooLarge);
+        }
+        self.seal_box(packed, binary)
+    }
+
+    fn sealable(&self) -> Result<(), E2eeError> {
         if !self.confirmed {
             return Err(E2eeError::Unconfirmed);
         }
         if self.send_broken {
             return Err(E2eeError::Broken);
         }
-        // Everything that can refuse runs before the sequence is assigned.
-        if self.transport.is_some() && plaintext.len() > TRANSPORT_MAX_PLAINTEXT_BYTES {
-            return Err(E2eeError::TooLarge);
-        }
-        let packed = pack_plaintext(plaintext, self.compression)?;
+        Ok(())
+    }
+
+    fn seal_box(&mut self, packed: &[u8], binary: bool) -> Result<Sealed, E2eeError> {
         self.send_sequence += 1;
         let sequence = self.send_sequence;
         let nonce: [u8; 12] = random();
         let aad = self.app_aad(direction(true, self.role), sequence);
         let cipher = self.transport.as_ref().map_or(&self.key, |t| &t.app_send);
-        let ciphertext = match cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: &packed, aad: &aad }) {
+        let ciphertext = match cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: packed, aad: &aad }) {
             Ok(c) => c,
             Err(_) => {
                 if self.transport.is_some() {

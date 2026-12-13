@@ -56,4 +56,4 @@ pub use pool::ExtHostConfig;
 pub use pool::ExtHostPool;
 pub use pool::GraceWait;
 pub use pool::worker_count;
-pub use visualize_panes::{PaneFiles, PanePages, PaneScope, TabPane, VisualizePanes, VisualizePush};
+pub use visualize_panes::{PaneFiles, PanePages, PaneScope, PaneShown, TabPane, VisualizePanes, VisualizePush};

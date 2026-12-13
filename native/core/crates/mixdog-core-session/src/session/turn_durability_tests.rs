@@ -808,6 +808,161 @@ async fn a_recovery_whose_save_fails_closes_its_run_ahead_of_the_next_write() {
     assert_eq!(shown(&again), at_open, "nothing unsaved of the recovery was shown");
 }
 
+/// A failed recovery of a later turn of a loop: the row that closes the loop is never shown while it is unsaved (a crash would take a
+/// closing the user saw), and the loop the header still keeps is closed by the next open, its row stored and shown once.
+#[tokio::test(start_paused = true)]
+async fn a_failed_recovery_of_a_later_turn_shows_no_unsaved_loop_closing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = Rig::new();
+    let committed = Arc::new(tokio::sync::Notify::new());
+    let told = committed.clone();
+    rig.set_script(Arc::new(move |run| {
+        let told = told.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let call =
+                json!({ "role": "assistant", "content": "Reading.", "toolCalls": [{ "id": "call_1", "name": "read", "arguments": { "path": "a.txt" } }] });
+            let item = ItemCommit { iid: ItemId::from("itm_call"), role: Some("assistant".into()), model: true, visible: true, body: call, prompt: None };
+            run.port.commit_item(item).await.expect("commit");
+            told.notify_one();
+            // The process dies here: the run never ends.
+            std::future::pending::<RunOutcome>().await
+        })
+    }));
+    let first = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&first).await;
+    turn(&handle, "read a", "op-1").await;
+    crate::session::testing::awaiting(|| "the tool call row to be durable".to_owned(), committed.notified()).await;
+    // An earlier turn opened the loop the dead turn joined.
+    let mut kept = rig.store.stored_header(&handle.id).and_then(|header| header.get("turnLoop").cloned()).expect("the turn keeps its loop");
+    kept["turnId"] = json!("turn-before");
+    let mut set = serde_json::Map::new();
+    set.insert("turnLoop".into(), kept);
+    let change = mixdog_store::schema::record::HeaderChange { set, ..Default::default() };
+    rig.store.append_record(&handle.id, Record::Meta(mixdog_store::schema::record::MetaRecord { op: None, change: Slot::Inline(change) }));
+    let loop_done = |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["kind"] == "loopdone"));
+    let stored_closings = || rig.store.records(&handle.id).iter().filter(|(_, record)| loop_done(record)).count();
+    let shown_closings = |handle: &SessionHandle| format!("{:?}", handle.cell.view.load_full().items).matches("loopdone").count();
+
+    *rig.store.failing.lock().unwrap() = Some("EIO: injected".into());
+    let second = SessionDirectory::new(rig.deps());
+    let reopened = second.open_handle(&handle.id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("the open ends");
+    // The open ended once the failed recovery reported. The next write takes what the open left unsaved along, and the batch
+    // holding the closing fails again.
+    crate::eventually_on!(&[&reopened.cell.stepped], || (reopened.cell.handed.load(SeqCst) == 0).then_some(())).await;
+    *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(loop_done), false));
+    *rig.store.failing.lock().unwrap() = None;
+    let _ = reopened.request(internal_title(&reopened, "while failing")).await;
+    crate::eventually_on!(&[&reopened.cell.stepped], || {
+        (crate::session::testing::lock(&rig.store.fail_when).is_none() && reopened.cell.handed.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    assert_eq!(stored_closings(), 0);
+    assert_eq!(shown_closings(&reopened), 0, "no closing is shown while it is unsaved");
+    reopened.request(internal_title(&reopened, "after")).await.expect("the next write lands");
+    crate::eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || super::tests::settled_idle(&reopened).then_some(())).await;
+
+    let third = SessionDirectory::new(rig.deps());
+    let again = third.open_handle(&handle.id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
+    crate::eventually_on!(&[&again.cell.stepped, &rig.store.committed], || (again.recovered() && stored_closings() == 1 && shown_closings(&again) == 1)
+        .then_some(()))
+    .await;
+    assert_eq!(rig.runs.crashed.lock().unwrap().len(), 1, "no open finalizes the closed run again");
+}
+
+/// The rows a session shows that close a loop: a turn end that carries its loop's settlement, or the row that closed it between turns.
+fn loop_closings(handle: &SessionHandle) -> usize {
+    use super::turn_loop::{LOOP_DONE, LOOP_SETTLED_AT};
+    use mixdog_protocol::ThreadItem;
+    let view = handle.cell.view.load_full();
+    view.items
+        .iter()
+        .filter(|item| match item.as_ref() {
+            ThreadItem::StatusRow { kind, .. } => kind == LOOP_DONE,
+            ThreadItem::TurnEnd { meta, .. } => meta.ext.get(LOOP_SETTLED_AT).is_some(),
+            _ => false,
+        })
+        .count()
+}
+
+/// The process is killed at any write of the closing a failed recovery of a later turn falls back to (the run's close, then the row
+/// that closes the loop and the header's letting go of it): the store keeps any prefix of the records written, a batch a kill cut
+/// included. The next open of each such log shows the loop closed once, stores what it shows, and keeps no loop open.
+#[tokio::test(start_paused = true)]
+async fn a_kill_at_any_write_of_a_failed_recoverys_closing_leaves_the_loop_closed_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = Rig::new();
+    let committed = Arc::new(tokio::sync::Notify::new());
+    let told = committed.clone();
+    rig.set_script(Arc::new(move |run| {
+        let told = told.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let call =
+                json!({ "role": "assistant", "content": "Reading.", "toolCalls": [{ "id": "call_1", "name": "read", "arguments": { "path": "a.txt" } }] });
+            let item = ItemCommit { iid: ItemId::from("itm_call"), role: Some("assistant".into()), model: true, visible: true, body: call, prompt: None };
+            run.port.commit_item(item).await.expect("commit");
+            told.notify_one();
+            // The process dies here: the run never ends.
+            std::future::pending::<RunOutcome>().await
+        })
+    }));
+    let first = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&first).await;
+    let id = handle.id.clone();
+    turn(&handle, "read a", "op-1").await;
+    crate::session::testing::awaiting(|| "the tool call row to be durable".to_owned(), committed.notified()).await;
+    // An earlier turn opened the loop the dead turn joined.
+    let mut kept = rig.store.stored_header(&id).and_then(|header| header.get("turnLoop").cloned()).expect("the turn keeps its loop");
+    kept["turnId"] = json!("turn-before");
+    let mut set = serde_json::Map::new();
+    set.insert("turnLoop".into(), kept);
+    let change = mixdog_store::schema::record::HeaderChange { set, ..Default::default() };
+    rig.store.append_record(&id, Record::Meta(mixdog_store::schema::record::MetaRecord { op: None, change: Slot::Inline(change) }));
+    let crashed: Vec<Record> = rig.store.records(&id).into_iter().map(|(_, record)| record).collect();
+    let drafts = crate::session::testing::lock(&rig.store.drafts).clone();
+    let keeps_loop = |rig: &Rig| rig.store.stored_header(&id).is_some_and(|header| header.contains_key("turnLoop"));
+
+    // The recovery's save fails: the open closes its run without it, and the next write lands that close. Whichever open writes
+    // the loop's closing (this one once it settles, else the next), it is written in full here.
+    *rig.store.failing.lock().unwrap() = Some("EIO: injected".into());
+    let second = SessionDirectory::new(rig.deps());
+    let reopened = second.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("the open ends");
+    crate::eventually_on!(&[&reopened.cell.stepped], || (reopened.cell.handed.load(SeqCst) == 0).then_some(())).await;
+    *rig.store.failing.lock().unwrap() = None;
+    reopened.request(internal_title(&reopened, "after")).await.expect("the next write lands");
+    crate::eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || super::tests::settled_idle(&reopened).then_some(())).await;
+    let third = SessionDirectory::new(rig.deps());
+    let closing = third.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
+    crate::eventually_on!(&[&closing.cell.stepped, &rig.store.committed], || (closing.recovered()
+        && super::tests::settled_idle(&closing)
+        && !keeps_loop(&rig))
+    .then_some(()))
+    .await;
+    let written: Vec<Record> = rig.store.records(&id).into_iter().skip(crashed.len()).map(|(_, record)| record).collect();
+    let loop_done = |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["kind"] == "loopdone"));
+    let closed_at = written.iter().position(loop_done).expect("the fallback closes the loop");
+    assert!(closed_at + 1 < written.len(), "the header lets go of the loop after the row that closes it: {written:?}");
+
+    for cut in 0..=written.len() {
+        let killed = Rig::new();
+        killed.store.seed(&id, crashed.iter().chain(&written[..cut]).cloned().collect());
+        *crate::session::testing::lock(&killed.store.drafts) = drafts.clone();
+        let directory = SessionDirectory::new(killed.deps());
+        let opened = directory.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
+        crate::eventually_on!(&[&opened.cell.stepped, &killed.store.committed], || {
+            (opened.recovered() && super::tests::settled_idle(&opened) && opened.cell.handed.load(SeqCst) == 0 && !keeps_loop(&killed)).then_some(())
+        })
+        .await;
+        assert_eq!(loop_closings(&opened), 1, "killed after {cut} of {} records: the loop is shown closed once", written.len());
+        directory.shutdown().await;
+        let again = SessionDirectory::new(killed.deps());
+        let stored = again.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
+        assert_eq!(loop_closings(&stored), 1, "killed after {cut} of {} records: the closing shown is the one stored", written.len());
+        again.shutdown().await;
+    }
+}
+
 /// Whether the warning stands for `session`: its last save event, raised and not since withdrawn.
 fn warning_stands(rig: &Rig, session: &str) -> bool {
     super::testing::lock(&rig.notices.2).iter().rev().find(|(_, id)| id == session).is_some_and(|(event, _)| *event == "save-failed")

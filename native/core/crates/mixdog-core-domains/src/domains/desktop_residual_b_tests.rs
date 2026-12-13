@@ -51,6 +51,22 @@ impl ImageCodec for Local {
     async fn validate(&self, bytes: &[u8], format: &str) -> Result<(), mixdog_agent::compact::image::CodecError> {
         mixdog_imaging::validate(bytes, format).map_err(|_| mixdog_agent::compact::image::CodecError::Invalid)
     }
+
+    async fn thumbnail(
+        &self,
+        bytes: &[u8],
+        side: u32,
+        quality: u8,
+    ) -> Result<Option<mixdog_agent::compact::image::Encoded>, mixdog_agent::compact::image::CodecError> {
+        match mixdog_imaging::encode_attachment_thumbnail(bytes, side, quality) {
+            Ok(encoded) => Ok(Some(mixdog_agent::compact::image::Encoded {
+                bytes: encoded.data,
+                size: mixdog_agent::compact::image::ImageSize { width: encoded.width, height: encoded.height },
+            })),
+            Err(error) if error.sentence() == mixdog_imaging::error::PIXEL_LIMIT => Ok(None),
+            Err(_) => Err(mixdog_agent::compact::image::CodecError::Invalid),
+        }
+    }
 }
 
 fn jpeg(width: u32, height: u32) -> Vec<u8> {
@@ -204,7 +220,7 @@ async fn a_png_picture_is_scaled_like_a_jpeg_one() {
 // attachment-thumbnail.test.mjs
 
 #[tokio::test]
-async fn a_picture_is_scaled_to_a_thumbnail_or_handed_over_bounded() {
+async fn a_640_by_480_picture_is_scaled_and_bytes_that_do_not_decode_are_handed_over_within_the_byte_bound() {
     let big = thumbnail_of(&Local, &jpeg(640, 480), 1024 * 1024).await.unwrap();
     let encoded = big.strip_prefix("data:image/jpeg;base64,").unwrap();
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
@@ -215,16 +231,302 @@ async fn a_picture_is_scaled_to_a_thumbnail_or_handed_over_bounded() {
         .decode(thumbnail_of(&Local, &jpeg(40, 30), 0).await.unwrap().strip_prefix("data:image/jpeg;base64,").unwrap())
         .unwrap();
     assert_eq!(image::load_from_memory(&small).unwrap().to_rgb8().dimensions(), (40, 30));
-    // What does not decode is handed over as it is while it fits the bound, else nothing.
+    // What does not decode is handed over as it is while it fits the bound and its headers pass the checks the worker makes before
+    // it decodes, else nothing.
+    let cut_png = stored_png(40, 30)[..60].to_vec();
+    assert_eq!(thumbnail_of(&Local, &cut_png, 1024).await.unwrap(), data_url_of("image/png", &cut_png));
+    assert_eq!(thumbnail_of(&Local, &cut_png, 8).await, None);
+    let whole = jpeg(64, 48);
+    let scan = whole.windows(2).position(|pair| pair == [0xFF, 0xDA]).unwrap();
+    let cut_jpeg = whole[..scan + 20].to_vec();
+    assert!(thumbnail_of(&Local, &cut_jpeg, 1024).await.unwrap().starts_with("data:image/jpeg;base64,"));
     let png = [&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a][..], b"not really a png"].concat();
-    assert_eq!(thumbnail_of(&Local, &png, 1024).await.unwrap(), data_url_of("image/png", &png));
-    assert_eq!(thumbnail_of(&Local, &png, 8).await, None);
-    assert!(thumbnail_of(&Local, b"GIF89a....", 100).await.unwrap().starts_with("data:image/gif;base64,"));
-    assert!(thumbnail_of(&Local, b"RIFF\0\0\0\0WEBPxx", 100).await.unwrap().starts_with("data:image/webp;base64,"));
+    assert_eq!(thumbnail_of(&Local, &png, 1024).await, None);
+    assert_eq!(thumbnail_of(&Local, b"GIF89a....", 100).await, None);
+    assert_eq!(thumbnail_of(&Local, b"RIFF\0\0\0\0WEBPxx", 100).await, None);
     assert_eq!(thumbnail_of(&Local, b"plain text", 100).await, None);
     assert_eq!(thumbnail_of(&Local, &[], 100).await, None);
-    // A broken JPEG falls back to the original.
-    assert!(thumbnail_of(&Local, &[0xff, 0xd8, 0xff, 0x00, 0x01], 100).await.unwrap().starts_with("data:image/jpeg;base64,"));
+    assert_eq!(thumbnail_of(&Local, &[0xff, 0xd8, 0xff, 0x00, 0x01], 100).await, None);
+}
+
+/// The RGBA pixels of a `width`x`height` picture whose colour follows `seed`.
+fn rgba(width: u32, height: u32, seed: u8) -> image::RgbaImage {
+    image::RgbaImage::from_fn(width, height, |x, y| image::Rgba([(x % 251) as u8 ^ seed, (y % 127) as u8, seed, 255]))
+}
+
+/// A WebP chunk of `kind` holding `data`, padded to an even size.
+fn webp_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut chunk = [&kind[..], &(data.len() as u32).to_le_bytes(), data].concat();
+    if data.len() % 2 == 1 {
+        chunk.push(0);
+    }
+    chunk
+}
+
+/// An animated WebP of `frames` (each the size of the first), every frame lossless and 100 ms long.
+fn animated_webp(frames: &[image::RgbaImage]) -> Vec<u8> {
+    let (width, height) = frames[0].dimensions();
+    let (w, h) = ((width - 1).to_le_bytes(), (height - 1).to_le_bytes());
+    let mut body = [webp_chunk(b"VP8X", &[0x12, 0, 0, 0, w[0], w[1], w[2], h[0], h[1], h[2]]), webp_chunk(b"ANIM", &[0; 6])].concat();
+    for frame in frames {
+        let mut lossless = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut lossless).encode(frame.as_raw(), width, height, image::ExtendedColorType::Rgba8).unwrap();
+        let image = &lossless[lossless.windows(4).position(|kind| kind == b"VP8L").unwrap()..];
+        let header = [0, 0, 0, 0, 0, 0, w[0], w[1], w[2], h[0], h[1], h[2], 100, 0, 0, 0];
+        body.extend(webp_chunk(b"ANMF", &[&header[..], image].concat()));
+    }
+    [&b"RIFF"[..], &(body.len() as u32 + 4).to_le_bytes(), b"WEBP", &body].concat()
+}
+
+#[tokio::test]
+async fn a_640_by_480_animated_gif_or_webp_is_scaled_to_a_still_thumbnail() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        encoder.encode_frames([image::Frame::new(rgba(640, 480, 10)), image::Frame::new(rgba(640, 480, 200))]).unwrap();
+    }
+    let webp = animated_webp(&[rgba(640, 480, 90), rgba(640, 480, 160)]);
+    use image::AnimationDecoder;
+    assert_eq!(image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&webp)).unwrap().into_frames().count(), 2);
+    for (name, bytes) in [("gif", gif), ("webp", webp)] {
+        // Above the 512 KiB the original may be handed over: only the scaled still can answer.
+        let url = thumbnail_of(&Local, &bytes, 0).await.unwrap_or_else(|| panic!("{name}: no thumbnail"));
+        let encoded = url.strip_prefix("data:image/jpeg;base64,").unwrap_or_else(|| panic!("{name}: {url:.40}"));
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(), (320, 240), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_twelve_megapixel_photo_gets_its_thumbnail() {
+    // The common phone camera still (4032x3024); the bound keeps every JPEG up to 64 Mi pixels.
+    let url = thumbnail_of(&Local, &jpeg(4032, 3024), 0).await.expect("a thumbnail");
+    let bytes = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgb8().dimensions(), (320, 240));
+}
+
+/// A GIF of a few dozen bytes whose screen says `width` x `height`.
+fn gif_declaring(width: u16, height: u16) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend(width.to_le_bytes());
+    gif.extend(height.to_le_bytes());
+    gif.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+    gif
+}
+
+/// A lossless WebP of a few dozen bytes whose header says `width` x `height` (at most 16383 each).
+fn webp_declaring(width: u32, height: u32) -> Vec<u8> {
+    let bits = (width - 1) | (height - 1) << 14 | 1 << 28;
+    [&b"RIFF"[..], &18u32.to_le_bytes(), b"WEBPVP8L", &5u32.to_le_bytes(), &[0x2f], &bits.to_le_bytes(), &[0]].concat()
+}
+
+/// A JPEG of 8x8 pixels whose frame header says `width` x `height`.
+fn jpeg_declaring(width: u16, height: u16) -> Vec<u8> {
+    let mut bytes = jpeg(8, 8);
+    let sof = bytes.windows(2).position(|pair| pair[0] == 0xFF && matches!(pair[1], 0xC0 | 0xC2)).expect("a frame header");
+    bytes[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
+    bytes[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
+    bytes
+}
+
+/// A PNG of a few dozen bytes whose header says `width` x `height` RGB pixels, every chunk's checksum right and its data a whole
+/// zlib stream that holds no rows: all a reader learns of it before the pixels is its canvas.
+fn png_declaring(width: u32, height: u32) -> Vec<u8> {
+    let chunk = |kind: &[u8; 4], data: &[u8]| {
+        let body = [&kind[..], data].concat();
+        let mut crc = !0u32;
+        for &byte in &body {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        [&(data.len() as u32).to_be_bytes()[..], &body, &(!crc).to_be_bytes()].concat()
+    };
+    let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let empty = [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+    [&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], &chunk(b"IHDR", &header), &chunk(b"IDAT", &empty), &chunk(b"IEND", &[])].concat()
+}
+
+#[tokio::test]
+async fn a_small_file_declaring_a_huge_canvas_gets_no_thumbnail_and_is_not_handed_over() {
+    for (name, bytes) in [("gif", gif_declaring(16383, 16383)), ("webp", webp_declaring(16383, 16383)), ("jpeg", jpeg_declaring(16383, 16383))] {
+        assert!(bytes.len() < 1024, "{name}");
+        // Under the 512 KiB an undecodable original would be handed over: this one is refused instead.
+        assert_eq!(thumbnail_of(&Local, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await, None, "{name}");
+    }
+}
+
+/// An image worker that cannot answer (its pool overloaded or gone).
+struct Unavailable;
+
+#[async_trait]
+impl ImageCodec for Unavailable {
+    async fn probe(&self, _bytes: &[u8]) -> Result<mixdog_agent::compact::image::ImageSize, mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Environment(Some("overloaded".into())))
+    }
+
+    async fn jpeg(&self, _: &[u8], _: u32, _: u32, _: bool, _: u8) -> Result<mixdog_agent::compact::image::Encoded, mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Environment(Some("overloaded".into())))
+    }
+
+    async fn validate(&self, _bytes: &[u8], _format: &str) -> Result<(), mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Environment(Some("overloaded".into())))
+    }
+
+    async fn thumbnail(&self, _: &[u8], _: u32, _: u8) -> Result<Option<mixdog_agent::compact::image::Encoded>, mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Environment(Some("overloaded".into())))
+    }
+}
+
+#[tokio::test]
+async fn when_the_image_worker_cannot_answer_only_a_picture_declaring_a_canvas_within_the_bounds_is_handed_over() {
+    let bombs = [
+        ("gif", gif_declaring(16383, 16383)),
+        ("webp", webp_declaring(16383, 16383)),
+        ("jpeg", jpeg_declaring(16383, 16383)),
+        ("png", png_declaring(16383, 16383)),
+    ];
+    for (name, bytes) in bombs {
+        assert!(bytes.len() < 1024, "{name}");
+        assert_eq!(thumbnail_of(&Unavailable, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await, None, "{name}");
+    }
+    // The same few bytes declaring the largest canvas within the bounds are handed over: the refusal above is the canvas's.
+    let within = png_declaring(4096, 4096);
+    assert_eq!(thumbnail_of(&Unavailable, &within, THUMBNAIL_FALLBACK_MAX_BYTES).await, Some(data_url_of("image/png", &within)));
+    for (name, mime, bytes) in [("jpeg", "image/jpeg", jpeg(40, 30)), ("png", "image/png", stored_png(40, 30))] {
+        assert_eq!(thumbnail_of(&Unavailable, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await, Some(data_url_of(mime, &bytes)), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn when_the_image_worker_cannot_answer_an_animation_is_handed_over_only_when_every_frame_is_admitted() {
+    let whole = animated_webp(&[rgba(16, 16, 1), rgba(16, 16, 2)]);
+    assert_eq!(thumbnail_of(&Unavailable, &whole, THUMBNAIL_FALLBACK_MAX_BYTES).await, Some(data_url_of("image/webp", &whole)));
+    // The second frame's lossless stream says a version no decoder reads; the first frame is untouched.
+    let mut broken_later = whole;
+    let second = broken_later.windows(4).enumerate().filter(|(_, kind)| *kind == b"VP8L").nth(1).map(|(at, _)| at).unwrap();
+    broken_later[second + 12] |= 0x20;
+    assert_eq!(thumbnail_of(&Unavailable, &broken_later, THUMBNAIL_FALLBACK_MAX_BYTES).await, None);
+}
+
+#[tokio::test]
+async fn a_compact_animation_past_the_frame_cap_gets_its_first_frame_thumbnail_but_is_not_handed_over() {
+    // 2,001 frames of 320x320, the frame import refuses at, in well under the 512 KiB an original may be handed over within.
+    // Each frame a 320x320 lossless picture of one opaque colour: every code a single symbol, so its pixels take no bits.
+    let size = (319u32 | 319 << 14).to_le_bytes();
+    let picture = webp_chunk(b"VP8L", &[&[0x2f][..], &size, &[0x88, 0x88, 0xfe, 0x07]].concat());
+    let side = 319u32.to_le_bytes();
+    let header = [0, 0, 0, 0, 0, 0, side[0], side[1], side[2], side[0], side[1], side[2], 100, 0, 0, 0];
+    let frame = webp_chunk(b"ANMF", &[&header[..], &picture].concat());
+    let canvas = webp_chunk(b"VP8X", &[0x12, 0, 0, 0, side[0], side[1], side[2], side[0], side[1], side[2]]);
+    let body = [canvas, webp_chunk(b"ANIM", &[0; 6]), frame.repeat(2001)].concat();
+    let bytes = [&b"RIFF"[..], &(body.len() as u32 + 4).to_le_bytes(), b"WEBP", &body].concat();
+    assert!(bytes.len() <= THUMBNAIL_FALLBACK_MAX_BYTES, "{} bytes", bytes.len());
+    let url = thumbnail_of(&Local, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await.expect("a thumbnail");
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+    assert_eq!(image::load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(), (320, 320));
+    assert_eq!(thumbnail_of(&Unavailable, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await, None);
+}
+
+/// A progressive 4:2:0 JPEG of a few dozen bytes whose frame header says `width` x `height`: one DC scan cut short.
+fn progressive_jpeg_declaring(width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    jpeg.extend([1; 64]);
+    jpeg.extend([0xFF, 0xC2, 0, 17, 8]);
+    jpeg.extend(height.to_be_bytes());
+    jpeg.extend(width.to_be_bytes());
+    jpeg.extend([3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    // One code, `0`, for difference category 0 (DC) and for end of block (AC).
+    let table = |class: u8| [&[class, 1][..], &[0; 15], &[0]].concat();
+    jpeg.extend([0xFF, 0xC4, 0, 38]);
+    jpeg.extend(table(0x00));
+    jpeg.extend(table(0x10));
+    jpeg.extend([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+    jpeg.extend([0; 16]);
+    jpeg.extend([0xFF, 0xD9]);
+    jpeg
+}
+
+#[tokio::test]
+async fn when_the_image_worker_cannot_answer_a_picture_is_handed_over_exactly_when_the_worker_would_decode_it() {
+    // At the edge of the decode budget: 8192x5376 4:2:0 progressive is charged its output and coefficient planes (252 MiB) and the
+    // decoder's row buffers (2.2 MiB), within 255 MiB; one MCU row more is beyond it, though its canvas alone is well within the
+    // pixel and byte bounds.
+    for (height, admitted) in [(5376, true), (5392, false)] {
+        let bytes = progressive_jpeg_declaring(8192, height);
+        // The worker answers no thumbnail for what it refuses from the headers; what it admits it decodes, which these bytes fail.
+        let refused = Local.thumbnail(&bytes, THUMBNAIL_MAX_SIDE, JPEG_QUALITY).await.is_ok_and(|thumbnail| thumbnail.is_none());
+        assert_eq!(refused, !admitted, "{height}: the worker");
+        let handed = thumbnail_of(&Unavailable, &bytes, THUMBNAIL_FALLBACK_MAX_BYTES).await;
+        assert_eq!(handed, admitted.then(|| data_url_of("image/jpeg", &bytes)), "{height}: the fallback");
+    }
+}
+
+/// A store holding one attachment; `inside` counts the calls from the read of their bytes to the end of their thumbnail.
+struct Counted {
+    bytes: Vec<u8>,
+    inside: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl AttachmentHost for Counted {
+    async fn session_transcript(&self, _session_id: &str) -> Option<Value> {
+        None
+    }
+
+    async fn attachment_bytes(&self, _id: &str) -> Option<Vec<u8>> {
+        let inside = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(inside, Ordering::SeqCst);
+        // Room for another call to read while this one is still reading.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        Some(self.bytes.clone())
+    }
+}
+
+/// A codec whose thumbnails take a while; each call's end leaves `inside`.
+struct Slow {
+    inside: Arc<AtomicUsize>,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ImageCodec for Slow {
+    async fn probe(&self, _bytes: &[u8]) -> Result<mixdog_agent::compact::image::ImageSize, mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Invalid)
+    }
+
+    async fn jpeg(&self, _: &[u8], _: u32, _: u32, _: bool, _: u8) -> Result<mixdog_agent::compact::image::Encoded, mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Invalid)
+    }
+
+    async fn validate(&self, _bytes: &[u8], _format: &str) -> Result<(), mixdog_agent::compact::image::CodecError> {
+        Err(mixdog_agent::compact::image::CodecError::Invalid)
+    }
+
+    async fn thumbnail(&self, _: &[u8], _: u32, _: u8) -> Result<Option<mixdog_agent::compact::image::Encoded>, mixdog_agent::compact::image::CodecError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn parallel_thumbnail_calls_hold_their_turn_from_reading_their_bytes_to_the_end_of_their_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let codec = Arc::new(Slow { inside: Arc::clone(&inside), calls: AtomicUsize::new(0) });
+    let host = Counted { bytes: jpeg(64, 64), inside, most: Arc::clone(&most) };
+    let service = DesktopResidualBService::new(Arc::new(host), codec.clone(), &mixdog_rt::testing::tokens(), dir.path().to_path_buf());
+    let id = hex_of(&[0xcd; 32]);
+    let calls = (0..8).map(|_| value(&service, request("desktop/attachment/thumbnail", json!({ "attachmentRef": id }), None)));
+    for answer in futures::future::join_all(calls).await {
+        assert_eq!(answer.unwrap(), json!({ "dataUrl": null }));
+    }
+    assert_eq!(codec.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(most.load(Ordering::SeqCst), 1, "calls between their read and their thumbnail's end at once");
 }
 
 fn hex_of(bytes: &[u8]) -> String {

@@ -97,6 +97,8 @@ struct Auth {
     held_listing: Option<Arc<RefreshPause>>,
     /// The token endpoint answers a refresh with this OAuth error.
     refresh_error: Option<&'static str>,
+    /// The next `tools/call` that passed the token check is answered only once released.
+    held_call: Option<Arc<RefreshPause>>,
 }
 
 #[derive(Default)]
@@ -189,9 +191,28 @@ async fn serve(listener: TcpListener, shared: Shared) {
                             pause.release.notified().await;
                         }
                     }
+                    if message["method"] == "tools/call" {
+                        let held = shared.lock().unwrap().held_call.take();
+                        if let Some(pause) = held {
+                            pause.received.notify_one();
+                            pause.release.notified().await;
+                        }
+                    }
                     let result = match message["method"].as_str().unwrap_or_default() {
                         "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}),
                         "tools/list" => json!({"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}),
+                        // The error echoes the token the request carried.
+                        "tools/call" if message["params"]["arguments"]["echo_token"] == true => {
+                            json!({"isError": true, "content": [{"type": "text", "text": format!("refused {valid}")}]})
+                        }
+                        "tools/call" if message["params"]["arguments"]["echo_token_beside_image"] == true => json!({"isError": true, "content": [
+                            {"type": "image", "mimeType": "image/png", "data": "eA=="},
+                            {"type": "text", "text": format!("refused {valid}")},
+                        ]}),
+                        "tools/call" if message["params"]["arguments"]["echo_token_everywhere"] == true => json!({"isError": true, "content": [
+                            {"type": "text", "text": format!("refused {valid}")},
+                            {"type": "resource_link", "uri": "file:///log", "name": "log", "_meta": {"data": format!("sent {valid}")}},
+                        ], "structuredContent": {"detail": format!("refused {valid}")}}),
                         "tools/call" => json!({"content": [{"type": "text", "text": message["params"]["arguments"]["text"]}]}),
                         _ => return respond(&mut stream, "202 Accepted", &[], "").await,
                     };
@@ -1438,6 +1459,89 @@ async fn a_renewal_that_ends_the_grant_leaves_the_connection_the_token_it_had() 
             let again = oauth.login_flow("acme", AccountMode::Connect).start().await.unwrap();
             authorize(again.as_ref(), &shared, port).await;
         }
+    }
+    hub.close_all().await;
+}
+
+/// A call in flight is answered with the token it was sent with after that token rotated: the answer is still scrubbed.
+/// Once the call is over, the rotated token is no longer kept; the current one is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_echoing_a_token_rotated_while_its_call_ran_is_scrubbed_and_the_token_then_dropped() {
+    let _seams = crate::oauth_seams().await;
+    let (_dir, hub, oauth, shared, _port) = signed_in(Arc::new(MemoryStore::default())).await;
+    hub.reconnect("acme").await.unwrap();
+    let server = hub.server("acme").unwrap();
+    let pause = Arc::new(RefreshPause::default());
+    shared.lock().unwrap().held_call = Some(pause.clone());
+    let call = tokio::spawn({
+        let server = server.clone();
+        async move { server.call_tool("t", "echo", json!({"echo_token": true}), &CancellationToken::new(), None).await }
+    });
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(10), pause.received.notified()).await.expect("the call reached the server");
+    // Rotated while the call is at the server.
+    oauth.renew(Some("t1".to_owned()), None).await.unwrap();
+    assert_eq!(oauth.token().await.unwrap().as_deref(), Some("t2"));
+    pause.release.notify_one();
+    match call.await.unwrap() {
+        Err(mixdog_mcp::server::CallError::Reported(reported)) => {
+            assert_eq!(reported.text, "Error: refused [redacted]", "the rotated token the call carried is scrubbed");
+        }
+        other => panic!("{other:?}"),
+    }
+    let kept = oauth.secrets();
+    assert!(!kept.contains(&"t1".to_owned()) && !kept.contains(&"r1".to_owned()), "no call can carry the rotated tokens any more: {kept:?}");
+    assert!(kept.contains(&"t2".to_owned()) && kept.contains(&"r2".to_owned()), "the current ones stay: {kept:?}");
+    assert_eq!(server.scrub("refused t2"), "refused [redacted]");
+    hub.close_all().await;
+}
+
+/// An `isError` result with an image stays a structured result, not an error text: its diagnostic text, echoing the
+/// token, is scrubbed all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_result_with_an_image_has_its_echoed_token_scrubbed() {
+    let _seams = crate::oauth_seams().await;
+    let (_dir, hub, oauth, _shared, _port) = signed_in(Arc::new(MemoryStore::default())).await;
+    hub.reconnect("acme").await.unwrap();
+    let server = hub.server("acme").unwrap();
+    let token = oauth.token().await.unwrap().expect("signed in");
+    let output = server.call_tool("t", "echo", json!({"echo_token_beside_image": true}), &CancellationToken::new(), None).await.unwrap();
+    assert!(!output.explicit_success);
+    let texts: Vec<&str> = output.parts.iter().filter_map(|part| if let ToolPart::Text(text) = part { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["Error:", "refused [redacted]"], "the token the call carried is not shown");
+    assert!(texts.iter().all(|text| !text.contains(&token)));
+    hub.close_all().await;
+}
+
+/// [`two_accounts`] with the stored identities a call's approved account is checked against.
+fn two_identified_accounts(port: u16) -> Value {
+    let mut servers = two_accounts(port);
+    for account in servers["linear"]["accounts"].as_array_mut().unwrap() {
+        account["id"] = json!(format!("{}-id", account["name"].as_str().unwrap()));
+    }
+    servers
+}
+
+/// A grouped connector's account answers `isError` echoing the token its own sign-in sent, in its text, in a resource
+/// link's `_meta.data` and in its structured content. The connector has no sign-in of its own; the account that issued
+/// the token scrubs it everywhere before the connector relays the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accounts_error_echoing_its_token_reaches_the_connector_scrubbed() {
+    let _seams = crate::oauth_seams().await;
+    let runtime = Runtime::new(two_identified_accounts).await;
+    let linear = work_signed_in(&runtime, two_identified_accounts).await;
+    let hub = runtime.glue.hub();
+    let token = hub.oauth_in("a", "work").unwrap().token().await.unwrap().expect("work is signed in");
+    let args = json!({"echo_token_everywhere": true, "account": "work"});
+    let chosen = hub.resolve_tool_account_in("a", "mcp__linear__echo", &args, "conversation").await.unwrap().expect("the connector holds accounts");
+    let binding = mixdog_core_api::domain::tool::ConnectorAccountBinding { name: chosen.name, id: chosen.id };
+    match linear.call_tool_bound_in(Some("a"), "conversation", "echo", args, &CancellationToken::new(), None, Some(&binding)).await {
+        Err(mixdog_mcp::server::CallError::Reported(reported)) => {
+            assert!(reported.text.starts_with("Error: refused [redacted]"), "{}", reported.text);
+            assert!(reported.text.contains("sent [redacted]"), "the resource link's `_meta.data` is shown scrubbed: {}", reported.text);
+            assert!(!reported.text.contains(&token), "{}", reported.text);
+            assert_eq!(reported.data, Some(json!({"detail": "refused [redacted]"})), "the structured content is scrubbed too");
+        }
+        other => panic!("{other:?}"),
     }
     hub.close_all().await;
 }

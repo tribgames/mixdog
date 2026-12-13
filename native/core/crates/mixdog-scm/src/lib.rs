@@ -20,7 +20,6 @@ pub mod promise_all;
 pub mod repo;
 pub(crate) mod seam;
 pub mod service;
-pub mod stage_select;
 pub mod tracked;
 pub mod worktree;
 

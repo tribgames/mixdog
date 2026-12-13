@@ -660,6 +660,9 @@ pub(crate) struct DirInner {
     /// The end of the idle period of the external (ACP) agent each unloaded thread kept, by thread: the thread's next load
     /// takes it over, and a later unload replaces it, so only the period it belongs to lets the process go.
     agent_idle_due: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
+    /// The holds the queue of each unloaded thread kept, by thread and entry ([`super::actor`]'s `queue_holds`): its entries are on
+    /// disk and still owed, so their holds outlive the actor and its next load takes them over.
+    queue_holds: Mutex<HashMap<ThreadId, HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>>>>,
     /// The control thread paired phones share (`SessionDirectory::remote_control`); `None` until one starts it.
     remote_control: tokio::sync::Semaphore,
     /// The thread `remote_control` holds, written only under that gate.
@@ -718,6 +721,18 @@ impl DirInner {
     /// The end of the idle period of the agent thread `id` kept while unloaded, taken over by its load.
     pub(super) fn take_agent_idle_due(&self, id: &ThreadId) -> Option<tokio::time::Instant> {
         lock(&self.agent_idle_due).remove(id)
+    }
+
+    /// Thread `id` unloaded with `holds` for entries its queue still owes: they hold on until its next load takes them.
+    pub(super) fn park_queue_holds(&self, id: &ThreadId, holds: HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>>) {
+        if !holds.is_empty() {
+            lock(&self.queue_holds).insert(id.clone(), holds);
+        }
+    }
+
+    /// The holds the queue of thread `id` kept while it was unloaded, taken over by its load.
+    pub(super) fn take_queue_holds(&self, id: &ThreadId) -> HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>> {
+        lock(&self.queue_holds).remove(id).unwrap_or_default()
     }
 
     /// Whether `at` still ends the idle period of the agent thread `id` kept while unloaded; taken out where it does.
@@ -2697,6 +2712,7 @@ impl SessionDirectory {
             journals: Default::default(),
             unloading: Default::default(),
             agent_idle_due: Default::default(),
+            queue_holds: Default::default(),
             remote_control: tokio::sync::Semaphore::new(1),
             remote_thread: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]

@@ -36,6 +36,7 @@ use super::config::PeerFailure;
 use super::config::PeerFault;
 use super::config::RelayProtocol;
 use super::config::RemoteCertificate;
+use super::config::SctpStats;
 use super::config::TRANSPORT_CHANNEL_LABEL;
 use super::config::TRANSPORT_CONTROL_CHANNEL_LABEL;
 use super::outbound::Frame;
@@ -45,13 +46,19 @@ use super::peer::PeerBudget;
 use super::peer::PeerEvent;
 use super::peer::PeerEvents;
 use super::peer::Raw;
+use crate::transport::path::PathDrain;
 
 /// What may wait to be written to one channel: the owner's own outstanding window, which it
 /// never exceeds while the peer reads or not.
 const WRITE_QUEUE_BYTES: usize = BUFFER_HIGH_BYTES;
 
+/// How often an open connection reads its selected pair's round trip: the pair's value changes only when one of the
+/// agent's consent checks is answered, and the agent sends one each 2 s (rtc-ice `DEFAULT_KEEPALIVE_INTERVAL`).
+const PAIR_RTT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// `App` is `mixdog-transport` (MXT kinds 1 and 2); `Control` is `mixdog-transport-control`
-/// (kind 3, its own SCTP stream so it never waits behind bulk traffic).
+/// (kind 3, its own SCTP stream: the association's send queue serves it beside the app stream, so a control box waits
+/// for the app message being sent, not for the bulk queued behind it; `rtc-sctp`'s `MIXDOG.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CarrierChannel {
     App,
@@ -103,6 +110,17 @@ pub enum CarrierEvent {
     Buffered {
         channel: CarrierChannel,
         buffered_amount: usize,
+    },
+    /// The selected pair's latest round trip in milliseconds (`None`: no check of it answered yet) and the SCTP
+    /// association's counters, read while the connection is open, for the owner's close line.
+    PairRtt {
+        rtt_ms: Option<f64>,
+        sctp: Option<SctpStats>,
+    },
+    /// What bulk may now leave queued on the connection ([`PathDrain::bound`] of the app channel), reported when it
+    /// changes; a `Buffered` of the app channel follows, since a bound that rose above the buffered amount fires no drain.
+    Window {
+        bulk_bound: usize,
     },
     Failed(PeerFault),
 }
@@ -177,6 +195,8 @@ struct Channels {
 enum ChannelInput {
     Event(DataChannelEvent),
     WriteFailed(String),
+    /// The writer's queue went empty: all it held is in the channel's count.
+    Emptied,
 }
 
 impl Channels {
@@ -197,6 +217,13 @@ struct Gate {
     held: Vec<(CarrierChannel, Bytes)>,
     held_bytes: usize,
     failed: bool,
+    /// When both channels opened: the drain readings' clock.
+    opened_at: Option<std::time::Instant>,
+    /// Bytes handed to the app channel's writer, and what its drain measures.
+    app_written: u64,
+    drain: PathDrain,
+    /// The last [`CarrierEvent::Window`] reported, and the app channel's drain signal.
+    bulk_bound: Option<usize>,
 }
 
 impl Gate {
@@ -242,20 +269,33 @@ async fn run(config: PeerConfig, mut commands: mpsc::UnboundedReceiver<Command>,
     let (channel_tx, mut channel_rx) = mpsc::unbounded_channel();
     let outbound = |channel: CarrierChannel, data_channel: Arc<dyn DataChannel>| {
         pump(channel, Arc::clone(&data_channel), channel_tx.clone(), budget.token());
-        let write_failed = channel_tx.clone();
-        Outbound::new("webrtc-carrier-writer", Arc::new(data_channel), WRITE_QUEUE_BYTES, move |detail| {
-            let _ = write_failed.send((channel, ChannelInput::WriteFailed(detail)));
-        })
+        let (write_failed, emptied) = (channel_tx.clone(), channel_tx.clone());
+        Outbound::new(
+            "webrtc-carrier-writer",
+            Arc::new(data_channel),
+            WRITE_QUEUE_BYTES,
+            move |detail| {
+                let _ = write_failed.send((channel, ChannelInput::WriteFailed(detail)));
+            },
+            move || {
+                let _ = emptied.send((channel, ChannelInput::Emptied));
+            },
+        )
     };
     let channels = Channels { app: outbound(CarrierChannel::App, app), control: outbound(CarrierChannel::Control, control) };
     drop(channel_tx);
 
     let mut gate = Gate::default();
+    #[cfg(test)]
+    let mut pair_rtt = mixdog_rt::time::interval(config.hooks.stats_interval.unwrap_or(PAIR_RTT_INTERVAL));
+    #[cfg(not(test))]
+    let mut pair_rtt = mixdog_rt::time::interval(PAIR_RTT_INTERVAL);
+    pair_rtt.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             raw = peer_events.recv() => {
                 let Some(raw) = raw else { break };
-                let handled = budget.step("peer event", on_peer_event(raw, &peer_events, &pc, &mut gate, &emit)).await;
+                let handled = budget.step("peer event", on_peer_event(raw, &peer_events, &channels, &pc, &mut gate, &emit)).await;
                 if let Err(fault) = handled {
                     fail(&mut gate, &emit, fault);
                 }
@@ -281,13 +321,22 @@ async fn run(config: PeerConfig, mut commands: mpsc::UnboundedReceiver<Command>,
                 let reason = if gate.certified { PeerFailure::ChannelFailed } else { PeerFailure::IceFailed };
                 fail(&mut gate, &emit, PeerFault::new(reason, "setup timed out"));
             }
+            _ = pair_rtt.tick(), if gate.opened && !gate.failed => {
+                let read = async { (peer::selected_pair_rtt_ms(pc.as_ref()).await, peer::sctp_stats(pc.as_ref()).await) };
+                if let Ok((rtt_ms, sctp)) = budget.step("pair rtt", read).await {
+                    emit(CarrierEvent::PairRtt { rtt_ms, sctp });
+                }
+                if let Err(fault) = budget.step("window", read_window(&pc, &channels, &mut gate, &emit)).await {
+                    fail(&mut gate, &emit, fault);
+                }
+            }
         }
     }
     budget.close();
     peer::close(&pc).await;
 }
 
-async fn on_peer_event(raw: Raw, peer_events: &PeerEvents, pc: &Arc<dyn PeerConnection>, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
+async fn on_peer_event(raw: Raw, peer_events: &PeerEvents, channels: &Channels, pc: &Arc<dyn PeerConnection>, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
     match peer_events.resolve(raw).await {
         None => {}
         Some(PeerEvent::Candidate { candidate, relay_protocol, url }) => {
@@ -296,7 +345,7 @@ async fn on_peer_event(raw: Raw, peer_events: &PeerEvents, pc: &Arc<dyn PeerConn
         Some(PeerEvent::Connected { remote_certificate }) => {
             emit(CarrierEvent::Connected { remote_certificate });
             gate.certified = true;
-            maybe_open(pc, gate, emit).await;
+            maybe_open(pc, channels, gate, emit).await;
         }
         Some(PeerEvent::Failed(fault)) => fail(gate, emit, fault),
     }
@@ -313,6 +362,12 @@ async fn on_channel_input(
     match input {
         ChannelInput::Event(event) => on_channel_event(channel, event, channels, pc, gate, emit).await,
         ChannelInput::WriteFailed(detail) => fail(gate, emit, PeerFault::new(PeerFailure::ChannelFailed, detail)),
+        // The owner's figure counted those bytes as the writer's, and the channel's drain signal comes only as its own count
+        // falls past the threshold: a count already below it when they joined it signals nothing.
+        ChannelInput::Emptied if gate.is_open(channel) && !gate.failed => {
+            emit(CarrierEvent::Buffered { channel, buffered_amount: channels.get(channel).buffered().await });
+        }
+        ChannelInput::Emptied => {}
     }
 }
 
@@ -352,7 +407,7 @@ fn fail(gate: &mut Gate, emit: &impl Fn(CarrierEvent), fault: PeerFault) {
     }
 }
 
-async fn maybe_open(pc: &Arc<dyn PeerConnection>, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
+async fn maybe_open(pc: &Arc<dyn PeerConnection>, channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
     if !gate.ready() {
         return;
     }
@@ -361,6 +416,9 @@ async fn maybe_open(pc: &Arc<dyn PeerConnection>, gate: &mut Gate, emit: &impl F
         Some(sctp) => sctp.max_message_size().await.ok(),
         None => None,
     };
+    // The owner admits bulk as soon as it hears `Open`: the bound comes first.
+    gate.opened_at = Some(std::time::Instant::now());
+    read_window(pc, channels, gate, emit).await;
     emit(CarrierEvent::Open { max_message_size, pair });
     gate.opened = true;
     gate.held_bytes = 0;
@@ -380,7 +438,7 @@ async fn on_channel_event(
     match event {
         DataChannelEvent::OnOpen => {
             gate.channel_open(channel);
-            maybe_open(pc, gate, emit).await;
+            maybe_open(pc, channels, gate, emit).await;
         }
         DataChannelEvent::OnMessage(message) => {
             // The carriers move binary transport messages only.
@@ -390,6 +448,10 @@ async fn on_channel_event(
             let data = message.data.freeze();
             if gate.opened {
                 emit(CarrierEvent::Message { channel, data });
+                // The phone's acks come on the control channel: what it took has drained.
+                if channel == CarrierChannel::Control {
+                    read_window(pc, channels, gate, emit).await;
+                }
             } else if gate.held_bytes + data.len() <= BUFFER_HIGH_BYTES {
                 // Before the owner checked the certificate: held, at most the high-water mark
                 // (beyond it the records are lost and the receiver repairs them).
@@ -400,6 +462,7 @@ async fn on_channel_event(
         DataChannelEvent::OnBufferedAmountLow => {
             let buffered_amount = channels.get(channel).buffered().await;
             emit(CarrierEvent::Buffered { channel, buffered_amount });
+            read_window(pc, channels, gate, emit).await;
         }
         DataChannelEvent::OnClose => fail(gate, emit, PeerFault::new(PeerFailure::ChannelFailed, format!("{} channel closed", channel.name()))),
         DataChannelEvent::OnError => fail(gate, emit, PeerFault::new(PeerFailure::ChannelFailed, format!("{} channel error", channel.name()))),
@@ -419,14 +482,47 @@ async fn on_command(command: Command, channels: &Channels, pc: &Arc<dyn PeerConn
             }
         }
         Command::Candidate(candidate) => peer::add_candidate(pc.as_ref(), candidate).await,
-        Command::Send(items) => send(items, channels, gate, emit).await,
+        Command::Send(items) => {
+            send(items, channels, gate, emit).await;
+            read_window(pc, channels, gate, emit).await;
+        }
         Command::Sample => {
             for channel in [CarrierChannel::App, CarrierChannel::Control] {
                 let buffered_amount = channels.get(channel).buffered().await;
                 emit(CarrierEvent::Buffered { channel, buffered_amount });
             }
+            read_window(pc, channels, gate, emit).await;
         }
     }
+}
+
+/// Takes one reading of the app channel's drain ([`PathDrain`]): the bytes the phone acknowledged and the association's
+/// smoothed round trip. When the bound it gives bulk changed, moves the app channel's drain signal to it and reports it;
+/// reports the app channel's buffered amount now either way.
+async fn read_window(pc: &Arc<dyn PeerConnection>, channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
+    let Some(epoch) = gate.opened_at.filter(|_| !gate.failed) else { return };
+    let now_ms = epoch.elapsed().as_secs_f64() * 1_000.0;
+    // Reading the association's state takes its lock, which every write and ack also takes.
+    if !gate.drain.due(now_ms) {
+        return;
+    }
+    let srtt_ms = peer::sctp_stats(pc.as_ref()).await.map(|sctp| sctp.srtt_ms as f64).filter(|srtt| *srtt > 0.0);
+    note_window(channels, gate, emit, now_ms, srtt_ms).await;
+}
+
+async fn note_window(channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent), now_ms: f64, srtt_ms: Option<f64>) {
+    let mut buffered_amount = channels.app.buffered().await;
+    gate.drain.note(now_ms, gate.app_written.saturating_sub(buffered_amount as u64), srtt_ms);
+    let bulk_bound = gate.drain.bound(now_ms);
+    if gate.bulk_bound != Some(bulk_bound) {
+        gate.bulk_bound = Some(bulk_bound);
+        channels.app.set_low_threshold(bulk_bound).await;
+        emit(CarrierEvent::Window { bulk_bound });
+        // The drain signal fires only as the channel's count crosses the bound it has: a release between the reading above
+        // and the move crossed neither bound, so the amount is read again once the new one is in place.
+        buffered_amount = channels.app.buffered().await;
+    }
+    emit(CarrierEvent::Buffered { channel: CarrierChannel::App, buffered_amount });
 }
 
 async fn send(items: Vec<CarrierItem>, channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
@@ -441,9 +537,12 @@ async fn send(items: Vec<CarrierItem>, channels: &Channels, gate: &mut Gate, emi
             continue;
         }
         // Queued for the channel's writer task; a full queue means the peer is not reading.
+        let len = item.data.len();
         let payload = Frame::Binary(BytesMut::from(item.data.as_ref()));
         if channels.get(item.channel).push(payload).is_err() {
             fail(gate, emit, PeerFault::new(PeerFailure::ChannelFailed, format!("{} send queue overflow", item.channel.name())));
+        } else if item.channel == CarrierChannel::App {
+            gate.app_written += len as u64;
         }
     }
     for (channel, bytes) in sent {
@@ -462,7 +561,7 @@ mod tests {
 
     fn stalled_channels(cap: usize) -> Channels {
         mixdog_rt::testing::tokens();
-        let outbound = || Outbound::new("test-writer", Arc::new(Stalled), cap, |_| {});
+        let outbound = || Outbound::new("test-writer", Arc::new(Stalled), cap, |_| {}, || {});
         Channels { app: outbound(), control: outbound() }
     }
 
@@ -507,5 +606,50 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].reason, PeerFailure::ChannelFailed);
         assert_eq!(failures[0].detail.as_deref(), Some("control send queue overflow"));
+    }
+
+    /// A channel whose SCTP releases bytes while its drain signal is being moved: the release lands before the new
+    /// threshold does, so neither the old threshold nor the new one is crossed by it.
+    struct ReleasingWhileMoved {
+        pending: std::sync::atomic::AtomicUsize,
+        released_to: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::outbound::Outlet for ReleasingWhileMoved {
+        async fn put(&self, _frame: Frame) -> Result<(), String> {
+            std::future::pending().await
+        }
+
+        async fn pending(&self) -> usize {
+            self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        async fn set_low_threshold(&self, _bytes: usize) {
+            self.pending.store(self.released_to, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_the_drain_signal_moves_the_owner_hears_the_amount_left_once_it_moved() {
+        mixdog_rt::testing::tokens();
+        let outbound = |pending: usize, released_to: usize| {
+            let outlet = ReleasingWhileMoved { pending: pending.into(), released_to };
+            Outbound::new("test-writer", Arc::new(outlet), 1_000, |_| {}, || {})
+        };
+        // Old threshold 32 KiB, 100 KiB sampled, 48 KiB left as the threshold moves to the 64 KiB floor: no later release
+        // crosses 64 KiB downwards, so the figure the owner hears now is the last it gets.
+        let channels = Channels { app: outbound(100 * 1024, 48 * 1024), control: outbound(0, 0) };
+        let mut gate = Gate { app_open: true, control_open: true, app_written: 1 << 20, bulk_bound: Some(32 * 1024), ..Gate::default() };
+        let events = RefCell::new(Vec::new());
+        let emit = |event: CarrierEvent| events.borrow_mut().push(event);
+        note_window(&channels, &mut gate, &emit, 0.0, None).await;
+        let events = events.into_inner();
+        assert!(matches!(events.first(), Some(CarrierEvent::Window { bulk_bound }) if *bulk_bound == crate::transport::path::DRAIN_FLOOR_BYTES), "{events:?}");
+        let last = events.iter().rev().find_map(|event| match event {
+            CarrierEvent::Buffered { channel: CarrierChannel::App, buffered_amount } => Some(*buffered_amount),
+            _ => None,
+        });
+        assert_eq!(last, Some(48 * 1024), "{events:?}");
     }
 }

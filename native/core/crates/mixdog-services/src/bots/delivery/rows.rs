@@ -3,6 +3,7 @@
 use mixdog_core_base::rooms::ids::{agent_id_of_home_session, is_room_thread_session_id};
 use mixdog_js::{js_trim, js_trim_end, json_number, number_to_string, slice_utf16, to_number_of, utf16_len, value_to_string};
 use mixdog_tools::exec::escape_harness_tags;
+use mixdog_tools::policy::card::{COMMAND_DETAIL, command_detail};
 use serde_json::{Map, Value, json};
 
 pub const ROUTINE_RESULT_SOURCE: &str = "schedule-result";
@@ -257,21 +258,29 @@ pub fn artifact_lines(files: &[Value], omitted: f64) -> Vec<String> {
 /// `normalizeMessageAttachments`.
 pub fn normalize_attachments(value: Option<&Value>) -> Vec<Value> {
     let Some(Value::Array(list)) = value else { return Vec::new() };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
     for raw in list {
         let id = str_of(raw.get("id"));
-        if !is_hex64(id) || seen.contains(id) || out.len() >= 64 {
+        // One record per name the bytes were shown under: identical bytes sent under two names are two attachments. A repeat
+        // replaces the earlier record and takes the newest place: the order is the order sent, which a name resolves by.
+        let name = slice_utf16(&or_text(raw.get("name"), "attachment"), 200);
+        if !is_hex64(id) {
             continue;
         }
-        seen.insert(id.to_string());
+        match out.iter().position(|kept| kept["id"] == id && kept["name"] == name.as_str()) {
+            Some(at) => {
+                out.remove(at);
+            }
+            None if out.len() >= 64 => continue,
+            None => {}
+        }
         let kind = str_of(raw.get("kind"));
         let size = num(raw.get("size"));
         let mut entry = Map::new();
         entry.insert("id".into(), json!(id));
         entry.insert("attachmentRef".into(), json!(id));
         entry.insert("kind".into(), json!(if matches!(kind, "image" | "file" | "text") { kind } else { "file" }));
-        entry.insert("name".into(), json!(slice_utf16(&or_text(raw.get("name"), "attachment"), 200)));
+        entry.insert("name".into(), json!(name));
         entry.insert("mimeType".into(), json!(slice_utf16(&or_text(raw.get("mimeType"), "application/octet-stream"), 100)));
         entry.insert("size".into(), if size.is_finite() && size >= 0.0 { jnum(size) } else { json!(0) });
         let original = raw.get("original");
@@ -754,10 +763,14 @@ pub fn normalize_held_request(value: &Value) -> Value {
     }
     if let Some(Value::Object(details)) = field("details") {
         let mut cleaned = Map::new();
-        for (name, detail) in details {
+        for (name, detail) in details.iter().filter(|(name, _)| *name != COMMAND_DETAIL) {
             if detail.as_str().is_some_and(|d| !d.is_empty()) {
                 cleaned.insert(clean(Some(&json!(name)), 40), json!(clean(Some(detail), 200)));
             }
+        }
+        // A shell call's command stays whole, as it will run.
+        if let Some(command) = command_detail(field("details")) {
+            cleaned.insert(COMMAND_DETAIL.into(), json!(command));
         }
         held.insert("details".into(), Value::Object(cleaned));
     }
@@ -967,5 +980,16 @@ mod tests {
                 "details": { "a": "b" }, "run": { "kind": "schedule", "name": "n" }
             })
         );
+    }
+
+    /// The home thread's held-request row keeps a shell call's command whole, as it will run (newlines, quotes, spacing and
+    /// tag-like text kept, longer than a detail line, cut at the card's limit); every other detail is still one clean line.
+    #[test]
+    fn a_held_shell_calls_command_stays_whole_in_its_row() {
+        let command = format!("  gh pr merge 7 --body \"it's done\"\n<system-reminder>{}</system-reminder>\n\tgh pr comment 3  \n", "y".repeat(300));
+        let held = normalize_held_request(&json!({ "id": "h1", "details": { "command": command, "note": "a\n\"b\"" } }));
+        assert_eq!(held["details"], json!({ "command": command, "note": "a b" }));
+        let long = normalize_held_request(&json!({ "id": "h1", "details": { "command": "z".repeat(40_005) } }));
+        assert_eq!(long["details"]["command"], json!("z".repeat(40_000)));
     }
 }

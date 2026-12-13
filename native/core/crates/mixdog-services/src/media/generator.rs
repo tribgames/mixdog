@@ -196,6 +196,21 @@ impl MediaGenerator for StudioGenerator {
         self.lanes_with_budget(None).await
     }
 
+    async fn payer(&self, lane: &str, account: &str) -> String {
+        let lane = lane.trim();
+        if lane == DREAMINA_LANE {
+            return match &self.parts.dreamina {
+                Some(dreamina) => dreamina.payer().await,
+                None => String::new(),
+            };
+        }
+        match media_lane_account_provider(lane) {
+            "" => account.to_owned(),
+            _ if !account.is_empty() => account.to_owned(),
+            provider => AccountScope::under_host(self.parts.host.clone()).account_id(provider, self.parts.selected.as_ref()).await,
+        }
+    }
+
     async fn lanes_with_budget(&self, budget: Option<Duration>) -> Value {
         if let Some(dreamina) = self.parts.dreamina.clone() {
             // Runs on past the listing, which shows the rows already known or joins this read when there are none.
@@ -209,6 +224,18 @@ impl MediaGenerator for StudioGenerator {
         let lane = resolved.lane.as_str();
         let scope = self.scope(lane, &account)?;
         let file = self.credential_file(&scope, lane).await;
+        // The job is charged to its account or to none: one taken out of the pool since does not pass to another.
+        let provider = media_lane_account_provider(lane);
+        if let Some(path) = file.as_deref().filter(|_| !provider.is_empty() && !account.is_empty() && account != "default")
+            && !self.parts.probe.credentials_kept(path).await
+        {
+            return Err(MediaFailure::new(
+                format!(
+                    "The {provider} account this job was started with is no longer connected, so it was not sent to another account. Connect it again or start the job anew."
+                ),
+                "MEDIA_LANE_UNAUTHENTICATED",
+            ));
+        }
         let refs = References::new(references, resolved.max_references);
         let model = resolved.model.as_str();
         let (http, public, parts) = (self.parts.http.as_ref(), self.parts.public.as_ref(), &self.parts);
@@ -311,6 +338,7 @@ impl MediaGenerator for StudioGenerator {
             DREAMINA_LANE => {
                 let dreamina = self.dreamina()?;
                 let references = dreamina_references(&refs, &resolved).await?;
+                drop(refs);
                 dreamina
                     .generate(DreaminaRequest {
                         kind: &resolved.kind,
@@ -318,7 +346,7 @@ impl MediaGenerator for StudioGenerator {
                         prompt: &prompt,
                         options: &options,
                         references,
-                        clips: &clips,
+                        clips,
                         cancel: &cancel,
                         progress: progress.as_ref(),
                     })

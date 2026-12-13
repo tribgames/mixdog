@@ -134,10 +134,37 @@ fn redact_lines(sensitive: &SensitiveStore, session: &str, text: &str) -> String
         .join("\n")
 }
 
+/// Rows of a conversation a queued backfill holds, counted while they live (a test's measure of what the queue holds).
+struct Rows {
+    rows: Vec<Value>,
+    #[cfg(test)]
+    held: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(test)]
+impl Drop for Rows {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.rows.len(), Ordering::SeqCst);
+    }
+}
+
+/// The conversation a backfill seeds from, as stretches of rows: a turn prepared while the backfill of an earlier turn is still
+/// queued shares the stretches the two conversations have in common, so the queue holds one copy of them.
+struct History {
+    stretches: Vec<Arc<Rows>>,
+    len: usize,
+}
+
+impl History {
+    fn rows(&self) -> impl Iterator<Item = &Value> {
+        self.stretches.iter().flat_map(|stretch| stretch.rows.iter())
+    }
+}
+
 /// What a session's writer task does next, in order.
 enum Op {
     /// `ensureSessionTranscriptWriter`'s backfill and empty-file creation over the conversation so far.
-    Ensure(Vec<Value>),
+    Ensure(Arc<History>),
     /// `appendUser` (empties the last appended assistant text).
     User(String),
     /// `appendAssistantText`.
@@ -287,8 +314,8 @@ impl Writer {
 
     fn apply(&mut self, lane: &InLane<DurabilityIo>, op: Op) {
         match op {
-            Op::Ensure(messages) => {
-                self.backfill(lane, &messages);
+            Op::Ensure(history) => {
+                self.backfill(lane, &history);
                 self.ensure_file(lane);
             }
             Op::User(text) => {
@@ -340,13 +367,13 @@ impl Writer {
 
     /// `ensureConversationBackfill`: an empty or missing file is seeded once with the
     /// conversation's user and assistant texts; a file with content is never rewritten.
-    fn backfill(&mut self, lane: &InLane<DurabilityIo>, messages: &[Value]) {
+    fn backfill(&mut self, lane: &InLane<DurabilityIo>, history: &History) {
         self.ensure_dir(lane);
         if mixdog_statefile::metadata(lane, &self.path).is_ok_and(|meta| meta.len() > 0) {
             return;
         }
         let mut lines = Vec::new();
-        for message in messages {
+        for message in history.rows() {
             let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
             if role != "user" && role != "assistant" {
                 continue;
@@ -701,6 +728,31 @@ mod tests {
         retire.await;
         assert_eq!((r.files.writers_held(), r.files.draining_held()), (0, 0));
     }
+    /// Turns prepared while the writer is held: their queued backfills hold the conversation they have in common once, not a
+    /// copy each, and the backfill that finds the file empty still seeds it with its own turn's conversation.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_backfills_hold_their_common_conversation_once() {
+        let r = rig();
+        let held = Arc::new(HeldIngest(tokio::sync::Semaphore::new(0)));
+        r.files.attach_ingest(held.clone());
+        let first = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        // The writer enters the redaction of this mark and waits there; the later turns' backfills queue behind it.
+        mark(&r.sensitive, "a1b2c3");
+        let conversation: Vec<Value> =
+            (0..110).map(|at| json!({ "role": if at % 2 == 0 { "user" } else { "assistant" }, "content": format!("row {at}") })).collect();
+        let second = r.files.turn(SESSION, &r.header, &conversation[..100]).unwrap();
+        let third = r.files.turn(SESSION, &r.header, &conversation).unwrap();
+        assert_eq!(r.files.history_rows_queued(), 110, "the queued backfills hold the conversation once");
+        held.0.add_permits(16);
+        third.flushed().await;
+        assert_eq!(
+            texts(&r.path),
+            (0..100).map(|at| format!("row {at}")).collect::<Vec<_>>(),
+            "the first backfill seeds the empty file with its own conversation, the next finds it written"
+        );
+        assert_eq!(r.files.history_rows_queued(), 0, "the applied backfills hold nothing");
+        drop((first, second));
+    }
 }
 /// The transcripts of the process's sessions.
 pub struct TranscriptFiles {
@@ -712,6 +764,9 @@ pub struct TranscriptFiles {
     writers: Mutex<Vec<WriterEntry>>,
     /// Retired or superseded writers still draining queued ops; each task removes its own entry on exit.
     draining: Arc<Mutex<HashMap<String, Vec<Draining>>>>,
+    /// The conversation rows the queued backfills hold.
+    #[cfg(test)]
+    history_held: Arc<std::sync::atomic::AtomicUsize>,
 }
 struct WriterEntry {
     id: u64,
@@ -721,12 +776,48 @@ struct WriterEntry {
     tx: mpsc::UnboundedSender<Op>,
     done: watch::Receiver<bool>,
     _marks: mixdog_services::memory::sensitive::Subscription,
+    /// The conversation of the last backfill queued, while the writer has not applied it yet.
+    queued: Arc<Mutex<std::sync::Weak<History>>>,
 }
 impl TranscriptFiles {
     /// The transcripts under `mixdog_home`'s `projects`.
     pub fn new(mixdog_home: &Path, lane: DurabilityIo, clock: Arc<dyn Clock>, sensitive: Arc<SensitiveStore>) -> Arc<Self> {
         let shared = Arc::new(Shared { projects: mixdog_home.join("projects"), lane, sensitive, ingest: std::sync::OnceLock::new(), purged: Mutex::default() });
-        Arc::new(Self { lane, clock, shared, next_id: AtomicU64::new(1), writers: Mutex::default(), draining: Arc::default() })
+        Arc::new(Self {
+            lane,
+            clock,
+            shared,
+            next_id: AtomicU64::new(1),
+            writers: Mutex::default(),
+            draining: Arc::default(),
+            #[cfg(test)]
+            history_held: Arc::default(),
+        })
+    }
+
+    fn rows(&self, rows: Vec<Value>) -> Rows {
+        #[cfg(test)]
+        self.history_held.fetch_add(rows.len(), Ordering::SeqCst);
+        Rows {
+            rows,
+            #[cfg(test)]
+            held: self.history_held.clone(),
+        }
+    }
+
+    /// `prior` as a backfill's conversation, sharing the stretches it begins with when `queued`, a backfill still queued, holds them.
+    fn history(&self, prior: &[Value], queued: Option<Arc<History>>) -> History {
+        let shared = queued.filter(|queued| queued.len <= prior.len() && queued.rows().eq(&prior[..queued.len]));
+        let (mut stretches, from) = shared.map_or((Vec::new(), 0), |shared| (shared.stretches.clone(), shared.len));
+        if prior.len() > from {
+            stretches.push(Arc::new(self.rows(prior[from..].to_vec())));
+        }
+        History { stretches, len: prior.len() }
+    }
+
+    #[cfg(test)]
+    fn history_rows_queued(&self) -> usize {
+        self.history_held.load(Ordering::SeqCst)
     }
 
     fn track_draining_locked(draining: &mut HashMap<String, Vec<Draining>>, entry: &WriterEntry) {
@@ -905,11 +996,11 @@ impl TranscriptFiles {
         let cwd = header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?;
         let cwd = super::user_cwd::node_resolve(cwd);
         let key = format!("{thread}\u{0}{cwd}");
-        let (tx, dropped_old) = {
+        let (tx, queued, dropped_old) = {
             let mut writers = lock(&self.writers);
             let found = writers.iter().position(|entry| entry.session == thread && entry.made_for == key && !entry.tx.is_closed());
             match found {
-                Some(at) => (writers[at].tx.clone(), Vec::new()),
+                Some(at) => (writers[at].tx.clone(), writers[at].queued.clone(), Vec::new()),
                 None => {
                     let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
                     *writers = kept;
@@ -944,19 +1035,33 @@ impl TranscriptFiles {
                     let marks = self.shared.sensitive.on_marked(thread, move |_| {
                         let _ = marked.send(Op::Redact(None));
                     });
-                    writers.push(WriterEntry { id, session: thread.to_owned(), made_for: key, files, tx: tx.clone(), done, _marks: marks });
+                    let queued: Arc<Mutex<std::sync::Weak<History>>> = Arc::default();
+                    writers.push(WriterEntry {
+                        id,
+                        session: thread.to_owned(),
+                        made_for: key,
+                        files,
+                        tx: tx.clone(),
+                        done,
+                        _marks: marks,
+                        queued: queued.clone(),
+                    });
                     let mut dropped = old;
                     if writers.len() > MAX_WRITERS {
                         let evicted = writers.remove(0);
                         Self::track_draining_locked(&mut draining, &evicted);
                         dropped.push(evicted);
                     }
-                    (tx, dropped)
+                    (tx, queued, dropped)
                 }
             }
         };
         drop(dropped_old);
-        let _ = tx.send(Op::Ensure(prior.to_vec()));
+        let mut last = lock(&queued);
+        let history = Arc::new(self.history(prior, last.upgrade()));
+        *last = Arc::downgrade(&history);
+        let _ = tx.send(Op::Ensure(history));
+        drop(last);
         Some(TurnTranscript(tx))
     }
 }

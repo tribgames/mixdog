@@ -1,5 +1,5 @@
-//! One allowlist for the desktop, the agent's `github` tool and the mutation classifier:
-//! which actions exist, which fields each takes, and the validation of every field. Each refusal is the
+//! The allowlist of the desktop's GitHub requests (`github/request`): which actions exist, whether
+//! each writes, which fields each takes, and the validation of every field. Each refusal is the
 //! plain `TypeError` text of Node's `validateGithubRequest` (src/runtime/github/contract.mjs:110-193), in its order.
 
 use serde_json::Map;

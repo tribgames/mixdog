@@ -21,6 +21,7 @@ use mixdog_mcp::skills::SkillRoot;
 use mixdog_mcp::skills::SkillSource;
 use mixdog_mcp::skills_watch::SkillsWatch;
 use mixdog_protocol::ThreadId;
+use mixdog_protocol::TurnId;
 use mixdog_tools::orch::skill::ArmNotice;
 use mixdog_tools::orch::skill::SkillLookup;
 use mixdog_tools::orch::skill::SkillPort;
@@ -73,7 +74,7 @@ impl UserInvocations for Invoked {
         Ok(self.0.lock().unwrap().iter().filter(|(of, _)| of == thread).map(|(_, name)| name.clone()).collect())
     }
 
-    async fn record(&self, thread: &ThreadId, name: &str) -> Result<(), PortError> {
+    async fn record(&self, thread: &ThreadId, name: &str, _: &TurnId) -> Result<(), PortError> {
         self.0.lock().unwrap().push((thread.clone(), name.to_owned()));
         Ok(())
     }
@@ -112,7 +113,8 @@ async fn load_as(port: &CatalogSkillPort, base: &Path, name: &str, by_user: bool
 }
 
 async fn load_in(port: &CatalogSkillPort, base: &Path, thread: &str, name: &str, by_user: bool) -> SkillLookup {
-    port.load(&ThreadId::from(thread), name, &AbsPath::new(base.to_path_buf()).unwrap(), by_user).await.unwrap()
+    let turn = TurnId::from("turn_1");
+    port.load(&ThreadId::from(thread), name, &AbsPath::new(base.to_path_buf()).unwrap(), by_user.then_some(&turn)).await.unwrap()
 }
 
 /// The user's invocation is the session's record, not text: once the user invoked it, the model reloads the skill in that

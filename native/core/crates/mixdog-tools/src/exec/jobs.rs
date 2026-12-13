@@ -57,6 +57,7 @@ use super::codepage::aligned_offset;
 use super::codepage::decode_shell_bytes;
 use super::delivery::Omitted;
 use super::delivery::Piece;
+use super::delivery::collapse_line_ending_warnings;
 use super::delivery::delivery_full_chars;
 use super::delivery::edges_piece;
 use super::delivery::fit_pieces;
@@ -914,7 +915,8 @@ impl ForegroundStream<'_> {
         if self.stream.base == 0 { !mixdog_js::js_trim(&self.capture()).is_empty() } else { self.stream.has_non_whitespace }
     }
 
-    pub fn spilled_piece(&self) -> Option<Piece<'static>> {
+    /// `stderr`: the stream is delivered as stderr ([`read_range`]).
+    pub fn spilled_piece(&self, stderr: bool) -> Option<Piece<'static>> {
         let stream = self.stream;
         (stream.base > 0).then(|| {
             let mut cursor = Cursor { dropped: Some(Dropped { lines_before: 0, head: stream.first.clone() }), ..Cursor::new(stream.oem) };
@@ -922,7 +924,7 @@ impl ForegroundStream<'_> {
             if let Some(label) = label {
                 cursor.decoder.force(label);
             }
-            read_range(stream, &mut cursor, 0, stream.end(), true, label, &shown_path(self.log)).piece
+            read_range(stream, &mut cursor, 0, stream.end(), true, label, &shown_path(self.log), stderr).piece
         })
     }
 }
@@ -1529,7 +1531,7 @@ fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: &ReadOption
         cursor.decoder = ShellStreamDecoder::new(stream.oem, label);
     }
     let flush = options.terminal && read_end == size;
-    let mut range = read_range(stream, &mut cursor, start, read_end, flush, label, &path);
+    let mut range = read_range(stream, &mut cursor, start, read_end, flush, label, &path, name == "stderr");
     if !replay {
         cursor.offset = read_end;
         cursor.dropped = None;
@@ -1541,12 +1543,15 @@ fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: &ReadOption
 }
 
 /// `readRange`: `[start, end)` of `stream`, read with `cursor`. Of a range that starts before memory's `base`, the head
-/// and the newlines before `base` come from what the cursor kept as memory dropped them.
-fn read_range(stream: &Stream, cursor: &mut Cursor, start: u64, end: u64, flush: bool, label: Option<Label>, path: &str) -> Range {
+/// and the newlines before `base` come from what the cursor kept as memory dropped them. A `stderr` range shows its
+/// line-ending warnings folded, and its digest text is folded the same way.
+#[allow(clippy::too_many_arguments, reason = "One read's stream, cursor, bounds and delivery shape stay explicit.")]
+fn read_range(stream: &Stream, cursor: &mut Cursor, start: u64, end: u64, flush: bool, label: Option<Label>, path: &str, stderr: bool) -> Range {
+    let digest_text = |text: String| if stderr { collapse_line_ending_warnings(Cow::Owned(text)).into_owned() } else { text };
     let total = (end - start) as usize;
     if total <= FULL_READ_BYTES {
         let text = decode_visible(cursor, stream.slice(start, end), flush);
-        return Range { piece: text_piece(&text, path), bytes: total, lines: count_newlines(&text), text };
+        return Range { piece: text_piece(&text, path, stderr), bytes: total, lines: count_newlines(&text), text: digest_text(text) };
     }
     let head_bytes = stream.head(start, cursor.dropped.as_ref());
     let head_text = decode_visible(cursor, &head_bytes, false);
@@ -1556,7 +1561,7 @@ fn read_range(stream: &Stream, cursor: &mut Cursor, start: u64, end: u64, flush:
     cursor.fold = CarriageReturnFolder::default();
     let tail_text = decode_visible(cursor, stream.slice(tail_start, end), flush);
     let lines = stream.newlines(start, end, cursor.dropped.as_ref());
-    Range { piece: edges_piece(&head_text, &tail_text, total, lines, path), bytes: total, lines, text: tail_text }
+    Range { piece: edges_piece(&head_text, &tail_text, total, lines, path, stderr), bytes: total, lines, text: digest_text(tail_text) }
 }
 
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3}(?:\.\d+)?)\s?%").expect("static pattern"));
@@ -2027,14 +2032,14 @@ mod tests {
         }
         let (end, lines) = (stream.end(), stream.lines_before(stream.end()));
         let mut whole = Cursor::new(None);
-        let before = read_range(&stream, &mut whole, 0, end, true, Some("utf-8"), "log");
+        let before = read_range(&stream, &mut whole, 0, end, true, Some("utf-8"), "log", false);
         stream.trim_finished();
         assert_eq!(stream.bytes().len(), FINISHED_KEEP);
         assert_eq!(stream.buf.capacity(), FINISHED_KEEP);
         assert_eq!((stream.end(), stream.lines_before(end)), (end, lines));
         // The stream's own cursor never read: memory kept the head of its unread range as it dropped it.
         let mut cursor = std::mem::replace(&mut stream.cursor, Cursor::new(None));
-        let after = read_range(&stream, &mut cursor, 0, end, true, Some("utf-8"), "log");
+        let after = read_range(&stream, &mut cursor, 0, end, true, Some("utf-8"), "log", false);
         assert_eq!((after.bytes, after.lines, &after.text), (before.bytes, before.lines, &before.text));
         let budget = delivery_full_chars();
         assert_eq!(fit_pieces(&[after.piece], budget), fit_pieces(&[before.piece], budget));

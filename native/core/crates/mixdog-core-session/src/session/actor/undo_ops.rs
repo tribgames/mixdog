@@ -362,6 +362,7 @@ impl SessionActor {
                 Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Dequeue, reason: Some(DequeueReason::Cancelled), op: None, entry: None });
             self.accept_record(record, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
+        self.remove_turns_loop(&|turn| durable.affected_turns.iter().any(|taken| taken == turn));
         let mut set = serde_json::Map::new();
         set.insert(PENDING_UNDO_KEY.to_owned(), serde_json::to_value(&durable).expect("DurablePendingUndo serializes"));
         let op = durable.public.receipt.as_ref().and_then(|receipt| serde_json::to_value(receipt).ok()).and_then(|val| undo_op_ref(&durable.public.op_id, val));

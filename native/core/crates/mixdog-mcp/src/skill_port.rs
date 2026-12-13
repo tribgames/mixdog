@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_protocol::ThreadId;
+use mixdog_protocol::TurnId;
 use mixdog_tools::orch::skill::ArmNotice;
 use mixdog_tools::orch::skill::LoadedSkill;
 use mixdog_tools::orch::skill::SkillLookup;
@@ -39,12 +40,13 @@ pub trait TranscriptTexts: Send + Sync {
     async fn user_texts(&self, thread: &ThreadId) -> Result<Vec<String>, PortError>;
 }
 
-/// The session's own record of the skills its user invoked: a skill reserved for the user stays loadable by the model for
-/// the rest of a conversation whose user invoked it, through compaction and resume.
+/// The session's own record of the skills its user invoked, each with the turn it was invoked in: a skill reserved for the
+/// user stays loadable by the model for the rest of a conversation whose user invoked it, through compaction and resume,
+/// and no longer once that turn left the conversation (a clear, a rewind or an undo that took it).
 #[async_trait]
 pub trait UserInvocations: Send + Sync {
     async fn invoked(&self, thread: &ThreadId) -> Result<Vec<String>, PortError>;
-    async fn record(&self, thread: &ThreadId, name: &str) -> Result<(), PortError>;
+    async fn record(&self, thread: &ThreadId, name: &str, turn: &TurnId) -> Result<(), PortError>;
 }
 
 pub struct CatalogSkillPort {
@@ -80,18 +82,18 @@ fn source_name(source: SkillSource) -> &'static str {
 impl SkillPort for CatalogSkillPort {
     /// A skill reserved for the user loads on the model's call only once the user invoked it in this conversation, as
     /// the session recorded.
-    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath, by_user: bool) -> Result<SkillLookup, PortError> {
+    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath, by_user: Option<&TurnId>) -> Result<SkillLookup, PortError> {
         Ok(match self.catalog.load(name, cwd.as_path()).await.map_err(port_error)? {
             SkillLoad::Refused(refusal) => SkillLookup::Refused(refusal.to_string()),
             SkillLoad::NotFound => SkillLookup::NotFound,
             SkillLoad::Loaded(resource) => {
                 let user_only = self.catalog.user_only(&resource.skill);
-                if user_only && !by_user && !self.invocations.invoked(thread).await?.contains(&resource.skill.name) {
+                if user_only && by_user.is_none() && !self.invocations.invoked(thread).await?.contains(&resource.skill.name) {
                     return Ok(SkillLookup::Refused(SkillRefusal::UserOnly(name.to_owned()).to_string()));
                 }
                 let notice = self.arm.arm(thread, &resource.skill.tool_dependencies).await?;
-                if user_only && by_user {
-                    self.invocations.record(thread, &resource.skill.name).await?;
+                if let Some(turn) = by_user.filter(|_| user_only) {
+                    self.invocations.record(thread, &resource.skill.name, turn).await?;
                 }
                 SkillLookup::Loaded(LoadedSkill {
                     content: resource.body,

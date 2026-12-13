@@ -114,6 +114,39 @@ fn same_model(a: &Obj, b: &Obj) -> bool {
     clean(a.get("provider")) == clean(b.get("provider")) && clean(a.get("model")) == clean(b.get("model"))
 }
 
+const CONTEXT_KEYS: [&str; 2] = ["contextPercent", "contextTokens"];
+
+fn names_context(route: &Obj) -> bool {
+    CONTEXT_KEYS.iter().any(|key| route.contains_key(*key))
+}
+
+/// A request that names no Context window keeps `live`'s, and a live route without one stays without one
+/// (`contextTokens: null`) rather than taking the model's saved window.
+fn keep_context(live: &Obj, requested: &mut Obj) {
+    if names_context(requested) {
+        return;
+    }
+    for key in CONTEXT_KEYS {
+        if let Some(value) = live.get(key) {
+            requested.insert(key.into(), value.clone());
+        }
+    }
+    if !names_context(requested) {
+        requested.insert("contextTokens".into(), Value::Null);
+    }
+}
+
+/// The route whose model settings a write saves: one that did not name a Context window leaves the saved one.
+fn settings_route(route: &Obj, names_window: bool) -> Obj {
+    let mut route = route.clone();
+    if !names_window {
+        for key in CONTEXT_KEYS {
+            route.shift_remove(key);
+        }
+    }
+    route
+}
+
 /// What a saved route choice does to the Lead route.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LeadWrite {
@@ -201,6 +234,9 @@ impl RouteService {
         if !requested.contains_key("account") && truthy(live.get("account")) && clean(requested.get("provider")) == clean(live.get("provider")) {
             requested.insert("account".into(), live["account"].clone());
         }
+        if truthy(requested.get("model")) && same_model(&requested, live) {
+            keep_context(live, &mut requested);
+        }
         Ok(requested)
     }
 
@@ -208,7 +244,8 @@ impl RouteService {
     async fn resolve_selected_route(&self, thread: &ThreadId, next: &Obj) -> Result<(Obj, bool, Value), String> {
         let config = self.config.agent();
         let provider_explicit = !clean(next.get("provider")).is_empty();
-        let selected = self.resolve(&config, &self.complete_request(&config, &self.writer.route(thread), next)?)?;
+        let requested = self.complete_request(&config, &self.writer.route(thread), next)?;
+        let selected = self.resolve(&config, &requested)?;
         let provider = clean(selected.get("provider"));
         let model = clean(selected.get("model"));
         self.facts.ensure_ready(&config, &provider).await?;
@@ -266,6 +303,10 @@ impl RouteService {
         if let Some(tokens) = tokens.filter(|t| truthy(Some(t))) {
             fields.insert("contextTokens".into(), tokens);
         } else if explicit_clear_tokens && !at_default && !fields.contains_key("contextPercent") {
+            fields.insert("contextTokens".into(), Value::Null);
+        }
+        // A request that names a window resolving to none holds none, not the saved one, when it is resolved again.
+        if names_context(&requested) && !names_context(&fields) {
             fields.insert("contextTokens".into(), Value::Null);
         }
         Ok((fields, fast_capable, meta))
@@ -431,7 +472,8 @@ impl RouteService {
             // The shared modelSettings bucket and the main model are never written.
             self.resolve(&self.config.agent(), &selected)?
         } else {
-            let (after, lead) = self.save_route_choice(&selected, &persisted, fast_capable, lead_write, options.only_if_empty).await?;
+            let saved = settings_route(&selected, names_context(next));
+            let (after, lead) = self.save_route_choice(&saved, &persisted, fast_capable, lead_write, options.only_if_empty).await?;
             // A seed is never traded for a Lead stored after it: the task runs its own pick.
             filled = lead.as_ref().and_then(Value::as_object).filter(|_| lead_write != LeadWrite::SeedIfNone).cloned();
             // Resolved against the config as adopted: a fill the file skipped is confirmed below.
@@ -580,7 +622,7 @@ impl RouteService {
         if !session_only {
             let before = self.config.agent();
             let mut after = before.clone();
-            save_model_settings(&mut after, &live, fast_capable);
+            save_model_settings(&mut after, &settings_route(&live, false), fast_capable);
             let lead = persist_adopted_model_settings(&mut after, &live, &live, None, &|p, c| self.facts.is_known(p, c))?;
             self.config.save_agent_config(&before, &after, false).await.map_err(text)?;
             if lead.is_some() {
@@ -648,7 +690,8 @@ impl RouteService {
         if enabled && !fast_capable {
             return Err(format!("fast mode is not available for {provider}/{model}"));
         }
-        let mut request = route;
+        let mut request = route.clone();
+        keep_context(&route, &mut request);
         request.insert("fast".into(), Value::Bool(fast_capable && enabled));
         request.insert("modelParameters".into(), parameters);
         let resolved = self.resolve(&self.config.agent(), &request)?;

@@ -254,8 +254,8 @@ struct LeftTurn {
     produced: bool,
 }
 
-/// The model context as the run left it, read as [`close_cancelled`] reads it: the context its last rewrite left ([`Base`])
-/// and the turn's messages after it, each as the body it is stored as.
+/// The model context as the run left it, read as [`close_cancelled`] reads it: the context the run started from or its last
+/// rewrite left ([`Base`]) and the turn's messages after it, each as the body it is stored as.
 fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_after_input: &[(ItemId, Value)]) -> LeftTurn {
     use mixdog_agent::compact::execution_tail::MessageRows as _;
     let stored = |message: &AgentMessage| match rows.row(message) {
@@ -267,33 +267,25 @@ fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_
     let mut context: Vec<(ItemId, Value)> = base.rows.iter().map(|(iid, row)| (iid.clone(), Base::body(row))).collect();
     let input = stored(&turn[0]);
     let input_msg_id = turn[0].message_id.as_deref();
-    // The input is the turn's first message: a rewrite during the run (a replay strip on an earlier hop, or a
-    // compaction) holds it among the rows it left.
-    let at = if base.held == 0 {
-        Some(context.len())
-    } else {
-        context.iter().rposition(|(iid, row)| {
-            iid == input_item
-                || input_msg_id.is_some_and(|id| message_of(row).ok().and_then(|m| m.message_id).as_deref() == Some(id))
-                || (input_msg_id.is_none() && row == &input)
-        })
-    };
+    // The input is among the rows the run started from, and a rewrite during the run (a replay strip on an earlier hop,
+    // or a compaction) holds it among the rows it left.
+    let at = context.iter().rposition(|(iid, row)| {
+        iid == input_item
+            || input_msg_id.is_some_and(|id| message_of(row).ok().and_then(|m| m.message_id).as_deref() == Some(id))
+            || (input_msg_id.is_none() && row == &input)
+    });
     // Rows an earlier route of the turn produced (its calls, their results, its words) are the turn's work as much as the
     // run's own: the next agent takes them over as work, not as words of the input.
     let carried_work = preloaded_after_input.iter().any(|(_, row)| matches!(row.get("role").and_then(Value::as_str), Some("assistant" | "tool")));
     let produced = turn.len() > 1 || carried_work;
-    for (index, message) in turn.iter().enumerate().skip(base.held) {
-        context.push((if index == 0 { input_item.clone() } else { sink.iid_of(message) }, stored(message)));
-        if index == 0 && produced {
-            context.extend(preloaded_after_input.iter().cloned());
-        }
+    for message in turn.iter().skip(base.held) {
+        context.push((sink.iid_of(message), stored(message)));
     }
     let len = context.len();
     match at {
         Some(at) if !produced && at + 1 == len => {
             context.truncate(at);
-            let carried = if base.held == 0 { preloaded_after_input.to_vec() } else { Vec::new() };
-            LeftTurn { ahead: context, input, taken_over: Vec::new(), committed_after_input: carried, produced: false }
+            LeftTurn { ahead: context, input, taken_over: Vec::new(), committed_after_input: Vec::new(), produced: false }
         }
         Some(at)
             if !produced
@@ -386,6 +378,8 @@ struct LoopState {
     committed_after_input: Vec<(ItemId, Value)>,
     carried_guards: Option<Arc<dyn TurnGuards>>,
     switch_notice: Option<(String, Option<mixdog_agent::env::NoticePayload>)>,
+    /// The Stop-hook continuations the turn already made on an earlier route.
+    stop_continuations: u32,
 }
 
 enum NextPhase {
@@ -705,6 +699,7 @@ async fn prepare_drive(
                     committed_after_input: Vec::new(),
                     already_carried: false,
                     compaction_guard: compaction_guard.clone(),
+                    stop_continuations: 0,
                 }))
             } else {
                 return Err(failed("the selected route requires an outside agent host", Value::Null));
@@ -726,6 +721,7 @@ async fn prepare_drive(
             committed_after_input: Vec::new(),
             carried_guards: None,
             switch_notice: None,
+            stop_continuations: 0,
         })),
         Ok(super::PreflightTurn::Continue) => {
             let mut agent_refusal = None;
@@ -780,6 +776,7 @@ async fn prepare_drive(
                         committed_after_input: Vec::new(),
                         already_carried: false,
                         compaction_guard: compaction_guard.clone(),
+                        stop_continuations: 0,
                     }))
                 } else {
                     NextPhase::Loop(Box::new(LoopState {
@@ -798,6 +795,7 @@ async fn prepare_drive(
                         committed_after_input: Vec::new(),
                         carried_guards: None,
                         switch_notice: None,
+                        stop_continuations: 0,
                     }))
                 }
             } else {
@@ -817,6 +815,7 @@ async fn prepare_drive(
                     committed_after_input: Vec::new(),
                     carried_guards: None,
                     switch_notice: None,
+                    stop_continuations: 0,
                 }))
             }
         }
@@ -937,6 +936,7 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                     committed_after_input: state.committed_after_input,
                     already_carried: true,
                     compaction_guard: ctx.compaction_guard.clone(),
+                    stop_continuations: state.stop_continuations,
                 })))
             } else {
                 flush_buffered_switches(switch_bus.as_ref(), &closing).await;
@@ -974,6 +974,7 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                 committed_after_input: state.committed_after_input,
                 carried_guards: Some(state.guards),
                 switch_notice: notice,
+                stop_continuations: state.stop_continuations,
             })))
         }
     }
@@ -1034,6 +1035,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         committed_after_input,
         carried_guards,
         mut switch_notice,
+        stop_continuations,
     } = state;
     let quiet_changes = progress.subscribe();
     let watched = progress.subscribe();
@@ -1222,9 +1224,10 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     );
     // The system messages are the header's prompt fields, in Node's order and tiers (WP-PROMPT).
     let mut messages = system_messages(&header);
-    // The context before the input row with the item each message is, for the rewrite a cancelled turn ends with: each
-    // message as its stored row (shared with the message), read back into the message only if the turn is cancelled, so
-    // the turn holds no second copy of the conversation. The sink keeps it, and a rewrite of the context replaces it.
+    // The context the run starts from with the item each message is, for the rewrite a cancelled turn ends with: the stored
+    // rows, the input and the rows the turn committed after it on an earlier route (its work included), each message as
+    // its stored row (shared with the message), read back into the message only if the turn is cancelled, so the turn
+    // holds no second copy of the conversation. The sink keeps it, and a rewrite of the context replaces it.
     let mut history: Vec<(ItemId, HistoryRow)> = Vec::new();
     let mut leading = true;
     for (iid, body) in stored_ids.into_iter().zip(prior) {
@@ -1248,11 +1251,15 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         rows.record_stored(&message);
         messages.push(message);
     }
-    sink.restart(history);
     let input_text = input.text();
     if let Some(id) = &input.message_id {
         lock(&sink.iids).insert(id.clone(), input_item.clone());
     }
+    let input_row = match &input_body {
+        Value::Object(map) => HistoryRow::Stored(Arc::new(mixdog_agent::message::StoredRow::new(map.clone()))),
+        _ => HistoryRow::Message(Box::new(input.clone())),
+    };
+    history.push((input_item.clone(), input_row));
     rows.record(&input, input_body);
     sink.seed(&input);
     messages.push(input);
@@ -1266,11 +1273,13 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
             }
         };
         if let Some(id) = &message.message_id {
-            lock(&sink.iids).insert(id.clone(), iid);
+            lock(&sink.iids).insert(id.clone(), iid.clone());
         }
         rows.record_stored(&message);
+        history.push((iid, HistoryRow::held(&message)));
         messages.push(message);
     }
+    sink.restart(history);
 
     let progress_pub = Arc::new(ProgressPublisher::new(progress.clone(), clock.clone()));
     progress_pub.ask_start();
@@ -1378,9 +1387,12 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     asked.store(true, Ordering::SeqCst);
     // Node's `_api_call_with_interrupt` spans `agentLoop`: an abort inside reads "during call".
     progress_pub.model_loop(true);
-    let result =
-        run_agent_boxed(Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry).with_compaction_guard(compaction_guard.clone()))
-            .await;
+    let result = run_agent_boxed(
+        Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry)
+            .with_compaction_guard(compaction_guard.clone())
+            .with_stop_continuations(stop_continuations),
+    )
+    .await;
     progress_pub.model_loop(false);
     // `releaseWebSearchUsage?.()` after `askSession`.
     drop(hears_search);
@@ -1580,6 +1592,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
                     committed_after_input: left.committed_after_input,
                     already_carried: true,
                     compaction_guard: compaction_guard.clone(),
+                    stop_continuations: failure.stop_continuations,
                 })));
             }
             // The turn's terminal error: a provider timeout or stall that ended it (a retry the turn recovered from never

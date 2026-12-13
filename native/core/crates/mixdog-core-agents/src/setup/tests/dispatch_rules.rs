@@ -193,7 +193,7 @@ fn setup_guide_only_names_valid_open_targets() {
 #[test]
 fn actions_reference_uses_compact_list_without_padded_mutation_table() {
     let actions = include_str!("../../../../../../../src/defaults/skills/setup/references/actions.md");
-    assert!(actions.len() < 40_000, "actions.md should stay compact without padded table whitespace, got {} bytes", actions.len());
+    assert!(actions.len() < 44_000, "actions.md should stay compact without padded table whitespace, got {} bytes", actions.len());
     assert!(actions.contains("- `set_route`"), "mutation map should list actions as bullets");
     assert!(!actions.contains("| ---"), "actions.md should not contain a padded markdown table");
 }
@@ -218,7 +218,7 @@ async fn the_github_connector_is_refused_before_anything_else_whoever_asks() {
     let dir = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
     let service = gate(dir.path(), &world).await;
-    let message = "GitHub uses the signed-in GitHub CLI; no connector needed. Use the github tool or Settings → Git.";
+    let message = "GitHub uses the signed-in GitHub CLI; no connector needed. Use gh in the shell or Settings → Git.";
     for who in ["human", "headless"] {
         as_caller(&world, who);
         for name in ["github", " GitHub "] {

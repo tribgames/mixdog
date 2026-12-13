@@ -7,6 +7,6 @@
 - Wait only when a result determines whether or how to make a call, the
   calls would interfere, or a rule requires one to finish first. Issue
   the other ready calls together.
-- Combine compatible `read`, `grep`, `glob`, `git` and `code_graph` targets
+- Combine compatible `read`, `grep`, `glob` and `code_graph` targets
   in one array call. When options, scope or schema limits require separate
   calls, issue those calls in the same response.

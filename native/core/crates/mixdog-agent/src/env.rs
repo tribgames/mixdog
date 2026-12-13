@@ -461,6 +461,14 @@ pub enum RunEvent {
         provisional: bool,
         replaces: Option<String>,
     },
+    /// What the row of a call whose provisional start was observed (`id`: that start's `call.id`) shows of its streaming
+    /// arguments: its subject fields read so far, bounded and redacted (`tool_args_preview.rs`), raised only when that
+    /// changed. Display only: execution, history and requests read the completed call (`ToolCallObserved` with
+    /// `provisional: false`).
+    ToolCallArgsPreview {
+        id: String,
+        preview: serde_json::Value,
+    },
     /// `onToolPhaseStarted` / `onToolPhaseCompleted` (`tool-phase.mjs:54`, `:95`): the batch's calls run once the
     /// assistant message that carries them is committed, and are all settled.
     ToolPhase(ToolPhase),
@@ -496,7 +504,7 @@ pub struct ToolBatch {
 pub struct ToolBatchCall {
     pub tool_call_id: String,
     pub tool_name: String,
-    /// For the tools that take several targets in one call (read, grep, glob, git, code_graph): the length of each array
+    /// For the tools that take several targets in one call (read, grep, glob, code_graph): the length of each array
     /// input the call gave, in the tool's field order; `None` for every other tool.
     pub array_lengths: Option<Vec<(String, usize)>>,
 }
@@ -1192,6 +1200,9 @@ pub trait ResultReuse: Send + Sync {
     /// Compaction replaced the transcript, so the tool results it held are no longer in context: a new read epoch
     /// (`resetReadStateAfterCompaction`).
     fn after_compaction(&self) {}
+    /// The results of `calls`, calls of model response `response`, reach the model as offload previews: what they showed
+    /// is not in context whole.
+    fn results_cut(&self, _response: u64, _calls: &[String]) {}
 }
 
 /// What a successful react call hit.

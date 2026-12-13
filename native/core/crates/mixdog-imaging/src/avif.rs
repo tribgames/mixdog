@@ -17,9 +17,12 @@
 
 use std::ffi::c_int;
 use std::ffi::c_uint;
+use std::ffi::c_void;
 use std::io::Cursor;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use ravif::AlphaColorMode;
 use ravif::BitDepth;
@@ -28,10 +31,16 @@ use ravif::Img;
 use ravif::RGB8;
 use ravif::RGBA8;
 
+use rav1d::Dav1dResult;
 use rav1d::include::dav1d::data::Dav1dData;
 use rav1d::include::dav1d::dav1d::Dav1dContext;
 use rav1d::include::dav1d::dav1d::Dav1dSettings;
+use rav1d::include::dav1d::headers::DAV1D_PIXEL_LAYOUT_I400;
+use rav1d::include::dav1d::headers::DAV1D_PIXEL_LAYOUT_I420;
+use rav1d::include::dav1d::headers::DAV1D_PIXEL_LAYOUT_I444;
 use rav1d::include::dav1d::headers::Dav1dSequenceHeader;
+use rav1d::include::dav1d::picture::DAV1D_PICTURE_ALIGNMENT;
+use rav1d::include::dav1d::picture::Dav1dPicAllocator;
 use rav1d::include::dav1d::picture::Dav1dPicture;
 use rav1d::src::lib::dav1d_close;
 use rav1d::src::lib::dav1d_data_create;
@@ -39,8 +48,10 @@ use rav1d::src::lib::dav1d_data_unref;
 use rav1d::src::lib::dav1d_default_settings;
 use rav1d::src::lib::dav1d_get_picture;
 use rav1d::src::lib::dav1d_open;
+use rav1d::src::lib::dav1d_parse_sequence_header;
 use rav1d::src::lib::dav1d_picture_unref;
 use rav1d::src::lib::dav1d_send_data;
+use rav1d::src::send_sync_non_null::SendSyncNonNull;
 
 use crate::color;
 use crate::decode::Raster;
@@ -102,11 +113,94 @@ impl Drop for Data {
     }
 }
 
-/// An open decoder.
-struct Decoder(Option<Dav1dContext>);
+/// The pictures one decoder may allocate: none larger than the frame its item's sequence header declares, and no more bytes in all
+/// (whatever is released) than `left`. A picture beyond either is refused, and the decode fails with it.
+struct PictureGate {
+    width: c_int,
+    height: c_int,
+    left: AtomicU64,
+}
+
+/// `DAV1D_ERR(ENOMEM)`: what dav1d's own picture allocator answers when it cannot allocate.
+const REFUSED: Dav1dResult = Dav1dResult(-12);
+
+/// dav1d's picture layout (its default allocator's): rows 128-pixel aligned, `bytes` a sample, a stride that is a multiple of 1024
+/// bytes moved on by 64, the chroma planes sharing a stride, and 64 bytes to align the start; the strides and the bytes in all.
+fn picture_layout(width: u64, height: u64, wide: bool, layout: c_uint) -> ([u64; 2], u64) {
+    let (aligned_width, aligned_height) = ((width + 127) & !127, (height + 127) & !127);
+    let mut luma = aligned_width << u64::from(wide);
+    let mut chroma = match layout {
+        DAV1D_PIXEL_LAYOUT_I400 => 0,
+        DAV1D_PIXEL_LAYOUT_I444 => luma,
+        _ => luma >> 1,
+    };
+    if luma % 1024 == 0 {
+        luma += DAV1D_PICTURE_ALIGNMENT as u64;
+    }
+    if chroma != 0 && chroma % 1024 == 0 {
+        chroma += DAV1D_PICTURE_ALIGNMENT as u64;
+    }
+    let chroma_rows = if layout == DAV1D_PIXEL_LAYOUT_I420 { aligned_height >> 1 } else { aligned_height };
+    ([luma, chroma], luma * aligned_height + 2 * chroma * chroma_rows + DAV1D_PICTURE_ALIGNMENT as u64)
+}
+
+/// dav1d's picture allocator held to a [`PictureGate`].
+///
+/// # Safety
+///
+/// `picture` is valid to read and write, its parameters set; `cookie` is `SendSyncNonNull::from_ref` of the decoder's gate.
+unsafe extern "C" fn gate_alloc(picture: *mut Dav1dPicture, cookie: Option<SendSyncNonNull<c_void>>) -> Dav1dResult {
+    let Some(cookie) = cookie.map(SendSyncNonNull::cast::<PictureGate>) else { return REFUSED };
+    // SAFETY: the cookie is a reference to the gate, which the decoder keeps until its context is closed.
+    let gate = unsafe { cookie.as_ref() };
+    // SAFETY: dav1d hands a picture valid to read and write.
+    let picture = unsafe { &mut *picture };
+    let (width, height) = (picture.p.w, picture.p.h);
+    if width <= 0 || height <= 0 || width > gate.width || height > gate.height {
+        return REFUSED;
+    }
+    let (strides, size) = picture_layout(width as u64, height as u64, picture.p.bpc > 8, picture.p.layout);
+    if gate.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(size)).is_err() {
+        return REFUSED;
+    }
+    // dav1d may read a picture before writing all of it: the buffer is zeroed.
+    let mut buffer = Box::new(vec![0u8; size as usize]);
+    let start = buffer.as_mut_ptr();
+    let aligned = start.align_offset(DAV1D_PICTURE_ALIGNMENT);
+    let aligned_height = ((height as u64 + 127) & !127) as usize;
+    let luma_bytes = strides[0] as usize * aligned_height;
+    let chroma_bytes = strides[1] as usize * if picture.p.layout == DAV1D_PIXEL_LAYOUT_I420 { aligned_height >> 1 } else { aligned_height };
+    // SAFETY: the buffer holds the 64 bytes alignment takes and the three planes after them.
+    let plane = |offset: usize, bytes: usize| (bytes > 0).then(|| unsafe { NonNull::new_unchecked(start.add(aligned + offset).cast::<c_void>()) });
+    picture.data = [plane(0, luma_bytes), plane(luma_bytes, chroma_bytes), plane(luma_bytes + chroma_bytes, chroma_bytes)];
+    picture.stride = [strides[0] as isize, strides[1] as isize];
+    picture.allocator_data = Some(SendSyncNonNull::from_box(buffer).cast::<c_void>());
+    Dav1dResult(0)
+}
+
+/// Releases a picture [`gate_alloc`] allocated (what it took of the gate is not given back).
+///
+/// # Safety
+///
+/// `picture` was filled by [`gate_alloc`] and is released once.
+unsafe extern "C" fn gate_release(picture: *mut Dav1dPicture, _cookie: Option<SendSyncNonNull<c_void>>) {
+    // SAFETY: dav1d hands the picture it was given by `gate_alloc`.
+    let picture = unsafe { &mut *picture };
+    if let Some(buffer) = picture.allocator_data.take() {
+        // SAFETY: `gate_alloc` stored `SendSyncNonNull::from_box` of a `Box<Vec<u8>>` here, released only now.
+        drop(unsafe { buffer.cast::<Vec<u8>>().into_box() });
+    }
+}
+
+/// An open decoder, its pictures held to `gate`.
+struct Decoder {
+    context: Option<Dav1dContext>,
+    _gate: Box<PictureGate>,
+}
 
 impl Decoder {
-    fn open() -> Result<Self, ImagingError> {
+    fn open(gate: PictureGate) -> Result<Self, ImagingError> {
+        let gate = Box::new(gate);
         let mut settings = MaybeUninit::<Dav1dSettings>::uninit();
         // SAFETY: `dav1d_default_settings` writes a whole `Dav1dSettings` into the pointed-to storage, which is
         // not null.
@@ -116,11 +210,16 @@ impl Decoder {
         settings.n_threads = 1;
         settings.max_frame_delay = 1;
         settings.all_layers = 0;
+        settings.allocator = Dav1dPicAllocator {
+            cookie: Some(SendSyncNonNull::from_ref(&*gate).cast::<c_void>()),
+            alloc_picture_callback: Some(gate_alloc),
+            release_picture_callback: Some(gate_release),
+        };
         let mut context: Option<Dav1dContext> = None;
         // SAFETY: both pointers are valid for the call: `context` is written, `settings` is read.
         let result = unsafe { dav1d_open(Some(NonNull::from(&mut context)), Some(NonNull::from(&mut settings))) };
         match (result.0, context) {
-            (0, Some(_)) => Ok(Self(context)),
+            (0, Some(_)) => Ok(Self { context, _gate: gate }),
             _ => Err(ImagingError::environment("cannot open the AV1 decoder")),
         }
     }
@@ -140,13 +239,13 @@ impl Decoder {
         for _ in 0..64 {
             if data.0.sz > 0 {
                 // SAFETY: the context is open and `data` is valid to read and write.
-                let sent = unsafe { dav1d_send_data(self.0, Some(NonNull::from(&mut data.0))) }.0;
+                let sent = unsafe { dav1d_send_data(self.context, Some(NonNull::from(&mut data.0))) }.0;
                 if sent != 0 && sent != -EAGAIN {
                     return Err(broken("Corrupt frame detected"));
                 }
             }
             // SAFETY: the context is open and the picture storage is valid to write.
-            let got = unsafe { dav1d_get_picture(self.0, Some(NonNull::from(&mut picture.0))) }.0;
+            let got = unsafe { dav1d_get_picture(self.context, Some(NonNull::from(&mut picture.0))) }.0;
             if got == 0 {
                 return Ok(picture);
             }
@@ -160,8 +259,8 @@ impl Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        // SAFETY: the context came from `dav1d_open` and is closed exactly once, here.
-        unsafe { dav1d_close(Some(NonNull::from(&mut self.0))) };
+        // SAFETY: the context came from `dav1d_open` and is closed exactly once, here, before its gate is let go.
+        unsafe { dav1d_close(Some(NonNull::from(&mut self.context))) };
     }
 }
 
@@ -210,7 +309,9 @@ struct Frame {
     full_range: bool,
 }
 
-fn frame_of(picture: &Picture) -> Result<Frame, ImagingError> {
+/// The size, depth and layout of a decoded picture, refused unless they are the ones `item` declares (a second sequence header
+/// may not change what was charged).
+fn shape_of(picture: &Picture, item: &Item) -> Result<(usize, usize, u32), ImagingError> {
     let (width, height) = (usize::try_from(picture.0.p.w).unwrap_or(0), usize::try_from(picture.0.p.h).unwrap_or(0));
     if width == 0 || height == 0 {
         return Err(broken("the image has no size"));
@@ -219,6 +320,14 @@ fn frame_of(picture: &Picture) -> Result<Frame, ImagingError> {
     if !(8..=12).contains(&depth) {
         return Err(broken("an unsupported bit depth"));
     }
+    if depth != u32::from(item.depth) || picture.0.p.layout != item.layout {
+        return Err(broken("Bitstream not supported by this decoder"));
+    }
+    Ok((width, height, depth))
+}
+
+fn frame_of(picture: &Picture, item: &Item) -> Result<Frame, ImagingError> {
+    let (width, height, depth) = shape_of(picture, item)?;
     let luma = read_plane(picture, 0, width, height)?;
     // dav1d's layouts: 0 monochrome, 1 4:2:0, 2 4:2:2, 3 4:4:4.
     let layout: c_uint = picture.0.p.layout;
@@ -337,54 +446,187 @@ pub fn is_hevc_heif(bytes: &[u8]) -> bool {
     hevc_in(&heif::read(bytes), bytes)
 }
 
-/// Decodes the primary item (and the alpha item, when there is one) of an AVIF.
-pub fn decode_avif(bytes: &[u8], pixel_limit: u64) -> Result<AvifImage, ImagingError> {
+/// What one AV1 item of the container declares in its sequence header, and how many frames its OBUs hold.
+struct Item {
+    width: u64,
+    height: u64,
+    depth: u8,
+    layout: c_uint,
+    frames: u64,
+    /// Its frames may be coded narrower than shown and upscaled (each then a coded picture beside the one shown).
+    super_res: bool,
+    /// Its shown picture may have film grain laid on it (in a picture of its own).
+    film_grain: bool,
+}
+
+impl Item {
+    /// The item `data`, read from the sequence header the decoder reads (the container parser's own reader refuses headers the
+    /// decoder takes): its frame's size and samples, and which of the pictures it may allocate per frame the stream can use.
+    fn of(data: &[u8]) -> Result<Self, ImagingError> {
+        let header = sequence_header(data).ok_or_else(|| broken("Bitstream not supported by this decoder"))?;
+        let extent = |side: c_int| u64::try_from(side).map_err(|_| broken("Bitstream not supported by this decoder"));
+        Ok(Self {
+            width: extent(header.max_width)?,
+            height: extent(header.max_height)?,
+            depth: 8 + 2 * header.hbd,
+            layout: header.layout,
+            frames: av1_frames(data),
+            super_res: header.super_res != 0,
+            film_grain: header.film_grain_present != 0,
+        })
+    }
+
+    /// What its pictures may take: for every frame the picture shown, the narrower picture it is coded in when it uses
+    /// super-resolution, and the picture film grain is laid on, each of the declared frame's size.
+    fn pictures(&self) -> u64 {
+        let per_frame = 1 + u64::from(self.super_res) + u64::from(self.film_grain);
+        picture_layout(self.width, self.height, self.depth > 8, self.layout).1.saturating_mul(self.frames.saturating_mul(per_frame))
+    }
+
+    fn gate(&self) -> PictureGate {
+        let side = |extent: u64| c_int::try_from(extent).unwrap_or(c_int::MAX);
+        PictureGate { width: side(self.width), height: side(self.height), left: AtomicU64::new(self.pictures()) }
+    }
+}
+
+/// The sequence header the decoder would decode `item` under: rav1d walks every OBU of the item and answers the last sequence
+/// header among them, or fails when there is none or an OBU is malformed.
+fn sequence_header(item: &[u8]) -> Option<Dav1dSequenceHeader> {
+    let mut header = MaybeUninit::<Dav1dSequenceHeader>::uninit();
+    // SAFETY: `header` is valid to write and `item` is a slice of `item.len()` bytes.
+    let parsed = unsafe { dav1d_parse_sequence_header(Some(NonNull::from(&mut header).cast()), NonNull::new(item.as_ptr().cast_mut()), item.len()) };
+    // SAFETY: a successful parse wrote the whole header.
+    (parsed.0 == 0).then(|| unsafe { header.assume_init() })
+}
+
+/// The bytes a pixel of an AVIF's primary picture is estimated to hold while it is decoded (v1.5.5's admission): a picture of more
+/// than the budget over this many pixels is refused.
+const AVIF_BYTES_PER_PIXEL: u64 = 12;
+
+/// The frames an AV1 item's OBUs hold: its frame, frame-header and redundant-frame-header OBUs (dav1d takes the last as a frame
+/// header when none is pending), at least one. An OBU without a size runs to the end of the item.
+fn av1_frames(item: &[u8]) -> u64 {
+    let (mut at, mut frames) = (0usize, 0u64);
+    while let Some(&header) = item.get(at) {
+        let kind = header >> 3 & 15;
+        at += 1 + usize::from(header & 4 != 0);
+        let size = if header & 2 != 0 {
+            let mut size = 0u64;
+            let mut shift = 0;
+            loop {
+                let Some(&byte) = item.get(at) else { return frames.max(1) };
+                at += 1;
+                size |= u64::from(byte & 0x7f) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 || shift >= 56 {
+                    break;
+                }
+            }
+            usize::try_from(size).unwrap_or(usize::MAX)
+        } else {
+            item.len().saturating_sub(at)
+        };
+        if matches!(kind, 3 | 6 | 7) {
+            frames += 1;
+        }
+        at = at.saturating_add(size);
+    }
+    frames.max(1)
+}
+
+/// An AVIF read as far as its pictures' sizes, nothing of them decoded yet.
+pub(crate) struct AvifPlan<'a> {
+    container: heif::Container<'a>,
+    parsed: avif_parse::AvifData,
+    primary: Item,
+    alpha: Option<Item>,
+    budget: u64,
+    /// The primary item's frame, before the container's transformations.
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) has_alpha: bool,
+}
+
+/// Reads an AVIF's container within `budget`: the boxes the container parser reserves for are held to the bytes there are and
+/// what it allocates is charged before it runs (refused beyond `budget`), and the pictures' sizes, features and frames are read
+/// from their sequence headers and OBUs. A primary picture beyond `pixel_limit`, or beyond the budget at
+/// [`AVIF_BYTES_PER_PIXEL`], is refused.
+pub(crate) fn plan_avif(bytes: &[u8], pixel_limit: u64, budget: u64) -> Result<AvifPlan<'_>, ImagingError> {
+    let parsing = crate::avif_container::parser_bytes(bytes, budget).map_err(|unfit| match unfit {
+        crate::avif_container::Unfit::Overrun => unreadable(bytes),
+        crate::avif_container::Unfit::Beyond => ImagingError::invalid(PIXEL_LIMIT),
+    });
     let container = heif::read(bytes);
     if hevc_in(&container, bytes) {
         return Err(ImagingError::invalid(HEVC_UNSUPPORTED));
     }
+    parsing?;
     let parsed = avif_parse::read_avif(&mut Cursor::new(bytes)).map_err(|_| unreadable(bytes))?;
-    let meta = parsed.primary_item_metadata().map_err(|_| broken("Bitstream not supported by this decoder"))?;
-    if u64::from(meta.max_frame_width.get()) * u64::from(meta.max_frame_height.get()) > pixel_limit {
+    let primary = Item::of(&parsed.primary_item)?;
+    if primary.width * primary.height > pixel_limit.min(budget / AVIF_BYTES_PER_PIXEL) {
         return Err(ImagingError::invalid(PIXEL_LIMIT));
     }
-    let decoder = Decoder::open()?;
-    let picture = decoder.decode(&parsed.primary_item)?;
-    let mut frame = frame_of(&picture)?;
-    // The nclx box of the container outranks the sequence header.
-    for colour in &container.colours {
-        if let Colour::Nclx { matrix, full_range } = colour {
-            frame.matrix = u32::from(*matrix);
-            frame.full_range = *full_range;
+    let alpha = parsed.alpha_item.as_deref().map(Item::of).transpose()?;
+    let side = |extent: u64| u32::try_from(extent).map_err(|_| ImagingError::invalid(PIXEL_LIMIT));
+    let (width, height) = (side(primary.width)?, side(primary.height)?);
+    Ok(AvifPlan { container, parsed, has_alpha: alpha.is_some(), primary, alpha, budget, width, height })
+}
+
+impl AvifPlan<'_> {
+    /// Decodes the primary item (and the alpha item, when there is one), each decoder's pictures held to what was charged.
+    pub(crate) fn decode(self) -> Result<AvifImage, ImagingError> {
+        let Self { container, parsed, primary, alpha, budget, .. } = self;
+        let decoder = Decoder::open(primary.gate())?;
+        let picture = decoder.decode(&parsed.primary_item)?;
+        let mut frame = frame_of(&picture, &primary)?;
+        drop((picture, decoder));
+        // The nclx box of the container outranks the sequence header.
+        for colour in &container.colours {
+            if let Colour::Nclx { matrix, full_range } = colour {
+                frame.matrix = u32::from(*matrix);
+                frame.full_range = *full_range;
+            }
         }
-    }
-    let data = rgb_of(&frame);
-    let (width, height) = (frame.width, frame.height);
-    let alpha = match &parsed.alpha_item {
-        Some(alpha_item) => {
-            let alpha_picture = decoder.decode(alpha_item)?;
-            let plane = frame_of(&alpha_picture)?;
-            let samples: Vec<u8> = (0..plane.width * plane.height).map(|index| to_8_bits(f32::from(plane.luma.samples[index]), plane.depth)).collect();
-            Some((plane.width, plane.height, samples))
+        let data = rgb_of(&frame);
+        let (width, height) = (frame.width, frame.height);
+        drop(frame);
+        let alpha = match (&parsed.alpha_item, &alpha) {
+            (Some(data), Some(item)) => {
+                let decoder = Decoder::open(item.gate())?;
+                let picture = decoder.decode(data)?;
+                let (plane_width, plane_height, depth) = shape_of(&picture, item)?;
+                let plane = read_plane(&picture, 0, plane_width, plane_height)?;
+                drop((picture, decoder));
+                let samples: Vec<u8> = plane.samples.iter().map(|&sample| to_8_bits(f32::from(sample), depth)).collect();
+                Some((plane_width, plane_height, samples))
+            }
+            _ => None,
+        };
+        let premultiplied = parsed.premultiplied_alpha;
+        drop(parsed);
+        let (width, height) = (u32::try_from(width).map_err(|_| broken("too wide"))?, u32::try_from(height).map_err(|_| broken("too tall"))?);
+        let mut raster = Raster { width, height, has_alpha: false, data };
+        for transform in &container.transforms {
+            raster = transformed(&raster, *transform);
         }
-        None => None,
-    };
-    let (width, height) = (u32::try_from(width).map_err(|_| broken("too wide"))?, u32::try_from(height).map_err(|_| broken("too tall"))?);
-    let mut raster = Raster { width, height, has_alpha: false, data };
-    for transform in &container.transforms {
-        raster = transformed(&raster, *transform);
-    }
-    if let Some(plane) = alpha {
-        raster = with_alpha_plane(&raster, plane, parsed.premultiplied_alpha);
-    }
-    // The profile is applied to the decoded (straight-alpha) picture, as libvips imports it after libheif's decode; a
-    // per-pixel conversion commutes with the transforms above.
-    for colour in &container.colours {
-        if let Colour::Icc(profile) = colour {
-            color::rgb_to_srgb(&mut raster.data, raster.has_alpha, profile);
+        if let Some(plane) = alpha {
+            raster = with_alpha_plane(&raster, plane, premultiplied);
         }
+        // The profile is applied to the decoded (straight-alpha) picture, as libvips imports it after libheif's decode; a
+        // per-pixel conversion commutes with the transforms above.
+        let converts = (raster.data.len() as u64).saturating_add(color::WORKING_BYTES + color::CONVERSION_BYTES) <= budget;
+        for colour in container.colours.iter().filter(|_| converts) {
+            if let Colour::Icc(profile) = colour {
+                color::rgb_to_srgb(&mut raster.data, raster.has_alpha, profile);
+            }
+        }
+        Ok(AvifImage { width: raster.width, height: raster.height, raster })
     }
-    Ok(AvifImage { width: raster.width, height: raster.height, raster })
+}
+
+/// Decodes the primary item (and the alpha item, when there is one) of an AVIF.
+pub fn decode_avif(bytes: &[u8], pixel_limit: u64) -> Result<AvifImage, ImagingError> {
+    plan_avif(bytes, pixel_limit, u64::MAX)?.decode()
 }
 
 /// libheif applies the properties of the primary item to the colour only: the alpha plane (an item of its own, with
@@ -496,8 +738,45 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_refuses_a_picture_beyond_the_declared_frame_or_what_is_left() {
+        let (_, size) = picture_layout(64, 32, false, DAV1D_PIXEL_LAYOUT_I420);
+        let gate = PictureGate { width: 64, height: 32, left: AtomicU64::new(size * 2) };
+        let cookie = Some(SendSyncNonNull::from_ref(&gate).cast::<c_void>());
+        let ask = |width: c_int, height: c_int| {
+            let mut picture = Dav1dPicture::default();
+            picture.p.w = width;
+            picture.p.h = height;
+            picture.p.bpc = 8;
+            picture.p.layout = DAV1D_PIXEL_LAYOUT_I420;
+            // SAFETY: the picture is valid to read and write and the cookie is the gate's.
+            let answer = unsafe { gate_alloc(&mut picture, cookie) };
+            if answer.0 == 0 {
+                assert!(picture.data.iter().all(Option::is_some) && picture.data[0].unwrap().as_ptr().align_offset(64) == 0);
+                // SAFETY: the picture was filled by `gate_alloc` and is released once.
+                unsafe { gate_release(&mut picture, cookie) };
+            }
+            answer.0
+        };
+        // Wider or taller than declared: refused, nothing taken.
+        assert_eq!((ask(65, 32), ask(64, 33)), (REFUSED.0, REFUSED.0));
+        // Two pictures of the declared frame fit; a third is beyond what is left, though both were released.
+        assert_eq!((ask(64, 32), ask(16, 16)), (0, 0));
+        assert_eq!(ask(64, 32), REFUSED.0);
+    }
+
+    #[test]
+    fn the_frames_of_an_item_are_counted_from_its_obus() {
+        // A sequence header, then a frame OBU and a frame header, each with a size; a redundant frame header without one ends it.
+        let sized = |kind: u8, body: &[u8]| [&[kind << 3 | 2, body.len() as u8][..], body].concat();
+        let item = [sized(1, &[0; 3]), sized(6, &[0; 5]), sized(3, &[0; 2]), vec![7 << 3, 9, 9]].concat();
+        assert_eq!(av1_frames(&item), 3);
+        assert_eq!(av1_frames(&sized(1, &[0; 3])), 1);
+    }
+
+    #[test]
     fn a_written_avif_carries_no_transformations() {
-        let container = heif::read(&encode_avif(&gradient(16, 16, false)).unwrap());
+        let file = encode_avif(&gradient(16, 16, false)).unwrap();
+        let container = heif::read(&file);
         assert_eq!(container.item_type, Some(*b"av01"));
         assert!(container.transforms.is_empty());
     }

@@ -1,3 +1,4 @@
+mod bridge_flow;
 mod capture_ownership;
 mod client_guards;
 mod common;
@@ -16,9 +17,12 @@ mod relay_interop;
 mod remote_modules;
 mod signal_tables;
 mod terminal_output_droppable;
+mod transport_attachments;
+mod transport_binary_records;
 mod transport_coordinator;
 mod transport_media;
 mod transport_recovery;
+mod transport_resume;
 mod transport_session;
 mod web_push_kat;
 mod wire_contracts;

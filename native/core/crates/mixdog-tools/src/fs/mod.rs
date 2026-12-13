@@ -52,8 +52,10 @@ pub use read_state::Persistence;
 pub use read_state::ReadState;
 pub use read_state::SnapshotMeta;
 pub use read_state::SnapshotPersist;
+pub use view::GREP_INLINE_MAX;
 pub use view::PREVIEW_HEAD;
 pub use view::PREVIEW_TAIL;
+pub use view::RESULT_INLINE_MAX;
 pub use view::is_view_header;
 
 /// `err.message` of a failed atomic write of `target` (the step that failed, as Node words it).

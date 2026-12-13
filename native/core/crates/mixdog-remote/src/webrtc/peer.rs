@@ -16,6 +16,7 @@ use mixdog_rt::Scoped;
 use rtc::ice::mdns::MulticastDnsMode;
 use rtc::peer_connection::configuration::RTCOfferOptions;
 use rtc::peer_connection::transport::RTCIceServerTransportProtocol;
+use rtc::statistics::stats::ice_candidate_pair::RTCIceCandidatePairStats;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use webrtc::peer_connection::MediaEngine;
@@ -45,6 +46,7 @@ use super::config::PeerFailure;
 use super::config::PeerFault;
 use super::config::RelayProtocol;
 use super::config::RemoteCertificate;
+use super::config::SctpStats;
 use super::config::TransportProtocol;
 
 /// Longest one step of a connection may take: the pong timeout of the keepalive schedule
@@ -212,13 +214,34 @@ pub(crate) async fn remote_certificate(pc: &dyn PeerConnection) -> Option<Remote
     }
 }
 
+/// The selected candidate pair's entry of a report.
+fn selected_entry(report: &RTCStatsReport) -> Option<&RTCIceCandidatePairStats> {
+    let transport = report.transport()?;
+    match report.get(&transport.selected_candidate_pair_id)? {
+        RTCStatsReportEntry::IceCandidatePair(pair) => Some(pair),
+        _ => None,
+    }
+}
+
+/// The selected pair's latest round trip in milliseconds: `None` before a check of it was answered.
+pub(crate) async fn selected_pair_rtt_ms(pc: &dyn PeerConnection) -> Option<f64> {
+    selected_entry(&report(pc).await).and_then(round_trip_ms)
+}
+
+/// The SCTP association's counters and congestion state: `None` before the association exists.
+pub(crate) async fn sctp_stats(pc: &dyn PeerConnection) -> Option<SctpStats> {
+    let (stats, congestion) = pc.sctp().await?.association_stats().await.ok()??;
+    Some(SctpStats::read(stats, congestion))
+}
+
+fn round_trip_ms(pair: &RTCIceCandidatePairStats) -> Option<f64> {
+    (pair.current_round_trip_time > 0.0).then_some(pair.current_round_trip_time * 1_000.0)
+}
+
 /// The selected candidate pair, only when both candidate types are known.
 pub(crate) async fn selected_pair(pc: &dyn PeerConnection) -> Option<CandidatePair> {
     let report = report(pc).await;
-    let transport = report.transport()?;
-    let RTCStatsReportEntry::IceCandidatePair(pair) = report.get(&transport.selected_candidate_pair_id)? else {
-        return None;
-    };
+    let pair = selected_entry(&report)?;
     let candidate_type = |t: RTCIceCandidateType| match t {
         RTCIceCandidateType::Host => Some(CandidateType::Host),
         RTCIceCandidateType::Srflx => Some(CandidateType::Srflx),
@@ -257,7 +280,7 @@ pub(crate) async fn selected_pair(pc: &dyn PeerConnection) -> Option<CandidatePa
         } else {
             None
         },
-        current_round_trip_time_ms: (pair.current_round_trip_time > 0.0).then_some(pair.current_round_trip_time * 1_000.0),
+        current_round_trip_time_ms: round_trip_ms(pair),
         available_outgoing_bitrate: (pair.available_outgoing_bitrate > 0.0).then_some(pair.available_outgoing_bitrate),
     })
 }

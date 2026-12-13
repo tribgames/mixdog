@@ -215,10 +215,14 @@ impl SessionActor {
         self.transcript_rewritten = true;
         self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
         let note = self.history_reset(HistoryResetReason::Rewind, previous);
+        // The rewind and the loop the stopped turn opened, which leaves with that turn, are one unit.
+        self.outbox.begin_unit(false);
         self.accept_record(record, Class::Normal, Display::None, vec![note], Vec::new());
         if let Some(reset) = self.provider_state_change(None) {
             self.accept_record(reset, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
+        self.remove_turns_loop(&|turn| taken.contains(turn));
+        self.outbox.end_unit();
         self.reshow_owner_opens(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
     }
 

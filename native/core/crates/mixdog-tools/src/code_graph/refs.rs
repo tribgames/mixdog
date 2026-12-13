@@ -195,18 +195,19 @@ struct Entry {
     line_text: String,
 }
 
-/// The innermost symbol named by a call's `in_symbol` that covers its line.
-fn call_enclosing(node: &Node, call: &CallInfo) -> Option<usize> {
-    if call.in_symbol.is_empty() {
-        return None;
-    }
+/// Declarations weighed as the possible encloser of a call or as a root of a queried type, across every query of the
+/// process.
+#[cfg(test)]
+pub(super) static CONTAINMENT_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The innermost of `candidates`, the declarations named by a call's `in_symbol` in declaration order, that covers `line`.
+fn innermost_covering(node: &Node, candidates: impl IntoIterator<Item = usize>, line: u32) -> Option<usize> {
     let mut innermost: Option<usize> = None;
-    for (i, s) in node.symbols.iter().enumerate() {
-        if s.name == call.in_symbol
-            && s.start_line <= call.line
-            && s.end_line >= call.line
-            && innermost.is_none_or(|b| s.start_line > node.symbols.get(b).start_line)
-        {
+    for i in candidates {
+        #[cfg(test)]
+        CONTAINMENT_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let s = node.symbols.get(i);
+        if s.start_line <= line && s.end_line >= line && innermost.is_none_or(|b| s.start_line > node.symbols.get(b).start_line) {
             innermost = Some(i);
         }
     }
@@ -214,7 +215,8 @@ fn call_enclosing(node: &Node, call: &CallInfo) -> Option<usize> {
 }
 
 fn call_caller_path(graph: &Graph, node: &Node, parents: &OnceCell<Vec<Option<usize>>>, call: &CallInfo) -> String {
-    match call_enclosing(node, call) {
+    let named = node.symbols.iter().enumerate().filter(|(_, s)| s.name == call.in_symbol).map(|(i, _)| i);
+    match (!call.in_symbol.is_empty()).then(|| innermost_covering(node, named, call.line)).flatten() {
         Some(i) => display_path(graph, node, parents.get_or_init(|| parent_index(&node.symbols)), i),
         None => call.in_symbol.clone(),
     }
@@ -1232,18 +1234,34 @@ pub(super) fn format_transitive_callers(graph: &Graph, root: &str, opts: Transit
 /// by a name it shares with another declaration.
 fn callee_sites(graph: &Graph, node: &Node, symbol: &str, decl_line: u32) -> Option<Vec<CallInfo>> {
     let calls = node.calls()?;
-    let named = || node.symbols.iter().enumerate().filter(|(_, s)| s.name == symbol);
-    let Some(decl) = named().find(|(_, s)| s.start_line == decl_line).or_else(|| named().next()).map(|(i, _)| i) else {
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, s) in node.symbols.iter().enumerate() {
+        by_name.entry(s.name).or_default().push(i);
+    }
+    let named = by_name.get(symbol).map_or(&[][..], Vec::as_slice);
+    let Some(decl) = named.iter().copied().find(|&i| node.symbols.get(i).start_line == decl_line).or_else(|| named.first().copied()) else {
         return Some(Vec::new());
     };
+    let enclosing = |call: &CallInfo| match by_name.get(call.in_symbol.as_str()) {
+        Some(candidates) if !call.in_symbol.is_empty() => innermost_covering(node, candidates.iter().copied(), call.line),
+        _ => None,
+    };
     if !CONTAINER_KINDS.contains(&node.symbols.get(decl).kind) {
-        return Some(calls.iter().filter(|c| call_enclosing(node, c) == Some(decl)).cloned().collect());
+        return Some(calls.iter().filter(|c| c.in_symbol == symbol && enclosing(c) == Some(decl)).cloned().collect());
     }
     let parents = parent_index(&node.symbols);
-    let mut roots = impl_members(graph, node, &parents, decl);
-    roots.push(decl);
-    let inside = |i: usize| roots.contains(&i) || ancestors(&parents, i).iter().any(|a| roots.contains(a));
-    Some(calls.iter().filter(|c| call_enclosing(node, c).is_some_and(inside)).cloned().collect())
+    let mut is_root = vec![false; node.symbols.len()];
+    for i in impl_members(graph, node, &parents, decl).into_iter().chain(std::iter::once(decl)) {
+        is_root[i] = true;
+    }
+    let root = |i: &usize| {
+        #[cfg(test)]
+        CONTAINMENT_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        is_root[*i]
+    };
+    let inside: Vec<bool> = (0..node.symbols.len()).map(|i| root(&i) || ancestors(&parents, i).iter().any(root)).collect();
+    let inside_names: HashSet<&str> = by_name.iter().filter(|(_, ids)| ids.iter().any(|&i| inside[i])).map(|(name, _)| *name).collect();
+    Some(calls.iter().filter(|c| inside_names.contains(c.in_symbol.as_str()) && enclosing(c).is_some_and(|i| inside[i])).cloned().collect())
 }
 
 /// `decl_line` is where the declaration the query resolved to starts: a file may hold other declarations of the same name

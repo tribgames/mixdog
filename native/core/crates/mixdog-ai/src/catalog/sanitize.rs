@@ -398,10 +398,10 @@ mod tests {
 }
 
 /// `_applyAutoStaleness`: family supersession and the absolute age cut, by
-/// models.dev release dates. `kept` holds indexes into `rows`.
-fn apply_auto_staleness(rows: &[ModelRecord], kept: Vec<usize>, provider: &str, ctx: &Context<'_>) -> Vec<usize> {
-    let Some(catalog) = provider_models(ctx.models_dev, provider) else { return kept };
-    let families = staleness_families(&catalog);
+/// models.dev release dates. `kept` holds indexes into `rows`; `catalog` is the provider's models.dev rows.
+fn apply_auto_staleness(rows: &[ModelRecord], kept: Vec<usize>, catalog: Option<&serde_json::Map<String, Value>>, ctx: &Context<'_>) -> Vec<usize> {
+    let Some(catalog) = catalog else { return kept };
+    let families = staleness_families(catalog);
     let meta: Vec<Staleness<'_>> = kept
         .iter()
         .map(|&index| {
@@ -411,7 +411,7 @@ fn apply_auto_staleness(rows: &[ModelRecord], kept: Vec<usize>, provider: &str, 
         })
         .collect();
 
-    let mut dropped = superseded(rows, &meta, &newest_per_family(&catalog, &families));
+    let mut dropped = superseded(rows, &meta, &newest_per_family(catalog, &families));
     restore_emptied_families(&meta, &mut dropped);
     if ctx.stale_months > 0.0 {
         let cut = older_than_window(rows, &meta, &dropped, ctx);
@@ -501,9 +501,7 @@ fn older_than_window(rows: &[ModelRecord], meta: &[Staleness<'_>], dropped: &BTr
 /// `_applyCodingUnfit`: hosted providers only. A catalog row that does not
 /// call tools, or emits no text, is dropped; without a catalog row the id
 /// fallback applies.
-fn apply_coding_unfit(rows: &[ModelRecord], kept: Vec<usize>, provider: &str, ctx: &Context<'_>) -> Vec<usize> {
-    let catalog = provider_models(ctx.models_dev, provider);
-    let catalog = catalog.as_ref();
+fn apply_coding_unfit(rows: &[ModelRecord], kept: Vec<usize>, catalog: Option<&serde_json::Map<String, Value>>) -> Vec<usize> {
     kept.into_iter()
         .filter(|&i| {
             let id = &rows[i].id;
@@ -552,8 +550,10 @@ pub fn sanitize_model_list(rows: Vec<ModelRecord>, provider: &str, ctx: &Context
         kept.push(index);
     }
 
-    let fresh = apply_auto_staleness(&rows, kept, &provider, ctx);
-    let coding_fit = apply_coding_unfit(&rows, fresh, &provider, ctx);
+    // Both passes read the provider's rows, decompressed once for the two.
+    let catalog = provider_models(ctx.models_dev, &provider);
+    let fresh = apply_auto_staleness(&rows, kept, catalog.as_ref(), ctx);
+    let coding_fit = apply_coding_unfit(&rows, fresh, catalog.as_ref());
     let winners = collapse_dated_snapshots(&rows, &coding_fit);
     let keep: BTreeSet<usize> = coding_fit.into_iter().filter(|i| winners.contains(i)).collect();
     rows.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, row)| row).collect()

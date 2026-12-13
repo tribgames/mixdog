@@ -68,7 +68,7 @@ pub fn production_http() -> Result<Arc<dyn HttpSend>, CatalogError> {
 pub async fn build_catalog(tokens: &LaneTokens, data_dir: &Path, sources: Vec<ModelSource>, http: Arc<dyn HttpSend>) -> Result<CatalogHost, CatalogError> {
     let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
     let initial = read_snapshot(tokens, data_dir.join("catalogs").join("snapshot.json")).await;
-    let service = Arc::new(CatalogService::composed(initial, sources, http, data_dir.to_path_buf(), io).await);
+    let service = Arc::new(CatalogService::composed(initial, sources, http, data_dir.to_path_buf(), io, tokens.cpu_bulk).await);
     // Armed by the boot (`WarmupSchedulers::schedule_model_catalog_warmup`, `boot/session.mjs:124`).
     let warmup = CatalogWarmup::new(Arc::new(MetadataRefresh(service.clone())));
     Ok(CatalogHost { service, warmup })
@@ -346,7 +346,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tokens = mixdog_rt::testing::tokens();
         let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-        let service = Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http, dir.path().to_path_buf(), io).await);
+        let service = Arc::new(CatalogService::composed(CatalogSnapshot::default(), Vec::new(), http, dir.path().to_path_buf(), io, tokens.cpu_bulk).await);
         let warmup = CatalogWarmup::new(Arc::new(MetadataRefresh(service.clone())));
         (dir, service, warmup)
     }

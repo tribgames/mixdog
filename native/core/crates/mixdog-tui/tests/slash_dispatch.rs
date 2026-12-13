@@ -211,6 +211,14 @@ fn session_commands_report_their_outcomes() {
         (json!({"changed": false}), "nothing to compact"),
         (Value::Null, "Compact failed."),
         (json!({"error": "x"}), "Compact failed: x"),
+        (
+            json!({"error": "Compact failed on OpenAI OAuth gpt-5-mini: Provider is rate-limited (retry in 90s)."}),
+            "Compact failed on OpenAI OAuth gpt-5-mini: Provider is rate-limited (retry in 90s).",
+        ),
+        (
+            json!({"error": "Compact failed on OpenAI OAuth gpt-5-mini: The request exceeds the size limit."}),
+            "Compact failed on OpenAI OAuth gpt-5-mini: The request exceeds the size limit.",
+        ),
     ] {
         fake.script("compact", Ok(reply));
         let before = fake.log.len();

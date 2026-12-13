@@ -49,6 +49,7 @@ mod tests {
                 "image.probe",
                 "image.resize",
                 "image.still",
+                "image.thumbnail",
                 "image.validate",
                 "media.legacyOffice",
                 "media.officeText",

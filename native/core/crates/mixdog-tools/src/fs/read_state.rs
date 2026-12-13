@@ -1283,6 +1283,12 @@ impl ReadState {
         &self.views
     }
 
+    /// A result answering a call of model response `response` reached session `scope` cut short, as an offload preview:
+    /// the rows that response's results showed are not rows `edit` takes line numbers from.
+    pub fn withhold_results(&self, scope: &str, response: u64, calls: &[String]) {
+        self.views.withhold(scope, response, calls);
+    }
+
     /// The line-edit setting: on, `read` and `edit` results name their view and `edit` takes line ranges of one.
     pub fn set_line_edits(&self, on: bool) {
         self.views.set_enabled(on);

@@ -532,6 +532,12 @@ impl SessionActor {
                 if only_unused { "cold-release" } else { "quiet" },
             );
             self.unload_stopped = Some(stopped);
+            // The entries the queue still owes are on disk and run once the thread is loaded again: the loops their holds keep
+            // stay open until then. A deleted thread owes them no more.
+            if !self.deleting && !self.tombstoned {
+                self.keep_queue_holds();
+                directory.park_queue_holds(&self.id, std::mem::take(&mut self.queue_holds));
+            }
             // The session's warm chain outlives it: from here each warm reads the request it repeats from what is stored.
             self.deps.warm.unloaded(&self.id);
             self.deps.deletion.release_unloaded_runtime(self.id.as_str());
