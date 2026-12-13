@@ -327,10 +327,31 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
   });
   assert.equal(plan.noTestsMode, 'fail');
   assert.equal(plan.parallelPasses.length, 4);
+  // Every process running at once counts against the cores: the partitions and the test-group pass beside them.
+  assert.equal(plan.groupPass.concurrent, true);
+  const concurrent = [...plan.parallelPasses, plan.groupPass];
   assert.equal(
-    plan.parallelPasses.reduce((sum, pass) => sum + pass.testThreads, 0),
+    concurrent.reduce((sum, pass) => sum + pass.testThreads, 0),
     20
   );
+  for (const pass of concurrent) {
+    assert.equal(pass.extra[pass.extra.indexOf('--test-threads') + 1], String(pass.testThreads), pass.label);
+  }
+  // One core has no second share: the test-group pass runs after the partition instead of beside it.
+  const oneCore = buildParallelPlan({
+    scope: ['--profile', 'ci', '-E', 'all()'],
+    extra: [],
+    junitPath: 'junit.xml',
+    configText: NEXTEST_TOML,
+    parallelPartitions: 4,
+    totalCores: 1,
+  });
+  assert.deepEqual(
+    oneCore.parallelPasses.map((pass) => pass.testThreads),
+    [1]
+  );
+  assert.equal(oneCore.groupPass.concurrent, false);
+  assert.equal(oneCore.groupPass.testThreads, 1);
   assert.deepEqual(
     plan.parallelPasses.map((pass) => pass.partition),
     ['slice:1/4', 'slice:2/4', 'slice:3/4', 'slice:4/4']

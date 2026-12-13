@@ -30,6 +30,9 @@ export const CORE_INPUTS = [
   /^\.github\/scripts\/wait-for-artifact\.sh$/,
   /^scripts\/ci\//,
   /^scripts\/rust-core\//,
+  // core-lint's notice check (scripts/rust-crates-notice.mjs --check) reads these with the lockfile and the crates.
+  /^scripts\/rust-crates-notice\.mjs$/,
+  /^LICENSES\/(rust-crates-NOTICE|MIT)\.txt$/,
   // core-real's suites and the effort judge's request fixture (mixdog-services effort_judge/host_tests.rs).
   /^benchmarks\/token-lang\//,
   /^benchmarks\/terminal-bench-2\.1\/harness\//,

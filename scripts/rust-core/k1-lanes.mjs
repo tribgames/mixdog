@@ -10,6 +10,7 @@
 // plain cargo.
 import { dirname, relative as relativePath, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownTestFeatureArgs } from './lib/own-test-features.mjs';
 import { runTree } from './lib/process-tree.mjs';
 
 // On Windows cargo may be a .cmd shim (a wrapper that queues builds), which only a shell resolves.
@@ -94,10 +95,14 @@ export const LANES = {
   },
 };
 
-/** One cargo run of `lane` for one libtest filter (cargo takes a single filter per run). */
+/** One cargo run of `lane` for one libtest filter (cargo takes a single filter per run), with the package's own test features. */
 export function commandOf(lane, runner = 'cargo test', filter = null) {
   const [program, ...head] = runner.split(' ');
-  return { program, args: [...head, '-p', LANES[lane].pkg, '--locked', ...(filter ? [filter] : [])] };
+  const { pkg } = LANES[lane];
+  return {
+    program,
+    args: [...head, '-p', pkg, ...ownTestFeatureArgs(CORE, pkg), '--locked', ...(filter ? [filter] : [])],
+  };
 }
 
 // A cargo run (a compile included) that has not finished by now is stuck, not slow: it is ended with everything it started.
@@ -150,6 +155,18 @@ export function testsOfList(listStdout, ignoredStdout, srcPath) {
     .filter((name) => !ignored.has(name))
     .map((name) => ({ name, srcPath }));
 }
+
+/** The preflight build of a lane's package: its test binaries, with the package's own test features. */
+export const preflightArgs = (pkg) => [
+  'test',
+  '-p',
+  pkg,
+  ...ownTestFeatureArgs(CORE, pkg),
+  '--locked',
+  '--no-run',
+  '--message-format=json',
+];
+
 /**
  * The tests one lane filter selects that the run will run, each with the test binary (its source path) that holds it.
  * cargo runs a filter that matches nothing and reports success, and libtest skips an ignored test it matched, so a lane
@@ -160,10 +177,7 @@ export function testsOfList(listStdout, ignoredStdout, srcPath) {
  */
 export async function selectedTests(lane, filter = null, { pkg = LANES[lane].pkg, ...options } = {}) {
   const label = `lane ${lane} (filter ${filter ?? '(all)'}, preflight listing)`;
-  const build = await runChild('cargo', ['test', '-p', pkg, '--locked', '--no-run', '--message-format=json'], {
-    label: `${label} build`,
-    ...options,
-  });
+  const build = await runChild('cargo', preflightArgs(pkg), { label: `${label} build`, ...options });
   if (build.status !== 0)
     throw new Error(`cargo test --no-run failed for lane ${lane} (filter ${filter ?? '(all)'})\n${build.stderr}`);
   const selected = [];

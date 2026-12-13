@@ -29,13 +29,16 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');
-  await writeFile(join(root, 'scripts', 'check-machine-paths.mjs'), '');
+  await writeFile(join(root, 'scripts', 'check-machine-paths.mjs'), 'if (process.env.STUB_PRECHECK_FAIL) process.exit(1);\n');
   // Stand-in for scripts/test.mjs: `--list` prints one file of the selected
   // lane in the real runner's `<lane> <file>` form, so every lane gets a
   // shard; running a shard passes without running anything. With
   // STUB_EVENTS set, a shard leaves a file there naming its lane and how many
   // prerequisite runs (`prep-*` files) it saw; the lane named by
-  // STUB_COMMIT_IN commits to the checkout while it runs.
+  // STUB_COMMIT_IN commits to the checkout while it runs, and the one named by
+  // STUB_FAIL fails. With STUB_EXCLUSIVE set, the root fast lane also lists
+  // exclusive.test.mjs (which declares `@test-exclusive`); with STUB_RUNS set,
+  // a shard takes a moment and records there which files it ran, and when.
   await writeFile(
     join(root, 'scripts', 'test.mjs'),
     [
@@ -44,16 +47,26 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
       "import { join } from 'node:path';",
       "const slow = process.argv.includes('slow');",
       "const lane = `${process.cwd().endsWith('desktop') ? 'desktop' : 'root'}-${slow ? 'slow' : 'fast'}`;",
-      "if (process.argv.includes('--list')) console.log(slow ? 'slow  stub.slow.test.mjs' : 'fast  stub.test.mjs');",
-      'else {',
+      "if (process.argv.includes('--list')) {",
+      "  console.log(slow ? 'slow  stub.slow.test.mjs' : 'fast  stub.test.mjs');",
+      "  if (process.env.STUB_EXCLUSIVE && lane === 'root-fast') console.log('fast  exclusive.test.mjs');",
+      '} else {',
       '  const events = process.env.STUB_EVENTS;',
       "  const preps = events ? readdirSync(events).filter((name) => name.startsWith('prep-')).length : 0;",
       "  if (events) writeFileSync(join(events, `shard-${lane}-${process.pid}-saw-${preps}`), '');",
+      '  if (process.env.STUB_RUNS) {',
+      '    const start = Date.now();',
+      '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);',
+      "    const files = process.argv.filter((arg) => arg.endsWith('.test.mjs'));",
+      '    writeFileSync(join(process.env.STUB_RUNS, `run-${process.pid}.json`), JSON.stringify({ files, start, end: Date.now() }));',
+      '  }',
       '  if (process.env.STUB_COMMIT_IN === lane)',
       "    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'mid-run'], { cwd: process.env.STUB_ROOT });",
+      '  if (process.env.STUB_FAIL === lane) process.exit(1);',
       '}',
     ].join('\n')
   );
+  await writeFile(join(root, 'exclusive.test.mjs'), '// @test-exclusive\n');
   const noop = 'node -e 0';
   await writeFile(
     join(root, 'package.json'),
@@ -152,6 +165,11 @@ test('desktop typecheck and build:fast run concurrently as two pool units and ei
   t.after(() => rm(rendezvousDir, { recursive: true, force: true }));
   t.after(() => rm(tempRoot, { recursive: true, force: true }));
 
+  // The gate hands both commands to workers at once (with no timing history a command unit's estimate leads the
+  // queue, and four workers take all three command units first), so the only thing between their starts is process
+  // start-up (npm, a shell, node), which a loaded machine stretches without bound: the rendezvous waits for its peer
+  // with no deadline of its own. A gate that ran them one after the other would never end, and the test runner's
+  // per-test timeout reports that.
   const barrier = join(rendezvousDir, 'barrier.mjs');
   await writeFile(
     barrier,
@@ -160,11 +178,7 @@ test('desktop typecheck and build:fast run concurrently as two pool units and ei
       "import { join } from 'node:path';",
       'const [dir, self, peer] = process.argv.slice(2);',
       'writeFileSync(join(dir, self), "ready");',
-      'const deadline = Date.now() + 5_000;',
-      'while (!existsSync(join(dir, peer))) {',
-      '  if (Date.now() > deadline) { console.error(`peer ${peer} never started concurrently`); process.exit(2); }',
-      '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);',
-      '}',
+      'while (!existsSync(join(dir, peer))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);',
     ].join('\n')
   );
   const parallelRoot = await stubbedCheckout(t, {
@@ -261,5 +275,53 @@ test('a pass is recorded only for the commit that was checked out clean for the 
     const head = git(root, 'rev-parse', 'HEAD');
     assert.equal(head !== tested, commitMidRun, 'the stub commits exactly when asked to');
     assert.deepEqual(await passesOf(root), commitMidRun ? [] : [tested], run.stdout);
+  }
+});
+
+test('a failed run of a commit withdraws the pass an earlier run recorded for it', async (t) => {
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const passFile = (root) => join(root, '.git', 'mixdog-gate-passes.json');
+  const tempRoot = await privateDir(t, 'mixdog-gate-local-withdraw-');
+  const root = await stubbedCheckout(t);
+  git(root, 'init', '-q');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'base');
+  const tested = git(root, 'rev-parse', 'HEAD');
+  const passed = await runGate(root, tempRoot, ['--test-concurrency=4']);
+  assert.equal(passed.code, 0, passed.stdout);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(passFile(root), 'utf8')).passes), [tested]);
+  const failed = await runGate(root, tempRoot, ['--test-concurrency=4'], { STUB_FAIL: 'root-fast' });
+  assert.equal(failed.code, 1, failed.stdout);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(passFile(root), 'utf8')).passes), []);
+  // A run that ends before any unit (a failed pre-check) withdraws it as well.
+  assert.equal((await runGate(root, tempRoot, ['--test-concurrency=4'])).code, 0);
+  const stopped = await runGate(root, tempRoot, ['--test-concurrency=4'], { STUB_PRECHECK_FAIL: '1' });
+  assert.equal(stopped.code, 1, stopped.stdout);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(passFile(root), 'utf8')).passes), []);
+});
+
+test('an @test-exclusive file runs while no other unit of the gate runs', async (t) => {
+  const runs = await privateDir(t, 'mixdog-gate-runs-');
+  const tempRoot = await privateDir(t, 'mixdog-gate-local-exclusive-');
+  const root = await stubbedCheckout(t);
+  const run = await runGate(root, tempRoot, ['--test-concurrency=4'], { STUB_EXCLUSIVE: '1', STUB_RUNS: runs });
+  assert.equal(run.code, 0, run.stdout);
+  const recorded = await Promise.all(
+    (await readdir(runs)).map(async (name) => JSON.parse(await readFile(join(runs, name), 'utf8')))
+  );
+  const exclusive = recorded.filter((entry) => entry.files.some((file) => file.endsWith('exclusive.test.mjs')));
+  assert.equal(exclusive.length, 1, JSON.stringify(recorded));
+  assert.deepEqual(exclusive[0].files.map((file) => file.split(/[\\/]/).at(-1)), ['exclusive.test.mjs']);
+  const others = recorded.filter((entry) => entry !== exclusive[0]);
+  assert.equal(others.length, 4, JSON.stringify(recorded));
+  for (const other of others) {
+    assert.ok(
+      other.end <= exclusive[0].start || other.start >= exclusive[0].end,
+      `${other.files.join(', ')} ran beside the exclusive file`
+    );
   }
 });

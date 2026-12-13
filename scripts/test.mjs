@@ -67,7 +67,7 @@ output, naming each failed and flaky test by file and test name; every line of
 it carries that tag, so it survives line filtering.`;
 
 // Not all of `benchmarks`: its job directories hold thousands of run artifacts
-// (some unreadable), so only the analysis tooling that has tests is searched.
+// (some unreadable), so only the analysis and harness tooling that has tests is searched.
 const ROOTS = [
   '.',
   'src',
@@ -75,6 +75,7 @@ const ROOTS = [
   'lib',
   'deploy',
   'benchmarks/terminal-bench-2.1/analysis',
+  'benchmarks/terminal-bench-2.1/harness',
   'apps/mixdogd-npm',
   'packages',
 ];
@@ -95,7 +96,12 @@ const inExcludedDir = (path) =>
   String(path)
     .split(/[\\/]/)
     .some((segment) => EXCLUDED_DIRS.has(segment));
-const PATHS_NEEDING_BUILT_CORE = ['scripts/rust-core'];
+// core-real runs these with the built core (release-gate.yml).
+const PATHS_NEEDING_BUILT_CORE = [
+  'scripts/rust-core',
+  'benchmarks/terminal-bench-2.1/harness/anthropic_oauth_preflight_rust.test.mjs',
+  'benchmarks/terminal-bench-2.1/harness/prebake-rust.test.mjs',
+];
 const matchesPath = (file, paths) => paths.some((path) => file === path || file.startsWith(`${path}/`));
 const underExcludedPath = (file) => matchesPath(file, PATHS_NEEDING_BUILT_CORE);
 const inPackageRoots = (file) =>
@@ -381,7 +387,7 @@ function explainUnaccounted(file, reachingOtherTests, options) {
     return 'only reached by tests outside filters';
   }
   if (!inPackageRoots(file)) return 'outside this package';
-  if (underExcludedPath(file)) return 'excluded path (scripts/rust-core)';
+  if (underExcludedPath(file)) return 'excluded path (needs the built core)';
   if (matchesPath(file, options.excludePaths ?? [])) return 'excluded by --exclude-path';
   if (inExcludedDir(file)) return 'excluded directory';
   return 'no test reaches it';

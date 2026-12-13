@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,9 +11,11 @@ import {
   installersIn,
   isInstalledBy,
   parseArgs,
+  preflightArgs,
   testBinariesOf,
   testsOfList,
 } from './k1-lanes.mjs';
+import { ownTestFeaturesOf } from './lib/own-test-features.mjs';
 
 // The pure parts of the lane runner. Whether a lane filter still selects a test is decided from the compiled test list, not
 // here: scripts/ci/check-lane-filters.mjs, run by release-gate.yml `core-tests` over the archive core-build makes.
@@ -39,6 +42,66 @@ test('commands name the lane package and one filter, and the command line parses
     names: ['compact'],
   });
   assert.throws(() => parseArgs(['--nope']), /unknown option/);
+});
+
+// mixdog-core has no dev-dependency on itself: a test build of it alone needs [package.metadata.mixdog] test-features.
+const CORE_FEATURES = ownTestFeaturesOf(
+  readFileSync(fileURLToPath(new URL('../../native/core/crates/mixdog-core/Cargo.toml', import.meta.url)), 'utf8')
+)
+  .map((feature) => `mixdog-core/${feature}`)
+  .join(',');
+
+test('a lane of a crate with its own test features passes them to the run and to the preflight build', () => {
+  assert.match(CORE_FEATURES, /mixdog-core\/test-support/);
+  assert.equal(LANES['request-snapshot'].pkg, 'mixdog-core');
+  assert.deepEqual(commandOf('request-snapshot', 'cargo test', 'run_host::request_snapshot'), {
+    program: 'cargo',
+    args: ['test', '-p', 'mixdog-core', '--features', CORE_FEATURES, '--locked', 'run_host::request_snapshot'],
+  });
+  assert.deepEqual(commandOf('request-snapshot', 'cargo nextest run', 'run_host::request_snapshot'), {
+    program: 'cargo',
+    args: [
+      'nextest',
+      'run',
+      '-p',
+      'mixdog-core',
+      '--features',
+      CORE_FEATURES,
+      '--locked',
+      'run_host::request_snapshot',
+    ],
+  });
+  assert.deepEqual(preflightArgs('mixdog-core'), [
+    'test',
+    '-p',
+    'mixdog-core',
+    '--features',
+    CORE_FEATURES,
+    '--locked',
+    '--no-run',
+    '--message-format=json',
+  ]);
+  assert.deepEqual(preflightArgs('mixdog-agent'), [
+    'test',
+    '-p',
+    'mixdog-agent',
+    '--locked',
+    '--no-run',
+    '--message-format=json',
+  ]);
+});
+
+test('own test features are read from [package.metadata.mixdog] only', () => {
+  const manifest = [
+    '[features]',
+    'test-features = ["no"]',
+    '[package.metadata.mixdog]',
+    '# note',
+    'test-features = ["count-work", "test-support"]',
+    '[dev-dependencies]',
+  ].join('\r\n');
+  assert.deepEqual(ownTestFeaturesOf(manifest), ['count-work', 'test-support']);
+  assert.deepEqual(ownTestFeaturesOf('[package]\nname = "a"\n'), []);
 });
 
 test('libtest listings drop the #[ignore]d tests the run skips', () => {

@@ -11,6 +11,12 @@ After this script every crate names, in its dev-dependencies, each workspace cra
 with all of that crate's test-only features. A test build then has one feature set (the one `--workspace` always
 had), and a product build (`cargo build -p ... --bin`), which takes no dev-dependencies, the other.
 
+The crates in OWN_BY_INVOCATION have no dev-dependency on themselves: one makes Cargo build a crate's library
+before its lib test and link it in, two serial compiles of the biggest crates (mixdog-core, mixdog-core-session: lib
+~360 s, then test ~460 s). Their manifests list their own test features under [package.metadata.mixdog] test-features
+instead; cargo-gate passes them with `--features` to a test build that selects the crate, `--workspace` gets them from
+the crates above (their dev-dependencies), and the crate's lib.rs refuses a lib test build without them.
+
 The development build of `mixdogd` has that same set: mixdog-cli's feature `dev-controls` (written here) turns on, for
 every library the binary links, the features a test build gives it, and the replay controls (mixdog-cli's other
 features) are test features too. cargo-gate adds `dev-controls` to a pool slot's `mixdogd` build, so a test run and a
@@ -207,11 +213,34 @@ def umbrella(lines):
 
 ENTRY = re.compile(r'^(?P<name>[A-Za-z0-9_-]+)\s*=\s*\{(?P<body>.*)\}\s*(?P<comment>#.*)?$')
 FEATURES = re.compile(r'features\s*=\s*\[(?P<list>[^\]]*)\]')
+OWN_BY_INVOCATION = {'mixdog-core', 'mixdog-core-session'}
+OWN_TABLE = 'package.metadata.mixdog'
+
+def own_test_features(lines, features):
+    """Writes the crate's own test features under [package.metadata.mixdog] test-features (cargo-gate reads the line)."""
+    line = f'test-features = [{", ".join(chr(34) + f + chr(34) for f in features)}]'
+    start = next((i for i, l in enumerate(lines) if l.strip() == f'[{OWN_TABLE}]'), None)
+    if start is None:
+        while lines and lines[-1] == '':
+            lines.pop()
+        lines += ['', f'[{OWN_TABLE}]', '# What a test build of this crate needs on it: cargo-gate passes them with --features, lib.rs refuses a lib test', '# build without them (<build-tools>\\unify-test-features.py writes it).', line, '']
+        return [f'  + [{OWN_TABLE}] {line}']
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('[')), len(lines))
+    at = next((i for i in range(start + 1, end) if lines[i].startswith('test-features =')), None)
+    if at is not None and lines[at] == line:
+        return []
+    if at is None:
+        lines.insert(start + 1, line)
+    else:
+        lines[at] = line
+    return [f'  = [{OWN_TABLE}] {line}']
+
 changed = 0
 for name in sorted(members):
     p = packages[name]
     wanted = {f: sorted(test_features[f] if f == name else shared[f]) for f in sorted(built_for_tests(name))}
     wanted = {f: features for f, features in wanted.items() if features}
+    invocation = wanted.pop(name, []) if name in OWN_BY_INVOCATION else None
     manifest = Path(p['manifest_path'])
     lines = manifest.read_text(encoding='utf-8').split('\n')
     start = next((i for i, line in enumerate(lines) if line.strip() == '[dev-dependencies]'), None)
@@ -227,8 +256,13 @@ for name in sorted(members):
         end -= 1
     notes = []
     present = {}
+    drop = []
     for i in range(start + 1, end):
         m = ENTRY.match(lines[i])
+        if m and m['name'] == name and invocation is not None:
+            drop.append(i)
+            notes.append(f'  - {name}: its dev-dependency on itself ({OWN_TABLE} test-features instead)')
+            continue
         f = FEATURES.search(lines[i]) if m and m['name'] != name else None
         own = set(re.findall(r'"([^"]+)"', f['list'])) & OWN_ONLY if f else set()
         if own:
@@ -262,14 +296,19 @@ for name in sorted(members):
                 source = f'path = "{beside}"'
             added.append(f'{dep} = {{ {source}, features = [{quoted}] }}')
             notes.append(f'  + {dep}: {features}')
+    for i in reversed(drop):
+        del lines[i]
+        end -= 1
     if name == CLI and HAS_UMBRELLA:
         notes += umbrella(lines)
-    if not notes:
-        continue
     if added:
         # The tool's own path is machine-specific and the repository refuses those: `<build-tools>` stands for it.
         note = ['# Every workspace crate this crate\'s tests build, with its test-only features, so a test build has one feature set', '# whatever packages are selected (<build-tools>\\unify-test-features.py).']
         lines[end:end] = ([] if note[0] in lines[start:end] else note) + added
+    if invocation:
+        notes += own_test_features(lines, invocation)
+    if not notes:
+        continue
     changed += 1
     print(f'{name} ({manifest.parent.name}/Cargo.toml)')
     print('\n'.join(notes))

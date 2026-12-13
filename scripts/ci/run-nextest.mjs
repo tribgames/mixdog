@@ -525,7 +525,13 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
     return { configRel: filename, diskPath: join(junitDir, filename) };
   };
 
-  const threads = planPartitionThreads(parallelPartitions, totalCores);
+  // The test-group pass runs beside the partitions, so it takes one of the shares of the cores; with a single core
+  // there is no second share, and it runs after them instead.
+  const groupBesidePartitions = groupRunFilter !== null && parallelFilter !== null;
+  const shares = planPartitionThreads(parallelPartitions + (groupBesidePartitions ? 1 : 0), totalCores);
+  const groupConcurrent = groupBesidePartitions && shares.length > 1;
+  const groupThreads = groupConcurrent ? shares.pop() : totalCores;
+  const threads = shares;
   const parallelPasses =
     parallelFilter === null
       ? []
@@ -558,11 +564,12 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
           return {
             label: 'groups',
             partition: null,
-            testThreads: totalCores,
+            testThreads: groupThreads,
+            concurrent: groupConcurrent,
             junitPath: diskPath,
             configText: rewriteConfigJunitPath(configText, profile, configRel),
             scope: [...scopeNoFilter, '-E', groupRunFilter],
-            extra: [...extraNoNoTests, '--no-tests=pass'],
+            extra: [...extraNoNoTests, '--no-tests=pass', '--test-threads', String(groupThreads)],
           };
         })();
 
@@ -656,30 +663,35 @@ export async function runParallelPlan({
   }
 
   const tempDir = mkdtempSync(join(tmpdir(), 'mixdog-nextest-'));
-  const wave1Passes = [...plan.parallelPasses, ...(plan.groupPass ? [plan.groupPass] : [])];
-  const allPasses = [...wave1Passes, ...(plan.serialPass ? [plan.serialPass] : [])];
-  const prepared = allPasses.map((pass, index) => {
-    const cfgPath = join(tempDir, `nextest-${index}.toml`);
-    writeFileSync(cfgPath, pass.configText, 'utf8');
-    const { args: scopeNoCfg } = stripOption(pass.scope, ['--config-file']);
-    return { ...pass, scope: [...scopeNoCfg, '--config-file', cfgPath] };
-  });
+  // Each wave's passes run at once and share the cores (buildParallelPlan); a wave starts when the one before it ended.
+  const waves = [
+    [...plan.parallelPasses, ...(plan.groupPass?.concurrent ? [plan.groupPass] : [])],
+    plan.groupPass && !plan.groupPass.concurrent ? [plan.groupPass] : [],
+    plan.serialPass ? [plan.serialPass] : [],
+  ].filter((wave) => wave.length);
+  let configIndex = 0;
+  const preparedWaves = waves.map((wave) =>
+    wave.map((pass) => {
+      const cfgPath = join(tempDir, `nextest-${configIndex++}.toml`);
+      writeFileSync(cfgPath, pass.configText, 'utf8');
+      const { args: scopeNoCfg } = stripOption(pass.scope, ['--config-file']);
+      return { ...pass, scope: [...scopeNoCfg, '--config-file', cfgPath] };
+    })
+  );
 
   try {
-    for (const pass of prepared) {
+    for (const pass of preparedWaves.flat()) {
       if (existsSync(pass.junitPath)) rmSync(pass.junitPath);
     }
 
-    const wave1Prepared = prepared.slice(0, wave1Passes.length);
-    const serialPrepared = plan.serialPass ? prepared[prepared.length - 1] : null;
-
-    const parallelResults = await Promise.all(
-      wave1Prepared.map((pass) => spawnNextestPass(pass, { env, command, spawnImpl, stdoutWrite, stderrWrite }))
-    );
-    const serialResults = serialPrepared
-      ? [await spawnNextestPass(serialPrepared, { env, command, spawnImpl, stdoutWrite, stderrWrite })]
-      : [];
-    const results = [...parallelResults, ...serialResults];
+    const results = [];
+    for (const wave of preparedWaves) {
+      results.push(
+        ...(await Promise.all(
+          wave.map((pass) => spawnNextestPass(pass, { env, command, spawnImpl, stdoutWrite, stderrWrite }))
+        ))
+      );
+    }
 
     let status = 0;
     const xmlStrings = [];
@@ -744,7 +756,7 @@ export async function runParallelPlan({
 
     return { status, plan, results, mergedXml };
   } finally {
-    for (const pass of prepared) {
+    for (const pass of preparedWaves.flat()) {
       if (existsSync(pass.junitPath)) rmSync(pass.junitPath, { force: true });
     }
     rmSync(tempDir, { recursive: true, force: true });

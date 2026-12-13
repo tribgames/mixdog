@@ -247,7 +247,7 @@ jobs:
           DESKTOP_RE="^(${WORKFLOW}|apps/desktop/|apps/mobile/src/|apps/relay/lib/(feedback-attachments|media-http|relay-close-codes)\.mjs$|native/core/|packages/|src/|vendor/|LICENSES/|README\.md$|NOTICE\.md$|CHANGELOG\.md$|changelog/[^/]*\.md$|${MANIFESTS}|scripts/(prune-desktop-runtime|prune-embedding-runtime|native-binary-arch|native-tool-download|runtime-dependency-cache-key)(\.test)?\.mjs$)"
           # The Rust toolchain pin is not here: it selects the Rust core's jobs (core-select.mjs), the only ones that
           # compile. bin/ is the npm launcher; its test is in the root lane.
-          RUNTIME_RE="^(\.github/workflows/|native/|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|apps/mobile/fixtures/|${MANIFESTS})"
+          RUNTIME_RE="^(\.github/workflows/|native/|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|benchmarks/terminal-bench-2\.1/harness/score-grep-terminal\.|apps/mobile/fixtures/|${MANIFESTS})"
           # Native patch changes are tested from the checkout, not the published binary.
           PATCH_RE="^(native/mixdog-patch/|${STANDALONE_NEXTEST_INPUTS}|${MANIFESTS})"
           MOBILE_RE="^(apps/mobile/|\.github/workflows/release-gate\.yml$|\.github/workflows/mobile-[^/]*\.yml$)"
@@ -3913,6 +3913,17 @@ jobs:
       - name: Check that the core manifests' test features have not drifted
         if: matrix.os == 'linux'
         run: node scripts/rust-core/check-test-feature-drift.mjs
+      # The notice generator uses Map.groupBy (Node 21+); the image's own node is older.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: matrix.os == 'linux'
+        with:
+          node-version: "22"
+      # LICENSES/rust-crates-NOTICE.txt is generated from native/core/Cargo.lock and the shipped crates' own files; `--check`
+      # writes nothing and fails when the tracked notice differs from what the generator would write. Its cargo calls are
+      # offline: the restored registry and the drift check's `cargo metadata` above have already resolved every locked crate.
+      - name: Check the Rust crates notice against the lockfile
+        if: matrix.os == 'linux'
+        run: node scripts/rust-crates-notice.mjs --check
       # Single pass on plain stable: every selected crate (core_build_args, core_build_features: the one result core-build
       # takes), every target, compiled once. When the selection holds the daemon (`core_daemon`; every full run),
       # scripts/ci/clippy-dispatch.rs dispatches the daemon (all targets) and its workspace dependency libraries/build scripts
@@ -4266,8 +4277,8 @@ jobs:
           else
             node scripts/ci/node-runner.mjs scripts/rust-core/process-tree.test.mjs scripts/rust-core/tree-helper.test.mjs scripts/rust-core/k1-lanes.test.mjs
           fi
-      # The harness's two Rust-core suites no plain Node lane discovers (benchmarks/terminal-bench-2.1/harness is not a test
-      # root): the Anthropic OAuth preflight (lease, snapshot without a refresh token, scrubbed errors) and the prebake of the
+      # The harness's two Rust-core suites the root Node lane leaves out (scripts/test.mjs PATHS_NEEDING_BUILT_CORE): the
+      # Anthropic OAuth preflight (lease, snapshot without a refresh token, scrubbed errors) and the prebake of the
       # staged mixdogd bundle (digest and version against the server manifest, run through PowerShell and the process-tree
       # helper built above; the prebake cases skip only where no PowerShell exists, and every hosted runner has one).
       - name: Terminal-bench harness suites for the Rust core (OAuth preflight, prebake)

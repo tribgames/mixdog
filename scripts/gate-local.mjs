@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gatePassFilePath, recordGatePass } from './lib/gate-pass-record.mjs';
+import { beginGateRun, endGateRun, gatePassFilePath, resolveGitCommonDir } from './lib/gate-pass-record.mjs';
 import {
   DEFAULT_ESTIMATE_MS,
   gateTestBudget,
@@ -34,7 +34,7 @@ import {
   runPool,
   saveTimingHistory,
 } from './lib/gate-scheduler.mjs';
-import { FULL_LOG_LABEL } from './lib/run-node-tests.mjs';
+import { exclusiveTestFiles, FULL_LOG_LABEL } from './lib/run-node-tests.mjs';
 import { pruneStaleTempDirs, removeTempDirSync } from './lib/stale-temp.mjs';
 import { SUMMARY_TAG } from './lib/test-failure-summary.mjs';
 
@@ -47,6 +47,18 @@ function gitOutput(args) {
 // What this run tests: a pass is recorded only for a commit that was checked out clean from start to finish.
 const testedHead = gitOutput(['rev-parse', 'HEAD']);
 const testedClean = gitOutput(['status', '--porcelain']) === '';
+// From here on the commit's earlier pass stands only if this run passes: registering the run withdraws it
+// (beginGateRun), and only a passed run records it again (endGateRun), whatever ends this one.
+const runPassFile = testedHead && testedClean ? gatePassFilePath(resolveGitCommonDir(root)) : null;
+let runId = null;
+if (runPassFile) {
+  try {
+    runId = beginGateRun(runPassFile, testedHead);
+  } catch (error) {
+    console.error(`[gate:local] earlier pass of ${testedHead.slice(0, 7)} not withdrawn (${error.message})`);
+    process.exit(1);
+  }
+}
 const budget = gateTestBudget(process.argv.slice(2));
 // Inherited by every process the gate starts (Windows and POSIX alike).
 os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -70,7 +82,6 @@ const commonDir = spawnSync('git', ['rev-parse', '--path-format=absolute', '--gi
 });
 const gitCommonDir = commonDir.status === 0 ? commonDir.stdout.trim() : null;
 const historyPath = gitCommonDir ? path.join(gitCommonDir, 'mixdog-gate-timings.json') : null;
-const passPath = gatePassFilePath(gitCommonDir);
 if (!historyPath) console.warn(`[gate:local] warning: no git common dir, timings not kept: ${commonDir.stderr}`);
 const history = historyPath ? readTimingHistory(historyPath) : {};
 const measured = {};
@@ -121,7 +132,23 @@ const commandUnits = [
   const key = `cmd:${unit.cmds.join(' && ')}`;
   return { ...unit, key, estimate: history[key] ?? DEFAULT_ESTIMATE_MS.command };
 });
-const units = [...planShards(testLanes, budget), ...commandUnits];
+// A file that declares `// @test-exclusive` runs with no other test beside it (run-node-tests.mjs): not just none of
+// its own shard, none of any unit. So each lane's exclusive files are a unit of their own, run one at a time once the
+// pool has ended.
+for (const lane of testLanes) {
+  const declared = new Set(await exclusiveTestFiles(lane.files.map((file) => path.resolve(lane.dir, file))));
+  lane.exclusive = lane.files.filter((file) => declared.has(path.resolve(lane.dir, file)));
+}
+const sharedLanes = testLanes.map((lane) => ({ ...lane, files: lane.files.filter((file) => !lane.exclusive.includes(file)) }));
+const exclusiveUnits = testLanes
+  .filter((lane) => lane.exclusive.length)
+  .map((lane) => ({
+    lane: lane.name,
+    files: lane.exclusive,
+    estimate: lane.exclusive.reduce((sum, file) => sum + lane.estimateOf(file), 0),
+    exclusive: true,
+  }));
+const units = [...planShards(sharedLanes, budget), ...commandUnits, ...exclusiveUnits];
 const laneCounts = new Map();
 for (const unit of units) {
   laneCounts.set(unit.lane, (laneCounts.get(unit.lane) ?? 0) + 1);
@@ -265,7 +292,12 @@ console.log(
 );
 let notStarted = [];
 try {
-  notStarted = await runPool(units, budget, runUnit);
+  notStarted = await runPool(
+    units.filter((unit) => !unit.exclusive),
+    budget,
+    runUnit
+  );
+  notStarted = notStarted.length ? [...notStarted, ...exclusiveUnits] : await runPool(exclusiveUnits, 1, runUnit);
 } finally {
   removeTempDirSync(resourceDir);
   // The next run plans from these; work this run did not reach keeps its old time.
@@ -306,19 +338,27 @@ console.log(
 const durationMs = Date.now() - started;
 console.log(`Total: ${(durationMs / 1000).toFixed(1)}s`);
 const allPassed = units.every((unit) => unit.ok);
-if (allPassed && passPath && testedHead) {
-  const sha = gitOutput(['rev-parse', 'HEAD']);
-  const clean = gitOutput(['status', '--porcelain']) === '';
-  if (sha === testedHead && testedClean && clean) {
-    const passError = recordGatePass(passPath, sha, { durationMs });
-    if (passError) console.warn(`[gate:local] warning: pass not recorded (${passError.message})`);
-    else console.log(`[gate:local] recorded pass for ${sha.slice(0, 7)} in ${passPath}`);
-  } else if (sha !== testedHead) {
-    console.log(
-      `[gate:local] HEAD moved from ${testedHead.slice(0, 7)} to ${sha?.slice(0, 7)} during the run; pass not recorded`
-    );
-  } else {
-    console.log(`[gate:local] working tree was dirty during the run; pass not recorded for ${sha.slice(0, 7)}`);
+if (runId) {
+  let passed = allPassed;
+  if (allPassed) {
+    const sha = gitOutput(['rev-parse', 'HEAD']);
+    const clean = gitOutput(['status', '--porcelain']) === '';
+    if (sha !== testedHead) {
+      passed = false;
+      console.log(
+        `[gate:local] HEAD moved from ${testedHead.slice(0, 7)} to ${sha?.slice(0, 7)} during the run; pass not recorded`
+      );
+    } else if (!clean) {
+      passed = false;
+      console.log(`[gate:local] working tree was dirty during the run; pass not recorded for ${sha.slice(0, 7)}`);
+    }
+  }
+  try {
+    const outcome = endGateRun(runPassFile, runId, { passed, durationMs });
+    if (outcome.recorded) console.log(`[gate:local] recorded pass for ${testedHead.slice(0, 7)} in ${runPassFile}`);
+    else if (passed) console.warn(`[gate:local] warning: pass not recorded (${outcome.reason})`);
+  } catch (error) {
+    console.warn(`[gate:local] warning: run not closed in ${runPassFile} (${error.message}); no pass recorded`);
   }
 }
 process.exit(allPassed ? 0 : 1);

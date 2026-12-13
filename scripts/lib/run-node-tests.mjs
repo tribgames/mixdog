@@ -554,6 +554,8 @@ function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir }) {
     ...process.env,
     ...testIsolationEnv(scratchDir),
     MIXDOG_TEST_OOXML_CACHE_DIR: process.env.MIXDOG_TEST_OOXML_CACHE_DIR || join(scratchDir, 'ooxml-cache'),
+    // Always this run's own: a cached bundle never outlives the run that built it.
+    MIXDOG_TEST_BUNDLE_CACHE_DIR: join(scratchDir, 'bundle-cache'),
     [FAILURE_RECORDS_ENV]: recordsPath,
     ...(coverageDir ? { NODE_V8_COVERAGE: coverageDir } : {}),
     ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),

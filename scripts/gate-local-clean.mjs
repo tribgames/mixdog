@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // End-to-end clean-worktree runner for the local pre-release gate:
-//   1. Prunes stale .mixdog-gate-worktree-* worktrees whose owner PID is dead.
+//   1. Prunes the .mixdog-gate-worktree-* worktrees an earlier, ended gate run of this repository made and left clean
+//      and unlocked (pruneStaleGateWorktrees); any other worktree stays, named in the log.
 //   2. Skips the worktree and full suite (unless --force) when the commit already
 //      passed locally or in CI Release Gate, or when only docs/changelog files
 //      changed since a commit that passed (running fast pre-checks on the commit).
@@ -15,13 +16,19 @@
 //   node scripts/gate-local-clean.mjs [<commit>] [--test-concurrency=<N>] [--worktree-dir=<path>] [--dry-run] [--force]
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkLocaleText, LOCALES, splitChangelog } from './check-changelog-locales.mjs';
 import { scan as scanMachinePaths } from './check-machine-paths.mjs';
 import { provesFull } from './ci/gate-proof.mjs';
-import { gatePassFilePath, readGatePasses, recordGatePass, resolveGitCommonDir } from './lib/gate-pass-record.mjs';
+import {
+  beginGateRun,
+  endGateRun,
+  gatePassFilePath,
+  readGatePasses,
+  resolveGitCommonDir,
+} from './lib/gate-pass-record.mjs';
 import { removeTempDirSync } from './lib/stale-temp.mjs';
 import { gh } from './release-guard.mjs';
 
@@ -94,15 +101,22 @@ export function isProcessAlive(pid) {
   }
 }
 
-export function parseWorktreeListPorcelain(output) {
-  const paths = [];
+// Each worktree `git worktree list --porcelain` names, with whether it is locked.
+export function parseWorktreeEntries(output) {
+  const entries = [];
   for (const line of String(output ?? '').split(/\r?\n/)) {
     if (line.startsWith('worktree ')) {
       const wtPath = line.slice('worktree '.length).trim();
-      if (wtPath) paths.push(wtPath);
+      if (wtPath) entries.push({ path: wtPath, locked: false });
+    } else if ((line === 'locked' || line.startsWith('locked ')) && entries.length) {
+      entries.at(-1).locked = true;
     }
   }
-  return paths;
+  return entries;
+}
+
+export function parseWorktreeListPorcelain(output) {
+  return parseWorktreeEntries(output).map((entry) => entry.path);
 }
 
 export function isGateNoOpPath(filePath) {
@@ -327,6 +341,35 @@ export function cleanupWorktree({ repoRoot, worktreePath, gitRunner = defaultGit
   return removed && !existsSync(worktreePath);
 }
 
+export const GATE_OWNER_FILE = 'mixdog-gate-owner.json';
+
+// The folder git keeps for a linked worktree inside the repository's git dir, as the worktree's `.git` file names it.
+function worktreeAdminDir(worktreePath) {
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(worktreePath, '.git'), 'utf8'));
+  if (!match) throw new Error(`${worktreePath} is not a linked worktree`);
+  return resolve(worktreePath, match[1]);
+}
+
+// Records beside git's own data for the worktree (never in its checkout, where it would be a change) that this gate run
+// made it: the stale-worktree sweep removes nothing else.
+export function markGateWorktree({ worktreePath, pid = process.pid }) {
+  writeFileSync(
+    join(worktreeAdminDir(worktreePath), GATE_OWNER_FILE),
+    `${JSON.stringify({ pid, worktree: resolve(worktreePath) })}\n`
+  );
+}
+
+export function readGateWorktreeOwner(worktreePath) {
+  try {
+    return JSON.parse(readFileSync(join(worktreeAdminDir(worktreePath), GATE_OWNER_FILE), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Removes the worktrees an earlier gate run of this repository made and could not remove (it was killed): registered
+// to this repository, named and marked by a gate run (markGateWorktree) whose process has ended, unlocked, and with no
+// changes. Git removes each one, and one it refuses stays. Everything else stays, named in the log.
 export function pruneStaleGateWorktrees({
   repoRoot,
   mainCheckoutRoot,
@@ -334,72 +377,64 @@ export function pruneStaleGateWorktrees({
   platform = process.platform,
   gitRunner = defaultGit,
   isPidAlive = isProcessAlive,
-  listDir = (dir) => readdirSync(dir),
-  lstatPath = (target) => lstatSync(target),
-  cleanup = cleanupWorktree,
+  readOwner = readGateWorktreeOwner,
   log = console.log,
 }) {
   const parentDir = dirname(resolve(mainCheckoutRoot));
   const keyOf = (target) => (platform === 'win32' ? resolve(target).toLowerCase() : resolve(target));
   const parentKey = keyOf(parentDir);
   const currentKey = currentWorktreePath ? keyOf(currentWorktreePath) : null;
-  const candidates = new Map();
-
-  try {
-    const porcelain = gitRunner(['worktree', 'list', '--porcelain'], repoRoot);
-    for (const wtPath of parseWorktreeListPorcelain(porcelain)) {
-      const resolved = resolve(wtPath);
-      if (keyOf(dirname(resolved)) !== parentKey) continue;
-      const parsed = parseGateWorktreeName(basename(resolved));
-      if (!parsed) continue;
-      const key = keyOf(resolved);
-      if (key === currentKey) continue;
-      candidates.set(key, { path: resolved, pid: parsed.pid });
-    }
-  } catch {
-    // Still scan sibling directories directly when git worktree list is unavailable.
-  }
-
-  let entries = [];
-  try {
-    entries = listDir(parentDir);
-  } catch {
-    entries = [];
-  }
-  for (const name of entries) {
-    const parsed = parseGateWorktreeName(name);
-    if (!parsed) continue;
-    const fullPath = join(parentDir, name);
-    const key = keyOf(fullPath);
-    if (key === currentKey || candidates.has(key)) continue;
-    try {
-      // Never follow a symlink or remove a plain file that merely matches the prefix.
-      if (!lstatPath(fullPath).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    candidates.set(key, { path: fullPath, pid: parsed.pid });
-  }
-
   const removed = [];
   const failed = [];
   const kept = [];
-  for (const candidate of candidates.values()) {
-    if (isPidAlive(candidate.pid)) {
-      kept.push(candidate);
+
+  let entries;
+  try {
+    entries = parseWorktreeEntries(gitRunner(['worktree', 'list', '--porcelain'], repoRoot));
+  } catch (error) {
+    log(`[gate:local:clean] warning: this repository's worktrees could not be listed; none swept (${error.message})`);
+    return { removed, failed, kept };
+  }
+  for (const entry of entries) {
+    const path = resolve(entry.path);
+    if (keyOf(dirname(path)) !== parentKey || keyOf(path) === currentKey) continue;
+    const parsed = parseGateWorktreeName(basename(path));
+    if (!parsed) continue;
+    const candidate = { path, pid: parsed.pid };
+    const keep = (reason) => {
+      kept.push({ ...candidate, reason });
+      log(`[gate:local:clean] left worktree ${path}: ${reason}`);
+    };
+    const owner = readOwner(path);
+    if (!owner || owner.pid !== parsed.pid || keyOf(String(owner.worktree ?? '')) !== keyOf(path)) {
+      keep('no record that a gate run made it');
       continue;
     }
-    log(`[gate:local:clean] pruning stale worktree ${candidate.path} (owner pid ${candidate.pid} is not running)`);
-    let cleaned = false;
+    if (isPidAlive(parsed.pid)) {
+      keep(`its gate run (pid ${parsed.pid}) is still running`);
+      continue;
+    }
+    if (entry.locked) {
+      keep('it is locked');
+      continue;
+    }
+    let changes;
     try {
-      cleaned = cleanup({ repoRoot, worktreePath: candidate.path, gitRunner, log }) !== false;
+      changes = gitRunner(['status', '--porcelain'], path).trim();
     } catch (error) {
-      log(`[gate:local:clean] warning: failed to remove stale worktree ${candidate.path}: ${error.message}`);
-      failed.push(candidate);
+      keep(`its status could not be read (${error.message})`);
       continue;
     }
-    if (!cleaned || existsSync(candidate.path)) {
-      log(`[gate:local:clean] warning: failed to remove stale worktree ${candidate.path} (still present on disk)`);
+    if (changes) {
+      keep('it has changes');
+      continue;
+    }
+    log(`[gate:local:clean] pruning stale worktree ${path} (its gate run, pid ${parsed.pid}, ended)`);
+    try {
+      // No --force: git refuses a worktree that is locked or has changes, whatever happened since the checks above.
+      gitRunner(['worktree', 'remove', path], repoRoot);
+    } catch (error) {
+      log(`[gate:local:clean] warning: git did not remove stale worktree ${path}; left in place (${error.message})`);
       failed.push(candidate);
       continue;
     }
@@ -713,12 +748,15 @@ export async function runCleanLocalGate({
   },
   runInstall = undefined,
   runGate = undefined,
-  recordPass = recordGatePass,
+  beginRun = beginGateRun,
+  endRun = endGateRun,
   readPasses = readGatePasses,
   checkCiPass = undefined,
   runFastPreChecks = checkCommitFastPreChecks,
   isPidAlive = isProcessAlive,
   cleanup = cleanupWorktree,
+  markOwner = markGateWorktree,
+  readOwner = readGateWorktreeOwner,
   killTree = killProcessTree,
   abortSignal = undefined,
   onSignalExit = (code) => process.exit(code),
@@ -824,7 +862,7 @@ export async function runCleanLocalGate({
     platform,
     gitRunner,
     isPidAlive,
-    cleanup,
+    readOwner,
     log,
   });
 
@@ -874,8 +912,11 @@ export async function runCleanLocalGate({
     };
   }
 
-  log(`[gate:local:clean] creating detached worktree at ${targetWorktree} for ${commitSha.slice(0, 7)}`);
-  gitRunner(['worktree', 'add', '--detach', targetWorktree, commitSha], repoRoot);
+  // From here on the commit's earlier pass stands only if this run passes: registering the run withdraws it
+  // (beginGateRun), and only a passed run records it again (endGateRun), whatever ends this one.
+  const runId = passFile ? beginRun(passFile, commitSha) : null;
+  let passed = false;
+  let created = false;
 
   const activeChildren = new Set();
   let aborted = false;
@@ -884,6 +925,7 @@ export async function runCleanLocalGate({
     if (!teardownPromise) {
       teardownPromise = (async () => {
         await stopTrackedChildren(activeChildren, { platform, killTree });
+        if (!created) return;
         log(`[gate:local:clean] removing worktree ${targetWorktree}`);
         cleanup({ repoRoot, worktreePath: targetWorktree, gitRunner, log });
       })();
@@ -909,6 +951,16 @@ export async function runCleanLocalGate({
     defaultSpawnAsync(command, args, options, { activeChildren, platform });
 
   try {
+    log(`[gate:local:clean] creating detached worktree at ${targetWorktree} for ${commitSha.slice(0, 7)}`);
+    gitRunner(['worktree', 'add', '--detach', targetWorktree, commitSha], repoRoot);
+    created = true;
+    try {
+      markOwner({ worktreePath: targetWorktree });
+    } catch (error) {
+      log(
+        `[gate:local:clean] warning: ${targetWorktree} not marked as this run's; a later sweep leaves it (${error.message})`
+      );
+    }
     await runParallelInstalls(targetWorktree, {
       installDirs: INSTALL_DIRS,
       runInstall: runInstall ? (dir) => runInstall(dir, { activeChildren, spawnTracked }) : undefined,
@@ -972,15 +1024,7 @@ export async function runCleanLocalGate({
     }
 
     const ok = gateResult.code === 0;
-    const durationMs = Date.now() - startedAt;
-    if (ok && passFile) {
-      const passError = recordPass(passFile, commitSha, { durationMs });
-      if (passError) {
-        log(`[gate:local:clean] warning: pass not recorded (${passError.message})`);
-      } else {
-        log(`[gate:local:clean] recorded pass for ${commitSha.slice(0, 7)} in ${passFile}`);
-      }
-    }
+    passed = ok;
     return {
       ok,
       dryRun: false,
@@ -996,7 +1040,19 @@ export async function runCleanLocalGate({
   } finally {
     for (const sig of signals) process.off(sig, onSignal);
     abortSignal?.removeEventListener('abort', onAbort);
-    await teardown();
+    try {
+      await teardown();
+    } finally {
+      if (runId) {
+        try {
+          const outcome = endRun(passFile, runId, { passed, durationMs: Date.now() - startedAt });
+          if (outcome.recorded) log(`[gate:local:clean] recorded pass for ${commitSha.slice(0, 7)} in ${passFile}`);
+          else if (passed) log(`[gate:local:clean] warning: pass not recorded (${outcome.reason})`);
+        } catch (error) {
+          log(`[gate:local:clean] warning: run not closed in ${passFile} (${error.message}); no pass recorded`);
+        }
+      }
+    }
   }
 }
 

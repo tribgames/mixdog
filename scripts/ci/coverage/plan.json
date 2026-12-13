@@ -702,6 +702,8 @@
         "packages/**/*-test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*.test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*-test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*-test.mjs",
         "packages/**/*.test.ts"
       ],
       "exclude": [
@@ -729,6 +731,11 @@
         "benchmarks/terminal-bench-2.1/analysis/**/*.slow.test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*.live.test.mjs",
         "benchmarks/terminal-bench-2.1/analysis/**/*.electron.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*.slow.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*.live.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*.electron.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/anthropic_oauth_preflight_rust.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/prebake-rust.test.mjs",
         "scripts/ci/**",
         "scripts/rust-core/**",
         "packages/protocol-client/test/**"
@@ -784,7 +791,8 @@
         "deploy/**/*.slow.test.mjs",
         "apps/mixdogd-npm/**/*.slow.test.mjs",
         "packages/**/*.slow.test.mjs",
-        "benchmarks/terminal-bench-2.1/analysis/**/*.slow.test.mjs"
+        "benchmarks/terminal-bench-2.1/analysis/**/*.slow.test.mjs",
+        "benchmarks/terminal-bench-2.1/harness/**/*.slow.test.mjs"
       ],
       "exclude": ["scripts/rust-core/**"],
       "requires": [
@@ -1245,6 +1253,12 @@
     },
     {
       "glob": "native/core/vendor/rtc-turn/**",
+      "class": "vendor",
+      "reason": "third-party crate vendored for a [patch]; its upstream suite is not Mixdog's and no workspace member depends on running it",
+      "owner": "release-engineering"
+    },
+    {
+      "glob": "native/core/vendor/rtc-sctp/**",
       "class": "vendor",
       "reason": "third-party crate vendored for a [patch]; its upstream suite is not Mixdog's and no workspace member depends on running it",
       "owner": "release-engineering"

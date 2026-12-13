@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,13 +19,21 @@ import {
   isProcessAlive,
   NATIVE_DLL_REL,
   parseArgs,
+  markGateWorktree,
   parseGateWorktreeName,
   pruneStaleGateWorktrees,
+  readGateWorktreeOwner,
   resolveMainCheckoutRoot,
   runCleanLocalGate,
   runParallelInstalls,
 } from './gate-local-clean.mjs';
-import { findGatePass, gatePassFilePath, readGatePasses, recordGatePass } from './lib/gate-pass-record.mjs';
+import {
+  beginGateRun,
+  findGatePass,
+  gatePassFilePath,
+  readGatePasses,
+  recordGatePass,
+} from './lib/gate-pass-record.mjs';
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -476,6 +484,220 @@ test('gate-local-clean skips already-passed commits and allows --force to rerun'
   assert.equal(gateCalled, true);
 });
 
+test('a failed run of a commit withdraws its earlier pass, so the next run does not skip on it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-fail-after-pass-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repoRoot = join(dir, 'repo');
+  const gitCommonDir = join(repoRoot, '.git');
+  await mkdir(gitCommonDir, { recursive: true });
+  const passFile = gatePassFilePath(gitCommonDir);
+  const gitRunner = (args) => {
+    if (args[0] === 'rev-parse') return `${SHA_A}\n`;
+    if (args[0] === 'log') return '1796500000\n';
+    return '';
+  };
+  const gateRuns = [];
+  const run = (options) =>
+    runCleanLocalGate({
+      commit: 'HEAD',
+      worktreeDir: join(dir, 'wt'),
+      repoRoot,
+      gitCommonDir,
+      gitRunner,
+      checkCiPass: () => null,
+      runInstall: async (installDir) => ({ dir: installDir, code: 0, output: '' }),
+      cleanup: () => {},
+      log: () => {},
+      ...options,
+    });
+  const gate = (code) => async () => {
+    gateRuns.push(code);
+    return { code, output: '' };
+  };
+
+  assert.equal((await run({ runGate: gate(0) })).ok, true);
+  assert.ok(findGatePass(passFile, SHA_A));
+  assert.equal((await run({ force: true, runGate: gate(1) })).ok, false);
+  assert.equal(findGatePass(passFile, SHA_A), null, 'the failure withdrew the pass');
+  const after = await run({ runGate: gate(1) });
+  assert.equal(after.skipped, undefined, 'the next run runs the suite');
+  assert.equal(after.ok, false);
+  assert.deepEqual(gateRuns, [0, 1, 1]);
+
+  // A run that ends before the gate (npm ci fails and throws, or a step throws) withdraws the pass as well.
+  const failingInstall = async (installDir) => ({ dir: installDir, code: installDir === '.' ? 1 : 0, output: 'npm ERR!' });
+  const throwingGate = async () => {
+    throw new Error('gate crashed');
+  };
+  for (const failing of [{ runInstall: failingInstall }, { runGate: throwingGate }]) {
+    assert.equal((await run({ runGate: gate(0) })).ok, true);
+    assert.ok(findGatePass(passFile, SHA_A));
+    await assert.rejects(run({ force: true, ...failing }));
+    assert.equal(findGatePass(passFile, SHA_A), null, 'the interrupted run withdrew the pass');
+    gateRuns.length = 0;
+    const next = await run({ runGate: gate(1) });
+    assert.equal(next.skipped, undefined, 'the next run runs the suite');
+    assert.deepEqual(gateRuns, [1]);
+  }
+});
+
+test('overlapping runs of one commit: a pass on file never predates a failed run that ended after it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-overlap-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repoRoot = join(dir, 'repo');
+  const gitCommonDir = join(repoRoot, '.git');
+  await mkdir(gitCommonDir, { recursive: true });
+  const passFile = gatePassFilePath(gitCommonDir);
+  const gitRunner = (args) => {
+    if (args[0] === 'rev-parse') return `${SHA_A}\n`;
+    if (args[0] === 'log') return '1796500000\n';
+    return '';
+  };
+  // A run whose gate ends with `code` when the test says so.
+  const started = (name) => {
+    let finish;
+    let entered;
+    const inGate = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const done = runCleanLocalGate({
+      commit: 'HEAD',
+      force: true,
+      worktreeDir: join(dir, name),
+      repoRoot,
+      gitCommonDir,
+      gitRunner,
+      checkCiPass: () => null,
+      runInstall: async (installDir) => ({ dir: installDir, code: 0, output: '' }),
+      runGate: () =>
+        new Promise((resolve) => {
+          finish = (code) => resolve({ code, output: '' });
+          entered();
+        }),
+      cleanup: () => {},
+      log: () => {},
+    });
+    return {
+      inGate,
+      finish: (code) => {
+        finish(code);
+        return done;
+      },
+    };
+  };
+
+  recordGatePass(passFile, SHA_A);
+  // A passes and ends first, B fails after it: no pass stays.
+  let a = started('wt-a');
+  let b = started('wt-b');
+  await Promise.all([a.inGate, b.inGate]);
+  assert.equal(findGatePass(passFile, SHA_A), null, 'both runs withdrew the pass as they started');
+  assert.equal((await a.finish(0)).ok, true);
+  assert.equal((await b.finish(1)).ok, false);
+  assert.equal(findGatePass(passFile, SHA_A), null, 'the pass A recorded is not outlived by B failing after it');
+
+  // B fails first, A passes after it: A's pass, which ended later, stands.
+  a = started('wt-a2');
+  b = started('wt-b2');
+  await Promise.all([a.inGate, b.inGate]);
+  assert.equal((await b.finish(1)).ok, false);
+  assert.equal((await a.finish(0)).ok, true);
+  assert.ok(findGatePass(passFile, SHA_A));
+
+  // A run whose process ended without closing its run (it was killed) is a failure that ended before now.
+  const deadChild = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true });
+  beginGateRun(passFile, SHA_A, { pid: deadChild.pid });
+  assert.equal(findGatePass(passFile, SHA_A), null);
+  a = started('wt-a3');
+  await a.inGate;
+  assert.equal((await a.finish(0)).ok, true);
+  assert.ok(findGatePass(passFile, SHA_A));
+});
+
+test('a lock left empty or cut short by an ended writer does not block the next run', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-lock-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repoRoot = join(dir, 'repo');
+  const gitCommonDir = join(repoRoot, '.git');
+  await mkdir(gitCommonDir, { recursive: true });
+  const passFile = gatePassFilePath(gitCommonDir);
+  const record = new URL('./lib/gate-pass-record.mjs', import.meta.url).href;
+  for (const left of ['', `{"pid":${process.pid}`.slice(0, 9)]) {
+    await writeFile(`${passFile}.lock`, left);
+    // In a process of its own: a lock nobody reclaims would hold it forever, and the timeout only ends that failure.
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { beginGateRun, endGateRun } = await import(${JSON.stringify(record)}); const id = beginGateRun(${JSON.stringify(passFile)}, '${SHA_A}'); console.log(JSON.stringify(endGateRun(${JSON.stringify(passFile)}, id, { passed: true })));`,
+      ],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true }
+    );
+    assert.equal(child.status, 0, `left ${JSON.stringify(left)}: ${child.error?.message ?? child.stderr}`);
+    assert.deepEqual(JSON.parse(child.stdout), { recorded: true });
+    assert.equal(existsSync(`${passFile}.lock`), false);
+  }
+  // A run in this process goes through the same reclaimed lock.
+  await writeFile(`${passFile}.lock`, '');
+  const result = await runCleanLocalGate({
+    commit: 'HEAD',
+    force: true,
+    worktreeDir: join(dir, 'wt'),
+    repoRoot,
+    gitCommonDir,
+    gitRunner: (args) => (args[0] === 'rev-parse' ? `${SHA_A}\n` : args[0] === 'log' ? '1796500000\n' : ''),
+    checkCiPass: () => null,
+    runInstall: async (installDir) => ({ dir: installDir, code: 0, output: '' }),
+    runGate: async () => ({ code: 0, output: '' }),
+    cleanup: () => {},
+    log: () => {},
+  });
+  assert.equal(result.ok, true);
+  assert.ok(findGatePass(passFile, SHA_A));
+});
+
+test('a pass record that cannot be read stops the run; one that is not a record is replaced', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-unreadable-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repoRoot = join(dir, 'repo');
+  const gitCommonDir = join(repoRoot, '.git');
+  await mkdir(gitCommonDir, { recursive: true });
+  const passFile = gatePassFilePath(gitCommonDir);
+  let gateCalls = 0;
+  const run = () =>
+    runCleanLocalGate({
+      commit: 'HEAD',
+      force: true,
+      worktreeDir: join(dir, 'wt'),
+      repoRoot,
+      gitCommonDir,
+      gitRunner: (args) => (args[0] === 'rev-parse' ? `${SHA_A}\n` : args[0] === 'log' ? '1796500000\n' : ''),
+      checkCiPass: () => null,
+      runInstall: async (installDir) => ({ dir: installDir, code: 0, output: '' }),
+      runGate: async () => {
+        gateCalls += 1;
+        return { code: 1, output: '' };
+      },
+      cleanup: () => {},
+      log: () => {},
+    });
+
+  // Unreadable (here a folder where the record belongs): the run stops before anything else, the record untouched.
+  await mkdir(passFile);
+  await writeFile(join(passFile, 'held'), 'x');
+  await assert.rejects(run(), /cannot be read/);
+  assert.equal(gateCalls, 0);
+  assert.equal(await readFile(join(passFile, 'held'), 'utf8'), 'x');
+  await rm(passFile, { recursive: true });
+
+  // Bytes that are not a record: replaced, so what they held is known to be gone, and the run goes on.
+  await writeFile(passFile, `{"passes":{"${SHA_A}":{"passedAt":"2026-12-01T00:00:00.000Z"}}`);
+  assert.equal((await run()).ok, false);
+  assert.equal(gateCalls, 1);
+  assert.deepEqual(JSON.parse(await readFile(passFile, 'utf8')).passes, {});
+});
+
 test('gate-local-clean skips full suite for docs/changelog-only commits over a passed ancestor and enforces fast pre-checks', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-gate-docs-only-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -757,7 +979,7 @@ test('checkCiFullGatePassed avoids gh calls for unpushed commits and requires co
   assert.equal(fallbackDecision.reason, 'run_full');
 });
 
-test('pruneStaleGateWorktrees removes dead-PID gate worktrees and never touches live or unrelated worktrees', async (t) => {
+test('pruneStaleGateWorktrees removes only a clean, unlocked worktree an ended gate run of this repository made', async (t) => {
   // Spawn a real short-lived process to verify OS-level isProcessAlive on both live and dead PIDs.
   const deadChild = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true });
   assert.ok(Number.isInteger(deadChild.pid) && deadChild.pid > 0);
@@ -770,146 +992,121 @@ test('pruneStaleGateWorktrees removes dead-PID gate worktrees and never touches 
 
   const parent = await mkdtemp(join(tmpdir(), 'mixdog-gate-prune-test-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
-  const mainCheckoutRoot = join(parent, 'mixdog');
-  const gitCommonDir = join(mainCheckoutRoot, '.git');
-  await mkdir(gitCommonDir, { recursive: true });
-
+  const git = (args, cwd) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+      cwd,
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  const repo = async (name) => {
+    const root = join(parent, name);
+    await mkdir(root);
+    git(['init', '-q'], root);
+    await writeFile(join(root, 'tracked.txt'), 'x');
+    git(['add', '-A'], root);
+    git(['commit', '-qm', 'base'], root);
+    return root;
+  };
+  const mainCheckoutRoot = await repo('mixdog');
+  const otherRepo = await repo('other');
   const deadPid = 999_991;
   const livePid = 999_992;
-  const deadOnDisk = join(parent, `.mixdog-gate-worktree-aaaaaaa-${deadPid}-111111`);
-  const deadRegisteredMissing = join(parent, `.mixdog-gate-worktree-bbbbbbb-${deadPid}-222222`);
-  const liveOnDisk = join(parent, `.mixdog-gate-worktree-ccccccc-${livePid}-333333`);
-  const unrelatedWorktree = join(parent, 'mixdog-other');
-  const nonMatchingPrefix = join(parent, '.mixdog-gate-worktree-manual');
-  const matchingPlainFile = join(parent, `.mixdog-gate-worktree-ddddddd-${deadPid}-444444`);
-  const currentWorktree = join(parent, `.mixdog-gate-worktree-eeeeeee-${deadPid}-555555`);
+  const worktree = (name, { root = mainCheckoutRoot, pid = deadPid, mark = true } = {}) => {
+    const path = join(parent, name);
+    git(['worktree', 'add', '-q', '--detach', path, 'HEAD'], root);
+    if (mark) markGateWorktree({ worktreePath: path, pid });
+    return path;
+  };
 
-  await mkdir(deadOnDisk);
-  await mkdir(liveOnDisk);
-  await mkdir(unrelatedWorktree);
-  await mkdir(nonMatchingPrefix);
-  await mkdir(currentWorktree);
-  await writeFile(matchingPlainFile, 'not a directory');
+  const stale = worktree(`.mixdog-gate-worktree-aaaaaaa-${deadPid}-111111`);
+  const live = worktree(`.mixdog-gate-worktree-bbbbbbb-${livePid}-222222`, { pid: livePid });
+  const locked = worktree(`.mixdog-gate-worktree-ccccccc-${deadPid}-333333`);
+  git(['worktree', 'lock', locked], mainCheckoutRoot);
+  const changed = worktree(`.mixdog-gate-worktree-ddddddd-${deadPid}-444444`);
+  await writeFile(join(changed, 'kept-for-investigation.log'), 'why it failed');
+  const unmarked = worktree(`.mixdog-gate-worktree-eeeeeee-${deadPid}-555555`, { mark: false });
+  const refused = worktree(`.mixdog-gate-worktree-fffffff-${deadPid}-666666`);
+  const current = worktree(`.mixdog-gate-worktree-1111111-${deadPid}-777777`);
+  const otherRepos = worktree(`.mixdog-gate-worktree-2222222-${deadPid}-888888`, { root: otherRepo });
+  const unregistered = join(parent, `.mixdog-gate-worktree-3333333-${deadPid}-999999`);
+  await mkdir(unregistered);
+  await writeFile(join(unregistered, 'notes.txt'), 'not a worktree');
 
-  const porcelain = [
-    `worktree ${mainCheckoutRoot}`,
-    'HEAD 1111111111111111111111111111111111111111',
-    '',
-    `worktree ${deadOnDisk}`,
-    'detached',
-    '',
-    `worktree ${deadRegisteredMissing}`,
-    'detached',
-    'prunable gitdir file points to non-existent location',
-    '',
-    `worktree ${liveOnDisk}`,
-    'detached',
-    '',
-    `worktree ${unrelatedWorktree}`,
-    'branch refs/heads/feature',
-    '',
-  ].join('\n');
-
-  const cleaned = [];
+  const removeCalls = [];
+  const logs = [];
   const result = pruneStaleGateWorktrees({
     repoRoot: mainCheckoutRoot,
     mainCheckoutRoot,
-    currentWorktreePath: currentWorktree,
-    gitRunner: (args) => {
-      if (args[0] === 'worktree' && args[1] === 'list') return porcelain;
-      return '';
+    currentWorktreePath: current,
+    gitRunner: (args, cwd) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removeCalls.push(args);
+        if (args.includes(refused)) throw new Error('git refused');
+      }
+      return git(args, cwd);
     },
     isPidAlive: (pid) => pid === livePid,
-    cleanup: ({ worktreePath }) => {
-      cleaned.push(worktreePath);
-      if (existsSync(worktreePath)) rmSync(worktreePath, { recursive: true, force: true });
-    },
-    log: () => {},
+    log: (line) => logs.push(line),
   });
 
-  assert.deepEqual(cleaned.sort(), [deadOnDisk, deadRegisteredMissing].sort());
   assert.deepEqual(
-    result.kept.map((entry) => entry.path),
-    [liveOnDisk]
+    result.removed.map((entry) => entry.path),
+    [stale]
   );
-  assert.equal(existsSync(deadOnDisk), false);
-  assert.equal(existsSync(liveOnDisk), true);
-  assert.equal(existsSync(unrelatedWorktree), true);
-  assert.equal(existsSync(nonMatchingPrefix), true);
-  assert.equal(existsSync(matchingPlainFile), true);
-  assert.equal(existsSync(currentWorktree), true);
-  await rm(currentWorktree, { recursive: true, force: true });
+  assert.deepEqual(
+    result.failed.map((entry) => entry.path),
+    [refused]
+  );
+  assert.deepEqual(result.kept.map((entry) => [entry.path, entry.reason]).sort(), [
+    [changed, 'it has changes'],
+    [live, `its gate run (pid ${livePid}) is still running`],
+    [locked, 'it is locked'],
+    [unmarked, 'no record that a gate run made it'],
+  ].sort());
+  assert.ok(
+    removeCalls.every((args) => !args.includes('--force')),
+    'git is never told to remove what it would refuse'
+  );
+  assert.equal(existsSync(stale), false);
+  for (const path of [live, locked, changed, unmarked, refused, current, otherRepos, unregistered]) {
+    assert.equal(existsSync(path), true, path);
+  }
+  assert.equal(await readFile(join(changed, 'kept-for-investigation.log'), 'utf8'), 'why it failed');
+  assert.equal(await readFile(join(unregistered, 'notes.txt'), 'utf8'), 'not a worktree');
+  for (const path of [live, locked, changed, unmarked, refused]) {
+    assert.ok(
+      logs.some((line) => line.includes(path)),
+      `${path} is reported`
+    );
+  }
 
-  // Even a skipped run prunes dead-PID leftovers from an earlier killed run; dry-run does not.
-  const leftoverDir = join(parent, `.mixdog-gate-worktree-fffffff-${deadPid}-666666`);
-  await mkdir(leftoverDir);
-  recordGatePass(gatePassFilePath(gitCommonDir), SHA_A, { passedAt: '2026-12-10T00:00:00.000Z' });
-  const dryRun = await runCleanLocalGate({
+  // A gate run marks the worktree it makes; once that run has ended, the next run's sweep removes it.
+  const madePath = join(parent, `.mixdog-gate-worktree-4444444-${process.pid}-aaaaaa`);
+  const commitSha = git(['rev-parse', 'HEAD'], mainCheckoutRoot).trim();
+  const made = await runCleanLocalGate({
     commit: 'HEAD',
-    dryRun: true,
+    worktreeDir: madePath,
     repoRoot: mainCheckoutRoot,
-    gitCommonDir,
-    gitRunner: (args) => {
-      if (args[0] === 'rev-parse') return `${SHA_A}\n`;
-      if (args[0] === 'log') return '1796500000\n';
-      throw new Error(`dry-run must not run git ${args.join(' ')}`);
-    },
-    isPidAlive: () => false,
-    log: () => {},
-  });
-  assert.equal(dryRun.ok, true);
-  assert.equal(existsSync(leftoverDir), true, 'dry-run must not delete leftover worktrees');
-
-  const prunedPaths = [];
-  const skippedRun = await runCleanLocalGate({
-    commit: 'HEAD',
-    repoRoot: mainCheckoutRoot,
-    gitCommonDir,
-    gitRunner: (args) => {
-      if (args[0] === 'rev-parse') return `${SHA_A}\n`;
-      if (args[0] === 'log') return '1796500000\n';
-      if (args[0] === 'worktree') return '';
-      throw new Error(`unexpected git: ${args.join(' ')}`);
-    },
+    gitCommonDir: join(mainCheckoutRoot, '.git'),
+    gitRunner: (args, cwd) => (args[0] === 'log' ? '1796500000\n' : git(args, cwd)),
+    checkCiPass: () => null,
+    statFile: () => null,
     isPidAlive: (pid) => pid === livePid,
-    cleanup: ({ worktreePath }) => {
-      prunedPaths.push(worktreePath);
-      if (existsSync(worktreePath)) rmSync(worktreePath, { recursive: true, force: true });
-    },
+    runInstall: async (installDir) => ({ dir: installDir, code: 0, output: '' }),
+    runGate: async () => ({ code: 1, output: '' }),
+    cleanup: () => {},
     log: () => {},
   });
-  assert.equal(skippedRun.skipped, true);
-  assert.deepEqual(prunedPaths, [leftoverDir]);
-  assert.equal(existsSync(leftoverDir), false);
-
-  // A stale worktree whose removal fails (e.g. locked files on Windows) logs a warning with its path,
-  // is not counted in removed, and does not abort pruning or the run.
-  const lockedDir = join(parent, `.mixdog-gate-worktree-1111111-${deadPid}-777777`);
-  const removableDir = join(parent, `.mixdog-gate-worktree-2222222-${deadPid}-888888`);
-  await mkdir(lockedDir);
-  await mkdir(removableDir);
-  const pruneLogs = [];
-  const partialPrune = pruneStaleGateWorktrees({
+  assert.equal(made.commitSha, commitSha);
+  assert.deepEqual(readGateWorktreeOwner(madePath), { pid: process.pid, worktree: resolve(madePath) });
+  const next = pruneStaleGateWorktrees({
     repoRoot: mainCheckoutRoot,
     mainCheckoutRoot,
-    gitRunner: () => '',
+    gitRunner: git,
     isPidAlive: (pid) => pid === livePid,
-    cleanup: ({ worktreePath }) => {
-      if (worktreePath === lockedDir) return false;
-      rmSync(worktreePath, { recursive: true, force: true });
-      return true;
-    },
-    log: (line) => pruneLogs.push(line),
+    log: () => {},
   });
-  assert.deepEqual(
-    partialPrune.removed.map((entry) => entry.path),
-    [removableDir]
-  );
-  assert.deepEqual(
-    partialPrune.failed.map((entry) => entry.path),
-    [lockedDir]
-  );
-  assert.equal(existsSync(removableDir), false);
-  assert.equal(existsSync(lockedDir), true);
-  assert.ok(pruneLogs.some((line) => line.includes('warning:') && line.includes(lockedDir)));
+  assert.ok(next.removed.some((entry) => entry.path === madePath));
+  assert.equal(existsSync(madePath), false);
 });
