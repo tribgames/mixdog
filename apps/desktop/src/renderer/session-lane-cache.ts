@@ -214,10 +214,14 @@ export class SessionLaneCache {
   }
 
   /** Every lane no pane shows is handed to `trim`, once per state it holds: what `trim` returns is what is kept of it
-   *  (the same snapshot: all of it), and null lets the lane go. */
-  sweep(trim: (sessionId: string, snapshot: Snapshot) => Snapshot | null): void {
+   *  (the same snapshot: all of it), and null lets the lane go. A state already swept is handed again only when `unsettled`
+   *  says what decided it has changed since. */
+  sweep(
+    trim: (sessionId: string, snapshot: Snapshot) => Snapshot | null,
+    unsettled: (sessionId: string) => boolean = () => false
+  ): void {
     for (const [sessionId, entry] of [...this.entries]) {
-      if (this.options.kept(sessionId) || entry.swept) continue;
+      if (this.options.kept(sessionId) || (entry.swept && !unsettled(sessionId))) continue;
       const kept = trim(sessionId, entry.snapshot);
       if (!kept) this.evict(sessionId);
       else if (kept === entry.snapshot) entry.swept = true;

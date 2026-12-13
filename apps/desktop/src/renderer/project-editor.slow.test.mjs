@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 test('project memory opens from one catalog, survives tabs and refreshes all scopes after writes', async (t) => {
@@ -101,7 +101,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
               'const pane = () => null;',
               'const prefetch = async () => {};',
               'export const DiffView = pane, prefetchEditorPane = prefetch;',
-              'export const scheduleEditorPanePrefetch = () => {};',
+              'export const scheduleEditorPanePrefetch = () => {}, cancelEditorPanePrefetch = () => {};',
             ].join('\n'),
           }));
         },

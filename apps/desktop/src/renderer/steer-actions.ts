@@ -81,19 +81,27 @@ type DraftRestoreOptions = Parameters<ComposerDraftHandoff['restore']>[1];
 /** The conversation an action started in, captured when it started. */
 type DraftOrigin = { scope: string; recoveryScope: string };
 
-function promptRestoreRecord(content: DesktopPromptContent, options?: DesktopSubmitOptions): RecordValue {
+export function promptRestoreRecord(content: DesktopPromptContent, options?: DesktopSubmitOptions): RecordValue {
   const pastedTexts = options?.pastedTexts ? { pastedTexts: options.pastedTexts } : {};
   // A text-only message still carries its pasted texts and text files.
   if (typeof content === 'string') return { text: content, ...pastedTexts };
   const pasted = Object.entries(options?.pastedImages || {});
   const metadata = new Set(pasted.map(([, image]) => image.metadataText).filter(Boolean));
-  const imageData = content.flatMap((part) => (part.type === 'image' ? [part.data] : []));
-  const pastedImages = Object.fromEntries(
-    pasted.flatMap(([key, image], index) => (imageData[index] ? [[key, { ...image, content: imageData[index] }]] : []))
-  );
+  const images = content.flatMap((part) => (part.type === 'image' ? [part] : []));
+  // Each entry takes the image part that names it by its paste id; a part sent without one, the entry at its position.
+  const keyOf = (part: (typeof images)[number], index: number): string | undefined =>
+    part.pasteId === undefined
+      ? pasted[index]?.[0]
+      : pasted.find(([key, image]) => (Number(image.id) || Number(key)) === part.pasteId)?.[0];
+  // Each image carries the place it was sent at (`order`), as the core's hand-back reply does.
+  const sent = images.flatMap((part, index) => {
+    const key = keyOf(part, index);
+    const image = key === undefined ? undefined : options?.pastedImages?.[key];
+    return key !== undefined && image && part.data ? [[key, { ...image, content: part.data, order: index }] as const] : [];
+  });
   return {
     text: content.flatMap((part) => (part.type === 'text' && !metadata.has(part.text) ? [part.text] : [])).join('\n'),
-    pastedImages,
+    pastedImages: Object.fromEntries(sent),
     ...pastedTexts,
     content: content.filter((part) => part.type === 'file'),
   };

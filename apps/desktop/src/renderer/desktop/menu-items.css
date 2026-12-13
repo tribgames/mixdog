@@ -3,7 +3,6 @@
 html[data-mixdog-mobile-tabs] {
   --mx-menu-row-height: 44px;
 }
-
 .mx-menu-item,
 .row-overflow-menu > button {
   box-sizing: border-box;

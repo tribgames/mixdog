@@ -376,6 +376,8 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   transcriptHeldRecords?: number;
   /** The history resets (a rewind, a clear) the window has taken: after one it is another window, wherever it begins. */
   transcriptGeneration?: number;
+  /** The clears among those resets: each began the conversation again. */
+  transcriptClears?: number;
   /** Monotonic authoritative sync revision: advances on a fresh `thread/snapshot`
    *  replacement or reconnect replay completion, never on ordinary streaming frames. */
   snapshotRevision?: number;
@@ -648,6 +650,8 @@ export interface DesktopModelOption {
   defaultModelParameters?: Record<string, string>;
   savedModelParameters?: Record<string, string>;
   savedContextPercent?: number;
+  /** A saved exact Context window; the model saves either this or savedContextPercent. */
+  savedContextTokens?: number;
   /** Model management: the user's explicit /model visibility choice; absent
    *  means the picker's default listing (family limit). */
   savedHidden?: boolean;
@@ -713,6 +717,8 @@ export interface DesktopPromptImagePart {
   type: 'image';
   data: string;
   mimeType: string;
+  /** The id of the `pastedImages` entry this image is: what ties the entry's name to this part, whatever order either is in. */
+  pasteId?: number;
 }
 
 export interface DesktopPromptFilePart {

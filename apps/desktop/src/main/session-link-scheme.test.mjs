@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createDesktopQuitSequence } from './quit-sequence.ts';
 import {
   openLinkedSession,
   optionsOfLaunch,
+  receiveSessionLink,
   registerAppImageSessionLinkScheme,
   registerSessionLinkScheme,
   relaunchWithoutSessionLink,
@@ -16,6 +18,9 @@ import {
 
 const require = createRequire(import.meta.url);
 const desktopDir = fileURLToPath(new URL('../..', import.meta.url));
+// The runner reads this process's stdout as its message stream; a line written into it can break a
+// message it is reading and fail the whole file.
+require('builder-util').log.stream = process.stderr;
 const builderConfig = () =>
   require('app-builder-lib/out/util/config/config.js').getConfig(desktopDir, 'electron-builder.yml');
 const asArray = (value) => (value == null ? [] : Array.isArray(value) ? value : [value]);
@@ -70,7 +75,7 @@ test('text that arrives with a link is never one of the launch options', () => {
 
 /** The argv of the instance Electron's `app.relaunch()` starts once this one exits: the given
  *  args after the executable, or this launch's own arguments when none are given. */
-function restartedArgv(argv) {
+function restartedArgv(argv, opening) {
   let next = null;
   relaunchWithoutSessionLink(
     {
@@ -78,7 +83,8 @@ function restartedArgv(argv) {
         next = options?.args ? [argv[0], ...options.args] : [...argv];
       },
     },
-    argv
+    argv,
+    opening
   );
   return next;
 }
@@ -110,6 +116,53 @@ test('a restarted instance does not open the link that launched the one before i
   }
   const plain = [INSTALLED_EXE, '--updated'];
   assert.deepEqual(restartedArgv(plain), plain, 'a launch without a link restarts as it was');
+});
+
+test('a restart for a link clicked while quitting opens that session, and its text is never an option', () => {
+  for (const launched of [
+    [INSTALLED_EXE, '--updated', '--', 'mixdog://session/sess_1', '--remote-debugging-port=9222'],
+    ['/opt/Mixdog/mixdog-desktop', '--remote-debugging-port=9222'],
+  ]) {
+    const restarted = restartedArgv(launched, 'sess_2');
+    const opened = [];
+    assert.equal(openLinkedSession({ activate: (...args) => opened.push(args) }, restarted), true);
+    assert.deepEqual(opened, [['sess_2', 'link']], 'the requested session, not the one this launch opened');
+    assert.deepEqual(optionsOfLaunch(restarted), optionsOfLaunch(launched), 'the options stay what they were');
+    assert.ok(!optionsOfLaunch(restarted).includes('mixdog://session/sess_2'));
+  }
+});
+
+test('macOS: a link handed over by open-url during a quit reopens the app on the latest session, not the quitting window', async () => {
+  const MAC_APP = '/Applications/Mixdog.app/Contents/MacOS/Mixdog';
+  const opened = [];
+  const activation = { activate: (...args) => opened.push(args) };
+  const restarts = [];
+  let finishTeardown;
+  const quit = createDesktopQuitSequence({
+    windows: () => [],
+    flushEditorBackups: async () => {},
+    teardown: () =>
+      new Promise((resolve) => {
+        finishTeardown = resolve;
+      }),
+    exit: () => {},
+    relaunch: (sessionId) => restarts.push(restartedArgv([MAC_APP], sessionId)),
+  });
+  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_open'), 'opened', 'while running it opens');
+  assert.equal(receiveSessionLink(quit, activation, 'mixdog://nowhere'), 'unopened');
+
+  const quitting = quit.begin();
+  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_1'), 'relaunch');
+  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_2'), 'relaunch');
+  assert.deepEqual(opened, [['sess_open', 'link']], 'the quitting window takes no link');
+  await new Promise((resolve) => setImmediate(resolve));
+  finishTeardown();
+  await quitting;
+  assert.equal(restarts.length, 1, 'one relaunch');
+  const reopened = [];
+  openLinkedSession({ activate: (...args) => reopened.push(args) }, restarts[0]);
+  assert.deepEqual(reopened, [['sess_2', 'link']], 'the relaunched app opens the latest link');
+  assert.deepEqual(optionsOfLaunch(restarts[0]), [MAC_APP]);
 });
 
 test("Windows: a development run or an isolated profile leaves the installed app's registration alone", () => {
@@ -358,6 +411,35 @@ test('Linux AppImage: a file or folder another user could write to is never regi
   });
   assert.equal(linked.registration.outcome, 'registered', 'a symlinked folder of this user is registered');
   assert.equal(argvFromExec(entryKeys(linked.entry).Exec, 'mixdog://session/s')[0], '/home/me/.apps/Mixdog.AppImage');
+});
+
+test('Linux AppImage: a place that became writable by others takes back the entry an earlier start wrote for it', async (t) => {
+  const appImage = '/home/me/Apps/Mixdog.AppImage';
+  const files = {};
+  const starts = await linuxStarts(t, { files });
+  assert.equal((await starts.start({ APPIMAGE: appImage })).registration.outcome, 'registered');
+  const list = join(starts.configHome, 'mimeapps.list');
+  await mkdir(starts.configHome, { recursive: true });
+  await writeFile(
+    list,
+    '[Default Applications]\nx-scheme-handler/mixdog=mixdog-desktop-appimage.desktop;other-handler.desktop;\n'
+  );
+  files['/home/me/Apps'] = { mode: 0o775 };
+
+  const after = await starts.start({ APPIMAGE: appImage });
+  assert.equal(after.registration.reason, 'unsafe-location');
+  assert.equal(after.registration.removed, true);
+  assert.equal(after.entry, null, 'the link no longer runs the file another user could replace');
+  assert.equal(await readFile(list, 'utf8'), '[Default Applications]\nx-scheme-handler/mixdog=other-handler.desktop;\n');
+
+  // The entry of another AppImage, still in a private place, is not this start's to take back.
+  const other = await linuxStarts(t, { files: { '/tmp': { uid: 0, mode: 0o1777 } } });
+  const kept = (await other.start({ APPIMAGE: '/home/me/Other/Mixdog.AppImage' })).entry;
+  assert.ok(kept);
+  const unsafe = await other.start({ APPIMAGE: '/tmp/Mixdog.AppImage' });
+  assert.equal(unsafe.registration.reason, 'unsafe-location');
+  assert.equal(unsafe.registration.removed, false);
+  assert.equal(unsafe.entry, kept);
 });
 
 test('Linux AppImage: root-owned places count as safe, and every folder above must keep the path from other users', async (t) => {

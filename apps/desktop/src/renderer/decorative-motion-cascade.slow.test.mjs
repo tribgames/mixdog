@@ -11,7 +11,7 @@ installTestDom(null);
 const { createRoot } = await import('react-dom/client');
 const { LIVE_ACTIVITY_ARC_FRAMES, LiveActivity, liveActivityArcPath } = await import('./transcript-status.tsx');
 const { TextShimmer } = await import('./transcript-primitives.tsx');
-const { build } = await import('esbuild');
+const { build } = await import('./test-support/cached-build.mjs');
 
 /** A component's markup as the app renders it. */
 async function markup(element) {

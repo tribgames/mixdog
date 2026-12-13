@@ -15,6 +15,7 @@ const EXPANDING_CALLS = new Set([
   'shell_command',
   'job_wait',
   'git',
+  'worktree',
   'edit',
   'apply_patch',
 ]);

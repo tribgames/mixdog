@@ -80,9 +80,9 @@ const reason = (error: unknown): string =>
 function localGitUnavailableMessage(code: unknown, fallbackReason: unknown, enabled: boolean): string {
   switch (code) {
     case 'notFound':
-      // The GitHub tools follow the switch: a card that is off has none to offer.
+      // A card that is off already reads Disabled.
       return enabled
-        ? t('Git was not found on PATH. Local Git tools are unavailable; GitHub tools remain available.')
+        ? t('Git was not found on PATH. Local Git and worktrees are unavailable.')
         : '';
     case 'envDisabled':
       return t('Disabled by {{name}}.', { name: 'MIXDOG_FEATURE_GIT' });
@@ -338,7 +338,8 @@ function FeatureDetailDialog({
   autoEffortBase: unknown;
   onAutoEffortBase(level: string): void;
   voiceVocabulary: unknown;
-  onVoiceVocabulary(terms: string[]): void;
+  /** Resolves whether the terms were saved. */
+  onVoiceVocabulary(terms: string[]): Promise<boolean>;
   state: FeatureState;
   computerReadiness: ReturnType<typeof useComputerReadiness>;
   gitStatus: DesktopGitCliStatus | null;
@@ -919,8 +920,11 @@ export function BuiltInFeaturesPanel({
       onAutoEffortBase={(level) => void run('setAutoEffortBase', [level])}
       voiceVocabulary={voice.vocabulary}
       onVoiceVocabulary={(terms) =>
-        void run('setVoiceVocabulary', [terms], 'built-in-voice').then((answer) => {
+        run('setVoiceVocabulary', [terms], 'built-in-voice').then((answer) => {
+          // The settings runner resolves undefined for a failed call, after reporting it.
+          if (answer === undefined) return false;
           if (record(answer).vocabulary) setVoiceAnswer(record(answer));
+          return true;
         })
       }
       onInstall={() => install(open.id)}

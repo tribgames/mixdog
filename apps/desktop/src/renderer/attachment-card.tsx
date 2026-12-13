@@ -9,6 +9,7 @@ import {
   fileTone,
   looksLikeCode,
   type FileTone,
+  type MinimapRows,
 } from './file-thumbnail-art';
 import { localizedAttachmentName } from './attachment-name';
 import { t } from './i18n';
@@ -18,16 +19,17 @@ import { byteSize } from './text-format';
 
 type AttachmentCardKind = 'image' | 'pasted' | 'text' | 'pdf' | 'office';
 
-/** Tone, type word and prose/code reading of a non-image card. */
+/** Tone, type word and prose/code reading of a non-image card; `code` is that reading when `text` is only a part. */
 function attachmentCardType(
   kind: AttachmentCardKind,
   name: string,
-  text = ''
+  text = '',
+  code?: boolean
 ): { tone: FileTone; word: string; prose: boolean } {
   const extension = fileExtension(name);
   if (kind === 'pasted' || (kind === 'text' && !extension)) {
-    const code = looksLikeCode(text);
-    return { tone: code ? 'code' : 'txt', word: code ? 'CODE' : 'TXT', prose: !code };
+    const isCode = code ?? looksLikeCode(text);
+    return { tone: isCode ? 'code' : 'txt', word: isCode ? 'CODE' : 'TXT', prose: !isCode };
   }
   const tone = kind === 'pdf' ? 'pdf' : fileTone(name, kind === 'text');
   let word = kind === 'pdf' ? 'PDF' : t('File');
@@ -43,7 +45,7 @@ export function pdfPageKey(data: string, contentId?: string, contentDigest?: Pro
   return (contentDigest ?? sha256Hex(data)).then((digest) => `sha256:${digest}`);
 }
 
-async function pdfFirstPage(
+export async function pdfFirstPage(
   data: string,
   contentId: string | undefined,
   contentDigest: Promise<string> | undefined
@@ -64,18 +66,28 @@ async function pdfFirstPage(
   return page;
 }
 
+function PdfPage({ src }: { src: string }) {
+  return (
+    <span className="attachment-card-frame">
+      <img className="file-page" src={src} alt="" />
+    </span>
+  );
+}
+
 /** First page of an attached PDF, rendered in the renderer (no file path
- *  exists for it); the drawn sheet stands in until it arrives or if it fails. */
+ *  exists for it); the drawn sheet (or the page it drew before, `shown`) stands in until it arrives or if it fails. */
 function PdfFirstPage({
   data,
   contentId,
   contentDigest,
   tone,
+  shown,
 }: {
   data: string;
   contentId?: string;
   contentDigest?: Promise<string>;
   tone: FileTone;
+  shown?: string;
 }) {
   const [page, setPage] = useState({ data: '', src: '' });
   useEffect(() => {
@@ -90,13 +102,8 @@ function PdfFirstPage({
       active = false;
     };
   }, [data, contentId, contentDigest]);
-  return page.data === data && page.src ? (
-    <span className="attachment-card-frame">
-      <img className="file-page" src={page.src} alt="" />
-    </span>
-  ) : (
-    <DocSheet tone={tone} />
-  );
+  if (page.data === data && page.src) return <PdfPage src={page.src} />;
+  return shown ? <PdfPage src={shown} /> : <DocSheet tone={tone} />;
 }
 
 /** Card kind of a composer or automation attachment. */
@@ -121,7 +128,11 @@ export function AttachmentCard({
   name: storedName,
   tooltip,
   imageUrl,
+  imageDraggable,
   content,
+  code,
+  minimap,
+  pageUrl,
   contentId,
   contentDigest,
   meta,
@@ -137,9 +148,16 @@ export function AttachmentCard({
   tooltip?: string;
   /** Thumbnail source; an image without one renders as an icon card. */
   imageUrl?: string;
+  /** False while `imageUrl` is only a stand-in for the picture: dragging it would hand out the stand-in. */
+  imageDraggable?: boolean;
   /** What the thumbnail is drawn from: the text of a text or pasted card, the
    *  base64 data of a PDF. Without it the card shows the drawn sheet. */
   content?: string;
+  /** Whether the text reads as code, and its minimaps, while the card does not hold `content`. */
+  code?: boolean;
+  minimap?: MinimapRows;
+  /** The PDF's first page as the card drew it, while it does not hold `content` (and until it has drawn it again). */
+  pageUrl?: string;
   /** An identity that always names this same `content` (a sent attachment's
    *  message and token); without one the content's SHA-256 stands for it. */
   contentId?: string;
@@ -168,10 +186,10 @@ export function AttachmentCard({
         onPointerDown={(event) => event.stopPropagation()}
         onClick={onOpen}
       >
-        <img src={imageUrl} alt={name} />
+        <img src={imageUrl} alt={name} draggable={imageDraggable} />
       </button>
     ) : (
-      <img src={imageUrl} alt={name} />
+      <img src={imageUrl} alt={name} draggable={imageDraggable} />
     );
   } else if (imageFallback) {
     body = (
@@ -183,16 +201,26 @@ export function AttachmentCard({
     );
   } else {
     const text = kind === 'text' || kind === 'pasted' ? content || '' : '';
-    const type = attachmentCardType(kind, name, text);
+    const rows = text || (kind !== 'text' && kind !== 'pasted') ? undefined : minimap;
+    const type = attachmentCardType(kind, name, text, text ? undefined : code);
     let thumbnail: ReactNode = <DocSheet tone={type.tone} />;
-    if (text)
+    if (text || rows)
       thumbnail = (
         <span className="attachment-card-frame">
-          <ContentMinimap text={text} prose={type.prose} />
+          <ContentMinimap text={text} rows={rows} prose={type.prose} />
         </span>
       );
     else if (kind === 'pdf' && content)
-      thumbnail = <PdfFirstPage data={content} contentId={contentId} contentDigest={contentDigest} tone={type.tone} />;
+      thumbnail = (
+        <PdfFirstPage
+          data={content}
+          contentId={contentId}
+          contentDigest={contentDigest}
+          tone={type.tone}
+          shown={pageUrl}
+        />
+      );
+    else if (kind === 'pdf' && pageUrl) thumbnail = <PdfPage src={pageUrl} />;
     if (!tooltip && meta) hover = pasted ? label : `${name} · ${meta}`;
     const parts = (
       <>

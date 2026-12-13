@@ -221,6 +221,66 @@ test('downgrade: stripping or altering the SELECTION fails the handshake at the 
   assert.deepEqual(await server.decryptJson(await client.channel.encryptBinary({ ok: 1 })), { ok: 1 });
 });
 
+test('a relay stripping or adding binaryRecords or resume where each end’s own flag check passes fails the hello’s proof', async () => {
+  const identity = await generateRelayE2EEServerIdentity();
+  const pairing = relayE2EEPairingMaterial(identity);
+  const offer = () => ({
+    ...createRelayE2EEChallenge(),
+    binaryFrames: 1,
+    transportWebrtc: 1,
+    binaryRecords: 1,
+    resume: 1,
+  });
+  const phone = (challenge, declare = {}) =>
+    createRelayE2EEClientHandshake(pairing, challenge, {
+      transportWebrtc: true,
+      binaryRecords: declare.binaryRecords ?? true,
+      resume: declare.resume ?? true,
+    });
+  for (const flag of ['binaryRecords', 'resume']) {
+    // Stripped from the challenge the phone reads: it declares nothing, which the PC's flag check allows.
+    let challenge = offer();
+    const seen = { ...challenge };
+    delete seen[flag];
+    let client = await phone(seen);
+    assert.equal(client.hello[flag], undefined, `${flag}: nothing declared`);
+    await assert.rejects(() => acceptRelayE2EEClientHello(identity, challenge, client.hello), /authentication failed/);
+
+    // Stripped from the phone's hello.
+    challenge = offer();
+    client = await phone(challenge);
+    assert.equal(client.hello[flag], 1);
+    let hello = { ...client.hello };
+    delete hello[flag];
+    await assert.rejects(() => acceptRelayE2EEClientHello(identity, challenge, hello), /authentication failed/);
+
+    // Added to the hello of a phone that did not declare it, on a challenge that offered it.
+    challenge = offer();
+    client = await phone(challenge, { [flag]: false });
+    assert.equal(client.hello[flag], undefined);
+    await assert.rejects(
+      () => acceptRelayE2EEClientHello(identity, challenge, { ...client.hello, [flag]: 1 }),
+      /authentication failed/
+    );
+
+    // Added to the challenge of a PC that never offered it, and stripped from the hello again.
+    challenge = offer();
+    delete challenge[flag];
+    client = await phone({ ...challenge, [flag]: 1 });
+    assert.equal(client.hello[flag], 1);
+    hello = { ...client.hello };
+    delete hello[flag];
+    await assert.rejects(() => acceptRelayE2EEClientHello(identity, challenge, hello), /authentication failed/);
+  }
+  // The same exchange untouched settles both, with the same resume key on each end.
+  const challenge = offer();
+  const client = await phone(challenge);
+  const server = await acceptRelayE2EEClientHello(identity, challenge, client.hello);
+  client.channel.confirmHandshake(ready(server));
+  assert.ok(server.binaryRecords && client.channel.binaryRecords);
+  assert.ok(server.resumeKey && client.channel.resumeKey);
+});
+
 test('compatibility paths are explicit: an older host confirms by offering nothing; an older browser is served legacy', async () => {
   const identity = await generateRelayE2EEServerIdentity();
   // New browser, host that offers nothing: its e2ee-ready carries no transcript.

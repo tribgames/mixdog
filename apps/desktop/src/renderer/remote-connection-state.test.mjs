@@ -438,16 +438,25 @@ test('composers can send only while the link is not in an outage, with no connec
 });
 
 test('the PC-offline close is transient and keeps the stored pairing', () => {
-  assert.equal(isInvalidRemotePairingClose({ code: REMOTE_DESKTOP_OFFLINE_CLOSE, reason: 'desktop offline' }), false);
-  assert.equal(isInvalidRemotePairingClose({ code: 4005, reason: '' }), true);
+  for (const deviceKeys of [false, true]) {
+    assert.equal(isInvalidRemotePairingClose({ code: REMOTE_DESKTOP_OFFLINE_CLOSE, reason: 'desktop offline' }, deviceKeys), false);
+    assert.equal(isInvalidRemotePairingClose({ code: 4005, reason: '' }, deviceKeys), true);
+  }
 });
 
 test('only real authentication failures drop the pairing; a redial race never does', () => {
-  const close = (reason) => isInvalidRemotePairingClose({ code: 4004, reason });
-  assert.equal(close('relay encryption authentication failed'), true);
-  assert.equal(close('invalid encrypted relay frame'), true);
-  assert.equal(close('relay encryption handshake required'), false);
-  assert.equal(close('relay encryption handshake timed out'), false);
+  for (const deviceKeys of [false, true]) {
+    const close = (reason) => isInvalidRemotePairingClose({ code: 4004, reason }, deviceKeys);
+    assert.equal(close('relay encryption authentication failed'), true);
+    assert.equal(close('invalid encrypted relay frame'), true);
+    assert.equal(close('relay encryption handshake required'), false);
+    assert.equal(close('relay encryption handshake timed out'), false);
+    // The PC's device-key closes: the phone redials with its pairing kept.
+    assert.equal(close('paired devices are being listed'), false);
+    assert.equal(close('this device answers with its device key'), false);
+    assert.equal(close('device key bound'), false);
+    assert.equal(close('device key not recorded'), false);
+  }
 });
 
 test('a connection timeline reports each wait once, in order, with fixed tokens only', () => {

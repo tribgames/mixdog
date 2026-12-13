@@ -585,7 +585,12 @@ test('a snapshot that replaces the fold mid-turn keeps every unchanged row and t
   grown.items.slice(2).forEach((row, index) => {
     assert.equal(row, before.items[index], `row ${row.id} kept its identity`);
   });
-  assert.equal(grown.streamingTail, before.streamingTail, 'the streamed reply is the same live row');
+  // A fresh fold gives its live text a word of its own (textEpoch): the reveal tells growth from a rewrite by the text.
+  const { textEpoch: grownEpoch, ...grownTail } = grown.streamingTail;
+  const { textEpoch: beforeEpoch, ...beforeTail } = before.streamingTail;
+  assert.deepEqual(grownTail, beforeTail, 'the streamed reply is the same live row');
+  assert.equal(typeof grownEpoch, 'number');
+  assert.equal(typeof beforeEpoch, 'number');
 
   apply('item/agentMessage/delta', { itemId: 'a3', delta: 'continues.\n' });
   const next = store.get(sessionId);
@@ -1068,6 +1073,48 @@ test('a shown lane holds the rows its positioned window holds: rows the window l
     assert.equal(letGo.filter((ref) => ref.deref() !== undefined).length, 0, 'a row the window let go is still held');
   } finally {
     off();
+    store.clear();
+  }
+});
+
+// A shown session's kept window is not replaced by a read of its newest rows; that read still says the window is behind.
+test('a kept window a newer read was seen over: no frame of its generation or older makes it current, the newer one does', () => {
+  const sessionId = 'kept-window';
+  const store = createSessionLaneStore({ decorator });
+  const one = { id: 'r1', kind: 'assistant', text: 'one' };
+  const two = { id: 'r2', kind: 'assistant', text: 'newest' };
+  const held = {
+    sessionId,
+    frameSource: 'live',
+    contentRevision: 5,
+    snapshot: { sessionId, items: [one], transcriptPositioned: true },
+  };
+  store.apply(held);
+  store.setShownSessionIds([sessionId]);
+  const kept = store.get(sessionId);
+  const read = (contentRevision) =>
+    store.apply({ sessionId, frameSource: 'replay', contentRevision, snapshot: { sessionId, items: [two] } });
+  const current = () => store.liveSessionIds().has(sessionId);
+  try {
+    read(6);
+    assert.equal(current(), false, 'a newer generation is not the window held');
+    assert.equal(store.get(sessionId), kept, 'and does not replace it');
+    read(5);
+    assert.equal(current(), false, 'a read of the kept generation answered late');
+    store.apply({ ...held });
+    assert.equal(current(), false, 'the kept frame delivered again');
+    store.apply({
+      sessionId,
+      frameSource: 'live',
+      contentRevision: 6,
+      snapshot: { sessionId, items: [one, two], transcriptPositioned: true },
+    });
+    assert.ok(current(), 'the newer generation, in the window, is current');
+    assert.deepEqual(
+      store.get(sessionId).items.map((item) => item.id),
+      ['r1', 'r2']
+    );
+  } finally {
     store.clear();
   }
 });

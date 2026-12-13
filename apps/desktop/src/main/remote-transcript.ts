@@ -1,7 +1,7 @@
 import { patchSectionDigests } from '../shared/patch-digests.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { normalizeToolName } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
-import { outputFactsOf, REMOTE_OUTPUT_FACTS_FIELD } from '../shared/tool-output-facts';
+import { deferredElapsed, outputFactsOf, REMOTE_OUTPUT_FACTS_FIELD } from '../shared/tool-output-facts';
 import { REMOTE_TRANSCRIPT_TAIL_BYTES } from '../shared/desktop-transcript-limits';
 import { cutOutputStatsOf, paddedToWholeLines } from '../../../../packages/protocol-client/src/rows/cut-output';
 import { REMOTE_TOOL_OUTPUT_DISPLAY } from '../shared/remote-tool-output-display';
@@ -83,11 +83,13 @@ function capHistoryOutput(text: string, lines: number): { text: string; note: Re
 
 /** The output facts (`outputFactsOf`, the code the phone reads them with) the
  *  whole output gives and the cut copy's text does not, or null when the cut
- *  text gives them all. The facts are plain data, the same in any language. */
+ *  text gives them all. The facts are plain data, the same in any language: an
+ *  elapsed time stays milliseconds (`deferredElapsed`) for the reader to word. */
 function wholeOutputFacts(whole: Record<string, unknown>, cut: Record<string, unknown>): object | null {
   const nowMs = Date.now();
-  const before = outputFactsOf(whole, nowMs);
-  const after = outputFactsOf(cut, nowMs);
+  const formatters = { formatElapsed: deferredElapsed };
+  const before = outputFactsOf(whole, nowMs, formatters);
+  const after = outputFactsOf(cut, nowMs, formatters);
   const changed = Object.entries(before).filter(
     ([key, value]) => JSON.stringify(value) !== JSON.stringify(after[key as keyof typeof after])
   );

@@ -369,8 +369,8 @@ test('frame-by-frame mid-turn progression shows zero visualize or diff cards unt
     startedAt: 1_400,
     completedAt: 1_500,
   };
-  // Start short (enters paced reveal with zero timer backlog), then grow by ~500 chars
-  // (> REVEAL_SETTLE_SNAP_MAX_CHARS=220, <= REVEAL_REJOIN_CHARS=600) so settling deterministically drains.
+  // Start short (enters paced reveal), then grow by ~500 chars (<= REVEAL_REJOIN_CHARS=600, so no rejoin):
+  // settling with text still waiting drains it.
   const initialLiveText = 'Opening update. ';
   const pacedFinalText =
     initialLiveText +

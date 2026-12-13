@@ -703,6 +703,69 @@ test('saveAsset still reads and saves a video after detail playback errors mark 
   }
 });
 
+test('a new media session makes Studio media URLs again: a clip that failed meanwhile is tried again and plays on where it was', async () => {
+  const { notifyMediaSessionChanged } = await import('./remote-file-preview.ts');
+  let sid = 1;
+  const api = { mediaUrl: (id, variant) => `mixdog-media://asset/${id}?variant=${variant}&sid=${sid}` };
+  const asset = { id: 'vid-reconnect', kind: 'video', lane: 'l', model: 'm', prompt: 'p', mime: 'video/mp4', bytes: 1 };
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  function Harness() {
+    const urls = useStudioMediaUrls(api, true);
+    return React.createElement(StudioDetailStage, {
+      asset,
+      displayUrl: '',
+      posterUrl: undefined,
+      mediaSrc: urls.assetUrl(asset.id, 'original') || undefined,
+      localTransport: urls.localTransport,
+      mediaForeground: true,
+      onClose: () => {},
+      onUrlBroken: urls.markUrlBroken,
+      onZoomedChange: () => {},
+    });
+  }
+  try {
+    await act(async () => root.render(React.createElement(Harness)));
+    const video = host.querySelector('video');
+    const set = (name, value) => Object.defineProperty(video, name, { value, writable: true, configurable: true });
+    const emit = (type) => video.dispatchEvent(new window.Event(type));
+    for (const [name, value] of [
+      ['currentTime', 0],
+      ['readyState', 1],
+      ['duration', 60],
+      ['paused', true],
+    ]) {
+      set(name, value);
+    }
+    video.play = () => {
+      video.paused = false;
+      emit('play');
+      return Promise.resolve();
+    };
+    await act(async () => video.play());
+    video.currentTime = 33;
+    emit('timeupdate');
+    // The stream breaks while the connection is replaced.
+    await act(async () => emit('error'));
+    assert.equal(video.hasAttribute('src'), false, 'the failed URL is dropped');
+    sid = 2;
+    await act(async () => notifyMediaSessionChanged());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    assert.equal(host.querySelector('video'), video, 'the same player');
+    assert.equal(video.getAttribute('src'), 'mixdog-media://asset/vid-reconnect?variant=original&sid=2');
+    Object.assign(video, { readyState: 0, currentTime: 0, paused: true });
+    emit('emptied');
+    assert.equal(video.paused, false, 'the clip that was playing asks for its new source at once');
+    video.readyState = 1;
+    emit('loadedmetadata');
+    assert.equal(video.currentTime, 33, 'where it was, not 0 s');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 test('StudioDetailStage renders no empty src attribute on video or audio when there is no byte lane', async () => {
   const videoAsset = {
     id: 'vid-no-lane',

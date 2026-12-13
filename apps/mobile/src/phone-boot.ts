@@ -3,6 +3,7 @@
 // banner and the gates) is driven from the client's status.
 import { ladderDelay, type ProtocolClient, type SessionFold } from '../../../packages/protocol-client/src/index.ts';
 import { earlyUiT } from '../../desktop/src/renderer/early-ui-i18n.ts';
+import { deviceTakenMessage } from '../../desktop/src/renderer/remote-pairing-recovery.ts';
 import {
   REMOTE_CONNECTION_READY_EVENT,
   REMOTE_WAKE_EVENT,
@@ -16,6 +17,7 @@ import {
 } from '../../desktop/src/renderer/remote-connection-state.ts';
 import { connectionTimeline, type ConnectionTimeline } from '../../desktop/src/renderer/remote-connection-timeline.ts';
 import { setRemoteHostName, setRemoteHostOpenAccess } from '../../desktop/src/renderer/remote-host-access-state.ts';
+import { notifyMediaSessionChanged } from '../../desktop/src/renderer/remote-file-preview.ts';
 import { publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
 import { currentDeviceId, savePcName } from '../../desktop/src/renderer/remote-saved-pcs.ts';
 import type { SendLink } from '../../desktop/src/renderer/remote-shim-call-watch.ts';
@@ -34,7 +36,7 @@ import { OFFLINE_LIST_MARK } from './open-host.ts';
 import { connectPhone, type PhoneClient } from './phone-client.ts';
 import { peerFlagsOf } from './phone-capabilities.ts';
 import { createLaneFeeds, type LaneFeeds } from './phone-lanes.ts';
-import { terminalOfClose, type PhoneConnection, type VersionRefusal } from './phone-status.ts';
+import { terminalOfClose, type PhoneConnection, type ReloadReason } from './phone-status.ts';
 import { createViewManager, type ViewManager } from './phone-view.ts';
 import type { CloseInfo, RelaySocket } from './relay-connector.ts';
 import { WAKE_TRAFFIC_PROOF_MS, closeCategory } from './relay-session.ts';
@@ -62,8 +64,8 @@ export interface PhoneEnv {
   readonly now?: () => number;
   /** Times the connection's waits; the page's own recorder (a phone's, else none) when absent. */
   readonly timeline?: ConnectionTimeline;
-  /** Recover from a core initialize refusal without touching the saved pairing. */
-  updateRequired(reason: VersionRefusal): void;
+  /** Recover from a core initialize refusal, or a challenge that withheld the device-key offer, without touching the saved pairing. */
+  updateRequired(reason: ReloadReason): void;
 }
 
 export interface PhoneBoot {
@@ -288,6 +290,8 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     graceTimer = undefined;
     suspendWhenIdle = false;
   };
+  // Whether a media session was published before: the next one replaces it.
+  let mediaPublished = false;
   const clearMedia = (): void => {
     if (ctx.mediaSid) revokeMediaKey(ctx.mediaSid);
     ctx.mediaSid = null;
@@ -353,8 +357,8 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         return;
       case 'pairing-lost':
         ctx.connectionReady = false;
-        note((t) => t.end('pairing lost'));
-        ctx.resetApprovalAndAsk(earlyUiT('Your PC disconnected this device.'));
+        note((t) => t.end(next.taken ? 'device taken' : 'pairing lost'));
+        ctx.resetApprovalAndAsk(next.taken ? deviceTakenMessage() : earlyUiT('Your PC disconnected this device.'));
         return;
       case 'update-required':
         ctx.connectionReady = false;
@@ -430,6 +434,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         if (!ctx.e2eePairing) throw remoteConnectionInterruptedError();
         return ctx.e2eePairing;
       },
+      // Kept in this pairing's durable record and gone with it; its private half never leaves the store. With device keys off the
+      // phone is given neither: it presents no key and refuses no challenge for want of the offer, as 1.5.5.
+      ...(ctx.deviceKeys ? { deviceKey: () => ctx.deviceKey(), deviceKeysOffered: () => ctx.deviceKeysOffered() } : {}),
       socketUrl: () => ctx.wsUrl(),
       // Called only when the connector parked no socket to take over: the open that is starting is a new dial. One that
       // cannot make its socket has none to report a close: it ends here, and its error goes on as it was.
@@ -460,7 +467,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         resyncAfterProbe = false;
         ctx.limits.resetLearnedCaps();
         if (info.remote && !phone?.link.suspended) reportRemoteConnectionIssue('websocket-closed', undefined, code);
-        note((t) => t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason)));
+        note((t) => t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason, ctx.deviceKeys)));
       },
       dialing: () => {
         setRemoteRedialAt(null);
@@ -499,9 +506,23 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         if (rejected) ctx.limits.applyRelayPayloadRejection(rejected);
         wakeView(true);
       },
+      // The session the background kept went on over a new leg: the same client, feeds and media session, nothing to resync.
+      resumed: () => {
+        if (generation !== pairingGeneration) return;
+        resyncOnWake = false;
+        resyncAfterProbe = false;
+        ctx.connectionReady = true;
+        setRemoteConnectionState('connected');
+        note((t) => t.synced());
+        sendLinkChanged();
+      },
       ready: (hello, media) => {
         if (generation !== pairingGeneration) return;
+        const replaced = media !== undefined && mediaPublished;
         applyReadyHello(ctx, hello, media);
+        if (media) mediaPublished = true;
+        // Lane URLs name the session they were made on: mounted previews resolve theirs again.
+        if (replaced) notifyMediaSessionChanged();
         note((t) => t.ready());
       },
       screen: {

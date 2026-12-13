@@ -158,7 +158,15 @@ export function formatCompactElapsed(value: unknown): string {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
 }
 
-export const TURN_LOCKED_SLASH_COMMANDS = new Set(['clear', 'resume', 'outputstyle', 'effort', 'fast', 'fork']);
+export const TURN_LOCKED_SLASH_COMMANDS = new Set([
+  'clear',
+  'resume',
+  'outputstyle',
+  'effort',
+  'fast',
+  'persistent',
+  'fork',
+]);
 
 export async function copyTextToClipboard(value: string) {
   if (navigator.clipboard?.writeText) {

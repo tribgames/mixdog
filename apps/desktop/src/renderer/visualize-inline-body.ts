@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 
 import type { VisualizeInlineContent, VisualizePaneView } from '../shared/visualize';
+import { registerIdleReclaim } from './idle-reclaim';
+import { registerBudgetedCache } from './renderer-cache-budget';
 
 type ReadInline = (sessionId: string, tabId: string, index: number) => Promise<VisualizeInlineContent>;
 
@@ -8,6 +10,26 @@ type ReadInline = (sessionId: string, tabId: string, index: number) => Promise<V
  *  next showing asks again. */
 const MAX_KEPT = 32;
 const reads = new Map<string, Promise<VisualizeInlineContent>>();
+/** Source length of each settled read, in chars. */
+const sourceChars = new Map<string, number>();
+let keptChars = 0;
+
+function forget(key: string): void {
+  keptChars -= sourceChars.get(key) ?? 0;
+  sourceChars.delete(key);
+  reads.delete(key);
+}
+
+/** Drop settled reads, oldest first, until at most `targetChars` remain; a read in flight stays. */
+function trimInlineReads(targetChars: number): void {
+  for (const key of [...sourceChars.keys()]) {
+    if (keptChars <= targetChars) return;
+    forget(key);
+  }
+}
+
+registerBudgetedCache({ name: 'visualize-inline-bodies', chars: () => keptChars, trim: trimInlineReads });
+registerIdleReclaim(() => trimInlineReads(0));
 
 export function visualizeInlineDeferred(pane: Pick<VisualizePaneView, 'inline'>): boolean {
   return pane.inline?.deferred === true;
@@ -28,10 +50,18 @@ export function readVisualizeInlineBody(
   if (kept) return kept;
   const next = read(at.sessionId, at.tabId, at.index);
   reads.set(key, next);
-  next.catch(() => {
-    if (reads.get(key) === next) reads.delete(key);
-  });
-  while (reads.size > MAX_KEPT) reads.delete(reads.keys().next().value as string);
+  next.then(
+    (inline) => {
+      if (reads.get(key) !== next) return;
+      const chars = inline.source?.length ?? 0;
+      sourceChars.set(key, chars);
+      keptChars += chars;
+    },
+    () => {
+      if (reads.get(key) === next) forget(key);
+    }
+  );
+  while (reads.size > MAX_KEPT) forget(reads.keys().next().value as string);
   return next;
 }
 
@@ -68,4 +98,6 @@ export function useVisualizeInlinePane(
 /** Test seam: forget every read. */
 export function resetVisualizeInlineBodies(): void {
   reads.clear();
+  sourceChars.clear();
+  keptChars = 0;
 }

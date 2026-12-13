@@ -140,3 +140,46 @@ test('with several waiting, the bubble shows the current request with a 1/N coun
   assert.equal(ui.doc.querySelector('.skin-companion-req-pager').textContent, '1/2');
   assert.ok(!ui.labels().some((label) => label.includes('›')), 'no paging button');
 });
+
+const ghCommand = 'gh pr comment 7 --repo o/r --body "Looks good"\n# second line';
+const shellComment = {
+  id: 'a6',
+  kind: 'outbound',
+  name: 'shell',
+  agentId: 'github-watcher',
+  args: { command: ghCommand },
+  remember: ['once'],
+  outbound: {
+    category: 'comment',
+    target: '(current project)',
+    account: 'github.com',
+    payload: '',
+    editable: [],
+    details: { command: ghCommand },
+  },
+};
+
+test('a shell gh write shows its command first, read-only; one the bubble would cut opens the card', async (t) => {
+  const item = petApproval(shellComment, who);
+  assert.equal(item.inline, true);
+  assert.equal(item.title, 'Post this comment?');
+  assert.equal(item.detail, 'gh pr comment 7 --repo o/r --body "Looks good"');
+  assert.equal(item.full, `${ghCommand}\n(current project)\ngithub.com`);
+  const ui = await mountPet(t, approvalBubble(shellComment));
+  assert.match(ui.doc.querySelector('.skin-companion-req-detail').textContent, /^gh pr comment 7/);
+  assert.equal(ui.doc.querySelector('.skin-companion-bubble textarea, .skin-companion-bubble input'), null);
+  await ui.press('More details');
+  assert.equal(ui.doc.querySelector('[data-full]').textContent, item.full);
+  await ui.press('Allow just once');
+  assert.deepEqual(ui.calls.decide, [['a6', 0]]);
+
+  const long = `gh issue comment 1 --body "${'x'.repeat(2500)}"`;
+  const cut = petApproval(
+    { ...shellComment, id: 'a7', outbound: { ...shellComment.outbound, details: { command: long } } },
+    who
+  );
+  assert.equal(cut.inline, false, 'decided on the card, where the command shows whole');
+  assert.deepEqual([cut.rows, cut.primary, cut.deny], [[], -1, -1]);
+  // An editable connector comment reads as before.
+  assert.equal(petApproval(comment, who).full, 'o/r#1\nhello');
+});

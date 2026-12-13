@@ -580,16 +580,16 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
     trackOlderRead,
     versionKey,
   ]);
-  // The window around a record the pane is to open at and has no rows of.
-  const wanted = opening && detached && live && facts ? opening.position : '';
+  // The window around a record the pane is to open at and has no rows of, asked whether or not the session is followed
+  // now: a place nothing asks for would hold the pane's entry for good.
+  const wanted = opening && detached && facts ? opening.position : '';
   const version = facts?.version;
   const asked = useRef({ sessionId, version });
   asked.current = { sessionId, version };
   // The one read around the record, as it was answered: the window it was asked of. Every answer ends the wait for the
   // record. Served, its rows are in the window the session's next state shows; a state of another window that still
-  // shows none of them, or a refusal over the window asked, says the history does not hold the record here, and the
-  // reader is at the end. An answer for a session no longer followed (let go, lost) ends nothing: the pane asks again
-  // when it is followed again, and until then shows what any session not followed shows.
+  // shows none of them, or a refusal over the window asked (a session not followed is refused), says the record is not
+  // to be reached here, and the reader is at the end. Unanswered, the reader is at the end with a Retry.
   const answered = useRef<{ sessionId: string; position: string; version: number | undefined } | null>(null);
   useEffect(() => {
     if (!wanted) {
@@ -604,7 +604,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
     }
     move({ kind: 'at', position: wanted }, (served) => {
       const now = asked.current;
-      if (now.sessionId !== sessionId || !defaultSessionLaneStore.liveSessionIds().has(sessionId)) return;
+      if (now.sessionId !== sessionId) return;
       const place = pendingReaderPlace(pane, sessionId);
       if (place?.position !== wanted) return;
       // Unanswered: the reader is at the end of the rows in hand until Retry opens the place again.

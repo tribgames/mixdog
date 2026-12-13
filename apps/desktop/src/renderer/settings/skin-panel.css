@@ -25,16 +25,13 @@
   inset: 0;
   background: var(--mx-skin-frame);
 }
-/* No skin: the theme's own surfaces, user bubble included (01-tokens.css:\n   the composer surface in dark, layer 2 in light). */
+/* No skin: the theme's own surfaces. Its user bubble comes inline from the
+   theme itself (skin-panel.tsx), since a skin repaints the root's ink and paper. */
 .skin-preview[data-skin-preview="none"] {
   --mx-skin-frame: transparent;
   --mx-skin-panel: var(--mx-window-band, var(--mx-bg-layer-1));
   --mx-skin-veil: transparent;
   --mx-skin-card: var(--mx-composer-surface, var(--mx-bg-layer-1));
-  --mx-user-bubble: var(--mx-composer-surface, var(--mx-bg-layer-1));
-}
-:root[data-mixdog-theme="light"] .skin-preview[data-skin-preview="none"] {
-  --mx-user-bubble: var(--mx-bg-layer-2);
 }
 /* The phone reads the miniature at the 12px floor: its sidebar takes the room
    for the New task button on one line. */

@@ -2,7 +2,7 @@
 // chips and the mic/send discs. State stays in the
 // composer hooks; these only paint what they are handed.
 import { ArrowUp, Mic, X } from 'lucide-react';
-import React, { type CSSProperties, type RefObject, useEffect, useRef } from 'react';
+import React, { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { composerAttachmentSource } from './attachment-menu';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
 import { openAttachmentSource, useAttachmentContextMenu, type AttachmentOpenFile } from './attachment-context-menu';
@@ -10,15 +10,18 @@ import { CapabilityIcon } from './CapabilityIcon';
 import type { FileMatch } from '../shared/file-match';
 import type { MentionItem } from './composer-mention-rows';
 import type { SkillMentionResult } from './composer-skill-mentions';
-import type { ComposerAttachment } from './composer-support';
+import { readParkedPayload } from './composer-draft';
+import { attachmentUnread, type ComposerAttachment } from './composer-support';
 import { ComposerPalette } from './ComposerPalette';
 import { t } from './i18n';
 import { attachmentSummary, textWithoutAttachmentTokens } from './message-attachment-summary';
 import { MxIcon } from './MxIcon';
 import { ProgressSpinner } from './ProgressSpinner';
 import { TOUCH_LONG_PRESS_MS, TOUCH_SLOP_PX } from './remote-touch-gestures';
+import { isContextMenuKey, ScmContextMenu, type ScmContextMenuState } from './ScmContextMenu';
 import { type desktopComposerSlashCommands, desktopSlashCommandDescription } from './slash-commands';
 import { announceStatus } from './status-announcer';
+import { useSurfaceInteractive } from './surface-activity';
 import { holdFieldFocusOnPress } from './surface-input-focus';
 import { oneLine } from './text-format';
 import type { DictationState } from './use-composer-dictation';
@@ -343,26 +346,45 @@ export function AttachmentChips({
       {attachments.map((attachment) => {
         const editable = attachment.kind === 'text' && attachment.source === 'paste';
         const image = attachment.kind === 'image';
+        // A chip whose payload is still being read back draws the card it drew before; what needs its bytes reads them.
+        const preview = attachment.parked?.preview;
+        const unread = attachmentUnread(attachment);
+        const readBack = async (): Promise<ComposerAttachment> =>
+          unread && attachment.parked
+            ? { ...attachment, data: await readParkedPayload(attachment.parked.id) }
+            : attachment;
+        const readFailed = () =>
+          onError(t('{{name}} could not be read back. Remove it and attach it again.', { name: attachment.name }));
+        let imageUrl: string | undefined;
+        if (image) imageUrl = unread ? preview?.imageUrl : `data:${attachment.mimeType};base64,${attachment.data}`;
+        const open = () => {
+          onError('');
+          if (!unread) openAttachmentSource(composerAttachmentSource(attachment), onOpenFile);
+          else readBack().then((held) => openAttachmentSource(composerAttachmentSource(held), onOpenFile), readFailed);
+        };
         return (
           <AttachmentCard
             key={attachment.id}
             kind={composerCardKind(attachment)}
             name={attachment.name}
-            imageUrl={image ? `data:${attachment.mimeType};base64,${attachment.data}` : undefined}
-            content={image ? undefined : attachment.data}
+            imageUrl={imageUrl}
+            imageDraggable={unread ? false : undefined}
+            content={image || unread ? undefined : attachment.data}
+            code={unread ? preview?.code : undefined}
+            minimap={unread ? preview?.minimap : undefined}
+            pageUrl={preview?.pageUrl}
             contentDigest={
-              attachment.contentDigest?.of === attachment.data ? attachment.contentDigest.sha256 : undefined
+              !unread && attachment.contentDigest?.of === attachment.data ? attachment.contentDigest.sha256 : undefined
             }
-            meta={composerCardMeta(attachment)}
-            menu={menuProps(composerAttachmentSource(attachment))}
-            onOpen={
-              image
-                ? () => {
-                    onError('');
-                    openAttachmentSource(composerAttachmentSource(attachment), onOpenFile);
-                  }
-                : undefined
+            meta={unread ? preview?.meta : composerCardMeta(attachment)}
+            menu={
+              unread
+                ? menuProps(composerAttachmentSource({ ...attachment, data: ' ' }), () =>
+                    readBack().then(composerAttachmentSource)
+                  )
+                : menuProps(composerAttachmentSource(attachment))
             }
+            onOpen={image ? open : undefined}
             onEdit={editable ? () => onEdit(attachment) : undefined}
             onRemove={() => onRemove(attachment)}
           />
@@ -448,16 +470,18 @@ export function DictationDiscard({ onDiscard }: { onDiscard: () => void }) {
   );
 }
 
-/** While "Run after this task" is offered, the disc's other way: a long press that stays on the disc, or Ctrl+Enter on
- *  it, sends that one message after the running turn. A mouse's primary button or a pen is held for the product's
- *  long-press time here; a touch press is told by the long-press `contextmenu` (touch-gestures.ts, or the platform's)
- *  arriving while that touch is down on the disc, so a right-click or the context key does nothing new. The pointer
- *  sequence a long press took never activates the disc, whatever it has become since (Stop, once the draft left). */
-function useSendLaterPress(sendLater: (() => void) | null) {
+/** While "Run after this task" is offered, the disc's other ways: a long press that stays on the disc, a right-click,
+ *  the menu key or Shift+F10 open the menu of the two ways to send (`openMenu`, null while the draft cannot be held);
+ *  Ctrl+Enter on the disc sends that one message after the running turn at once (`sendLater`). A mouse's primary button
+ *  or a pen is held for the product's long-press time here; a touch press is told by the long-press `contextmenu`
+ *  (touch-gestures.ts, or the platform's) arriving while that touch is down on the disc. The physical release that
+ *  ends a press a long press took never activates the disc, whatever it has become or was clicked for in between
+ *  (Stop, once the draft left). */
+function useSendWayPress(ways: { openMenu: (() => void) | null; sendLater: (() => void) | null }) {
   const press = useRef<{ id: number; touch: boolean; x: number; y: number; timer: number } | null>(null);
   const took = useRef(false);
-  const latest = useRef(sendLater);
-  latest.current = sendLater;
+  const latest = useRef(ways);
+  latest.current = ways;
   const release = () => {
     if (press.current?.timer) window.clearTimeout(press.current.timer);
     press.current = null;
@@ -471,13 +495,13 @@ function useSendLaterPress(sendLater: (() => void) | null) {
   const fire = () => {
     release();
     took.current = true;
-    latest.current?.();
+    latest.current.openMenu?.();
   };
   const handlers = {
     onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
       took.current = false;
       release();
-      if (!latest.current || !event.isPrimary || event.button !== 0) return;
+      if (!latest.current.openMenu || !event.isPrimary || event.button !== 0) return;
       const touch = event.pointerType === 'touch';
       press.current = { id: event.pointerId, touch, x: event.clientX, y: event.clientY, timer: 0 };
       if (!touch) press.current.timer = window.setTimeout(fire, TOUCH_LONG_PRESS_MS);
@@ -492,25 +516,36 @@ function useSendLaterPress(sendLater: (() => void) | null) {
     onPointerUp: release,
     onPointerCancel: release,
     onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
-      if (!press.current?.touch || !latest.current) return;
+      const openMenu = latest.current.openMenu;
+      if (!openMenu) return;
       event.preventDefault();
-      fire();
+      if (press.current?.touch) fire();
+      else openMenu();
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (event.key !== 'Enter' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
-      if (!latest.current) return;
+      const { openMenu, sendLater } = latest.current;
+      if (openMenu && isContextMenuKey(event)) {
+        event.preventDefault();
+        openMenu();
+        return;
+      }
+      if (!sendLater || event.key !== 'Enter' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) {
+        return;
+      }
       event.preventDefault();
-      latest.current();
+      sendLater();
     },
   };
-  /** The click that ends a press a long press took is not an activation. */
+  /** A click with a pointer behind it (`detail` > 0) ends the press: the one a long press took is not an activation.
+   *  A programmatic or keyboard click in between (`detail` 0) neither is taken nor ends the hold. */
   const takeClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    const taken = took.current && event.detail !== 0;
+    if (event.detail === 0) return false;
+    const taken = took.current;
     took.current = false;
     if (taken) event.preventDefault();
     return taken;
   };
-  return { handlers, takeClick, shortcut: sendLater ? 'Control+Enter' : undefined };
+  return { handlers, takeClick, shortcut: ways.sendLater ? 'Control+Enter' : undefined };
 }
 
 // The wave's envelope: one shared level, five bars, tallest in the middle so
@@ -547,7 +582,9 @@ export const SendButton = React.memo(function SendButton({
   dictationState,
   sendable,
   laterOffered = false,
+  menuOffered = true,
   onSendLater,
+  field,
   onStop,
   onStopDictationAndSend,
   levelRef,
@@ -556,10 +593,15 @@ export const SendButton = React.memo(function SendButton({
   /** A take records: the disc stops it and sends, and its arrow becomes a wave moving with `levelRef`'s level. */
   voiceSend: boolean;
   levelRef?: RefObject<number>;
-  /** A turn runs and the draft can go after it: the disc sends into the turn, and a long press, its context action
-   *  or Ctrl+Enter sends this one message after the turn (`onSendLater`). */
+  /** A turn runs and the draft can go after it: the disc sends into the turn; a long press, right-click, the menu key
+   *  or Shift+F10 open the menu of both ways, and Ctrl+Enter sends this one message after the turn (`onSendLater`). */
   laterOffered?: boolean;
+  /** The draft can be held for the turn's end; false for input the submission runs or refuses at once (a slash
+   *  command), which then has no menu: a long press on it is an ordinary press. */
+  menuOffered?: boolean;
   onSendLater?: () => void;
+  /** The message field: where focus goes when the menu closes. */
+  field?: RefObject<HTMLTextAreaElement | null>;
   submitting: boolean;
   transitioning: boolean;
   hasConversation: boolean;
@@ -572,7 +614,43 @@ export const SendButton = React.memo(function SendButton({
   onStopDictationAndSend: () => void;
 }) {
   const later = laterOffered && onSendLater ? onSendLater : null;
-  const { handlers: laterPress, takeClick, shortcut } = useSendLaterPress(later);
+  const offersMenu = Boolean(later) && menuOffered;
+  // The menu portals to document.body, beyond the reach of the surface's `inert`: it opens, lives and acts only while
+  // its conversation is the one the user works in, so no choice in it reaches a conversation left or handing over.
+  const interactive = useSurfaceInteractive();
+  const menuReachable = offersMenu && interactive;
+  const reachable = useRef(menuReachable);
+  useLayoutEffect(() => {
+    reachable.current = menuReachable;
+  });
+  const button = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
+  useEffect(() => {
+    if (!menuReachable) setMenu(null);
+  }, [menuReachable]);
+  const choose = (way: () => void) => () => {
+    if (reachable.current) way();
+  };
+  const openMenu = () => {
+    const rect = button.current?.getBoundingClientRect();
+    setMenu({
+      label: t('Send message'),
+      x: rect?.right ?? 0,
+      y: (rect?.bottom ?? 0) + 4,
+      alignEnd: true,
+      flipY: (rect?.top ?? 0) - 4,
+      items: [
+        // The disc's own activation: whatever a tap on it does now.
+        { id: 'insert-now', label: t('Insert now'), onSelect: choose(() => button.current?.click()) },
+        { id: 'run-after', label: t('Run after this task'), onSelect: choose(() => onSendLater?.()) },
+      ],
+    });
+  };
+  const {
+    handlers: wayPress,
+    takeClick,
+    shortcut,
+  } = useSendWayPress({ openMenu: menuReachable ? openMenu : null, sendLater: later });
   let action: (() => void) | undefined;
   if (stopOnly) action = onStop;
   else if (voiceSend) action = onStopDictationAndSend;
@@ -582,33 +660,49 @@ export const SendButton = React.memo(function SendButton({
   else if (voiceSend) label = t('Stop dictation and send');
   else if (submitting) label = hasConversation ? t('Sending message') : t('Starting session');
   else if (later) label = t('Insert now');
-  const laterHint = later ? t('Hold or press Ctrl+Enter to run after this task') : undefined;
+  const laterHint = offersMenu
+    ? t('Hold or press Shift+F10 for both ways to send · Ctrl+Enter runs after this task')
+    : undefined;
   let tooltip = t('Send · Enter');
   if (stopOnly) tooltip = t('Stop');
   else if (voiceSend) tooltip = t('Stop and send');
-  else if (later) tooltip = `${t('Insert now · Enter')} · ${laterHint}`;
+  else if (laterHint) tooltip = `${t('Insert now · Enter')} · ${laterHint}`;
+  else if (later) tooltip = t('Insert now · Enter');
   let glyph = <ArrowUp size={16} />;
   if (stopOnly) glyph = <MxIcon name="stop" size={16} />;
   else if (voiceSend && levelRef) glyph = <DictationWave levelRef={levelRef} />;
   else if (submitting) glyph = <ProgressSpinner className="composer-mic-spinner" size={16} />;
   return (
-    <button
-      type={stopOnly || voiceSend ? 'button' : 'submit'}
-      className={`send-button${stopOnly ? ' stop' : ''}`}
-      onClick={(event) => {
-        if (takeClick(event)) return;
-        action?.();
-      }}
-      onMouseDown={holdFieldFocusOnPress}
-      disabled={disabled}
-      aria-label={label}
-      aria-description={laterHint}
-      aria-keyshortcuts={shortcut}
-      data-tooltip={tooltip}
-      data-tooltip-side="top"
-      {...laterPress}
-    >
-      {glyph}
-    </button>
+    <>
+      <button
+        ref={button}
+        type={stopOnly || voiceSend ? 'button' : 'submit'}
+        className={`send-button${stopOnly ? ' stop' : ''}`}
+        onClick={(event) => {
+          if (takeClick(event)) return;
+          action?.();
+        }}
+        onMouseDown={holdFieldFocusOnPress}
+        disabled={disabled}
+        aria-label={label}
+        aria-description={laterHint}
+        aria-keyshortcuts={shortcut}
+        aria-haspopup={offersMenu ? 'menu' : undefined}
+        aria-expanded={offersMenu ? menuReachable && menu !== null : undefined}
+        data-tooltip={tooltip}
+        data-tooltip-side="top"
+        // A touch that begins on the disc is its press or hold, never a drawer swipe (touch-gestures.ts).
+        data-no-edge-swipe=""
+        {...wayPress}
+      >
+        {glyph}
+      </button>
+      <ScmContextMenu
+        state={menuReachable ? menu : null}
+        onClose={() => setMenu(null)}
+        anchorRef={button}
+        returnFocusRef={field}
+      />
+    </>
   );
 });

@@ -1,5 +1,6 @@
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,}|\${2,})(.*)$/;
-const FENCED_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm;
+// A closing fence is a run of its opener's character alone: a fence line with an info string inside the block is content.
+const FENCED_BLOCK = /^ {0,3}(([`~])\2{2,})[^\n]*\n[\s\S]*?^ {0,3}\1\2*[ \t]*$/gm;
 const INLINE_CODE_SPAN = /`+[^`\n]*`+/g;
 // Closes only on a run of exactly its own two `$`; `\$` is TeX inside it.
 // Each longer run is taken whole, so a line of `$` is read once.
@@ -16,36 +17,49 @@ function opensMathBlock(marks, rest, last) {
   return last && !Array.from(rest.matchAll(/\\.|\$+/g)).some(([run]) => run.length === marks.length && run[0] === '$');
 }
 
-/** The fence still open at the end, and where each closed `$$` block spans. */
-function scanFences(text) {
-  let marker = '';
-  let length = 0;
-  let start = 0;
-  let lineStart = 0;
-  const mathBlocks = [];
-  const lines = String(text ?? '').split('\n');
-  for (const [index, rawLine] of lines.entries()) {
-    const fence = FENCE_LINE.exec(rawLine.replace(/\r$/, ''));
-    if (fence && (marker || fence[1][0] !== '$' || opensMathBlock(fence[1], fence[2], index === lines.length - 1))) {
-      const marks = fence[1];
-      if (!marker) {
-        marker = marks[0];
-        length = marks.length;
-        start = lineStart;
-      } else if (marks[0] === marker && marks.length >= length && !fence[2].trim()) {
-        if (marker === '$') mathBlocks.push([start, lineStart + rawLine.length]);
-        marker = '';
-        length = 0;
-      }
-    }
-    lineStart += rawLine.length + 1;
+/** A scan of a text's fence lines: how far its complete lines were read (`lineStart`, where the next line starts),
+ *  the fence open there and where each closed `$$` block spans. A text that continues the one scanned is read on from
+ *  there (healStreamingMarkdownTail's `fences`). */
+export function createFenceScan() {
+  return { lineStart: 0, marker: '', length: 0, start: 0, mathBlocks: [] };
+}
+
+/** `scan` gone on through `rawLine`, the line at `lineStart` (`last`: the text's last, maybe unfinished). */
+function scanFenceLine(scan, rawLine, lineStart, last) {
+  const fence = FENCE_LINE.exec(rawLine.replace(/\r$/, ''));
+  if (!fence || !(scan.marker || fence[1][0] !== '$' || opensMathBlock(fence[1], fence[2], last))) return;
+  const marks = fence[1];
+  if (!scan.marker) {
+    scan.marker = marks[0];
+    scan.length = marks.length;
+    scan.start = lineStart;
+  } else if (marks[0] === scan.marker && marks.length >= scan.length && !fence[2].trim()) {
+    if (scan.marker === '$') scan.mathBlocks = [...scan.mathBlocks, [scan.start, lineStart + rawLine.length]];
+    scan.marker = '';
+    scan.length = 0;
   }
-  return { open: marker ? { marker, length, start } : null, mathBlocks };
+}
+
+/** The fence still open at the end of `text`, and where each closed `$$` block spans. `scan` (kept by the caller for a
+ *  text that only grows) goes on through the lines completed since; a text shorter than it read is read anew. */
+function scanFences(text, scan = createFenceScan()) {
+  const source = String(text ?? '');
+  if (source.length < scan.lineStart) Object.assign(scan, createFenceScan());
+  let lineStart = scan.lineStart;
+  for (let lineEnd = source.indexOf('\n', lineStart); lineEnd >= 0; lineEnd = source.indexOf('\n', lineStart)) {
+    scanFenceLine(scan, source.slice(lineStart, lineEnd), lineStart, false);
+    lineStart = lineEnd + 1;
+  }
+  scan.lineStart = lineStart;
+  const end = { ...scan };
+  scanFenceLine(end, source.slice(lineStart), lineStart, true);
+  const open = end.marker ? { marker: end.marker, length: end.length, start: end.start } : null;
+  return { open, mathBlocks: end.mathBlocks };
 }
 
 function trimPartialOpeningFence(text, fence) {
   const lineEnd = text.indexOf('\n', fence.start);
-  return lineEnd >= 0 && /\S/.test(text.slice(lineEnd + 1)) ? text : text.slice(0, fence.start);
+  return lineEnd >= 0 && text.slice(lineEnd + 1).trim() ? text : text.slice(0, fence.start);
 }
 
 const TEX_TOKEN = /\\(begin|end)\s*\{([^{}]*)\}|\\[a-zA-Z]+|\\[\s\S]|%[^\n]*|\S/g;
@@ -88,11 +102,11 @@ function trimPendingBlockMarker(text) {
   return text.slice(0, pending.index + (pending[0].startsWith('\n') ? 1 : 0));
 }
 
+// A last line that may still become the closing fence waits; the line break before it ends a line of the code.
 function trimPartialClosingFence(text, fence) {
-  const partial = /(?:^|\r?\n) {0,3}([`~]+)$/.exec(text);
-  const run = partial?.[1] || '';
-  if (!partial || !run || run[0] !== fence.marker || run.length >= fence.length) return text;
-  return text.slice(0, partial.index);
+  const lineStart = text.lastIndexOf('\n') + 1;
+  const partial = lineStart > 0 && new RegExp(`^ {0,3}\\${fence.marker}*[ \\t]*$`).test(text.slice(lineStart));
+  return partial ? text.slice(0, lineStart) : text;
 }
 
 function closeInlineCode(text, isPendingLocalPath) {
@@ -300,9 +314,9 @@ function healIncompleteLink(text, isPendingLocalPath) {
     (/^ {0,3}(?:[-+*]|\d+[.)])\s+$/.test(linePrefix) && /^[ xX]?$/.test(caption))
   )
     return text;
-  const image = open > 0 && masked[open - 1] === '!';
-  const prefix = text.slice(0, image ? open - 1 : open);
-  if (image) return `${prefix}${caption}`;
+  // An image paints as one picture: it waits whole until its destination closes.
+  if (open > 0 && masked[open - 1] === '!') return text.slice(0, open - 1);
+  const prefix = text.slice(0, open);
   if (label < 0 && isPendingLocalPath?.(caption)) return prefix;
   // Keep link typography from the first label token, including the `]` → `(`
   // boundary. An empty destination is inert in the renderer: a streamed URL
@@ -349,9 +363,14 @@ function hasCellPipe(line) {
   return /(?<!\\)\|/.test(line.replace(INLINE_CODE_SPAN, ''));
 }
 
-export function healStreamingMarkdownTail(text, isPendingLocalPath) {
+/** `text`, the open end of a streamed reply, with its unfinished syntax closed or held back. What a reader has seen of
+ *  it is the renderer's to keep: it shows a parse of this text only where that parse keeps it. `fences`: a fence scan
+ *  (createFenceScan) the caller keeps while `text` only grows, so each call reads the lines added since. */
+export function healStreamingMarkdownTail(text, isPendingLocalPath, fences) {
   const source = String(text ?? '');
-  const fence = /[`~$]/.test(source) ? scanFences(source).open : null;
+  let fence = null;
+  if (fences) fence = scanFences(source, fences).open;
+  else if (/[`~$]/.test(source)) fence = scanFences(source).open;
   if (fence?.marker === '$') {
     // TeX cut mid-command fails to typeset: open math grows by whole lines.
     const shown = trimPartialOpeningFence(source.slice(0, source.lastIndexOf('\n') + 1), fence);
@@ -360,6 +379,9 @@ export function healStreamingMarkdownTail(text, isPendingLocalPath) {
   }
   if (fence) return trimPartialOpeningFence(trimPartialClosingFence(source, fence), fence);
   const unmarked = trimPendingBlockMarker(source);
+  // A fence the last line closed is open again once that line waits: what follows it stays code, not prose to heal.
+  const reopened = unmarked !== source && /[`~]/.test(source.slice(unmarked.length)) ? scanFences(unmarked).open : null;
+  if (reopened && reopened.marker !== '$') return trimPartialOpeningFence(unmarked, reopened);
   const value = unmarked.includes('|') ? trimPendingTableHead(unmarked) : unmarked;
   const hasSyntax = HEALABLE_MARKDOWN_SYNTAX.test(value);
   if (!value || (!hasSyntax && !isPendingLocalPath)) return value;

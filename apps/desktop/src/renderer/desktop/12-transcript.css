@@ -45,13 +45,13 @@
   .workspace > .session-header,
   .conversation {
     --pane-inset: 24px;
-    /* Keep the smooth pane-relative ramp, but cap the visible composer at
-       800px after the two 24px insets. Transcript and composer retain one
-       reading frame without stretching too far across a wide pane.
-       Container units resolve where the token is spent. */
-    --pane-column: clamp(800px, 80cqi, 848px);
+    /* The reading column is 768px of text (design/mockups/transcript-default-theme),
+       whatever the pane's width: the column adds the two insets the rows and
+       the composer's text spend on each side. Transcript and composer keep one
+       reading frame. */
+    --pane-column: calc(768px + 2 * (var(--pane-inset) + var(--transcript-text-inset)));
     /* var() substitution happens AFTER the cascade, so these two follow
-       --pane-column wherever the ramp puts it. */
+       --pane-column wherever it lands. */
     --pane-scroll-column: calc(var(--pane-column) - var(--mx-scrollbar-gutter));
     --pane-card: calc(var(--pane-column) - 2 * var(--pane-inset));
   }
@@ -69,7 +69,7 @@
 @container studio-pane (min-width: 768px) {
   .studio-shell {
     --pane-inset: 24px;
-    --pane-column: clamp(800px, 80cqi, 848px);
+    --pane-column: calc(768px + 2 * (var(--pane-inset) + var(--transcript-text-inset)));
     --pane-scroll-column: calc(var(--pane-column) - var(--mx-scrollbar-gutter));
     --pane-card: calc(var(--pane-column) - 2 * var(--pane-inset));
   }
@@ -87,7 +87,7 @@
 @container mixdog-pane (min-width: 768px) {
   .studio-shell {
     --pane-inset: 24px;
-    --pane-column: clamp(800px, 80cqi, 848px);
+    --pane-column: calc(768px + 2 * (var(--pane-inset) + var(--transcript-text-inset)));
     --pane-scroll-column: calc(var(--pane-column) - var(--mx-scrollbar-gutter));
     --pane-card: calc(var(--pane-column) - 2 * var(--pane-inset));
   }
@@ -108,7 +108,7 @@
 }
 /* Studio's gallery and the TASK header consume the full pane width.
    Keep this override below the Studio shell so its dock, like the session
-   dock, retains the pane's 800/848px reading column. */
+   dock, retains the pane's reading column (768px of text). */
 .workspace > .session-header,
 .studio-stage-host {
   --pane-column: 100%;
@@ -537,8 +537,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   text-align: center;
 }
 /* Task transcript scale: Codex-like prose keeps paragraphs and lists on a
-   roomier 15/24 reading rhythm. The composer and compaction boundary use the
-   same reading tier; operational rows retain their smaller chrome scale. */
+   14/24 reading rhythm. Operational rows retain their smaller chrome scale. */
 /* 450 optical weight: variable Geist/Pretendard fill Hangul strokes the way
    heavier chat faces do — 400 read thin next to it. */
 /* Reading surface runs Pretendard-first for BOTH scripts: with Geist leading,
@@ -550,7 +549,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-body {
   color: var(--mx-text);
   font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);
   line-height: var(--mx-line-prose);
   letter-spacing: 0;
@@ -1069,7 +1068,7 @@ html[data-mixdog-mobile-tabs] .message.user .message-user-foot {
   }
 }
 .markdown pre {
-  padding: 12px;
+  padding: 14px;
   border: 0;
   /* Content containers share one rounded-10 language (Grok-web cleanliness):
      code blocks, shell output, diffs, and tables all read as quiet cards,
@@ -1080,9 +1079,8 @@ html[data-mixdog-mobile-tabs] .message.user .message-user-foot {
      inset well. */
   background: transparent;
   box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-  /* Code is an operational tier inside prose: the mono face has a larger
-     optical body, so 13px sits cleanly beside 14px reading text without
-     protruding. */
+  /* Code is an operational tier inside prose: Settings → Theme → Code size,
+     13px by default, at exactly its pixels. */
   font-size: var(--mx-font-code);
   line-height: var(--mx-line-ui);
 }

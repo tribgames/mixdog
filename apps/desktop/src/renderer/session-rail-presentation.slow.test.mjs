@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../shared/window-layout.ts';
 import { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, sessionRailFit } from './session-rail-layout.ts';

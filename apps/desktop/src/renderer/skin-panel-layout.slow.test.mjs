@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 // The shared settings row caps its control column at 220px, narrower than the

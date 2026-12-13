@@ -2,7 +2,7 @@ import { t } from './i18n';
 import { displayErrorMessage, errorParams } from '../shared/coded-error';
 import { roomErrorCode, ROOM_MEMBER_SWITCHED_OFF } from '../shared/room-error-codes';
 import { STALE_SESSION_VIEW_MARKER } from '../shared/session-devices';
-import { FRAME_NOT_SENT_MESSAGE } from '../shared/remote-transport';
+import { FRAME_NOT_SENT_MESSAGE } from '../shared/remote-frame-errors';
 
 export function localizedInvocationError(message: string): string {
   return message.includes(STALE_SESSION_VIEW_MARKER)

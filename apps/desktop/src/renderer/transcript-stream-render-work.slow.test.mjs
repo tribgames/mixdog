@@ -133,7 +133,7 @@ test('text added inside an open fence looks at no boundary of the blocks before 
   assert.equal(long.parkingEntries, short.parkingEntries, 'parking entries');
 });
 
-test('an open block handed off to async parsing renders the page tree only once when the parse lands', async () => {
+test('an open block handed off to async parsing shows its new text with the update, then its parse once it lands, at the same cost however long the reply', async () => {
   const update = (count) => {
     const open = `${paragraphs(count)}\n\n\`\`\`js\nconst a = 1;\n`;
     return workOfOneUpdate(open, `${open}const b = 2;\n`, {
@@ -145,7 +145,8 @@ test('an open block handed off to async parsing renders the page tree only once 
   assert.match(short.textContent, /const b = 2;/, 'short async parse landed');
   assert.match(long.textContent, /const b = 2;/, 'long async parse landed');
   assert.equal(long.names.MarkdownResponse, 2, 'prop update plus async parse landing');
-  assert.equal(long.names.MarkdownDocumentView, 1, 'document view skipped until parsed pages change');
-  assert.equal(long.names.PageItems, PAGE_LEVELS, 'page spine rendered once, not twice');
+  // The text the parse has not reached shows with the update (markdown-document.ts withUnparsedRest), not after it.
+  assert.equal(long.names.MarkdownDocumentView, 2, 'document view: the update, then the parse');
+  assert.equal(long.names.PageItems, 2 * PAGE_LEVELS, 'page spine rendered once for each');
   assert.deepEqual(long.names, short.names, 'short and long async handoff render the same components');
 });

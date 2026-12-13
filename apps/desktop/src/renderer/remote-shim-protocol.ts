@@ -272,10 +272,16 @@ export function createProtocolRouter(
           transferProgress,
           signal,
         };
-        return runQueued(link.host.ctx, method, args, () => {
-          if (abandoned()) throw signal?.aborted ? abortError() : remoteConnectionInterruptedError();
-          return handler(args, host);
-        });
+        return runQueued(
+          link.host.ctx,
+          method,
+          args,
+          () => {
+            if (abandoned()) throw signal?.aborted ? abortError() : remoteConnectionInterruptedError();
+            return handler(args, host);
+          },
+          signal
+        );
       })().then(
         (value) => {
           cleanup();

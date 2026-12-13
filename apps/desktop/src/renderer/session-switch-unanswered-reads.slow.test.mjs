@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy.ts';
 import { paneFrames } from './test-support/session-switch-rig.mjs';
 import {
   assertAtEnd,
@@ -497,6 +498,182 @@ test('a switch to a session whose dock reads are never answered: the session is 
   const presented = back.at(-1);
   const after = paneFrames(await p.frames(({ core }) => core.answerReviews(), { count: 16 }));
   assertStill(after, presented, 'the dock reads answered after the return');
+});
+
+/** Whether a pane says its session cannot be read (the transcript read's failure, with its Retry). */
+const unavailable = (p) => p.run(() => Boolean(document.querySelector('.pane-cell .session-unavailable')));
+
+// The dock's bands (Files, Git, turn review) are no part of a conversation's entry: each settles on its own read. With
+// those reads never answered, the session is shown in the frames an entry takes, cold and warm, with no cover and no
+// Retry however long they stay out.
+test('a session whose dock reads never answer, its Files band to come: shown in the usual frames, cold and warm, with no cover and no Retry past a read’s bound', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 30, { tools: 1 });
+    window.rig.core.seed('B', 300, { tools: 1 });
+    window.rig.core.sessionChanges('B', 12);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  await p.run(() => window.rig.core.holdReviews());
+  t.after(() => p.run(() => window.rig.core.answerReviews()).catch(() => {}));
+  const cold = paneFrames(await p.frames(open('B'), { count: 12, rest: false }));
+  const inCold = cold.findIndex((view) => view.session === 'B' && view.shown !== null);
+  assert.ok(inCold >= 0 && inCold <= 1, `cold B is shown by frame 2 (frame ${inCold + 1}, ${describe(cold.at(-1))})`);
+  for (const [index, view] of cold.entries())
+    assert.ok(!view.cover && !view.unavailable, `cold B: frame ${index + 1} has no cover (${describe(view)})`);
+  assertPainted(cold.slice(inCold), 'cold B');
+  // Past the bound a read of the transcript has: still shown, nothing given up on.
+  await p.run((ms) => new Promise((resolve) => setTimeout(resolve, ms)), TRANSCRIPT_READ_TIMEOUT_MS + 1000);
+  const [waited] = await p.run(() => window.rig.view());
+  assert.ok(waited.session === 'B' && waited.shown !== null && !waited.cover, `B stays shown (${describe(waited)})`);
+  assert.equal(await unavailable(p), false, 'no Retry is offered');
+  assert.ok((await p.run(() => window.rig.core.heldReviews())) > 0, 'the dock reads are still out');
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  const warm = paneFrames(await p.frames(open('B'), { count: 8, rest: false }));
+  assert.equal(
+    warm.findIndex((view) => view.session === 'B' && view.shown !== null),
+    0,
+    'warm B is shown in the frame of the switch'
+  );
+  assertPainted(warm, 'warm B');
+  for (const [index, view] of warm.entries())
+    assert.ok(!view.cover && !view.unavailable, `warm B: frame ${index + 1} has no cover (${describe(view)})`);
+});
+
+/** Where `view`'s reader reads: at the followed end, its last row and how far that row's bottom is above the dock (the
+ *  end the list keeps in view over the dock); scrolled up, the last row in view at its offset, and every row in view at
+ *  its own. */
+const readingPosition = (view, atEnd) =>
+  atEnd
+    ? { last: view.last?.key, aboveDock: Math.round((view.dock - (view.last?.bottom ?? 0)) * 10) / 10 }
+    : { last: view.last, shown: view.shown };
+
+/** Every frame of `frames` shows the session `before` shows, its reader reading where it did in `before`. */
+function assertReadingKept(frames, before, atEnd, label) {
+  const expected = readingPosition(before, atEnd);
+  for (const [index, view] of frames.entries()) {
+    assert.ok(
+      view?.session === before.session && view.shown !== null,
+      `${label}: frame ${index + 1} shows ${view ? describe(view) : 'nothing'}`
+    );
+    assert.deepEqual(readingPosition(view, atEnd), expected, `${label}: frame ${index + 1} (${describe(view)})`);
+  }
+}
+
+// A band that opens, changes height or closes after the conversation is shown moves the list's inset under its reader: a
+// reader at the end keeps the end in view over the dock, one scrolled up keeps the rows where they are. The band opens
+// from a late dock read (the session's changed files), grows and shrinks back with an approval card in the composer's
+// place, and closes from a later read listing nothing.
+for (const panes of ['one pane', 'split panes'])
+  for (const entry of ['cold', 'warm'])
+    for (const place of ['at the end', 'scrolled up'])
+      test(`a late dock band, ${panes}, ${entry} entry, the reader ${place}: opening, changing height and closing, its reading position is kept in every frame`, async (t) => {
+        const p = await rig(t);
+        const split = panes === 'split panes';
+        const atEnd = place === 'at the end';
+        const leaf = split ? 'pane-2' : 'pane-1';
+        await p.act(() => {
+          for (const id of ['A', 'B', 'C']) window.rig.core.seed(id, 300, { tools: 1 });
+          window.rig.core.sessionChanges('B', 12);
+          window.rig.ws.open(window.rig.ws.session('A'));
+        });
+        if (split) {
+          await p.act(() => window.rig.ws.split(window.rig.ws.session('C'), 'pane-1', 'pane-2'));
+          await p.act(() => window.rig.ws.focus('pane-2'));
+        }
+        const go = (id) => new Function(`window.rig.ws.open(window.rig.ws.session('${id}'), '${leaf}')`);
+        const scrollUp = new Function(`window.rig.wheel('${leaf}', -3000)`);
+        const of = (views) => views.find((view) => view.pane === leaf);
+        await p.run(() => window.rig.core.holdReviews());
+        t.after(() => p.run(() => window.rig.core.answerReviews()).catch(() => {}));
+        if (entry === 'warm') {
+          await p.act(go('B'));
+          if (!atEnd) await p.act(scrollUp);
+          await p.act(go(split ? 'C' : 'A'));
+        }
+        const entered = paneFrames(await p.frames(go('B'), { count: 12 }), leaf);
+        const arrived = entered.findIndex((view) => view?.session === 'B' && view.shown !== null);
+        assert.ok(
+          arrived >= 0 && arrived <= (entry === 'warm' ? 0 : 1),
+          `B is shown in the usual frames, its dock reads out (frame ${arrived + 1})`
+        );
+        for (const [index, view] of entered.entries())
+          assert.ok(!view?.cover && !view?.unavailable, `entry: frame ${index + 1} has no cover`);
+        if (entry === 'cold' && !atEnd) await p.act(scrollUp);
+        let before = of(await p.act(() => {}));
+        assert.equal(before.following, atEnd, `the reader is ${place} (${describe(before)})`);
+        assert.ok((await p.run(() => window.rig.core.heldReviews())) > 0, 'the dock reads are out');
+        const sibling = split ? (await p.act(() => {})).find((view) => view.pane === 'pane-1') : null;
+
+        const opening = await p.frames(({ core }) => core.answerReviews(), { count: 40 });
+        const opened = paneFrames(opening, leaf);
+        assertReadingKept(opened, before, atEnd, 'the band opening');
+        assert.ok(opened.at(-1).dock < before.dock, `the band opened (${before.dock}\u2192${opened.at(-1).dock})`);
+        if (sibling) assertStill(paneFrames(opening, 'pane-1'), sibling, 'the other pane');
+
+        before = opened.at(-1);
+        const grown = paneFrames(await p.frames(({ core }) => core.ask('B', 'approval'), { count: 40 }), leaf);
+        assertReadingKept(grown, before, atEnd, 'the band growing');
+        assert.notEqual(grown.at(-1).dock, before.dock, 'the band changed height');
+
+        before = grown.at(-1);
+        const shrunk = paneFrames(await p.frames(({ core }) => core.answer('B'), { count: 60 }), leaf);
+        assertReadingKept(shrunk, before, atEnd, 'the band shrinking');
+
+        before = shrunk.at(-1);
+        await p.run(() => window.rig.core.sessionChanges('B', 0));
+        // The emptied band keeps its room through the island's grace before it closes (ISLAND_COLLAPSE_GRACE_MS).
+        const closed = paneFrames(await p.frames(({ mutated }) => mutated('B'), { count: 120 }), leaf);
+        assertReadingKept(closed, before, atEnd, 'the band closing');
+        assert.ok(closed.at(-1).dock > before.dock, `the band closed (${before.dock}\u2192${closed.at(-1).dock})`);
+      });
+
+// A dock whose height is moving (a card arriving) when a conversation is put up again is no wait of its reveal: the list
+// takes the dock's height in each layout pass, and the conversation is shown in the pass its own rows rest in, whatever
+// height the dock is at then. Here a face its rows use is still loading when the pane comes back, and lands mid-motion.
+test('a return to a kept session while its dock is moving, a face of its rows landing mid-motion: shown as the face lands, the motion still running', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    for (const id of ['A', 'B']) window.rig.core.seed(id, 300, { tools: 1 });
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  const fontsLand = () => {
+    delete document.fonts.status;
+    delete document.fonts.check;
+  };
+  t.after(() => p.run(fontsLand).catch(() => {}));
+  // A card arrives in B's dock; while its motion runs (200 ms, from its third frame) the pane goes to A, comes back to B
+  // as a face starts loading, and the face lands.
+  const frames = paneFrames(
+    await p.frames(({ core }) => core.ask('B', 'approval'), {
+      count: 90,
+      at: {
+        4: (rig) => rig.ws.open(rig.ws.session('A')),
+        6: (rig) => {
+          Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' });
+          Object.defineProperty(document.fonts, 'check', { configurable: true, value: () => false });
+          rig.ws.open(rig.ws.session('B'));
+        },
+        9: () => {
+          delete document.fonts.status;
+          delete document.fonts.check;
+        },
+      },
+    })
+  );
+  const away = frames.findIndex((view) => view.session === 'A');
+  assert.ok(away >= 0, 'the pane went to A');
+  const shown = frames.findIndex((view, index) => index > away && view.session === 'B' && view.shown !== null);
+  assert.ok(shown >= 0, `B is shown again (${describe(frames.at(-1))})`);
+  const rest = frames.at(-1);
+  t.diagnostic(
+    `B shown in frame ${shown + 1}, ${Math.round(frames[shown].time - frames[8].time)} ms after the face landed, its dock at ${frames[shown].dock} (rests at ${rest.dock})`
+  );
+  assert.ok(shown >= 8, `B waits for the face its rows use (frame ${shown + 1})`);
+  assert.ok(shown <= 9, `B is shown in the frame the face lands or the next, not after the motion (frame ${shown + 1})`);
+  assert.notEqual(frames[shown].dock, rest.dock, 'B is shown while its dock is still moving');
+  assertPainted(frames.slice(shown), 'B once shown');
 });
 
 test('a cold return whose replies fail to parse on the worker and on the page: presented with their text, kept at its end', async (t) => {

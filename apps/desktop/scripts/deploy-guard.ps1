@@ -30,7 +30,8 @@ function Test-DeployHolderAlive {
 function Read-DeployRecord {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    try { return (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json) } catch { return $null }
+    # Written as UTF-8 (Write-DeployRecord); Windows PowerShell reads a file without a BOM in the legacy code page.
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
 }
 
 # Written beside -Path, forced to disk, then renamed over it in one step: a reader, or the next deploy after a power loss,
@@ -184,7 +185,8 @@ function Clear-DeployJournal {
 
 # Installs a generation entry by entry: each entry (Installed, Backup, and what -Install reads) is journaled, then the
 # installed path moved aside to Backup when the install has it, then -Install puts the new one in its place. -Done
-# receives the journaled entries as they are written, so a caller whose swap failed undoes exactly those.
+# receives the journaled entries as they are written, so a caller whose swap failed undoes exactly those. Refused while
+# another swap's journal is left: written over, the backups only it records would be lost (Resume-DeploySwap ends it).
 function Invoke-DeploySwap {
     param(
         [string]$InstallDir,
@@ -194,6 +196,10 @@ function Invoke-DeploySwap {
         [Collections.Generic.List[object]]$Done,
         [scriptblock]$Move = { param($From, $To) Move-Item -LiteralPath $From -Destination $To }
     )
+    $journal = Get-DeployJournalPath $InstallDir
+    if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        throw "The deploy $((Read-DeployRecord $journal).deployId) left a swap of $InstallDir unresolved ($journal); it is ended before another swap starts. Nothing was moved."
+    }
     foreach ($entry in @($Entries)) {
         $had = Test-Path -LiteralPath $entry.Installed
         $Done.Add([pscustomobject]@{ Installed = $entry.Installed; Backup = $entry.Backup; HadInstalled = $had })

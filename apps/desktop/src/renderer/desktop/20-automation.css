@@ -672,6 +672,11 @@
     max-width: 100%;
   }
 }
+/* The field's grid track otherwise sizes to the chain's longest chip, pushing the chain, its + and its × past the
+   screen edge on a 375dp phone. */
+html[data-mixdog-mobile-tabs] .workflows-dialog-route {
+  min-width: 0;
+}
 /* The Projects dialogs ride the Extensions card (extension-dialog.css):
    compact width for Add, editor width for the per-project editor. */
 /* Field note grammar: every

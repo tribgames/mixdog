@@ -57,6 +57,20 @@ export function dockInsetMatches(viewport: HTMLElement): boolean {
   return expected < 0 || Math.abs(transcriptDockInset(viewport) - expected) < 1;
 }
 
+const insetLaidOut = new WeakMap<HTMLElement, Set<() => void>>();
+
+/** Calls `listener` each time the list lays `viewport`'s inset out from the dock's height of that layout pass, after it
+ *  has re-pinned its end or kept its anchor. */
+export function onDockInsetLaidOut(viewport: HTMLElement, listener: () => void): () => void {
+  let listeners = insetLaidOut.get(viewport);
+  if (!listeners) {
+    listeners = new Set();
+    insetLaidOut.set(viewport, listeners);
+  }
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 /** Keeps the tail above the composer dock directly by observing `.composer-region`
  *  (and the shell/viewport for keyboard overhang) in a single ResizeObserver. */
 export function useDockInset({
@@ -111,7 +125,9 @@ export function useDockInset({
     if (watched.current?.element === element && watched.current?.dock === dock) return;
     watched.current?.stop();
     const apply = () => {
-      if (watched.current?.element === element && sync()) latest.current();
+      if (watched.current?.element !== element) return;
+      if (sync()) latest.current();
+      for (const listener of [...(insetLaidOut.get(element) ?? [])]) listener();
     };
     // Measure synchronously in layout effect so first paint already carries the dock inset,
     // and once more in a microtask after later sibling layout effects (composer textarea sizing).

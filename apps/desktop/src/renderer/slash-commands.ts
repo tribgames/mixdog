@@ -185,6 +185,8 @@ export const SLASH_COMMANDS: ReadonlyArray<DesktopSlashCommand> = [
     description: 'Set Fast or Ultrafast mode for the current model',
     action: 'fast',
   },
+  // Desktop-only (scripts/slash-inventory.mjs): Persistent reasoning for the current model, on or off.
+  { name: 'persistent', usage: '/persistent', description: 'Keep working on long-running tasks' },
   {
     name: 'mcp',
     usage: '/mcp',
@@ -287,6 +289,7 @@ const COMPOSER_SLASH_COMMANDS: ReadonlyArray<DesktopSlashCommand> = [
   'stop',
   'doctor',
   'fast',
+  'persistent',
 ].map((name) => ({ ...resolveDesktopSlashCommand(name)!, usage: `/${name}` }));
 
 /** A group room's own command (agent-room.mjs parseRoomAsk): not a runtime
@@ -302,6 +305,7 @@ const ROOM_ASK_COMMAND: DesktopSlashCommand = {
 const ROUTE_CONTROL_OF_COMMAND: ReadonlyMap<string, string> = new Map([
   ['effort', 'effort'],
   ['fast', 'fast'],
+  ['persistent', 'effort'],
 ]);
 
 /** The command sets a control the session's route has no use for (`notApplicable` of an external agent's model row:

@@ -1,10 +1,16 @@
 import { isPendingLocalPathMention } from './markdown-plugins';
 import { markdownWorkCounts } from './markdown-work-counts';
 // @ts-expect-error Shared runtime ESM intentionally has no separate declaration file.
-import { healStreamingMarkdownTail as healMarkdownTail } from '../shared/core-src/ui/streaming-markdown-heal.mjs';
+import { createFenceScan, healStreamingMarkdownTail as healMarkdownTail } from '../shared/core-src/ui/streaming-markdown-heal.mjs';
 
-export function healStreamingMarkdownTail(text: string): string {
-  return healMarkdownTail(text, isPendingLocalPathMention);
+/** A scan of a growing text's fence lines (healStreamingMarkdownTail), kept while the text only grows. */
+export type FenceScan = object;
+
+export const createHealFenceScan: () => FenceScan = createFenceScan;
+
+/** `text` healed for its parse; `fences`: a scan kept while `text` only grows, so each call reads the lines added. */
+export function healStreamingMarkdownTail(text: string, fences?: FenceScan): string {
+  return healMarkdownTail(text, isPendingLocalPathMention, fences);
 }
 
 interface StreamingMarkdownCache {
@@ -13,6 +19,8 @@ interface StreamingMarkdownCache {
   generation: number;
   sourceText: string;
   scanOffset: number;
+  /** How far the search for the end of the line at `scanOffset` got. */
+  scanSearched: number;
   fenceMarker: string;
   fenceLength: number;
   /** A fence is open and the blocks before it are frozen. */
@@ -32,6 +40,8 @@ interface StreamingMarkdownParts {
   /** Changes when the text stopped continuing what was frozen: every block
    *  frozen before is gone. */
   generation: number;
+  /** Whether this text continues the text of the previous call. */
+  continued: boolean;
   unstableText: string;
   /** Where the open block starts in the reply. */
   unstableStart: number;
@@ -47,6 +57,7 @@ export function createStreamingMarkdownCache(): StreamingMarkdownCache {
     generation: 0,
     sourceText: '',
     scanOffset: 0,
+    scanSearched: 0,
     fenceMarker: '',
     fenceLength: 0,
     fenceFrozen: false,
@@ -59,6 +70,7 @@ function resetCache(cache: StreamingMarkdownCache): void {
 
 function rewindTail(cache: StreamingMarkdownCache): void {
   cache.scanOffset = cache.stableText.length;
+  cache.scanSearched = cache.scanOffset;
   cache.fenceMarker = '';
   cache.fenceLength = 0;
   cache.fenceFrozen = false;
@@ -78,12 +90,15 @@ function continuesStreamingText(previous: string, next: string): boolean {
 
 // Incrementally track fence state. An open fence's block starts are found once,
 // so a multi-thousand-line code stream is never rescanned on every renderer
-// frame.
+// frame, nor a long line searched again for its end.
 function scanStreamingMarkdownLines(text: string, cache: StreamingMarkdownCache): void {
   let lineStart = cache.scanOffset;
   while (lineStart < text.length) {
-    const newline = text.indexOf('\n', lineStart);
-    if (newline < 0) break;
+    const newline = text.indexOf('\n', Math.max(lineStart, cache.scanSearched));
+    if (newline < 0) {
+      cache.scanSearched = text.length;
+      break;
+    }
     const rawLine = text.slice(lineStart, newline).replace(/\r$/, '');
     const fence = /^\s{0,3}(`{3,}|~{3,}|\${2,})(.*)$/.exec(rawLine);
     if (fence && !(fence[1][0] === '$' && !cache.fenceMarker && fence[2].includes('$'))) {
@@ -826,7 +841,8 @@ function freezeStableChunks(value: string, cache: StreamingMarkdownCache): Froze
  *  it completed, and its open block. */
 export function resolveStreamingMarkdownChunks(text: string, cache: StreamingMarkdownCache): StreamingMarkdownParts {
   const value = String(text ?? '');
-  if (!continuesStreamingText(cache.sourceText, value)) {
+  const continued = continuesStreamingText(cache.sourceText, value);
+  if (!continued) {
     if (cache.stableText && value.startsWith(cache.stableText)) rewindTail(cache);
     else resetCache(cache);
   }
@@ -836,6 +852,7 @@ export function resolveStreamingMarkdownChunks(text: string, cache: StreamingMar
   return {
     added,
     generation: cache.generation,
+    continued,
     unstableText,
     unstableStart: cache.stableText.length,
     parseUnstable: unstableText.length <= MAX_STREAMING_UNSTABLE_MARKDOWN_CHARS,

@@ -4,6 +4,7 @@ import { installTestDom } from '../test-support/test-dom.mjs';
 import { contrastRatio, fitAccent, plateTones } from '../skin-color';
 import { SKIN_MANIFEST } from '../skin-manifest';
 import { THEME_SCHEMA_URL } from './theme-file';
+import { THEME_PRESETS } from './theme-presets';
 
 const PAIR_THEME = JSON.stringify({
   $schema: THEME_SCHEMA_URL,
@@ -121,6 +122,143 @@ test('export writes the active theme as imported, else the built-in starter', as
   assert.equal(JSON.parse(starter.text).$schema, THEME_SCHEMA_URL);
   theme.importUserTheme(PAIR_THEME);
   assert.deepEqual(theme.exportThemeFile(), { name: 'harbor.mixdog-theme.json', text: PAIR_THEME });
+});
+
+test('reply-bold round-trips export → import and paints only while no skin is on', async (t) => {
+  const { theme, sheet } = await themeDom(t);
+  assert.deepEqual(JSON.parse(theme.exportThemeFile().text).roles['reply-bold'], {
+    dark: '#e9e9e9',
+    light: '#222222',
+  });
+  const source = JSON.stringify({
+    $schema: THEME_SCHEMA_URL,
+    name: 'Bold',
+    roles: { 'reply-bold': { dark: '#ff9e3d', light: '#a34700' } },
+  });
+  theme.importUserTheme(source);
+  const exported = theme.exportThemeFile();
+  theme.removeUserTheme(theme.getActiveUserThemeId());
+  assert.equal(sheet(), '');
+  const again = theme.importUserTheme(exported.text);
+  assert.ok(again.ok);
+  // Only the guard's fits a theme that sets anything takes: the accent mention on the sent bubbles' wash, and the
+  // danger ink with its wash on the destructive button's hover and press plates.
+  assert.deepEqual(
+    again.adjustments.map((entry) => entry.role),
+    ['skill-mention', 'danger', 'danger-bg']
+  );
+  assert.match(sheet(), /:not\(\[data-mixdog-skin\]\) \{[^}]*--mx-reply-bold: #ff9e3d;/);
+  assert.equal(sheet().match(/--mx-reply-bold/g).length, 1);
+});
+
+test('a preset applies at once, follows light/dark, exports, is never stored and cannot be removed', async (t) => {
+  const { root, theme, desktopTheme, sheet, settle, window } = await themeDom(t);
+  const almanac = THEME_PRESETS.find((entry) => entry.id === 'preset:almanac');
+  let events = 0;
+  theme.subscribeUserTheme(() => events++);
+  theme.setActiveUserTheme(almanac.id);
+  assert.equal(events, 1);
+  assert.equal(theme.getActiveUserThemeId(), almanac.id);
+  assert.equal(window.localStorage.getItem('mixdog.desktop.user-theme.v1'), almanac.id);
+  assert.equal(window.localStorage.getItem('mixdog.desktop.user-themes.v1'), null, 'nothing stored in the import list');
+  assert.equal(root.dataset.mixdogUserTheme, almanac.id);
+  assert.match(sheet(), /--mx-bg-deep: #1a1612;/);
+  assert.match(sheet(), /--mx-reply-bold: #f3c98b;/);
+  const report = theme.userThemeReport();
+  assert.deepEqual(
+    { ...report, adjustments: report.adjustments.map((entry) => `${entry.role} ${entry.from} → ${entry.to}`) },
+    {
+      name: 'Almanac',
+      warnings: [],
+      adjustments: ['skill-mention #e3a25a → #e9b67d', 'danger #f08a76 → #f1927f', 'danger-bg #3c2922 → #34241e'],
+      error: null,
+    }
+  );
+  assert.equal(theme.userThemeAccent('dark'), '#9a5622');
+  assert.deepEqual(theme.exportThemeFile(), { name: 'almanac.mixdog-theme.json', text: almanac.source });
+  desktopTheme.setDesktopThemePreference('white');
+  await settle();
+  assert.match(sheet(), /--mx-bg-deep: #f6f0e4;/);
+  theme.removeUserTheme(almanac.id);
+  assert.equal(theme.getActiveUserThemeId(), almanac.id, 'Remove leaves a preset alone');
+  assert.deepEqual(
+    theme.listColorThemes().map((entry) => entry.id),
+    THEME_PRESETS.map((entry) => entry.id)
+  );
+  theme.setActiveUserTheme(null);
+  assert.equal(root.dataset.mixdogUserTheme, undefined);
+  assert.equal(sheet(), '');
+});
+
+test('the active theme resolves once per source and appearance, shared by the getters, the skin preview and the report', async (t) => {
+  const { theme } = await themeDom(t);
+  const skin = await import('../desktop-skin');
+  theme.setActiveUserTheme('preset:almanac');
+  const dark = theme.resolvedUserTheme('dark');
+  assert.ok(dark);
+  // A transparency drag: each step renders the preview, whose getter and vars read the theme again.
+  for (const amount of [10, 40, 70]) {
+    theme.userThemeBubble('dark');
+    skin.skinVars('glass-flow', { outerTransparency: amount, mainTransparency: amount, plate: 'tint', accent: null }, 'dark');
+    skin.skinVars('none', { outerTransparency: amount, mainTransparency: amount, plate: 'tint', accent: null }, 'dark');
+  }
+  assert.equal(theme.resolvedUserTheme('dark'), dark, 'no new resolution while the source and appearance hold');
+  assert.equal(theme.userThemeReport('dark').adjustments, dark.adjustments);
+  const light = theme.resolvedUserTheme('light');
+  assert.notEqual(light, dark);
+  assert.equal(theme.resolvedUserTheme('light'), light);
+  const result = theme.importUserTheme(PAIR_THEME);
+  assert.equal(theme.resolvedUserTheme('dark').adjustments, result.adjustments, 'the import resolves it once too');
+  assert.notEqual(theme.resolvedUserTheme('dark'), dark);
+});
+
+test('the 24-import limit counts imports only; presets stay listed and selectable', async (t) => {
+  const { theme } = await themeDom(t);
+  for (let index = 0; index < 25; index += 1) {
+    const result = theme.importUserTheme(JSON.stringify({ name: `Import ${index}`, roles: { text: '#e6edf3' } }));
+    assert.ok(result.ok);
+  }
+  const imports = theme.listUserThemes();
+  assert.equal(imports.length, 24);
+  assert.equal(imports.at(-1).name, 'Import 1', 'the oldest import dropped, no preset counted');
+  const catalog = theme.listColorThemes();
+  assert.equal(catalog.length, THEME_PRESETS.length + 24);
+  assert.deepEqual(
+    catalog.slice(0, THEME_PRESETS.length).map((entry) => entry.id),
+    THEME_PRESETS.map((entry) => entry.id)
+  );
+  theme.setActiveUserTheme('preset:basalt');
+  assert.equal(theme.getActiveUserThemeId(), 'preset:basalt');
+});
+
+test('an import named like a preset is its own entry; neither shadows the other', async (t) => {
+  const { theme, sheet } = await themeDom(t);
+  const twin = theme.importUserTheme(
+    JSON.stringify({ name: 'Tidewater', roles: { background: '#202020', text: '#f0f0f0' } })
+  );
+  assert.ok(twin.ok);
+  assert.notEqual(twin.id, 'preset:tidewater');
+  assert.match(sheet(), /--mx-bg-deep: #202020;/);
+  assert.deepEqual(
+    theme
+      .listColorThemes()
+      .filter((entry) => entry.name === 'Tidewater')
+      .map((entry) => [entry.id, entry.preset]),
+    [
+      ['preset:tidewater', true],
+      [twin.id, false],
+    ]
+  );
+  theme.setActiveUserTheme('preset:tidewater');
+  assert.match(sheet(), /--mx-bg-deep: #0e1520;/);
+  // Importing the preset's own exported file again keeps a separate import too.
+  const again = theme.importUserTheme(theme.exportThemeFile().text);
+  assert.equal(again.id, twin.id, 'same-name imports still replace each other');
+  assert.equal(theme.listUserThemes().length, 1);
+  assert.match(sheet(), /--mx-bg-deep: #0e1520;/);
+  theme.removeUserTheme(twin.id);
+  theme.setActiveUserTheme('preset:tidewater');
+  assert.equal(theme.getActiveUserThemeId(), 'preset:tidewater');
 });
 
 test('skin interplay: the theme accent is the skin default, the override wins, the guard runs last', async (t) => {

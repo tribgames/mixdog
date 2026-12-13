@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readRemoteFile } from './remote-file-range.ts';
+import { adapter as attachments } from './remote-protocol-attachments.ts';
 import { createRemoteCallQueue, runQueued } from './remote-protocol-queue.ts';
 
 const deferred = () => Promise.withResolvers();
@@ -507,5 +509,143 @@ test('a project-list change is ordered with the file calls around it', async () 
   );
   await Promise.all(calls);
   assert.deepEqual(seen, ['addProject', 'listProjects', 'renameProject', 'listProjectDir', 'removeProject']);
+  queue.close();
+});
+
+for (const method of ['previewProjectFile', 'localPageUrl', 'readAttachmentThumbnail', 'previewUndo']) {
+  test(`a ${method} read neither waits for an in-flight call nor holds the call queued after it`, async () => {
+    const queue = createRemoteCallQueue();
+    const snapshot = deferred();
+    const preview = deferred();
+    const seen = [];
+    const snapshotting = queue.run('getSnapshot', async () => {
+      seen.push('snapshot-start');
+      await snapshot.promise;
+    });
+    const previewing = queue.run(method, async () => {
+      seen.push('preview-start');
+      await preview.promise;
+    });
+    await queue.run('readSettings', async () => void seen.push('settings'));
+    assert.deepEqual(seen, ['snapshot-start', 'preview-start', 'settings']);
+    const write = queue.run('writeProjectFile', async () => void seen.push('write'));
+    preview.resolve();
+    await previewing;
+    assert.equal(seen.includes('write'), false, 'a later mutation still waits for every in-flight read');
+    snapshot.resolve();
+    await Promise.all([snapshotting, write]);
+    assert.equal(seen.at(-1), 'write');
+    queue.close();
+  });
+}
+
+test('preview ranges, pane ranges and local file reads filling their lanes never hold an interactive call', async () => {
+  const queue = createRemoteCallQueue();
+  const held = deferred();
+  // Three ranges read ahead plus another file's first range, a pane's ranges, and two attachments read whole.
+  const bulk = [
+    ...Array.from({ length: 4 }, () => queue.run('previewProjectFileRange', () => held.promise)),
+    ...Array.from({ length: 2 }, () => queue.run('visualizePaneRange', () => held.promise)),
+    ...Array.from({ length: 3 }, () => queue.run('readLocalFile', () => held.promise)),
+  ];
+  const seen = [];
+  const interactive = ['getSnapshot', 'readSettings', 'submitToSession', 'listProjectDir'].map((method) =>
+    queue.run(method, async () => void seen.push(method))
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, ['getSnapshot', 'readSettings', 'submitToSession', 'listProjectDir']);
+  await Promise.all(interactive);
+  held.resolve();
+  await Promise.all(bulk);
+  queue.close();
+});
+
+test('preview ranges and local file reads still run after the mutations queued before them', async () => {
+  const queue = createRemoteCallQueue();
+  const writing = deferred();
+  const seen = [];
+  const write = queue.run('writeProjectFile', async () => {
+    await writing.promise;
+    seen.push('write');
+  });
+  const reads = ['previewProjectFileRange', 'visualizePaneRange', 'readLocalFile'].map((method) =>
+    queue.run(method, async () => void seen.push(method))
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, []);
+  writing.resolve();
+  await Promise.all([write, ...reads]);
+  assert.deepEqual(seen, ['write', 'previewProjectFileRange', 'visualizePaneRange', 'readLocalFile']);
+  queue.close();
+});
+
+test('an attachment read while a large preview reads ahead: neither waits on the other forever', { timeout: 10_000 }, async () => {
+  const connection = {};
+  const MiB = 1024 * 1024;
+  const previewSize = 8 * MiB;
+  const firstRange = deferred();
+  let firstAsked;
+  const asked = new Promise((resolve) => {
+    firstAsked = resolve;
+  });
+  const previewRange = async ([, , , offset, length]) => {
+    if (offset === 0) {
+      firstAsked();
+      await firstRange.promise;
+    }
+    const bytes = Math.max(0, Math.min(length, previewSize - offset));
+    return { data: new Uint8Array(bytes), mime: 'video/mp4', offset, size: previewSize, mtimeMs: 1 };
+  };
+  const call = (method, params) => runQueued(connection, method, params, () => previewRange(params));
+  const previewing = readRemoteFile(call, ['p', 'big.mp4', null], 64 * MiB);
+  await asked;
+  const localSize = 3 * MiB + 1;
+  const client = {
+    call: async (method, params) => {
+      if (method === 'projectFs/readLocal') {
+        // Answered after the preview's ranges read ahead took the byte budget.
+        await new Promise((resolve) => setImmediate(resolve));
+        return { name: 'a.png', size: localSize, mimeType: 'image/png', transferId: 't1', version: 'v1' };
+      }
+      if (method === 'transfer/endRead') return true;
+      const end = Math.min(localSize, params.offset + params.length);
+      return { data: new Uint8Array(end - params.offset), eof: end >= localSize };
+    },
+  };
+  const host = { ctx: connection, client: () => client, declareLane() {} };
+  const attaching = runQueued(connection, 'readLocalFile', ['C:/x/a.png'], () =>
+    attachments.calls.readLocalFile(['C:/x/a.png'], host)
+  );
+  firstRange.resolve();
+  const [preview, attachment] = await Promise.all([previewing, attaching]);
+  assert.equal(preview.size, previewSize);
+  assert.equal(attachment.data.length, localSize);
+});
+
+test('a page snapshot render rides the slow-read lane: it holds no read queued after it and waits for earlier writes', async () => {
+  const queue = createRemoteCallQueue();
+  const write = deferred();
+  const render = deferred();
+  const seen = [];
+  const writing = queue.run('writeProjectFile', async () => {
+    seen.push('write');
+    await write.promise;
+  });
+  const capturing = queue.run('captureFileSnapshot', async () => {
+    seen.push('capture-start');
+    await render.promise;
+  });
+  write.resolve();
+  await writing;
+  await queue.run('getSnapshot', async () => void seen.push('snapshot'));
+  await queue.run('readSettings', async () => void seen.push('settings'));
+  assert.equal(seen[0], 'write', 'the render still runs after the write before it');
+  assert.deepEqual(
+    [...seen].sort(),
+    ['capture-start', 'settings', 'snapshot', 'write'],
+    'the reads ran while the render is out'
+  );
+  render.resolve();
+  await capturing;
   queue.close();
 });

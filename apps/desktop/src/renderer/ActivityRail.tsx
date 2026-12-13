@@ -16,12 +16,13 @@ import { useMobileBack } from './mobile-back';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { ProviderIcon } from './provider-display';
 import { InitialSurface } from './InitialSurface';
+import { afterStartupReads } from './startup-reads';
 import { loadedSidebarUsageModule, loadSidebarUsageModule, useUsageRailPin } from './use-usage-rail-pin';
 import {
   getUsageDashboardSnapshot,
   holdUsageDashboardCadence,
   refreshUsageDashboard,
-  subscribeUsageDashboard,
+  subscribeUsageDashboardCache,
   type UsageApi,
 } from './usage-dashboard-store';
 import { displayUsagePercent, usageToneClass } from './usage-percent';
@@ -320,7 +321,8 @@ export const ActivityRail = memo(function ActivityRail({
     SidebarUsage,
   } = useUsageFlyout();
   const plainBrowserChrome = usePlainBrowserChrome();
-  const usageSnapshot = useSyncExternalStore(subscribeUsageDashboard, getUsageDashboardSnapshot);
+  // The cached rows only: the rail asks for live usage itself, when its meter is pinned or open (below).
+  const usageSnapshot = useSyncExternalStore(subscribeUsageDashboardCache, getUsageDashboardSnapshot);
   const railRef = useRef<HTMLElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const settingsRef = useRef<HTMLButtonElement | null>(null);
@@ -347,18 +349,23 @@ export const ActivityRail = memo(function ActivityRail({
     usageApi ?? window.mixdogDesktop
   );
   const { stepOnWheel, stepFromControl } = useUsageSlotStepping(usagePinScroll, railRef);
-  // The rail is always mounted, so restore the synchronous cache seed and start
-  // one deduped refresh immediately. This lets pinned usage paint on first entry
-  // instead of waiting for the post-boot idle queue.
+  // The cached rows paint at once; the live read and its cadence start only
+  // for a meter that is pinned or an open flyout, and never before the
+  // restored conversation is shown.
+  const usageLive = desktopFeatureEnabled('usage') && (usagePinned || usageOpen);
   useEffect(() => {
-    if (!desktopFeatureEnabled('usage')) return undefined;
+    if (!usageLive) return undefined;
     const api = usageApi ?? window.mixdogDesktop;
-    const release = holdUsageDashboardCadence(api);
-    void refreshUsageDashboard(api);
+    let release: (() => void) | undefined;
+    const cancel = afterStartupReads(() => {
+      release = holdUsageDashboardCadence(api);
+      void refreshUsageDashboard(api);
+    });
     return () => {
-      release();
+      cancel();
+      release?.();
     };
-  }, [usageApi]);
+  }, [usageApi, usageLive]);
   const openUsageStats = onOpenUsageStats
     ? () => {
         setUsageOpen(false);

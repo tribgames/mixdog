@@ -4,6 +4,7 @@ import {
   FILE_DOWNLOAD_MAX_BYTES,
   FILE_DOWNLOAD_PURPOSES,
   FILE_DOWNLOAD_RANGE_MAX_BYTES,
+  readInOrder,
   type FileDownloadChunk,
   type FileDownloadPurpose,
 } from '../shared/file-downloads';
@@ -24,17 +25,24 @@ import {
 import { projectSummaries } from '../main/protocol/service-route';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import { remoteConnectionInterruptedError } from './remote-connection-state';
+import { concat, rangeBytes } from './remote-file-range';
 import { phoneTransferCall } from './remote-transfer-call';
 
 type Client = ProtocolClient<SessionFold>;
 type Params = Record<string, unknown>;
 
 const DESKTOP_UNAVAILABLE = 'The desktop app is unavailable on this connection.';
-// 60 000 code points are at most 360 000 bytes on the wire (a control character escapes to six), under a connection's 512 KiB per answer.
-const READ_WINDOW_CHARS = 60_000;
+// Code points per text window. The core bounds none (service/file_calls.rs `maxChars`); its writer sends one answer past the 512 KiB
+// control reserve whole and holds others for it within 8 MiB (writer.rs `queue_answer`). 400 000 code points are at most 2.4 MB on the
+// wire (a control character escapes to six), under the 5.3 MiB answer of the 4 MiB preview range the core serves (preview.rs
+// `RANGE_MAX`). Windows go one at a time: the core drops a held read with whichever window reaches its end (readwindow.rs `next`).
+const READ_WINDOW_CHARS = 400_000;
 // A multiple of three, so full pages can be concatenated as base64 without intermediate padding.
 // At this size even the base64 reply plus its envelope fits in a 256 KiB control frame.
 const DOWNLOAD_RPC_PAGE_BYTES = 180 * 1024;
+// A 1 MiB save range in one round trip. With FILE_DOWNLOAD_RANGES_IN_FLIGHT ranges that is 18 pages, about 4.2 MiB of
+// base64 frames toward the phone: under the relay's 8 MiB per-phone queue (mixdog-relay legs/policy.rs PHONE_QUEUE_LIMIT_BYTES).
+const DOWNLOAD_RPC_PAGES_IN_FLIGHT = 6;
 const FILE_CHANGED = 'File changed on disk. Reload or keep your edits before saving.';
 
 /** What a domain failure was to Node's page: the error's text, and its `code` when Node's error had one (a system error's
@@ -81,6 +89,15 @@ const rpcClient = async (client: Client, method: string, params: Params): Promis
     throw failure(error);
   }
 };
+
+/** A PC on 1.5.5 knows `definition` and `outline` only by these names. */
+const FORMER_CODE_GRAPH_MODES: Record<string, string | undefined> = { definition: 'find_symbol', outline: 'symbols' };
+
+/** 1.5.5's `project/codeGraph` refusing a mode it does not know (project_calls.rs: `WsError::invalid("mode is invalid.")`). */
+function refusedCodeGraphMode(error: unknown): boolean {
+  const data = (error as { cause?: { detail?: { data?: Record<string, unknown> } } } | null)?.cause?.detail?.data;
+  return data?.reason === 'invalidParams' && data.expected === 'mode is invalid.';
+}
 
 export const rpc = async (host: PhoneProtocolHost, method: string, params: Params): Promise<unknown> =>
   rpcClient(host.client(), method, params);
@@ -252,7 +269,7 @@ function downloadRange(transferId: unknown, offset: unknown, length: unknown, ve
 }
 
 /** Keep the save sink's range contract while keeping every core reply bounded.
- * The core checks the same transfer owner and version on each page. */
+ * The core checks the same transfer owner and version on each page; the pages are read together and joined in order. */
 async function readDownloadRange(
   host: PhoneProtocolHost,
   request: ReturnType<typeof downloadRange>
@@ -260,30 +277,40 @@ async function readDownloadRange(
   const client = host.client();
   if (request.length <= DOWNLOAD_RPC_PAGE_BYTES)
     return (await rpcClient(client, 'transfer/readRange', request)) as FileDownloadChunk;
-  const parts: string[] = [];
+  const parts: Array<string | Uint8Array> = [];
   let read = 0;
   let eof = false;
-  while (read < request.length && !eof) {
-    const offset = request.offset + read;
-    const length = Math.min(DOWNLOAD_RPC_PAGE_BYTES, request.length - read);
-    const page = (await rpcClient(client, 'transfer/readRange', { ...request, offset, length })) as FileDownloadChunk;
-    if (
-      page.transferId !== request.transferId ||
-      page.offset !== offset ||
-      page.version !== request.version ||
-      !Number.isSafeInteger(page.length) ||
-      page.length < 0 ||
-      page.length > length ||
-      (page.length !== length && !page.eof)
-    ) {
-      throw new FileDownloadError('changed', 'The file changed on the host.');
+  await readInOrder(
+    Math.ceil(request.length / DOWNLOAD_RPC_PAGE_BYTES),
+    DOWNLOAD_RPC_PAGES_IN_FLIGHT,
+    async (index) => {
+      const offset = request.offset + index * DOWNLOAD_RPC_PAGE_BYTES;
+      const length = Math.min(DOWNLOAD_RPC_PAGE_BYTES, request.length - index * DOWNLOAD_RPC_PAGE_BYTES);
+      const page = (await rpcClient(client, 'transfer/readRange', { ...request, offset, length })) as FileDownloadChunk;
+      return { page, offset, length };
+    },
+    ({ page, offset, length }) => {
+      if (
+        page.transferId !== request.transferId ||
+        page.offset !== offset ||
+        page.version !== request.version ||
+        !Number.isSafeInteger(page.length) ||
+        page.length < 0 ||
+        page.length > length ||
+        (page.length !== length && !page.eof)
+      ) {
+        throw new FileDownloadError('changed', 'The file changed on the host.');
+      }
+      host.transferProgress?.();
+      parts.push(page.data);
+      read += page.length;
+      eof = page.eof;
+      return !eof;
     }
-    host.transferProgress?.();
-    parts.push(page.data);
-    read += page.length;
-    eof = page.eof;
-  }
-  return { ...request, length: read, eof, data: parts.join('') };
+  );
+  // Pages that all came as base64 join as base64 (each but the last is a multiple of three bytes); raw pages join as bytes.
+  const data = parts.every((part) => typeof part === 'string') ? parts.join('') : concat(parts.map(rangeBytes));
+  return { ...request, length: read, eof, data };
 }
 
 let nextSearch = 1;
@@ -376,7 +403,7 @@ export const adapter: PhoneProtocolAdapter = {
     readProjectFile: ([projectPath, relPath, accessToken], host) => {
       const target = fileTarget(projectPath, relPath, accessToken);
       return (async () => {
-        // One answer carries at most 512 KiB, a file up to 10 MiB: the text comes a window at a time and is joined. The first window reads
+        // A file up to 10 MiB comes a window of READ_WINDOW_CHARS at a time and is joined. The first window reads
         // the file once and names that read (`readId`); the windows after it come from the same read, so the join is one version of the file.
         let answer = (await rpc(host, 'projectFs/readText', {
           ...target,
@@ -505,7 +532,11 @@ export const adapter: PhoneProtocolAdapter = {
       if (mode !== 'definition' && mode !== 'references' && mode !== 'outline') throw new TypeError('mode is invalid.');
       const path = requiredString(projectPath, 'projectPath');
       const query = requiredString(symbol, 'symbol');
-      return rpc(host, 'project/codeGraph', { path, mode, query });
+      const former = FORMER_CODE_GRAPH_MODES[mode];
+      return rpc(host, 'project/codeGraph', { path, mode, query }).catch((error: unknown) => {
+        if (!former || !refusedCodeGraphMode(error)) throw error;
+        return rpc(host, 'project/codeGraph', { path, mode: former, query });
+      });
     },
     // ── search ──
     searchWorkspaceText: ([projectPath, rawOptions], host) => {

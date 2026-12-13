@@ -3,7 +3,10 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
-import { SESSION_LINK_SCHEME, sessionIdFromArgv, sessionIdFromLink } from '../shared/session-link';
+import { SESSION_LINK_SCHEME, sessionDeepLink, sessionIdFromArgv, sessionIdFromLink } from '../shared/session-link';
+
+const linkedSessionId = (handed: string | readonly string[]): string | null =>
+  typeof handed === 'string' ? sessionIdFromLink(handed) : sessionIdFromArgv(handed);
 
 /** Opens the session a link handed to this app names: the URL macOS passes (`open-url`), or
  *  the arguments of a launch on Windows and Linux. Anything that is not a valid session link
@@ -12,10 +15,22 @@ export function openLinkedSession(
   activation: { activate(sessionId: string, source: 'link'): void },
   handed: string | readonly string[]
 ): boolean {
-  const sessionId = typeof handed === 'string' ? sessionIdFromLink(handed) : sessionIdFromArgv(handed);
+  const sessionId = linkedSessionId(handed);
   if (!sessionId) return false;
   activation.activate(sessionId, 'link');
   return true;
+}
+
+/** A launch or link reaching the running app by any route (`second-instance`, `open-url`). During a quit it
+ *  goes to the quit's relaunch (quit-sequence.ts `secondInstance`), which reopens on the latest session asked
+ *  for: the quitting window must not take it. Otherwise its session opens here; `unopened` when it names none. */
+export function receiveSessionLink(
+  quit: { secondInstance(sessionId: string | null): boolean },
+  activation: { activate(sessionId: string, source: 'link'): void },
+  handed: string | readonly string[]
+): 'relaunch' | 'opened' | 'unopened' {
+  if (quit.secondInstance(linkedSessionId(handed))) return 'relaunch';
+  return openLinkedSession(activation, handed) ? 'opened' : 'unopened';
 }
 
 /** The arguments of a launch that may be read as its options: those before `--`. What follows
@@ -28,17 +43,21 @@ export function optionsOfLaunch(argv: readonly string[]): readonly string[] {
 /** Restarts the app with this launch's arguments, less any session link they carry: this
  *  instance delivered that link, so the next one must not open it again. A link the Windows
  *  handler passed goes with its `--` and everything after it: that text came with the link and
- *  would become switches without the `--`. Without a link the restart keeps Electron's own
+ *  would become switches without the `--`. `opening` is a session a later launch asked for that
+ *  this instance did not open (it was quitting): it follows a `--`, so the next instance opens
+ *  it and never reads it as an option. Without either link the restart keeps Electron's own
  *  arguments. */
 export function relaunchWithoutSessionLink(
   app: { relaunch(options?: { args?: string[] }): void },
-  argv: readonly string[]
+  argv: readonly string[],
+  opening: string | null = null
 ): void {
   const args = argv.slice(1);
   const marker = args.indexOf('--');
   const handed = marker >= 0 && sessionIdFromLink(args[marker + 1]) ? args.slice(0, marker) : args;
   const kept = handed.filter((arg) => !sessionIdFromLink(arg));
-  if (kept.length === args.length) app.relaunch();
+  if (opening) app.relaunch({ args: [...kept, '--', sessionDeepLink(opening)] });
+  else if (kept.length === args.length) app.relaunch();
   else app.relaunch({ args: kept });
 }
 
@@ -74,11 +93,9 @@ export type AppImageLinkRegistration =
   | { outcome: 'registered'; entry: string }
   | { outcome: 'skipped'; reason: 'not-appimage' }
   | { outcome: 'skipped'; reason: 'deb-installed'; removed: boolean }
-  | {
-      outcome: 'unavailable';
-      reason: 'xdg-mime-missing' | 'unsupported-path' | 'unsafe-location';
-      message?: string;
-    }
+  | { outcome: 'unavailable'; reason: 'xdg-mime-missing' | 'unsupported-path'; message?: string }
+  /** `removed`: the entry an earlier start wrote for this AppImage was taken back. */
+  | { outcome: 'unavailable'; reason: 'unsafe-location'; message: string; removed: boolean }
   | { outcome: 'failed'; message: string };
 
 /** What the registration reads of the system; a test stands in for each. */
@@ -206,41 +223,61 @@ const writableByOthers = (mode: number): boolean => (mode & 0o022) !== 0;
  *  directory, each owned by this user or root and not writable by group or others. A sticky
  *  shared folder such as /tmp is refused anywhere on the path: its sticky bit does not stop
  *  another user from creating the path once what was below it is gone. A symlinked folder is
- *  judged at its target, and the entry names the real path. */
+ *  judged at its target, and the entry names the real path. A refused file's real path comes
+ *  with the problem when it could be read. */
 async function privateAppImage(
   appImage: string,
   host: Pick<AppImageRegistrationHost, 'uid' | 'realpath' | 'stat'>
-): Promise<{ path: string } | { problem: string }> {
+): Promise<{ path: string } | { problem: string; path?: string }> {
   const trusted = (owner: number): boolean => owner === host.uid || owner === 0;
+  let path: string | undefined;
   try {
-    const path = await host.realpath(appImage);
+    path = await host.realpath(appImage);
     const folder = dirname(path);
     const [file, directory] = await Promise.all([host.stat(path), host.stat(folder)]);
     if (!file.isFile() || !trusted(file.uid) || writableByOthers(file.mode)) {
-      return { problem: `${path} is not a file of this user or root closed to writes by others` };
+      return { problem: `${path} is not a file of this user or root closed to writes by others`, path };
     }
     if (!directory.isDirectory() || !trusted(directory.uid) || writableByOthers(directory.mode)) {
-      return { problem: `${folder} is not a folder of this user or root closed to writes by others` };
+      return { problem: `${folder} is not a folder of this user or root closed to writes by others`, path };
     }
     for (let above = dirname(folder), below = folder; above !== below; below = above, above = dirname(above)) {
       const ancestor = await host.stat(above);
       if (!ancestor.isDirectory() || !trusted(ancestor.uid) || writableByOthers(ancestor.mode)) {
-        return { problem: `${above} lets another user replace the folders below it` };
+        return { problem: `${above} lets another user replace the folders below it`, path };
       }
     }
     return { path };
   } catch (error) {
-    return { problem: errorText(error) };
+    return { problem: errorText(error), path };
   }
+}
+
+/** True when this app's AppImage entry, as a start wrote it, runs one of `paths`. */
+async function entryRuns(entry: string, paths: readonly string[]): Promise<boolean> {
+  let text: string;
+  try {
+    text = await readFile(entry, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  const tryExec = text
+    .split('\n')
+    .find((line) => line.startsWith('TryExec='))
+    ?.slice('TryExec='.length);
+  return tryExec !== undefined && paths.some((path) => entryString(path) === tryExec);
 }
 
 /** Makes the running AppImage the per-user handler of `mixdog://` links: no package installs an
  *  entry for it. Each start rewrites the entry with the AppImage now running, so a moved or
  *  updated file is followed; TryExec makes the entry ignored once that file is gone, and an
  *  AppImage in a place another user can write is not registered, so a stale entry never starts
- *  another user's file. Once the deb is installed it is the handler: any start of an installed
- *  identity that sees it removes this registration. A development run or an isolated profile
- *  touches nothing, as on Windows. Without xdg-mime nothing is written. Never throws. */
+ *  another user's file: the entry an earlier start wrote for that same AppImage, before its
+ *  place became writable by others, is taken back. Once the deb is installed it is the handler:
+ *  any start of an installed identity that sees it removes this registration. A development run
+ *  or an isolated profile touches nothing, as on Windows. Without xdg-mime nothing is written.
+ *  Never throws. */
 export async function registerAppImageSessionLinkScheme(
   app: { isPackaged: boolean },
   launch: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv },
@@ -265,7 +302,17 @@ export async function registerAppImageSessionLinkScheme(
     realpath: host.realpath ?? realpath,
     stat: host.stat ?? stat,
   });
-  if ('problem' in located) return { outcome: 'unavailable', reason: 'unsafe-location', message: located.problem };
+  const applications = join(userDataHome(env), 'applications');
+  const entry = join(applications, APPIMAGE_DESKTOP_ENTRY);
+  if ('problem' in located) {
+    try {
+      const ours = await entryRuns(entry, located.path ? [located.path, appImage] : [appImage]);
+      const removed = ours && (await removeAppImageRegistration(env));
+      return { outcome: 'unavailable', reason: 'unsafe-location', message: located.problem, removed };
+    } catch (error) {
+      return { outcome: 'failed', message: errorText(error) };
+    }
+  }
   if (unsupportedPath(located.path)) return { outcome: 'unavailable', reason: 'unsupported-path' };
   const run = host.run ?? runFile;
   try {
@@ -273,8 +320,6 @@ export async function registerAppImageSessionLinkScheme(
   } catch (error) {
     return { outcome: 'unavailable', reason: 'xdg-mime-missing', message: errorText(error) };
   }
-  const applications = join(userDataHome(env), 'applications');
-  const entry = join(applications, APPIMAGE_DESKTOP_ENTRY);
   try {
     await mkdir(applications, { recursive: true });
     await writeFile(

@@ -11,27 +11,23 @@ import type {
 
 import { DESKTOP_IPC } from '../shared/contract';
 import { ipcErrorEnvelope } from '../shared/coded-error';
-import { translateNativeUi } from '../shared/native-ui';
+import { translateNativeUi } from './native-ui';
 import type { DesktopService } from './desktop-service-contract';
 import type { DesktopSettingsStore } from './settings-store';
-import { type BrowserIpcHost, type BrowserLoginIpcHost, registerBrowserIpc } from './ipc-browser';
+import type { BrowserIpcHost, BrowserLoginIpcHost } from './ipc-browser';
 import type { ProtocolConnection } from './protocol/connection';
-import { registerComputerIpc, type ComputerIpcHost } from './ipc-computer';
-import { registerFileDialogIpc } from './ipc-file-dialogs';
+import type { ComputerIpcHost } from './ipc-computer';
 import { registerPaneLayoutIpc } from './ipc-pane-layout';
 import { registerRendererCacheIpc, type RendererCaches } from './ipc-renderer-cache';
 import { type LocalStorageRescue, registerLocalStorageRescueIpc } from './local-storage-rescue';
 import type { PaneLayoutFile } from './pane-layout-file';
-import { registerProjectIpc } from './ipc-projects';
 import { coreErrorForWindow } from './protocol/core-error';
 import { clientFailureText } from './protocol/client-failure-text';
 import { ClientFailure } from '../../../../packages/protocol-client/src/index.ts';
 import type { DesktopComputerInputAccess } from '../shared/contract-computer';
-import { registerProjectFileIpc } from './ipc-project-files';
 import { registerSessionIpc } from './ipc-sessions';
 import type { RemoteHostWindows } from './remote-host-windows';
-import { registerSourceControlIpc } from './ipc-source-control';
-import { registerVisualizeIpc, type VisualizeIpcHost } from './ipc-visualize';
+import type { VisualizeIpcHost } from './ipc-visualize';
 import { DesktopStateBridge, type DesktopUpdater } from './ipc-state-bridge';
 import { registerWindowSettingsIpc } from './ipc-window-settings';
 import type { PcQuotaHost } from './ipc-host-extras';
@@ -46,8 +42,7 @@ import { registerRendererProbeIpc } from './renderer-probe';
 import type { ConnectionKind } from './connections/contract';
 import { connectionFeatureGate } from './connections/feature-gates';
 import { requiredAttachmentFile } from './ipc-validation';
-import { createServerFiles, serverCoreInvoke, uploadServerBytes } from './server-file-access';
-import { serverUploadCoordinatorFor } from './server-upload-coordinator';
+import { LAZY_IPC_CHANNELS } from './ipc-lazy-channels';
 
 /** The ipcMain surface one window's registration uses: Electron's ipcMain or
  *  that window's connection-router scope (connections/ipc-router). */
@@ -151,6 +146,39 @@ function createSenderGuardedHandle(
   };
 }
 
+type IpcListener = Parameters<IpcHandle>[1];
+
+/** Registers a handler family's channels now, behind the window's sender guard and in this order, and loads the family's
+ *  module on the first request to any of them; `load` registers the family on the handle it is given. Requests that
+ *  arrive while it loads run in their order once it has; later ones start in their own tick, as an eager handler would. */
+export function lazyIpcFamily<T>(
+  handle: IpcHandle,
+  channels: readonly string[],
+  load: (register: IpcHandle) => Promise<T>
+): { loaded(): Promise<T> | null } {
+  const listeners = new Map<string, IpcListener>();
+  let loading: Promise<T> | null = null;
+  const ensure = (): Promise<T> => {
+    loading ??= load((channel, listener) => void listeners.set(channel, listener)).catch((error: unknown) => {
+      loading = null;
+      throw error;
+    });
+    return loading;
+  };
+  for (const channel of channels) {
+    handle(channel, (event, ...args) => {
+      const listener = listeners.get(channel);
+      if (listener) return listener(event, ...args);
+      return ensure().then(() => {
+        const loaded = listeners.get(channel);
+        if (!loaded) throw new Error(`No handler registered for '${channel}'`);
+        return loaded(event, ...args);
+      });
+    });
+  }
+  return { loaded: () => loading };
+}
+
 interface WindowFileAccessOptions {
   window: BrowserWindow;
   host: DesktopService;
@@ -160,6 +188,15 @@ interface WindowFileAccessOptions {
   core: ProtocolConnection | null | undefined;
   protocol: ProtocolConnection | null | undefined;
   invokeDesktopOperation: <T>(method: string, args: unknown[]) => Promise<T>;
+}
+
+interface ServerWindowFiles {
+  files: ReturnType<typeof import('./server-file-access').createServerFiles>;
+  /** The server connection's one upload coordinator: this window's file uploads and its attachment staging draw on the same
+   *  allowance as every other window of that server (it is found from the connection, so no window owns it). */
+  uploads: ReturnType<typeof import('./server-upload-coordinator').serverUploadCoordinatorFor> | null;
+  uploadBytes: typeof import('./server-file-access').uploadServerBytes;
+  releaseUploads(owner: object): void;
 }
 
 function createWindowFileAccess({
@@ -177,53 +214,63 @@ function createWindowFileAccess({
   // A server window's files live on the server: its one-file grants name
   // server paths (agent output links, uploads) and its bytes travel over the
   // window's own connection. This PC's selected-file grants never apply there.
+  // Only a server window loads the server file access, as it is made.
   const downloadsDir = () => (typeof app.getPath === 'function' ? app.getPath('downloads') : '');
-  const server =
+  const server: Promise<ServerWindowFiles> | null =
     connectionKind === 'ssh'
-      ? createServerFiles({
-          invoke: invokeDesktopOperation,
-          core: serverCoreInvoke(core),
-          serverId: serverId ?? '',
-          listProjects: () => host.listProjects(),
-          session: () => window.webContents.session,
-          downloadsDir,
-        })
+      ? Promise.all([import('./server-file-access'), import('./server-upload-coordinator')]).then(
+          ([access, coordinator]) => {
+            const uploads = protocol ? coordinator.serverUploadCoordinatorFor(protocol) : null;
+            return {
+              files: access.createServerFiles({
+                invoke: invokeDesktopOperation,
+                core: access.serverCoreInvoke(core),
+                serverId: serverId ?? '',
+                listProjects: () => host.listProjects(),
+                session: () => window.webContents.session,
+                downloadsDir,
+              }),
+              uploads,
+              uploadBytes: access.uploadServerBytes,
+              releaseUploads: (owner) => uploads?.releaseOwner(owner),
+            };
+          }
+        )
       : null;
+  // A load that failed fails the requests that need it; nothing waits on it otherwise.
+  server?.catch(() => undefined);
   const grantedFile = async (accessToken: unknown, projectPath: unknown, relPath: unknown) =>
     server
-      ? server.grants.requireGrant(accessToken, projectPath, relPath)
+      ? (await server).files.grants.requireGrant(accessToken, projectPath, relPath)
       : selectedFiles.requireGrant(accessToken, projectPath, relPath);
   // A chat link opens wherever it is, so main hands back the file's folder as
   // its root instead of a one-off grant. The picker and drop keep their grants.
-  const describeLocalPaths = (value: unknown, _sessionId?: unknown, options?: unknown) =>
+  const describeLocalPaths = async (value: unknown, _sessionId?: unknown, options?: unknown) =>
     server
-      ? server.grants.describe(value)
+      ? (await server).files.grants.describe(value)
       : selectedFiles.describe(value, (options as { chatLink?: unknown } | undefined)?.chatLink !== true);
-  // The server connection's one upload coordinator: this window's file uploads and its attachment staging draw on the same
-  // allowance as every other window of that server (it is found from the connection, so no window owns it).
-  const serverUploads = server && protocol ? serverUploadCoordinatorFor(protocol) : null;
   const stagingOwner = {};
   const stageAttachment = server
     ? async (dataUrl: unknown, name: unknown) => {
-        if (!serverUploads) throw new Error('The server connection is not available.');
+        const { files, uploads, uploadBytes } = await server;
+        if (!uploads) throw new Error('The server connection is not available.');
         const file = requiredAttachmentFile(dataUrl, name);
-        const uploaded = await uploadServerBytes(
-          serverUploads,
+        const uploaded = await uploadBytes(
+          uploads,
           stagingOwner,
           file.bytes,
           `${file.baseName}.${file.extension}`,
           'transcript'
         );
-        return server.grants.entry(uploaded.absolutePath, uploaded);
+        return files.grants.entry(uploaded.absolutePath, uploaded);
       }
     : undefined;
   return {
     server,
-    serverUploads,
     grantedFile,
     describeLocalPaths,
     stageAttachment,
-    releaseStagingOwner: () => serverUploads?.releaseOwner(stagingOwner),
+    stagingOwner,
   };
 }
 
@@ -274,19 +321,23 @@ export function registerDesktopIpc(
     protocol,
     invokeDesktopOperation,
   });
-  const { server, serverUploads, grantedFile, describeLocalPaths, stageAttachment } = files;
+  const { server, grantedFile, describeLocalPaths, stageAttachment } = files;
 
-  registerFileDialogIpc({
-    window,
-    connectionKind,
-    dialog,
-    handle,
-    invokeDesktopOperation,
-    nativeT,
-    describeLocalPaths,
-    core: localCore,
-  });
-  registerProjectIpc({ handle, host, shell, core: localCore });
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.fileDialogs, async (register) =>
+    (await import('./ipc-file-dialogs')).registerFileDialogIpc({
+      window,
+      connectionKind,
+      dialog,
+      handle: register,
+      invokeDesktopOperation,
+      nativeT,
+      describeLocalPaths,
+      core: localCore,
+    })
+  );
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.projects, async (register) =>
+    (await import('./ipc-projects')).registerProjectIpc({ handle: register, host, shell, core: localCore })
+  );
   handle(DESKTOP_IPC.requestLinuxInputAccess, async () => {
     if (!localCore) throw new Error('The core connection is not available.');
     try {
@@ -296,19 +347,37 @@ export function registerDesktopIpc(
       throw coreErrorForWindow(error);
     }
   });
-  const disposeProjectFileIpc = registerProjectFileIpc({
+  const projectFiles = lazyIpcFamily(
     handle,
-    host,
-    invokeDesktopOperation,
-    shell,
-    grantedFile,
-    server,
-    uploads: serverUploads,
-  });
+    server ? [...LAZY_IPC_CHANNELS.projectFiles, ...LAZY_IPC_CHANNELS.serverFiles] : LAZY_IPC_CHANNELS.projectFiles,
+    async (register) => {
+      const [{ registerProjectFileIpc }, loaded] = await Promise.all([import('./ipc-project-files'), server]);
+      return registerProjectFileIpc({
+        handle: register,
+        host,
+        invokeDesktopOperation,
+        shell,
+        grantedFile,
+        server: loaded?.files ?? null,
+        uploads: loaded?.uploads ?? null,
+      });
+    }
+  );
   registerSessionIpc({ handle, remoteHosts, core: protocol });
-  registerBrowserIpc({ handle, browserHost, browserLogin, decideApproval: decideBrowserApproval });
-  registerComputerIpc({ handle, shell, computer, invokeDesktopOperation });
-  registerVisualizeIpc({ handle, shell, visualize });
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.browser, async (register) =>
+    (await import('./ipc-browser')).registerBrowserIpc({
+      handle: register,
+      browserHost,
+      browserLogin,
+      decideApproval: decideBrowserApproval,
+    })
+  );
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.computer, async (register) =>
+    (await import('./ipc-computer')).registerComputerIpc({ handle: register, shell, computer, invokeDesktopOperation })
+  );
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.visualize, async (register) =>
+    (await import('./ipc-visualize')).registerVisualizeIpc({ handle: register, shell, visualize })
+  );
   const confirmAllowAllActions = createAllowAllActionsConfirm({ window, nativeT });
   const disposeWindowSettingsIpc = registerWindowSettingsIpc({
     window,
@@ -357,15 +426,17 @@ export function registerDesktopIpc(
   const disposePaneLayoutIpc = registerPaneLayoutIpc({ window, ipcMain, file: paneLayoutFile });
   const disposeRendererCacheIpc = registerRendererCacheIpc({ window, ipcMain, caches: rendererCaches });
   const disposeLocalStorageRescueIpc = registerLocalStorageRescueIpc({ window, ipcMain, rescue: localStorageRescue });
-  registerSourceControlIpc({
-    app,
-    handle,
-    shell,
-    grantedFile,
-    describeLocalPaths,
-    stageAttachment,
-    core: localCore,
-  });
+  lazyIpcFamily(handle, LAZY_IPC_CHANNELS.sourceControl, async (register) =>
+    (await import('./ipc-source-control')).registerSourceControlIpc({
+      app,
+      handle: register,
+      shell,
+      grantedFile,
+      describeLocalPaths,
+      stageAttachment,
+      core: localCore,
+    })
+  );
   const eventChannels = new Set<string>([
     DESKTOP_IPC.state,
     DESKTOP_IPC.sessionState,
@@ -405,9 +476,13 @@ export function registerDesktopIpc(
     if (removed) return;
     removed = true;
     stateBridge.dispose();
-    void server?.dispose();
-    disposeProjectFileIpc();
-    files.releaseStagingOwner();
+    // Only what was loaded has anything to let go of: the server's files, then the window's uploads, then its staging.
+    void Promise.allSettled([server, projectFiles.loaded()]).then(([loaded, disposeProjectFiles]) => {
+      const serverFiles = loaded.status === 'fulfilled' ? loaded.value : null;
+      void serverFiles?.files.dispose();
+      if (disposeProjectFiles.status === 'fulfilled') disposeProjectFiles.value?.();
+      serverFiles?.releaseUploads(files.stagingOwner);
+    });
     disposeHostExtrasIpc();
     disposeWindowSettingsIpc();
     ipcMain.removeListener(DESKTOP_IPC.perfLog, onPerfLog);

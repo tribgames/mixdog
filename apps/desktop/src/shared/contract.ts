@@ -240,6 +240,16 @@ export interface DesktopAgentMemoryEntry {
   summary: string;
 }
 
+/** A preview a paired device must download whole before it shows: its bytes as they arrive, and the user's stop. */
+export interface PreviewDownloadOptions {
+  onProgress?(received: number, total: number): void;
+  /** The download starts over at the first byte: the file changed since the bytes so far were read. */
+  onRestart?(): void;
+  signal?: AbortSignal;
+  /** Kept by the preview across its loads of one file: a download a lost connection cut short goes on from its bytes so far. */
+  resume?: object;
+}
+
 /** Small, last-writer-wins UI projection shared by Electron and paired web
  * clients. Pane geometry remains local; `selection` is the first visual pane. */
 export interface DesktopApi {
@@ -396,7 +406,9 @@ export interface DesktopApi {
   previewProjectFile?(
     projectPath: string,
     relPath: string,
-    accessToken?: string
+    accessToken?: string,
+    /** Paired device only (never across the preload bridge): a file it must download before it shows. */
+    download?: PreviewDownloadOptions
   ): Promise<{
     url: string;
     kind: 'image' | 'pdf' | 'audio' | 'video';
@@ -1151,7 +1163,13 @@ export interface DesktopApi {
   ): Promise<void | FileLaunchConfirmation>;
   /** Paired web app only: one visualize pane's content, fetched over the
    *  encrypted RPC lane (pane URLs name the host's loopback servers). */
-  visualizePaneSource?(sessionId: string, tabId: string, index: number): Promise<VisualizePaneSource>;
+  visualizePaneSource?(
+    sessionId: string,
+    tabId: string,
+    index: number,
+    /** A media pane it must download (no media lane) before it shows. */
+    download?: PreviewDownloadOptions
+  ): Promise<VisualizePaneSource>;
   /** Paired web app only: the source of an inline pane its snapshot left
    *  out (`inline.deferred`), read when the pane is shown. */
   visualizePaneInline?(sessionId: string, tabId: string, index: number): Promise<VisualizeInlineContent>;

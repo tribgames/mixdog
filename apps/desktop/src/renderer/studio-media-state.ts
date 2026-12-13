@@ -8,12 +8,30 @@ import {
   ensurePendingRequestWatcher,
   hasRequestAssetMetadata,
   mediaJobHostFor,
+  onHostResultsDeleted,
+  openHostPane,
   outputAssetIdsOf,
+  registerRunResults,
+  releaseHostPane,
 } from './studio-media-job-host';
 import { subscribeMediaJobsFeed } from './studio-media-jobs-feed';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import { readDismissedStudioJobs, updateDismissedStudioJobs } from './studio-pane-persisted';
 import { mediaJobInFlight, type MediaAsset, type MediaJob, type MediaKind, type StudioApi } from './studio-support';
+
+/** A run that ended with results saved: done, or failed or canceled after saving some. */
+function endedWithResults(job: StudioMediaJob | undefined): boolean {
+  return Boolean(job && !mediaJobInFlight(job) && outputAssetIdsOf(job).length);
+}
+
+/** Every result of run `entry` once all of them are known, from its own answer, its host or the feed; else none. */
+function knownResultsOf(api: StudioApi, entry: StudioMediaJob): string[] {
+  if (endedWithResults(entry)) return outputAssetIdsOf(entry);
+  const completed = mediaJobHostFor(api).completedAssetIds.get(entry.id);
+  if (completed?.length) return completed;
+  const live = sectionStoreFor(api)?.get('mediaJobs', entry.id)?.value as StudioMediaJob | undefined;
+  return live && endedWithResults(live) ? outputAssetIdsOf(live) : [];
+}
 
 function jobStatusRank(status: MediaJob['status']): number {
   if (status === 'queued') return 0;
@@ -70,6 +88,8 @@ export function useStudioMediaJobs({
   const [jobs, setJobsRaw] = useState<StudioMediaJob[]>([]);
   const jobsRef = useRef<StudioMediaJob[]>([]);
   jobsRef.current = jobs;
+  // This pane as its host knows it, from its opening until it closes.
+  const [pane] = useState(() => ({}));
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const [dismissed] = useState<Set<string>>(readDismissedStudioJobs);
@@ -133,9 +153,9 @@ export function useStudioMediaJobs({
           if (!entry.request || host.cachedReferenceJobs.has(entry.id)) continue;
           const live = sections?.get('mediaJobs', entry.id)?.value as StudioMediaJob | undefined;
           // Every result of the run, from its own answer or the feed; else the ones the gallery shows so far.
-          let assetIds = entry.status === 'done' ? outputAssetIdsOf(entry) : [];
+          let assetIds = endedWithResults(entry) ? outputAssetIdsOf(entry) : [];
           if (!assetIds.length) assetIds = host.completedAssetIds.get(entry.id) ?? [];
-          if (!assetIds.length && live?.status === 'done') assetIds = outputAssetIdsOf(live);
+          if (!assetIds.length && live && endedWithResults(live)) assetIds = outputAssetIdsOf(live);
           const whole = assetIds.length > 0;
           if (!whole) assetIds = assetsRef.current.filter((asset) => asset.jobId === entry.id).map((asset) => asset.id);
           if (assetIds.length) {
@@ -158,6 +178,28 @@ export function useStudioMediaJobs({
     },
     [cacheJobOutputs]
   );
+
+  useEffect(() => {
+    const host = mediaJobHostFor(api);
+    openHostPane(host, pane, sectionStoreFor(api), () => assetsRef.current);
+    return () => releaseHostPane(host, pane);
+  }, [api, pane]);
+
+  // A run whose every known result is among the latest deleted, wherever they were deleted, leaves the list with its
+  // request; it is looked at again whenever results are deleted and whenever the list changes, as the list does when
+  // a run's results become known.
+  const releaseDeletedRuns = useCallback(() => {
+    const deleted = mediaJobHostFor(apiRef.current).deletedResults;
+    const emptied = jobsRef.current.filter((entry) => {
+      const results = knownResultsOf(apiRef.current, entry);
+      return results.length > 0 && results.every((id) => deleted.has(id));
+    });
+    if (emptied.length) setJobs((current) => current.filter((entry) => !emptied.includes(entry)));
+  }, [setJobs]);
+  useEffect(() => onHostResultsDeleted(mediaJobHostFor(api), releaseDeletedRuns), [api, releaseDeletedRuns]);
+  useEffect(() => {
+    if (jobs.length) releaseDeletedRuns();
+  }, [jobs, releaseDeletedRuns]);
 
   const runningKey = jobs
     .filter(mediaJobInFlight)
@@ -197,6 +239,8 @@ export function useStudioMediaJobs({
       if (list) list.push(asset.id);
       else byJobId.set(asset.jobId, [asset.id]);
     }
+    const host = mediaJobHostFor(apiRef.current);
+    for (const [jobId, ids] of byJobId) registerRunResults(host, jobId, ids);
     setJobsRaw((current) => {
       const next = current.filter((entry) => {
         const landedForJob = byJobId.get(entry.id);

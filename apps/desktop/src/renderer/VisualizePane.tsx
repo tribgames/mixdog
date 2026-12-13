@@ -32,7 +32,20 @@ import { useVisualizeTweaksRevision, visualizeTabHasTweaks } from './visualize-t
 import { loadSandboxedPage } from './sandboxed-page-preview';
 import { servePageFetches, withPageFetchBridge } from './page-fetch-bridge';
 import { serveFrameZoom, withFrameZoomBridge } from './visualize-frame-zoom';
-import { useMediaSessionEpoch } from './remote-file-preview';
+import { getMediaSessionEpoch, isPreviewCancelled, useMediaSessionEpoch } from './remote-file-preview';
+import { releaseRemoteFileResume } from './remote-file-range';
+import {
+  currentRemoteConnectionState,
+  isRemoteConnectionInterruptedError,
+  REMOTE_CONNECTION_READY_EVENT,
+} from './remote-connection-state';
+import {
+  PreviewDownloadStatus,
+  previewDownloadProgress,
+  previewDownloadRestarted,
+  type PreviewDownload,
+} from './preview-download-status';
+import { mediaRetried, useMediaResume } from './media-resume';
 import { serveBlockedNetwork, withBlockedNetwork, withBlockedNetworkReporter } from './visualize-blocked-network';
 import { DockHeaderRow } from './pane-dock-chrome';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
@@ -310,13 +323,22 @@ function PaneContent({
   revision = 0,
   networkAllowed = false,
   onReady,
+  media,
 }: {
   pane: VisualizePaneView;
   revision?: number;
   networkAllowed?: boolean;
   onReady?(revision: number): void;
+  /** A paired device's audio or video: which pane it is, how its URL is resolved again (a stream whose lease ended), and what
+   *  shows a failure nothing renewed. */
+  media?: { identity: string; renew(): Promise<unknown>; onError(): void };
 }) {
   const doc = `${pane.target}\0${pane.version ?? ''}`;
+  // A playing pane goes on where it was when its stream is replaced (a reconnect) or its lease renewed.
+  const resume = useMediaResume(media?.identity ?? `${pane.target}\0${pane.url}`, {
+    renew: media?.renew,
+    onError: media?.onError,
+  });
   if (pane.kind === 'html') {
     // A project page from the tokenized loopback page server: its own origin,
     // never the app's, and no top-level navigation or popups.
@@ -352,10 +374,10 @@ function PaneContent({
   if (pane.kind === 'image') return <img src={pane.url} alt={pane.label} />;
   if (pane.kind === 'audio') {
     // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-    return <audio src={pane.url} controls />;
+    return <audio ref={resume} src={pane.url} controls />;
   }
   // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-  return <video src={pane.url} controls />;
+  return <video ref={resume} src={pane.url} controls />;
 }
 
 const DOCUMENT_PAGE_BATCH = 4;
@@ -683,7 +705,8 @@ function RemotePaneContent({
   onPagesUnavailable(): void;
 }) {
   const [source, setSource] = useState<VisualizePaneSource | null>(null);
-  const [error, setError] = useState('');
+  // The failed load's message ('' when it carried none); null while no load failed.
+  const [error, setError] = useState<string | null>(null);
   const [runtimeFailures, setRuntimeFailures] = useState<{
     forSource: VisualizePaneSource | null;
     list: VisualizeResourceFailure[];
@@ -711,34 +734,142 @@ function RemotePaneContent({
         : Promise.reject(new Error('Page images are unavailable.')),
     [readPages, sessionId, tabId, index]
   );
-  // A media-lane URL embeds the media session: a reconnect resolves it again.
-  // Only media panes use the lane; a page keeps its frame across reconnects.
+  // Each load: the first, a retry, a new media session's.
+  const [attempt, setAttempt] = useState(0);
+  // A media-lane URL embeds the media session: a new session resolves it
+  // again. A blob: holds its own bytes, so nothing is read again for it.
   const sessionEpoch = useMediaSessionEpoch();
-  const mediaEpoch = pane.kind === 'image' || pane.kind === 'audio' || pane.kind === 'video' ? sessionEpoch : 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new media session and a page's revision are triggers
+  const seenEpoch = useRef(sessionEpoch);
+  const streamed = Boolean(source?.url) && !source?.url?.startsWith('blob:');
+  useEffect(() => {
+    if (seenEpoch.current === sessionEpoch) return;
+    seenEpoch.current = sessionEpoch;
+    if (streamed) setAttempt((count) => count + 1);
+  }, [sessionEpoch, streamed]);
+  // A load cut off with the connection did not fail: it is made again once the connection is back, at once when a newer one
+  // already synced before the interruption surfaced (a read queued behind it reports only after its other parts).
+  const [interrupted, setInterrupted] = useState(false);
+  useEffect(() => {
+    if (!interrupted) return undefined;
+    const again = (): void => setAttempt((count) => count + 1);
+    if (currentRemoteConnectionState() === 'connected') {
+      again();
+      return undefined;
+    }
+    window.addEventListener(REMOTE_CONNECTION_READY_EVENT, again);
+    return () => window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, again);
+  }, [interrupted]);
+  // The shown source stays until its replacement is set: a load that fails
+  // or is still out leaves it playing.
+  useEffect(() => {
+    const url = source?.url ?? '';
+    return url.startsWith('blob:') ? () => URL.revokeObjectURL(url) : undefined;
+  }, [source]);
+  // A loaded blob: URL not yet committed as the source; the pane leaving before that commit revokes it.
+  const unshown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (source?.url === unshown.current) unshown.current = null;
+  }, [source]);
+  useEffect(
+    () => () => {
+      if (unshown.current) URL.revokeObjectURL(unshown.current);
+      unshown.current = null;
+    },
+    []
+  );
+  // Renewals waiting for the end of the load they asked for, told once its outcome is committed.
+  const renewals = useRef<Array<() => void>>([]);
+  const [loadsEnded, setLoadsEnded] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a load's end is the trigger
+  useEffect(() => {
+    const waiting = renewals.current;
+    renewals.current = [];
+    for (const done of waiting) done();
+  }, [loadsEnded]);
+  // A media pane downloaded whole (no media lane): its bytes so far, and the stop of that load.
+  const [download, setDownload] = useState<PreviewDownload | null>(null);
+  const stop = useRef<AbortController | null>(null);
+  // The token the download's bytes so far are kept under: a load the lost connection cut off goes on from them. Its load lets
+  // them go on any other outcome (remote-file-preview.ts), the pane when it closes.
+  const resume = useRef<object>({});
+  useEffect(() => {
+    const token = resume.current;
+    return () => releaseRemoteFileResume(token);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: an attempt and a page's revision are triggers; `interrupted` only says whether the load goes on from the bytes shown
   useEffect(() => {
     if (asPages) return undefined;
     let alive = true;
-    let url = '';
-    (inline.current ? remoteInlinePageSource(inline.current) : load(sessionId, tabId, index)).then(
+    // A streamed URL names the media session it was resolved in: one resolved before the session changed is dead on arrival.
+    const session = getMediaSessionEpoch();
+    const controller = new AbortController();
+    stop.current = controller;
+    if (!interrupted) setDownload(null);
+    setInterrupted(false);
+    const progress = {
+      signal: controller.signal,
+      resume: resume.current,
+      onProgress: (received: number, total: number) => {
+        if (alive) setDownload((current) => previewDownloadProgress(current, received, total));
+      },
+      onRestart: () => {
+        if (alive) setDownload(previewDownloadRestarted);
+      },
+    };
+    (inline.current ? remoteInlinePageSource(inline.current) : load(sessionId, tabId, index, progress)).then(
       (next) => {
-        url = next.url ?? '';
         if (!alive) {
-          if (url) URL.revokeObjectURL(url);
+          if (next.url?.startsWith('blob:')) URL.revokeObjectURL(next.url);
           return;
         }
-        setError('');
+        if (next.url && !next.url.startsWith('blob:') && getMediaSessionEpoch() !== session) {
+          setAttempt((count) => count + 1);
+          return;
+        }
+        // One resolved before it was ever shown is replaced by this one.
+        if (unshown.current) URL.revokeObjectURL(unshown.current);
+        unshown.current = next.url?.startsWith('blob:') ? next.url : null;
+        setDownload(null);
+        setError(null);
         setSource(next);
+        setLoadsEnded((count) => count + 1);
       },
       (reason) => {
-        if (alive) setError(reason instanceof Error ? reason.message : String(reason));
+        if (!alive) return;
+        // The bytes so far stay shown while the connection is away.
+        if (isRemoteConnectionInterruptedError(reason)) {
+          setInterrupted(true);
+          return;
+        }
+        setDownload(null);
+        if (isPreviewCancelled(reason)) {
+          releaseRemoteFileResume(resume.current);
+          setError(t('Cancelled'));
+        } else setError(reason instanceof Error ? reason.message : String(reason));
+        setLoadsEnded((count) => count + 1);
       }
     );
     return () => {
       alive = false;
-      if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+      controller.abort();
     };
-  }, [load, sessionId, tabId, index, asPages, mediaEpoch, revision]);
+  }, [load, sessionId, tabId, index, asPages, attempt, revision]);
+  const mediaIdentity = `${sessionId}\0${tabId}\0${index}\0${pane.target}`;
+  const retry = (
+    <button
+      type="button"
+      className="mx-button"
+      onClick={(event) => {
+        // A split's cell shows its pane alone on a click; Retry only retries.
+        event.stopPropagation();
+        mediaRetried(mediaIdentity);
+        setError(null);
+        setAttempt((count) => count + 1);
+      }}
+    >
+      {t('Retry')}
+    </button>
+  );
   // A revision's load is a new source object; the frame reloads only for a
   // different page (content identity, document, path), while the page's
   // fetch handler follows the latest load.
@@ -746,7 +877,7 @@ function RemotePaneContent({
   fetchRef.current = source?.fetch;
   if (asPages) return <RemoteDocumentPages label={pane.label} read={pages} onFail={onPagesUnavailable} />;
   // A failed reload (a relay reconnect mid-read) keeps the page it had.
-  if (error && !source && pane.inline) {
+  if (error !== null && !source && pane.inline) {
     // The interactive page could not be built here: the static render stands in.
     return (
       <div className="visualize-script-pane">
@@ -764,7 +895,16 @@ function RemotePaneContent({
         ref={emptyStateHost}
         title={error ? errorMessageText(error) || undefined : undefined}
       >
-        {error ? errorSummary(error) : t('Loading…')}
+        {error !== null ? (
+          <>
+            {errorSummary(error)}
+            {retry}
+          </>
+        ) : download ? (
+          <PreviewDownloadStatus download={download} onCancel={interrupted ? undefined : () => stop.current?.abort()} />
+        ) : (
+          t('Loading…')
+        )}
       </div>
     );
   }
@@ -820,17 +960,28 @@ function RemotePaneContent({
       </div>
     );
   }
-  if (error) {
+  const media = {
+    identity: mediaIdentity,
+    // Settles once the load it asks for has ended and its outcome is shown.
+    renew: () =>
+      new Promise<void>((resolve) => {
+        renewals.current.push(resolve);
+        setAttempt((count) => count + 1);
+      }),
+    onError: () => setError(t('Could not read this media file.')),
+  };
+  if (error !== null) {
     return (
       <div className="visualize-script-pane">
         <div className="visualize-resource-failures" role="status">
-          <div className="visualize-resource-failures-title">{error}</div>
+          <div className="visualize-resource-failures-title">{errorSummary(error)}</div>
+          {retry}
         </div>
-        <PaneContent pane={{ ...pane, url: source.url ?? '' }} />
+        <PaneContent pane={{ ...pane, url: source.url ?? '' }} media={media} />
       </div>
     );
   }
-  return <PaneContent pane={{ ...pane, url: source.url ?? '' }} />;
+  return <PaneContent pane={{ ...pane, url: source.url ?? '' }} media={media} />;
 }
 
 type VisualizeTab = ReturnType<typeof useVisualizeState>['tabs'][number];

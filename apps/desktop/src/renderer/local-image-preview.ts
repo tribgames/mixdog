@@ -55,8 +55,9 @@ export function useRemoteHostImageUrl(path: string): string {
 /** Resolves a local image path inside its Project and asks main for a preview
  *  URL; the result is only ever shown through `<img>`. `sessionId`: the
  *  conversation that links the image, which a paired device's host finds it by
- *  (as for the link itself). */
-export function useLocalImagePreview(project: string, path: string, sessionId = ''): LocalImagePreview {
+ *  (as for the link itself). `active`: the URL is drawn or about to be; while it
+ *  is not, its blob (on a paired device) is not held. */
+export function useLocalImagePreview(project: string, path: string, sessionId = '', active = true): LocalImagePreview {
   const [state, setState] = useState<{ key: string; value: LocalImagePreview }>({ key: '', value: PENDING });
   const [blobRefresh, setBlobRefresh] = useState(0);
   const refreshRevokedBlob = useCallback(() => {
@@ -65,7 +66,7 @@ export function useLocalImagePreview(project: string, path: string, sessionId = 
   const key = `${project}\0${path}\0${sessionId}`;
   const mediaSession = useMediaSessionEpoch();
   const current = state.key === key ? state.value : PENDING;
-  const blobLease = useBlobPreviewLease(current.url, refreshRevokedBlob);
+  const blobLease = useBlobPreviewLease(active ? current.url : '', refreshRevokedBlob);
   // biome-ignore lint/correctness/useExhaustiveDependencies: mediaSession and blobRefresh only re-trigger the resolve.
   useEffect(() => {
     const previewFile = window.mixdogDesktop?.previewProjectFile;

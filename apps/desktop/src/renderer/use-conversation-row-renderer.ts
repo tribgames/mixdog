@@ -27,6 +27,7 @@ import {
   chatRoutineOf,
   chatRoutineTriggerOf,
   handoffLinesAt,
+  isLegacyRoutineResult,
   isRoomTypingItem,
   roomPassIsQuiet,
   roomQuestionSeatsAt,
@@ -60,6 +61,7 @@ import {
   savedSignInSites,
 } from './browser-peek-line';
 import { TerminalPeekLines } from './terminal-peek-line';
+import { useSessionTerminalRunsHold } from './terminal-run-status';
 import { ChildSurfacePeekLines, childSurfacePeeksAt, useChildSurfacePeeks } from './child-surface-peeks';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
 import { ConnectorChatCard } from './connector-card';
@@ -71,6 +73,7 @@ import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
+import { showsResponseFooter } from './transcript-row';
 import { backgroundWorkCounts } from './transcript-status';
 import {
   type LiveLoop,
@@ -368,7 +371,6 @@ function chatRowBody({
   runs,
   botMessage,
   item,
-  agentPlaced,
   disclosureScope,
   plain,
 }: {
@@ -376,14 +378,44 @@ function chatRowBody({
   runs: TranscriptItem[];
   botMessage: TranscriptItem | undefined;
   item: TranscriptItem | undefined;
-  agentPlaced: boolean;
   disclosureScope: string;
   plain: () => ReactNode;
 }): ReactNode {
   if (routine) return createElement(AgentRoutineCard, { runs, sessionId: disclosureScope });
   if (botMessage) return createElement(AgentBotFolded, { text: stripAgentMessageEnvelope(botMessage.text) });
-  if (item && agentPlaced && item.kind === 'notice' && !item.room) return createElement(AgentRoutineBody, { item });
+  if (item && isLegacyRoutineResult(item)) return createElement(AgentRoutineBody, { item });
   return plain();
+}
+
+/** A turn's replies up to `rows[index]` as their bubbles show them (chatShownRow): a greeting without its suggestions
+ *  comment. */
+function shownReplies(rows: readonly TranscriptRowModel[], index: number): string {
+  const turnKey = rows[index]?.turnKey;
+  const parts: string[] = [];
+  for (let at = 0; at <= index; at += 1) {
+    const row = rows[at] as TranscriptRowModel;
+    if (row._tag === 'AssistantPart' && row.turnKey === turnKey && row.item.kind === 'assistant') {
+      parts.push(greetingSuggestions(row.item.text).text);
+    }
+  }
+  return parts.filter(Boolean).join('\n\n');
+}
+
+/** What a bot bubble's Copy response writes, as the coding transcript's response footer does: a reply that ends its
+ *  turn, the turn's replies (their markdown source as stored, less what the bubbles leave out); a room member's words or
+ *  an old routine result bubble, its own. Empty for any other bubble. */
+function chatCopyText(rows: readonly TranscriptRowModel[], index: number, card: boolean): string {
+  const row = rows[index];
+  if (card || row?._tag !== 'AssistantPart') return '';
+  const item = row.item;
+  if (item.kind === 'assistant') {
+    if (!showsResponseFooter(item, row.completion)) return '';
+    if (row.copyText === undefined) return greetingSuggestions(item.text).text;
+    return greetingSuggestions(row.copyText).marked ? shownReplies(rows, index) : row.copyText;
+  }
+  if ((item.kind === 'notice' && item.room?.kind === 'speech') || isLegacyRoutineResult(item))
+    return String(item.text || '').trim();
+  return '';
 }
 
 /** Renders one transcript row with the pane's retry and disclosure scope. */
@@ -453,6 +485,7 @@ export function useConversationRowRenderer({
   // The lines child sessions' surfaces (a sub-agent's, a task session's, a
   // room member's browser or terminal) leave in this owner conversation.
   const childPeeks = useChildSurfacePeeks(disclosureScope);
+  useSessionTerminalRunsHold(disclosureScope);
 
   const backgroundWork = !snapshotBusy && latestCompletion ? backgroundWorkCounts(snapshot) : undefined;
   const backgroundWorkKey = backgroundWork ? `${backgroundWork.shell}:${backgroundWork.agent}` : '';
@@ -478,6 +511,38 @@ export function useConversationRowRenderer({
   const askingKey = asking.length ? asking.join('\0') : '';
   const roomLabel = agentMode ? label : null;
 
+  // The loops of the rows shown; the live rows' own where both hold an end. Kept while unchanged: a streamed frame
+  // gives new rows, and every footer hears this.
+  const running = snapshotBusy || optimisticActivityStartedAt > 0;
+  const liveLoopRef = useRef<LiveLoop>(NO_LIVE_LOOP);
+  const nextLiveLoop = liveLoopOf(snapshot, running);
+  if (!sameLiveLoop(liveLoopRef.current, nextLiveLoop)) liveLoopRef.current = nextLiveLoop;
+  const liveLoop = liveLoopRef.current;
+  const turnLoopRef = useRef<TurnLoop | null>(null);
+  const turnLoop = useMemo(() => {
+    const live = turnLoopOf(liveItems, liveLoop);
+    const next =
+      settledItems === liveItems
+        ? live
+        : {
+            ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]),
+            liveStartedAt: live.liveStartedAt,
+          };
+    const previous = turnLoopRef.current;
+    if (previous && sameTurnLoop(previous, next)) return previous;
+    turnLoopRef.current = next;
+    return next;
+  }, [settledItems, liveItems, liveLoop]);
+  // The loop settlements a reply is dated by (replyEndedAt): the day dividers are drawn again when one comes, and not
+  // as a loop's waiting counts change.
+  const loopSettledKey = useMemo(
+    () =>
+      [...turnLoop.ends]
+        .flatMap(([id, end]) => (end.settledAt && !end.continues ? [`${id}:${end.settledAt}`] : []))
+        .join('\0'),
+    [turnLoop]
+  );
+
   const latestRef = useRef({
     snapshot,
     settledItems,
@@ -488,6 +553,7 @@ export function useConversationRowRenderer({
     label,
     roomTyping,
     asking,
+    turnLoop,
   });
   latestRef.current = {
     snapshot,
@@ -499,6 +565,7 @@ export function useConversationRowRenderer({
     label,
     roomTyping,
     asking,
+    turnLoop,
   };
 
   const stableRetryTurn = useCallback((turnKey: string) => {
@@ -568,6 +635,7 @@ export function useConversationRowRenderer({
           const dayDivider = transcriptDayDividerAt(targetRows, targetIndex, {
             historyStart,
             hidden: (back) => taskReportHidden(targetRows, back, waiting),
+            loop: latestRef.current.turnLoop,
           });
           const node = rowNode(targetRow, seat, dayDivider);
           const block = handoffBlock(targetRows, targetIndex);
@@ -651,6 +719,7 @@ export function useConversationRowRenderer({
       liveHasApproval,
       liveShellOutput,
       liveThinking,
+      loopSettledKey,
       optimisticActivityStartedAt,
       questionCard,
       readOnly,
@@ -666,29 +735,6 @@ export function useConversationRowRenderer({
       waiting,
     ]
   );
-
-  // The loops of the rows shown; the live rows' own where both hold an end. Kept while unchanged: a streamed frame
-  // gives new rows, and every footer hears this.
-  const running = snapshotBusy || optimisticActivityStartedAt > 0;
-  const liveLoopRef = useRef<LiveLoop>(NO_LIVE_LOOP);
-  const nextLiveLoop = liveLoopOf(snapshot, running);
-  if (!sameLiveLoop(liveLoopRef.current, nextLiveLoop)) liveLoopRef.current = nextLiveLoop;
-  const liveLoop = liveLoopRef.current;
-  const turnLoopRef = useRef<TurnLoop | null>(null);
-  const turnLoop = useMemo(() => {
-    const live = turnLoopOf(liveItems, liveLoop);
-    const next =
-      settledItems === liveItems
-        ? live
-        : {
-            ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]),
-            liveStartedAt: live.liveStartedAt,
-          };
-    const previous = turnLoopRef.current;
-    if (previous && sameTurnLoop(previous, next)) return previous;
-    turnLoopRef.current = next;
-    return next;
-  }, [settledItems, liveItems, liveLoop]);
 
   return useMemo(() => ({ renderTranscriptRow, turnLoop }), [renderTranscriptRow, turnLoop]);
 }
@@ -796,13 +842,17 @@ function agentChatRow(
     runs,
     botMessage,
     item,
-    agentPlaced: place?.side === 'agent',
     disclosureScope,
     plain: () => rowNode(shown),
   });
   // The turn's last reply carries its hand-off lines, under the bubble and its time.
   const after = row._tag === 'ToolActivity' ? undefined : block;
-  const bubble = createElement(AgentChatRow, { place: cardPlace, member: named, card: Boolean(routine), after }, body);
+  const copyText = chatCopyText(rows, index, Boolean(routine));
+  const bubble = createElement(
+    AgentChatRow,
+    { place: cardPlace, member: named, card: Boolean(routine), after, copyText },
+    body
+  );
   // The turn's end seats its visualize cards under its reply (or the error
   // that ended it). A bot chat shows no changed-files card: the conversation
   // is about the result, not the diff.

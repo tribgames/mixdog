@@ -1626,6 +1626,276 @@ test('exact context tokens: input parsing, clamping, and the default/stop collap
   assert.equal(routedExactContextTokens(undefined, 500000, max), 0);
 });
 
+test('Context shows the window a session runs at and only a moved Context control writes one (#562)', async () => {
+  const { routePreferenceStore } = await import('./app-route-preference.ts');
+  const { modelChoiceSelection } = await import('./model-controls.tsx');
+  // A non-Lead model whose saved Context (100%) differs from its default window (272k of 872k: 30%).
+  const windowModel = {
+    ...model,
+    model: 'gpt-context-window-test',
+    display: 'Window test',
+    fastCapable: false,
+    contextWindow: 272000,
+    maxContextWindow: 872000,
+    savedContextPercent: 100,
+    modelParameterOptions: [
+      {
+        id: 'verbosity',
+        label: 'Verbosity',
+        kind: 'enum',
+        options: [
+          { value: 'terse', label: 'Terse' },
+          { value: 'verbose', label: 'Verbose' },
+        ],
+      },
+    ],
+  };
+  availableModels = [model, windowModel];
+  const routes = [];
+  const drafts = [];
+  window.mixdogDesktop.setModelRoute = async (selection, sessionId) => {
+    routes.push({ selection, sessionId });
+    return { ok: true };
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  let root = null;
+  const mount = async (extra) => {
+    if (root) await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        React.createElement(ModelSelector, {
+          provider: windowModel.provider,
+          model: windowModel.model,
+          effort: 'high',
+          fast: false,
+          fastCapable: false,
+          modelParameters: {},
+          modelDisabled: false,
+          tuningDisabled: false,
+          invokeResult: (work) => work(),
+          applySnapshot() {},
+          onOpenSettings() {},
+          // What the app does with a session's applied tuning: it seeds the next draft of that model.
+          onRoutePreferenceApplied: (selection) => routePreferenceStore.remember(selection),
+          ...extra,
+        })
+      )
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => host.querySelector('.model-trigger').click());
+  };
+  const openRow = async (pattern) => {
+    const row = [...document.querySelectorAll('.route-sheet-row')].find((button) => pattern.test(button.textContent));
+    await act(async () => row.click());
+  };
+  const contextSlider = async () => {
+    await openRow(/^Context/);
+    return document.querySelector('input[type="range"][aria-label="Context"]');
+  };
+  const pickVerbose = async () => {
+    await openRow(/^Verbosity/);
+    await act(async () => option('Verbose').click());
+  };
+  const slide = async (slider, percent) => {
+    // React's input polyfill in this DOM reads the change off the focused element at a key event.
+    await act(async () => slider.focus());
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, String(percent));
+    for (const type of ['keydown', 'keyup']) {
+      await act(async () =>
+        slider.dispatchEvent(new dom.window.KeyboardEvent(type, { key: 'ArrowRight', bubbles: true }))
+      );
+    }
+  };
+  try {
+    // An older session with no Context of its own: only a model parameter changes.
+    await mount({ sessionId: 'session-context-unset-tuning' });
+    await pickVerbose();
+    assert.equal(routes.length, 1);
+    assert.equal(routes[0].selection.modelParameters.verbosity, 'verbose');
+    assert.equal('contextPercent' in routes[0].selection, false, 'the shown default window is not sent');
+    assert.equal('contextTokens' in routes[0].selection, false);
+    const remembered = routePreferenceStore.get(windowModel.provider, windowModel.model);
+    assert.equal(remembered.modelParameters.verbosity, 'verbose', 'the tuning reached the next-draft preference');
+    assert.equal('contextPercent' in remembered, false, 'the next-draft preference keeps no Context');
+
+    // The next draft that picks this model starts on its saved setting.
+    const nextDraft = modelChoiceSelection(windowModel, {
+      provider: model.provider,
+      model: model.model,
+      effort: 'high',
+      fast: false,
+      modelParameters: {},
+      contextPercent: 100,
+      exactContextField: {},
+    });
+    assert.equal(nextDraft.contextPercent, 100);
+    await mount({ onDraftModelSelection: (selection) => drafts.push(selection) });
+    assert.equal((await contextSlider()).value, '100', 'a new-session draft shows the saved per-model value');
+    await mount({ onDraftModelSelection: (selection) => drafts.push(selection) });
+    await pickVerbose();
+    assert.equal(
+      'contextPercent' in drafts.at(-1),
+      false,
+      'a draft tuning leaves the saved Context to session creation'
+    );
+
+    // The same session shows the window it runs at, and choosing 100% is applied.
+    await mount({ sessionId: 'session-context-unset' });
+    const slider = await contextSlider();
+    assert.equal(slider.value, '30', 'a session with no Context of its own shows the default window it runs at');
+    await slide(slider, 100);
+    assert.equal(routes.length, 2, 'choosing 100% is a change from the default window');
+    assert.equal(routes[1].sessionId, 'session-context-unset');
+    assert.equal(routes[1].selection.contextPercent, 100);
+
+    // An exact-token route travels as its own tokens, with no percent beside them.
+    await mount({ sessionId: 'session-context-exact', contextTokens: 640000 });
+    assert.equal((await contextSlider()).value, '73.4');
+    await mount({ sessionId: 'session-context-exact', contextTokens: 640000 });
+    await pickVerbose();
+    assert.equal(routes.length, 3);
+    assert.equal(routes[2].selection.contextTokens, 640000);
+    assert.equal('contextPercent' in routes[2].selection, false);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop.setModelRoute;
+  }
+});
+
+test('an exact Context window survives switching a model away and back, remembered or saved', async () => {
+  const { useDraftPanePreferences } = await import('./use-draft-pane-preferences.ts');
+  const tokenModel = {
+    ...model,
+    model: 'gpt-saved-tokens-test',
+    display: 'Saved tokens test',
+    fastCapable: false,
+    contextWindow: 272000,
+    maxContextWindow: 872000,
+    savedContextTokens: 640000,
+  };
+  availableModels = [model, tokenModel];
+  const routes = [];
+  window.mixdogDesktop.setModelRoute = async (selection, sessionId) => {
+    routes.push({ selection, sessionId });
+    return { ok: true };
+  };
+  const selectorProps = {
+    effort: 'high',
+    fast: false,
+    fastCapable: false,
+    modelParameters: {},
+    modelDisabled: false,
+    tuningDisabled: false,
+    invokeResult: (work) => work(),
+    applySnapshot() {},
+    onOpenSettings() {},
+  };
+  // A conversation's picker with the app's own next-task preference callback.
+  function SessionPicker() {
+    const selection = { kind: 'session', id: 'session-saved-tokens' };
+    const selectionRef = React.useRef(selection);
+    selectionRef.current = selection;
+    const drafts = useDraftPanePreferences({
+      selection,
+      selectionRef,
+      snapshot: {},
+      projectCatalogValidated: true,
+      preferredDraftProjectPath: '',
+      effectiveDraftProjectPath: (candidate) => String(candidate || ''),
+    });
+    return React.createElement(ModelSelector, {
+      ...selectorProps,
+      provider: model.provider,
+      model: model.model,
+      sessionId: 'session-saved-tokens',
+      onRoutePreferenceApplied: drafts.rememberSessionRouteForNextTask,
+    });
+  }
+  const host = document.createElement('main');
+  document.body.append(host);
+  let root = null;
+  const mount = async (element) => {
+    if (root) await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(element));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+  const openRow = async (pattern) => {
+    const row = [...document.querySelectorAll('.route-sheet-row')].find((button) => pattern.test(button.textContent));
+    await act(async () => row.click());
+  };
+  const pick = async (display) => {
+    await act(async () => host.querySelector('.model-trigger').click());
+    await openRow(/^Model/);
+    const row = [...document.querySelectorAll('[role="option"]')].find((button) =>
+      button.textContent.includes(display)
+    );
+    await act(async () => row.click());
+  };
+  const contextSlider = async () => {
+    if (!document.querySelector('.route-sheet-row')) {
+      await act(async () => host.querySelector('.model-trigger').click());
+    }
+    await openRow(/^Context/);
+    return document.querySelector('input[type="range"][aria-label="Context"]');
+  };
+  try {
+    await mount(React.createElement(SessionPicker));
+    await pick('Saved tokens test');
+    assert.equal(routes.at(-1).selection.model, tokenModel.model);
+    assert.equal(routes.at(-1).selection.contextTokens, 640000, 'the saved exact window is sent');
+    assert.equal(routes.at(-1).selection.contextPercent, 70);
+    for (let round = 0; round < 2; round += 1) {
+      await pick('Fast handoff test');
+      assert.equal(routes.at(-1).selection.model, model.model);
+      await pick('Saved tokens test');
+      assert.equal(routes.at(-1).selection.contextTokens, 640000, `the exact window survives return ${round + 1}`);
+      assert.equal(routes.at(-1).selection.contextPercent, 70);
+    }
+    assert.equal((await contextSlider()).value, '73.4', 'the exact window is shown');
+
+    // A percentage chosen later replaces the exact window the preference held.
+    const slider = document.querySelector('input[type="range"][aria-label="Context"]');
+    await act(async () => slider.focus());
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, '50');
+    for (const type of ['keydown', 'keyup']) {
+      await act(async () =>
+        slider.dispatchEvent(new dom.window.KeyboardEvent(type, { key: 'ArrowRight', bubbles: true }))
+      );
+    }
+    assert.equal(routes.at(-1).selection.contextPercent, 50);
+    assert.equal('contextTokens' in routes.at(-1).selection, false);
+    await mount(React.createElement(SessionPicker));
+    await pick('Saved tokens test');
+    assert.equal(routes.at(-1).selection.contextPercent, 50);
+    assert.equal('contextTokens' in routes.at(-1).selection, false, 'the replaced exact window does not come back');
+
+    // A draft that never switched models shows the saved exact window.
+    await mount(
+      React.createElement(ModelSelector, {
+        ...selectorProps,
+        provider: tokenModel.provider,
+        model: tokenModel.model,
+        onDraftModelSelection() {},
+      })
+    );
+    assert.equal((await contextSlider()).value, '73.4');
+  } finally {
+    if (root) await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop.setModelRoute;
+  }
+});
+
 test('modelChoiceSelection preserves all three autoEffort states even while judge is uninstalled', async () => {
   const { modelChoiceSelection } = await import('./model-controls.tsx');
   const { publishAutoEffort } = await import('./auto-effort-store.ts');

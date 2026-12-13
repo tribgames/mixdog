@@ -109,9 +109,23 @@ export function sameTurnLoop(a: TurnLoop, b: TurnLoop): boolean {
   return true;
 }
 
+/** The loop facts of the turn end `item`; undefined for any other item or an end with none. */
+export function turnLoopEndOf(loop: TurnLoop, item: TranscriptItem | undefined): TurnLoopEnd | undefined {
+  return item?.kind === 'turndone' && item.id ? loop.ends.get(String(item.id)) : undefined;
+}
+
 export function useTurnLoopEnd(item: TranscriptItem): TurnLoopEnd | undefined {
-  const loop = useContext(TurnLoopContext);
-  return item.kind === 'turndone' && item.id ? loop.ends.get(String(item.id)) : undefined;
+  return turnLoopEndOf(useContext(TurnLoopContext), item);
+}
+
+/** When a reply ended, as its footer's time and the day it is filed under both read it: the loop's settlement on the
+ *  loop's last end (an end a later turn follows keeps its own), else when its turn ended, else when it was written. */
+export function replyEndedAt(
+  item: TranscriptItem,
+  completion: TranscriptItem | undefined,
+  loop: TurnLoopEnd | undefined
+): number {
+  return (loop && !loop.continues ? stamp(loop.settledAt) : 0) || stamp(completion?.at) || stamp(item.at);
 }
 
 export function useLiveLoopStart(): number {

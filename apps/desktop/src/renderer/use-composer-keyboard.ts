@@ -9,6 +9,7 @@ import { t } from './i18n';
 import { isMobileRemoteSurface } from './mobile-surface';
 import type { SkillMentionResult } from './composer-skill-mentions';
 import type { ComposerImeNewline } from './use-composer-ime';
+import { leavePromptHistory, type PromptHistoryNavigation } from './use-composer-history';
 import { classifyPromptEscape } from '../../../../src/tui/components/prompt-input/escape-policy.mjs';
 import { paletteOwnsPromptVerticalArrow } from '../../../../src/tui/components/prompt-input/restore-policy.mjs';
 
@@ -89,8 +90,7 @@ interface ComposerKeyboardOptions {
   };
   history: {
     entries: ComposerHistoryEntry[];
-    navigation: RefObject<{ index: number; seed: string }>;
-    seedAttachments: RefObject<ComposerAttachment[]>;
+    navigation: RefObject<PromptHistoryNavigation>;
     attachmentsRef: RefObject<ComposerAttachment[]>;
     replaceAttachments(attachments: ComposerAttachment[]): void;
   };
@@ -180,13 +180,13 @@ export function useComposerKeyboard({
       draft.setCaretOffset(caret);
       mention.setDismissed('');
       mention.setResults([]);
-      history.navigation.current = { index: -1, seed: '' };
+      leavePromptHistory(history.navigation, history.attachmentsRef.current);
       window.setTimeout(() => {
         draft.textarea.current?.focus();
         draft.textarea.current?.setSelectionRange(caret, caret);
       }, 0);
     },
-    [draft, history.navigation, mention]
+    [draft, history.navigation, history.attachmentsRef, mention]
   );
 
   // Replaces the typed `$fragment` with `$name ` and parks the caret after it.
@@ -205,7 +205,7 @@ export function useComposerKeyboard({
       draft.set(next);
       draft.setCaretOffset(caret);
       skillMention.setDismissed('');
-      history.navigation.current = { index: -1, seed: '' };
+      leavePromptHistory(history.navigation, history.attachmentsRef.current);
       window.setTimeout(() => {
         draft.textarea.current?.focus();
         draft.textarea.current?.setSelectionRange(caret, caret);
@@ -214,7 +214,7 @@ export function useComposerKeyboard({
         draft.setCaretOffset(caret);
       }, 0);
     },
-    [draft, history.navigation, skillMention]
+    [draft, history.navigation, history.attachmentsRef, skillMention]
   );
 
   const navigateSkillMentionPalette = useCallback(
@@ -263,7 +263,7 @@ export function useComposerKeyboard({
         draft.ref.current = value;
         draft.set(value);
         draft.setCaretOffset(value.length);
-        history.navigation.current = { index: -1, seed: '' };
+        leavePromptHistory(history.navigation, history.attachmentsRef.current);
         window.setTimeout(() => draft.textarea.current?.setSelectionRange(value.length, value.length), 0);
         return true;
       }
@@ -279,7 +279,7 @@ export function useComposerKeyboard({
       }
       return false;
     },
-    [actions, draft, history.navigation, runtime.escapeClearAt, slash]
+    [actions, draft, history.navigation, history.attachmentsRef, runtime.escapeClearAt, slash]
   );
 
   const navigateMentionPalette = useCallback(
@@ -376,7 +376,7 @@ export function useComposerKeyboard({
         const navigation = history.navigation.current;
         if (navigation.index < 0) {
           navigation.seed = event.currentTarget.value;
-          history.seedAttachments.current = history.attachmentsRef.current.map((attachment) => ({ ...attachment }));
+          navigation.seedAttachments = history.attachmentsRef.current.map((attachment) => ({ ...attachment }));
         }
         navigation.index = Math.min(history.entries.length - 1, navigation.index + 1);
         applyHistoryEntry(history.entries[navigation.index]);
@@ -389,7 +389,7 @@ export function useComposerKeyboard({
         navigation.index -= 1;
         const entry: ComposerHistoryEntry =
           navigation.index < 0
-            ? { text: navigation.seed, attachments: history.seedAttachments.current }
+            ? { text: navigation.seed, attachments: navigation.seedAttachments }
             : history.entries[navigation.index];
         const value = applyHistoryEntry(entry);
         window.setTimeout(() => draft.textarea.current?.setSelectionRange(value.length, value.length), 0);
@@ -442,7 +442,7 @@ export function useComposerKeyboard({
         draft.set('');
         actions.clearAttachments();
         runtime.showNotice('');
-        history.navigation.current = { index: -1, seed: '' };
+        leavePromptHistory(history.navigation, history.attachmentsRef.current);
       } else if (escapeIntent.action === 'arm-select') {
         // Silent arm: the first Esc on an empty composer announces nothing; a
         // prompt on an otherwise idle keypress was unwanted noise. The second

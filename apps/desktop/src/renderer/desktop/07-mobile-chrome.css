@@ -896,7 +896,8 @@ html[data-mixdog-mobile-tabs] .sidebar-drawer-frame .workbench-side-panel {
 html[data-mixdog-mobile-tabs] .sidebar-drawer-frame .session-sidebar {
   --mx-rail-pin-bg: var(--mx-workspace-sheet);
 }
-html[data-mixdog-mobile-tabs] .session-sidebar-sessions .sidebar-recent > .session-list {
+html[data-mixdog-mobile-tabs] .session-sidebar-sessions .sidebar-recent > .session-list,
+html[data-mixdog-mobile-tabs] .studio-panel .sidebar-recent > .session-list {
   margin-inline: calc(-1 * var(--mx-drawer-bleed));
   --mx-rail-trailing-center: calc(20px + var(--mx-drawer-bleed));
 }
@@ -1614,6 +1615,28 @@ html[data-mixdog-mobile-tabs]
   flex: 1 1 0;
   min-width: max-content;
 }
+/* An editor's Delete leads the row at its label's width, as it stands apart on the desktop footer: a third of the
+   floor gave it Save's weight. A danger that ends the row is that dialog's answer and keeps its share. */
+html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button.danger:not(:last-child),
+html[data-mixdog-mobile-tabs]
+  [role="dialog"]:has(> header .dialog-close-back)
+  > form
+  > footer
+  > button.danger:not(:last-child) {
+  flex: none;
+}
+/* Stretched over its share of the floor, the ghost Cancel read as a stray word: it takes the ladder's quiet plate,
+   which a tap's stuck hover leaves alone; the press itself still washes through the ladder's rules. */
+html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button.secondary:not(:active),
+html[data-mixdog-mobile-tabs]
+  [role="dialog"]:has(> header .dialog-close-back)
+  > form
+  > footer
+  > button.secondary:not(:active) {
+  color: var(--mx-text);
+  background: var(--mx-popup-action-bg);
+  box-shadow: var(--mx-popup-action-ring);
+}
 /* The editors' scrolling form stacks as a column so its footer can rest on the floor. */
 html[data-mixdog-mobile-tabs] .schedules-dialog:has(> header .dialog-close-back) > form {
   display: flex;
@@ -1677,8 +1700,7 @@ html[data-mixdog-mobile-tabs] .dialog-back-button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-mixdog-mobile-tabs] :is(.sidebar-drawer-frame, .pane-side-dock, .sidebar-backdrop),
-  html[data-mixdog-mobile-tabs] .pane-side-dock[data-open="false"] {
+  html[data-mixdog-mobile-tabs] :is(.sidebar-drawer-frame, .pane-side-dock, .sidebar-backdrop), html[data-mixdog-mobile-tabs] .pane-side-dock[data-open="false"] {
     transition: none;
   }
 }
@@ -1775,6 +1797,14 @@ html[data-mixdog-mobile-tabs] .turn-review-revert {
   width: var(--mx-touch-fixed-main);
   height: var(--mx-touch-fixed-main);
   flex-basis: var(--mx-touch-fixed-main);
+}
+/* A sent message's Copy and Undo rest under its bubble beside the time, not inside a line of text, so they take the
+   row tier the spec names for copy: 36dp boxes, the 14px glyph kept. The foot line stays 24px; the boxes hang 6px past
+   it (12-transcript.css), and a bot chat's time makes room for them (agent-chat.css). */
+html[data-mixdog-mobile-tabs] .message.user .message-user-actions .message-actions {
+  width: var(--mx-touch-row-main);
+  height: var(--mx-touch-row-main);
+  flex-basis: var(--mx-touch-row-main);
 }
 html[data-mixdog-mobile-tabs] .message .response-footer,
 html[data-mixdog-mobile-tabs] .message.assistant .response-footer:has(.turn-status),
@@ -2123,7 +2153,9 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
 html[data-mixdog-mobile-tabs] .editor-breadcrumb-actions button.editor-breadcrumb-download,
 html[data-mixdog-mobile-tabs] .file-download-button,
 html[data-mixdog-mobile-tabs] .editor-pane-notice button,
-html[data-mixdog-mobile-tabs] .editor-pane-preview-error button {
+html[data-mixdog-mobile-tabs] .editor-pane-preview-error button,
+html[data-mixdog-mobile-tabs] .preview-download-status > button,
+html[data-mixdog-mobile-tabs] :is(.visualize-empty, .visualize-resource-failures) > button {
   min-width: var(--mx-touch-row-main);
   min-height: var(--mx-touch-row-main);
   border-radius: var(--mx-radius-md);
@@ -2145,11 +2177,10 @@ html[data-mixdog-mobile-tabs] .dock-file-menu button {
    One bar system, measured from the real main bar: 60px band, centre y 30,
    logo slot 44 at x 8 (centre 30), 44px pill from x 56, the last right icon
    centred 26.5 from the edge, no dividers. The session main keeps its
-   structure; its pill, user block and tool card share one step-up tone and
+   structure; its pill and tool card share one step-up tone and
    the composer lifts slightly. */
 :root[data-mixdog-mobile-tabs]:not([data-mixdog-theme="light"]) {
   --mx-d1-step: #1d1d21;
-  --mx-user-bubble: var(--mx-d1-step);
   /* The composer keeps the PC surface, outline and lift tokens: a phone-only
      #1d1d22 plate with a 4% top highlight matched the user bubble and drew no
      edge, so the bar read as an unframed, off-tone strip. */

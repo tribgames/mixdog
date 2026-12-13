@@ -22,7 +22,8 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
-const { MessageUndoProvider, undoCutText, undoFailureOf, updateSessionUndo } = await import('./message-undo.tsx');
+const { MessageUndoProvider, reapplyForcedFiles, releaseSessionUndo, undoCutText, undoFailureOf, updateSessionUndo } =
+  await import('./message-undo.tsx');
 const { useComposerUserMessages } = await import('./conversation-pane-user-messages.ts');
 const { MessageUndoBand, MessageUndoMarker } = await import('./MessageUndoBand.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
@@ -644,6 +645,57 @@ test('a Reapply the core leaves partly undone says so and stays offered', async 
   await settle();
   assert.equal(bandLine(element), 'Couldn’t reapply · some files were left as they are');
   assert.ok(button('Reapply'));
+});
+
+test('a superseded operation’s forced files retire, and a deleted session’s go', async (t) => {
+  const sessionId = 's-forced-superseded';
+  const { capabilities, view, opId } = await forcedReceipt(t, sessionId);
+  await view.render({
+    sessionId,
+    item: prompt('m1'),
+    pendingUndo: {
+      opId: 'op-next',
+      position: 'pos-m1',
+      mode: 'conversationAndFiles',
+      phase: 'installing',
+      receipt: { ...committedUndo(), forcedFiles: [{ path: 'src/chart.ts', checkpoints: ['cp-2'] }] },
+    },
+  });
+  await settle();
+  const reapplies = () => capabilities.filter(([capability]) => capability === 'reapplyTurnChanges');
+  await act(async () => reapplyForcedFiles(sessionId, opId));
+  assert.equal(reapplies().length, 0, 'the superseded operation keeps no forced files');
+  await act(async () => releaseSessionUndo(sessionId));
+  await act(async () => reapplyForcedFiles(sessionId, 'op-next'));
+  assert.equal(reapplies().length, 0, 'the deleted session keeps no forced files');
+});
+
+test('a Reapply reply for a session deleted meanwhile asks nothing more and publishes nothing', async (t) => {
+  const sessionId = 's-forced-released';
+  const { element, opId, capabilities } = await forcedReceipt(t, sessionId, 'src/chart.ts');
+  const { subscribeReviewInvalidation } = await import('./review-invalidation.ts');
+  const published = [];
+  const stopReview = subscribeReviewInvalidation(sessionId, () => published.push('review'));
+  const onGit = () => published.push('git');
+  window.addEventListener('mixdog:git-changed', onGit);
+  t.after(() => {
+    stopReview();
+    window.removeEventListener('mixdog:git-changed', onGit);
+  });
+  const before = capabilities.length;
+  await act(async () => {
+    const reapplying = reapplyForcedFiles(sessionId, opId);
+    releaseSessionUndo(sessionId);
+    await reapplying;
+  });
+  await settle();
+  assert.deepEqual(
+    capabilities.slice(before).map(([capability, args]) => [capability, args[0]?.checkpointId ?? args[0]]),
+    [['getTurnChanges', 'cp-1']],
+    'only the read already out when the session went; no Reapply follows its reply'
+  );
+  assert.deepEqual(published, [], 'no invalidation for a released session');
+  assert.doesNotMatch(bandText(element), /Couldn’t reapply/, 'and no line behind');
 });
 
 test('Reapply uses checkpoints from the core receipt even when a running turn had no turndone at confirm time', async (t) => {
@@ -1629,6 +1681,52 @@ test('a session switch while the undo runs keeps its offer for when the session 
   assert.equal(pane.draft(), '', 'another session’s composer is not filled');
   await render({ sessionId: 's-away', item: prompt('m1'), steer: pane.steer });
   assert.match(bandText(element), /Load restored prompt/);
+});
+
+test('undo and cancel replies for a session deleted meanwhile write nothing', async (t) => {
+  pointer(false);
+  const pending = [];
+  host({
+    previewUndo: () => preview(),
+    undoToPoint: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  const pane = composer('a draft in progress');
+  const { element } = await mount(t, { sessionId: 's-released-reply', item: prompt('m1'), steer: pane.steer });
+  await click(button('Undo'));
+  await settle();
+  await click(button('Conversation only'));
+  await settle();
+  assert.match(bandText(element), /Undoing|Read-only/);
+  await act(async () => releaseSessionUndo('s-released-reply'));
+  await act(async () => pending[0].resolve(offer('Fix the chart colours')));
+  await settle();
+  assert.equal(bandText(element), '', 'a late success hands nothing back');
+
+  await click(button('Undo'));
+  await settle();
+  await click(button('Conversation only'));
+  await settle();
+  await act(async () => releaseSessionUndo('s-released-reply'));
+  await act(async () => pending[1].reject(undoError('undoPending')));
+  await settle();
+  assert.equal(bandText(element), '', 'a late failure says nothing');
+});
+
+test('a tab switch keeps a handed-back prompt on the band; deleting the session for good drops it', async (t) => {
+  pointer(false);
+  host({ previewUndo: () => preview(), undoToPoint: () => offer('Fix the chart colours') });
+  const pane = composer('a draft in progress');
+  const { element, render } = await mount(t, { sessionId: 's-deleted', item: prompt('m1'), steer: pane.steer });
+  await click(button('Undo'));
+  await settle();
+  await click(button('Conversation only'));
+  await settle();
+  assert.match(bandText(element), /Load restored prompt/);
+  await render({ sessionId: 's-other-tab', item: prompt('m9'), steer: pane.steer });
+  await render({ sessionId: 's-deleted', item: prompt('m1'), steer: pane.steer });
+  assert.match(bandText(element), /Load restored prompt/, 'switching tabs keeps the offer');
+  await act(async () => releaseSessionUndo('s-deleted'));
+  assert.doesNotMatch(bandText(element), /Load restored prompt/, 'the deleted session keeps no offer');
 });
 
 test('a reply lost to a restart still hands the prompt back from the receipt: an empty composer takes it, a draft gets the band', async (t) => {

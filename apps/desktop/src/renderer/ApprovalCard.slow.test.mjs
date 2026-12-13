@@ -380,6 +380,118 @@ test('a delete card shows the count and size and denies with one click', async (
   }
 });
 
+// A `gh` write a bot or run issues through the shell: the card carries the command as its only, read-only detail.
+const ghCommand = `gh pr comment 120 --repo 22nsuk/mixdog --body "$(cat <<'EOF'\nLooks good.\n${'x'.repeat(3000)}\nEND-OF-BODY\nEOF\n)"`;
+const shellAsk = (category, extra = {}) => ({
+  id: `sh-${category}`,
+  name: 'shell',
+  kind: 'outbound',
+  agentId: 'github-watcher',
+  args: { command: ghCommand },
+  cwd: 'C:/repo',
+  remember: ['once'],
+  outbound: {
+    category,
+    target: '(current project)',
+    account: 'github.com',
+    payload: '',
+    editable: [],
+    details: { command: ghCommand },
+  },
+  ...extra,
+});
+
+test('a shell gh write shows its whole command read-only, with no editor; Allow and Deny still answer', async () => {
+  for (const [category, allow, approved] of [
+    ['comment', 'Allow just once', { approved: true }],
+    ['review', 'Allow just once', { approved: true }],
+    ['delete', 'Delete 1 permanently', { approved: true, response: 'approve' }],
+  ]) {
+    for (const press of [allow, 'Deny']) {
+      const c = card(shellAsk(category, { id: `sh-${category}-${press}` }));
+      const ui = await mount(c.element);
+      try {
+        const detail = ui.doc.querySelector('.approval-preview pre.approval-detail');
+        assert.equal(detail?.textContent, ghCommand, `${category}: the whole command, every line`);
+        assert.equal(ui.doc.querySelector('.approval-edit, textarea, input'), null, `${category}: nothing to edit`);
+        await ui.click(ui.button(press));
+        assert.deepEqual(c.decisions, [press === 'Deny' ? { approved: false } : approved], `${category} ${press}`);
+      } finally {
+        await ui.done();
+      }
+    }
+  }
+  // An editable connector comment keeps its editor and shows no command block.
+  const ui = await mount(card({ ...comment, id: 'sh-editable' }).element);
+  try {
+    assert.equal(ui.doc.querySelector('.approval-detail'), null);
+    assert.equal(ui.doc.querySelector('.approval-edit textarea').value, 'LGTM');
+    assert.equal(ui.doc.querySelector('.approval-preview-main').textContent, '22nsuk/mixdog#120');
+  } finally {
+    await ui.done();
+  }
+});
+
+test("a room run's held shell gh write shows its command read-only and answers through the home session", async () => {
+  const held = {
+    id: 'held_sh',
+    status: 'pending',
+    agentId: 'github-watcher',
+    kind: 'outbound',
+    tool: 'shell',
+    action: 'comment',
+    target: '(current project)',
+    account: 'github.com',
+    details: { command: 'gh pr comment 7 -b LGTM' },
+    remember: ['once'],
+    run: { kind: 'room', name: 'Standup', sessionId: 'sess_rmem_abc123_github-watcher' },
+  };
+  const answers = [];
+  dom.window.mixdogDesktop = {
+    resolveToolApprovalForSession: async (sessionId, id, decision) => {
+      answers.push([sessionId, id, decision]);
+      return true;
+    },
+  };
+  const ui = await mount(React.createElement(HeldRequestCard, { held, sessionId: 'sess_home_github-watcher' }));
+  try {
+    assert.equal(ui.doc.querySelector('.approval-preview pre.approval-detail')?.textContent, 'gh pr comment 7 -b LGTM');
+    assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
+    await ui.click(ui.button('Allow just once'));
+    assert.deepEqual(answers, [['sess_home_github-watcher', 'held_sh', { approved: true }]]);
+  } finally {
+    delete dom.window.mixdogDesktop;
+    await ui.done();
+  }
+});
+
+test("a paired phone shows a shell gh write's command read-only from the core's request, with no editor", async () => {
+  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/session-state.ts');
+  const ask = shellAsk('comment', { id: 'sh-phone' });
+  const request = {
+    id: ask.id,
+    method: 'item/tool/requestApproval',
+    params: { threadId: 'sess-phone', requestedAt: Date.now(), order: 0, kind: ask.kind, card: ask },
+  };
+  const fold = { sessionId: 'sess-phone', items: [], fields: {}, live: null, structureRevision: 0 };
+  const projected = desktopSessionState(fold, [request]).toolApproval;
+  const previous = dom.window.mixdogDesktop;
+  dom.window.mixdogDesktop = {};
+  dom.window.document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const c = card(projected);
+  const ui = await mount(c.element);
+  try {
+    assert.equal(ui.doc.querySelector('.approval-preview pre.approval-detail')?.textContent, ghCommand);
+    assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
+    await ui.click(ui.button('Deny'));
+    assert.deepEqual(c.decisions, [{ approved: false }]);
+  } finally {
+    await ui.done();
+    dom.window.document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+    dom.window.mixdogDesktop = previous;
+  }
+});
+
 test('a trash card lists sender and subject, "외 N통" for the rest, and never says "Sent as"', async () => {
   const trash = card({
     ...comment,

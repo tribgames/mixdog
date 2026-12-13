@@ -103,6 +103,25 @@ test('the loop closes once, as the work complete in its total time', async (t) =
   assert.deepEqual(statuses(document), [`Work complete in ${formatElapsed(last.at - LOOP)}`]);
 });
 
+test('each reply of a settled loop shows when its own turn ended; the last one, when the loop settled', async (t) => {
+  const { document, show } = mount(t);
+  // The first turn ended the day before the loop settled.
+  const earlier = { ...first, at: LOOP - 86_400_000 + 40_000, loopStartedAt: LOOP - 86_400_000 };
+  const closing = { ...last, loopStartedAt: earlier.loopStartedAt };
+  const settledAt = NOW - 2_000;
+  const done = { kind: 'loopdone', id: 'done-1', loopStartedAt: earlier.loopStartedAt, loopSettledAt: settledAt };
+  const lastReply = { kind: 'assistant', id: 'reply-3', text: 'All reported.', at: closing.at - 1_000 };
+  await show(
+    [earlier, report, closing, done],
+    {},
+    React.createElement(TranscriptResponseFooter, { item: reply, completion: earlier }),
+    React.createElement(TranscriptResponseFooter, { item: lastReply, completion: closing })
+  );
+  const times = [...document.querySelectorAll('.response-time')].map((node) => node.getAttribute('datetime'));
+  assert.deepEqual(times, [new Date(earlier.at).toISOString(), new Date(settledAt).toISOString()]);
+  assert.deepEqual(statuses(document), [`Work complete in ${formatElapsed(settledAt - earlier.loopStartedAt)}`]);
+});
+
 test('a loop whose first turn is not among the rows held still closes in its total time', async (t) => {
   const { document, show } = mount(t);
   await show([report, last], {}, React.createElement(CompletionStatus, { item: last }));
@@ -178,4 +197,87 @@ test('a loop that closed between turns ends its last turn’s footer at the loop
   );
   assert.deepEqual(statuses(document), [`Work complete in ${formatElapsed(settledAt - LOOP)}`]);
   assert.ok(document.querySelector('.response-time'), 'a closed loop shows when it ended');
+});
+
+test('a reply whose loop settled past midnight is filed under the day its footer’s time is of', async (t) => {
+  const dom = installTestDom(t, {
+    rootId: 'root',
+    globals: { React },
+    expose: ['navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver'],
+  });
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
+  const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
+  const { useTranscriptRows } = await import('./use-conversation-rows.ts');
+  await preloadSyncMarkdownParser();
+  const asked = new Date(2026, 9, 19, 23, 50).getTime();
+  const ended = new Date(2026, 9, 19, 23, 59).getTime();
+  const settledAt = new Date(2026, 9, 20, 0, 5).getTime();
+  // The reply ends with its agents still at work; they finish after midnight, and no turn follows.
+  const items = [
+    { kind: 'user', id: 'u1', text: 'Run the agents', at: asked },
+    { kind: 'assistant', id: 'a1', text: 'Started the agents.', at: ended },
+    {
+      kind: 'turndone',
+      id: 'd1',
+      status: 'completed',
+      at: ended,
+      elapsedMs: ended - asked,
+      loopStartedAt: asked,
+      backgroundRemaining: true,
+      finalAssistantId: 'a1',
+    },
+    { kind: 'loopdone', id: 'done-1', loopStartedAt: asked, loopSettledAt: settledAt },
+  ];
+  const sessionId = 'sess_loop_day';
+  function Rows() {
+    const { settledTurnKeys, transcriptRows } = useTranscriptRows({
+      identity: sessionId,
+      sessionKey: sessionId,
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys: undefined,
+      precomputedTurnKeys: undefined,
+      pendingItems: [],
+      liveItem: null,
+      busy: false,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    });
+    const { renderTranscriptRow, turnLoop } = useConversationRowRenderer({
+      snapshot: { sessionId },
+      disclosureScope: sessionId,
+      readOnly: false,
+      transitioning: false,
+      renderAssistantRow: undefined,
+      onOpenSettings() {},
+      settledItems: items,
+      settledTurnKeys,
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+      historyStart: true,
+    });
+    return React.createElement(
+      TurnLoopContext.Provider,
+      { value: turnLoop },
+      transcriptRows.map((row, index) =>
+        React.createElement(
+          'div',
+          { key: row.key, 'data-row': row.item?.id ?? row.key },
+          renderTranscriptRow(row, index, transcriptRows)
+        )
+      )
+    );
+  }
+  await act(async () => dom.root.render(React.createElement(Rows)));
+  const reply = dom.document.querySelector('[data-row="a1"]');
+  const time = reply.querySelector('.response-time');
+  assert.equal(time?.getAttribute('datetime'), new Date(settledAt).toISOString(), 'the footer: when the loop settled');
+  assert.equal(
+    reply.querySelector('.transcript-day-divider time')?.getAttribute('datetime'),
+    '2026-10-20',
+    'the divider above it: that time’s day'
+  );
 });

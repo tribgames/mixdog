@@ -1,4 +1,5 @@
 import type { NavigationSelection } from '../navigation';
+import { paneActiveSessionIds } from '../pane-layout';
 import { defaultSessionLaneStore, useSessionLane } from '../session-lane-store';
 import { navigationKey } from '../text-format';
 import { useAppSubmitRouting } from '../use-app-submit-routing';
@@ -108,7 +109,7 @@ export function useAppSelectionContext(
   });
   const workbenchWorkspace = useWorkbenchWorkspace(toolProjectPath);
   const activeTabKey = navigationKey(navigationSelection);
-  useTranscriptRendererPreload();
+  useTranscriptRendererPreload(paneActiveSessionIds(paneWorkspace.leaves, paneWorkspace.focusedLeafId).length > 0);
   // Subscribe to a requested session while its lane is being opened.
   useSessionLane(requestedSessionId, defaultSessionLaneStore, () => true);
 

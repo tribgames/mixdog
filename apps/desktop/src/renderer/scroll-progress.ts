@@ -16,6 +16,7 @@ import { type RefObject, useEffect } from 'react';
 
 const TOP = '--mx-scroll-top';
 const MAX = '--mx-scroll-max';
+const writers = new WeakMap<HTMLElement, () => void>();
 
 /** Mirrors `scroller`'s scroll position onto itself and onto `hosts` (a
  *  selector matched among the scroller's parent's descendants: sibling
@@ -77,7 +78,9 @@ export function bindScrollProgress(scroller: HTMLElement, hosts?: string): () =>
   children.observe(scroller, { childList: true });
   watch();
   write();
+  writers.set(scroller, write);
   return () => {
+    if (writers.get(scroller) === write) writers.delete(scroller);
     scroller.removeEventListener('scroll', schedule);
     resize.disconnect();
     children.disconnect();
@@ -87,6 +90,12 @@ export function bindScrollProgress(scroller: HTMLElement, hosts?: string): () =>
       target.style.removeProperty(MAX);
     }
   };
+}
+
+/** Writes `scroller`'s scroll position now, when it is bound: a scroll written in a commit is otherwise mirrored in a
+ *  later frame, and a view put up in between paints its edge fades for the position before. */
+export function syncScrollProgress(scroller: HTMLElement): void {
+  writers.get(scroller)?.();
 }
 
 /** Binds the scroller in `ref`. `remount` re-binds when the element behind

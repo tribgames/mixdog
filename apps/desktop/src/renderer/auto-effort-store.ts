@@ -1,6 +1,11 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { RecordValue } from './desktop-types';
-import { cachedModelCatalogRevision, readCachedModelCatalog, subscribeCachedModelCatalog } from './model-catalog-cache';
+import {
+  cachedModelCatalogRevision,
+  cachedModelRow,
+  readCachedModelCatalog,
+  subscribeCachedModelCatalog,
+} from './model-catalog-cache';
 import { readEffortAuto } from './route-auto-effort';
 import { subscribeSetupChanges } from './setup-change-refresh';
 
@@ -165,11 +170,14 @@ export function useModelCatalogRevision(): number {
 }
 
 /** Whether the catalog (localStorage cache the composer fills) marks this
- *  provider/model as supporting Auto reasoning. */
+ *  provider/model as supporting Auto reasoning. A route the cache cannot name has the catalog read (cachedModelRow),
+ *  and the revision it writes asks again. */
 export function cachedAutoEffortCapable(provider: string, model: string): boolean {
-  return readCachedModelCatalog().models.some(
+  const capable = readCachedModelCatalog().models.some(
     (entry) => entry.provider === provider && entry.model === model && entry.autoEffortCapable === true
   );
+  if (!capable && provider && model) cachedModelRow(provider, model);
+  return capable;
 }
 
 /** Live `displayEffortLabel` for a route. */

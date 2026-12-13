@@ -1,3 +1,5 @@
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
 /** Sent from a disclosure the reader opens or closes inside a transcript, before its size changes: the transcript keeps
  *  the toggled row where it is on screen while the change lands. The transcript sets `release`; the disclosure calls it
  *  once its change has landed. */
@@ -15,4 +17,27 @@ export function announceDisclosureToggle(element: Element | null, opening: boole
     landed = true;
     detail.release?.();
   };
+}
+
+/** A closed-at-first disclosure whose toggles are announced from `ref`'s element and land with the commit that
+ *  applies them, so a transcript keeps that element where it is on screen. */
+export function useAnnouncedDisclosure(ref: RefObject<Element | null>): [boolean, () => void] {
+  const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const landing = useRef<(() => void) | null>(null);
+  const land = useCallback(() => {
+    const landed = landing.current;
+    landing.current = null;
+    landed?.();
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each change of `open` is a toggle landing
+  useLayoutEffect(land, [open, land]);
+  useEffect(() => land, [land]);
+  const toggle = useCallback(() => {
+    land();
+    landing.current = announceDisclosureToggle(ref.current, !openRef.current);
+    setOpen((value) => !value);
+  }, [land, ref]);
+  return [open, toggle];
 }

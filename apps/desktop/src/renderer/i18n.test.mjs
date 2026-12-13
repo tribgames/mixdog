@@ -17,7 +17,7 @@ import { SourceControlCommitForm } from './SourceControlCommitForm';
 import { createAppSideViewDescriptors } from './app-side-view-descriptors';
 import { desktopSlashCommandDescription, SLASH_COMMANDS } from './slash-commands';
 import { partialStagingWarning, resetModePrompt } from './source-control-confirmations';
-import { translateNativeUi } from '../shared/native-ui';
+import { translateNativeUi } from '../main/native-ui';
 import {
   SUPPORTED_UI_LANGUAGES,
   UI_LANGUAGE_STORAGE_KEY,

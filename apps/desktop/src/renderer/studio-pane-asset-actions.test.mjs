@@ -20,13 +20,25 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 
-const { readStudioDraftReferenceState, writeStudioAssetReferences, writeStudioDraftReferences } = await import(
-  './studio-draft-cache.ts'
-);
+const {
+  readStudioDraftReferenceState,
+  removeStudioAssetReferences,
+  writeStudioAssetReferences,
+  writeStudioDraftReferences,
+} = await import('./studio-draft-cache.ts');
 const { studioReferenceChip } = await import('./studio-media-types.ts');
-const { createStudioAssetActions } = await import('./studio-pane-asset-actions.ts');
-const { createStudioAssetRoutes, resolveStudioReuseRoute, studioMakeVideoState, studioReferenceActionState } =
-  await import('./studio-pane-asset-routes.ts');
+const { cacheHostJobOutputs, mediaJobHostFor, openHostPane, releaseHostPane, removeHostResults } = await import(
+  './studio-media-job-host.ts'
+);
+const { createStudioAssetActions, useStudioCompletedJobRequests } = await import('./studio-pane-asset-actions.ts');
+const {
+  createStudioAssetRoutes,
+  resolveStudioReuseRoute,
+  studioMakeVideoState,
+  studioPictureDigest,
+  studioReferenceActionState,
+  useStudioAssetPictureIndex,
+} = await import('./studio-pane-asset-routes.ts');
 const { StudioGallery } = await import('./studio-gallery.tsx');
 const { StudioDetailViewer } = await import('./studio-media-components.tsx');
 const { EMPTY_STUDIO_ATTACHMENTS, studioAllAttachments, studioFitAttachments, studioSlotContext } = await import(
@@ -111,7 +123,7 @@ function makeHarness({
     error: '',
     busyReferenceIds: new Set(),
     busyVideoIds: new Set(),
-    pictureBase64ById: new Map(),
+    rememberedPictures: [],
   };
   const calls = {
     started: [],
@@ -169,8 +181,8 @@ function makeHarness({
     prompt: state.prompt,
     attachments: state.attachments,
   });
-  const rememberPicture = (assetId, base64) => {
-    state.pictureBase64ById = new Map(state.pictureBase64ById).set(assetId, base64);
+  const rememberPicture = (asset, base64) => {
+    state.rememberedPictures = [...state.rememberedPictures, { assetId: asset.id, base64 }];
   };
   const showToast = (text, tone = 'info', options = {}) => {
     calls.toasts.push({ text, tone, options });
@@ -257,7 +269,6 @@ function makeHarness({
     setBusyVideoIds: (update) => {
       state.busyVideoIds = typeof update === 'function' ? update(state.busyVideoIds) : update;
     },
-    pictureBase64ById: state.pictureBase64ById,
     showToast,
   });
   return { state, calls, actions, routes, referenceStore };
@@ -707,7 +718,14 @@ test('Already-attached picture or clip disables Use as reference without hiding 
   const oneSlotModel = { maxReferences: 1, maxVideoReferences: 0, maxAudioReferences: 1 };
   const attachedPicBase64 = Buffer.from(PNG_BYTES).toString('base64');
   const attachments = makeAttachments({
-    pictures: [{ base64: attachedPicBase64, mime: 'image/png', url: `data:image/png;base64,${attachedPicBase64}` }],
+    pictures: [
+      {
+        base64: attachedPicBase64,
+        mime: 'image/png',
+        url: `data:image/png;base64,${attachedPicBase64}`,
+        assetId: 'pic-attached',
+      },
+    ],
     audios: [{ kind: 'audio', mime: 'audio/mpeg', name: 'sound', assetId: 'aud-attached' }],
   });
 
@@ -720,7 +738,6 @@ test('Already-attached picture or clip disables Use as reference without hiding 
     attachments,
     assetKind: 'image',
     assetId: 'pic-attached',
-    knownPictureBase64: attachedPicBase64,
   });
   assert.equal(attachedPicState.enabled, false);
   assert.equal(attachedPicState.reason, 'Already attached.');
@@ -762,7 +779,7 @@ test('Already-attached picture or clip disables Use as reference without hiding 
   await dupHarness.actions.addAssetReference({ ...baseAsset, id: 'pic-attached' });
   assert.equal(dupHarness.state.selected?.id, 'pic-attached', 'duplicate add does not close detail view');
   assert.equal(dupHarness.calls.focused, 0, 'duplicate add does not move focus');
-  assert.equal(dupHarness.state.pictureBase64ById.get('pic-attached'), attachedPicBase64);
+  assert.deepEqual(dupHarness.state.rememberedPictures, [{ assetId: 'pic-attached', base64: attachedPicBase64 }]);
 });
 
 test('Undo snapshots live draft at replacement time (during To video download and delayed Reuse from Regenerate toast)', async () => {
@@ -1297,4 +1314,208 @@ test('a board without this kind says so and keeps its guidance, and a tile menu 
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+function renderHook(useValue) {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const probe = { value: undefined };
+  function Probe(props) {
+    probe.value = useValue(props);
+    return null;
+  }
+  return {
+    probe,
+    render: (props = {}) => act(async () => root.render(React.createElement(Probe, props))),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+test('a run keeps only the clips Regenerate cannot read back, on its results in the host every pane reads, while they remain', async () => {
+  const picture = 'QUJD'.repeat(4096);
+  const request = (clips) => ({
+    lane: 'dreamina',
+    kind: 'video',
+    model: 'seedance',
+    prompt: 'dance to the beat',
+    options: {},
+    references: [{ base64: picture, mime: 'image/png', url: `data:image/png;base64,${picture}` }],
+    clips,
+  });
+  const api = { sections: {} };
+  const host = mediaJobHostFor(api);
+  // The Studio pane is open throughout, as its job list registers it.
+  const pane = {};
+  openHostPane(host, pane, undefined, () => []);
+  const store = memoryStore();
+  const hook = renderHook(({ jobs }) => useStudioCompletedJobRequests(jobs, api));
+  const otherPane = renderHook(() => useStudioCompletedJobRequests([], api));
+  const job = (id, clips) => ({
+    id,
+    status: 'running',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    progress: 0,
+    request: request(clips),
+  });
+
+  const dismissed = job('job-dismissed', []);
+  await hook.render({ jobs: [dismissed] });
+  assert.equal(hook.probe.value({ id: '', jobId: 'job-dismissed' }), dismissed.request, 'a listed run answers whole');
+  await hook.render({ jobs: [] });
+  assert.equal(hook.probe.value({ id: '', jobId: 'job-dismissed' }), null, 'a run gone without results keeps nothing');
+
+  const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YXVkaW8=' };
+  const landed = job('job-landed', [clip]);
+  await hook.render({ jobs: [landed] });
+  // Its first result shows and the tile leaves.
+  await cacheHostJobOutputs(host, 'job-landed', ['vid-landed'], landed.request, store, false);
+  await hook.render({ jobs: [] });
+  await otherPane.render();
+  const kept = hook.probe.value({ id: 'vid-landed', jobId: 'job-landed' });
+  assert.deepEqual(kept?.clips, [clip], 'Regenerate still has the clips');
+  assert.deepEqual(kept?.references, [], 'the pictures are read back from the reference store, not held');
+  assert.deepEqual(otherPane.probe.value({ id: 'vid-landed', jobId: 'job-landed' })?.clips, [clip], 'in any pane');
+
+  await removeHostResults(host, ['vid-landed'], store);
+  assert.equal(hook.probe.value({ id: 'vid-landed', jobId: 'job-landed' }), null, 'a deleted result takes the clips');
+  assert.equal(host.runInputs.has('job-landed'), false);
+  await hook.unmount();
+  await otherPane.unmount();
+  releaseHostPane(host, pane);
+});
+
+test('results named after their run left get its clips, and the last deletion lets them go', async () => {
+  const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YXVkaW8=' };
+  const request = { lane: 'dreamina', kind: 'video', model: 'seedance', prompt: 'p', options: {}, references: [], clips: [clip] };
+  const api = { sections: {} };
+  const host = mediaJobHostFor(api);
+  const pane = {};
+  openHostPane(host, pane, undefined, () => []);
+  const store = memoryStore();
+  const hook = renderHook(() => useStudioCompletedJobRequests([], api));
+  await hook.render();
+  await cacheHostJobOutputs(host, 'job-pair', ['pair-1'], request, store, false);
+  // The run's whole list is known after it left, with no request at hand.
+  await cacheHostJobOutputs(host, 'job-pair', ['pair-1', 'pair-2'], undefined, store, true);
+  await removeHostResults(host, ['pair-1'], store);
+  assert.deepEqual(hook.probe.value({ id: 'pair-2', jobId: 'job-pair' })?.clips, [clip], 'the second result keeps the clips');
+  await removeHostResults(host, ['pair-2'], store);
+  assert.equal(hook.probe.value({ id: '', jobId: 'job-pair' }), null, 'the last deletion lets them go');
+  assert.equal(host.runInputs.size, 0);
+  assert.equal(host.inputsByResult.size, 0);
+  await hook.unmount();
+  releaseHostPane(host, pane);
+});
+
+test('a digest match is only a candidate, so two different pictures are never taken as the same', async () => {
+  const shown = 'U0hPV04='.repeat(1024);
+  const other = 'T1RIRVI='.repeat(1024);
+  const picture = (base64) => ({ base64, mime: 'image/png', url: `data:image/png;base64,${base64}` });
+  const actionState = (attachments, assetId, extra = {}) =>
+    studioReferenceActionState({
+      controls: { maxReferences: 3 },
+      hasLane: true,
+      kind: 'image',
+      options: DEFAULT_STUDIO_OPTIONS,
+      attachments,
+      assetKind: 'image',
+      assetId,
+      ...extra,
+    });
+  assert.equal(
+    actionState(makeAttachments({ pictures: [picture(shown)] }), 'pic-other', {
+      knownPictureDigest: studioPictureDigest(shown),
+    }).enabled,
+    true,
+    'a digest whose bytes were never compared refuses nothing'
+  );
+
+  // Every digest collides: only the bytes read back from the store can tell the pictures apart.
+  const originals = new Map([
+    ['pic-other', other],
+    ['pic-same', shown],
+  ]);
+  const reads = [];
+  const hook = renderHook(() => {
+    const [attachments, setAttachments] = React.useState(() => makeAttachments({ pictures: [picture(shown)] }));
+    const index = useStudioAssetPictureIndex({
+      attachments,
+      setAttachments,
+      readPicture: async (asset) => {
+        reads.push(asset.id);
+        return originals.get(asset.id);
+      },
+      digestOf: () => 'collide',
+    });
+    return { attachments, ...index };
+  });
+  const settle = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+  await hook.render();
+  await act(async () => hook.probe.value.rememberPicture({ ...baseAsset, id: 'pic-other' }, other));
+  await settle();
+  assert.deepEqual(reads, ['pic-other'], 'the colliding work is read back to compare');
+  assert.equal(actionState(hook.probe.value.attachments, 'pic-other').enabled, true, 'a different picture is not attached');
+
+  await act(async () => hook.probe.value.rememberPicture({ ...baseAsset, id: 'pic-same' }, shown));
+  await settle();
+  assert.equal(actionState(hook.probe.value.attachments, 'pic-same').reason, 'Already attached.', 'the same bytes are');
+  await hook.unmount();
+});
+
+test('two works of the same bytes settle on one shown picture: neither is read again and again nor takes it from the other', async () => {
+  const bytes = 'U0FNRQ=='.repeat(1024);
+  const reads = [];
+  // Each read waits for the test, so every round of reading back is counted, never run away with.
+  const waiting = [];
+  let renders = 0;
+  const hook = renderHook(() => {
+    renders += 1;
+    const [attachments, setAttachments] = React.useState(() =>
+      makeAttachments({ pictures: [{ base64: bytes, mime: 'image/png', url: '', assetId: 'twin-a' }] })
+    );
+    const index = useStudioAssetPictureIndex({
+      attachments,
+      setAttachments,
+      readPicture: (asset) => {
+        reads.push(asset.id);
+        return new Promise((resolve) => waiting.push(() => resolve(bytes)));
+      },
+    });
+    return { attachments, ...index };
+  });
+  const answerReads = () =>
+    act(async () => {
+      for (const answer of waiting.splice(0)) answer();
+    });
+  await hook.render();
+  await act(async () => {
+    hook.probe.value.rememberPicture({ ...baseAsset, id: 'twin-a' }, bytes);
+    hook.probe.value.rememberPicture({ ...baseAsset, id: 'twin-b' }, bytes);
+  });
+  for (let round = 0; round < 4; round += 1) await answerReads();
+  assert.deepEqual(reads, ['twin-b'], 'the copy is read back once to compare');
+  assert.equal(hook.probe.value.attachments.pictures[0].assetId, 'twin-a', 'the picture keeps standing for its work');
+  const settledRenders = renders;
+  await answerReads();
+  assert.equal(renders, settledRenders, 'nothing renders again');
+  for (const assetId of ['twin-a', 'twin-b']) {
+    const state = studioReferenceActionState({
+      controls: { maxReferences: 3 },
+      hasLane: true,
+      kind: 'image',
+      options: DEFAULT_STUDIO_OPTIONS,
+      attachments: hook.probe.value.attachments,
+      assetKind: 'image',
+      assetId,
+      shownCopy: hook.probe.value.shownPictureIds.has(assetId),
+    });
+    assert.equal(state.reason, 'Already attached.', `${assetId} shows attached`);
+  }
+
+  // A deleted work leaves the index with its copy record.
+  await act(async () => removeStudioAssetReferences('twin-b', memoryStore()));
+  assert.equal(hook.probe.value.shownPictureIds.has('twin-b'), false);
+  await hook.unmount();
 });

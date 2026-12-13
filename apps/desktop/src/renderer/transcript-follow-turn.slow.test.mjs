@@ -1,5 +1,6 @@
 // Follow at the end of a session's running turn in the real pane over the real lane store and its positioned window
-// (test-support/session-switch-*): it holds in every frame of the turn, whatever the pane's size does meanwhile.
+// (test-support/session-switch-*): it holds in every frame of the turn, whatever the pane's size does meanwhile, and
+// the end is exact at rest (once a glide to it has ended).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchSwitchBrowser, openSwitchPage, paneFrames } from './test-support/session-switch-rig.mjs';

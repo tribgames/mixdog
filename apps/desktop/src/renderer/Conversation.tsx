@@ -48,6 +48,7 @@ export function Conversation(props: ConversationProps) {
     warmPaintHandoff = false,
     transcriptPending = false,
     onEntryRevealed,
+    onEntryStalled,
     onTranscriptHiddenChange,
   } = props;
   // Every effect below runs in the order its hook is called here: viewport,
@@ -134,6 +135,7 @@ export function Conversation(props: ConversationProps) {
     agentMode,
     listHeld: props.transcriptListHeld,
     onEntryRevealed,
+    onEntryStalled,
     onTranscriptHiddenChange,
   });
   const { renderTranscriptRow, turnLoop } = useConversationRowRenderer({
@@ -237,7 +239,7 @@ export function Conversation(props: ConversationProps) {
         <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
           <ConversationFindQueryContext.Provider value={find.open ? find.query : ''}>
             <TurnLoopContext.Provider value={turnLoop}>
-              <TranscriptEnteringContext.Provider value={!timeline.transcriptRevealed}>
+              <TranscriptEnteringContext.Provider value={timeline.transcriptEntering}>
                 <ConversationTranscript
                   view={view}
                   source={source}

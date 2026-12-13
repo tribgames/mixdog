@@ -4,6 +4,7 @@ import { DEFAULT_THEME_ID, THEME_ALIASES, THEME_REGISTRY } from '../../../../src
 
 import { DESKTOP_THEME_PREFERENCE_KEY } from '../shared/host-display-preferences';
 import { parseThemeFile, resolveTheme } from './appearance/theme-file';
+import { findColorTheme, isThemeSource } from './appearance/theme-presets';
 import { hasLocalDisplayChoice, markHostDisplayChoice, markLocalDisplayChoice } from './display-preference-source';
 import { blend } from './skin-color';
 import { refreshTitleBarDim } from './titlebar-dim';
@@ -149,18 +150,7 @@ function activeUserThemeBacking(resolved: string): { surface: string | null; ban
   let source = '';
   try {
     const parsedList = JSON.parse(storage?.getItem(USER_THEMES_STORAGE_KEY) || '[]') as unknown;
-    if (Array.isArray(parsedList)) {
-      const entry = parsedList.find(
-        (candidate): candidate is { id: string; source: string } =>
-          Boolean(candidate) &&
-          typeof candidate === 'object' &&
-          'id' in candidate &&
-          'source' in candidate &&
-          (candidate as { id?: unknown }).id === activeId &&
-          typeof (candidate as { source?: unknown }).source === 'string'
-      );
-      source = entry?.source ?? '';
-    }
+    source = findColorTheme(activeId, Array.isArray(parsedList) ? parsedList.filter(isThemeSource) : [])?.source ?? '';
   } catch {
     return { surface: null, band: null };
   }

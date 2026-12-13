@@ -175,6 +175,22 @@ test('desktop capability validation accepts explicit voice enablement only', () 
   );
 });
 
+test('desktop capability validation takes the voice vocabulary only as an array of strings', () => {
+  const terms = ['Kubernetes', '', ' 김서연 '];
+  assert.deepEqual(requiredDesktopCapabilityRequest({ capability: 'setVoiceVocabulary', args: [terms] }), {
+    capability: 'setVoiceVocabulary',
+    args: [terms],
+  });
+  assert.deepEqual(requiredDesktopCapabilityRequest({ capability: 'setVoiceVocabulary', args: [[]] }).args, [[]]);
+  for (const bad of ['Kubernetes', null, { 0: 'a' }, ['a', 1], [null]]) {
+    assert.throws(
+      () => requiredDesktopCapabilityRequest({ capability: 'setVoiceVocabulary', args: [bad] }),
+      /vocabulary terms must be an array of strings/,
+      JSON.stringify(bad)
+    );
+  }
+});
+
 /** A port that records what the store asks of the core. */
 function recordingPort(answers = {}) {
   const calls = [];

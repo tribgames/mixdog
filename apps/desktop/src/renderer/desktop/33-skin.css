@@ -200,6 +200,12 @@ html[data-mixdog-skin] {
   --mx-syntax-variable: var(--mx-tone-dark-syntax-variable);
   --mx-syntax-meta: var(--mx-tone-dark-syntax-meta);
 }
+/* The destructive pair of the plate's tone, its ink fitted by desktop-skin.ts to read on its wash under the skin's
+   hover and press fills (the theme's pair steps aside with the theme's plates). Same (0,4,0), after the tone blocks. */
+:root[data-mixdog-skin][data-mixdog-skin-plate][data-mixdog-theme] {
+  --mx-danger: var(--mx-skin-danger);
+  --mx-danger-bg: var(--mx-skin-danger-bg);
+}
 html[data-mixdog-skin] body {
   background: var(--mx-sheet-ink);
 }
@@ -489,4 +495,33 @@ html[data-mixdog-skin] :is(.composer-island-button-primary, .composer-island-but
 html[data-mixdog-skin] .send-button:not(.stop):not([hidden]) {
   color: var(--mx-skin-on-accent);
   background-color: var(--mx-skin-accent);
+}
+/* Persistent reasoning's mark (the ∞ and its name, wherever they show) sits on its own opaque chip, a fixed
+   fill and ink pair (01-tokens.css), so it reads alike over every plate, wash and picture. The margins take
+   back the chip's padding: rows keep their height and names their room. */
+html[data-mixdog-skin] :is(.persistent-label, .live-activity-persistent) {
+  margin-inline: -4px;
+  padding-inline: 4px;
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-persistent-chip-ink);
+  background: var(--mx-persistent-chip);
+}
+/* The picker button is as wide as its name: the chip keeps its room before the chevron. */
+html[data-mixdog-skin] .model-trigger .persistent-label {
+  margin-right: 0;
+}
+html[data-mixdog-skin] .live-activity-persistent {
+  width: 20px;
+  flex-basis: 20px;
+  margin-inline: -2px;
+  padding-inline: 2px;
+}
+html[data-mixdog-skin] .persistent-label > .persistent-glyph,
+html[data-mixdog-skin] .persistent-option .persistent-label {
+  color: var(--mx-persistent-chip-ink);
+}
+/* The effort row's value clips at its edges: it lends the chip the gaps beside it. */
+html[data-mixdog-skin] .route-sheet-value:has(> .persistent-label) {
+  margin-inline: -4px;
+  padding-inline: 4px;
 }

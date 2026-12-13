@@ -8,12 +8,12 @@ import { terminalActivityChanges, terminalReply, terminalSizeOwnerChanges } from
 import type { TerminalSizeOwner, TerminalSizeOwnerEvent } from '../../shared/terminal-size-owner';
 import type { TerminalDataEvent } from './terminal-data-buffer';
 import {
-  createTerminalFeed,
   isTerminalAttachCancelled,
   sessionOf,
   TerminalAttachCancelledError,
   type TerminalSession,
-} from './terminal-feed';
+} from './terminal-session';
+import type { createTerminalFeed } from './terminal-feed';
 import type { DirectContext } from './context';
 
 /** Maximum time a deferred termDetach waits for an in-flight ensure/attach before detaching anyway. */
@@ -58,7 +58,10 @@ export function createTerminalApi(
   // Tabs claimed by a live consumer that resolved cleanly (including a termEnsure link-loss fallback awaiting reconnect),
   // cleared on termDetach or termDispose so a sibling abort can never strip reconnect recovery from a live pane.
   const activeConsumers = new Set<string>();
-  let feed!: ReturnType<typeof createTerminalFeed>;
+  // The feed module loads on the first attach: a window that never opens a terminal never evaluates it.
+  type TerminalFeed = ReturnType<typeof createTerminalFeed>;
+  let feed: TerminalFeed | null = null;
+  let feedLoading: Promise<TerminalFeed> | null = null;
 
   const clearDeferredDetach = (id: string): boolean => {
     const timer = deferredDetaches.get(id);
@@ -85,7 +88,7 @@ export function createTerminalApi(
     } else {
       clearDeferredDetach(id);
       detachIfAllFail.delete(id);
-      feed.detach(id);
+      feed?.detach(id);
     }
   };
   const flushDeferredDetach = (id: string): void => {
@@ -93,7 +96,7 @@ export function createTerminalApi(
     detachIfAllFail.delete(id);
     activeConsumers.delete(id);
     evictInflight(id);
-    feed.detach(id);
+    feed?.detach(id);
   };
   const flushAllDeferredDetaches = (): void => {
     for (const id of [...deferredDetaches.keys()]) flushDeferredDetach(id);
@@ -131,24 +134,31 @@ export function createTerminalApi(
       const hadAborted = detachIfAllFail.delete(id);
       if (hadDeferred) {
         activeConsumers.delete(id);
-        feed.detach(id);
+        feed?.detach(id);
       } else if (keepConsumer) {
         activeConsumers.add(id);
       } else if (hadAborted && !activeConsumers.has(id)) {
-        feed.detach(id);
+        feed?.detach(id);
       }
     } else if (keepConsumer) {
       activeConsumers.add(id);
     }
   };
 
-  // Register before createTerminalFeed so pending detaches flush before link-replace reattach runs.
+  // Register before the feed is made so pending detaches flush before link-replace reattach runs.
   connection.onReplaced(flushAllDeferredDetaches);
   let ready = false;
+  // What the feed would have seen had it existed from the start: handed to it when it is made.
+  let unreplacedReady = false;
+  connection.onReplaced(() => {
+    unreplacedReady = false;
+  });
   connection.onEvent((event) => {
     if (event.type === 'status') {
       const next = (event as { status: { state: string } }).status.state === 'ready';
       if (!next || !ready) flushAllDeferredDetaches();
+      if (next && !ready) unreplacedReady = true;
+      else if (!next) unreplacedReady = false;
       ready = next;
       return;
     }
@@ -161,17 +171,24 @@ export function createTerminalApi(
     for (const listener of [...runListeners]) listener(request as unknown as DesktopTerminalRunRequest);
   });
 
-  feed = createTerminalFeed(
-    ctx,
-    (event, gen) => {
-      for (const listener of [...dataListeners]) listener(event, gen);
-      const scoped = tabDataListeners.get(event.id);
-      if (scoped) {
-        for (const listener of [...scoped]) listener(event, gen);
-      }
-    },
-    hasDataConsumer
-  );
+  const loadFeed = (): Promise<TerminalFeed> => {
+    feedLoading ??= import('./terminal-feed').then(({ createTerminalFeed }) => {
+      feed = createTerminalFeed(
+        ctx,
+        (event, gen) => {
+          for (const listener of [...dataListeners]) listener(event, gen);
+          const scoped = tabDataListeners.get(event.id);
+          if (scoped) {
+            for (const listener of [...scoped]) listener(event, gen);
+          }
+        },
+        hasDataConsumer,
+        { ready, unreplacedReady }
+      );
+      return feed;
+    });
+    return feedLoading;
+  };
 
   // The activity and size owner are read from the sections the connection holds each time one changes.
   const sectionValue = (name: 'terminalActivity' | 'terminalTabs'): unknown =>
@@ -195,7 +212,7 @@ export function createTerminalApi(
 
   const subscribeTermData = (listener: (event: TerminalDataEvent, gen?: number) => void): (() => void) => {
     const unsubscribe = listen(dataListeners, listener);
-    feed.flushPending();
+    feed?.flushPending();
     return unsubscribe;
   };
 
@@ -206,13 +223,13 @@ export function createTerminalApi(
     subscribeTabTermData(id: unknown, listener: (event: TerminalDataEvent, gen?: number) => void): () => void;
   } = {
     isTerminalAttached(id: unknown): boolean {
-      return typeof id === 'string' && id.length > 0 && feed.isAttached(id);
+      return typeof id === 'string' && id.length > 0 && feed?.isAttached(id) === true;
     },
     terminalFeedGeneration(id: unknown): number | null {
-      return typeof id === 'string' && id.length > 0 ? feed.generation(id) : null;
+      return typeof id === 'string' && id.length > 0 && feed ? feed.generation(id) : null;
     },
     terminalSessionGeneration(session: unknown): number | null {
-      return session && typeof session === 'object' ? feed.sessionGeneration(session as TerminalSession) : null;
+      return session && typeof session === 'object' && feed ? feed.sessionGeneration(session as TerminalSession) : null;
     },
     async termEnsure(
       id: unknown,
@@ -245,6 +262,9 @@ export function createTerminalApi(
       }
       if (requestedId) retainInflight(requestedId, entry);
       try {
+        // The feed module loads alongside the core's answer, so a first terminal waits for whichever is slower.
+        const feedReady = feed ? null : loadFeed();
+        feedReady?.catch(() => undefined);
         const { method, params } = routeDesktopOperation('termEnsure', [
           requestedId,
           typeof cwd === 'string' && cwd ? cwd : null,
@@ -252,6 +272,7 @@ export function createTerminalApi(
           ...(size !== undefined ? [size] : []),
         ]);
         const value = await ctx.call(method, params);
+        const live = feed ?? (await (feedReady ?? loadFeed()));
         if (!value || typeof value !== 'object') {
           throw new Error('The service terminal did not return a session.');
         }
@@ -271,10 +292,10 @@ export function createTerminalApi(
         // attach's position, and the attach's replay is the screen up to there; an attach in flight answers for it. A tab already read
         // for this terminal streams as it is.
         joinedFeedId = ensured.id || null;
-        const pending = feed.joinOrAttach(ensured.id, ensured.terminal);
+        const pending = live.joinOrAttach(ensured.id, ensured.terminal);
         if (!pending) {
-          const currentGen = feed.generation(ensured.id);
-          if (currentGen !== null) feed.tagSession(ensured, currentGen);
+          const currentGen = live.generation(ensured.id);
+          if (currentGen !== null) live.tagSession(ensured, currentGen);
           attached = true;
           keepConsumer = !signal?.aborted && !cancelled;
           return ensured;
@@ -298,14 +319,14 @@ export function createTerminalApi(
           !inflightAttaches.has(ensured.id) &&
           !activeConsumers.has(ensured.id)
         ) {
-          feed.detach(ensured.id);
+          live.detach(ensured.id);
         }
         if (!attachedSession) return ensured;
         // The attach may be shared with other callers (a warm-up, a concurrent ensure): whether a shell was started is this call's own.
         const { spawned: _spawned, ...shared } = attachedSession;
         const own: TerminalSession = ensured.spawned ? { ...shared, spawned: true } : shared;
-        const gen = feed.sessionGeneration(attachedSession);
-        if (gen !== null) feed.tagSession(own, gen);
+        const gen = live.sessionGeneration(attachedSession);
+        if (gen !== null) live.tagSession(own, gen);
         return own;
       } finally {
         signal?.removeEventListener('abort', onAbort);
@@ -335,7 +356,10 @@ export function createTerminalApi(
       }
       if (tab) retainInflight(tab, entry);
       try {
-        const session = await feed.attach(id as string);
+        const live = feed ?? (await loadFeed());
+        // Cancelled while the feed module loaded: nothing was attached, so there is nothing to undo.
+        if (cancelled || signal?.aborted) throw new TerminalAttachCancelledError(tab);
+        const session = await live.attach(id as string);
         if (cancelled || signal?.aborted) {
           throw new TerminalAttachCancelledError(tab);
         }
@@ -353,7 +377,7 @@ export function createTerminalApi(
         return;
       }
       clearTabState(id);
-      feed.detach(id);
+      feed?.detach(id);
     },
     termProfiles: async () => {
       const { method, params } = routeDesktopOperation('termProfiles', []);
@@ -378,14 +402,14 @@ export function createTerminalApi(
       }
     },
     termAcknowledge(id: unknown, charCount: unknown, gen?: unknown): void {
-      feed.acknowledge(String(id || ''), Number(charCount), typeof gen === 'number' ? gen : undefined);
+      feed?.acknowledge(String(id || ''), Number(charCount), typeof gen === 'number' ? gen : undefined);
     },
     async termDispose(id: unknown): Promise<void> {
       const tab = id as string;
       clearTabState(tab);
       evictInflight(tab);
       // A new tab under this id has a feed of its own, which its ensure attaches; an attach in flight is the old tab's.
-      feed.dispose(tab);
+      feed?.dispose(tab);
       const { method, params } = routeDesktopOperation('termDispose', [tab]);
       await ctx.call(method, params).catch(() => {});
     },
@@ -409,7 +433,7 @@ export function createTerminalApi(
         tabDataListeners.set(tab, scoped);
       }
       scoped.add(listener);
-      feed.flushPending(tab);
+      feed?.flushPending(tab);
       return () => {
         scoped.delete(listener);
         if (scoped.size === 0 && tabDataListeners.get(tab) === scoped) tabDataListeners.delete(tab);

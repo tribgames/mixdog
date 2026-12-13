@@ -433,6 +433,9 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
       data-surface="desktop"
       data-open={open ? 'true' : 'false'}
       data-rendered={rendered ? 'true' : 'false'}
+      // A call the model is still writing grows its row with each preview, as a streaming reply does: not announced
+      // until it is committed.
+      aria-live={calls.some(isProvisionalCall) ? 'off' : undefined}
     >
       <button
         type="button"
@@ -580,8 +583,15 @@ function ToolBrowserPageCard({ page, sessionId }: { page: ToolActivityBrowserPag
   );
 }
 
+/** A call the model has started and not committed (the core stamps its live card `provisional`). */
+function isProvisionalCall(item: TranscriptItem): boolean {
+  return item.provisional === true || flattenedToolActivityItems([item]).some((member) => member.provisional === true);
+}
+
+/** A call's row, by the id of the row it stands for (`rowId` on a card's member): the same from its first live card to
+ *  its stored row, whatever provider id the call takes on the way. */
 function activityItemKey(item: TranscriptItem, index: number): string {
-  return String(item.id ?? `${String(item.name || 'tool')}:${index}`);
+  return String(item.rowId ?? item.id ?? `${String(item.name || 'tool')}:${index}`);
 }
 
 function disclosureChildKey(parent: string, id: string): string {
@@ -797,9 +807,15 @@ function TerminalRunHeader({
     getTerminalActivityStates
   );
   const { startedAt } = header;
-  useEffect(() => noteTerminalRun(run.terminalId, run.id, startedAt), [run.terminalId, run.id, startedAt]);
+  useEffect(
+    () => noteTerminalRun(sessionId, run.terminalId, run.id, startedAt),
+    [sessionId, run.terminalId, run.id, startedAt]
+  );
   if (!sessionId || sessionId === 'new-task' || !available) return renderToolActivityHeader(header);
-  const state = terminalRunState(activity.get(run.terminalId), isLatestTerminalRun(run.terminalId, run.id));
+  const state = terminalRunState(
+    activity.get(run.terminalId),
+    isLatestTerminalRun(sessionId, run.terminalId, run.id)
+  );
   return renderToolActivityHeader({
     ...header,
     run: {
@@ -1261,7 +1277,10 @@ export function outcomeUnknownPresentation(base: ToolActivityPresentation): Tool
   return { ...base, pending: false, tone: 'warning', resultLabel: t('Interrupted'), outcomeReason: '' };
 }
 
-function ToolActivityItem({
+/** Memoized: a group draws its calls again whenever one of them changes, and a call whose row did not change keeps it. */
+const ToolActivityItem = React.memo(ToolActivityItemRow);
+
+function ToolActivityItemRow({
   item: shownItem,
   disclosureKey,
   defaultOpen,
@@ -1445,6 +1464,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
       data-category={category}
       data-kind={errorCard ? 'tool-error-card' : undefined}
       data-open={open ? 'true' : 'false'}
+      aria-live={isProvisionalCall(item) ? 'off' : undefined}
     >
       <button
         type="button"

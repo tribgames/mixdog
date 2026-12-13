@@ -28,7 +28,8 @@ import {
   setFontSettings,
   UI_SCALE_RANGE,
 } from './appearance/font-settings';
-import { getActiveUserThemeId, listUserThemes, setActiveUserTheme } from './appearance/user-theme';
+import { getActiveUserThemeId, listColorThemes, setActiveUserTheme } from './appearance/user-theme';
+import { BUILTIN_THEME_ID } from './appearance/theme-presets';
 import {
   getSkinMainTransparency,
   getSkinOuterTransparency,
@@ -58,7 +59,6 @@ const SIDE_PANEL_POSITIONS = ['right', 'bottom', 'auto'];
 const TIME_FORMATS = ['system', '12h', '24h'];
 const START_SCREENS = ['last', 'new-projectless'];
 const SESSION_TABS = ['multiple', 'single'];
-const BUILTIN_COLOR_THEME = 'builtin';
 
 /** When each of these per-device choices reaches what is already open. */
 const APPLIES_TO: Readonly<Record<string, string>> = {
@@ -91,10 +91,10 @@ async function readDesktopAppearance(api: DesktopApi) {
     codeLigatures: getFontSettings().ligatures,
     skinOuterTransparency: getSkinOuterTransparency(),
     skinMainTransparency: getSkinMainTransparency(),
-    colorTheme: getActiveUserThemeId() ?? BUILTIN_COLOR_THEME,
+    colorTheme: getActiveUserThemeId() ?? BUILTIN_THEME_ID,
     colorThemes: [
-      { value: BUILTIN_COLOR_THEME, label: 'Built-in' },
-      ...listUserThemes().map((entry) => ({ value: entry.id, label: entry.name })),
+      { value: BUILTIN_THEME_ID, label: 'Built-in' },
+      ...listColorThemes().map((entry) => ({ value: entry.id, label: entry.name, preset: entry.preset })),
     ],
     nextMessageSuggestion: getNextMessageSuggestion(),
     startScreen: getStartupView(),
@@ -262,7 +262,7 @@ export function desktopSetupPreferences(
       )
         throw new Error('Skin transparency was not persisted');
       if (input.colorTheme !== undefined) {
-        const id = input.colorTheme === BUILTIN_COLOR_THEME ? null : String(input.colorTheme);
+        const id = input.colorTheme === BUILTIN_THEME_ID ? null : String(input.colorTheme);
         setActiveUserTheme(id);
         if (getActiveUserThemeId() !== id) throw new Error('Color theme was not persisted');
       }

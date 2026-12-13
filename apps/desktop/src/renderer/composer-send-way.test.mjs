@@ -16,6 +16,10 @@ const [
   { SendButton },
   { TOUCH_LONG_PRESS_MS },
   { mountConversation },
+  { installEdgeSwipe, installTouchGestures },
+  { DRAWER_LIVE_ATTRIBUTE },
+  { SurfaceActiveContext },
+  { PaneHandOverContext },
 ] = await Promise.all([
   import('./composer-send-way.ts'),
   import('./conversation-prompt-items.ts'),
@@ -26,6 +30,10 @@ const [
   import('./composer-surfaces.tsx'),
   import('./remote-touch-gestures.ts'),
   import('./test-support/conversation-mount.mjs'),
+  import('./touch-gestures.ts'),
+  import('./drawer-intent.ts'),
+  import('./surface-activity.ts'),
+  import('./session-rail-layout.ts'),
 ]);
 
 function mount(t) {
@@ -447,21 +455,39 @@ function pointerEvent(window, type, { pointerType, button = 0, relatedTarget = n
   return event;
 }
 
-test('while a turn runs a touch long press on the disc sends that one message after the turn, and the next send goes in again', async (t) => {
+/** The disc's menu of the two ways to send, as it is open now (null when closed). */
+const wayMenu = (document) => {
+  const menu = document.querySelector('[role="menu"]');
+  return menu && [...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+};
+const chooseWay = (document, id) =>
+  act(async () => document.querySelector(`[role="menu"] [data-action-id="${id}"]`).click());
+
+/** The product's touch long press: `contextmenu` reaching the disc while that touch is down (touch-gestures.ts). */
+const touchHold = (window, disc) =>
+  act(async () => {
+    disc.dispatchEvent(pointerEvent(window, 'pointerdown', { pointerType: 'touch' }));
+    disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  });
+const touchRelease = (window, disc) =>
+  act(async () => {
+    disc.dispatchEvent(pointerEvent(window, 'pointerup', { pointerType: 'touch' }));
+    disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  });
+
+test('while a turn runs a touch long press opens the menu of both ways; Run after this task holds that one message, and the next send goes in again', async (t) => {
   const pane = await runningPane(t);
   const { window, document, type, click, submits } = pane;
   const disc = () => document.querySelector('button.send-button');
   await type('write the commit message');
-  // The product's touch long press reaches the disc as `contextmenu` while that touch is down (touch-gestures.ts).
-  await act(async () => {
-    disc().dispatchEvent(pointerEvent(window, 'pointerdown', { pointerType: 'touch' }));
-    disc().dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
-  });
-  await act(async () => {
-    disc().dispatchEvent(pointerEvent(window, 'pointerup', { pointerType: 'touch' }));
-    disc().dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
-  });
+  await touchHold(window, disc());
+  assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task']);
+  await touchRelease(window, disc());
   await settleQueue();
+  assert.deepEqual(ways(submits), [], 'the release after the hold sends nothing');
+  await chooseWay(document, 'run-after');
+  await settleQueue();
+  assert.equal(wayMenu(document), null);
   await type('also check lint');
   await click(disc());
   await settleQueue();
@@ -469,6 +495,91 @@ test('while a turn runs a touch long press on the disc sends that one message af
     ['write the commit message', 'later'],
     ['also check lint', 'now'],
   ]);
+});
+
+test('from the menu Insert now sends the message into the running turn, once, as a tap does', async (t) => {
+  const pane = await runningPane(t);
+  const { window, document, type, submits } = pane;
+  const disc = () => document.querySelector('button.send-button');
+  await type('also check lint');
+  await touchHold(window, disc());
+  await touchRelease(window, disc());
+  await chooseWay(document, 'insert-now');
+  await settleQueue();
+  assert.deepEqual(ways(submits), [['also check lint', 'now']]);
+  assert.equal(wayMenu(document), null);
+});
+
+test('on the phone the hold opens the menu as the app bottom sheet, and Run after this task holds the message', async (t) => {
+  const pane = await runningPane(t, { rows: true, mobile: true });
+  const { window, document, type, submits } = pane;
+  const disc = () => document.querySelector('button.send-button');
+  await type('after this');
+  await touchHold(window, disc());
+  await touchRelease(window, disc());
+  // menu-sheets.css stands a phone sheet on the keyboard's top edge (`--mx-keyboard-inset`), full width.
+  assert.equal(document.querySelector('[role="menu"]')?.hasAttribute('data-phone-sheet'), true);
+  await chooseWay(document, 'run-after');
+  await settleQueue();
+  assert.deepEqual(ways(submits), [['after this', 'later']]);
+});
+
+test('in the composer Run after this task from the menu lands the message in the tray, and the keyboard is back in the field', async (t) => {
+  const pane = await runningPane(t);
+  const { window, document, type, submits } = pane;
+  const disc = () => document.querySelector('button.send-button');
+  await type('write the commit message');
+  await touchHold(window, disc());
+  await touchRelease(window, disc());
+  await chooseWay(document, 'run-after');
+  await settleQueue();
+  assert.deepEqual(ways(submits), [['write the commit message', 'later']]);
+  assert.deepEqual(
+    [...document.querySelectorAll('.composer-queue-row .composer-queue-body')].map((body) => body.textContent),
+    ['write the commit message']
+  );
+  assert.equal(pane.input().value, '', 'the draft left the field');
+  assert.equal(document.activeElement, pane.input());
+});
+
+test('a menu dismissed in the composer keeps the draft and its picture, sends nothing, and leaves the keyboard in the field', async (t) => {
+  const pane = await runningPane(t);
+  const { window, document, type, submits } = pane;
+  const { picture } = pictures(t, window);
+  const disc = () => document.querySelector('button.send-button');
+  await type('look at this');
+  await pastePictures(pane, [picture('photo.png')]);
+  await settleQueue();
+  await act(async () => {
+    disc().focus();
+    disc().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task']);
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  await settleQueue();
+  assert.equal(wayMenu(document), null);
+  assert.deepEqual(submits, []);
+  assert.equal(pane.input().value, 'look at this');
+  assert.equal(document.querySelectorAll('.composer-attachments > *').length, 1, 'the picture is still attached');
+  assert.equal(document.activeElement, pane.input(), 'focus is in the message field, not on the disc');
+});
+
+test('in the composer a slash command typed while a turn runs gets no menu: the disc offers only its tap', async (t) => {
+  const pane = await runningPane(t);
+  const { window, document, type } = pane;
+  const disc = () => document.querySelector('button.send-button');
+  await type('/persistent');
+  assert.equal(disc().getAttribute('aria-haspopup'), null);
+  await act(async () => {
+    disc().dispatchEvent(pointerEvent(window, 'pointerdown', { pointerType: 'touch' }));
+    const kept = disc().dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    assert.equal(kept, true, 'the hold is left to the platform, as on any button');
+  });
+  assert.equal(wayMenu(document), null);
+  await type('also /persistent is plain text here');
+  assert.equal(disc().getAttribute('aria-haspopup'), 'menu', 'a message that only mentions a command can be held');
 });
 
 test('on the phone a hardware keyboard has the advertised Ctrl+Enter: that one message goes after the turn', async (t) => {
@@ -571,10 +682,12 @@ test('a message sent after a turn that ends before it goes out is an ordinary me
   );
 });
 
-/** The disc as the footer renders it while a turn runs, in a form whose submits are counted, with a controlled clock
- *  for its press timer. A long press queues the draft: the draft leaves, so the disc becomes Stop, as it does in the
- *  composer. */
-async function mountDisc(t) {
+/** The disc as the footer renders it, beside its message field, in a form whose submits are counted, with a controlled
+ *  clock for its press timer. `running` (a turn runs, the draft can go after it): either way sends the draft, the draft
+ *  leaves, so the disc becomes Stop, as it does in the composer; `menuOffered: false` is a draft that cannot be held (a
+ *  slash command). `idle` holds a draft with no turn running, `stop` is the Stop of a running turn with an empty draft,
+ *  `empty` has nothing to send. */
+async function mountDisc(t, state = 'running', { menuOffered = true } = {}) {
   const { document, root } = mount(t);
   const window = document.defaultView;
   const timers = [];
@@ -583,36 +696,61 @@ async function mountDisc(t) {
     if (timers[handle - 1]) timers[handle - 1].callback = null;
   };
   const counts = { submits: 0, later: 0, stops: 0 };
-  let queued = false;
+  let queued = state === 'stop';
+  // Whether the disc's conversation is the one shown, and its pane's handover ('outgoing' while the next conversation
+  // loads); a retained or outgoing one is kept mounted, inert, as PaneWorkspace does.
+  let shown = true;
+  let handOver = null;
+  const field = React.createRef();
+  const draftLeft = () => {
+    if (state !== 'running') return;
+    queued = true;
+    render();
+  };
   const render = () =>
     root.render(
       React.createElement(
-        'form',
-        {
-          onSubmit: (event) => {
-            event.preventDefault();
-            counts.submits += 1;
-          },
-        },
-        React.createElement(SendButton, {
-          stopOnly: queued,
-          voiceSend: false,
-          submitting: false,
-          transitioning: false,
-          hasConversation: true,
-          dictationState: 'idle',
-          sendable: !queued,
-          laterOffered: !queued,
-          onSendLater: () => {
-            counts.later += 1;
-            queued = true;
-            render();
-          },
-          onStop: () => {
-            counts.stops += 1;
-          },
-          onStopDictationAndSend() {},
-        })
+        SurfaceActiveContext.Provider,
+        { value: shown },
+        React.createElement(
+          PaneHandOverContext.Provider,
+          { value: handOver },
+          React.createElement(
+            'div',
+            { inert: shown && !handOver ? undefined : true },
+            React.createElement(
+              'form',
+              {
+                onSubmit: (event) => {
+                  event.preventDefault();
+                  counts.submits += 1;
+                  draftLeft();
+                },
+              },
+              React.createElement('textarea', { ref: field, defaultValue: 'write the commit message' }),
+              React.createElement(SendButton, {
+                stopOnly: queued,
+                voiceSend: false,
+                submitting: false,
+                transitioning: false,
+                hasConversation: true,
+                dictationState: 'idle',
+                sendable: state !== 'empty' && !queued,
+                laterOffered: state === 'running' && !queued,
+                menuOffered,
+                field,
+                onSendLater: () => {
+                  counts.later += 1;
+                  draftLeft();
+                },
+                onStop: () => {
+                  counts.stops += 1;
+                },
+                onStopDictationAndSend() {},
+              })
+            )
+          )
+        )
       )
     );
   await act(async () => render());
@@ -641,28 +779,146 @@ async function mountDisc(t) {
       click();
     });
   };
+  const key = (init, target = disc) =>
+    act(async () => {
+      target.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+  const pressEscape = () => key({ key: 'Escape' }, document);
   const reset = () =>
     act(async () => {
       queued = false;
       render();
     });
-  return { window, document, disc, counts, press, send, hold, click, reset };
+  /** Another conversation is shown (false) or this one again (true). */
+  const show = (next) =>
+    act(async () => {
+      shown = next;
+      render();
+    });
+  /** The pane hands over to another conversation ('outgoing'), or is done (null). */
+  const handOverTo = (next) =>
+    act(async () => {
+      handOver = next;
+      render();
+    });
+  return { window, document, disc, field, counts, press, send, hold, click, key, pressEscape, reset, show, handOverTo };
 }
 
+const NONE = { submits: 0, later: 0, stops: 0 };
+
 for (const pointerType of ['mouse', 'pen']) {
-  test(`a ${pointerType} long press on the disc sends after the turn, and its release never activates the Stop the disc became`, async (t) => {
-    const { counts, press, reset } = await mountDisc(t);
+  test(`a ${pointerType} press sends at once; a held one opens the menu, its release sends nothing, and each way does its one thing`, async (t) => {
+    const { document, disc, field, counts, press, reset } = await mountDisc(t);
     await press(pointerType, TOUCH_LONG_PRESS_MS - 1);
     assert.deepEqual(counts, { submits: 1, later: 0, stops: 0 }, 'a short press sends into the turn');
+    assert.equal(wayMenu(document), null, 'and opens nothing');
+    await reset();
     await press(pointerType, TOUCH_LONG_PRESS_MS);
-    assert.deepEqual(counts, { submits: 1, later: 1, stops: 0 }, 'the long press queued, and its release stopped nothing');
+    assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task']);
+    assert.equal(disc.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(counts, { submits: 1, later: 0, stops: 0 }, 'the release after the hold sent nothing');
+    await chooseWay(document, 'run-after');
+    assert.deepEqual(counts, { submits: 1, later: 1, stops: 0 }, 'Run after this task queued it, once');
+    assert.equal(wayMenu(document), null);
+    assert.equal(document.activeElement, field.current, 'the keyboard is back in the message field');
+    await reset();
+    await press(pointerType, TOUCH_LONG_PRESS_MS);
+    await chooseWay(document, 'insert-now');
+    assert.deepEqual(counts, { submits: 2, later: 1, stops: 0 }, 'Insert now sent it into the turn, once');
+    assert.equal(document.activeElement, field.current);
     await reset();
     await press(pointerType, 0);
-    assert.deepEqual(counts, { submits: 2, later: 1, stops: 0 }, 'the next press is an ordinary one');
+    assert.deepEqual(counts, { submits: 3, later: 1, stops: 0 }, 'the next press is an ordinary one');
   });
 }
 
-test('a press dragged off the disc and let go outside queues nothing and sends nothing', async (t) => {
+test('a way chosen from the keyboard while the mouse still holds the disc: the release that ends the hold stops nothing', async (t) => {
+  const { document, disc, counts, send, hold, click } = await mountDisc(t);
+  await act(async () => {
+    send('pointerdown', { pointerType: 'mouse' });
+    hold(TOUCH_LONG_PRESS_MS);
+  });
+  await act(async () => {});
+  assert.equal(document.activeElement?.dataset.actionId, 'insert-now');
+  // Enter on the focused "Insert now" is its click: the draft goes and the disc becomes Stop under the held button.
+  await chooseWay(document, 'insert-now');
+  assert.equal(disc.classList.contains('stop'), true);
+  await act(async () => {
+    send('pointerup', { pointerType: 'mouse' });
+    click();
+  });
+  assert.deepEqual(counts, { submits: 1, later: 0, stops: 0 }, 'the running turn is not stopped');
+  await act(async () => {
+    send('pointerdown', { pointerType: 'mouse' });
+    send('pointerup', { pointerType: 'mouse' });
+    click();
+  });
+  assert.deepEqual(counts, { submits: 1, later: 0, stops: 1 }, 'the next press on Stop is an ordinary one');
+});
+
+test('a hold whose menu is dismissed, by Escape or a press outside it, sends and queues nothing', async (t) => {
+  const { document, disc, field, counts, press, send, pressEscape } = await mountDisc(t);
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  await pressEscape();
+  assert.equal(wayMenu(document), null);
+  assert.equal(document.activeElement, field.current, 'Escape hands the keyboard to the message field');
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  await act(async () => {
+    send('pointerdown', { pointerType: 'mouse' }, document.body);
+  });
+  assert.equal(wayMenu(document), null);
+  assert.equal(disc.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(counts, NONE);
+});
+
+test('the menu lives only while its conversation is shown: switching away closes it, and no way in it can act on the conversation left', async (t) => {
+  const { window, document, disc, field, counts, press, show } = await mountDisc(t);
+  const elsewhere = document.body.appendChild(document.createElement('textarea'));
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  await act(async () => {});
+  assert.equal(document.activeElement?.dataset.actionId, 'insert-now', 'the keyboard is in the menu');
+  // Ctrl+2 (the menu is not modal): another conversation is shown, its field takes the keyboard; this one stays mounted.
+  await act(async () => {
+    elsewhere.focus();
+  });
+  await show(false);
+  assert.equal(wayMenu(document), null, 'the menu left with its conversation');
+  assert.equal(disc.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, elsewhere, 'the keyboard stays with the conversation shown');
+  assert.notEqual(document.activeElement, field.current);
+  // Nothing reopens it while hidden: a stray context menu on the retained disc opens no menu.
+  await act(async () => {
+    disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  assert.equal(wayMenu(document), null);
+  await show(true);
+  assert.equal(wayMenu(document), null, 'coming back does not bring back the menu');
+  assert.deepEqual(counts, NONE, 'nothing was sent or queued');
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  await chooseWay(document, 'run-after');
+  assert.deepEqual(counts, { submits: 0, later: 1, stops: 0 }, 'shown again, the menu works as before');
+});
+
+test('while its pane hands over to a conversation still loading, the menu is gone and nothing in it acts on the one going out', async (t) => {
+  const { document, disc, counts, press, handOverTo } = await mountDisc(t);
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  const runAfter = document.querySelector('[role="menu"] [data-action-id="run-after"]');
+  assert.ok(runAfter);
+  // Ctrl+2 to a conversation whose lane is still on its way: this one is outgoing, painted and still active, but inert.
+  await handOverTo('outgoing');
+  assert.equal(wayMenu(document), null, 'the menu left with the handover');
+  assert.equal(disc.getAttribute('aria-expanded'), 'false');
+  // Nothing reopens it meanwhile.
+  await act(async () => {
+    disc.dispatchEvent(new document.defaultView.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  assert.equal(wayMenu(document), null);
+  assert.deepEqual(counts, NONE, 'nothing was sent or queued to the conversation going out');
+  await handOverTo(null);
+  assert.equal(wayMenu(document), null, 'the handover ending does not bring the menu back');
+});
+
+test('a press dragged off the disc and let go outside opens, queues and sends nothing', async (t) => {
   const { document, counts, send, hold } = await mountDisc(t);
   await act(async () => {
     send('pointerdown', { pointerType: 'mouse' });
@@ -670,25 +926,157 @@ test('a press dragged off the disc and let go outside queues nothing and sends n
     hold(TOUCH_LONG_PRESS_MS);
     send('pointerup', { pointerType: 'mouse' }, document.body);
   });
-  assert.deepEqual(counts, { submits: 0, later: 0, stops: 0 });
+  assert.equal(wayMenu(document), null);
+  assert.deepEqual(counts, NONE);
 });
 
-test('a desktop right-click or the context key on the disc does nothing new; Ctrl+Enter on it sends after the turn', async (t) => {
-  const { window, disc, counts, send } = await mountDisc(t);
+/** A finger on the disc as the phone delivers it: pointer events for the app's long press, touch events for the
+ *  drawer swipe. */
+function finger(window, target, type, x, y = 600) {
+  const pointerType = { touchstart: 'pointerdown', touchmove: 'pointermove', touchend: 'pointerup' }[type];
+  const pointer = new window.MouseEvent(pointerType, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  for (const [name, value] of Object.entries({ pointerType: 'touch', pointerId: 1, isPrimary: true })) {
+    Object.defineProperty(pointer, name, { value });
+  }
+  target.dispatchEvent(pointer);
+  const touch = new window.Event(type, { bubbles: true, cancelable: true });
+  const list = [{ identifier: 1, clientX: x, clientY: y }];
+  Object.defineProperty(touch, 'touches', { value: type === 'touchend' ? [] : list });
+  Object.defineProperty(touch, 'changedTouches', { value: list });
+  target.dispatchEvent(touch);
+}
+
+test('on the phone a long press on the disc that then slides sideways opens the menu and never drags a drawer', async (t) => {
+  const { window, document, disc, counts, hold } = await mountDisc(t);
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const sheets = { left: document.createElement('div'), right: document.createElement('div') };
+  const opened = [];
+  const drawers = Object.entries(sheets).map(([side, element]) => {
+    document.body.append(element);
+    element.getBoundingClientRect = () => ({ width: 300 });
+    return { side, isOpen: () => false, setOpen: (open) => opened.push(`${side}:${open}`), element: () => element };
+  });
+  let clock = 0;
+  const stopSwipe = installEdgeSwipe(window, drawers, { now: () => clock });
+  const stopGestures = installTouchGestures(window, TOUCH_LONG_PRESS_MS);
+  t.after(() => {
+    stopSwipe();
+    stopGestures();
+  });
+  const x = 380;
+  await act(async () => {
+    finger(window, disc, 'touchstart', x);
+    // The app's touch long press: touch-gestures.ts sends `contextmenu` to the disc.
+    hold(TOUCH_LONG_PRESS_MS);
+  });
+  assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task']);
+  await act(async () => {
+    for (let step = 1; step <= 4; step += 1) {
+      clock += 40;
+      finger(window, disc, 'touchmove', x - step * 40);
+    }
+    finger(window, disc, 'touchend', x - 160);
+    disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  });
+  for (const sheet of Object.values(sheets)) {
+    assert.equal(sheet.hasAttribute(DRAWER_LIVE_ATTRIBUTE), false, 'no drawer is painted under the finger');
+    assert.equal(sheet.style.transform, '');
+  }
+  assert.deepEqual(opened, [], 'no drawer opens');
+  assert.deepEqual(counts, NONE, 'and nothing is sent or queued');
+});
+
+test('a right-click, the context key, Menu and Shift+F10 open the same menu, worked by arrows; Ctrl+Enter still queues at once', async (t) => {
+  const { window, document, disc, field, counts, send, key, pressEscape, reset } = await mountDisc(t);
   assert.equal(disc.getAttribute('aria-keyshortcuts'), 'Control+Enter');
-  assert.equal(disc.getAttribute('aria-description'), 'Hold or press Ctrl+Enter to run after this task');
-  let menus = 0;
+  assert.equal(disc.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(disc.getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    disc.getAttribute('aria-description'),
+    'Hold or press Shift+F10 for both ways to send · Ctrl+Enter runs after this task'
+  );
+  const contextMenu = (init = {}) =>
+    disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...init }));
+  let platformMenus = 0;
   await act(async () => {
     send('pointerdown', { pointerType: 'mouse', button: 2 });
-    if (disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))) menus += 1;
+    if (contextMenu({ button: 2 })) platformMenus += 1;
     send('pointerup', { pointerType: 'mouse', button: 2 });
-    // The context key: a contextmenu with no press.
-    if (disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))) menus += 1;
   });
-  assert.deepEqual(counts, { submits: 0, later: 0, stops: 0 });
-  assert.equal(menus, 2, 'the platform keeps its own context menu');
+  assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task'], 'right-click');
+  await pressEscape();
+  // The context key: a contextmenu with no press.
   await act(async () => {
-    disc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    if (contextMenu()) platformMenus += 1;
   });
+  assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task'], 'the context key');
+  assert.equal(platformMenus, 0, 'the platform menu gives way to the disc menu');
+  await pressEscape();
+  disc.focus();
+  await key({ key: 'F10', shiftKey: true });
+  await act(async () => {});
+  assert.equal(document.activeElement?.dataset.actionId, 'insert-now', 'the keyboard lands on the first way');
+  await pressEscape();
+  assert.equal(wayMenu(document), null);
+  assert.equal(document.activeElement, field.current, 'Escape hands the keyboard to the message field');
+  assert.deepEqual(counts, NONE);
+  disc.focus();
+  await key({ key: 'ContextMenu' });
+  await act(async () => {});
+  await key({ key: 'ArrowDown' }, document.activeElement);
+  assert.equal(document.activeElement?.dataset.actionId, 'run-after');
+  // Enter on a focused menu item is its click.
+  await act(async () => document.activeElement.click());
   assert.deepEqual(counts, { submits: 0, later: 1, stops: 0 });
+  assert.equal(document.activeElement, field.current);
+  await reset();
+  await key({ key: 'Enter', ctrlKey: true });
+  assert.equal(wayMenu(document), null);
+  assert.deepEqual(counts, { submits: 0, later: 2, stops: 0 }, 'Ctrl+Enter queues with no menu');
+});
+
+for (const [state, after] of [
+  ['idle', { submits: 2, later: 0, stops: 0 }],
+  ['stop', { submits: 0, later: 0, stops: 2 }],
+  ['empty', NONE],
+]) {
+  test(`a disc that is ${state} offers no menu: a long press, right-click or Shift+F10 is an ordinary press`, async (t) => {
+    const { window, document, disc, counts, press, key } = await mountDisc(t, state);
+    assert.equal(disc.disabled, state === 'empty');
+    for (const name of ['aria-haspopup', 'aria-expanded', 'aria-keyshortcuts', 'aria-description']) {
+      assert.equal(disc.getAttribute(name), null, name);
+    }
+    await press('mouse', TOUCH_LONG_PRESS_MS);
+    await act(async () => {
+      disc.dispatchEvent(pointerEvent(window, 'pointerdown', { pointerType: 'touch' }));
+      const kept = disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      assert.equal(kept, true, 'the contextmenu is left alone');
+      disc.dispatchEvent(pointerEvent(window, 'pointerup', { pointerType: 'touch' }));
+      disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    await key({ key: 'F10', shiftKey: true });
+    await key({ key: 'Enter', ctrlKey: true });
+    assert.equal(wayMenu(document), null);
+    assert.deepEqual(counts, after, 'each press did what a tap does, and nothing else');
+  });
+}
+
+test('a draft that cannot be held (a slash command) has no menu while a turn runs: a long press is an ordinary press', async (t) => {
+  const { window, document, disc, counts, press, key, reset } = await mountDisc(t, 'running', { menuOffered: false });
+  assert.equal(disc.getAttribute('aria-haspopup'), null);
+  assert.equal(disc.getAttribute('aria-expanded'), null);
+  assert.equal(disc.getAttribute('aria-description'), null);
+  assert.equal(disc.getAttribute('aria-keyshortcuts'), 'Control+Enter', 'the shortcut is unchanged');
+  await key({ key: 'F10', shiftKey: true });
+  await act(async () => {
+    const kept = disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    assert.equal(kept, true, 'the contextmenu is left alone');
+  });
+  assert.equal(wayMenu(document), null);
+  await press('mouse', TOUCH_LONG_PRESS_MS);
+  assert.equal(wayMenu(document), null);
+  assert.deepEqual(counts, { submits: 1, later: 0, stops: 0 }, 'the hold sent it as a tap does');
+  await reset();
+  await key({ key: 'Enter', ctrlKey: true });
+  assert.deepEqual(counts, { submits: 1, later: 1, stops: 0 }, 'Ctrl+Enter on the disc goes the way it did');
 });

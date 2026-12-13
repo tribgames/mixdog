@@ -117,6 +117,79 @@ test('a swap cut off after Mixdog.exe was moved aside, or after the new one was 
   await assert.rejects(readFile(join(install, 'new.pak')), { code: 'ENOENT' });
 });
 
+test('a swap refuses to start over a journal another deploy left, so the backups it records stay restorable', async (t) => {
+  const root = await base(t, 'mixdog-deploy-pending-');
+  const install = join(root, 'Mixdog');
+  const first = join(root, 'backup-first');
+  await mkdir(install);
+  await mkdir(first);
+  await mkdir(join(root, 'new'));
+  // The first install was cut after it moved Mixdog.exe aside, before the new one was in place.
+  await writeFile(join(first, 'Mixdog.exe'), 'old exe');
+  await writeFile(join(root, 'new', 'Mixdog.exe'), 'new exe');
+  ps(
+    `Write-DeployJournal -InstallDir ${quote(install)} -DeployId first -Phase swapping -Entries @([pscustomobject]@{ Installed = ${quote(join(install, 'Mixdog.exe'))}; Backup = ${quote(join(first, 'Mixdog.exe'))}; HadInstalled = $true })`
+  );
+  const journal = join(root, 'Mixdog.deploy-journal.json');
+  const recorded = await readFile(journal, 'utf8');
+  assert.throws(
+    () =>
+      ps(
+        `$done = [Collections.Generic.List[object]]::new(); Invoke-DeploySwap -InstallDir ${quote(install)} -DeployId second -Done $done -Entries @([pscustomobject]@{ Installed = ${quote(join(install, 'Mixdog.exe'))}; Backup = ${quote(join(root, 'backup-second', 'Mixdog.exe'))}; Source = ${quote(join(root, 'new', 'Mixdog.exe'))} }) -Install { param($Entry) Copy-Item -LiteralPath $Entry.Source -Destination $Entry.Installed }`
+      ),
+    /The deploy first left a swap of .+ unresolved/
+  );
+  assert.equal(await readFile(journal, 'utf8'), recorded, 'the first journal is kept as it was');
+  await assert.rejects(readFile(join(install, 'Mixdog.exe')), { code: 'ENOENT' }, 'nothing was installed');
+  ps(`[void](Resume-DeploySwap -InstallDir ${quote(install)} -Commit { throw 'not committed' })`);
+  assert.equal(await readFile(join(install, 'Mixdog.exe'), 'utf8'), 'old exe');
+});
+
+test('dev-update-windows resolves a pending deploy before any route plans or installs, -SkipBuild included', () => {
+  const script = join(import.meta.dirname, 'dev-update-windows.ps1');
+  // Script-level calls (outside any function), each with whether an `if` guards it and its line.
+  const calls = JSON.parse(
+    ps(
+      `$ast = [Management.Automation.Language.Parser]::ParseFile(${quote(script)}, [ref]$null, [ref]$null)
+      $found = foreach ($call in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true)) {
+        $name = $call.GetCommandName()
+        if ($name -notin @('Resolve-PendingDeploy', 'Assert-FastDirectPlanCurrent', 'Start-FastDirectWorker', 'Invoke-Build')) { continue }
+        $guarded = $false; $inFunction = $false
+        for ($node = $call.Parent; $node; $node = $node.Parent) {
+          if ($node -is [Management.Automation.Language.FunctionDefinitionAst]) { $inFunction = $true }
+          if ($node -is [Management.Automation.Language.IfStatementAst]) { $guarded = $true }
+        }
+        if (-not $inFunction) { [pscustomobject]@{ name = $name; line = $call.Extent.StartLineNumber; guarded = $guarded } }
+      }
+      [Console]::Out.Write((ConvertTo-Json -Compress -InputObject @($found)))`
+    )
+  );
+  const resolves = calls.filter((call) => call.name === 'Resolve-PendingDeploy');
+  assert.equal(resolves.length, 1, JSON.stringify(calls));
+  assert.equal(resolves[0].guarded, false, 'no route skips it');
+  const later = calls.filter((call) => call.name !== 'Resolve-PendingDeploy');
+  assert.ok(later.length >= 3, JSON.stringify(calls));
+  for (const call of later) assert.ok(resolves[0].line < call.line, `${call.name} (line ${call.line}) runs after it`);
+});
+
+test('Windows PowerShell reads a deploy record as UTF-8: a non-ASCII install path survives', { skip: process.platform !== 'win32' }, async (t) => {
+  const record = join(await base(t, 'mixdog-deploy-record-'), 'record.json');
+  const installed = 'C:\\사용자\\Programs\\Mixdog';
+  await writeFile(record, JSON.stringify({ installed }));
+  const read = execFileSync(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `$ErrorActionPreference = 'Stop'; . ${quote(guard)}; if ((Read-DeployRecord ${quote(record)}).installed -ceq ${quote(installed)}) { 'same' } else { 'differs' }`,
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+  ).trim();
+  assert.equal(read, 'same');
+});
+
 const OLD = {
   'Mixdog.exe': 'old exe',
   'resources/app.asar': 'old asar',

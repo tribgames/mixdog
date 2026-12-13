@@ -334,7 +334,7 @@ test('missing Git dependency installs inline and enables the tool on completion'
 });
 
 test('an installed Git & GitHub keeps its switch, offers Install Git CLI while the executable is missing, and reads local Git again after it', async () => {
-  const missing = 'Git was not found on PATH. Local Git tools are unavailable; GitHub tools remain available.';
+  const missing = 'Git was not found on PATH. Local Git and worktrees are unavailable.';
   const gitModule = (localGitAvailable) => ({
     enabled: true,
     installed: true,
@@ -1193,6 +1193,153 @@ test('closing the voice dialog with Escape saves the vocabulary typed into it', 
     });
     assert.equal(document.querySelector('[data-feature-id="voice"]'), null, 'Escape closed the dialog');
     assert.deepEqual(calls, [['setVoiceVocabulary', [['Kubernetes', '김서연']]]]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// Defect caught: the dialog closing before the blur's save answers compared the draft against the still-old saved
+// list and saved the same edit a second time.
+for (const close of ['Close', 'Escape']) {
+  test(`one vocabulary edit is one save: a blur, another blur and ${close} before the save answers`, async () => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+    const calls = [];
+    const answers = [];
+    const run = (capability, args) => {
+      calls.push([capability, args]);
+      const answer = Promise.withResolvers();
+      answers.push(() => answer.resolve({ ...installed, vocabulary: { terms: args[0], used: args[0], dropped: [] } }));
+      return answer.promise;
+    };
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(CategoryPanel, {
+            category: 'builtins',
+            context: context({ run, voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } } }),
+          })
+        );
+      });
+      await openFeature('voice');
+      const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+      await typeVocabulary(field, 'Kubernetes\n김서연');
+      await act(async () => field.blur());
+      assert.deepEqual(calls, [['setVoiceVocabulary', [['Kubernetes', '김서연']]]]);
+      // Back into the field and out again, nothing changed, while the save is still on its way.
+      await act(async () => field.focus());
+      await act(async () => field.blur());
+      await act(async () => {
+        if (close === 'Close') labelled('voice', 'button', 'Close').click();
+        else
+          document
+            .querySelector('[data-feature-id="voice"]')
+            .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      assert.equal(document.querySelector('[data-feature-id="voice"]'), null, `${close} closed the dialog`);
+      await act(async () => {
+        for (const answer of answers) answer();
+      });
+      assert.deepEqual(calls, [['setVoiceVocabulary', [['Kubernetes', '김서연']]]], 'saved once');
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+}
+
+// Defect caught: a save that failed still counted as sent, so the unchanged draft was never saved by a later blur or
+// close and the terms were gone when the dialog opened again.
+for (const end of ['blur', 'Close']) {
+  test(`a vocabulary save that fails is made again by the next ${end}, the draft unchanged`, async () => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+    const calls = [];
+    // The first save fails (the settings runner reports it and resolves undefined); the next ones land.
+    const run = async (capability, args) => {
+      calls.push([capability, args]);
+      if (calls.length === 1) return undefined;
+      return { ...installed, vocabulary: { terms: args[0], used: args[0], dropped: [] } };
+    };
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(CategoryPanel, {
+            category: 'builtins',
+            context: context({ run, voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } } }),
+          })
+        );
+      });
+      await openFeature('voice');
+      const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+      await typeVocabulary(field, 'Kubernetes\n김서연');
+      await act(async () => field.blur());
+      const saves = [['setVoiceVocabulary', [['Kubernetes', '김서연']]]];
+      assert.deepEqual(calls, saves, 'the first save, which fails');
+      await act(async () => field.focus());
+      if (end === 'blur') await act(async () => field.blur());
+      else await act(async () => labelled('voice', 'button', 'Close').click());
+      assert.deepEqual(calls, [...saves, ...saves], `the ${end} saves the unsaved draft again`);
+      if (end === 'blur') {
+        await act(async () => field.focus());
+        await act(async () => field.blur());
+        assert.equal(calls.length, 2, 'once saved, it is not saved again');
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+}
+
+// Defect caught: a close while the draft's save was still on its way skipped it, and when that save then failed the
+// terms were lost.
+test('closing the voice dialog while its vocabulary save fails saves the draft once that save answers', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+  const calls = [];
+  const answers = [];
+  const run = (capability, args) => {
+    calls.push([capability, args]);
+    const answer = Promise.withResolvers();
+    answers.push((landed) =>
+      answer.resolve(landed ? { ...installed, vocabulary: { terms: args[0], used: args[0], dropped: [] } } : undefined)
+    );
+    return answer.promise;
+  };
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, {
+          category: 'builtins',
+          context: context({ run, voice: { ...installed, vocabulary: { terms: [], used: [], dropped: [] } } }),
+        })
+      );
+    });
+    await openFeature('voice');
+    const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+    await typeVocabulary(field, 'Helm');
+    await act(async () => field.blur());
+    await act(async () => labelled('voice', 'button', 'Close').click());
+    assert.equal(calls.length, 1, 'the close waits on the save already on its way');
+    await act(async () => answers[0](false));
+    assert.deepEqual(
+      calls,
+      [
+        ['setVoiceVocabulary', [['Helm']]],
+        ['setVoiceVocabulary', [['Helm']]],
+      ],
+      'that save failed: the close saves the draft'
+    );
+    await act(async () => answers[1](true));
+    assert.equal(calls.length, 2);
   } finally {
     await act(async () => root.unmount());
     host.remove();

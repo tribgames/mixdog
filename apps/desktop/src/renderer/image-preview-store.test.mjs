@@ -114,6 +114,28 @@ test('a restored row finds each chip’s original by the line that draws it', as
   assert.ok(markup.indexOf(url('B')) > markup.indexOf('Image'));
 });
 
+test('a row recording one record per name of shared bytes draws one card per chip, none extra', () => {
+  const [image, file] = ['c'.repeat(64), 'd'.repeat(64)];
+  const lines = ['[Image: source: x.png, 20x20]', '[Image: source: y.png, 20x20]'];
+  const text = `look\n${lines.join('\n')}\n[File #3: a.md] [File #4: b.md]`;
+  const record = (id, kind, name, mimeType) => ({ id, attachmentRef: id, kind, name, mimeType, size: 7 });
+  const item = {
+    kind: 'user',
+    id: 'aliases',
+    text,
+    imageRefs: lines.map((line) => ({ line, ref: image })),
+    attachments: [
+      record(image, 'image', 'x.png', 'image/png'),
+      record(image, 'image', 'y.png', 'image/png'),
+      record(file, 'text', 'a.md', 'text/markdown'),
+      record(file, 'text', 'b.md', 'text/markdown'),
+    ],
+  };
+  const markup = renderRow('chat-aliases', item);
+  const cards = [...markup.matchAll(/class="attachment-card [^"]*" data-tooltip="([^"]*)"/g)].map((match) => match[1]);
+  assert.deepEqual(cards, ['x.png', 'y.png', 'a.md', 'b.md']);
+});
+
 test('an image without a stored original keeps an empty slot before one that has it', async () => {
   await persistentImagePreviews.put(previewKey('chat-s', 'attachment:ref-2'), 'chat-s', url('TWO'));
   const text = 'look\n[Image: image/png]\n[Image: image/png]';

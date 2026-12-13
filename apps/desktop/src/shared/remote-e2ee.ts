@@ -1,5 +1,6 @@
+import { base64Encode } from './base64';
 import { packPlaintext, relayE2EECompressionSupported, unpackPlaintext } from './remote-e2ee-compression';
-export { relayE2EECompressionSupported } from './remote-e2ee-compression';
+export { packPlaintext as packRelayE2EEPlaintext, relayE2EECompressionSupported } from './remote-e2ee-compression';
 
 const E2EE_VERSION = 1 as const;
 const E2EE_CONTEXT = 'mixdog-relay-e2ee-v1';
@@ -100,6 +101,22 @@ export interface RelayE2EEChallenge {
    *  Effective only when the browser echoes it AND both sides use binary
    *  frames; otherwise the session is legacy, byte for byte. */
   transportWebrtc?: 1;
+  /** This host reads and writes binary records on a transport session
+   *  (shared/remote-transport.ts: large messages as raw parts that one-record
+   *  messages may overtake, media frames as raw bytes). Effective only when the
+   *  transport is selected and the browser echoes it; otherwise every record
+   *  is the JSON one. */
+  binaryRecords?: 1;
+  /** This host keeps a transport session after its relay leg ends, for the
+   *  same phone to take it up again on a new leg (`e2ee-resume`). Effective
+   *  only when the transport is selected and the browser echoes it. */
+  resume?: 1;
+  /** This host takes a phone's device key: a phone that holds one presents
+   *  it (`devicePublicKey`) and signs the handshake with it
+   *  (`deviceSignature`). A credential approved under its key's id
+   *  (`relayDeviceKeyId`) is taken only with that key; one paired before
+   *  device keys is bound to the first key it signs with. */
+  deviceKey?: 1;
 }
 
 interface RelayE2EEHello {
@@ -116,6 +133,22 @@ interface RelayE2EEHello {
   transcriptPrepend?: 1;
   viewSync?: 1;
   transportWebrtc?: 1;
+  binaryRecords?: 1;
+  resume?: 1;
+  devicePublicKey?: string;
+  deviceSignature?: string;
+  deviceApproval?: string;
+}
+
+/** A phone's device key: an ECDSA P-256 pair whose private half cannot be
+ *  exported, the public half as unpadded base64url of the raw point.
+ *  `approval`: the approval secret the PC sealed with this pairing's approval
+ *  (none from a PC that seals none); a hello that presents the key presents
+ *  it too (`deviceApproval`), and the PC takes the pairing as final only then. */
+export interface RelayE2EEDeviceKey {
+  publicKey: string;
+  privateKey: CryptoKey;
+  approval?: string;
 }
 
 interface RelayE2EEBox {
@@ -132,13 +165,10 @@ function cryptoApi(): Crypto {
   return value;
 }
 
+export { base64Encode };
+
 export function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+  return base64Encode(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 }
 
 function base64UrlDecode(value: string): Uint8Array {
@@ -220,10 +250,12 @@ function canonicalJson(value: unknown): string {
 }
 
 /** SHA-256 over the challenge as offered and the hello as sent (without its
- *  proof), canonical JSON: a relay that alters any capability breaks it. */
+ *  proof and device signature, both made over it), canonical JSON: a relay
+ *  that alters any capability breaks it. */
 async function handshakeTranscript(challenge: object, hello: object): Promise<string> {
   const unsigned: Record<string, unknown> = { ...(hello as Record<string, unknown>) };
   delete unsigned.proof;
+  delete unsigned.deviceSignature;
   const digest = await cryptoApi().subtle.digest(
     'SHA-256',
     arrayBuffer(encoder.encode(`${E2EE_CONTEXT}\0transcript\0${canonicalJson(challenge)}\0${canonicalJson(unsigned)}`))
@@ -269,6 +301,62 @@ async function verifyHelloProof(
   );
 }
 
+const ECDSA_P256_SHA256 = { name: 'ECDSA', hash: 'SHA-256' } as const;
+
+/** What a device key signs: the hello's own ids and the transcript, under a
+ *  purpose of its own. */
+function devicePayload(
+  challenge: string,
+  serverPublicKey: string,
+  clientPublicKey: string,
+  transcript: string
+): ArrayBuffer {
+  return arrayBuffer(
+    encoder.encode(`${E2EE_CONTEXT}\0device\0${challenge}\0${serverPublicKey}\0${clientPublicKey}\0${transcript}`)
+  );
+}
+
+/** The device key a hello presents, once its signature over this handshake's
+ *  transcript verifies; null when it presents neither member. Throws on half
+ *  of it, on one the challenge did not offer, and on a bad signature. */
+async function presentedDeviceKey(
+  identity: RelayE2EEServerIdentity,
+  challenge: RelayE2EEChallenge,
+  hello: RelayE2EEHello
+): Promise<string | null> {
+  if (hello.devicePublicKey === undefined && hello.deviceSignature === undefined) return null;
+  const failed = new Error('Relay encryption authentication failed.');
+  const { devicePublicKey, deviceSignature } = hello;
+  if (
+    challenge.deviceKey !== 1 ||
+    typeof devicePublicKey !== 'string' ||
+    !/^[A-Za-z0-9_-]{87}$/u.test(devicePublicKey) ||
+    typeof deviceSignature !== 'string' ||
+    !/^[A-Za-z0-9_-]{86}$/u.test(deviceSignature)
+  )
+    throw failed;
+  const transcript = await handshakeTranscript(challenge, hello);
+  const key = await cryptoApi()
+    .subtle.importKey(
+      'raw',
+      arrayBuffer(base64UrlDecode(devicePublicKey)),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    )
+    .catch(() => {
+      throw failed;
+    });
+  const signed = await cryptoApi().subtle.verify(
+    ECDSA_P256_SHA256,
+    key,
+    arrayBuffer(base64UrlDecode(deviceSignature)),
+    devicePayload(hello.challenge, identity.serverPublicKey, hello.clientPublicKey, transcript)
+  );
+  if (!signed) throw failed;
+  return devicePublicKey;
+}
+
 const ECDH_P256 = { name: 'ECDH', namedCurve: 'P-256' } as const;
 
 async function importPublicKey(raw: string): Promise<CryptoKey> {
@@ -309,6 +397,131 @@ async function deriveAesGcmKey(
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+/** The session's resume key (HKDF purpose `resume`): an HMAC key used only
+ *  for the proofs of a kept session's return on a new relay leg. */
+async function deriveResumeKey(input: SessionKeyMaterial): Promise<CryptoKey> {
+  const sharedBits = await cryptoApi().subtle.deriveBits(
+    { name: 'ECDH', public: await importPublicKey(input.peerPublicKey) },
+    input.privateKey,
+    256
+  );
+  const keyMaterial = await cryptoApi().subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  return cryptoApi().subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: arrayBuffer(base64UrlDecode(input.pairingSecret)),
+      info: arrayBuffer(
+        encoder.encode(
+          `${E2EE_CONTEXT}\0resume\0${input.challenge}\0${input.serverPublicKey}\0${input.clientPublicKey}`
+        )
+      ),
+    },
+    keyMaterial,
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+function resumePayload(side: 'client' | 'server', session: string, challenge: string): ArrayBuffer {
+  return arrayBuffer(encoder.encode(`${E2EE_CONTEXT}\0resume\0${side}\0${session}\0${challenge}`));
+}
+
+async function resumeProof(
+  key: CryptoKey,
+  side: 'client' | 'server',
+  session: string,
+  challenge: string
+): Promise<string> {
+  return base64UrlEncode(
+    new Uint8Array(await cryptoApi().subtle.sign('HMAC', key, resumePayload(side, session, challenge)))
+  );
+}
+
+async function verifyResumeProof(
+  key: CryptoKey,
+  side: 'client' | 'server',
+  session: string,
+  challenge: string,
+  proof: unknown
+): Promise<boolean> {
+  if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(proof)) return false;
+  return cryptoApi().subtle.verify(
+    'HMAC',
+    key,
+    arrayBuffer(base64UrlDecode(proof)),
+    resumePayload(side, session, challenge)
+  );
+}
+
+/** A kept session taken up again on a new relay leg: what the phone sends in
+ *  answer to that leg's challenge (in clear; the proof binds the challenge). */
+export interface RelayE2EEResume {
+  type: 'e2ee-resume';
+  version: typeof E2EE_VERSION;
+  challenge: string;
+  session: string;
+  proof: string;
+}
+
+/** The phone's `e2ee-resume` for the kept session `session` (its first
+ *  challenge) on the leg challenged with `challenge`; null when the channel
+ *  holds no resume key. */
+export async function createRelayE2EEResume(
+  channel: RelayE2EEChannel,
+  session: string,
+  challenge: string
+): Promise<RelayE2EEResume | null> {
+  if (!channel.resumeKey) return null;
+  return {
+    type: 'e2ee-resume',
+    version: E2EE_VERSION,
+    challenge,
+    session,
+    proof: await resumeProof(channel.resumeKey, 'client', session, challenge),
+  };
+}
+
+/** Whether `answer` is the PC's `e2ee-resumed` with the proof the same
+ *  session's resume key makes over this leg's challenge. */
+export async function verifyRelayE2EEResumed(
+  channel: RelayE2EEChannel,
+  session: string,
+  challenge: string,
+  answer: unknown
+): Promise<boolean> {
+  const row = answer as { type?: unknown; version?: unknown; proof?: unknown } | null;
+  if (!channel.resumeKey || row?.type !== 'e2ee-resumed' || row.version !== E2EE_VERSION) return false;
+  return verifyResumeProof(channel.resumeKey, 'server', session, challenge, row.proof);
+}
+
+/** The PC side of a resume (tests and the desktop's own peer): the
+ *  `e2ee-resumed` answer when `resume` proves `channel`'s session on the leg
+ *  challenged with `challenge`, else null. */
+export async function answerRelayE2EEResume(
+  channel: RelayE2EEChannel,
+  session: string,
+  challenge: string,
+  resume: unknown
+): Promise<{ type: 'e2ee-resumed'; version: typeof E2EE_VERSION; proof: string } | null> {
+  const row = resume as Partial<RelayE2EEResume> | null;
+  if (
+    !channel.resumeKey ||
+    row?.type !== 'e2ee-resume' ||
+    row.version !== E2EE_VERSION ||
+    row.session !== session ||
+    row.challenge !== challenge ||
+    !(await verifyResumeProof(channel.resumeKey, 'client', session, challenge, row.proof))
+  )
+    return null;
+  return {
+    type: 'e2ee-resumed',
+    version: E2EE_VERSION,
+    proof: await resumeProof(channel.resumeKey, 'server', session, challenge),
+  };
 }
 
 interface SessionKeyMaterial {
@@ -480,6 +693,9 @@ export class RelayE2EEChannel {
    *  can never be delivered, so the stream (and session) is over. */
   private sendBroken = false;
   private confirmed: boolean;
+  /** Server: the device key the phone's hello presented and signed this
+   *  handshake with; null when it presented none. */
+  devicePublicKey: string | null = null;
 
   constructor(
     private readonly key: CryptoKey,
@@ -491,7 +707,12 @@ export class RelayE2EEChannel {
     /** Present only on a negotiated transport session; null keeps the legacy
      *  key and AAD for every frame. */
     private readonly transport: RelayE2EETransportKeys | null = null,
-    private readonly handshake: RelayE2EEHandshakeState = {}
+    private readonly handshake: RelayE2EEHandshakeState = {},
+    /** Both peers declared `binaryRecords` on this transport session. */
+    readonly binaryRecords = false,
+    /** Both peers declared `resume` on this transport session: the key its
+     *  return on a new relay leg is proven with. */
+    readonly resumeKey: CryptoKey | null = null
   ) {
     this.confirmed = handshake.expect === undefined;
   }
@@ -499,6 +720,11 @@ export class RelayE2EEChannel {
   /** Whether this session speaks shared/remote-transport.ts. */
   get transportEnabled(): boolean {
     return this.transport !== null;
+  }
+
+  /** Whether both peers inflate what the other deflates (`packRelayE2EEPlaintext`'s `compress`). */
+  get compressionEnabled(): boolean {
+    return this.compression;
   }
 
   /** Server: the fields to add to `e2ee-ready` (authenticated by this
@@ -538,19 +764,33 @@ export class RelayE2EEChannel {
   }
 
   private encrypt(value: unknown, binary: boolean): Promise<string | Uint8Array<ArrayBuffer>> {
-    const turn = runInTurn(this.sendQueue, async (): Promise<string | Uint8Array<ArrayBuffer>> => {
-      this.assertSendable();
-      // Transport: everything that can refuse runs BEFORE the sequence is
-      // assigned, so a refusal never leaves a hole in the stream. Legacy
-      // keeps its original order (holes are accepted there).
-      let packed: Uint8Array | null = null;
-      if (this.transport) {
+    // Transport: everything that can refuse runs BEFORE the sequence is
+    // assigned, so a refusal never leaves a hole in the stream. Legacy
+    // keeps its original order (holes are accepted there).
+    return this.seal(
+      binary,
+      async () => {
+        if (!this.transport) return null;
         const body = encoder.encode(JSON.stringify(value));
         if (body.byteLength > RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES) {
           throw new RangeError(`Relay transport record exceeds ${RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES} bytes.`);
         }
-        packed = await packPlaintext(body, this.compression);
-      }
+        return packPlaintext(body, this.compression);
+      },
+      () => packPlaintext(encoder.encode(JSON.stringify(value)), this.compression)
+    );
+  }
+
+  /** Seals `packed`, in this channel's turn: `early` runs before the sequence is assigned and may refuse; `late` packs
+   *  after it, for a legacy frame whose `early` gave nothing. */
+  private seal(
+    binary: boolean,
+    early: () => Promise<Uint8Array | null>,
+    late: () => Promise<Uint8Array>
+  ): Promise<string | Uint8Array<ArrayBuffer>> {
+    const turn = runInTurn(this.sendQueue, async (): Promise<string | Uint8Array<ArrayBuffer>> => {
+      this.assertSendable();
+      const packed = await early();
       const sequence = ++this.sendSequence;
       let ciphertext: ArrayBuffer;
       const nonce = randomBytes(12);
@@ -562,7 +802,7 @@ export class RelayE2EEChannel {
             additionalData: arrayBuffer(this.appAad(this.direction(true), sequence)),
           },
           this.transport ? this.transport.appSend : this.key,
-          arrayBuffer(packed ?? (await packPlaintext(encoder.encode(JSON.stringify(value)), this.compression)))
+          arrayBuffer(packed ?? (await late()))
         );
       } catch (error) {
         if (this.transport) this.sendBroken = true;
@@ -591,8 +831,37 @@ export class RelayE2EEChannel {
     return this.encrypt(value, true) as Promise<Uint8Array<ArrayBuffer>>;
   }
 
+  /** Seals one transport record whose plaintext the caller already packed
+   *  (`packRelayE2EEPlaintext`, or a record that is never deflated), so its
+   *  compression ran outside this channel's turn. */
+  encryptPacked(packed: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+    return this.seal(
+      true,
+      async () => {
+        this.transportKeys();
+        if (packed.byteLength > RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES) {
+          throw new RangeError(`Relay transport record exceeds ${RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES} bytes.`);
+        }
+        return packed;
+      },
+      async () => packed
+    ) as Promise<Uint8Array<ArrayBuffer>>;
+  }
+
   decryptJson(raw: unknown): Promise<unknown> {
-    const turn = runInTurn(this.receiveQueue, async (): Promise<unknown> => {
+    return this.open(raw, (plaintext) => JSON.parse(decoder.decode(plaintext)) as unknown);
+  }
+
+  /** Opens one transport record and gives its unpacked plaintext as bytes:
+   *  JSON text, or a binary record (shared/remote-transport.ts). */
+  decryptRecord(raw: unknown): Promise<Uint8Array> {
+    return this.open(raw, (plaintext) => plaintext);
+  }
+
+  /** Opens one application box in this channel's turn; `read` turns its plaintext into the result, and the sequence
+   *  counts as received only once it did. */
+  private open<T>(raw: unknown, read: (plaintext: Uint8Array) => T): Promise<T> {
+    const turn = runInTurn(this.receiveQueue, async (): Promise<T> => {
       const binary = decodeBinaryBox(raw);
       let sequence: number;
       let nonce: Uint8Array;
@@ -624,13 +893,11 @@ export class RelayE2EEChannel {
       );
       // Compression is decided per frame by the sender, so the encoding is
       // read off the plaintext rather than assumed from the handshake.
-      const value = JSON.parse(
-        decoder.decode(
-          this.transport
-            ? await unpackPlaintext(new Uint8Array(plaintext), RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES)
-            : await unpackPlaintext(new Uint8Array(plaintext))
-        )
-      ) as unknown;
+      const value = read(
+        this.transport
+          ? await unpackPlaintext(new Uint8Array(plaintext), RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES)
+          : await unpackPlaintext(new Uint8Array(plaintext))
+      );
       this.receiveSequence = sequence;
       return value;
     });
@@ -893,9 +1160,22 @@ export async function importRelayClaimKeyPair(stored: unknown): Promise<RelayCla
   }
 }
 
+/** The credential id a phone claims its pairing under: SHA-256 of its device
+ *  key's raw public point, in lowercase hex (a relay routing id). The PC
+ *  approves that id for that key alone. */
+export async function relayDeviceKeyId(publicKey: string): Promise<string> {
+  const digest = new Uint8Array(await cryptoApi().subtle.digest('SHA-256', arrayBuffer(base64UrlDecode(publicKey))));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** `clientId`: the credential id the approval is for, sealed with it.
+ *  `approval`: the approval secret the claimant presents in its first hello
+ *  signed with that id's key (`RelayE2EEDeviceKey.approval`). */
 export async function sealRelayE2EEPairingMaterial(
   material: RelayE2EEPairingMaterial,
-  clientPublicKey: string
+  clientPublicKey: string,
+  clientId?: string,
+  approval?: string
 ): Promise<SealedRelayE2EEPairing> {
   if (!isRelayClaimPublicKey(clientPublicKey)) {
     throw new Error('Invalid approval key.');
@@ -919,6 +1199,8 @@ export async function sealRelayE2EEPairingMaterial(
             version: material.version,
             serverPublicKey: material.serverPublicKey,
             pairingSecret: material.pairingSecret,
+            ...(clientId === undefined ? {} : { clientId }),
+            ...(approval === undefined ? {} : { approval }),
           })
         )
       )
@@ -933,11 +1215,16 @@ export async function sealRelayE2EEPairingMaterial(
 }
 
 /** null for anything that does not open: a forged or corrupted box is a
- *  refused approval, never a half-applied pairing. */
+ *  refused approval, never a half-applied pairing. `clientId`: the id the
+ *  claim was made with; a box naming another (the relay changed the claim the
+ *  PC saw) is refused too. A PC that names none predates the check. The
+ *  approval secret comes with the material when the box holds one; a box
+ *  whose secret is malformed is refused. */
 export async function openSealedRelayE2EEPairingMaterial(
   sealed: unknown,
-  keyPair: RelayClaimKeyPair
-): Promise<RelayE2EEPairingMaterial | null> {
+  keyPair: RelayClaimKeyPair,
+  clientId?: string
+): Promise<(RelayE2EEPairingMaterial & { approval?: string }) | null> {
   try {
     const box = sealed as Partial<SealedRelayE2EEPairing> | null;
     if (!box || box.version !== E2EE_VERSION || !isRelayClaimPublicKey(box.ephemeralPublicKey)) {
@@ -954,9 +1241,14 @@ export async function openSealedRelayE2EEPairingMaterial(
       key,
       arrayBuffer(base64UrlDecode(String(box.ciphertext || '')))
     );
-    const parsed = JSON.parse(decoder.decode(new Uint8Array(plaintext))) as Partial<RelayE2EEPairingMaterial>;
+    const parsed = JSON.parse(decoder.decode(new Uint8Array(plaintext))) as Partial<RelayE2EEPairingMaterial> & {
+      clientId?: unknown;
+      approval?: unknown;
+    };
     if (
       parsed.version !== E2EE_VERSION ||
+      (clientId !== undefined && parsed.clientId !== undefined && parsed.clientId !== clientId) ||
+      (parsed.approval !== undefined && !/^[A-Za-z0-9_-]{43}$/u.test(String(parsed.approval))) ||
       !/^[A-Za-z0-9_-]{87}$/u.test(String(parsed.serverPublicKey || '')) ||
       !/^[A-Za-z0-9_-]{43}$/u.test(String(parsed.pairingSecret || ''))
     )
@@ -965,6 +1257,7 @@ export async function openSealedRelayE2EEPairingMaterial(
       version: E2EE_VERSION,
       serverPublicKey: parsed.serverPublicKey as string,
       pairingSecret: parsed.pairingSecret as string,
+      ...(typeof parsed.approval === 'string' ? { approval: parsed.approval } : {}),
     };
   } catch {
     return null;
@@ -1077,8 +1370,21 @@ export async function createRelayE2EEClientHandshake(
   /** `transportWebrtc`: this browser runs the transport stream core; it is
    *  selected only on a challenge offering it with binary frames, and
    *  `channel.confirmHandshake(e2ee-ready)` must run before sending.
-   *  `helloFields`: further hello members, covered by the transcript. */
-  options: { transportWebrtc?: boolean; helloFields?: Record<string, unknown> } = {}
+   *  `binaryRecords: false`: decline the binary records a transport session
+   *  otherwise takes whenever the challenge offers them (an older browser's
+   *  hello).
+   *  `resume`: this browser keeps its session across a relay leg's end and
+   *  declares it when the challenge offers it with the transport.
+   *  `helloFields`: further hello members, covered by the transcript.
+   *  `deviceKey`: this phone's device key, presented and signing the
+   *  handshake when the challenge offers `deviceKey`. */
+  options: {
+    transportWebrtc?: boolean;
+    binaryRecords?: boolean;
+    resume?: boolean;
+    helloFields?: Record<string, unknown>;
+    deviceKey?: RelayE2EEDeviceKey;
+  } = {}
 ): Promise<{ hello: RelayE2EEHello; channel: RelayE2EEChannel }> {
   if (pairing.version !== E2EE_VERSION || !isRelayE2EEChallenge(challenge)) {
     throw new Error('Unsupported relay encryption handshake.');
@@ -1087,6 +1393,8 @@ export async function createRelayE2EEClientHandshake(
   const clientPublicKey = await exportRawPublicKey(pair.publicKey);
   const selectTransport =
     options.transportWebrtc === true && challenge.transportWebrtc === 1 && challenge.binaryFrames === 1;
+  const binaryRecords = selectTransport && options.binaryRecords !== false && challenge.binaryRecords === 1;
+  const resume = selectTransport && options.resume === true && challenge.resume === 1;
   const hello: RelayE2EEHello & Record<string, unknown> = {
     type: 'e2ee-hello',
     version: E2EE_VERSION,
@@ -1102,18 +1410,34 @@ export async function createRelayE2EEClientHandshake(
     ...(challenge.transcriptPaging === 1 ? { transcriptPaging: 1 as const } : {}),
     ...(challenge.transcriptPrepend === 1 ? { transcriptPrepend: 1 as const } : {}),
     ...(selectTransport ? { transportWebrtc: 1 as const } : {}),
+    ...(binaryRecords ? { binaryRecords: 1 as const } : {}),
+    ...(resume ? { resume: 1 as const } : {}),
   };
   for (const [name, value] of Object.entries(options.helloFields ?? {})) {
     if (!Object.hasOwn(hello, name)) hello[name] = value;
   }
-  const transcript = options.transportWebrtc === true ? await handshakeTranscript(challenge, hello) : null;
+  const device = challenge.deviceKey === 1 ? options.deviceKey : undefined;
+  if (device) hello.devicePublicKey = device.publicKey;
+  // Covered by the transcript the device key signs: the relay can neither move it to another hello nor strip it unseen.
+  if (device?.approval) hello.deviceApproval = device.approval;
+  // A hello that presents a device key proves its whole transcript with the pairing secret, whatever its kind: the relay can then
+  // neither strip the key from it nor add one to it.
+  const covered = selectTransport || device !== undefined;
+  const transcript =
+    options.transportWebrtc === true || device !== undefined ? await handshakeTranscript(challenge, hello) : null;
   hello.proof = await helloProof(
     pairing.pairingSecret,
     challenge.challenge,
     pairing.serverPublicKey,
     clientPublicKey,
-    selectTransport ? transcript : null
+    covered ? transcript : null
   );
+  if (device && transcript !== null) {
+    const signed = devicePayload(challenge.challenge, pairing.serverPublicKey, clientPublicKey, transcript);
+    hello.deviceSignature = base64UrlEncode(
+      new Uint8Array(await cryptoApi().subtle.sign(ECDSA_P256_SHA256, device.privateKey, signed))
+    );
+  }
   const material = {
     privateKey: pair.privateKey,
     peerPublicKey: pairing.serverPublicKey,
@@ -1125,9 +1449,24 @@ export async function createRelayE2EEClientHandshake(
   const key = await deriveSessionKey('key', material);
   const mediaKey = challenge.mediaE2ee === 1 ? await deriveSessionKey('media', material) : null;
   const transport = selectTransport ? await deriveTransportKeys(material, 'client') : null;
+  const resumeKey = resume ? await deriveResumeKey(material) : null;
   const handshake: RelayE2EEHandshakeState =
-    transcript === null ? {} : { expect: { transcript, offered: challenge.transportWebrtc === 1 } };
-  return { hello, channel: new RelayE2EEChannel(key, 'client', hello.deflate === 1, mediaKey, transport, handshake) };
+    transcript === null || options.transportWebrtc !== true
+      ? {}
+      : { expect: { transcript, offered: challenge.transportWebrtc === 1 } };
+  return {
+    hello,
+    channel: new RelayE2EEChannel(
+      key,
+      'client',
+      hello.deflate === 1,
+      mediaKey,
+      transport,
+      handshake,
+      binaryRecords,
+      resumeKey
+    ),
+  };
 }
 
 export async function acceptRelayE2EEClientHello(
@@ -1143,10 +1482,20 @@ export async function acceptRelayE2EEClientHello(
   if (selected && !relayE2EETransportNegotiated(expectedChallenge, hello)) {
     throw new Error('Relay encryption authentication failed.');
   }
-  const transcript = offered || selected ? await handshakeTranscript(expectedChallenge, hello) : null;
-  if (!(await verifyHelloProof(identity, hello, selected ? transcript : null))) {
+  const binaryRecords = hello.binaryRecords !== undefined;
+  if (binaryRecords && !(selected && expectedChallenge.binaryRecords === 1 && hello.binaryRecords === 1)) {
     throw new Error('Relay encryption authentication failed.');
   }
+  const resume = hello.resume !== undefined;
+  if (resume && !(selected && expectedChallenge.resume === 1 && hello.resume === 1)) {
+    throw new Error('Relay encryption authentication failed.');
+  }
+  const covered = selected || hello.devicePublicKey !== undefined;
+  const transcript = offered || covered ? await handshakeTranscript(expectedChallenge, hello) : null;
+  if (!(await verifyHelloProof(identity, hello, covered ? transcript : null))) {
+    throw new Error('Relay encryption authentication failed.');
+  }
+  const devicePublicKey = await presentedDeviceKey(identity, expectedChallenge, hello);
   const privateKey = await importEcdhPrivateKey(identity.privateKeyJwk, false);
   const material = {
     privateKey,
@@ -1159,12 +1508,16 @@ export async function acceptRelayE2EEClientHello(
   const key = await deriveSessionKey('key', material);
   const mediaKey = expectedChallenge.mediaE2ee === 1 ? await deriveSessionKey('media', material) : null;
   const transport = selected ? await deriveTransportKeys(material, 'server') : null;
-  return new RelayE2EEChannel(
+  const channel = new RelayE2EEChannel(
     key,
     'server',
     hello.deflate === 1 && relayE2EECompressionSupported(),
     mediaKey,
     transport,
-    offered && transcript !== null ? { send: transcript } : {}
+    offered && transcript !== null ? { send: transcript } : {},
+    binaryRecords,
+    resume ? await deriveResumeKey(material) : null
   );
+  channel.devicePublicKey = devicePublicKey;
+  return channel;
 }

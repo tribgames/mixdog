@@ -194,8 +194,29 @@ function toolResultText(item: ToolFactsItem): string {
     .trim();
 }
 
-export function carriedOutputFacts(item: ToolFactsItem): Record<string, unknown> | null {
-  return asRecord(item[REMOTE_OUTPUT_FACTS_FIELD]);
+/** An elapsed time in carried facts: its milliseconds, put in words where the reader's language is known. */
+export function deferredElapsed(elapsedMs: number): string {
+  return `\uE002${Math.round(elapsedMs)}\uE003`;
+}
+
+/** The carried facts of a phone's cut copy, each `deferredElapsed` written by `formatElapsed`
+ *  (a marker a truncation split is dropped). */
+export function carriedOutputFacts(
+  item: ToolFactsItem,
+  formatElapsed?: (elapsedMs: number) => string
+): Record<string, unknown> | null {
+  const facts = asRecord(item[REMOTE_OUTPUT_FACTS_FIELD]);
+  if (!facts || !formatElapsed) return facts;
+  return Object.fromEntries(
+    Object.entries(facts).map(([key, value]) => [
+      key,
+      typeof value === 'string'
+        ? value
+            .replace(/\uE002(\d+)\uE003/g, (_match, ms: string) => formatElapsed(Number(ms)))
+            .replace(/\uE002\d*\uE003?/g, '')
+        : value,
+    ])
+  );
 }
 
 /** `toolOutputBasics` of the row's own output alone. */
@@ -692,31 +713,28 @@ export function toolActivityShellFailureFacts(output: string): { exit: string; r
   return { exit: exit?.[1] ?? '', reason: toolActivityShortError(first ?? '') };
 }
 
-/** A unified diff whose every hunk carries the line counts its header states.
- *  Output cut at a limit fails this and stays terminal text: the diff view
- *  cannot draw half a hunk. */
+/** A line git writes between a file's `diff --git` and its first hunk, or in
+ *  place of hunks for a binary file. */
+const PATCH_FILE_HEADER =
+  /^(?:diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files .* differ$)/;
+
+/** A unified diff whose every hunk carries the line counts its header states
+ *  and whose every other line is a file header. Output cut at a limit fails
+ *  this and stays terminal text: an omission marker is neither, and the diff
+ *  view cannot draw half a hunk. */
 export function isCompletePatch(text: string): boolean {
   if (!/^diff --git /.test(text)) return false;
   let hunks = 0;
   let oldLeft = 0;
   let newLeft = 0;
   for (const line of text.split('\n')) {
-    const header = HUNK_HEADER.exec(line);
-    if (header) {
-      if (oldLeft || newLeft) return false;
-      hunks += 1;
-      oldLeft = Number(header[1] ?? 1);
-      newLeft = Number(header[2] ?? 1);
-      continue;
-    }
     if (!oldLeft && !newLeft) {
-      if (
-        hunks &&
-        line &&
-        !/^(?:diff --git |index |--- |\+\+\+ |new file|deleted file|similarity|rename|old mode|new mode|\\)/.test(line)
-      ) {
-        return false;
-      }
+      const header = HUNK_HEADER.exec(line);
+      if (header) {
+        hunks += 1;
+        oldLeft = Number(header[1] ?? 1);
+        newLeft = Number(header[2] ?? 1);
+      } else if (line && !line.startsWith('\\') && !PATCH_FILE_HEADER.test(line)) return false;
       continue;
     }
     if (line.startsWith('+')) newLeft -= 1;
@@ -728,6 +746,160 @@ export function isCompletePatch(text: string): boolean {
     if (oldLeft < 0 || newLeft < 0) return false;
   }
   return hunks > 0 && !oldLeft && !newLeft;
+}
+
+const SHELL_COMMAND_TOOL = /^(?:shell|bash|bash_session|shell_command)$/;
+const DIRECTORY_STEP = /^(?:cd|chdir|Set-Location)(?:\s|$)/i;
+
+/** The steps of a simple chain (`&&`, `;`, line breaks), split outside quotes;
+ *  null when it pipes, branches (`||`), backgrounds or redirects its output (a
+ *  stderr redirect such as `2>&1` stays). */
+function commandSteps(command: string): string[] | null {
+  const steps: string[] = [];
+  let step = '';
+  let quote = '';
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i];
+    if (quote) {
+      step += char;
+      if (char === quote) quote = '';
+      else if (quote === '"' && (char === '\\' || char === '`')) step += command[++i] ?? '';
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      step += char;
+    } else if (char === '\\' || char === '`') {
+      step += char + (command[++i] ?? '');
+    } else if (char === '&' && command[i + 1] === '&') {
+      steps.push(step);
+      step = '';
+      i += 1;
+    } else if (char === ';' || char === '\n') {
+      steps.push(step);
+      step = '';
+    } else if (char === '>' && /(?:^|\s)2$/.test(step)) {
+      const duplicate = /^&\d/.exec(command.slice(i + 1))?.[0] ?? '';
+      step += char + duplicate;
+      i += duplicate.length;
+    } else if (char === '|' || char === '&' || char === '>' || char === '<') {
+      return null;
+    } else {
+      step += char;
+    }
+  }
+  if (quote) return null;
+  steps.push(step);
+  return steps.map((part) => part.trim()).filter(Boolean);
+}
+
+/** The git run a shell call's output comes from: its command, or the last
+ *  step of a chain whose earlier steps only change directory; '' otherwise. */
+function shellGitStep(normalizedName: string, command: string): string {
+  if (!SHELL_COMMAND_TOOL.test(normalizedName)) return '';
+  const steps = commandSteps(command) ?? [];
+  const last = steps.at(-1) ?? '';
+  if (!/^git\s/.test(last)) return '';
+  return steps.slice(0, -1).every((step) => DIRECTORY_STEP.test(step)) ? last : '';
+}
+
+/** A shell call whose output a git run printed. */
+export function isGitShellCommand(normalizedName: string, command: string): boolean {
+  return Boolean(shellGitStep(normalizedName, command));
+}
+
+/** A step's words with their quotes off: single quotes are literal, and a
+ *  backslash or backtick escapes the next character inside double quotes and a
+ *  backtick does outside them (a bare backslash is a Windows path's). */
+function stepWords(step: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let inWord = false;
+  let quote = '';
+  for (let i = 0; i < step.length; i += 1) {
+    const char = step[i];
+    if (quote) {
+      if (char === quote) quote = '';
+      else if (quote === '"' && (char === '\\' || char === '`')) word += step[++i] ?? '';
+      else word += char;
+    } else if (/\s/.test(char)) {
+      if (inWord) words.push(word);
+      word = '';
+      inWord = false;
+      continue;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '`') word += step[++i] ?? '';
+    else word += char;
+    inWord = true;
+  }
+  if (inWord) words.push(word);
+  return words;
+}
+
+/** A git step's subcommand, past its global options (`-C <dir>`, `--no-pager`…). */
+function gitSubcommand(step: string): string {
+  const words = stepWords(step);
+  for (let i = 1; i < words.length; i += 1) {
+    if (words[i] === '-C' || words[i] === '-c') i += 1;
+    else if (!words[i].startsWith('-')) return words[i].toLowerCase();
+  }
+  return '';
+}
+
+const COMMIT_LINE = /^commit [0-9a-f]{7,64}(?:\s|$)/;
+const COMMIT_FIELD_LINE = /^(?:Merge|Author|AuthorDate|Commit|CommitDate|Date):\s/;
+
+/** `git show` / `git log -p` output as its commits' header blocks and their
+ *  patches; null unless it opens with a commit and every line belongs to a
+ *  header block (fields, the indented message, blank lines) or a patch. */
+function splitCommitHeaders(text: string): GitPatchOutput | null {
+  if (!COMMIT_LINE.test(text)) return null;
+  const header: string[] = [];
+  const patch: string[] = [];
+  let inPatch = false;
+  for (const line of text.split('\n')) {
+    if (COMMIT_LINE.test(line)) inPatch = false;
+    else if (line.startsWith('diff --git ')) inPatch = true;
+    if (inPatch) patch.push(line);
+    else if (COMMIT_LINE.test(line) || COMMIT_FIELD_LINE.test(line) || line === '' || line.startsWith('    ')) {
+      header.push(line);
+    } else return null;
+  }
+  return { header: header.join('\n').trim(), patch: patch.join('\n').replace(/\n+$/, '') };
+}
+
+/** A git run's patch, and the commit headers `git show`/`git log -p` print around it. */
+export interface GitPatchOutput {
+  patch: string;
+  header: string;
+}
+
+/** The complete patch a git run printed, read from the call's raw result: the
+ *  git tool's output, or a shell git run's once its exit marker is off; null
+ *  for any other output. Only the final line end goes, since a hunk may end in
+ *  a blank context line (a lone space). A shell line cut at its width
+ *  (`… [N chars cut]`) keeps the hunk counts whole but not the line, so it is
+ *  no patch either. */
+export function gitPatchOutput(normalizedName: string, command: string, rawOutput: unknown): GitPatchOutput | null {
+  if (typeof rawOutput !== 'string') return null;
+  const text = rawOutput.replace(/\n+$/, '');
+  if (normalizedName === 'git') return isCompletePatch(text) ? { patch: text, header: '' } : null;
+  const step = shellGitStep(normalizedName, command);
+  if (!step) return null;
+  const body = text.slice(shellExitHead(text)?.text.length ?? 0);
+  if (/ … \[\d+ chars cut\]$/m.test(body)) return null;
+  if (isCompletePatch(body)) return { patch: body, header: '' };
+  const subcommand = gitSubcommand(step);
+  const split = subcommand === 'show' || subcommand === 'log' ? splitCommitHeaders(body) : null;
+  return split && isCompletePatch(split.patch) ? split : null;
+}
+
+/** A shell result's opening exit marker, with the status line the shell puts
+ *  right under it when the exit reports a difference or conflict the command
+ *  exists to find (`reported`); null when the text opens with no marker. */
+export function shellExitHead(text: string): { text: string; code: number; reported: boolean } | null {
+  const head = /^\[exit(?: code)?:\s*(-?\d+)\](\n\[outcome:\s*(?:differs|conflicts)\](?:\n|$))?\n*/.exec(text);
+  return head ? { text: head[0], code: Number(head[1]), reported: Boolean(head[2]) } : null;
 }
 
 /** What a failed command's label reads: its output, or its raw result's when
@@ -840,11 +1012,8 @@ export function outputFactsOf(
     { translate: deferred.translate, formatElapsed: formatters?.formatElapsed }
   ) as Record<string, unknown>;
   const bodyFallback = String(model.displayedResultBodyText ?? '');
-  const rawOutputText = rawOutputTextForFacts(
-    normalizedName,
-    item.result ?? bodyFallback ?? item.rawResult,
-    formatters?.formatNonString
-  );
+  const rawOutput = item.result ?? bodyFallback ?? item.rawResult;
+  const rawOutputText = rawOutputTextForFacts(normalizedName, rawOutput, formatters?.formatNonString);
   const restoredNotice = args.type === 'result';
   const taskWait = normalizedName === 'task' && args.action === 'wait';
   const parsedTask =
@@ -879,6 +1048,9 @@ export function outputFactsOf(
   const failure = oneLine(String(model.headerFailureText || model.detailLine || ''));
   const errorSummary = toolActivityErrorSummary(body);
   const line = oneLine(body);
+  const patch = text
+    ? gitPatchOutput(normalizedName, typeof args.command === 'string' ? args.command : '', rawOutput)
+    : null;
   const labels = [oneLine(summary ?? ''), errorSummary, failure, 'Failed', 'Staged'];
   const labelLine = labels.some((label) => label.toLocaleLowerCase() === line.toLocaleLowerCase()) ? line : '';
   return {
@@ -900,6 +1072,6 @@ export function outputFactsOf(
     shellFailure: toolActivityShellFailureFacts(
       shellFailureOutput(typeof item.rawResult === 'string' ? item.rawResult : '', body, formatters?.formatNonString)
     ),
-    patchCounts: normalizedName === 'git' && isCompletePatch(body) ? patchLineCounts(body) : null,
+    patchCounts: patch ? patchLineCounts(patch.patch) : null,
   };
 }

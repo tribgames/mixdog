@@ -294,7 +294,9 @@ export function htmlLineBreaksToBreaks() {
   };
 }
 
-// mdast-util-to-hast terminates every fenced block with "\n".
+// A fenced block's line endings, normalized in this one place before highlighting (which may or may not run): a
+// carriage return before a line break is no character of the code, as the live reader of a growing block reads it
+// (markdown-document readOn); and mdast-util-to-hast ends every block with "\n".
 export function trimTrailingCodeNewline() {
   return (tree: HastLikeNode) => {
     const visit = (node: HastLikeNode) => {
@@ -302,10 +304,12 @@ export function trimTrailingCodeNewline() {
       if (node.type !== 'element' || node.tagName !== 'pre') return;
       const code = (node.children ?? []).find((child) => child.type === 'element' && child.tagName === 'code');
       const children = code?.children;
-      const last = children?.[children.length - 1];
-      if (!children || !last || last.type !== 'text' || typeof last.value !== 'string') {
-        return;
+      if (!children) return;
+      for (const child of children) {
+        if (child.type === 'text' && typeof child.value === 'string') child.value = child.value.replace(/\r\n/g, '\n');
       }
+      const last = children[children.length - 1];
+      if (last?.type !== 'text' || typeof last.value !== 'string') return;
       last.value = last.value.replace(/\n$/, '');
       if (!last.value) children.pop();
     };

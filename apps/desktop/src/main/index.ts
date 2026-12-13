@@ -83,6 +83,7 @@ import {
 import {
   openLinkedSession,
   optionsOfLaunch,
+  receiveSessionLink,
   registerAppImageSessionLinkScheme,
   registerSessionLinkScheme,
   relaunchWithoutSessionLink,
@@ -94,7 +95,7 @@ import { releaseDeletedSession } from './session-release';
 import { createTranscriptTap } from './host/browser-engine/transcript';
 import { boundedNotification } from './connections/server-notifier';
 import type { RemoteHostWindows } from './remote-host-windows';
-import { attachWindowIdleReclaim, purgeRendererMemory, type IdleReclaim } from './idle-reclaim';
+import { createWindowIdleReclaims, purgeRendererMemory } from './idle-reclaim';
 import { watchCrashHandler } from './crash-handler-watch';
 import { createDesktopDiagnostics, type DesktopDiagnostics } from './desktop-diagnostics';
 import { sampleProcessMemory, shellRendererWorkingSet, tagRendererSurface } from './process-memory-diagnostics';
@@ -133,10 +134,11 @@ import {
   type CoreBlockAccess,
 } from './protocol/local-core';
 import { coreLaunches, createCoreControl, ctlWaitExit } from './updater-core';
-import { adoptServingCore, CORE_RELEASE_REQUEST_FILE, DESKTOP_INSTANCE_FILE, handOffCore } from './core-handoff';
+import { adoptServingCore, DESKTOP_INSTANCE_FILE, handOffCore } from './core-handoff';
 import { watchCore } from '../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import { createOpenRequestedHandler } from './protocol/open-requested';
 import { createVisualizePublisher } from './protocol/visualize-publish';
+import { visualizeCatchUpRows } from './visualize-catch-up';
 import type { VisualizeHostEvent } from '../shared/visualize';
 import { createBootTimeline } from './boot-timeline';
 import { reportDefaultsSeparation } from './protocol/defaults-separation';
@@ -291,41 +293,51 @@ if (!holdsSingleInstanceLock) {
 // A clean quit trigger in the profile directory (used by held-hidden start checks and local deploy restarts
 // when runInBackground hides window close events to the tray). Only the instance holding the single-instance
 // lock watches and consumes it; any leftover file from a previous forced shutdown is cleared at startup.
-// `release-core-request` is the same trigger for a deploy that replaces only this app (dev-update-windows.ps1): the quit
-// hands the core off to the next app instead of stopping it (core-handoff.ts). `desktop-instance.json` tells the deploy
-// this app can.
+// It holds the pid of the app asked to quit, if any, and `release-core` after it for a deploy that replaces only this app
+// (dev-update-windows.ps1): the quit hands the core off to the next app instead of stopping it (core-handoff.ts).
+// `desktop-instance.json` tells the deploy this app can, and how to ask.
+const QUIT_REQUEST_RELEASES_CORE = 'release-core';
 let quitRequestTimer: ReturnType<typeof setInterval> | null = null;
 let releaseCoreAtQuit = false;
 if (holdsSingleInstanceLock) {
   const quitRequestPath = join(desktopUserData, 'quit-request');
-  const releaseRequestPath = join(desktopUserData, CORE_RELEASE_REQUEST_FILE);
   try {
     rmSync(quitRequestPath, { force: true });
-    rmSync(releaseRequestPath, { force: true });
     writeFileSync(
       join(desktopUserData, DESKTOP_INSTANCE_FILE),
-      `${JSON.stringify({ pid: process.pid, releasesCore: true })}\n`
+      `${JSON.stringify({ pid: process.pid, releasesCoreBy: 'quit-request' })}\n`
     );
   } catch {}
+  // The request last read and not yet taken: one is taken only once two reads in a row agree, so a writer that does not
+  // rename it into place is never read mid-write (empty, or the pid without `release-core`) as an ordinary quit.
+  let unsettledRequest: string | null = null;
   quitRequestTimer = setInterval(() => {
-    const releasing = existsSync(releaseRequestPath);
-    const requestPath = releasing ? releaseRequestPath : quitRequestPath;
-    if (!releasing && !existsSync(quitRequestPath)) return;
+    if (!existsSync(quitRequestPath)) {
+      unsettledRequest = null;
+      return;
+    }
+    let releasing = false;
     try {
-      const raw = readFileSync(requestPath, 'utf8').trim();
-      if (/^\d+$/.test(raw) && Number(raw) !== process.pid) return;
+      const raw = readFileSync(quitRequestPath, 'utf8');
+      if (raw !== unsettledRequest) {
+        unsettledRequest = raw;
+        return;
+      }
+      const [pid = '', mode] = raw.trim().split(/\s+/);
+      if (/^\d+$/.test(pid) && Number(pid) !== process.pid) return;
+      releasing = mode === QUIT_REQUEST_RELEASES_CORE;
     } catch {
       return;
     }
     try {
-      rmSync(requestPath, { force: true });
+      rmSync(quitRequestPath, { force: true });
     } catch {}
     if (quitRequestTimer) {
       clearInterval(quitRequestTimer);
       quitRequestTimer = null;
     }
     releaseCoreAtQuit = releasing;
-    noteQuitCause(releasing ? 'release-core-request-file' : 'quit-request-file');
+    noteQuitCause(releasing ? 'quit-request-file-release-core' : 'quit-request-file');
     quitApproved = true;
     app.quit();
   }, 150);
@@ -868,7 +880,7 @@ let visualize: DesktopVisualize | null = null;
 let visualizeBridge: VisualizeBridgeServer<object> | null = null;
 let visualizeInitPromise: Promise<DesktopVisualize> | null = null;
 let latestVisualizeShownSessions: string[] = [];
-// Sessions whose turn changed before visualize loaded (a session new since the last roster included).
+// Sessions whose turn changed before visualize loaded and that no roster has listed since.
 const turnEdgesBeforeVisualize = new Set<string>();
 
 const hasPersistedVisualizeVersions = (): boolean => existsSync(join(app.getPath('userData'), 'visualize-versions'));
@@ -940,14 +952,11 @@ function ensureVisualize(): Promise<DesktopVisualize> {
     }
     // Turn edges before this point went nowhere, and the roster runs up to 2 s behind them: each session's live row
     // says whether a turn runs now, so a first call made in one is held like later ones.
-    const caughtUp = new Map<string, DesktopSessionSummary>();
-    for (const sessionId of [...latestSessions.map((row) => row.id), ...turnEdgesBeforeVisualize]) {
-      const row =
-        localConnection.currentSession?.(sessionId) ?? latestSessions.find((summary) => summary.id === sessionId);
-      if (row) caughtUp.set(sessionId, row);
-    }
+    const caughtUp = visualizeCatchUpRows(latestSessions, turnEdgesBeforeVisualize, (sessionId) =>
+      localConnection.currentSession?.(sessionId)
+    );
     turnEdgesBeforeVisualize.clear();
-    if (caughtUp.size > 0) void created.observeTurns([...caughtUp.values()]);
+    if (caughtUp.length > 0) void created.observeTurns(caughtUp);
     return created;
   })().catch((error) => {
     visualizeInitPromise = null;
@@ -1167,6 +1176,7 @@ const browserLoginStart = createLoginPopupStart<BrowserLoginPopup>({
       return mod.createBrowserLoginPopup({
         parent: () => mainWindow,
         session: () => browserHost?.ensurePartitionSession() ?? session.fromPartition(mod.BROWSER_PARTITION),
+        partitionReady: () => browserHost?.partitionReady() ?? Promise.resolve(),
         urlPolicy: mod.browserUrlPolicyFromEnvironment({ remote: false }),
         ready: (sessionId, id) => takeoverGate.ready(sessionId, id),
         settle: (sessionId, id) =>
@@ -1506,6 +1516,11 @@ localProtocol.onEvent((event) => {
 localProtocol.onEvent((event) => {
   if (event.type !== 'notification') return;
   const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
+  if (method === 'thread/deleted' || method === 'thread/unlisted') {
+    const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
+    if (typeof threadId === 'string') turnEdgesBeforeVisualize.delete(threadId);
+    return;
+  }
   if (method !== 'thread/started' && method !== 'thread/summary/updated') return;
   const thread =
     (
@@ -1625,7 +1640,6 @@ const DESKTOP_QUIT_TEARDOWN_TIMEOUT_MS = 15_000;
 const windowStates = new Map<BrowserWindow, ReturnType<typeof persistWindowState>>();
 let windowStateFlush: Promise<void> = Promise.resolve();
 let diagnosticsMemoryTimer: NodeJS.Timeout | null = null;
-let idleReclaim: IdleReclaim | null = null;
 let diagnosticsEventLoopTimer: NodeJS.Timeout | null = null;
 let deferredServicesPromise: Promise<void> | null = null;
 let deferredServicesScheduled = false;
@@ -1883,8 +1897,7 @@ function disposeDesktopResources(): Promise<void> {
     clearInterval(diagnosticsEventLoopTimer);
     diagnosticsEventLoopTimer = null;
   }
-  idleReclaim?.dispose();
-  idleReclaim = null;
+  windowIdleReclaims.dispose();
   unsubscribeAwake?.();
   unsubscribeAwake = null;
   unsubscribeSessionSources?.();
@@ -2016,7 +2029,7 @@ let coreHandedOff = false;
 
 /** The core this app started is told to stop with its running work aborted (the app has left it, so nobody could confirm an
  *  abort), then waited for: one still running at the limit is ended with the PostgreSQL it runs, without an exit hook.
- *  A quit asked through `release-core-request` hands it off to the next app instead; a handoff the core refuses or does
+ *  A quit asked through `quit-request` with `release-core` hands it off to the next app instead; a handoff the core refuses or does
  *  not answer is this ordinary stop. */
 async function stopLocalCore(): Promise<void> {
   coreWatcher?.stop();
@@ -2091,7 +2104,7 @@ const quitSequence = createDesktopQuitSequence({
     quitAfterDispose = true;
     app.quit();
   },
-  relaunch: () => relaunchWithoutSessionLink(app, process.argv),
+  relaunch: (sessionId) => relaunchWithoutSessionLink(app, process.argv, sessionId),
   onError: (error) => console.error('Mixdog desktop quit step failed:', error),
 });
 
@@ -2742,6 +2755,15 @@ function windowsRemoteScreens(mod: BrowserSubsystem) {
   };
 }
 
+// Background memory reclaim: a heavy session leaves the renderer resident
+// above 1 GB and nothing hands that back while the desktop sits untouched.
+const windowIdleReclaims = createWindowIdleReclaims((window: BrowserWindow) => ({
+  reclaim: () => reclaimRendererMemory(window),
+  // Whole seconds, rounded down: the upper bound, so input just before a
+  // release never reads as newer than it.
+  systemIdleMs: () => (powerMonitor.getSystemIdleTime() + 1) * 1000,
+}));
+
 /** Hands a heavy renderer's memory back and reports the working set once it settles. */
 async function reclaimRendererMemory(window: BrowserWindow): Promise<void> {
   if (window.isDestroyed()) return;
@@ -3028,15 +3050,6 @@ function attachLocalWindowLifecycle(
         }
       : {}),
   });
-  // Background memory reclaim: a heavy session leaves the renderer resident
-  // above 1 GB and nothing hands that back while the desktop sits untouched.
-  const windowIdleReclaim = attachWindowIdleReclaim(window, {
-    reclaim: () => reclaimRendererMemory(window),
-    // Whole seconds, rounded down: the upper bound, so input just before a
-    // release never reads as newer than it.
-    systemIdleMs: () => (powerMonitor.getSystemIdleTime() + 1) * 1000,
-  });
-  idleReclaim = windowIdleReclaim;
   window.on('focus', () => {
     turnAttention?.onFocus();
   });
@@ -3044,7 +3057,6 @@ function attachLocalWindowLifecycle(
     backgroundWindow.onClose(event, () => window.hide());
   });
   window.on('closed', () => {
-    if (idleReclaim === windowIdleReclaim) idleReclaim = null;
     if (localWindowTarget === target) localWindowTarget = null;
     stopScreenSessions();
     target.stopSurfaceReport?.();
@@ -3181,6 +3193,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   connectionWindows.set(connection.id, window);
   // The core's server notifier asks whether a window is on screen (windowFocus).
   reportWindowFocusChanges(window);
+  windowIdleReclaims.attach(window);
   installDesktopWindowMaterial(window, writeBootDiagnostic);
   // The user's operations in this window reach its connection's runtime.
   const inputReporter = createUserInputReporter({
@@ -3521,6 +3534,7 @@ function subscribeSessionLanes(): void {
     latestSessions = sessions;
     // Visualize holds the panel while a session's agent turn runs.
     if (visualize) void visualize.observeTurns(sessions);
+    else if (turnEdgesBeforeVisualize.size > 0) for (const row of sessions) turnEdgesBeforeVisualize.delete(row.id);
   });
 }
 
@@ -3562,18 +3576,22 @@ function watchPowerAndNetwork(): void {
 if (holdsSingleInstanceLock) {
   app.on('second-instance', (_event, argv) => {
     // During a quit's teardown this instance still holds the lock: the new
-    // launch exits, and this one relaunches the app on its way out.
-    if (quitSequence.secondInstance()) {
+    // launch exits, and this one relaunches the app on its way out, with the
+    // session link that launch carried.
+    const received = receiveSessionLink(quitSequence, primaryActivation, argv);
+    if (received === 'relaunch') {
       diagnostics?.write('second-instance-during-quit-relaunch', {});
       return;
     }
     // Windows and Linux start a second process for a clicked session link.
-    if (!openLinkedSession(primaryActivation, argv)) activatePrimaryWindow();
+    if (received === 'unopened') activatePrimaryWindow();
   });
   // macOS hands a link to the running app, and one that launched it before it was ready.
   app.on('open-url', (event, url) => {
     event.preventDefault();
-    openLinkedSession(primaryActivation, url);
+    if (receiveSessionLink(quitSequence, primaryActivation, url) === 'relaunch') {
+      diagnostics?.write('open-url-during-quit-relaunch', {});
+    }
   });
   // A link that launched the app waits for the first window (flushed once it is up).
   openLinkedSession(primaryActivation, process.argv);

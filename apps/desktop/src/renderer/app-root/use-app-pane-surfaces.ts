@@ -35,14 +35,7 @@ export function useAppPaneSurfaces(
   } = shell;
   const { workbenchSideLayout, paneSideDocks } = sideDocks;
   const { projects, registeredProjectPath } = projectCatalog;
-  const {
-    openSidebar,
-    openConversationCommandSurface,
-    sidebarOpen,
-    toggleSidebar,
-    mountSidebarPanel,
-    trackSidebarPanelModule,
-  } = shellPanels;
+  const { openSidebar, openConversationCommandSurface, sidebarOpen, toggleSidebar } = shellPanels;
   const { handleFileDirty, registerEditorSaveHandle } = editorState;
   const {
     conversationHandoff,
@@ -59,7 +52,7 @@ export function useAppPaneSurfaces(
     onboardingReady,
     startupSettled,
   } = nav;
-  const { taskLifecycle, updaterStateReady } = lifecycle;
+  const { taskLifecycle } = lifecycle;
   const { openSettings, moveSessionToProject } = commands;
   const { sessionTitle, projectChromeLabel, paneSubmitFor, paneDraftSubmitFor, submit, workbenchWorkspace } = context;
   const { openFileTab, openFileInSideDock, openPreviewToSide, dockPeekAgentSession, fileReveal, latestEditorLocation } =
@@ -134,15 +127,12 @@ export function useAppPaneSurfaces(
   const desktopBootReady = desktopBootPrerequisitesReady({
     snapshotHydrated,
     onboardingReady,
-    updaterStateReady,
     startupSettled,
   });
   useAppWorkspaceWarmup({
     ready: desktopBootReady,
     workspace: paneWorkspace,
     sessions,
-    mountSidebarPanel,
-    trackSidebarPanelModule,
   });
 
   return { paneConversationSurface, paneFileEditors, paneUtilitySurfacePortals, paneUtilityTabs, desktopBootReady };

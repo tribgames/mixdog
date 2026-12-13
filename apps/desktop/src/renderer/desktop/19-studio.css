@@ -356,7 +356,7 @@
   pointer-events: none;
 }
 html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
-  right: 14px;
+  right: calc(14px + var(--mx-drawer-bleed));
 }
 .studio-panel .studio-board-row .session-row-copy,
 .studio-panel .studio-all-row .session-row-copy {
@@ -1411,12 +1411,18 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
   left: 0;
   padding: 2px 8px;
   border-radius: var(--mx-radius-pill);
-  color: var(--mx-grey-100);
+  color: var(--mx-danger);
   background: var(--mx-danger-bg);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--mx-danger) 45%, transparent);
   font-size: var(--mx-font-micro);
   line-height: 20px;
   white-space: nowrap;
+}
+/* Default light look: dimmed with the ghost, the danger ink falls short on its plate (4.46:1), so the label takes the
+   ink and plate the theme guard fits for them. A colour theme is fitted by that guard and a skin brings its own. */
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .studio-drag-say {
+  --mx-danger: #b61d1c;
+  --mx-danger-bg: color-mix(in srgb, #fdeaea 70%, #fcfcfc);
 }
 .studio-tile[data-source] {
   opacity: 0.45;
@@ -1771,7 +1777,7 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
   color: var(--mx-text);
   background: transparent;
   font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);
   line-height: var(--mx-line-body);
   letter-spacing: 0;

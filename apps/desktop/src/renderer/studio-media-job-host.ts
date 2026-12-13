@@ -2,10 +2,15 @@ import { MEDIA_JOBS_FEED_ID } from '../shared/contract-sections';
 import { scopedFeedSignalOf } from '../shared/core-lanes/scoped-sections';
 import { sectionStoreFor } from './section-store';
 import { ASSET_PAGE_SIZE } from './studio-asset-gallery';
-import { writeStudioAssetMask, writeStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
+import {
+  removeStudioAssetReferences,
+  writeStudioAssetMask,
+  writeStudioAssetReferences,
+  type StudioReferenceStore,
+} from './studio-draft-cache';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import { acquireScopedFeed, subscribeScopedFeedPushes, type ScopedFeedLeaseHandle } from './studio-scoped-feed';
-import { callCapability, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
+import { callCapability, type MediaAsset, type MediaKind, mediaJobInFlight, type StudioApi } from './studio-support';
 
 export function outputAssetIdsOf(job: Pick<StudioMediaJob, 'assetId' | 'assetIds'>): string[] {
   return Array.from(
@@ -42,14 +47,36 @@ type PendingJobRequest = {
   startedAt?: number | null;
 };
 
+/** A clip run's regeneration inputs the asset store cannot give back (its clips; pictures and mask are kept on each
+ *  result in the reference store), the results that still name them, and whether more results may come. */
+type RunInputs = { request: QueuedMediaRequest; results: Set<string>; whole: boolean };
+
+type LoadedWorks = () => readonly Pick<MediaAsset, 'id' | 'jobId'>[];
+
+/** A late write for a deleted result can only follow its deletion by the lifetime of one start answer or one run in
+ *  flight, and thousands of later deletions cannot fit in that window; past it, the worst a forgotten id can get is a
+ *  reference entry of a work that no longer exists, which nothing reads. 10,000 ids are a few hundred KB of strings. */
+export const MAX_DELETED_RESULTS = 10_000;
+
 export type MediaJobHostState = {
   pendingRequests: Map<string, PendingJobRequest>;
   /** Runs whose every result holds its references and mask. */
   cachedReferenceJobs: Set<string>;
-  /** Results that hold their run's references and mask, and the writes still on their way, by result. */
-  writtenReferenceAssets: Set<string>;
+  /** Results whose run's references and mask are written or on their way, with that run. */
+  writtenReferenceAssets: Map<string, string>;
   inFlightReferenceWrites: Map<string, Promise<void>>;
   completedAssetIds: Map<string, string[]>;
+  /** The latest deleted results, oldest first, that no write may bring back. */
+  deletedResults: Set<string>;
+  /** Each clip run's inputs while a pane is open and a result of it survives, or more may come. */
+  runInputs: Map<string, RunInputs>;
+  /** The run whose inputs each surviving result is made from. */
+  inputsByResult: Map<string, string>;
+  /** The Studio panes open now, each with the way to read the works its gallery has loaded. */
+  panes: Map<object, LoadedWorks>;
+  /** The runs as the feed knows them, from the pane opened last. */
+  sections?: ReturnType<typeof sectionStoreFor>;
+  deleteListeners: Set<() => void>;
   syncWatcher?: () => void;
 };
 
@@ -62,13 +89,154 @@ export function mediaJobHostFor(api: StudioApi): MediaJobHostState {
     state = {
       pendingRequests: new Map(),
       cachedReferenceJobs: new Set(),
-      writtenReferenceAssets: new Set(),
+      writtenReferenceAssets: new Map(),
       inFlightReferenceWrites: new Map(),
       completedAssetIds: new Map(),
+      deletedResults: new Set(),
+      runInputs: new Map(),
+      inputsByResult: new Map(),
+      panes: new Map(),
+      deleteListeners: new Set(),
     };
     mediaJobHosts.set(key, state);
   }
   return state;
+}
+
+/** Calls `listener` whenever results are deleted; answers the way to stop. */
+export function onHostResultsDeleted(host: MediaJobHostState, listener: () => void): () => void {
+  host.deleteListeners.add(listener);
+  return () => {
+    host.deleteListeners.delete(listener);
+  };
+}
+
+function runInFlight(host: MediaJobHostState, jobId: string): boolean {
+  if (host.pendingRequests.has(jobId)) return true;
+  const live = host.sections?.get('mediaJobs', jobId)?.value as StudioMediaJob | undefined;
+  return Boolean(live && mediaJobInFlight(live));
+}
+
+/** Keeps run `jobId`'s inputs only while a pane is open and a result of it survives or more may come. */
+function dropSpentRun(host: MediaJobHostState, jobId: string): void {
+  const run = host.runInputs.get(jobId);
+  if (!run || (host.panes.size && (run.results.size || (!run.whole && runInFlight(host, jobId))))) return;
+  host.runInputs.delete(jobId);
+  for (const assetId of run.results) host.inputsByResult.delete(assetId);
+}
+
+/** Pane `owner` opens; `sections` holds the runs as the feed knows them, `loadedWorks` reads the works its gallery has
+ *  loaded now. */
+export function openHostPane(
+  host: MediaJobHostState,
+  owner: object,
+  sections: ReturnType<typeof sectionStoreFor>,
+  loadedWorks: LoadedWorks
+): void {
+  host.panes.set(owner, loadedWorks);
+  host.sections = sections;
+}
+
+/** Pane `owner` closed. The last one to close lets go of every kept input, as the panes that held them did. */
+export function releaseHostPane(host: MediaJobHostState, owner: object): void {
+  if (!host.panes.delete(owner) || host.panes.size) return;
+  host.runInputs.clear();
+  host.inputsByResult.clear();
+}
+
+/** Results `assetIds` of run `jobId` are known to exist, however that became known (the run's answer, a store search,
+ *  the gallery, a Regenerate that found them through the run): each one not deleted counts among the run's surviving
+ *  results from then on. */
+export function registerRunResults(host: MediaJobHostState, jobId: string, assetIds: readonly string[]): void {
+  const run = host.runInputs.get(jobId);
+  if (!run) return;
+  for (const assetId of assetIds) {
+    if (!assetId || host.deletedResults.has(assetId)) continue;
+    run.results.add(assetId);
+    host.inputsByResult.set(assetId, jobId);
+  }
+}
+
+/** Names `request`'s inputs on run `jobId`'s results `assetIds`, deleted ones left out; with no request, the inputs
+ *  the run already has. Inputs first held count every result of the run any open pane has loaded among their
+ *  survivors. `whole`: no other result will come. */
+function attachRunInputs(
+  host: MediaJobHostState,
+  jobId: string,
+  assetIds: readonly string[],
+  request: QueuedMediaRequest | undefined,
+  whole: boolean
+): void {
+  const clips = request?.clips ?? [];
+  if (!host.runInputs.has(jobId) && request && clips.length) {
+    host.runInputs.set(jobId, {
+      request: { ...request, references: [], clips: clips.map((clip) => ({ ...clip })) },
+      results: new Set(),
+      whole: false,
+    });
+    for (const loadedWorks of host.panes.values()) {
+      const loaded = loadedWorks().filter((asset) => asset.jobId === jobId);
+      registerRunResults(host, jobId, loaded.map((asset) => asset.id));
+    }
+  }
+  const run = host.runInputs.get(jobId);
+  if (!run) return;
+  registerRunResults(host, jobId, assetIds);
+  if (whole) run.whole = true;
+  dropSpentRun(host, jobId);
+}
+
+/** Run `jobId` ended with no result besides the ones known: it keeps inputs only for those that survive. */
+export function endHostRun(host: MediaJobHostState, jobId: string): void {
+  const run = host.runInputs.get(jobId);
+  if (!run) return;
+  run.whole = true;
+  dropSpentRun(host, jobId);
+}
+
+/** The inputs result `asset` was made from that the asset store cannot give back, or null. A result found through its
+ *  run counts among the run's surviving results from then on. */
+export function studioResultInputs(
+  host: MediaJobHostState,
+  asset: Pick<MediaAsset, 'id' | 'jobId'>
+): QueuedMediaRequest | null {
+  if (host.deletedResults.has(asset.id)) return null;
+  const jobId = host.inputsByResult.get(asset.id) ?? asset.jobId;
+  const run = jobId ? host.runInputs.get(jobId) : undefined;
+  if (!jobId || !run) return null;
+  registerRunResults(host, jobId, [asset.id]);
+  return run.request;
+}
+
+/** Applies deletion batch `removed` whole: every id joins the deleted results, the inputs they named are let go, the
+ *  panes look at their runs again and the references and mask are forgotten; only then do the oldest past
+ *  `MAX_DELETED_RESULTS` go. */
+export async function removeHostResults(
+  host: MediaJobHostState,
+  removed: readonly string[],
+  referenceStore: StudioReferenceStore | undefined
+): Promise<void> {
+  const batch = new Set(removed.filter(Boolean));
+  for (const id of batch) {
+    host.deletedResults.delete(id);
+    host.deletedResults.add(id);
+  }
+  for (const id of batch) {
+    const jobId = host.inputsByResult.get(id);
+    host.inputsByResult.delete(id);
+    if (!jobId) continue;
+    host.runInputs.get(jobId)?.results.delete(id);
+    dropSpentRun(host, jobId);
+  }
+  for (const listener of host.deleteListeners) listener();
+  try {
+    await Promise.all([...batch].map((id) => removeStudioAssetReferences(id, referenceStore)));
+  } finally {
+    for (const id of host.deletedResults) {
+      if (host.deletedResults.size <= MAX_DELETED_RESULTS) break;
+      host.deletedResults.delete(id);
+    }
+  }
 }
 
 /** Run `jobId`'s saved results as the store lists them, newest first, and whether that read was whole: a failed read
@@ -99,8 +267,9 @@ export async function findJobResults(
   }
 }
 
-/** Writes the references and mask of run `jobId`'s request onto each of `assetIds` that lacks them. `whole`: these are
- *  all of the run's results, so its request is let go once they hold them. */
+/** Run `jobId`'s results `assetIds` are known: names its inputs on them and writes the references and mask of its
+ *  request onto each that lacks them, deleted ones left out. `whole`: these are all of the run's results, so its
+ *  request is let go once they hold them. */
 export async function cacheHostJobOutputs(
   host: MediaJobHostState,
   jobId: string,
@@ -109,30 +278,68 @@ export async function cacheHostJobOutputs(
   referenceStore: StudioReferenceStore | undefined,
   whole: boolean
 ): Promise<void> {
+  const kept = assetIds.filter((assetId) => !host.deletedResults.has(assetId));
   const pending = host.pendingRequests.get(jobId);
   const resolvedRequest = request ?? pending?.request;
   const resolvedStore = pending?.referenceStore ?? referenceStore;
+  attachRunInputs(host, jobId, kept, resolvedRequest, whole);
   if (!resolvedRequest || !assetIds.length || host.cachedReferenceJobs.has(jobId)) return;
   await Promise.all(
-    assetIds.map((assetId) => {
-      if (host.writtenReferenceAssets.has(assetId)) return undefined;
-      const known = host.inFlightReferenceWrites.get(assetId);
-      if (known) return known;
-      const write = writeJobReferences([assetId], resolvedRequest, resolvedStore).then(() => {
-        host.writtenReferenceAssets.add(assetId);
+    kept.map((assetId) => {
+      if (host.writtenReferenceAssets.has(assetId)) return host.inFlightReferenceWrites.get(assetId);
+      host.writtenReferenceAssets.set(assetId, jobId);
+      // A result deleted while its write was on the way loses what the write left.
+      const write = writeJobReferences([assetId], resolvedRequest, resolvedStore).finally(async () => {
+        if (host.deletedResults.has(assetId)) await removeStudioAssetReferences(assetId, resolvedStore);
       });
       host.inFlightReferenceWrites.set(assetId, write);
-      const done = () => {
+      const settled = () => {
         if (host.inFlightReferenceWrites.get(assetId) === write) host.inFlightReferenceWrites.delete(assetId);
       };
-      write.then(done, done);
+      write.then(settled, () => {
+        settled();
+        if (host.writtenReferenceAssets.get(assetId) === jobId) host.writtenReferenceAssets.delete(assetId);
+      });
       return write;
     })
   );
   if (!whole) return;
   host.cachedReferenceJobs.add(jobId);
   host.pendingRequests.delete(jobId);
+  // The run's own mark stands for its results from here on.
+  host.completedAssetIds.delete(jobId);
+  forgetJobWrites(host, jobId);
   host.syncWatcher?.();
+}
+
+function forgetJobWrites(host: MediaJobHostState, jobId: string): void {
+  for (const [assetId, owner] of host.writtenReferenceAssets) {
+    if (owner === jobId) host.writtenReferenceAssets.delete(assetId);
+  }
+}
+
+/** Forgets run `jobId`'s result ids, written results and settled mark once its request is no longer pending. A write
+ *  still on its way finishes on its own. */
+export function retireHostJob(host: MediaJobHostState, jobId: string): void {
+  if (host.pendingRequests.has(jobId)) return;
+  host.completedAssetIds.delete(jobId);
+  host.cachedReferenceJobs.delete(jobId);
+  forgetJobWrites(host, jobId);
+}
+
+/** A run that ended failed or canceled: the results it saved first are its results, and nothing more comes. */
+export function hostRunFailed(
+  host: MediaJobHostState,
+  value: StudioMediaJob,
+  request: QueuedMediaRequest | undefined,
+  referenceStore: StudioReferenceStore | undefined
+): Promise<void> {
+  const saved = outputAssetIdsOf(value);
+  if (saved.length) return cacheHostJobOutputs(host, value.id, saved, request, referenceStore, true);
+  endHostRun(host, value.id);
+  host.pendingRequests.delete(value.id);
+  retireHostJob(host, value.id);
+  return Promise.resolve();
 }
 
 /** Keeps pending referenced runs' references/mask writable even if the pane that started them closes before completion. */
@@ -242,6 +449,8 @@ export function ensurePendingRequestWatcher(api: StudioApi, host: MediaJobHostSt
           return;
         }
         host.pendingRequests.delete(jobId);
+        endHostRun(host, jobId);
+        retireHostJob(host, jobId);
         host.syncWatcher?.();
       })
       .catch(() => undefined)
@@ -265,7 +474,9 @@ export function ensurePendingRequestWatcher(api: StudioApi, host: MediaJobHostSt
           );
         }
       } else if (value.status === 'failed' || value.status === 'canceled') {
+        void hostRunFailed(host, value, pending.request, pending.referenceStore).catch(() => undefined);
         host.pendingRequests.delete(jobId);
+        retireHostJob(host, jobId);
       }
     }
     if (!host.pendingRequests.size) {

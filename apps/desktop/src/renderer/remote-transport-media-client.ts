@@ -24,6 +24,9 @@ export interface RemoteTransportMediaClient {
   /** One authenticated application payload from the desktop. True when it
    *  was a media message (consumed); false otherwise. */
   receive(payload: unknown): boolean;
+  /** One `chunk`'s frame that came as a binary media record
+   *  (`deliverMedia` of a binary-record session): passed on as it came. */
+  receiveFrame(id: string, frame: Uint8Array): void;
   /** The transport session ended: windows not yet answered go back to the
    *  HTTP lane, answered ones fail, and the worker drops the port. */
   close(): void;
@@ -63,6 +66,9 @@ export function createRemoteTransportMediaClient(deps: {
     windows.delete(id);
     entry.reply.postMessage(message);
     entry.reply.close();
+  };
+  const chunk = (entry: { reply: MessagePort }, frame: Uint8Array): void => {
+    entry.reply.postMessage({ op: 'chunk', frame }, [frame.buffer as ArrayBuffer]);
   };
   const unavailable = (reply: MessagePort): void => {
     reply.postMessage({ op: 'unavailable' });
@@ -149,12 +155,15 @@ export function createRemoteTransportMediaClient(deps: {
         entry.headed = true;
         entry.reply.postMessage({ op: 'head', status: message.status });
       } else if (message.op === 'chunk') {
-        const frame = bytesFromBase64Url(message.frame);
-        entry.reply.postMessage({ op: 'chunk', frame }, [frame.buffer as ArrayBuffer]);
+        chunk(entry, bytesFromBase64Url(message.frame));
       } else {
         finish(message.id, { op: message.op });
       }
       return true;
+    },
+    receiveFrame(id, frame) {
+      const entry = windows.get(id);
+      if (entry) chunk(entry, frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength ? frame : frame.slice());
     },
     close() {
       if (closed) return;

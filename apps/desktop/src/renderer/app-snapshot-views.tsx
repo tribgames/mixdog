@@ -31,6 +31,7 @@ import { draftModelSelectionFromSnapshot } from './draft-pane-prefs-store';
 import { focusedDraftModelSelection } from './use-focused-draft-route';
 import { createSurfaceHoldSignal, PaneSurfaceCover } from './PaneSurfaceGate';
 import { DesktopLoadingSurface } from './RendererRecovery';
+import { SessionUnavailableCover } from './session-unavailable-cover';
 import { usePanePresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
@@ -102,6 +103,9 @@ type DraftConversationProps = Omit<
   React.ComponentProps<typeof Conversation>,
   'snapshot' | 'routeSnapshot' | 'transcriptPending'
 >;
+
+/** The loading spinner's delay (18-surface-states.css): a switch not presentable by then shows its loading state. */
+const PANE_SWITCH_COVER_DELAY_MS = 400;
 
 const subscribeLaneLiveness = (listener: () => void): (() => void) =>
   defaultSessionLaneStore.subscribeApprovals(listener);
@@ -410,8 +414,17 @@ export const PaneConversation = memo(function PaneConversation({
     !hidden && presentedSessionId !== sessionId
   );
   const presentedLaneSnapshot = presentedSessionId === sessionId ? lane : presentedLane;
-  const routeSnapshot =
+  const laneView =
     presentedSessionId && presentedLaneSnapshot ? paneConversationView(presentedLaneSnapshot) : EMPTY_SNAPSHOT;
+  // The conversation is addressed as the session whose lane the pane reads, whatever the frame calls itself: its entry
+  // is told under that name, which is the one the cover waits for.
+  const routeSnapshot = useMemo(
+    () =>
+      laneView === EMPTY_SNAPSHOT || laneView.sessionId === presentedSessionId
+        ? laneView
+        : { ...laneView, sessionId: presentedSessionId },
+    [laneView, presentedSessionId]
+  );
   const paneSnapshot = hidden ? EMPTY_SNAPSHOT : routeSnapshot;
   const paintGate = conversationSwitchPaintGate(heldPaintId, incomingPaintId, {
     hidden,
@@ -431,9 +444,19 @@ export const PaneConversation = memo(function PaneConversation({
   // Entered per visit: each time the pane puts the conversation up, its rows are revealed anew.
   const [enteredSessions, setEnteredSessions] = useState<ReadonlySet<string>>(() => new Set());
   const { visit } = presentation;
+  // An entry that failed (the timeline waited past a read's bound with no read out): the pane offers Retry, as for a read,
+  // for as long as the conversation stays covered for it (not entered yet, or its rows hidden by their reveal again);
+  // shown, it is waited on anew if hidden again. Each Retry reads the session again and is an attempt of its own.
+  const [entryAttempt, setEntryAttempt] = useState(0);
+  const [stalledEntry, setStalledEntry] = useState('');
+  const onEntryStalled = useCallback(
+    (sessionKey: string) => setStalledEntry(`${sessionKey}\n${visit}\n${entryAttempt}`),
+    [visit, entryAttempt]
+  );
   const onEntryRevealed = useCallback(
     (sessionKey: string) => {
       const entry = `${sessionKey}\n${visit}`;
+      setStalledEntry('');
       // Within one visit a session shown before stays entered: a conversation that changes session in place is not
       // covered again.
       setEnteredSessions((current) =>
@@ -445,6 +468,9 @@ export const PaneConversation = memo(function PaneConversation({
   const entryPending =
     !hidden && Boolean(sessionId) && !promotingFromDraft && !enteredSessions.has(`${sessionId}\n${visit}`);
   const [transcriptHidden] = useState(createSurfaceHoldSignal);
+  const revealHidden = useSyncExternalStore(transcriptHidden.subscribe, transcriptHidden.get, transcriptHidden.get);
+  const entryStalled =
+    (entryPending || revealHidden) && stalledEntry === `${sessionId}\n${visit}\n${entryAttempt}`;
   const surfaceReady = paintGate.reveal && !entryPending && !listHeld;
   const showingIncoming = presentedSessionId === sessionId;
   const timelinePending = showingIncoming && !promotingFromDraft && Boolean(sessionId && !hidden && lane === null);
@@ -502,20 +528,39 @@ export const PaneConversation = memo(function PaneConversation({
     subscribeLaneLiveness,
     () => sessionId !== '' && defaultSessionLaneStore.sessionEnded(sessionId)
   );
-  const unavailable = (readUnavailable || ended) && !hidden;
+  const unavailable = (readUnavailable || ended || entryStalled) && !hidden;
+  const retry = () => {
+    if (!entryStalled) return retryRead();
+    setEntryAttempt((attempt) => attempt + 1);
+    void requestSessionRead(sessionId, { retry: true });
+  };
   const lanePending = !contentReady && !unavailable && !mobileSurface;
+  // What the pane can hand over to: a draft, a session shown where it rests (its rows revealed at their final boxes, its
+  // reader placed, its dock laid out), or the notice that it cannot be read. The phone hands over at once: its list is
+  // held under the cover until the lane lands (`holdsList`).
+  const presentable =
+    hidden || !sessionId || unavailable || mobileSurface || (surfaceReady && lane !== null && showingIncoming);
+  // A switch that is not presentable by the spinner's delay hands over to its loading state: the pane leaves the
+  // conversation it showed (kept unpainted) and shows the one it switches to under its covers, its composer usable once
+  // its lane is in hand. Never both: the conversation being prepared stays unpainted until it takes the pane.
+  const [delayedPresentation, setDelayedPresentation] = useState<typeof presentation | null>(null);
+  useEffect(() => {
+    if (!presentation.preparing || presentable) return undefined;
+    const timer = window.setTimeout(() => setDelayedPresentation(presentation), PANE_SWITCH_COVER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [presentation, presentable]);
+  const handsOver = presentable || delayedPresentation === presentation;
   // The presentation this conversation said was ready: once for each time it is put up.
   const readied = useRef<typeof presentation | null>(null);
-  // The conversation a pane switches to takes the pane in the commit its lane is in hand: its rows in hand are shown in
-  // that commit. Until then the pane keeps the conversation it shows; a read that outlasts the spinner's delay puts the
-  // cover up (pane-layout.css). The side panel's Context breakdown is not waited for: a conversation shown but not yet
-  // handed over takes no input.
+  // The conversation a pane switches to takes the pane in the commit it can be shown where it rests; until then (or the
+  // spinner's delay) the pane keeps the conversation it shows, and the one it switches to is laid out unpainted behind
+  // it. The side panel's Context breakdown is not waited for.
   useLayoutEffect(() => {
-    if (!presentation.preparing || readied.current === presentation || lanePending) return;
+    if (!presentation.preparing || readied.current === presentation || !handsOver) return;
     readied.current = presentation;
     setCoveredVisit(presentation.visit);
     presentation.ready();
-  }, [presentation, lanePending]);
+  }, [presentation, handsOver]);
   return (
     <ContextPrefetchOwnerContext.Provider value={prefetchOwnerRef.current}>
       <Conversation
@@ -529,6 +574,7 @@ export const PaneConversation = memo(function PaneConversation({
         reviewActive={focused && !hidden}
         warmPaintHandoff={warmDraftHandoff}
         onEntryRevealed={onEntryRevealed}
+        onEntryStalled={onEntryStalled}
         onTranscriptHiddenChange={transcriptHidden.set}
         renderAssistantRow={renderAssistantRow}
         {...props}
@@ -547,17 +593,7 @@ export const PaneConversation = memo(function PaneConversation({
           <DesktopLoadingSurface label={t('Loading conversation…')} brand delayed />
         </div>
       ) : null}
-      {unavailable ? (
-        <div className="pane-surface-cover session-unavailable" role="alert">
-          <div className="session-unavailable-card">
-            <strong>{t('Session unavailable')}</strong>
-            <span>{t('The transcript could not be loaded.')}</span>
-            <button type="button" onClick={retryRead}>
-              {t('Retry')}
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {unavailable ? <SessionUnavailableCover onRetry={retry} /> : null}
     </ContextPrefetchOwnerContext.Provider>
   );
 });

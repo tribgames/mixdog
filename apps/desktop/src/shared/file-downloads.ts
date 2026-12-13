@@ -23,6 +23,9 @@
 export const FILE_DOWNLOAD_MAX_BYTES = 256 * 1024 * 1024;
 /** Largest raw window one `fileDownloadRange` call returns (base64 on the wire). */
 export const FILE_DOWNLOAD_RANGE_MAX_BYTES = 4 * 1024 * 1024;
+/** `fileDownloadRange` calls a device keeps in flight, and the call-queue slots
+ *  they ride (renderer/remote-protocol-queue.ts), so other calls keep theirs. */
+export const FILE_DOWNLOAD_RANGES_IN_FLIGHT = 3;
 /** An unredeemed grant expires this long after `authorize`. */
 export const FILE_DOWNLOAD_GRANT_TTL_MS = 60_000;
 /** A lease with no read for this long ends. */
@@ -128,13 +131,14 @@ export interface FileDownloadTransfer {
   media?: FileDownloadMediaLease;
 }
 
-/** One `fileDownloadRange` answer: raw bytes as base64. */
+/** One `fileDownloadRange` answer. */
 export interface FileDownloadChunk {
   transferId: string;
   offset: number;
   /** Bytes in `data` (short only at end of file). */
   length: number;
-  data: string;
+  /** The bytes as base64, or as they are when a binary-record session carried them raw. */
+  data: string | Uint8Array;
   version: string;
   /** `offset + length` reached the file's size. */
   eof: boolean;
@@ -214,6 +218,32 @@ export function folderTooLargeMessage(files: number, bytes: number): string {
 export function folderTooLargeCounts(message: string): { files: string; size: string } | null {
   const found = FOLDER_TOO_LARGE_COUNTS.exec(message);
   return found ? { files: found[1], size: `${found[2]} MB` } : null;
+}
+
+/** Reads parts `0..count-1` with up to `depth` reads out and hands each to
+ *  `take` in index order, so at most `depth + 1` parts are held at once.
+ *  `take` answering false stops early. A failed read rejects once every part
+ *  before it was taken; reads still out are then dropped, answer or failure. */
+export async function readInOrder<T>(
+  count: number,
+  depth: number,
+  read: (index: number) => Promise<T>,
+  take: (part: T, index: number) => unknown
+): Promise<void> {
+  const out: Promise<T>[] = [];
+  let next = 0;
+  const launch = (): void => {
+    const part = Promise.resolve(next).then(read);
+    next += 1;
+    part.catch(() => undefined);
+    out.push(part);
+  };
+  while (next < count && out.length < depth) launch();
+  for (let index = 0; index < count; index += 1) {
+    const part = await (out.shift() as Promise<T>);
+    if (next < count) launch();
+    if ((await take(part, index)) === false) return;
+  }
 }
 
 const ERROR_CODE_PREFIX = 'file-download:';

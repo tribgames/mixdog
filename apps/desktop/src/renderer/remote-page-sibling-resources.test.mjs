@@ -256,7 +256,7 @@ test('non-HTML iframes are decided from the first range MIME without reading fur
 });
 
 test('readRemoteFile with a shared RemoteByteBudget bounds concurrent reads together in FIFO order', async () => {
-  const twoHalfMiB = Buffer.alloc(REMOTE_PREVIEW_CHUNK_BYTES + 512 * 1024, 0x31);
+  const twoHalfMiB = Buffer.alloc(2 * 1024 * 1024 + 512 * 1024, 0x31);
   const small = Buffer.from('small');
   const files = {
     'a.bin': { bytes: twoHalfMiB, mime: 'application/octet-stream' },

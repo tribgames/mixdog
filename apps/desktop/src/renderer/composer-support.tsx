@@ -13,6 +13,7 @@ import {
 import { MIXDOG_PROJECT_PATHS_MIME } from './file-drag';
 import { t } from './i18n';
 import { OpenSelect } from './OpenSelect';
+import type { ParkedPayload } from './composer-parked-payloads';
 import { contentLocalStorage } from './remote-conversation-privacy';
 import { asRecord, displayProject } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
@@ -66,7 +67,20 @@ export type ComposerAttachment = {
   /** In-flight async PDF page count; settles `pageCount` off the chip's path.
    *  In memory only. */
   pendingPageCount?: Promise<number>;
+  /** The copy of this chip's payload its draft keeps in the parked-payload store. While `data` is '' (not read back
+   *  yet) the card draws from its preview. In memory only. */
+  parked?: ParkedPayload;
 };
+
+/** A chip whose payload waits in the parked-payload store, not read back yet. */
+export function attachmentUnread(attachment: Pick<ComposerAttachment, 'data' | 'parked'>): boolean {
+  return Boolean(attachment.parked) && attachment.data === '';
+}
+
+/** Length of a chip's `data`, held or parked. */
+export function attachmentDataLength(attachment: Pick<ComposerAttachment, 'data' | 'parked'>): number {
+  return attachmentUnread(attachment) ? (attachment.parked?.length ?? 0) : attachment.data.length;
+}
 
 export type ComposerHistoryEntry = {
   text: string;

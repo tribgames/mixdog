@@ -177,6 +177,43 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   max-width: 100%;
   min-width: 0;
 }
+/* A reply's Copy response (AgentChatRow copyText): the coding transcript's copy control, ending the time's line under
+   the bubble, or beside the bubble's foot when no time line is under it. In flow, so the line or the bubble beside it
+   gives the box its room and nothing hangs over a neighbour. A mouse reveals it on the row's hover or focus; touch
+   rests it shown, on a phone at the row tier a sent message's actions take (07-mobile-chrome.css). */
+.mx-chat-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mx-chat-foot > .mx-chat-time {
+  align-self: center;
+}
+.mx-chat-row[data-side] :is(.mx-chat-line, .mx-chat-foot) > .mx-chat-copy {
+  position: static;
+  flex: none;
+  max-width: none;
+  background: transparent;
+  box-shadow: none;
+}
+.mx-chat-row:is(:hover, :focus-within) .mx-chat-copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+  .mx-chat-row .mx-chat-copy {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
+  width: var(--mx-touch-row-main);
+  height: var(--mx-touch-row-main);
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
 .mx-chat-row :is(.message.assistant, .message.user) > .message-body {
   position: relative;
   padding: 8px 12px;
@@ -213,20 +250,37 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
 .mx-chat-row[data-side="user"][data-last] .mx-chat-time {
   transition: margin-right var(--mx-motion-ink);
 }
-.mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
-  .mx-chat-time {
-  margin-right: 28px;
-}
-.mx-chat-row[data-side="user"][data-last]:has(
-    .message.user:is(:hover, :focus-within) .message-actions ~ .message-actions
-  )
-  .mx-chat-time {
-  margin-right: 54px;
+/* The room follows the actions shown: two 24px icons on hover, two 28px touch icons resting shown, on a phone two
+   row-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. */
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-mixdog-mobile-tabs])
+    .mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
+    .mx-chat-time {
+    margin-right: 28px;
+  }
+  html:not([data-mixdog-mobile-tabs])
+    .mx-chat-row[data-side="user"][data-last]:has(
+      .message.user:is(:hover, :focus-within) .message-actions ~ .message-actions
+    )
+    .mx-chat-time {
+    margin-right: 54px;
+  }
 }
 @media (hover: none), (pointer: coarse) {
   .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
     margin-right: 36px;
   }
+  .mx-chat-row[data-side="user"][data-last]:has(.message-actions ~ .message-actions) .mx-chat-time {
+    margin-right: 66px;
+  }
+}
+html[data-mixdog-mobile-tabs] .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
+  margin-right: calc(var(--mx-touch-row-main) + 8px);
+}
+html[data-mixdog-mobile-tabs]
+  .mx-chat-row[data-side="user"][data-last]:has(.message-actions ~ .message-actions)
+  .mx-chat-time {
+  margin-right: calc(2 * var(--mx-touch-row-main) + 10px);
 }
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(:has(.message-steer)) {
   padding-bottom: 24px;
@@ -239,6 +293,22 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   /* The page ink: the wash is a light blue on paper, where white read 1.5:1. */
   color: var(--mx-text);
   background: color-mix(in srgb, var(--mx-accent) 20%, var(--mx-user-bubble));
+}
+/* Default look (no colour theme, no skin): on the wash, quoted replies' muted ink (light, 4.17:1) and a skill
+   mention (3.98:1 dark, 3.44:1 light) fall short, so the bubble takes the values the theme guard fits for it.
+   A colour theme is fitted by that guard and a skin brings its own inks. */
+:root[data-mixdog-theme="basic"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
+  .mx-chat-row[data-side="user"]
+  .message.user
+  > .message-body {
+  --mx-skill-token-ink: #75bcff;
+}
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
+  .mx-chat-row[data-side="user"]
+  .message.user
+  > .message-body {
+  --mx-text-muted: #5b5b5b;
+  --mx-skill-token-ink: #084daa;
 }
 /* The tail: on a run's first bubble only. */
 .mx-chat-row[data-first] :is(.message.assistant, .message.user) > .message-body::before {

@@ -1,6 +1,7 @@
 import { fileErrorCode, SELECTED_FILE_GRANT_UNAVAILABLE } from '../shared/file-error-codes';
 
-type Call = <T = unknown>(method: string, params?: unknown[]) => Promise<T>;
+/** `signal`: the caller stops waiting (the call leaves the queue; remote-protocol-queue.ts `run`). */
+type Call = <T = unknown>(method: string, params?: unknown[], signal?: AbortSignal) => Promise<T>;
 
 export interface GrantSource {
   path: string;
@@ -159,15 +160,15 @@ export function withFileGrantRefresh(call: Call, sources: GrantSourceStore = mem
     return pending;
   };
 
-  return async <T>(method: string, params: unknown[] = []): Promise<T> => {
+  return async <T>(method: string, params: unknown[] = [], signal?: AbortSignal): Promise<T> => {
     if (method === 'resolveLocalPaths') {
-      const entries = await call<T>(method, params);
+      const entries = await call<T>(method, params, signal);
       noteGrants(entries, params[1]);
       return entries;
     }
     const at = TOKEN_PARAM[method];
     const held = at === undefined ? null : params[at];
-    if (at === undefined || typeof held !== 'string' || !held) return call<T>(method, params);
+    if (at === undefined || typeof held !== 'string' || !held) return call<T>(method, params, signal);
     // A project route has no token to refuse, so it is sent as it is.
     const routed = (route: FileRoute): unknown[] =>
       params.map((param, index) => {
@@ -177,16 +178,16 @@ export function withFileGrantRefresh(call: Call, sources: GrantSourceStore = mem
         return index === 1 ? route.relPath : param;
       });
     const route = current(held);
-    if (!('token' in route)) return call<T>(method, routed(route));
+    if (!('token' in route)) return call<T>(method, routed(route), signal);
     const token = route.token;
     try {
-      return await call<T>(method, routed(route));
+      return await call<T>(method, routed(route), signal);
     } catch (error) {
       if (!grantRefused(error)) throw error;
       // A concurrent call may have renewed this token while this one was in
       // flight: use that route rather than asking the host again.
       const latest = current(held);
-      if (!('token' in latest) || latest.token !== token) return call<T>(method, routed(latest));
+      if (!('token' in latest) || latest.token !== token) return call<T>(method, routed(latest), signal);
       // A token with no kept record (cleared storage, a layout restored from
       // another PC) still names its file: a grant addresses it as its folder
       // plus its name, so the path the call carries is asked for again.
@@ -194,7 +195,7 @@ export function withFileGrantRefresh(call: Call, sources: GrantSourceStore = mem
       if (!sources.get(token) && !file) throw error;
       const fresh = await refresh(token, { path: file }, error);
       // One retry: a second refusal is the real answer.
-      return call<T>(method, routed(fresh));
+      return call<T>(method, routed(fresh), signal);
     }
   };
 }

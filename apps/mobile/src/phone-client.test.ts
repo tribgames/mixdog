@@ -281,6 +281,172 @@ test('a revoked pairing is terminal: reported, closed, no retry', async () => {
   );
 });
 
+/** A phone (device keys on when `keyed`) whose relay ends its first attempt before ready with `code` and `reason`: the states it
+ *  showed once it dialed a second time (the attempt was transient), or once it settled on a terminal state. */
+async function firstAttemptEndedWith(code: number, reason: string, keyed: boolean) {
+  const identity = await generateRelayE2EEServerIdentity();
+  const far = relayPair(identity, false);
+  const states: PhoneConnection[] = [];
+  const controller = new AbortController();
+  let dials = 0;
+  const redialed = signal();
+  const result = connectPhone({
+    deviceId: 'dev',
+    version: options.clientInfo.version,
+    pairing: () => relayE2EEPairingMaterial(identity),
+    ...(keyed ? { deviceKeysOffered: async () => false } : {}),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => {
+      dials += 1;
+      if (dials === 1) queueMicrotask(() => far.ws.onclose!({ code, reason }));
+      else redialed.hear();
+      return far.ws;
+    },
+    random: () => 0.5,
+    signal: controller.signal,
+    onConnection: (c) => states.push(c),
+  });
+  const settled = result.then(
+    () => 'connected',
+    () => 'ended'
+  );
+  const outcome = await Promise.race([redialed.happened.then(() => 'redialed'), settled]);
+  controller.abort();
+  await settled;
+  return { outcome, states };
+}
+
+test('with device keys off a close naming another device, a withheld or an unavailable key keeps the pairing and redials, as 1.5.5', async () => {
+  for (const [code, reason] of [
+    [4004, "another device took this device's place"],
+    [4004, 'device key withheld'],
+    [1002, 'device key withheld'],
+    [4004, 'device key unavailable'],
+    [1002, 'device key unavailable'],
+  ] as const) {
+    const { outcome, states } = await firstAttemptEndedWith(code, reason, false);
+    assert.equal(outcome, 'redialed', `${code} ${reason}`);
+    assert.deepEqual(
+      states.filter((state) => state.state === 'pairing-lost' || state.state === 'update-required'),
+      [],
+      `${code} ${reason}: no pairing lost, no reload asked for`
+    );
+  }
+});
+
+test('with device keys on a relay close worded as the page’s own withheld or unavailable key is no reason to stop', async () => {
+  for (const reason of ['device key withheld', 'device key unavailable']) {
+    const { outcome, states } = await firstAttemptEndedWith(1002, reason, true);
+    assert.equal(outcome, 'redialed', reason);
+    assert.equal(
+      states.some((state) => state.state === 'update-required'),
+      false,
+      reason
+    );
+  }
+});
+
+test('with device keys on, a device whose place another device took is told so, not only that its pairing ended', async () => {
+  const identity = await generateRelayE2EEServerIdentity();
+  const far = relayPair(identity, false);
+  const states: PhoneConnection[] = [];
+  const result = connectPhone({
+    deviceId: 'dev',
+    version: options.clientInfo.version,
+    pairing: () => relayE2EEPairingMaterial(identity),
+    deviceKeysOffered: async () => false,
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => far.ws,
+    random: () => 0.5,
+    onConnection: (c) => states.push(c),
+  });
+  queueMicrotask(() => far.ws.onclose!({ code: 4004, reason: "another device took this device's place" }));
+  await assert.rejects(result);
+  assert.deepEqual(states, [{ state: 'connecting' }, { state: 'pairing-lost', taken: true }]);
+});
+
+test('a pairing whose PC offered device keys stops at a challenge without the offer and asks for a reload', async () => {
+  const identity = await generateRelayE2EEServerIdentity();
+  const far = relayPair(identity, false);
+  const states: PhoneConnection[] = [];
+  const result = connectPhone({
+    deviceId: 'dev',
+    version: options.clientInfo.version,
+    pairing: () => relayE2EEPairingMaterial(identity),
+    deviceKeysOffered: async () => true,
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => far.ws,
+    random: () => 0.5,
+    onConnection: (c) => states.push(c),
+  });
+  far.start();
+  const outcome = await result.then(
+    (phone) => {
+      void phone.client.close();
+      return 'connected';
+    },
+    () => 'refused'
+  );
+  assert.equal(outcome, 'refused');
+  assert.equal(far.hellos.length, 0, 'no hello without the key');
+  assert.deepEqual(states, [{ state: 'connecting' }, { state: 'update-required', reason: 'deviceKeyWithheld' }]);
+});
+
+test('with device keys off a phone answers a challenge without the offer and connects, presenting no key', async () => {
+  const identity = await generateRelayE2EEServerIdentity();
+  const far = relayPair(identity, false);
+  const states: PhoneConnection[] = [];
+  const served = serve(far.next, far.send);
+  far.start();
+  const phone = await connectPhone({
+    deviceId: 'dev',
+    version: options.clientInfo.version,
+    pairing: () => relayE2EEPairingMaterial(identity),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => far.ws,
+    random: () => 0.5,
+    onConnection: (c) => states.push(c),
+  });
+  const resumed = phone.client.resumeThread('t1', { lastItems: 50 });
+  await served;
+  await resumed;
+  assert.equal(far.hellos.length, 1);
+  assert.equal(far.hellos[0].devicePublicKey, undefined, 'no key presented');
+  assert.equal(
+    states.some((state) => state.state === 'update-required'),
+    false,
+    'no reload asked for'
+  );
+  await phone.client.close();
+});
+
+test('a pairing whose record cannot be read stops and asks for a reload instead of redialing without end', async () => {
+  const identity = await generateRelayE2EEServerIdentity();
+  const far = relayPair(identity, false);
+  const states: PhoneConnection[] = [];
+  const result = connectPhone({
+    deviceId: 'dev',
+    version: options.clientInfo.version,
+    pairing: () => relayE2EEPairingMaterial(identity),
+    deviceKeysOffered: () => Promise.reject(new Error('IndexedDB is unavailable')),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => far.ws,
+    random: () => 0.5,
+    onConnection: (c) => states.push(c),
+  });
+  far.start();
+  const outcome = await result.then(
+    (phone) => {
+      void phone.client.close();
+      return 'connected';
+    },
+    () => 'refused'
+  );
+  assert.equal(outcome, 'refused');
+  assert.equal(far.hellos.length, 0, 'no hello it could not stand behind');
+  assert.deepEqual(states, [{ state: 'connecting' }, { state: 'update-required', reason: 'deviceKeyUnavailable' }]);
+});
+
 test('initialize refusal preserves which side is out of date without retrying', async () => {
   const identity = await generateRelayE2EEServerIdentity();
   for (const reason of ['clientOutdated', 'serverOutdated'] as const) {

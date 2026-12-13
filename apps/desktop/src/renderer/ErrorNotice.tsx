@@ -1,5 +1,5 @@
 import { AlertCircle, ChevronDown, ExternalLink, RotateCcw, X } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useRef } from 'react';
 // @ts-expect-error Shared runtime module is plain ESM.
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
 import { displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error';
@@ -12,6 +12,8 @@ import {
 } from './error-notice-copy';
 import { classifyGeneralError, localizeCodedError } from './localized-error';
 import { localizeOAuthFailure } from './oauth-failure-copy';
+import { useAnnouncedDisclosure } from './transcript-disclosure-toggle';
+import { turnFailureParts } from './transcript-failure-text';
 import { WordedError } from './worded-error';
 
 export { describeError, safeErrorDetails };
@@ -108,6 +110,8 @@ export function ErrorNotice({
   count,
   title,
   summary: summaryOverride,
+  reason,
+  collapsed = false,
   failed,
   provider,
   recovery: recoveryOverride,
@@ -127,6 +131,10 @@ export function ErrorNotice({
   /** Caller-classified headline (e.g. Git failures); replaces the generic
    *  summary and recovery while the raw error still backs "Show details". */
   summary?: string;
+  /** The runtime's presented reason for the latest failure (a failed turn's `detail`). */
+  reason?: string;
+  /** Only the headline shows; its values, next step and raw errors wait behind "Show details" (a turn's failure). */
+  collapsed?: boolean;
   /** The action that failed ("Couldn't add the MCP server."): heads a failure
    *  whose type is unknown, in place of the generic line. */
   failed?: string;
@@ -146,24 +154,44 @@ export function ErrorNotice({
   role?: 'alert' | 'status' | 'none';
 }) {
   const reasons = noticeReasons(error, errors);
-  const [open, setOpen] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  const [open, toggleOpen] = useAnnouncedDisclosure(sectionRef);
   if (!reasons.length && !summaryOverride) return null;
   const total = count ?? reasons.length;
-  const { summary, recovery, details, hasDetails, severity } = presentReasons(
-    reasons,
+  const { summary, context, lines, recovery, details, severity } = presentReasons(reasons, {
     summaryOverride,
     recoveryOverride,
     failed,
-    provider
-  );
+    provider,
+    reason,
+    collapsed,
+  });
+  const inline = collapsed ? [] : [...lines, recovery].filter(Boolean);
+  const hidden = collapsed ? [...lines, recovery].filter(Boolean) : [];
+  const hasDetails = hidden.length > 0 || details.length > 0;
   const verificationUrl = verificationUrlOf(reasons.at(-1));
   return (
-    <section className={`error-notice ${className}`} role={role} data-count={total} data-severity={severity}>
+    <section
+      ref={sectionRef}
+      className={`error-notice ${className}`}
+      role={role}
+      data-count={total}
+      data-severity={severity}
+    >
       <div className="error-notice-summary">
         <AlertCircle size={16} aria-hidden="true" />
         <div className="error-notice-copy">
           {title && <strong>{title}</strong>}
-          <span>{summary}</span>
+          {context ? (
+            <span className="error-notice-headline">
+              <span>{summary}</span>
+              <span className="error-notice-context" title={context}>
+                {context}
+              </span>
+            </span>
+          ) : (
+            <span>{summary}</span>
+          )}
         </div>
         {total > 1 && (
           // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the count badge keeps its label; the span tag and role stay unchanged.
@@ -177,7 +205,12 @@ export function ErrorNotice({
           </button>
         )}
       </div>
-      {recovery && <p className="error-notice-recovery">{recovery}</p>}
+      {inline.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain strings that may repeat; the list never reorders.
+        <p key={index} className="error-notice-recovery">
+          {line}
+        </p>
+      ))}
       {footnote && (
         <p className="error-notice-recovery error-notice-footnote" title={footnoteTitle}>
           {footnote}
@@ -186,7 +219,7 @@ export function ErrorNotice({
       {(hasDetails || onRetry || action || verificationUrl) && (
         <div className="error-notice-actions">
           {hasDetails && (
-            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            <button type="button" aria-expanded={open} onClick={toggleOpen}>
               <ChevronDown size={12} aria-hidden="true" data-open={open} />
               {t('Show details')}
             </button>
@@ -210,7 +243,7 @@ export function ErrorNotice({
           )}
         </div>
       )}
-      {open && hasDetails && <NoticeDetails details={details} total={total} />}
+      {open && hasDetails && <NoticeDetails lines={hidden} details={details} total={total} />}
     </section>
   );
 }
@@ -236,20 +269,32 @@ const PROVIDER_NAMED_SUMMARY: Partial<Record<string, (provider: string) => strin
   'tool-schema': (provider) => t('{{provider}} rejected a tool definition.', { provider }),
 };
 
-/** What a notice says about its failures: the latest one's headline and next
- *  step, the bodies behind "Show details", and its severity mark. */
+/** What a notice says about its failures: the latest one's headline (its fixed reason alone, with what it concerns),
+ *  the lines that headline leaves out (values, cause, provider words, code), its next step, the raw bodies behind
+ *  "Show details", and its severity mark. */
 function presentReasons(
   reasons: readonly unknown[],
-  summaryOverride?: string,
-  recoveryOverride?: string,
-  failed?: string,
-  provider?: string
-) {
+  {
+    summaryOverride,
+    recoveryOverride,
+    failed,
+    provider,
+    reason,
+    collapsed = false,
+  }: {
+    summaryOverride?: string;
+    recoveryOverride?: string;
+    failed?: string;
+    provider?: string;
+    reason?: string;
+    collapsed?: boolean;
+  } = {}
+): { summary: string; context: string; lines: string[]; recovery: string; details: string[]; severity?: string } {
   const latestReason = reasons.at(-1);
   if (latestReason instanceof WordedError) {
     const summary = summaryOverride || latestReason.message;
     const recovery = recoveryOverride ?? '';
-    return { summary, recovery, details: [], hasDetails: false, severity: undefined };
+    return { summary, context: '', lines: [], recovery, details: [], severity: undefined };
   }
   const latest = describeError(latestReason);
   // The fixed tool-surface overflow carries its own sizes and remedy: shown as
@@ -262,18 +307,22 @@ function presentReasons(
   // A coded refusal from the app's own host (room, schedule, file, MCP…) is localized by its code.
   const refusal = localizeCodedError(reasons.at(-1));
   const headline = summaryOverride || refusal;
-  const general = !headline && latest.kind === 'unknown' ? classifyGeneralError(reasons.at(-1)) : '';
-  const failedAction = latest.kind === 'unknown' && !general ? failed : '';
-  const named = provider ? PROVIDER_NAMED_SUMMARY[latest.kind]?.(provider) : '';
-  const summary =
+  // The runtime's presented reason heads a compaction (its raw wrapper reads as its cause's kind) and a failure whose
+  // raw error is unclassified.
+  const parts = !headline && reason ? turnFailureParts(reason) : null;
+  const presented = parts && (parts.route || (latest.kind === 'unknown' && parts.known)) ? parts : null;
+  const general = !headline && !presented && latest.kind === 'unknown' ? classifyGeneralError(reasons.at(-1)) : '';
+  const failedAction = latest.kind === 'unknown' && !general && !presented ? failed : '';
+  const named = provider && !presented ? PROVIDER_NAMED_SUMMARY[latest.kind]?.(provider) : '';
+  const chosen =
     headline ||
-    toolSurface?.summary ||
-    oauthFailure?.summary ||
-    dreaminaCreditLimit?.summary ||
+    (presented ? '' : toolSurface?.summary || oauthFailure?.summary || dreaminaCreditLimit?.summary) ||
     general ||
     failedAction ||
-    named ||
-    localizeErrorCopy(latest.summary);
+    named;
+  // A presented reason, or the presentation's own sentence, heads with its fixed reason; its values become lines.
+  const own = presented ?? (chosen ? null : turnFailureParts(latest.summary));
+  const summary = chosen || own?.headline || '';
   const recovery =
     recoveryOverride !== undefined
       ? recoveryOverride
@@ -283,33 +332,58 @@ function presentReasons(
           oauthFailure?.recovery ||
           dreaminaCreditLimit?.recovery ||
           localizeErrorRecovery(latest);
-  const details = reasons
+  const raw = reasons
     .slice(-50)
     .map((reason) => {
       const detail = describeError(reason).details;
       return localizeToolSurfaceError(detail)?.body ?? detail;
     })
     .filter(Boolean);
-  // A caller's own headline, or a type whose body explains more than its headline.
+  // A collapsed notice keeps every body behind its expander (a busy or rate-limited provider's own sentence too);
+  // otherwise a caller's own headline, a presented reason, or a type whose body explains more than its headline. A
+  // body that only repeats the presentation's sentence is not shown twice.
   const explains = Boolean(
-    headline || general || toolSurface || oauthFailure || failedAction || (!dreaminaCreditLimit && latest.showDetails)
+    collapsed ||
+      headline ||
+      presented ||
+      general ||
+      toolSurface ||
+      oauthFailure ||
+      failedAction ||
+      (!dreaminaCreditLimit && latest.showDetails)
   );
-  const hasDetails = explains && (details.length > 1 || Boolean(details[0] && details[0] !== summary));
+  const sentence = chosen || localizeErrorCopy(latest.summary);
+  const details = explains && (raw.length > 1 || Boolean(raw[0] && raw[0] !== sentence)) ? raw : [];
   // Only a classified failure knows whether retrying helps; others keep their role's mark.
-  const severity = headline
-    ? undefined
-    : dreaminaCreditLimit
-      ? 'action'
-      : latest.kind === 'unknown'
-        ? undefined
-        : String(latest.severity);
-  return { summary, recovery, details, hasDetails, severity };
+  const severity =
+    headline || presented
+      ? undefined
+      : dreaminaCreditLimit
+        ? 'action'
+        : latest.kind === 'unknown'
+          ? undefined
+          : String(latest.severity);
+  return { summary, context: presented?.route ?? '', lines: own?.detail ?? [], recovery, details, severity };
 }
 
-function NoticeDetails({ details, total }: { details: readonly string[]; total: number }) {
+function NoticeDetails({
+  lines = [],
+  details,
+  total,
+}: {
+  lines?: readonly string[];
+  details: readonly string[];
+  total: number;
+}) {
   return (
     <div className="error-notice-details" data-scrollable>
-      {total > details.length && <span>{t('Recent errors')}</span>}
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain strings that may repeat; the list never reorders.
+        <p key={index} className="error-notice-line">
+          {line}
+        </p>
+      ))}
+      {total > details.length && details.length > 0 && <span>{t('Recent errors')}</span>}
       {details.map((detail, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: details are plain strings that may repeat; the list is positional and never reorders.
         <pre key={index}>
@@ -328,6 +402,7 @@ export function ErrorMarker({
   label,
   errors,
   summary: summaryOverride,
+  reason,
   severity,
   expandable = true,
   className = '',
@@ -337,17 +412,26 @@ export function ErrorMarker({
   errors: readonly unknown[];
   /** Coded summary override so superseded failures match their active notice copy. */
   summary?: string;
+  /** As ErrorNotice's: the runtime's presented reason for the latest failure. */
+  reason?: string;
   /** Set for a stop still in force; an older failure stays muted. */
   severity?: 'action' | 'transient';
   expandable?: boolean;
   className?: string;
 }) {
   const reasons = noticeReasons(undefined, errors);
-  const [open, setOpen] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  const [open, toggleOpen] = useAnnouncedDisclosure(sectionRef);
   if (!reasons.length) return null;
-  const { summary, recovery, details, hasDetails } = presentReasons(reasons, summaryOverride);
+  const { summary, context, lines, recovery, details } = presentReasons(reasons, {
+    summaryOverride,
+    reason,
+    collapsed: true,
+  });
+  const hidden = [...lines, recovery].filter(Boolean);
   return (
     <section
+      ref={sectionRef}
       className={`error-notice error-marker ${className}`}
       role="status"
       data-count={reasons.length}
@@ -364,7 +448,7 @@ export function ErrorMarker({
           </span>
         )}
         {expandable && (
-          <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <button type="button" aria-expanded={open} onClick={toggleOpen}>
             <ChevronDown size={12} aria-hidden="true" data-open={open} />
             {t('Show details')}
           </button>
@@ -372,9 +456,10 @@ export function ErrorMarker({
       </div>
       {open && (
         <>
-          <p className="error-notice-recovery">{summary}</p>
-          {recovery && <p className="error-notice-recovery">{recovery}</p>}
-          {hasDetails && <NoticeDetails details={details} total={reasons.length} />}
+          <p className="error-notice-recovery">{context ? `${summary} · ${context}` : summary}</p>
+          {(hidden.length > 0 || details.length > 0) && (
+            <NoticeDetails lines={hidden} details={details} total={reasons.length} />
+          )}
         </>
       )}
     </section>
@@ -382,13 +467,14 @@ export function ErrorMarker({
 }
 
 export function NoticeDetailDisclosure({ details, total }: { details: readonly string[]; total?: number }) {
-  const [open, setOpen] = useState(false);
+  const disclosureRef = useRef<HTMLDivElement>(null);
+  const [open, toggleOpen] = useAnnouncedDisclosure(disclosureRef);
   const items = details.filter(Boolean);
   if (!items.length) return null;
   return (
-    <div className="notice-detail-disclosure">
+    <div ref={disclosureRef} className="notice-detail-disclosure">
       <div className="error-notice-actions">
-        <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <button type="button" aria-expanded={open} onClick={toggleOpen}>
           <ChevronDown size={12} aria-hidden="true" data-open={open} />
           {t('Show details')}
         </button>

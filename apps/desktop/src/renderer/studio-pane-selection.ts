@@ -2,7 +2,8 @@ import { type Dispatch, type SetStateAction, useCallback, useRef, useState } fro
 import { alertAction, confirmAction } from './app-confirm';
 import { t } from './i18n';
 import type { StudioCleanupRequest } from './studio-cleanup';
-import { removeStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
+import type { StudioReferenceStore } from './studio-draft-cache';
+import { mediaJobHostFor, removeHostResults } from './studio-media-job-host';
 import type { StudioMediaJob } from './studio-media-types';
 import { callCapability, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
@@ -108,7 +109,7 @@ export function useStudioSelection({
       const result = (await callCapability(api, 'deleteMediaAssets', [{ ids }])) as { ids?: string[] } | undefined;
       const removed = Array.isArray(result?.ids) ? result.ids : [];
       const gone = new Set(removed);
-      await Promise.all(removed.map((id) => removeStudioAssetReferences(id, referenceStore)));
+      if (api) await removeHostResults(mediaJobHostFor(api), removed, referenceStore);
       if (selected && gone.has(selected.id)) setSelected(null);
       setJobs((current) => current.filter((entry) => !(entry.assetId && gone.has(entry.assetId))));
       exitSelection();

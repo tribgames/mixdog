@@ -188,7 +188,7 @@ test('Git card on a gh-only machine shows a working switch (not Install) and the
     assert.equal(dialog.querySelector('button[aria-label="Install Git & GitHub"]'), null);
     assert.match(
       dialog.textContent,
-      /Git was not found on PATH\. Local Git tools are unavailable; GitHub tools remain available\./
+      /Git was not found on PATH\. Local Git and worktrees are unavailable\./
     );
     assert.doesNotMatch(dialog.textContent, /The setting could not be saved/);
 
@@ -202,8 +202,8 @@ test('Git card on a gh-only machine shows a working switch (not Install) and the
     assert.equal(calls[0].errorMode, 'throw');
     assert.equal(dialog.querySelector('input[type="checkbox"]').checked, false);
     assert.match(row.textContent, /Disabled/);
-    // Off, the gate offers no GitHub tools either, so the card no longer says it does.
-    assert.doesNotMatch(dialog.textContent, /GitHub tools remain available/);
+    // Off, the card reads Disabled and drops the missing-Git note.
+    assert.doesNotMatch(dialog.textContent, /Git was not found on PATH/);
   } finally {
     await act(async () => root.unmount());
     host.remove();

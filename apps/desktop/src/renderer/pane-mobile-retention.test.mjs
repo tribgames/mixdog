@@ -77,6 +77,7 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
       setDraft,
       textarea,
       historyNavigation,
+      attachmentsRef: React.useRef([]),
       attachFiles: async () => {},
       shareActive: focused,
     });
@@ -583,6 +584,34 @@ test('desktop-theme synchronizes custom JSON theme surface and band colors acros
   userTheme.setActiveUserTheme(null);
   assert.deepEqual(androidMessages.at(-1), { surface: '#fcfcfc', band: '#f7f7f7', followSystem: true });
   assert.deepEqual(iosMessages.at(-1), { surface: '#fcfcfc', band: '#f7f7f7', followSystem: true });
+});
+
+test('a preset colour theme sends its own surface and band to the phone bars in both appearances', async (t) => {
+  const { dom } = installTestDom(t, { actEnvironment: false });
+  let osDark = true;
+  dom.window.matchMedia = (query) => ({
+    matches: query === '(prefers-color-scheme: dark)' ? osDark : !osDark,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const androidMessages = [];
+  dom.window.MixdogNativeTheme = {
+    postMessage(message) {
+      androidMessages.push(JSON.parse(message));
+    },
+  };
+  const [theme, userTheme] = await Promise.all([import('./desktop-theme.ts'), import('./appearance/user-theme.ts')]);
+  theme.setDesktopThemePreference('system');
+  userTheme.applyStoredUserTheme();
+  userTheme.setActiveUserTheme('preset:tidewater');
+  assert.deepEqual(androidMessages.at(-1), { surface: '#0e1520', band: '#121b28', followSystem: false });
+  osDark = false;
+  theme.applyDesktopThemePreference('system');
+  assert.deepEqual(androidMessages.at(-1), { surface: '#f5f8fb', band: '#edf2f7', followSystem: false });
+  userTheme.setActiveUserTheme('preset:rose-pine');
+  assert.deepEqual(androidMessages.at(-1), { surface: '#faf4ed', band: '#fffaf3', followSystem: false });
+  userTheme.setActiveUserTheme(null);
+  assert.deepEqual(androidMessages.at(-1), { surface: '#fcfcfc', band: '#f7f7f7', followSystem: true });
 });
 
 test('translucent sidebar composites over resolved background and skin selection resyncs native bridges', async (t) => {

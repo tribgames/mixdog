@@ -378,6 +378,81 @@ test('regression: leaving the app and coming back does not undo a deliberate sto
   }
 });
 
+test('regression: the app goes to the background, its relay session ends, and on return the view comes back by itself', async () => {
+  setRemoteConnectionState('connected');
+  const host = shimApi();
+  const element = document.createElement('main');
+  document.body.append(element);
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
+    );
+    await flush();
+    await goLive(host, 10);
+    await setVisibility('hidden');
+    await flush();
+    // The phone suspends: its session ends and the shim loses the host's members.
+    host.up = false;
+    await act(async () => setRemoteConnectionState('connecting'));
+    await flush();
+    const before = readies(host);
+    // Back to the front before the new session is up: the shown page asks, and nothing reaches a PC.
+    await setVisibility('visible');
+    await flush();
+    assert.equal(readies(host), before, 'no ready reaches a PC while none is connected');
+    assert.equal(element.querySelector('.remote-screen-actions'), null, 'no error card while reconnecting');
+    // The new session: the host's members come with its ready status, then the sync.
+    host.up = true;
+    await act(async () => setRemoteConnectionState('syncing'));
+    await flush();
+    assert.equal(element.querySelector('.remote-screen-actions'), null, 'no error card while syncing');
+    await act(async () => {
+      setRemoteConnectionState('connected');
+      window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
+    });
+    await flush();
+    assert.equal(readies(host), before + 1, 'asked again on the new session');
+    await goLive(host, 11);
+    assert.equal(element.querySelector('.remote-screen-picture')?.style.opacity, '1', 'live again');
+  } finally {
+    delete document.visibilityState;
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
+test('a PC that ends the attempt before offering shows the error card; Try again asks once more', async () => {
+  setRemoteConnectionState('connected');
+  const host = shimApi();
+  const element = document.createElement('main');
+  document.body.append(element);
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
+    );
+    await flush();
+    assert.equal(readies(host), 1);
+    await act(async () =>
+      host.listener(
+        desktop({ type: 'close', connectionId: 'conn0000000000000012', generation: 1, reason: 'viewer-left' })
+      )
+    );
+    await flush();
+    assert.match(element.textContent, /Could not connect to PC screen/);
+    const again = [...element.querySelectorAll('button')].find((button) => button.textContent === 'Try again');
+    await act(async () => again.click());
+    await flush();
+    assert.equal(readies(host), 2, 'Try again asks the PC again');
+    await goLive(host, 13);
+    assert.equal(element.querySelector('.remote-screen-picture')?.style.opacity, '1', 'live after Try again');
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
 test('regression: a late offer to a replacement a deliberate stop left unstarted opens no peer; after View again it does', async () => {
   setRemoteConnectionState('connected');
   const host = shimApi();

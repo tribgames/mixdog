@@ -187,6 +187,7 @@ export function ComposerFooter({
   voiceSend,
   sendable,
   laterOffered = false,
+  menuOffered = true,
   onSendLater,
   onStop,
   agentMode = false,
@@ -194,9 +195,11 @@ export function ComposerFooter({
   onOpenSettings,
   modelControls = null,
 }: Pick<ModelProps, 'sessionId' | 'onOpenSettings'> & {
-  /** A turn runs and the draft can go after it: the disc's long press, context action or Ctrl+Enter sends this one
-   *  message after the turn. */
+  /** A turn runs and the draft can go after it: the disc's menu (a long press, right-click or the menu key) offers
+   *  both ways, and Ctrl+Enter sends this one message after the turn. */
   laterOffered?: boolean;
+  /** The draft can be held (not a slash command): the disc offers its menu. */
+  menuOffered?: boolean;
   onSendLater?(): void;
   /** The model picker and gauge the card's bottom row carries right after
    *  the + (a phone's coding composer); null leaves them on the line below. */
@@ -258,7 +261,9 @@ export function ComposerFooter({
       stopOnly={stopOnly}
       voiceSend={voiceSend}
       laterOffered={laterOffered && Boolean(onSendLater)}
+      menuOffered={menuOffered}
       onSendLater={sendLater}
+      field={textarea}
       submitting={submitting}
       transitioning={transitioning}
       hasConversation={hasConversation}

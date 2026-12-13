@@ -214,10 +214,13 @@ export function ScmContextMenu({
   state,
   onClose,
   anchorRef,
+  returnFocusRef,
 }: {
   state: ScmContextMenuState | null;
   onClose(): void;
   anchorRef?: React.RefObject<HTMLElement | null>;
+  /** Where focus goes when the menu closes, instead of the element that held it when the menu opened. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const subPanel = useRef<HTMLDivElement>(null);
@@ -277,9 +280,11 @@ export function ScmContextMenu({
       document.removeEventListener('keydown', keydown, true);
       window.removeEventListener('resize', close);
       stopScrollDismiss();
-      if (previous?.isConnected) previous.focus?.();
+      const back = returnFocusRef?.current ?? previous;
+      // A menu closed because its surface left the screen leaves the keyboard to the surface shown now.
+      if (back?.isConnected && !back.closest('[inert]')) back.focus?.();
     };
-  }, [open, anchorRef, submenu]);
+  }, [open, anchorRef, returnFocusRef, submenu]);
 
   // ABB: hardware back closes the menu instead of leaving the PWA.
   useMobileBack(open, onClose);

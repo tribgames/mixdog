@@ -5,7 +5,7 @@ import type { DesktopGitStatus, DesktopWorkspaceTextFileResult } from '../shared
 import { ErrorNotice } from './ErrorNotice';
 import { FilesRootPane, SetiFileIcon } from './ExplorerTree';
 import { t } from './i18n';
-import { scheduleEditorPanePrefetch } from './lazy-widgets';
+import { cancelEditorPanePrefetch, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { useWorkspaceSearch, type SearchContentResults, type SearchNameResults } from './use-workspace-search';
 import { emptyStateHost } from './empty-state-host';
 
@@ -152,6 +152,7 @@ const SearchNameRows = memo(function SearchNameRows({
         ref={measure}
         data-index={index}
         onPointerEnter={scheduleEditorPanePrefetch}
+        onPointerLeave={cancelEditorPanePrefetch}
         onFocus={scheduleEditorPanePrefetch}
         onClick={() => open(entry.project, entry.relPath)}
       >
@@ -280,6 +281,7 @@ const SearchContentFiles = memo(function SearchContentFiles({
             // biome-ignore lint/suspicious/noArrayIndexKey: match list is positional and never reorders; index disambiguates identical line:column
             key={`${match.line}:${match.column}:${matchIndex}`}
             onPointerEnter={scheduleEditorPanePrefetch}
+            onPointerLeave={cancelEditorPanePrefetch}
             onFocus={scheduleEditorPanePrefetch}
             onClick={() => open(project, file.relPath, match.line)}
           >

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerDesktopIpc } from './ipc';
 import { DESKTOP_IPC } from '../shared/contract';
-import { translateNativeUi } from '../shared/native-ui';
+import { translateNativeUi } from './native-ui';
 import { SUPPORTED_UI_LANGUAGES } from '../shared/ui-language';
 
 test('file dialogs use the selected UI language without translating filesystem contracts', async (context) => {

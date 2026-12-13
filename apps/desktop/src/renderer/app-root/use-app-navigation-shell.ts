@@ -28,7 +28,7 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     focusedLeafIdRef,
   } = shell;
   const { projectCatalogValidated, preferredDraftProjectPath, effectiveDraftProjectPath } = projectCatalog;
-  const { applySidebarOpen, setSettingsOpen, sidebarOpen, trackSidebarPanelModule } = shellPanels;
+  const { applySidebarOpen, setSettingsOpen, sidebarOpen } = shellPanels;
   const { paneSideDocks } = sideDocks;
 
   const {
@@ -89,7 +89,7 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
   );
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
   usePaneTypingFocus(paneWorkspace.focusedLeafId, focusedPaneSelection?.kind);
-  useAppFrameBootEffects(startupSettled, trackSidebarPanelModule);
+  useAppFrameBootEffects(startupSettled);
   const { onboardingOpen, setOnboardingOpen, onboardingReady } = useAppOnboarding(setSettingsOpen);
   useSidebarFocusRestore(sidebarOpen);
 

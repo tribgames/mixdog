@@ -1539,16 +1539,18 @@ ul.composer-island-jobs > .composer-island-row {
 }
 /* The quota banner: one pill line in the island's material at the
    composer's width, between the island and the prompt input. Only the icon
-   carries the warning hue. */
+   carries the warning hue. A radius of half the one-line height draws the
+   same pill, and a banner that wraps onto more lines a rounded card. */
 .composer-quota-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 42px;
   box-sizing: border-box;
   margin-bottom: 8px;
   padding: 5px 5px 5px 14px;
-  border-radius: 999px;
+  border-radius: 21px;
   color: var(--mx-text);
   background: var(--mx-island-frame);
   box-shadow:
@@ -1562,20 +1564,41 @@ ul.composer-island-jobs > .composer-island-row {
 }
 .composer-quota-card-icon {
   flex: none;
+  align-self: center;
   color: var(--mx-warning);
 }
-/* Title, reset and guidance never wrap. Title and reset keep their full
-   width (the text block cannot shrink below them); only the guidance takes
-   the remaining room, and when it runs out it is hidden (keeping its box, so
-   the overflow measurement stays stable). */
+/* No part wraps inside itself; the parts wrap between them. What gives way,
+   in order: the guidance (it takes only the room left on its line, and when
+   that runs out it is hidden, keeping its box so the overflow measurement
+   stays stable); the title, to its short form (useShortTitle); the resume
+   button, to a line of its own; the reset, under the title; and last the
+   title, cut. The icon and the title are one part, so the icon never stands
+   on a line of its own. The text block is the button's height, so one line
+   stays centred in the pill. */
 .composer-quota-card-text {
   flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  align-content: center;
+  gap: 0 6px;
 }
 .composer-quota-card-text > * {
   flex: none;
+}
+.composer-quota-card-text > .composer-quota-card-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.composer-quota-card-head > .composer-quota-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* `contain: inline-size` keeps the guidance's text out of the line's
    minimum width, so it is the only part that gives way. */
@@ -1599,6 +1622,7 @@ ul.composer-island-jobs > .composer-island-row {
    spinning loader while the resume is reserved. */
 .composer-quota-card .composer-quota-card-resume {
   flex: none;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2428,9 +2452,9 @@ html[data-mixdog-mobile-tabs] .composer-island-flash {
   /* Same single-face rule as .message-body: typed Korean+Latin must not mix
      Geist/Pretendard ink densities inside one sentence. */
   font-family: var(--mx-font-prose);
-  /* The typing surface matches the submitted message exactly: one 15/24
+  /* The typing surface matches the submitted message exactly: one 14/24
      content line at the same optical reading weight. */
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);
   line-height: var(--mx-line-body);
   letter-spacing: 0;
@@ -2845,6 +2869,10 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   background-color: var(--mx-text);
   background-image: none;
   box-shadow: none;
+  /* A hold opens the disc's own menu: no OS callout or text selection under the finger. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 /* A mid-grey wash dims the white disc and lifts the ink one alike. */
 .send-button:hover:not(:disabled) {
@@ -3421,6 +3449,11 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 :root[data-mixdog-theme="light"] {
   --mx-skill-token-fill: rgba(10, 95, 209, 0.1);
 }
+/* Default light look: on the user bubble the fill leaves the accent at 4.49:1, so a sent mention takes the value
+   the theme guard fits for it. A colour theme is fitted by that guard and a skin brings its own inks. */
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .message.user .message-body {
+  --mx-skill-token-ink: #0a5dcc;
+}
 .skill-mention-token {
   /* The fill reaches 2px past the glyphs without moving them: the padding
      and the negative margin cancel, so wrapping matches unstyled text. */
@@ -3953,7 +3986,7 @@ button.attachment-card-file {
   min-width: 0;
   overflow: hidden;
   font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);
   line-height: var(--mx-line-prose);
   color: var(--mx-text-muted);
@@ -4014,7 +4047,7 @@ html[data-mixdog-mobile-tabs] .composer-paste-dialog textarea {
   padding: 0 14px 14px;
   overflow: auto;
   font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);
   line-height: var(--mx-line-prose);
   color: var(--mx-text);

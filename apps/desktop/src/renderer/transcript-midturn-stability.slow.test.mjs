@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -26,6 +26,7 @@ const HARNESS = `
   import { approvalQuestions } from './question-card-logic';
   import { SteerContext } from './steer-actions';
   import { pacedRevealCeiling } from './stream-reveal-hold';
+  import { TranscriptEnteringContext } from './use-transcript-text-reveal';
   import { transcriptUnsettled } from './test-support/transcript-settle.mjs';
 
   const control = { sealed: true };
@@ -108,6 +109,7 @@ const HARNESS = `
     // a card's read decides from them whether it would move rows a reader sees.
     return <SteerContext.Provider value={steer}><TurnChangesContext.Provider value={links.turnChangesSurface}>
       <TurnRowsContext.Provider value={rowsOf}><TurnCardsWithheldContext.Provider value={withheldCards}>
+      <TranscriptEnteringContext.Provider value={!revealed}>
       <section className="conversation" data-transcript-entering={revealed ? undefined : 'true'}><div className="transcript-shell">
         <div className="transcript" ref={viewport} role="log" onScroll={follow.handleScroll}
           style={revealed ? undefined : { visibility: 'hidden' }} data-following={follow.following ? 'true' : 'false'}
@@ -124,6 +126,7 @@ const HARNESS = `
           </div>
         </div>
       </div></section>
+      </TranscriptEnteringContext.Provider>
       </TurnCardsWithheldContext.Provider></TurnRowsContext.Provider>
     </TurnChangesContext.Provider></SteerContext.Provider>;
   }
@@ -142,7 +145,13 @@ const HARNESS = `
       const key = message.closest('[data-timeline-key]')?.getAttribute('data-timeline-key') ?? '';
       const text = squash(message.textContent);
       const reply = replies.get(key);
-      return { key, shown: text.length, whole: Boolean(reply) && text.includes(reply.text), ended: reply?.ended ?? true };
+      return {
+        key,
+        shown: text.length,
+        whole: Boolean(reply) && text.includes(reply.text),
+        ended: reply?.ended ?? true,
+        known: Boolean(reply),
+      };
     });
   };
   const shownNow = () => new Map(streams().map((stream) => [stream.key, stream.shown]));
@@ -177,6 +186,26 @@ const HARNESS = `
             const style = getComputedStyle(card);
             return card.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
           })(),
+          // A streaming reply's text, from its first line's top to its last line's bottom: the room its text takes, no box
+          // around it (null when no reply streams on the row).
+          textHeight: (() => {
+            const body = node.querySelector('.message.streaming .markdown');
+            if (!body) return null;
+            const lines = document.createRange();
+            const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            let top = Infinity;
+            let bottom = -Infinity;
+            for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+              if (!text.data.trim()) continue;
+              lines.selectNodeContents(text);
+              for (const rect of lines.getClientRects()) {
+                if (rect.height <= 0) continue;
+                top = Math.min(top, rect.top);
+                bottom = Math.max(bottom, rect.bottom);
+              }
+            }
+            return bottom > top ? bottom - top : 0;
+          })(),
           text: (node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80) }];
       }),
     };
@@ -195,13 +224,15 @@ const HARNESS = `
   // step still waited for its end), and 600 frames stay inside puppeteer's 180 s protocol timeout down to 3.4 frames a
   // second.
   const SETTLE_FRAMES = 600;
-  // What still keeps 'sample' from settling: the list (transcript-settle.mjs), or a streaming reply not all shown that
-  // shows nothing past what it showed before the event ('shown', by row): its reveal is not under way yet. With 'whole'
-  // (a case's last state, which no later state's frames follow), a reply not all shown, or ended and still draining.
+  // What still keeps 'sample' from settling: the list (transcript-settle.mjs), a streaming reply not all shown that
+  // shows nothing past what it showed before the event ('shown', by row): its reveal is not under way yet, or an ended
+  // reply whose rest still flows out (bounded: use-transcript-text-reveal.ts REVEAL_END_MS): a later event meets no
+  // drain. With 'whole' (a case's last state, which no later state's frames follow), a reply not all shown, or ended and
+  // still marked streaming.
   const waits = (sample, shown, whole) => [
     sample.unsettled,
     ...sample.streams.flatMap((stream) => {
-      if (whole && !stream.whole) return ['the reveal of ' + stream.key + ' is not all shown'];
+      if ((whole || (stream.ended && stream.known)) && !stream.whole) return ['the reveal of ' + stream.key + ' is not all shown'];
       if (whole && stream.ended) return [stream.key + ' still drains'];
       return stream.whole || stream.shown > (shown.get(stream.key) ?? 0)
         ? [] : ['the reveal of ' + stream.key + ' shows no more than its ' + stream.shown + ' characters'];
@@ -606,7 +637,9 @@ async function playCase(
         // Shown again (or read again, every row under its stored id): each row on screen, counted from the bottom, lands
         // where the one it stands for was left, and stays. A turn's changes card the first visit held back (its read
         // landed after that visit was shown, and would have moved the rows in view) is drawn by the return from its
-        // first frame: the rows above it stand higher by it.
+        // first frame: the rows above it stand higher by it. A reply the reader left with text still to reveal shows all
+        // it received from the return's first frame (its list enters: use-transcript-text-reveal.ts
+        // TranscriptEnteringContext), so it stands taller by what that text takes, and the rows above it higher.
         const left = all.at(-1);
         if (mode === 'pinned') {
           assertPinned(samples, label, under);
@@ -623,11 +656,29 @@ async function playCase(
             const now = samples[0].rows.at(-1 - back);
             // Only the card's own room is taken out of the row's growth: any other growth of the row fails.
             const card = now?.card && !row.card ? now.cardHeight : 0;
+            const unrevealed = left.streams.find((stream) => stream.key === row.key && !stream.whole);
+            let revealed = 0;
+            if (unrevealed && now) {
+              const returned = samples[0].streams.find((stream) => stream.key === row.key);
+              assert.ok(
+                returned?.whole,
+                `${label}: shown again, ${row.key}, left with ${unrevealed.shown} characters shown, shows ${returned?.shown} on the return's first frame, not all it received`
+              );
+              // The room the text revealed on the return takes, and nothing else the row grew by.
+              assert.ok(
+                row.textHeight !== null && now.textHeight !== null,
+                `${label}: shown again, ${row.key}'s text is measured as it was left and as it is shown`
+              );
+              revealed = now.textHeight - row.textHeight;
+              assert.ok(revealed >= -1, `${label}: shown again, ${row.key} shows all it received ${-revealed}px shorter`);
+            }
             assert.ok(
-              now && Math.abs(now.top + card - (row.top - grown)) <= 1 && Math.abs(now.height - card - row.height) <= 1,
-              `${label}: shown again, ${row.key} lands as ${now?.key} ${now ? `${(now.top - row.top).toFixed(1)}px away, ${(now.height - row.height).toFixed(1)}px taller` : 'off screen'}${card ? ` (its changes card ${card.toFixed(0)}px)` : ''}; left ${left.rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}; shown ${samples[0].rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}`
+              now &&
+                Math.abs(now.top + card + revealed - (row.top - grown)) <= 1 &&
+                Math.abs(now.height - card - revealed - row.height) <= 1,
+              `${label}: shown again, ${row.key} lands as ${now?.key} ${now ? `${(now.top - row.top).toFixed(1)}px away, ${(now.height - row.height).toFixed(1)}px taller` : 'off screen'}${card ? ` (its changes card ${card.toFixed(0)}px)` : ''}${revealed ? ` (${revealed.toFixed(0)}px of text left to reveal)` : ''}; left ${left.rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}; shown ${samples[0].rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}`
             );
-            grown += card;
+            grown += card + revealed;
           }
         }
         all.length = 0;

@@ -898,9 +898,17 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
     (args) =>
       args.action === 'stage'
         ? toolActivityOneOrCount(toolActivityValues(args.change_ids ?? args.change_id), 'change')
-        : (args.action === 'worktree' && gitWorktreeSubject(args)) || commandSubject(args),
+        : (args.action === 'worktree' && worktreeSubject(toolActivityFirstText(args, 'worktree_action'))) ||
+          commandSubject(args),
   ],
   [['git_stage'], (args) => toolActivityOneOrCount(toolActivityValues(args.files ?? args.paths), 'file')],
+  [
+    ['worktree'],
+    (args) => {
+      const operation = toolActivityFirstText(args, 'action', 'worktree_action');
+      return worktreeSubject(operation) || toolActivityActionLabel(operation);
+    },
+  ],
   [['grep'], grepSubject],
   [['glob'], globSubject],
   [['find'], findSubject],
@@ -1004,10 +1012,10 @@ function sessionSubject(args: Record<string, unknown>, fallback: string): string
   }
 }
 
-/** The git tool's `worktree` action as a short label, by its `worktree_action`;
- *  '' for any other (the command line then names the call). */
-function gitWorktreeSubject(args: Record<string, unknown>): string {
-  switch (toolActivityFirstText(args, 'worktree_action').toLowerCase()) {
+/** A worktree operation (the `worktree` tool's, or the old git tool's
+ *  `worktree_action`) as a short label; '' for an unknown one. */
+function worktreeSubject(operation: string): string {
+  switch (operation.toLowerCase()) {
     case 'enter':
       return t('Enter worktree');
     case 'return':
@@ -1020,6 +1028,10 @@ function gitWorktreeSubject(args: Record<string, unknown>): string {
       return t('List worktrees');
     case 'prune':
       return t('Prune worktrees');
+    case 'add':
+      return t('Add worktree');
+    case 'snapshot':
+      return t('Create read-only snapshot');
     default:
       return '';
   }
@@ -1185,6 +1197,7 @@ const TOOL_REPRESENTED_KEYS = byToolName<readonly string[]>([
     ],
   ],
   [['git_stage'], ['files', 'paths']],
+  [['worktree'], ['action', 'worktree_action']],
   [['github', 'setup', 'tidy', 'office', 'computer', 'media'], ['action']],
   [['visualize'], ['action', 'targets', 'tab', 'output', 'label', 'content']],
   // The row's subject already names the page / element the call acted on.

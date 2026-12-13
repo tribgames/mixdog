@@ -2,6 +2,7 @@ import { AudioLines, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef } from 'react';
 
 import { t } from './i18n';
+import { useMediaResume } from './media-resume';
 import { assetLabel, type MediaAsset } from './studio-support';
 import { StudioZoomImage } from './studio-zoom-image';
 
@@ -70,19 +71,23 @@ export function StudioDetailStage({
   const activeMediaSrc = mediaSrc || undefined;
   const activePosterUrl = posterUrl || undefined;
   const { swiped, startSwipe, endSwipe, cancelSwipe } = useSwipePaging(onNext, onPrevious);
+  // A playing clip goes on where it was when its element is made again (the app's return) or its URL is (a reconnect).
+  const resume = useMediaResume(`studio\0${asset.id}`, {
+    onError: activeMediaSrc ? () => onUrlBroken(asset.id, 'original') : undefined,
+  });
   let media: ReactNode;
   if (asset.kind === 'video') {
     media = (
       // biome-ignore lint/a11y/useMediaCaption: generated clips have no caption track
       <video
         key={videoKey}
+        ref={resume}
         src={activeMediaSrc}
         poster={activePosterUrl}
         controls={mediaForeground}
         autoPlay={mediaForeground && localTransport}
         playsInline
         preload={videoPreload}
-        onError={activeMediaSrc ? () => onUrlBroken(asset.id, 'original') : undefined}
       />
     );
   } else if (asset.kind === 'audio') {
@@ -91,13 +96,7 @@ export function StudioDetailStage({
       <div className="studio-detail-audio">
         <AudioLines size={56} aria-hidden="true" />
         {/* biome-ignore lint/a11y/useMediaCaption: generated sound has no caption track */}
-        <audio
-          key={videoKey}
-          src={activeMediaSrc}
-          controls={mediaForeground}
-          preload={videoPreload}
-          onError={activeMediaSrc ? () => onUrlBroken(asset.id, 'original') : undefined}
-        />
+        <audio key={videoKey} ref={resume} src={activeMediaSrc} controls={mediaForeground} preload={videoPreload} />
       </div>
     );
   }

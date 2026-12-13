@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
+import { catalogStorageScope } from './catalog-storage-scope';
 import { isDesktopProvidersUnavailableError, useDesktopProvidersRetry } from './desktop-provider-retry';
 import {
   SHARED_MODEL_CATALOG_MAX_AGE_MS,
+  cachedModelCatalogUpdatedAt,
   invalidateSharedModelCatalogRequest,
   readCachedModelCatalog,
+  providerSetupStillCurrent,
+  readProviderSetup,
   requestModelCatalog,
   subscribeModelCatalogInvalidation,
 } from './model-catalog-cache';
 import { t } from './i18n';
 import { record } from './record-utils';
 import { type SectionStore, windowSectionStore } from './section-store';
+import { afterStartupReads } from './startup-reads';
 
 /** The settings value's `acpAgents` last seen by any picker of this window. */
 let heldAcpAgents: string | undefined;
@@ -25,123 +30,247 @@ function followAcpAgents(store: SectionStore): void {
   heldAcpAgents = next;
 }
 
-/** The provider model catalog and setup a route control shows: seeded from the
- *  cached catalog, refreshed once on mount and every day after, and re-read
- *  whenever the shared request is invalidated. */
-export function useProviderModelCatalog() {
-  const [cachedCatalog] = useState(readCachedModelCatalog);
-  const [models, setModels] = useState<DesktopModelOption[]>(cachedCatalog.models);
-  const [providerSetup, setProviderSetup] = useState<unknown>(null);
-  const [catalogError, setCatalogError] = useState('');
-  const [providerSetupError, setProviderSetupError] = useState('');
-  // A server window whose desktop proxy is away retries on the shared cadence.
-  const [desktopProvidersAway, setDesktopProvidersAway] = useState(false);
-  const [catalogLoaded, setCatalogLoaded] = useState(cachedCatalog.models.length > 0);
-  const [startupCatalogSettled, setStartupCatalogSettled] = useState(cachedCatalog.models.length > 0);
-  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
-  const catalogInFlight = useRef<Promise<void> | null>(null);
-  const loadCatalog = useCallback(async (force = false) => {
-    if (!force && catalogInFlight.current) return catalogInFlight.current;
-    const api = window.mixdogDesktop;
-    if (!api?.listProviderModels) {
-      setCatalogLoaded(true);
-      setStartupCatalogSettled(true);
-      return;
+type CatalogState = {
+  models: DesktopModelOption[];
+  providerSetup: unknown;
+  catalogError: string;
+  providerSetupError: string;
+  /** A server window whose desktop proxy is away retries on the shared cadence. */
+  desktopProvidersAway: boolean;
+  catalogLoaded: boolean;
+  startupCatalogSettled: boolean;
+  /** The live catalog has answered (or failed); the cached seed does not count. */
+  liveCatalogSettled: boolean;
+  catalogRefreshing: boolean;
+};
+
+/** The window's one provider model catalog, for the desktop API and storage scope it was read through: every route
+ *  control and every reader of a conversation's route sees the same rows, so a refresh one of them asks for reaches
+ *  all. Provider setup is read as soon as a reader mounts; the catalog, the cached one included, only once a reader
+ *  asks for the whole list (`loadCatalog`). */
+type CatalogStore = {
+  api: unknown;
+  scope: string;
+  state: CatalogState;
+  inFlight: Promise<void> | null;
+  requested: boolean;
+  setupRequested: boolean;
+  /** Counts the setup reads followed, and names the latest of them whose answer was taken: an answer is taken unless a
+   *  read followed after it has already answered. */
+  setupReads: number;
+  setupTaken: number;
+};
+
+let catalogStore: CatalogStore | null = null;
+const catalogListeners = new Set<() => void>();
+
+function currentCatalogStore(): CatalogStore {
+  const api = typeof window === 'undefined' ? undefined : window.mixdogDesktop;
+  const scope = catalogStorageScope();
+  if (catalogStore && catalogStore.api === api && catalogStore.scope === scope) return catalogStore;
+  catalogStore = {
+    api,
+    scope,
+    inFlight: null,
+    requested: false,
+    setupRequested: false,
+    setupReads: 0,
+    setupTaken: 0,
+    state: {
+      models: [],
+      providerSetup: null,
+      catalogError: '',
+      providerSetupError: '',
+      desktopProvidersAway: false,
+      catalogLoaded: false,
+      startupCatalogSettled: false,
+      liveCatalogSettled: false,
+      catalogRefreshing: false,
+    },
+  };
+  return catalogStore;
+}
+
+const catalogSnapshot = () => currentCatalogStore().state;
+
+function subscribeCatalog(listener: () => void): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+    // Read by no one, it is let go: the next reader starts again from the cached catalog.
+    if (catalogListeners.size === 0) catalogStore = null;
+  };
+}
+
+/** Changes `target`'s state; a store a newer connection replaced takes nothing. */
+function updateCatalog(target: CatalogStore, change: (state: CatalogState) => Partial<CatalogState>): void {
+  if (catalogStore !== target) return;
+  target.state = { ...target.state, ...change(target.state) };
+  for (const listener of [...catalogListeners]) listener();
+}
+
+function setCatalogModels(next: DesktopModelOption[] | ((current: DesktopModelOption[]) => DesktopModelOption[])) {
+  updateCatalog(currentCatalogStore(), (state) => ({
+    models: typeof next === 'function' ? next(state.models) : next,
+  }));
+}
+
+function setCatalogProviderSetup(next: unknown | ((current: unknown) => unknown)) {
+  updateCatalog(currentCatalogStore(), (state) => ({
+    providerSetup: typeof next === 'function' ? (next as (current: unknown) => unknown)(state.providerSetup) : next,
+  }));
+}
+
+/** Takes the answer of a setup read into `target` as soon as it lands, unless a read followed after it has already
+ *  answered or `isCurrent` no longer holds. */
+function followSetupRead(target: CatalogStore, read: Promise<unknown>, isCurrent: () => boolean): Promise<void> {
+  const sequence = ++target.setupReads;
+  const current = () => isCurrent() && sequence > target.setupTaken;
+  return read.then(
+    (setup) => {
+      if (!current()) return;
+      target.setupTaken = sequence;
+      updateCatalog(target, () => ({ providerSetup: setup, providerSetupError: '' }));
+    },
+    (reason) => {
+      if (!current()) return;
+      target.setupTaken = sequence;
+      console.warn('[model-catalog] provider setup refresh failed', reason);
+      updateCatalog(target, () => ({
+        providerSetupError: 'unavailable',
+        desktopProvidersAway: isDesktopProvidersUnavailableError(reason),
+      }));
     }
-    const request = (async () => {
-      setCatalogRefreshing(true);
-      setCatalogError('');
-      setProviderSetupError('');
-      setDesktopProvidersAway(false);
-      const shared = requestModelCatalog(api);
-      let fullApplied = false;
-      const setupRequest = shared.setup
-        .then((setup) => {
-          if (shared.isCurrent()) setProviderSetup(setup);
-        })
-        .catch((reason) => {
-          if (!shared.isCurrent()) return;
-          console.warn('[model-catalog] provider setup refresh failed', reason);
-          setProviderSetupError('unavailable');
-          setDesktopProvidersAway(isDesktopProvidersUnavailableError(reason));
-        });
-      const fullRequest = shared.full
-        .then((full) => {
-          if (!shared.isCurrent() || !Array.isArray(full)) return;
-          fullApplied = true;
-          // An empty answer is a retryable boot miss: keep the list on screen
-          // until the retry brings a real one.
-          setModels((current) => (full.length === 0 && current.length > 0 ? current : full));
-          setCatalogError('');
-        })
-        .catch((reason) => {
-          if (!shared.isCurrent()) return;
-          // The quick or persisted catalog stays usable. A background refresh
-          // failure must not become a boot-time error surface.
-          console.warn('[model-catalog] full catalog refresh failed', reason);
-        })
-        .finally(() => {
-          if (!shared.isCurrent()) return;
-          setCatalogRefreshing(false);
-          setStartupCatalogSettled(true);
-        });
-      try {
-        const quick = await shared.quick;
-        // A reused shared request may already have resolved both answers.
-        // Its thin quick rows must not overwrite the full catalog above.
-        if (shared.isCurrent() && !fullApplied && Array.isArray(quick) && quick.length > 0) {
-          setModels((current) => {
-            const merged = new Map(current.map((option) => [`${option.provider}:${option.model}`, option]));
-            for (const option of quick) {
-              merged.set(`${option.provider}:${option.model}`, option);
-            }
-            return [...merged.values()];
-          });
-        }
-      } catch (reason) {
+  );
+}
+
+/** Provider setup, read once per catalog store when its first reader mounts, as the boot always did: the picker's
+ *  first open filters with it. A catalog read carries its own setup read. */
+function loadProviderSetup(): void {
+  const target = currentCatalogStore();
+  const api = window.mixdogDesktop;
+  if (target.setupRequested || !api) return;
+  target.setupRequested = true;
+  void followSetupRead(target, readProviderSetup(api), providerSetupStillCurrent());
+}
+
+function loadCatalog(force = false): Promise<void> {
+  const target = currentCatalogStore();
+  if (!force && target.inFlight) return target.inFlight;
+  if (!target.requested) {
+    target.requested = true;
+    // Seeded from the cached catalog, which the read below then replaces.
+    const cached = readCachedModelCatalog();
+    if (cached.models.length > 0) {
+      updateCatalog(target, () => ({ models: cached.models, catalogLoaded: true, startupCatalogSettled: true }));
+    }
+  }
+  const api = window.mixdogDesktop;
+  if (!api?.listProviderModels) {
+    updateCatalog(target, () => ({ catalogLoaded: true, startupCatalogSettled: true, liveCatalogSettled: true }));
+    return Promise.resolve();
+  }
+  const update = (change: (state: CatalogState) => Partial<CatalogState>) => updateCatalog(target, change);
+  const request = (async () => {
+    update(() => ({
+      catalogRefreshing: true,
+      catalogError: '',
+      providerSetupError: '',
+      desktopProvidersAway: false,
+    }));
+    const shared = requestModelCatalog(api);
+    let fullApplied = false;
+    target.setupRequested = true;
+    const setupRequest = followSetupRead(target, shared.setup, shared.isCurrent);
+    const fullRequest = shared.full
+      .then((full) => {
+        if (!shared.isCurrent() || !Array.isArray(full)) return;
+        fullApplied = true;
+        // An empty answer is a retryable boot miss: keep the list on screen
+        // until the retry brings a real one.
+        update((state) => ({
+          models: full.length === 0 && state.models.length > 0 ? state.models : full,
+          catalogError: '',
+        }));
+      })
+      .catch((reason) => {
         if (!shared.isCurrent()) return;
-        console.warn('[model-catalog] quick catalog refresh failed', reason);
-        setCatalogError(reason instanceof Error ? reason.message : String(reason || t('Model catalog failed.')));
-      } finally {
-        if (shared.isCurrent()) {
-          setCatalogLoaded(true);
-        }
+        // The quick or persisted catalog stays usable. A background refresh
+        // failure must not become a boot-time error surface.
+        console.warn('[model-catalog] full catalog refresh failed', reason);
+      })
+      .finally(() => {
+        if (!shared.isCurrent()) return;
+        update(() => ({ catalogRefreshing: false, startupCatalogSettled: true, liveCatalogSettled: true }));
+      });
+    try {
+      const quick = await shared.quick;
+      // A reused shared request may already have resolved both answers.
+      // Its thin quick rows must not overwrite the full catalog above.
+      if (shared.isCurrent() && !fullApplied && Array.isArray(quick) && quick.length > 0) {
+        update((state) => {
+          const merged = new Map(state.models.map((option) => [`${option.provider}:${option.model}`, option]));
+          for (const option of quick) {
+            merged.set(`${option.provider}:${option.model}`, option);
+          }
+          return { models: [...merged.values()] };
+        });
       }
-      void Promise.allSettled([fullRequest, setupRequest]);
-    })().finally(() => {
-      if (catalogInFlight.current === request) catalogInFlight.current = null;
-    });
-    catalogInFlight.current = request;
-    return request;
-  }, []);
+    } catch (reason) {
+      if (!shared.isCurrent()) return;
+      console.warn('[model-catalog] quick catalog refresh failed', reason);
+      update(() => ({
+        catalogError: reason instanceof Error ? reason.message : String(reason || t('Model catalog failed.')),
+      }));
+    } finally {
+      if (shared.isCurrent()) update(() => ({ catalogLoaded: true }));
+    }
+    void Promise.allSettled([fullRequest, setupRequest]);
+  })().finally(() => {
+    if (target.inFlight === request) target.inFlight = null;
+  });
+  target.inFlight = request;
+  return request;
+}
+
+/** The provider model catalog and setup a route control shows: the window's one catalog. Setup is read when the first
+ *  reader mounts. A reader with `load` set (the model picker, a route the cached catalog cannot name) reads the catalog
+ *  at once; every mounted reader — the route it shows comes from the catalog — has it read again every day and whenever
+ *  the shared request is invalidated. */
+export function useProviderModelCatalog({ load = true }: { load?: boolean } = {}) {
+  const state = useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot);
 
   useEffect(() => {
     let cancelled = false;
     let refreshTimer: number | null = null;
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (delay: number) => {
       if (cancelled) return;
       refreshTimer = window.setTimeout(async () => {
         await loadCatalog();
-        scheduleRefresh();
-      }, SHARED_MODEL_CATALOG_MAX_AGE_MS);
+        scheduleRefresh(SHARED_MODEL_CATALOG_MAX_AGE_MS);
+      }, delay);
     };
-    void loadCatalog().then(scheduleRefresh);
+    let cancelStartup = () => {};
+    if (load) {
+      void loadCatalog().then(() => scheduleRefresh(SHARED_MODEL_CATALOG_MAX_AGE_MS));
+    } else {
+      loadProviderSetup();
+      // A reader of the cached route reads again when the cached catalog comes of age, never before the restored
+      // conversation is shown.
+      cancelStartup = afterStartupReads(() =>
+        scheduleRefresh(Math.max(0, cachedModelCatalogUpdatedAt() + SHARED_MODEL_CATALOG_MAX_AGE_MS - Date.now()))
+      );
+    }
     return () => {
       cancelled = true;
+      cancelStartup();
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     };
-    // One boot request and one 24h timer per mounted control (loadCatalog is
-    // stable). The module-level request and daemon catalog epoch deduplicate
-    // panes and sessions.
-  }, [loadCatalog]);
+    // One request and one 24h timer per reader. The module-level
+    // request and daemon catalog epoch deduplicate panes and sessions.
+  }, [load]);
 
-  useEffect(
-    () =>
-      subscribeModelCatalogInvalidation(() => {
-        void loadCatalog(true);
-      }),
-    [loadCatalog]
-  );
+  useEffect(() => subscribeModelCatalogInvalidation(() => void loadCatalog(true)), []);
 
   useEffect(() => {
     const store = windowSectionStore();
@@ -151,18 +280,19 @@ export function useProviderModelCatalog() {
     return store.subscribe('toolModules', follow);
   }, []);
 
-  useDesktopProvidersRetry(desktopProvidersAway, invalidateSharedModelCatalogRequest);
+  useDesktopProvidersRetry(state.desktopProvidersAway, invalidateSharedModelCatalogRequest);
 
   return {
-    models,
-    setModels,
-    providerSetup,
-    setProviderSetup,
-    catalogError,
-    providerSetupError,
-    catalogLoaded,
-    startupCatalogSettled,
-    catalogRefreshing,
+    models: state.models,
+    setModels: setCatalogModels,
+    providerSetup: state.providerSetup,
+    setProviderSetup: setCatalogProviderSetup,
+    catalogError: state.catalogError,
+    providerSetupError: state.providerSetupError,
+    catalogLoaded: state.catalogLoaded,
+    startupCatalogSettled: state.startupCatalogSettled,
+    liveCatalogSettled: state.liveCatalogSettled,
+    catalogRefreshing: state.catalogRefreshing,
     loadCatalog,
   };
 }

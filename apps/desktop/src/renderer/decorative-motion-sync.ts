@@ -3,6 +3,7 @@
 const DECORATIVE_LOOPS = new Set([
   'live-activity-arc-flow',
   'live-activity-logo-spin',
+  'live-activity-persistent-trace',
   'text-shimmer-window',
   'text-shimmer-window-copy',
 ]);

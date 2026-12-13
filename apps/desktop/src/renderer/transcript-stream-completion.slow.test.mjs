@@ -1,16 +1,19 @@
-// @test-exclusive: the rest must show within 50 ms of completion.
+// @test-exclusive: the rest must show within its 250 ms bound of completion, frame by frame.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { VIRTUAL_CLOCK } from './test-support/virtual-clock.mjs';
 import { createBurstyStream } from './test-support/bursty-stream.mjs';
+import { REVEAL_END_MS } from './use-transcript-text-reveal.ts';
 import { completionFlashes, revealSteps, STREAM_FRAME_PROBE } from './test-support/stream-frames.mjs';
 
 const STREAM_SEED = 7;
 const FADE_MS = 150;
+/** A frame of the page's virtual clock (test-support/virtual-clock.mjs). */
+const FRAME_MS = 1000 / 60;
 
 const HARNESS = `
   import { useRef } from 'react';
@@ -221,7 +224,7 @@ function shownAt(frames, from, painted) {
   return frames.find((frame) => frame.t >= from && frame.painted >= painted)?.t;
 }
 
-test('a reply completing mid-reveal shows its rest at once, fading in, and settles at full ink with no visible change', async (t) => {
+test('a reply completing mid-reveal reveals its rest over frames, fading in, and settles at full ink with no visible change', async (t) => {
   const stream = createBurstyStream({ seed: STREAM_SEED });
   const assets = await buildAssets();
   const browser = await launchPuppeteerBrowser(puppeteer, {
@@ -233,10 +236,13 @@ test('a reply completing mid-reveal shows its rest at once, fading in, and settl
   const { frames, completedAt } = ended;
 
   const before = frames.filter((frame) => frame.t < completedAt && frame.painted !== undefined).at(-1);
+  // All the reply paints: the most any frame after the completion painted, whether or not the row had settled by then.
+  const shownWhole = Math.max(...frames.filter((frame) => frame.t >= completedAt).map((frame) => frame.painted ?? 0));
+  const wholeAt = shownAt(frames, completedAt, shownWhole);
   // Read as it settles: parking later takes the far blocks out of the DOM.
   const settledFrame = frames.find((frame) => frame.t >= completedAt && frame.settled);
   assert.ok(settledFrame, 'the reply settled');
-  const shownWhole = settledFrame.painted;
+  assert.equal(settledFrame.painted, shownWhole, 'settled, it paints all of the reply');
   const backlog = shownWhole - before.painted;
   assert.ok(backlog >= 100, `the item completed with text still to show (${backlog})`);
   t.diagnostic(`backlog at completion: ${backlog} painted characters`);
@@ -258,17 +264,30 @@ test('a reply completing mid-reveal shows its rest at once, fading in, and settl
     assert.deepEqual(early, []);
   });
 
-  await t.test('the rest shows at once on completion and fades in from then', () => {
-    const steps = revealSteps(frames, completedAt).filter((step) => step.t <= settledFrame.t);
+  await t.test('the rest reveals on the frames after completion, within its bound, fading in from then', () => {
+    const steps = revealSteps(frames, completedAt).filter((step) => step.t <= wholeAt);
     t.diagnostic(
       `after completion: ${steps.map((step) => `+${step.chars}@${Math.round(step.t - completedAt)}`).join(' ')}`
     );
-    assert.equal(steps.length, 1, 'in one step');
-    assert.equal(steps[0].chars, backlog, 'all of the rest');
-    assert.ok(steps[0].t - completedAt <= 50, `at completion (${Math.round(steps[0].t - completedAt)} ms)`);
+    assert.ok(steps.length >= 5, `over frames (${steps.length} steps)`);
+    assert.equal(
+      steps.reduce((sum, step) => sum + step.chars, 0),
+      backlog,
+      'all of the rest'
+    );
+    assert.ok(
+      Math.max(...steps.map((step) => step.chars)) < backlog / 3,
+      `no step takes most of it (${steps.map((step) => step.chars)})`
+    );
+    // The first step lands on the frames right after the completion is committed and painted; the last, on the first
+    // frame at or after REVEAL_END_MS from the completion.
+    const startedAfter = steps[0].t - completedAt;
+    assert.ok(startedAfter <= 2 * FRAME_MS, `revealing from the completion's next frames (${Math.round(startedAfter)} ms)`);
+    const took = wholeAt - completedAt;
+    assert.ok(took <= REVEAL_END_MS + FRAME_MS, `all of it within REVEAL_END_MS of the completion (${Math.round(took)} ms)`);
     const settledAfter = settledFrame.t - completedAt;
     assert.ok(
-      settledAfter >= FADE_MS - 50 && settledAfter <= FADE_MS + 200,
+      settledAfter >= took + FADE_MS - 50 && settledAfter <= took + FADE_MS + 200,
       `live while its last fade runs (${Math.round(settledAfter)} ms)`
     );
   });

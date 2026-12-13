@@ -602,12 +602,12 @@ test('a thread no listener is interested in is not projected, on its own changes
     ['t1', 't1', 't2', 't2']
   );
   assert.equal(frames[3].snapshot, frames[2].snapshot, 'the frame after it holds nothing new');
-  assert.deepEqual(frames[2].snapshot.streamingPartial, {
-    id: 'a1',
-    from: 0,
-    text: 'hi',
-    tail: { id: 'a1', kind: 'assistant', streaming: true },
-  });
+  const { tail, ...partial } = frames[2].snapshot.streamingPartial;
+  const { textEpoch, ...identity } = tail;
+  assert.deepEqual(partial, { id: 'a1', from: 0, text: 'hi' });
+  assert.deepEqual(identity, { id: 'a1', kind: 'assistant', streaming: true });
+  // Its live text's word, new for each live text begun (renderer reveal: a rewrite from growth).
+  assert.equal(typeof textEpoch, 'number');
 });
 
 test("the host's shell jobs and the remote session republish the threads shown; one no longer followed is let go", () => {

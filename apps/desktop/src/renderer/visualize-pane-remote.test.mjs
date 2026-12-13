@@ -52,6 +52,10 @@ window.mixdogDesktop = {
 const { VisualizePane } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
 const { BLOCKED_NETWORK_CSP } = await import('../shared/visualize-network-policy.ts');
+const { notifyMediaSessionChanged, readRemoteVisualizePane } = await import('./remote-file-preview.ts');
+const { REMOTE_CONNECTION_READY_EVENT, remoteConnectionInterruptedError, setRemoteConnectionState } = await import(
+  './remote-connection-state.ts'
+);
 
 const putTab = (tab) =>
   applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab], active: tab.id } });
@@ -324,6 +328,620 @@ test('a reload that fails (a relay reconnect mid-read) keeps the shown page', as
   }
 });
 
+/** A video pane whose loads `next()` answers, counting loads and revoked blob URLs. */
+async function mountVideo(id, next) {
+  const original = remote.source;
+  const revoked = [];
+  const revoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  let loads = 0;
+  remote.source = (...args) => {
+    loads += 1;
+    return next(loads, ...args);
+  };
+  putTab({ id, label: 'v.mp4', revision: 0, panes: [{ kind: 'video', label: 'v.mp4', target: 'v.mp4', url: '' }] });
+  const root = await mount();
+  return {
+    revoked,
+    loads: () => loads,
+    video: () => document.querySelector('.visualize-pane-content video'),
+    retry: () => [...document.querySelectorAll('.visualize-pane-content button')].find((b) => b.textContent === 'Retry'),
+    /** Unmounts without waiting for what is queued: called inside an `act`. */
+    unmount: () => root.unmount(),
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      remote.source = original;
+      URL.revokeObjectURL = revoke;
+    },
+  };
+}
+
+test('a new media session leaves a playing blob video alone: its bytes are local, nothing is read again', async () => {
+  const pane = await mountVideo('v1', () => Promise.resolve({ kind: 'video', url: 'blob:test/video-1' }));
+  try {
+    assert.equal(pane.video().getAttribute('src'), 'blob:test/video-1');
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    assert.equal(pane.loads(), 1, 'no second whole-file read');
+    assert.deepEqual(pane.revoked, [], 'the playing blob is not revoked');
+    assert.equal(pane.video().getAttribute('src'), 'blob:test/video-1');
+  } finally {
+    await pane.cleanup();
+  }
+  assert.deepEqual(pane.revoked, ['blob:test/video-1'], 'the blob goes with its pane');
+});
+
+test('a streamed video resolves again on a new media session and plays the old URL until the new one is ready', async () => {
+  let answer;
+  const pane = await mountVideo('v2', (n) =>
+    n === 1
+      ? Promise.resolve({ kind: 'video', url: 'https://relay.test/media/a?sid=1' })
+      : new Promise((resolve) => {
+          answer = resolve;
+        })
+  );
+  try {
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    assert.equal(pane.loads(), 2);
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/a?sid=1', 'kept while the new URL resolves');
+    await act(async () => answer({ kind: 'video', url: 'https://relay.test/media/b?sid=2' }));
+    await settle();
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/b?sid=2');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a reload that fails keeps the video playing and offers a retry that reads it again', async () => {
+  const pane = await mountVideo('v3', (n) =>
+    n === 1
+      ? Promise.resolve({ kind: 'video', url: 'https://relay.test/media/a?sid=1' })
+      : n === 2
+        ? Promise.reject(new Error('The connection to the PC was lost.'))
+        : Promise.resolve({ kind: 'video', url: 'https://relay.test/media/c?sid=3' })
+  );
+  try {
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/a?sid=1');
+    assert.ok(pane.retry(), 'the failure is shown with a retry');
+    await click(pane.retry());
+    await settle();
+    assert.equal(pane.loads(), 3);
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/c?sid=3');
+    assert.equal(pane.retry(), undefined);
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('an entered video pane whose read fails says so with a retry, never a pane left waiting', async () => {
+  const pane = await mountVideo('v4', (n) =>
+    n === 1
+      ? Promise.reject(new Error('The connection to the PC was lost.'))
+      : Promise.resolve({ kind: 'video', url: 'blob:test/video-4' })
+  );
+  try {
+    assert.equal(pane.video(), null);
+    assert.ok(pane.retry(), 'the failed read offers a retry');
+    await click(pane.retry());
+    await settle();
+    assert.equal(pane.loads(), 2);
+    assert.equal(pane.video().getAttribute('src'), 'blob:test/video-4');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a media pane read whole shows its bytes and stops when cancelled; a retry reads it again', async () => {
+  let download;
+  const pane = await mountVideo('v-dl', (n, _session, _tab, _index, options) => {
+    if (n > 1) return Promise.resolve({ kind: 'video', url: 'blob:test/video-dl' });
+    download = options;
+    return new Promise((_resolve, reject) =>
+      options.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))
+    );
+  });
+  try {
+    await act(async () => download.onProgress(3 * 1024 * 1024, 12 * 1024 * 1024));
+    const content = () => document.querySelector('.visualize-pane-content');
+    assert.equal(content().querySelector('[role="status"]').textContent, 'Downloading 3.0 MB / 12.0 MB');
+    assert.equal(
+      content().querySelector('[role="progressbar"]').getAttribute('aria-valuenow'),
+      String(3 * 1024 * 1024)
+    );
+    const cancel = [...content().querySelectorAll('button')].find((button) => button.textContent === 'Cancel');
+    await click(cancel);
+    await settle();
+    assert.equal(download.signal.aborted, true, 'the read is stopped');
+    assert.match(content().textContent, /Cancelled/);
+    await click(pane.retry());
+    await settle();
+    assert.equal(pane.loads(), 2);
+    assert.equal(pane.video().getAttribute('src'), 'blob:test/video-dl');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('Cancel and Retry in a split of three previews read whole act on their pane only: the split stays', async () => {
+  const original = remote.source;
+  const reads = new Map();
+  remote.source = (_session, _tab, index, options) => {
+    reads.set(index, options);
+    return new Promise((_resolve, reject) =>
+      options.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))
+    );
+  };
+  putTab({
+    id: 'split-dl',
+    label: 'shots',
+    revision: 0,
+    panes: [0, 1, 2].map((i) => ({ kind: 'image', label: `shot-${i}.png`, target: `shot-${i}.png`, url: '' })),
+  });
+  const root = await mount();
+  try {
+    await act(async () => {
+      for (const options of reads.values()) options.onProgress(1024 * 1024, 4 * 1024 * 1024);
+    });
+    const cell = () => document.querySelector('[data-visualize-pane="1"]');
+    const button = (label) => [...cell().querySelectorAll('button')].find((b) => b.textContent === label);
+    const solo = () => document.querySelector('.visualize-pane-cell.is-solo');
+    const firstRead = reads.get(1);
+    await click(button('Cancel'));
+    await settle();
+    assert.equal(firstRead.signal.aborted, true, 'Cancel stops its read');
+    assert.equal(solo(), null, 'Cancel leaves the split');
+    await click(button('Retry'));
+    await settle();
+    assert.notEqual(reads.get(1), firstRead, 'Retry reads it again');
+    assert.equal(solo(), null, 'Retry leaves the split');
+    assert.equal(document.querySelectorAll('.visualize-pane-cell').length, 3);
+  } finally {
+    await act(async () => root.unmount());
+    remote.source = original;
+  }
+});
+
+/** Plays `video` as the browser would (jsdom plays nothing): `at(time)` plays to `time`, `load()` starts its source over at 0,
+ *  `ready()` is its metadata, `fail(code)` its error. */
+function playback(video) {
+  const state = { plays: 0 };
+  const set = (name, value) => Object.defineProperty(video, name, { value, writable: true, configurable: true });
+  const emit = (type) => video.dispatchEvent(new window.Event(type));
+  for (const [name, value] of [
+    ['currentTime', 0],
+    ['readyState', 0],
+    ['duration', Number.NaN],
+    ['paused', true],
+    ['error', null],
+  ]) {
+    set(name, value);
+  }
+  video.play = () => {
+    state.plays += 1;
+    video.paused = false;
+    emit('play');
+    return Promise.resolve();
+  };
+  return Object.assign(state, {
+    ready: () => {
+      video.readyState = 1;
+      video.duration = 120;
+      emit('loadedmetadata');
+    },
+    at: (time) => {
+      video.currentTime = time;
+      emit('timeupdate');
+    },
+    load: () => {
+      video.readyState = 0;
+      video.currentTime = 0;
+      video.paused = true;
+      emit('emptied');
+    },
+    fail: (code) => {
+      video.error = { code };
+      emit('error');
+    },
+  });
+}
+
+test('a playing streamed video goes on from its position on the URL of a new media session', async () => {
+  const pane = await mountVideo('v5', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/v5?sid=${n}` })
+  );
+  try {
+    const video = pane.video();
+    const player = playback(video);
+    player.ready();
+    await act(async () => video.play());
+    player.at(42);
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    assert.equal(pane.video(), video, 'the same element');
+    assert.equal(video.getAttribute('src'), 'https://relay.test/media/v5?sid=2');
+    player.load();
+    player.ready();
+    assert.equal(video.currentTime, 42, 'not 0 s');
+    assert.equal(video.paused, false, 'still playing');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a video whose stream is refused (its lease ended) is resolved again and goes on where it was', async () => {
+  const pane = await mountVideo('v6', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/lease-${n}?sid=1` })
+  );
+  try {
+    const video = pane.video();
+    const player = playback(video);
+    player.ready();
+    await act(async () => video.play());
+    player.at(9);
+    await act(async () => player.fail(4));
+    await settle();
+    assert.equal(pane.loads(), 2, 'the pane read its URL again');
+    assert.equal(video.getAttribute('src'), 'https://relay.test/media/lease-2?sid=1');
+    player.load();
+    player.ready();
+    assert.equal(video.currentTime, 9);
+    assert.equal(pane.retry(), undefined, 'nothing for the user to do');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+/** The connection drops as the phone sees it: no longer connected. */
+const disconnect = () => setRemoteConnectionState('reconnecting');
+/** The connection comes back as the phone sees it: a new media session, then the synced connection, said connected before ready. */
+const reconnect = () =>
+  act(async () => {
+    notifyMediaSessionChanged();
+    setRemoteConnectionState('connected');
+    window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
+  });
+const forgetConnection = () => {
+  delete document.documentElement.dataset.mixdogRemoteConnection;
+};
+
+test('an entered video pane whose read the lost connection cut off loads by itself once the connection is back', async () => {
+  disconnect();
+  const pane = await mountVideo('v7', (n) =>
+    n === 1
+      ? Promise.reject(remoteConnectionInterruptedError())
+      : Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v7?sid=2' })
+  );
+  try {
+    assert.equal(pane.retry(), undefined, 'a lost connection is no failure of the pane');
+    assert.match(document.querySelector('.visualize-pane-content').textContent, /Loading/);
+    assert.equal(pane.loads(), 1, 'nothing is read again while the connection is away');
+    await reconnect();
+    await settle();
+    assert.equal(pane.loads(), 2, 'the first read is made again');
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/v7?sid=2');
+  } finally {
+    await pane.cleanup();
+    forgetConnection();
+  }
+});
+
+test('a video read whole that the lost connection cut off goes on from its bytes so far once the connection is back', async () => {
+  const MiB = 1024 * 1024;
+  const SIZE = 4 * MiB + 5;
+  const asked = [];
+  let cut = true;
+  const call = async (method, params) => {
+    if (method === 'visualizePaneFile') return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
+    const [, , , offset, length] = params;
+    asked.push(offset);
+    if (cut && offset >= 2 * MiB) throw remoteConnectionInterruptedError();
+    const bytes = Math.max(0, Math.min(length, SIZE - offset));
+    return {
+      data: Buffer.alloc(bytes, 7).toString('base64'),
+      mime: 'video/mp4',
+      offset,
+      size: SIZE,
+      mtimeMs: 1,
+      version: 'v1',
+    };
+  };
+  const seen = [];
+  disconnect();
+  const pane = await mountVideo('v7r', (_n, session, tab, index, options) =>
+    readRemoteVisualizePane(call, session, tab, index, undefined, undefined, {
+      ...options,
+      onProgress: (received, total) => {
+        seen.push(received);
+        options.onProgress(received, total);
+      },
+    })
+  );
+  try {
+    await settle();
+    const status = () => document.querySelector('.visualize-pane-content [role="status"]')?.textContent;
+    assert.equal(status(), 'Downloading 2.0 MB / 4.0 MB', 'the bytes so far stay shown while the connection is away');
+    assert.equal(pane.retry(), undefined);
+    cut = false;
+    asked.length = 0;
+    await reconnect();
+    await settle();
+    assert.equal(pane.loads(), 2);
+    assert.deepEqual(asked, [2 * MiB, 3 * MiB, 4 * MiB], 'only the ranges not yet read are asked for, from the first missing');
+    assert.ok(
+      seen.every((received, index) => index === 0 || received > seen[index - 1]),
+      'progress never goes back'
+    );
+    assert.equal(pane.video().getAttribute('src'), 'blob:test/pane');
+  } finally {
+    await pane.cleanup();
+    forgetConnection();
+  }
+});
+
+test('closing a video pane whose read the lost connection cut off lets its kept bytes go', async () => {
+  const MiB = 1024 * 1024;
+  const SIZE = 4 * MiB + 5;
+  const asked = [];
+  let cut = true;
+  const call = async (method, params) => {
+    if (method === 'visualizePaneFile') return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
+    const [, , , offset, length] = params;
+    asked.push(offset);
+    if (cut && offset >= 2 * MiB) throw remoteConnectionInterruptedError();
+    const bytes = Math.max(0, Math.min(length, SIZE - offset));
+    return {
+      data: Buffer.alloc(bytes, 7).toString('base64'),
+      mime: 'video/mp4',
+      offset,
+      size: SIZE,
+      mtimeMs: 1,
+      version: 'v1',
+    };
+  };
+  let token;
+  disconnect();
+  const pane = await mountVideo('v7k', (_n, session, tab, index, options) => {
+    token = options.resume;
+    return readRemoteVisualizePane(call, session, tab, index, undefined, undefined, options);
+  });
+  await settle();
+  await pane.cleanup();
+  forgetConnection();
+  cut = false;
+  asked.length = 0;
+  const whole = await readRemoteVisualizePane(call, 's1', 'v7k', 0, undefined, undefined, { resume: token });
+  URL.revokeObjectURL(whole.url);
+  assert.equal(asked[0], 0, 'nothing is held for a pane that is gone');
+});
+
+test('a download that started over because the file changed says so', async () => {
+  const pane = await mountVideo('v7c', (_n, _session, _tab, _index, options) => {
+    options.onProgress(3 * 1024 * 1024, 8 * 1024 * 1024);
+    options.onRestart();
+    options.onProgress(1024 * 1024, 9 * 1024 * 1024);
+    return new Promise(() => {});
+  });
+  try {
+    const content = document.querySelector('.visualize-pane-content');
+    assert.equal(content.querySelector('[role="status"]').textContent, 'Downloading 1.0 MB / 9.0 MB');
+    assert.match(content.textContent, /The file changed, so the download started over\./);
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a read whose interruption surfaces after the new connection was already ready loads again at once', async () => {
+  disconnect();
+  let cutOff;
+  const pane = await mountVideo('v7b', (n) =>
+    n === 1
+      ? new Promise((_resolve, reject) => {
+          cutOff = () => reject(remoteConnectionInterruptedError());
+        })
+      : Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v7b?sid=2' })
+  );
+  try {
+    // The replacement connection syncs first; the read reports its interruption only after its queued parts gave up.
+    await reconnect();
+    await settle();
+    assert.equal(pane.loads(), 1);
+    await act(async () => cutOff());
+    await settle();
+    assert.equal(pane.loads(), 2, 'the read is made again without another connection cycle');
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/v7b?sid=2');
+  } finally {
+    await pane.cleanup();
+    forgetConnection();
+  }
+});
+
+test('an entered video pane whose read failed with no message offers a retry', async () => {
+  const pane = await mountVideo('v8', () => Promise.reject(new Error('')));
+  try {
+    assert.ok(pane.retry(), 'the failure offers a retry, not a pane left loading');
+    await reconnect();
+    await settle();
+    assert.equal(pane.loads(), 1, 'a real failure is not read again on its own');
+  } finally {
+    await pane.cleanup();
+    forgetConnection();
+  }
+});
+
+test('a playing video whose reload failed goes on where it was in the player the failure shows', async () => {
+  const pane = await mountVideo('v9', (n) =>
+    n === 1
+      ? Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v9?sid=1' })
+      : Promise.reject(new Error('The connection to the PC was lost.'))
+  );
+  try {
+    const video = pane.video();
+    const player = playback(video);
+    player.ready();
+    await act(async () => video.play());
+    player.at(42);
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    assert.ok(pane.retry(), 'the failed reload is shown');
+    const shown = pane.video();
+    assert.equal(shown.getAttribute('src'), 'https://relay.test/media/v9?sid=1');
+    const again = playback(shown);
+    again.ready();
+    assert.equal(shown.currentTime, 42, 'not 0 s');
+    assert.equal(shown.paused, false, 'still playing');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a renewal that resolves the same URL leaves a retry, not a dead player', async () => {
+  const pane = await mountVideo('v10', () => Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v10?sid=1' }));
+  try {
+    const player = playback(pane.video());
+    player.ready();
+    await act(async () => player.fail(4));
+    await settle();
+    assert.equal(pane.loads(), 2, 'the URL was resolved again');
+    assert.ok(pane.retry(), 'the unchanged URL is the item failing');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a renewed URL that fails before it plays leaves a retry', async () => {
+  const pane = await mountVideo('v11', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/v11-${n}?sid=1` })
+  );
+  try {
+    const video = pane.video();
+    const player = playback(video);
+    player.ready();
+    await act(async () => player.fail(4));
+    await settle();
+    assert.equal(video.getAttribute('src'), 'https://relay.test/media/v11-2?sid=1');
+    assert.equal(pane.retry(), undefined);
+    player.load();
+    await act(async () => player.fail(4));
+    await settle();
+    assert.ok(pane.retry(), 'the replacement failing too is shown');
+    await click(pane.retry());
+    await settle();
+    assert.equal(pane.loads(), 3);
+    assert.equal(pane.retry(), undefined);
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a video that never plays is renewed once: the player the failure is shown around renews nothing more', async () => {
+  const pane = await mountVideo('v11b', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/v11b-${n}?sid=1` })
+  );
+  try {
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    assert.equal(pane.loads(), 2, 'the URL was resolved again, once');
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    assert.ok(pane.retry(), 'the renewed URL failing too is shown');
+    // The failure is shown around a new player, which loads the same broken resource and fails again.
+    for (let round = 0; round < 3; round += 1) {
+      await act(async () => playback(pane.video()).fail(4));
+      await settle();
+    }
+    assert.equal(pane.loads(), 2, 'no further renewal');
+    assert.ok(pane.retry(), 'the failure stays shown with its retry');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('Retry on a lasting media failure lets its next failure be renewed once more', async () => {
+  const pane = await mountVideo('v11e', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/v11e-${n}?sid=1` })
+  );
+  try {
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    assert.equal(pane.loads(), 2);
+    assert.ok(pane.retry());
+    await click(pane.retry());
+    await settle();
+    assert.equal(pane.loads(), 3, 'Retry read it again');
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    assert.equal(pane.loads(), 4, 'the failure after Retry is renewed');
+    await act(async () => playback(pane.video()).fail(4));
+    await settle();
+    assert.equal(pane.loads(), 4, 'once');
+    assert.ok(pane.retry());
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a video whose metadata reads but whose frames do not decode is renewed once, whatever URL or player it is on', async () => {
+  const pane = await mountVideo('v11d', (n) =>
+    Promise.resolve({ kind: 'video', url: `https://relay.test/media/v11d-${n}?sid=1` })
+  );
+  try {
+    for (let round = 0; round < 4; round += 1) {
+      const player = playback(pane.video());
+      player.ready();
+      await act(async () => player.fail(3));
+      await settle();
+    }
+    assert.equal(pane.loads(), 2, 'one renewal for the failure of the resource');
+    assert.ok(pane.retry(), 'then a lasting failure with its retry');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a URL resolved in a media session that changed while it was resolved is never shown: it is resolved again', async () => {
+  let answer;
+  const pane = await mountVideo('v11c', (n) =>
+    n === 1
+      ? new Promise((resolve) => {
+          answer = resolve;
+        })
+      : Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v11c?sid=2' })
+  );
+  try {
+    await act(async () => notifyMediaSessionChanged());
+    await settle();
+    await act(async () => answer({ kind: 'video', url: 'https://relay.test/media/v11c?sid=1' }));
+    await settle();
+    assert.equal(pane.loads(), 2, 'the stale result made the pane resolve again');
+    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/v11c?sid=2');
+  } finally {
+    await pane.cleanup();
+  }
+});
+
+test('a blob read whole that resolves as the pane leaves, before it is shown, is revoked', async () => {
+  let answer;
+  const pane = await mountVideo(
+    'v12',
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+  );
+  await act(async () => {
+    answer({ kind: 'video', url: 'blob:test/video-12' });
+    await new Promise((resolve) => setImmediate(resolve));
+    pane.unmount();
+  });
+  await pane.cleanup();
+  assert.deepEqual(pane.revoked, ['blob:test/video-12']);
+});
+
 test('a remote PDF pane shows page images; without them it falls back to the blob frame', async () => {
   putTab({
     id: 'r2',
@@ -416,6 +1034,57 @@ test('the remote header’s external open downloads the view; ⋯ offers PNG / P
         label
       );
     }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+/** The pane index a press of the remote header's Download / Share reads its file from. */
+async function downloadedPane() {
+  const original = remote.source;
+  const read = [];
+  remote.source = async (_session, _tab, index) => {
+    read.push(index);
+    throw new Error('stop after the read is asked for');
+  };
+  try {
+    await click(document.querySelector('.visualize-pane .dock-header-external'));
+    await settle();
+  } finally {
+    remote.source = original;
+  }
+  return read;
+}
+
+test('Download / Share on a split tab with one file enlarged downloads that file, not the first', async () => {
+  const b = { kind: 'html', label: 'b.html', target: 'b.html', url: '' };
+  putTab({ id: 'r4s', label: 'a.html, b.html', revision: 0, panes: [page, b] });
+  const root = await mount();
+  try {
+    assert.deepEqual(await downloadedPane(), [0], 'the split downloads the exported pane');
+    await click(document.querySelector('.visualize-view-pick[data-pane="1"]'));
+    assert.deepEqual(await downloadedPane(), [1], 'B alone is the file sent');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('Download / Share while comparing sends the enlarged kept version, not the live one', async () => {
+  const kept = { ...page, version: 1 };
+  putTab({
+    id: 'r4c',
+    label: 'a.html',
+    revision: 0,
+    compare: true,
+    version: 1,
+    versions: [{ n: 1, at: 1 }],
+    panes: [kept, page],
+  });
+  const root = await mount();
+  try {
+    assert.deepEqual(await downloadedPane(), [1], 'side by side, the live version is the one sent');
+    await click(document.querySelector('.visualize-view-pick[data-pane="0"]'));
+    assert.deepEqual(await downloadedPane(), [0], 'the kept version enlarged is the one sent');
   } finally {
     await act(async () => root.unmount());
   }

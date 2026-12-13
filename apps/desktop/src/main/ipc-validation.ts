@@ -1149,7 +1149,9 @@ function promptImagePart(part: Record<string, unknown>) {
     throw new TypeError('image type is unsupported.');
   }
   const data = requiredBase64Data(part.data, MAX_PROMPT_IMAGE_BASE64_LENGTH, 'image data is invalid.');
-  return { type: 'image' as const, data, mimeType };
+  // The id of the pasted entry this image is, which ties the entry's name to it; anything else is not an id and is left out.
+  const pasteId = Number.isSafeInteger(part.pasteId) && (part.pasteId as number) > 0 ? (part.pasteId as number) : undefined;
+  return { type: 'image' as const, data, mimeType, ...(pasteId === undefined ? {} : { pasteId }) };
 }
 
 function promptFilePart(part: Record<string, unknown>) {
@@ -1388,6 +1390,13 @@ function validateCapabilityArgs(
   validateCredentialCapabilityArgs(capability, args);
   validateTurnCapabilityArgs(capability, args);
   validateMediaBoardCapabilityArgs(capability, args);
+  // The core takes the field's lines as they are (any count or length), trimmed and without the blank ones.
+  if (
+    capability === 'setVoiceVocabulary' &&
+    (!Array.isArray(args[0]) || args[0].some((term) => typeof term !== 'string'))
+  ) {
+    throw new TypeError('vocabulary terms must be an array of strings.');
+  }
   if (capability === 'getProviderSetup' && args[0] !== undefined) {
     const options = optionalPlainRecord(args[0]);
     if (

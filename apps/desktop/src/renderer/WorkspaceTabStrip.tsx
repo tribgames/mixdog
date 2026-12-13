@@ -24,7 +24,7 @@ import { sessionAttentionOf, useSessionAttentionIndex } from './session-attentio
 import { SessionAttentionGlyph } from './session-status-mark';
 import { t } from './i18n';
 import { revealFileFromWindow } from './server-transfers';
-import { prefetchSurfaceForSelection } from './lazy-widgets';
+import { cancelEditorPanePrefetch, prefetchSurfaceForSelection } from './lazy-widgets';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { ProgressSpinner } from './ProgressSpinner';
@@ -95,10 +95,10 @@ function tabIsWorking(
   return tab.selection.kind === 'new' && active && activeBusy;
 }
 
-function prefetchTabSurface(tab: WorkspaceTab): void {
+function prefetchTabSurface(tab: WorkspaceTab, hover = false): void {
   // Shared with the phone tab overview, which warms the same chunks from
   // touch-down because it has no hover to warm them on.
-  prefetchSurfaceForSelection(tab.selection);
+  prefetchSurfaceForSelection(tab.selection, hover);
 }
 
 /** Tab-kind glyph for the phone title pill (the full strip keeps its inline
@@ -541,10 +541,10 @@ function workspaceTabNode(
             } as React.CSSProperties)
           : undefined
       }
-      onPointerEnter={() => prefetchTabSurface(tab)}
+      onPointerEnter={() => prefetchTabSurface(tab, true)}
       onFocusCapture={() => {
         if (closing) return;
-        prefetchTabSurface(tab);
+        prefetchTabSurface(tab, true);
         intent.handlers.onFocusCapture();
       }}
       onBlur={intent.handlers.onBlur}
@@ -553,7 +553,7 @@ function workspaceTabNode(
           event.preventDefault();
           return;
         }
-        prefetchTabSurface(tab);
+        prefetchTabSurface(tab, true);
         event.stopPropagation();
         startNativeDrag(event, 'tab', tab);
       }}
@@ -561,7 +561,10 @@ function workspaceTabNode(
       onPointerUpCapture={intent.handlers.onPointerUpCapture}
       onDragEnd={intent.handlers.onDragEnd}
       onPointerCancel={intent.handlers.onPointerCancel}
-      onPointerLeave={intent.handlers.onPointerLeave}
+      onPointerLeave={() => {
+        cancelEditorPanePrefetch();
+        intent.handlers.onPointerLeave();
+      }}
       onMouseDown={(event) => {
         if (closing || event.button !== 1) return;
         event.preventDefault();

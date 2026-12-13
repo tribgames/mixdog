@@ -32,8 +32,13 @@ interface SessionLaneStore {
   start(source?: SessionLaneSource | undefined): () => void;
   /** Test/manual injection of one lane frame. */
   apply(update: DesktopSessionStateUpdate): void;
-  /** Paint a stored tail only if a real lane has not already landed. */
-  seedPreview(sessionId: string, snapshot: NonNullable<DesktopSessionStateUpdate['snapshot']>): void;
+  /** Paint a stored tail only if a real lane has not already landed. A `warmup` seed (a session no pane is about to show)
+   *  may go like any lane no pane shows; any other waits for the next shown set. */
+  seedPreview(
+    sessionId: string,
+    snapshot: NonNullable<DesktopSessionStateUpdate['snapshot']>,
+    options?: { warmup?: boolean }
+  ): void;
   /** The first state of a session the caller's operation created (a new task, a fork), as that operation answered it. Only a
    *  creating operation seeds: a settings reply never does. A session whose stream already delivered a state, or ended as
    *  gone, is its stream's: the answer is not applied. */
@@ -621,10 +626,23 @@ export function createSessionLaneStore({
       if (oldest !== undefined) gone.delete(oldest);
     }
   };
+  /** Of a shown session whose kept window a newer read was not let replace (below): the newest generation seen. Until
+   *  the lane holds it, no frame makes the lane current. */
+  const newerSeen = new Map<string, number>();
+  const behindNewerSeen = (sessionId: string, revision: number | null): boolean => {
+    const seen = newerSeen.get(sessionId);
+    if (seen === undefined) return false;
+    if (revision !== null && revision >= seen) {
+      newerSeen.delete(sessionId);
+      return false;
+    }
+    return true;
+  };
   const dropLaneMetadata = (sessionId: string): void => {
     decorator.forget?.(sessionId);
     positions.delete(sessionId);
     notifiedAt.delete(sessionId);
+    newerSeen.delete(sessionId);
   };
   const pruneEnded = (): void => {
     for (const sessionId of [...ended]) {
@@ -735,7 +753,9 @@ export function createSessionLaneStore({
         if (notifiedAt.has(sessionId)) notifiedAt.set(sessionId, update.streamPosition);
         else movePosition(sessionId, update.streamPosition);
       }
-      if (shown.has(sessionId) && !live.has(sessionId)) setLive(new Set([...live, sessionId]));
+      if (shown.has(sessionId) && !live.has(sessionId) && !behindNewerSeen(sessionId, prior?.revision ?? null)) {
+        setLive(new Set([...live, sessionId]));
+      }
       return;
     }
     if (!update.snapshot && live.has(sessionId)) setLive(new Set([...live].filter((id) => id !== sessionId)));
@@ -772,6 +792,12 @@ export function createSessionLaneStore({
       (priorSnapshot as Record<string, unknown> | null)?.transcriptPositioned === true &&
       (update.snapshot as Record<string, unknown>).transcriptPositioned !== true
     ) {
+      // The newer generation it brings is remembered: the kept window is not current until the lane reaches it.
+      const seen = provenance.contentRevision;
+      const held = prior?.revision ?? null;
+      if (seen !== undefined && held !== null && seen > held) {
+        newerSeen.set(sessionId, Math.max(seen, newerSeen.get(sessionId) ?? 0));
+      }
       reportSessionReadFrame(update, 'rejected');
       return;
     }
@@ -793,6 +819,7 @@ export function createSessionLaneStore({
       seeded.delete(sessionId);
       positions.delete(sessionId);
       notifiedAt.delete(sessionId);
+      newerSeen.delete(sessionId);
       markGone(sessionId);
       if (!ended.has(sessionId)) {
         ended.add(sessionId);
@@ -918,7 +945,13 @@ export function createSessionLaneStore({
     snapshots.prune();
     const nextSnapshot = snapshots.get(sessionId)?.snapshot ?? null;
     syncApprovals(sessionId);
-    if (update.snapshot && !nextSnapshot?.transcriptPreview && shown.has(sessionId) && !live.has(sessionId)) {
+    if (
+      update.snapshot &&
+      !nextSnapshot?.transcriptPreview &&
+      shown.has(sessionId) &&
+      !live.has(sessionId) &&
+      !behindNewerSeen(sessionId, snapshots.get(sessionId)?.revision ?? null)
+    ) {
       setLive(new Set([...live, sessionId]));
     }
     reportSessionReadFrame({ ...update, snapshot: nextSnapshot }, 'applied', performance.now() - readFrameStartedAt);
@@ -953,7 +986,11 @@ export function createSessionLaneStore({
     });
   }
   const sweepHidden = (): void => {
-    snapshots.sweep((sessionId, snapshot) => keptOfHiddenLane(sessionId, snapshot));
+    // A lane swept while a pane held its tab is let go once no pane does.
+    snapshots.sweep(
+      (sessionId, snapshot) => keptOfHiddenLane(sessionId, snapshot),
+      (sessionId) => sessionHasTab(sessionId) === false
+    );
     pruneEnded();
     syncApprovals();
     if (budget) enforceRendererCacheBudget();
@@ -1051,9 +1088,9 @@ export function createSessionLaneStore({
       return halt;
     },
     apply,
-    seedPreview(sessionId, snapshot) {
+    seedPreview(sessionId, snapshot, options) {
       if (ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
-      seeded.add(sessionId);
+      if (!options?.warmup) seeded.add(sessionId);
       apply({ sessionId, snapshot: { ...snapshot, transcriptPreview: true }, frameSource: 'replay' });
     },
     seedCreatedSession(sessionId, snapshot) {
@@ -1102,6 +1139,7 @@ export function createSessionLaneStore({
         questions = new Set();
         for (const listener of [...approvalListeners]) listener();
       }
+      newerSeen.clear();
       setLive(new Set());
     },
   };

@@ -3,7 +3,7 @@ import type React from 'react';
 import { memo, useCallback } from 'react';
 import { t } from './i18n';
 import { explorerGitClass, type ExplorerRow } from './explorer-tree-model';
-import { scheduleEditorPanePrefetch } from './lazy-widgets';
+import { cancelEditorPanePrefetch, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { SetiFileIcon } from './SetiFileIcon';
 
 /** The pane's row interactions, one set for every row: each names the row it acts on. */
@@ -73,6 +73,7 @@ export const ExplorerRowButton = memo(function ExplorerRowButton({
       style={{ paddingLeft: `calc(var(--mx-explorer-inset, 12px) + ${row.level * 8}px)`, ...guides }}
       draggable
       onPointerEnter={row.dir ? undefined : scheduleEditorPanePrefetch}
+      onPointerLeave={row.dir ? undefined : cancelEditorPanePrefetch}
       onFocus={row.dir ? undefined : scheduleEditorPanePrefetch}
       onDragStart={(event) => actions.onDragStart(event, row)}
       onDragOver={(event) => actions.onDragOver(event, row)}

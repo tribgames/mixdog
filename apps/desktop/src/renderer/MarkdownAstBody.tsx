@@ -142,21 +142,25 @@ export function useMarkdownAst(
   if (boxed.current) components = { ...base, ...fadeBoxes };
   if (shown) for (const tag of shown.tags) (components as Record<string, unknown>)[tag] = StreamFadeWord;
   let codes = 0;
-  const placed =
+  // A code block is handed its tree node: a copy control tells a new text by it. No other component takes the node.
+  const created =
     (create: typeof jsx): typeof jsx =>
-    (type, props, key) =>
-      create(
-        type,
-        type === components.pre ? { ...(props as object), [PLACE_PROP]: `${place}/${codes++}` } : props,
-        key
-      );
+    (type, props, key) => {
+      const given = props as { node?: unknown };
+      if (type === components.pre) {
+        return create(type, place === null ? given : { ...given, [PLACE_PROP]: `${place}/${codes++}` }, key);
+      }
+      if (given.node !== undefined) delete given.node;
+      return create(type, given, key);
+    };
   return toJsxRuntime((shown?.root ?? body) as never, {
     Fragment,
-    jsx: place === null ? jsx : placed(jsx),
-    jsxs: place === null ? jsxs : placed(jsxs),
+    jsx: created(jsx),
+    jsxs: created(jsxs),
     components: components as never,
     ignoreInvalidStyle: true,
     passKeys: true,
+    passNode: true,
   }) as ReactNode;
 }
 

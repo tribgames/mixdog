@@ -1,4 +1,3 @@
-import { remoteAccessInfoFromDescriptor } from '../../main/remote-access-window.ts';
 import type { DesktopApi } from '../../shared/contract';
 import { NOTIFICATION_PC_DEVICE_ID, type NotificationPreferencesState } from '../../shared/contract-notifications';
 import type { DesktopRemoteConnectionState } from '../../shared/contract-workspace';
@@ -71,7 +70,12 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     for (const listener of [...hostRequestListeners]) listener(params.id);
   });
 
-  const access = async (name: string, args: unknown[] = []) => remoteAccessInfoFromDescriptor(await op(name, args));
+  // The pairing card's QR renderer loads with the first pairing read, not with the window.
+  const access = async (name: string, args: unknown[] = []) => {
+    const descriptor = await op(name, args);
+    const { remoteAccessInfoFromDescriptor } = await import('../../main/remote-access-window.ts');
+    return remoteAccessInfoFromDescriptor(descriptor);
+  };
 
   return {
     readSettings: () => op('readSettings'),

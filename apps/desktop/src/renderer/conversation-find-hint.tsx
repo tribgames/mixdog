@@ -54,18 +54,14 @@ export function FoldedFindHint({
   /** The folded text, read only while a query is open. */
   text: () => string;
   /** Opens the folded part in place; absent where the hint sits inside the row's own toggle. */
-  onOpen?: (control: Element) => void;
+  onOpen?: () => void;
 }) {
   const query = useContext(ConversationFindQueryContext);
   if (!folded || !query || !foldCase(text()).includes(foldCase(query))) return null;
   const label = t('Match in folded content');
   if (!onOpen) return <span className="conversation-find-fold-hint">{label}</span>;
   return (
-    <button
-      type="button"
-      className="conversation-find-fold-hint"
-      onClick={(event) => onOpen(event.currentTarget)}
-    >
+    <button type="button" className="conversation-find-fold-hint" onClick={onOpen}>
       {label}
     </button>
   );

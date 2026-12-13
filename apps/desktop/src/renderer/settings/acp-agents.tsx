@@ -58,9 +58,11 @@ export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: Ex
         description: t('Updating {{name}} to the newest version.', values),
       };
     case 'notInstalled': {
+      // Mixdog installs this one itself: it is missing, never "not found" on this computer.
+      if (agent.canInstall)
+        return { status: t('Not installed'), tone: 'warn', description: t('{{name}} is not installed.', values) };
       let description = t('{{name}} was not found. Install it, then check again.', values);
-      if (agent.canInstall) description = t('{{name}} is not installed.', values);
-      else if (agent.command)
+      if (agent.command)
         description = t('The {{command}} command was not found. Install {{name}}, then check again.', values);
       return { status: t('Not found'), tone: 'warn', description };
     }
@@ -132,6 +134,15 @@ export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: Ex
           : t('No state was reported for {{name}}. Check again, or update Mixdog.', values),
       };
   }
+}
+
+/** Whether `version` is a later `major.minor.patch` than `than`; false where either is not one. */
+function newerThan(version: string, than: string): boolean {
+  const parts = (text: string) => /^(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number);
+  const [left, right] = [parts(version), parts(than)];
+  if (!left || !right) return false;
+  const differs = left.findIndex((part, index) => part !== right[index]);
+  return differs >= 0 && left[differs] > right[differs];
 }
 
 /** The install or update that failed last, said beside the state it left. */
@@ -484,6 +495,9 @@ function AcpAgentRow({
   };
   // Only the official server (Gemini) has a platform it does not run on; the CLI's models stay.
   const geminiUnavailable = agent.state !== 'unsupported' && members.some((member) => member.state === 'unsupported');
+  // A step Mixdog holds at one version is never offered the registry's newer one: whatever its state, the row says it
+  // is held and why, and names a newer install it kept.
+  const held = members.find((member) => member.heldAt);
   // What a row in `shown`'s state offers: the progress of its install or update, else its install, update, sign-in
   // or check-again action, alongside Disconnect whenever any usable member is signed in (or Disconnect alone on a
   // refused account).
@@ -579,6 +593,19 @@ function AcpAgentRow({
       {geminiUnavailable && (
         <ExtensionNote>
           {t('Gemini models do not run on this computer. Antigravity offers its Claude and GPT models here.')}
+        </ExtensionNote>
+      )}
+      {held && (
+        <ExtensionNote>
+          {newerThan(held.version, held.heldAt)
+            ? t(
+                'Gemini models are held at version {{held}}; the newer version {{version}} installed here is kept. The public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.',
+                { held: held.heldAt, version: held.version }
+              )
+            : t(
+                'Gemini models are held at version {{held}}: the public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.',
+                { held: held.heldAt }
+              )}
         </ExtensionNote>
       )}
       {dialogFlow && !hidden && (

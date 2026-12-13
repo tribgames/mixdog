@@ -6,7 +6,9 @@ import type { ResolvedTheme, ThemeRole } from './theme-file';
 
 /** `skin`: a skin owns the token while it is on (33-skin.css re-declares it
     on the root: the plate's ink and the paper that ink is read on, which the
-    whole window shares, plus the accent fill, user bubble and code plates). */
+    whole window shares, plus the accent fill, user bubble and code plates).
+    The destructive pair steps aside together: under a skin it is the skin's
+    own, fitted on the plates the skin paints (desktop-skin.ts). */
 type Owner = 'skin';
 type TokenRule = { token: string; value?: (colors: Record<ThemeRole, string>) => string; owner?: Owner };
 
@@ -29,6 +31,8 @@ const ROLE_TOKENS: Record<ThemeRole, TokenRule[]> = {
   sidebar: [{ token: '--mx-window-band', owner: 'skin' }],
   text: [{ token: '--mx-text', owner: 'skin' }],
   'text-muted': [{ token: '--mx-text-muted', owner: 'skin' }],
+  // Guarded against the theme's surfaces, not a skin's plates: under a skin bold keeps the plate's ink.
+  'reply-bold': [{ token: '--mx-reply-bold', owner: 'skin' }],
   border: [
     { token: '--mx-border', owner: 'skin' },
     { token: '--mx-border-muted', value: (c) => mix(c.border, 72, 'transparent'), owner: 'skin' },
@@ -48,7 +52,10 @@ const ROLE_TOKENS: Record<ThemeRole, TokenRule[]> = {
     { token: '--mx-pressed', owner: 'skin' },
     { token: '--mx-pressed-opaque', value: (c) => over(c.selected, c.surface), owner: 'skin' },
   ],
-  danger: [{ token: '--mx-danger' }, { token: '--mx-danger-bg', value: (c) => mix(c.danger, 16, c.background) }],
+  danger: [
+    { token: '--mx-danger', owner: 'skin' },
+    { token: '--mx-danger-bg', value: (c) => mix(c.danger, 16, c.background), owner: 'skin' },
+  ],
   warning: [{ token: '--mx-warning' }, { token: '--mx-warning-bg', value: (c) => mix(c.warning, 16, c.background) }],
   success: [
     { token: '--mx-success' },
@@ -73,19 +80,38 @@ const SELECTORS: Record<Owner | 'base', string> = {
   skin: `${BASE}:not([data-mixdog-skin])`,
 };
 
-/** The token declarations a resolved theme paints (only its supplied roles). */
-export function themeTokens(resolved: ResolvedTheme): Array<{ token: string; value: string; owner: Owner | 'base' }> {
-  const out: Array<{ token: string; value: string; owner: Owner | 'base' }> = [];
-  for (const role of resolved.supplied) {
-    for (const rule of ROLE_TOKENS[role]) {
-      out.push({
-        token: rule.token,
-        value: rule.value ? rule.value(resolved.colors) : resolved.colors[role],
-        owner: rule.owner ?? 'base',
-      });
-    }
+/** Every role's tokens as the theme would paint them (supplied or not): what the reading surfaces are composed from. */
+export function roleTokenValues(colors: Record<ThemeRole, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [role, rules] of Object.entries(ROLE_TOKENS) as Array<[ThemeRole, TokenRule[]]>) {
+    for (const rule of rules) out[rule.token] = rule.value ? rule.value(colors) : colors[role];
   }
   return out;
+}
+
+type Painted = Array<{ token: string; value: string; owner: Owner | 'base' }>;
+
+/** The token declarations a theme paints: its decided roles' tokens, and the inks no role names that the guard
+    fitted (Persistent's mark, a skill mention, a syntax hue) and the washes it thinned, which step aside under a skin
+    as the role inks do. */
+export function paintedTokens(
+  colors: Record<ThemeRole, string>,
+  supplied: ReadonlySet<ThemeRole>,
+  derived: Readonly<Record<string, string>>
+): Painted {
+  const out: Painted = [];
+  for (const role of supplied) {
+    for (const rule of ROLE_TOKENS[role]) {
+      out.push({ token: rule.token, value: rule.value ? rule.value(colors) : colors[role], owner: rule.owner ?? 'base' });
+    }
+  }
+  for (const [token, value] of Object.entries(derived)) out.push({ token, value, owner: 'skin' });
+  return out;
+}
+
+/** The token declarations a resolved theme paints. */
+export function themeTokens(resolved: ResolvedTheme): Painted {
+  return paintedTokens(resolved.colors, resolved.supplied, resolved.derived);
 }
 
 /** The style sheet text for a resolved theme. */

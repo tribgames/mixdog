@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   fileDownloadLaneUrl,
   mediaLaneSupported,
+  mediaLaneUrlStale,
   publishMediaKey,
   remoteMediaLaneUrl,
   revokeMediaKey,
@@ -93,5 +94,32 @@ test('download lane URLs exist only with a media lease, a controlling worker and
   } finally {
     Reflect.deleteProperty(globalThis, 'navigator');
     Reflect.deleteProperty(globalThis, 'location');
+  }
+});
+
+test('a lane URL is stale once its media session ended, and no other URL ever is', () => {
+  const SID = 'E'.repeat(43);
+  const url = remoteMediaLaneUrl({ ...base, sid: SID, assetId: 'abc12345-def' });
+  try {
+    publishMediaKey(SID, { type: 'secret' });
+    assert.equal(mediaLaneUrlStale(url), false, 'its session is live');
+    revokeMediaKey(SID);
+    assert.equal(mediaLaneUrlStale(url), true, 'the connection it was made on ended');
+    publishMediaKey('F'.repeat(43), { type: 'secret' });
+    assert.equal(
+      mediaLaneUrlStale(url),
+      true,
+      'a new session does not revive it: the URL resolved on that session replaces it'
+    );
+    for (const other of [
+      'blob:https://relay.test/1',
+      'mixdog-media://asset/a',
+      'https://relay.test/media/healthz?variant=original',
+      'not a url',
+    ]) {
+      assert.equal(mediaLaneUrlStale(other), false, other);
+    }
+  } finally {
+    revokeMediaKey('F'.repeat(43));
   }
 });

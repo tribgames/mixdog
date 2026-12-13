@@ -101,11 +101,14 @@ export function isInstalledMobileWebAppSurface(): boolean {
 // host (which never gets the mark) keeps the install-gated behaviour.
 const DIRECT_BROWSER_KEY = 'mixdog.directBrowser';
 
-export function markDirectBrowserSurface(): void {
+/** Whether the mark is in storage now. */
+export function markDirectBrowserSurface(): boolean {
   try {
     localStorage.setItem(DIRECT_BROWSER_KEY, '1');
+    return localStorage.getItem(DIRECT_BROWSER_KEY) === '1';
   } catch {
-    /* private storage: the tab cannot hold a credential anyway */
+    /* private or full storage: the tab cannot hold a credential either */
+    return false;
   }
 }
 

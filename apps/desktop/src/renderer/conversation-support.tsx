@@ -500,6 +500,7 @@ function errorRowNode(
     failureNotices.length > 0 && failureNotices.every((entry) => entry != null && !entry.detail)
       ? failureNotices.map((entry) => new WordedError(entry?.text ?? ''))
       : errors;
+  const reason = String(row.failures.at(-1)?.item?.detail || '');
   const presentation = describeError(errors.at(-1));
   const failureKind = presentation.kind;
   const reauth = failureKind === 'reauth' || failureKind === 'authentication';
@@ -515,6 +516,7 @@ function errorRowNode(
         label={stopLabel ?? t('Turn failed')}
         errors={displayErrors}
         summary={latestFailureNotice?.text}
+        reason={reason}
       />
     );
   } else if (stopLabel && typeof stopQuota(row.item)?.provider === 'string') {
@@ -557,6 +559,8 @@ function errorRowNode(
         className="transcript-error-notice"
         errors={displayErrors}
         summary={latestFailureNotice?.text}
+        reason={reason}
+        collapsed
         provider={typeof providerName === 'string' ? providerName : undefined}
         footnote={skipped?.line}
         footnoteTitle={skipped?.title}

@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
 // MIXDOG_QA_DIR keeps the screenshots (harmony-*.png).

@@ -405,7 +405,7 @@ test('a browser reads a confirmed lane itself in Range windows into one Blob, wi
   assert.deepEqual(shared, [[size, 'build.zip']]);
 });
 
-test('a lane read the worker refuses as changed fails the download without delivering', async () => {
+test('a lane read the worker keeps refusing as changed fails after one start over, without delivering', async () => {
   const host = fakeHost({ size: 10, media: MEDIA });
   const { env, delivered } = environment(host, { kind: 'browser' }, () => LANE_URL);
   env.readLane = async () => {
@@ -414,8 +414,8 @@ test('a lane read the worker refuses as changed fails the download without deliv
   const failure = await run(env).catch((reason) => reason);
   assert.equal(failure.reason, 'changed');
   assert.equal(delivered.length, 0);
-  // The lease belongs to the lane once the worker answered; nothing to abort over RPC.
-  assert.deepEqual(methods(host.calls), ['authorize', 'begin']);
+  // The leases belong to the lane once the worker answered; nothing to abort over RPC.
+  assert.deepEqual(methods(host.calls), ['authorize', 'begin', 'authorize', 'begin']);
 });
 
 test('a 40 MiB download is handed to the browser without reading the file into the page', async () => {
@@ -436,6 +436,40 @@ test('a lane the worker cannot serve falls back to RPC ranges for a small file',
   assert.ok('blob' in delivered[0].target, 'the lane URL was never navigated');
 });
 
+test('a browser lease renewed where its lane is unavailable is finished over RPC, or released when it fails', async () => {
+  for (const fails of [false, true]) {
+    const host = fakeHost({ size: 10, rangeMaxBytes: 4, media: MEDIA });
+    let leases = 0;
+    host.api.begin = async (grantId) => {
+      leases += 1;
+      host.calls.push(['begin', grantId]);
+      return { ...host.transfer, transferId: `t${leases}` };
+    };
+    const readRange = host.api.readRange;
+    host.api.readRange = async (id, offset, length, version) => {
+      if (fails && offset > 0) throw new FileDownloadError('not-found', 'The file no longer exists on the PC.');
+      return readRange(id, offset, length, version);
+    };
+    const { env, delivered } = environment(host, { kind: 'browser' }, () => LANE_URL);
+    const probes = ['ok', 'unavailable'];
+    env.probeLane = async () => probes.shift();
+    // The PC ended the first lease while the page read it on its lane.
+    env.readLane = async () => {
+      throw new FileDownloadError('expired', 'This download is no longer available.');
+    };
+    const outcome = await run(env).catch((reason) => reason);
+    const ended = host.calls.filter(([method]) => method === 'finish' || method === 'abort');
+    if (fails) {
+      assert.equal(outcome.reason, 'not-found');
+      assert.deepEqual(ended, [['abort', 't2']], 'the RPC lease is released once; the lane lease is the worker’s');
+    } else {
+      assert.equal(outcome.destination, 'blob');
+      assert.equal(delivered[0].target.blob.size, 10);
+      assert.deepEqual(ended, [['finish', 't2']], 'the RPC lease is finished once; the lane lease is the worker’s');
+    }
+  }
+});
+
 test('a lane failure leaves a large browser file refused, and 412 means the file changed', async () => {
   const large = fakeHost({ size: BLOB_FALLBACK_MAX_BYTES + 1, media: MEDIA });
   const refused = environment(large, { kind: 'browser' }, () => LANE_URL, 'unavailable');
@@ -452,12 +486,35 @@ test('a lane failure leaves a large browser file refused, and 412 means the file
   assert.equal(changed.delivered.length, 0);
 });
 
-test('the native sink stays on RPC ranges even when the transfer carries a lane lease', async () => {
+test('the native sink reads a confirmed lane in windows, writes them in native chunks, and finishes the lease', async () => {
+  const size = LANE_WINDOW_BYTES + 1024 * 1024 + 5;
+  const host = fakeHost({ size, rangeMaxBytes: 4, media: MEDIA });
+  const native = fakeNative();
+  const { env, probed, laneReads } = environment(host, { kind: 'native', call: native.call }, () => LANE_URL);
+  assert.equal((await run(env)).destination, 'native');
+  assert.deepEqual(probed, [LANE_URL]);
+  assert.deepEqual(
+    laneReads.map(([, offset, length]) => [offset, length]),
+    [
+      [0, LANE_WINDOW_BYTES],
+      [LANE_WINDOW_BYTES, 1024 * 1024 + 5],
+    ]
+  );
+  assert.equal(host.calls.filter(([method]) => method === 'range').length, 0);
+  const writes = native.calls.filter(([method]) => method === 'fileSaveWrite').map(([, args]) => args.offset);
+  assert.deepEqual(
+    writes,
+    [0, 1, 2, 3, 4, 5].map((step) => step * 1024 * 1024)
+  );
+  assert.equal(native.written.length, size);
+  assert.ok(host.calls.some(([method]) => method === 'finish'));
+});
+
+test('a native sink without a confirmed lane reads RPC ranges', async () => {
   const host = fakeHost({ size: 6, rangeMaxBytes: 4, media: MEDIA });
   const native = fakeNative();
-  const { env, probed } = environment(host, { kind: 'native', call: native.call }, () => LANE_URL);
+  const { env } = environment(host, { kind: 'native', call: native.call }, () => LANE_URL, 'unavailable');
   assert.equal((await run(env)).destination, 'native');
-  assert.deepEqual(probed, []);
   assert.equal(host.calls.filter(([method]) => method === 'range').length, 2);
 });
 

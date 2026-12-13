@@ -130,7 +130,15 @@ function fixture({
       return layout ? layout(phase) : {};
     },
   };
-  return { guest, calls, captureParams, size: () => size, service: createBrowserScreenshotService(cdp, 100, 100) };
+  // The fakes answer at once and no test here exercises the full-page deadline,
+  // which is wall-clock time: a busy machine must not turn it into a fallback.
+  return {
+    guest,
+    calls,
+    captureParams,
+    size: () => size,
+    service: createBrowserScreenshotService(cdp, Number.POSITIVE_INFINITY, 100),
+  };
 }
 
 test('an element inside the window is cropped out of one viewport capture', async () => {

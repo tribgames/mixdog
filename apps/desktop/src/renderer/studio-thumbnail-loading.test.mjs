@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const { dom } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -267,6 +268,10 @@ test('a video without a core-built poster captures its tile poster and length fr
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
+  // A slow render must not let the tile's 120ms stall timer start the fallback before the 404 does.
+  const browserSetTimeout = browserWindow.setTimeout;
+  browserWindow.setTimeout = (callback, delay, ...args) =>
+    delay === 120 ? 0 : browserSetTimeout.call(browserWindow, callback, delay, ...args);
   try {
     await act(async () => {
       root.render(React.createElement(StudioPane, { api, referenceStore, captureVideoPoster }));
@@ -274,13 +279,14 @@ test('a video without a core-built poster captures its tile poster and length fr
     const tile = () => host.querySelector('[data-studio-asset-id="clip-2k-upscale"]');
     const initialImage = tile()?.querySelector('img');
     assert.equal(initialImage?.getAttribute('src'), 'mixdog-media://asset/clip-2k-upscale?variant=thumb');
+    assert.deepEqual(reads, [], 'the direct thumb URL is tried first');
     // Core has no cached poster on disk, so the direct thumb URL returns 404.
     await act(async () => {
       initialImage.dispatchEvent(new window.Event('error'));
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await waitFor(
+      () => tile()?.querySelector('img')?.getAttribute('src') === 'data:image/jpeg;base64,cG9zdGVy' && cached.length > 0
+    );
     assert.equal(reads.length, 1);
     assert.equal(reads[0][0], 'clip-2k-upscale');
     assert.notEqual(reads[0][1]?.allowOriginal, true, 'video tile fallback must never request original bytes over RPC');
@@ -295,6 +301,7 @@ test('a video without a core-built poster captures its tile poster and length fr
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    browserWindow.setTimeout = browserSetTimeout;
   }
 });
 

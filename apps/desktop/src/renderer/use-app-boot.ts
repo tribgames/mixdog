@@ -1,12 +1,7 @@
-import { startTransition, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { preloadAgentPool } from './agent-activity-model';
-import { loadOnboardingWizardModule, loadSidebarPanelModule, type SidebarPanelKey } from './app-shell-components';
-import {
-  preloadSessionGoalIsland,
-  preloadUtilityDock,
-  prewarmUtilityDockGitState,
-  utilityDockModule,
-} from './app-snapshot-views';
+import { loadOnboardingWizardModule } from './app-shell-components';
+import { prewarmUtilityDockGitState } from './utility-dock-git-state';
 import { armBootWarmup, BOOT_WARMUP, BOOT_WARMUP_ARM_DELAY_MS, scheduleBootWarmup } from './boot-warmup';
 import { onFirstConversationPaint } from './boot-metrics';
 import { readMixyStatus } from './mixy-identity';
@@ -14,29 +9,24 @@ import { prefetchExplorerRoot } from './explorer-root-cache';
 import { loadCommandSurfaceModule } from './command-surface-loader';
 import { type ChunkPrefetchName, fetchChunkGraph } from './chunk-prefetch';
 import { FIRST_SCREEN_DEFERRED_MODULES } from './first-screen-deferred';
-import {
-  desktopFeatureEnabled,
-  desktopSidebarDestinationEnabled,
-  desktopUtilityDockTabEnabled,
-} from './desktop-feature-config';
+import { desktopFeatureEnabled, desktopSidebarDestinationEnabled } from './desktop-feature-config';
 import { applyDesktopThemePreference, getDesktopThemePreference } from './desktop-theme';
 import { applyStoredSkin } from './desktop-skin';
 import { installHostDisplaySync } from './host-display-sync';
 import type { RecordValue } from './desktop-types';
-import { prefetchSurfaceForSelection } from './lazy-widgets';
+import { prefetchSurfaceForSelection, setEditorChunkFetch } from './lazy-widgets';
 import { prefetchQuotaUsage } from './quota-usage-cache';
 import { loadSidebarReferences, WORKFLOW_REFERENCE_KEYS } from './sidebar-reference-cache';
 import { connectionQuality } from './network-conditions';
 import { paneActiveSessionIds } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
+import type { WorkspaceSelection } from './nav-types';
 import { isMobileDeviceSurface } from './mobile-surface';
 import { isElectronRenderer, isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
 import { previewSessionTranscript, requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from './sidebar-view-layout';
-import { loadStudioViewModule } from './studio-loader';
 import { asRecord, navigationKey } from './text-format';
-import type { useAppShellPanels } from './use-app-shell-panels';
-import { loadSidebarUsageModule } from './use-usage-rail-pin';
+import { readRailPrefs } from './use-usage-rail-pin';
 import { invokeOrHeld } from './section-capabilities';
 
 import type { DesktopSessionSummary } from '../shared/contract';
@@ -47,13 +37,14 @@ const RECENT_SESSION_WARMUP_COUNT = 6;
 /** A phone with no touch this long takes its side-sheet panes anyway. */
 const PHONE_SHEET_PANE_IDLE_MS = 30_000;
 
+// A hover on a file downloads the editor's chunks (lazy-widgets.ts scheduleEditorPanePrefetch).
+setEditorChunkFetch(() => fetchChunkGraph('editor'));
+
 /** Background data stays cold on a metered/slow link (never on the native shell). */
 function backgroundWarmupThrottled(): boolean {
   return !isNativeDesktopWindow() && connectionQuality() !== 'normal';
 }
 
-type ShellPanels = ReturnType<typeof useAppShellPanels>;
-type SidebarModuleTracker = ShellPanels['trackSidebarPanelModule'];
 type WarmupWorkspace = Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'focusedLeafId'>;
 
 /** A phone keeps its secondary rail panels cold until its idle lane opens
@@ -110,16 +101,17 @@ function afterFirstPhoneTouch(schedule: () => Array<() => void>): Array<() => vo
   ];
 }
 
-export function useAppModuleWarmup(startupSettled: boolean, trackSidebarPanelModule: SidebarModuleTracker) {
+export function useAppModuleWarmup(startupSettled: boolean) {
   useEffect(() => {
     if (!startupSettled) return undefined;
     const nativeWindow = isNativeDesktopWindow();
     const cancels = [
       ...(hiddenPanelsStayCold() ? phoneSheetPaneWarmups() : []),
+      // Downloaded only: a shown conversation with a goal evaluates it (PaneGoalIsland).
       scheduleBootWarmup({
         id: 'module:session-goal',
         priority: BOOT_WARMUP.sessionGoalModule,
-        run: () => preloadSessionGoalIsland().catch(() => {}),
+        run: () => fetchChunkGraph('session-goal'),
       }),
     ];
     // In Electron these surfaces already load on restore, mount or open.
@@ -130,7 +122,7 @@ export function useAppModuleWarmup(startupSettled: boolean, trackSidebarPanelMod
         scheduleBootWarmup({
           id: 'module:studio',
           priority: BOOT_WARMUP.studioModule,
-          run: () => loadStudioViewModule().catch(() => {}),
+          run: () => fetchChunkGraph('studio'),
         }),
         scheduleBootWarmup({
           id: 'module:command-surface',
@@ -150,8 +142,9 @@ export function useAppModuleWarmup(startupSettled: boolean, trackSidebarPanelMod
       }
     }
     // The subscription usage that dialog opens on: its first open after boot
-    // waited on a cold ledger read. A remote client reads it when the dialog opens instead.
-    if (desktopFeatureEnabled('usage') && !isRemoteHostRenderer()) {
+    // waited on a cold ledger read. Only a pinned rail meter opens it from the
+    // first screen; a remote client reads it when the dialog opens instead.
+    if (desktopFeatureEnabled('usage') && !isRemoteHostRenderer() && readRailPrefs().pinned) {
       let cancelQuotaUsage: (() => void) | undefined;
       cancels.push(
         scheduleBootWarmup({
@@ -164,44 +157,24 @@ export function useAppModuleWarmup(startupSettled: boolean, trackSidebarPanelMod
         () => cancelQuotaUsage?.()
       );
     }
-    if (!nativeWindow && !hiddenPanelsStayCold()) {
-      if (connectionQuality() === 'normal') {
-        cancels.push(
-          scheduleBootWarmup({
-            id: 'module:utility-dock',
-            priority: BOOT_WARMUP.utilityDockModule,
-            run: () => preloadUtilityDock().catch(() => {}),
-          })
-        );
-        for (const panel of DEFAULT_SIDEBAR_VIEW_ORDER) {
-          if (!desktopSidebarDestinationEnabled(panel)) continue;
-          cancels.push(
-            scheduleBootWarmup({
-              id: `module:sidebar:${panel}`,
-              priority: BOOT_WARMUP.sidebarPanel,
-              run: () => {
-                const module = loadSidebarPanelModule[panel]();
-                trackSidebarPanelModule(panel, module);
-                return module.catch(() => {});
-              },
-            })
-          );
-        }
-        if (desktopSidebarDestinationEnabled('workflows')) {
-          cancels.push(
-            scheduleBootWarmup({
-              id: 'data:sidebar-workflows',
-              priority: BOOT_WARMUP.sidebarPanel,
-              run: () => loadSidebarReferences(window.mixdogDesktop, WORKFLOW_REFERENCE_KEYS).catch(() => {}),
-            })
-          );
-        }
-      }
+    if (
+      !nativeWindow &&
+      !hiddenPanelsStayCold() &&
+      connectionQuality() === 'normal' &&
+      desktopSidebarDestinationEnabled('workflows')
+    ) {
+      cancels.push(
+        scheduleBootWarmup({
+          id: 'data:sidebar-workflows',
+          priority: BOOT_WARMUP.sidebarPanel,
+          run: () => loadSidebarReferences(window.mixdogDesktop, WORKFLOW_REFERENCE_KEYS).catch(() => {}),
+        })
+      );
     }
     return () => {
       for (const cancel of cancels) cancel();
     };
-  }, [startupSettled, trackSidebarPanelModule]);
+  }, [startupSettled]);
 }
 
 export function useStartupCommitMeasurement() {
@@ -315,9 +288,11 @@ export function useAppOnboarding(setSettingsOpen: Dispatch<SetStateAction<boolea
   return { onboardingOpen, setOnboardingOpen, onboardingReady };
 }
 
+/** Launch tab geometry for boot measurements: a dev build or a boot scenario run only. */
 export function useLaunchTabMeasurements() {
   useEffect(() => {
     if (!window.mixdogDesktop?.perfLog) return undefined;
+    if (!import.meta.env?.DEV && !window.mixdogDesktop.bootContext?.scenario) return undefined;
     const startedAt = performance.now();
     let last = '';
     const timers = [100, 400, 1000, 2000, 3500].map((delay) =>
@@ -343,19 +318,15 @@ export function useAppWorkspaceWarmup({
   ready,
   workspace,
   sessions,
-  mountSidebarPanel,
-  trackSidebarPanelModule,
 }: {
   ready: boolean;
   workspace: WarmupWorkspace;
   sessions: readonly DesktopSessionSummary[];
-  mountSidebarPanel: ShellPanels['mountSidebarPanel'];
-  trackSidebarPanelModule: SidebarModuleTracker;
 }) {
   useTranscriptWarmup(ready, workspace, sessions);
   useSurfaceChunkWarmup(ready, workspace);
   useBootWarmupArm(ready);
-  useSidebarMountWarmup(ready, mountSidebarPanel, trackSidebarPanelModule);
+  useSidebarChunkWarmup(ready);
 }
 
 function useTranscriptWarmup(ready: boolean, workspace: WarmupWorkspace, sessions: readonly DesktopSessionSummary[]) {
@@ -388,22 +359,38 @@ function useTranscriptWarmup(ready: boolean, workspace: WarmupWorkspace, session
         scheduleBootWarmup({
           id: `transcript:${session.id}`,
           priority: BOOT_WARMUP.recentTranscript + index,
-          run: () => previewSessionTranscript(session.id),
+          run: () => previewSessionTranscript(session.id, { warmup: true }),
         });
       });
   }, [ready, sessions, workspace.focusedLeafId, workspace.leaves]);
 }
 
+/** What a tab's surface first imports, downloaded without evaluating it. */
+const SURFACE_CHUNKS: Partial<Record<WorkspaceSelection['kind'], ChunkPrefetchName>> = {
+  file: 'editor',
+  diff: 'diff',
+  terminal: 'terminal',
+  browser: 'browser',
+  studio: 'studio',
+};
+
+/** A pane's shown tab evaluates its surface's chunk; the tabs behind it only download theirs. */
 function useSurfaceChunkWarmup(ready: boolean, workspace: WarmupWorkspace) {
   useEffect(() => {
     if (!ready || backgroundWarmupThrottled()) return undefined;
-    const queue = workspace.leaves.flatMap((leaf) => [...leaf.tabs]);
+    const queue = workspace.leaves.flatMap((leaf) =>
+      leaf.tabs.map((selection) => ({ selection, shown: navigationKey(selection) === leaf.activeKey }))
+    );
     if (queue.length === 0) return undefined;
-    const cancels = queue.map((selection, index) =>
+    const cancels = queue.map(({ selection, shown }, index) =>
       scheduleBootWarmup({
         id: `chunk:${navigationKey(selection)}`,
         priority: BOOT_WARMUP.surfaceChunk + index,
-        run: () => prefetchSurfaceForSelection(selection),
+        run: () => {
+          if (shown) return prefetchSurfaceForSelection(selection);
+          const chunk = SURFACE_CHUNKS[selection.kind];
+          return chunk ? fetchChunkGraph(chunk) : undefined;
+        },
       })
     );
     return () => {
@@ -440,70 +427,28 @@ function useBootWarmupArm(ready: boolean) {
   }, [ready]);
 }
 
-function useSidebarMountWarmup(
-  ready: boolean,
-  mountSidebarPanel: ShellPanels['mountSidebarPanel'],
-  trackSidebarPanelModule: SidebarModuleTracker
-) {
+/** The utility dock, the usage flyout and the rail pages are downloaded at idle; each is evaluated and mounted on its
+ *  first open. */
+function useSidebarChunkWarmup(ready: boolean) {
   useEffect(() => {
     if (!ready) return undefined;
-    const cancels = [
-      scheduleBootWarmup({
-        id: 'module:utility-dock',
-        priority: BOOT_WARMUP.utilityDockModule,
-        run: () => preloadUtilityDock().catch(() => {}),
-      }),
-    ];
+    const download = (id: string, priority: number, chunk: ChunkPrefetchName) =>
+      scheduleBootWarmup({ id, priority, run: () => fetchChunkGraph(chunk) });
+    // The Bots page draws the dock chunk's Agents pane.
+    const cancels = [download('module:utility-dock', BOOT_WARMUP.utilityDockModule, 'utility-dock')];
     if (desktopFeatureEnabled('usage')) {
-      cancels.push(
-        scheduleBootWarmup({
-          id: 'module:usage-flyout',
-          priority: BOOT_WARMUP.usageFlyoutModule,
-          run: () => loadSidebarUsageModule().catch(() => {}),
-        })
-      );
+      cancels.push(download('module:usage-flyout', BOOT_WARMUP.usageFlyoutModule, 'usage-flyout'));
     }
-    // A hidden page mounts as a transition: React yields between components,
-    // so a tap that lands meanwhile never waits behind the whole page's render.
-    const mountHidden = (panel: string) => startTransition(() => mountSidebarPanel(panel));
-    const mountPanels = (panels: readonly SidebarPanelKey[]) =>
-      panels.flatMap((panel, index) =>
-        desktopSidebarDestinationEnabled(panel)
-          ? [
-              scheduleBootWarmup({
-                id: `mount:sidebar:${panel}`,
-                priority: BOOT_WARMUP.sidebarPanel + index,
-                run: () => {
-                  const module = loadSidebarPanelModule[panel]();
-                  trackSidebarPanelModule(panel, module);
-                  return module.then(() => mountHidden(panel)).catch(() => {});
-                },
-              }),
-            ]
-          : []
-      );
-    // The Bots page draws the dock chunk's Agents pane, which mounts its body
-    // hidden the same way (use-app-workbench-views `prewarm`).
-    const mountBotsPage = () =>
-      desktopUtilityDockTabEnabled('agents')
-        ? [
-            scheduleBootWarmup({
-              id: 'mount:sidebar:agents',
-              priority: BOOT_WARMUP.sidebarPanel,
-              run: () =>
-                utilityDockModule
-                  .load()
-                  .then(() => mountHidden('agents'))
-                  .catch(() => {}),
-            }),
-          ]
-        : [];
-    const mountPages = () => [...mountBotsPage(), ...mountPanels(DEFAULT_SIDEBAR_VIEW_ORDER)];
-    if (!hiddenPanelsStayCold() || connectionQuality() === 'normal') cancels.push(...mountPages());
+    if (!hiddenPanelsStayCold() || connectionQuality() === 'normal') {
+      DEFAULT_SIDEBAR_VIEW_ORDER.forEach((panel, index) => {
+        if (!desktopSidebarDestinationEnabled(panel)) return;
+        cancels.push(download(`module:sidebar:${panel}`, BOOT_WARMUP.sidebarPanel + index, `sidebar:${panel}`));
+      });
+    }
     return () => {
       for (const cancel of cancels) cancel();
     };
-  }, [ready, mountSidebarPanel, trackSidebarPanelModule]);
+  }, [ready]);
 }
 
 export function useAppDockWarmup(ready: boolean, projectPath: string) {

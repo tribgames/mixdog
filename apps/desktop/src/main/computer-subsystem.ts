@@ -6,7 +6,6 @@ export { readDisplays } from './computer/host/display-reads';
 export { readComputerPermissions, requestComputerPermissions } from './computer/host/permission-reads';
 export { assertPublicComputerRequest } from './computer/host/request-policy';
 export { bindSavedLoginOwner } from './computer/host/saved-login-owner';
-export { electronWindowForNativeId } from './computer/observation/window-handles';
 export { createComputerUseOverlay } from './computer/overlay';
 export { confirmComputerTurnsStopped } from './computer/overlay/stop-turns';
 export { shutdownCaptureImageWorker } from './capture-image-worker';

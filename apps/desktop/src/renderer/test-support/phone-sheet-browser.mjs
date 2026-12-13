@@ -1,8 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../../src/runtime/shared/browser-launch.mjs';
 import { PREVIEW_FRAME_PATH, sendPreviewFrame } from '../../../../relay/lib/relay-preview-frame.mjs';
+import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { freshPage } from './shared-chrome.mjs';
 
 const RELAY_ORIGIN = 'https://relay.test';
@@ -40,7 +41,7 @@ export async function openPhone(t, harness, name, { relay = false } = {}) {
       outdir: name,
       define: { 'process.env.NODE_ENV': '"production"' },
       loader: assets,
-      plugins: [noLazyChunks],
+      plugins: [testVirtualModules, noLazyChunks],
     }),
     build({
       stdin: {

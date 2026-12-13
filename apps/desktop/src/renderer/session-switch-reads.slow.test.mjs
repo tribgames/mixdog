@@ -5,7 +5,6 @@ import { paneFrames, seededKeys } from './test-support/session-switch-rig.mjs';
 import {
   COLD,
   assertAtEnd,
-  assertCovered,
   assertHandover,
   assertMountedWithinMargin,
   assertPainted,
@@ -219,9 +218,10 @@ test('a search hit in old history of the session on screen: its rows stay until 
   assertAtEnd(back.slice(returned), 'A:A-r300', 'back after the hit');
 });
 
-test('a search hit in old history of a kept session, opened from another: its transcript is covered under its usable composer from the frame of the switch until the hit is read', async (t) => {
+test('a search hit in old history of a kept session, opened from another: the pane shows what it showed until the hit is read and shown', async (t) => {
   const p = await rig(t);
   const kept = await leftLongSession(p);
+  const away = await one(p);
   await p.run(() => window.rig.core.hold());
   const READ = 9;
   const frames = paneFrames(
@@ -242,13 +242,8 @@ test('a search hit in old history of a kept session, opened from another: its tr
   assert.ok(await readAroundAsked(p, 'A'), 'the read around the hit was asked');
   const arrived = all.findIndex((view) => view.session === 'A' && view.shown !== null);
   assert.ok(arrived >= READ - 1, `A is shown once the hit is read (frame ${arrived + 1})`);
-  // The switch runs inside frame 1's animation callbacks: that frame still paints B, and the next is A's.
-  const covered = all.findIndex((view) => view.shown === null);
-  assert.ok(covered >= 0 && covered <= 1, `A is covered from the frame after the switch (frame ${covered + 1})`);
-  assertPainted(all.slice(0, covered), 'before the handover');
-  for (const view of all.slice(0, covered)) assert.notEqual(view.session, 'A');
-  for (const [index, view] of all.slice(covered, arrived).entries())
-    assertCovered(view, `frame ${covered + index + 1}`);
+  // Read before the spinner's delay: no frame is covered, B stays as it was.
+  assertStill(all.slice(0, arrived), away, 'until the hit is shown');
   assertPainted(all.slice(arrived), 'kept session at a hit');
   assert.notDeepEqual(all.at(-1).shown, kept.shown, 'A is shown at the hit, not where it was kept');
   for (const view of all.slice(arrived)) {

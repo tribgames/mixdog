@@ -79,6 +79,51 @@ test('a reply is searched as it shows: its markdown rendered, not its source', (
   assert.deepEqual(findMatches(rows, 'example.com'), [], 'a link shows its text, not its address');
 });
 
+test('a room member’s words are searched as they show; the room’s own status lines are not messages', () => {
+  const notice = (key, room, text = '') => ({
+    _tag: 'AssistantPart',
+    key,
+    turnKey: key,
+    item: stored({ kind: 'notice', id: key, text, room }, `p-${key}`),
+  });
+  const rows = [
+    notice('said', { kind: 'speech', speaker: 'rel', name: 'Release' }, 'The **release notes** are ready.'),
+    notice('typing', { kind: 'typing', speaker: 'rel', name: 'Release' }, 'release notes are typed'),
+    notice('pass', { kind: 'pass', speaker: 'rel', failed: true }, 'release notes are passed'),
+  ];
+  assert.deepEqual(
+    findMatches(rows, 'release notes are').map((match) => [match.key, match.position, match.folded]),
+    [['said', 'p-said', false]]
+  );
+});
+
+test('a schedule’s or webhook’s result stored before its routine marker is searched as the bubble it shows as', () => {
+  const notice = (key, text, extra = {}) => ({
+    _tag: 'AssistantPart',
+    key,
+    turnKey: key,
+    item: stored({ kind: 'notice', id: key, text, ...extra }, `p-${key}`),
+  });
+  const rows = [
+    notice('schedule', '⏱ Schedule · Morning digest — three **invoices** due'),
+    notice('webhook', '🔗 Webhook · Deploy — two invoices failed'),
+    // A notice that is no bubble: a status line of the session.
+    notice('status', 'Model switched; invoices unchanged', { tone: 'warn' }),
+  ];
+  assert.deepEqual(
+    findMatches(rows, 'invoices').map((match) => [match.key, match.folded]),
+    [
+      ['schedule', false],
+      ['webhook', false],
+    ]
+  );
+  assert.deepEqual(
+    findMatches(rows, 'three invoices due').map((match) => match.key),
+    ['schedule'],
+    'its markdown as rendered'
+  );
+});
+
 test('a match only in a long paste past its shown lines or in a folded tool round is found as folded', () => {
   const lines = Array.from({ length: 30 }, (_, index) => `line ${index}`);
   lines[25] = 'Error: ENOENT no such file';
@@ -192,13 +237,28 @@ test('Ctrl+F (Cmd+F on macOS) opens the conversation find, never over a terminal
 });
 
 let isolated = 0;
-/** The find hook and bar alone over `rows`, in a pane, with no list: what a keystroke reads and moves. */
+/** A live reply's row as the transcript draws it: its text from the lane (the streaming tail) or its own item, rendered
+ *  streaming under its row key, where the find reads the pages it renders. */
+async function liveRowComponent(sessionId) {
+  const { MarkdownResponse } = await import('./MarkdownResponse.tsx');
+  const { defaultSessionLaneStore, useSessionLane } = await import('./session-lane-store.ts');
+  const { desktopStreamingTailSnapshotsEqual, liveAssistantItem } = await import('./desktop-snapshot-store.ts');
+  return function LiveRow({ row }) {
+    const lane = useSessionLane(sessionId, defaultSessionLaneStore, desktopStreamingTailSnapshotsEqual, true);
+    const item = (row.item.id !== undefined && liveAssistantItem(lane, row.item.id)) || row.item;
+    return React.createElement(MarkdownResponse, { text: String(item.text || ''), streaming: true, publishKey: row.key });
+  };
+}
+
+/** The find hook and bar over `rows`, in a pane, with the live rows drawn and no list: what a keystroke reads and
+ *  moves. */
 async function mountFindHook(initial, surface = { shown: true }, session = '') {
   const { useConversationFind, ConversationFindBar } = await import('./ConversationFindBar.tsx');
   const { PaneKeyContext } = await import('./pane-key-context.ts');
   const { SurfaceActiveContext } = await import('./surface-activity.ts');
   isolated += 1;
   const sessionId = session || `iso-${isolated}`;
+  const LiveRow = await liveRowComponent(sessionId);
   const host = document.createElement('div');
   const viewport = document.createElement('div');
   document.body.append(host, viewport);
@@ -219,7 +279,14 @@ async function mountFindHook(initial, surface = { shown: true }, session = '') {
       offered: false,
     });
     state.find = find;
-    return find.open ? React.createElement(ConversationFindBar, { find }) : null;
+    // The live rows the transcript has mounted (in the viewport, as the list draws them).
+    const live = rows.filter((row) => row._tag === 'AssistantPart' && row.live && !row.unmounted);
+    return React.createElement(
+      React.Fragment,
+      null,
+      find.open ? React.createElement(ConversationFindBar, { find }) : null,
+      ...live.map((row) => React.createElement(LiveRow, { key: row.key, row }))
+    );
   }
   const root = createRoot(host);
   let rows = initial;
@@ -401,6 +468,297 @@ test('a word streamed into a live reply is counted as its row shows it', async (
   } finally {
     await view.dispose();
     await act(async () => defaultSessionLaneStore.clear());
+  }
+});
+
+test('a delivery to a live reply searches that reply alone: the settled rows are not read again', async () => {
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const session = 'find-delivery';
+  const tail = (text) =>
+    act(async () => {
+      defaultSessionLaneStore.setShownSessionIds([session]);
+      defaultSessionLaneStore.apply({
+        sessionId: session,
+        frameSource: 'live',
+        snapshot: {
+          sessionId: session,
+          busy: true,
+          items: [],
+          streamingTail: { kind: 'assistant', id: 'tail-2', text, streaming: true },
+        },
+      });
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    });
+  let reads = 0;
+  const settled = Array.from({ length: 50 }, (_, index) => {
+    const row = reply(`s${index}`, index === 7 ? 'an old needle' : `settled reply ${index}`);
+    const item = row.item;
+    Object.defineProperty(row, 'item', {
+      get: () => {
+        reads += 1;
+        return item;
+      },
+    });
+    return row;
+  });
+  const live = {
+    _tag: 'AssistantPart',
+    key: 'live',
+    turnKey: 'live',
+    active: true,
+    live: true,
+    item: { kind: 'assistant', id: 'tail-2', text: 'Looking' },
+  };
+  const paragraphs = Array.from({ length: 40 }, (_, index) => `Paragraph ${index} of the answer, **bold** words.`);
+  await tail(paragraphs.slice(0, 1).join('\n\n'));
+  const view = await mountFindHook([...settled, live], { shown: true }, session);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages');
+    reads = 0;
+    for (let count = 2; count <= paragraphs.length; count += 1) await tail(paragraphs.slice(0, count).join('\n\n'));
+    assert.equal(reads, 0, 'no settled row is read for a delivery');
+    assert.equal(view.count(), '1/1 messages');
+    await tail(`${paragraphs.join('\n\n')}\n\nThe needle at last`);
+    assert.equal(view.count(), '1/2 messages', 'the live reply is searched as it grows');
+    assert.equal(reads, 0);
+  } finally {
+    await view.dispose();
+    await act(async () => defaultSessionLaneStore.clear());
+  }
+});
+
+test('closing the bar lets go of the prompts’ text it read, pastes included: a reopen reads them again', async () => {
+  const lines = Array.from({ length: 30 }, (_, index) => `kept line ${index}`);
+  const token = '[Pasted text #1 +30 lines]';
+  registerSentAttachments('paste-close', [
+    { token, kind: 'text', name: 'Pasted text', mimeType: 'text/plain', data: lines.join('\n'), paste: true },
+  ]);
+  const row = user('paste-close', token, 'paste-close');
+  // Read only to make the prompt's text as it shows (userTranscriptDisplayText).
+  let reads = 0;
+  Object.defineProperty(row.item, 'fromAgent', {
+    get: () => {
+      reads += 1;
+      return undefined;
+    },
+  });
+  const view = await mountFindHook([row, reply('a', 'kept elsewhere')]);
+  try {
+    await view.type('kept line 29');
+    assert.equal(view.count(), '1/1 messages');
+    await act(async () => view.state.find.close());
+    reads = 0;
+    await act(async () => view.state.find.openFind());
+    assert.equal(view.count(), '1/1 messages');
+    assert.ok(reads > 0, 'the prompt is read again: nothing of its text was kept past the close');
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('the find keeps no document of its own: it reads the live row’s pages, and a live row not mounted shows nothing', async () => {
+  const { LiveMarkdownDocument } = await import('./markdown-document.ts');
+  const retire = LiveMarkdownDocument.prototype.retire;
+  let retired = 0;
+  LiveMarkdownDocument.prototype.retire = function counted() {
+    retired += 1;
+    return retire.call(this);
+  };
+  const live = {
+    _tag: 'AssistantPart',
+    key: 'live',
+    turnKey: 'live',
+    active: true,
+    live: true,
+    item: { kind: 'assistant', text: 'a streaming needle' },
+  };
+  const view = await mountFindHook([reply('a', 'one'), live]);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages');
+    await view.type('');
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages');
+    await act(async () => view.state.find.close());
+    assert.equal(retired, 0, 'no document was the find’s to retire');
+    await act(async () => view.state.find.openFind());
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages');
+    await view.render([reply('a', 'one'), { ...live, unmounted: true }]);
+    assert.equal(retired, 1, 'the row’s own document goes with its row');
+    assert.equal(view.count(), 'No matching messages', 'a live row not mounted shows nothing to find');
+  } finally {
+    LiveMarkdownDocument.prototype.retire = retire;
+    await view.dispose();
+  }
+});
+
+test('a live code block grown past the 64 KiB live-parse cap is found again after the query is cleared and retyped', async () => {
+  const lines = Array.from({ length: 2_000 }, (_, index) => `const value${index} = ${index}; // line ${index}`);
+  const live = (text) => ({
+    _tag: 'AssistantPart',
+    key: 'live-code',
+    turnKey: 'live-code',
+    active: true,
+    live: true,
+    item: { kind: 'assistant', text },
+  });
+  const view = await mountFindHook([reply('a', 'one'), live(`\`\`\`js\n${lines.slice(0, 40).join('\n')}\n`)]);
+  try {
+    await view.type('value7 ');
+    assert.equal(view.count(), '1/1 messages');
+    const grown = `\`\`\`js\n${lines.join('\n')}\nconst needle = 1;\n`;
+    assert.ok(grown.length > 64 * 1024, 'past the live-parse cap');
+    await view.render([reply('a', 'one'), live(grown)]);
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages', 'the line the code block grew by is found');
+    await view.type('');
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages', 'and found again once the query is retyped');
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('a live code block first shown past the 64 KiB live-parse cap is found by the code its fallback renders', async () => {
+  const lines = Array.from({ length: 2_000 }, (_, index) => `const value${index} = ${index}; // line ${index}`);
+  const text = `\`\`\`js\n${lines.join('\n')}\nconst needle = 1;\n`;
+  assert.ok(text.length > 64 * 1024, 'past the live-parse cap');
+  const live = {
+    _tag: 'AssistantPart',
+    key: 'live-wide',
+    turnKey: 'live-wide',
+    active: true,
+    live: true,
+    item: { kind: 'assistant', text },
+  };
+  const view = await mountFindHook([reply('a', 'one'), live]);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), '1/1 messages', 'its code shows, so it is found');
+    await view.type('```js');
+    assert.equal(view.count(), 'No matching messages', 'its fence markup does not show');
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('closing the bar lets go of what it read of the live rows: a reopen reads their units again', async () => {
+  const { findPass, FindReading } = await import('./conversation-find-model.ts');
+  let reads = 0;
+  const node = { type: 'element', tagName: 'p', children: [{ type: 'text', value: 'a live needle' }] };
+  const unit = { key: 'paragraph:0', base: 0, from: 0, end: 13, held: true };
+  Object.defineProperty(unit, 'node', {
+    get: () => {
+      reads += 1;
+      return node;
+    },
+  });
+  const pages = { key: 'root', items: [unit] };
+  const reading = new FindReading();
+  reading.pages = () => pages;
+  const rows = [
+    reply('a', 'one'),
+    { _tag: 'AssistantPart', key: 'live', turnKey: 'live', active: true, live: true, item: { kind: 'assistant', text: '' } },
+  ];
+  const sources = { session: '', reading };
+  assert.deepEqual(findPass(rows, 'needle', sources).matches.map((match) => match.key), ['live']);
+  assert.ok(reads > 0);
+  reading.clear();
+  reads = 0;
+  assert.deepEqual(findPass(rows, 'needle', sources).matches.map((match) => match.key), ['live']);
+  assert.ok(reads > 0, 'its unit is read again: neither its text nor the last query’s answer was kept past the close');
+});
+
+test('a live reply’s markdown not parsed yet is no match: only what the reply renders is searched', async () => {
+  const { findPass, FindReading } = await import('./conversation-find-model.ts');
+  const { LiveMarkdownDocument } = await import('./markdown-document.ts');
+  const { syncMarkdownParser } = await import('./markdown-worker-client.ts');
+  const opens = [];
+  const parsers = {
+    block: () => new Promise(() => {}),
+    open: (text) => new Promise((resolve) => opens.push(() => resolve(syncMarkdownParser()(text)))),
+    sync: () => null,
+  };
+  let landed = 0;
+  // The live row's own document: it renders, then publishes what it rendered.
+  const row = new LiveMarkdownDocument(() => (landed += 1), parsers, 'live');
+  const reading = new FindReading();
+  const text = `${'A long paragraph still streaming. '.repeat(200)}See [the docs](https://hidden.example/x) now`;
+  const rows = [
+    reply('a', 'one'),
+    { _tag: 'AssistantPart', key: 'live', turnKey: 'live', active: true, live: true, item: { kind: 'assistant', text } },
+  ];
+  const sources = { session: '', reading };
+  try {
+    row.update(text);
+    row.flush();
+    assert.deepEqual(findPass(rows, 'hidden.example', sources).matches, [], 'its link address is not shown');
+    assert.deepEqual(findPass(rows, 'the docs', sources).matches, [], 'nor is anything until its parse lands');
+    assert.ok(opens.length > 0, 'its parse was asked for');
+    for (const open of opens.splice(0)) open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(landed > 0);
+    row.current();
+    row.flush();
+    assert.deepEqual(findPass(rows, 'hidden.example', sources).matches, []);
+    assert.deepEqual(
+      findPass(rows, 'the docs now', sources).matches.map((match) => match.key),
+      ['live'],
+      'the rendered text is found once the parse lands'
+    );
+  } finally {
+    row.retire();
+    reading.clear();
+  }
+});
+
+test('a paste arriving makes again only the prompts that name it', async () => {
+  const { findPass, FindReading } = await import('./conversation-find-model.ts');
+  const { readBackStoredPastes } = await import('./transcript-attachments.tsx');
+  const session = 'find-arrivals';
+  const previous = window.mixdogDesktop;
+  const settle = {};
+  window.mixdogDesktop = {
+    readSessionAttachment: (_session, id) =>
+      new Promise((resolve) => {
+        settle[id] = () =>
+          resolve({ dataUrl: `data:text/plain;base64,${Buffer.from(`${id} pasted body`).toString('base64')}` });
+      }),
+  };
+  const made = { a: 0, b: 0 };
+  const prompt = (id) => {
+    const row = user(`prompt-${id}`, 'see [Pasted text #1 +2 lines]', `arrival-${id}`);
+    row.item.attachments = [{ id, name: 'Pasted text · 2 lines', kind: 'text', size: 20 }];
+    Object.defineProperty(row.item, 'fromAgent', {
+      get: () => {
+        made[id] += 1;
+        return undefined;
+      },
+    });
+    return row;
+  };
+  const rows = [prompt('a'), prompt('b')];
+  const reading = new FindReading(() => {});
+  const sources = { session, reading };
+  const release = readBackStoredPastes(session, 'a:20,b:20');
+  try {
+    assert.deepEqual(findPass(rows, 'pasted body', sources).matches, []);
+    const first = { ...made };
+    assert.ok(first.a > 0 && first.b > 0);
+    await act(async () => settle.a());
+    assert.deepEqual(
+      findPass(rows, 'pasted body', sources).matches.map((match) => match.key),
+      ['prompt-a']
+    );
+    assert.ok(made.a > first.a, 'the prompt naming the arrived paste is made again');
+    assert.equal(made.b, first.b, 'the prompt naming the other paste is not');
+  } finally {
+    settle.b?.();
+    release?.();
+    reading.clear();
+    window.mixdogDesktop = previous;
   }
 });
 

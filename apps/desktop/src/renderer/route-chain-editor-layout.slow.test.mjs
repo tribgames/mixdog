@@ -34,7 +34,9 @@ test("a route chain row's picker lane fills its row on desktop and phone", async
       return { laneRight: lane.right, rowRight: row.right, lane: lane.width, chip: chip.width };
     });
     const surface = phone ? 'phone' : 'desktop';
-    assert.ok(m.lane > m.chip + 100, `${surface}: the lane is wider than the chip (${JSON.stringify(m)})`);
+    // The desktop chip keeps its label's width inside the lane; the phone chip is the row's field and fills it.
+    if (phone) assert.ok(Math.abs(m.lane - m.chip) < 1, `phone: the chip fills the lane (${JSON.stringify(m)})`);
+    else assert.ok(m.lane > m.chip + 100, `desktop: the lane is wider than the chip (${JSON.stringify(m)})`);
     assert.ok(Math.abs(m.laneRight - m.rowRight) < 1, `${surface}: the lane reaches the row's end`);
   }
 });

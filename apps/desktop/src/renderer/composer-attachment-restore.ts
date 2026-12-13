@@ -1,5 +1,6 @@
 import type { RecordValue } from './desktop-types';
 import type { ComposerAttachment } from './composer-support';
+import { discardReplacedPayloads } from './composer-draft';
 import { canonicalPromptFileMimeType, PDF_MIME_TYPE } from '../shared/prompt-limits';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { asRecord } from './text-format';
@@ -33,8 +34,15 @@ function restoreImageAttachments(
 ): { attachments: ComposerAttachment[]; text: string } {
   const attachments: ComposerAttachment[] = [];
   let textValue = text;
-  for (const [key, raw] of Object.entries(asRecord(value.pastedImages) || {})) {
-    const image = asRecord(raw);
+  const table = asRecord(value.pastedImages) || {};
+  // An object keyed by ids lists them numerically: the images go back in the order they were sent (each entry's `order`),
+  // an entry without one after them in the table's order.
+  const at = (key: string): number => {
+    const order = asRecord(table[key])?.order;
+    return typeof order === 'number' && Number.isFinite(order) ? order : Number.POSITIVE_INFINITY;
+  };
+  for (const key of Object.keys(table).sort((a, b) => at(a) - at(b) || 0)) {
+    const image = asRecord(table[key]);
     if (!image || typeof image.content !== 'string') continue;
     const rawId = Number(image.id || key) || 0;
     const name = String(image.filename || `Image ${rawId || sequence.current}`);
@@ -266,7 +274,10 @@ export function restoreDraftHandoff(
   { ifEmpty = false, replace = false }: { ifEmpty?: boolean; replace?: boolean } = {}
 ): boolean {
   if (ifEmpty && (deps.draftRef.current.trim() || deps.attachmentsRef.current.length > 0)) return false;
-  if (replace) deps.replaceAttachments([]);
+  if (replace) {
+    discardReplacedPayloads(deps.attachmentsRef.current, []);
+    deps.replaceAttachments([]);
+  }
   const restored = deps.restoredAttachments(value, String(value.text || ''));
   const text = deps.mergeRestoredAttachments(restored.attachments, restored.text);
   const next = replace ? text : [text, deps.draftRef.current].filter(Boolean).join('\n');

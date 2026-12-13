@@ -28,6 +28,7 @@
         "sidebar": { "$ref": "#/$defs/value", "description": "Title bar, activity rail and side panels." },
         "text": { "$ref": "#/$defs/value", "description": "Body text and icons." },
         "text-muted": { "$ref": "#/$defs/value", "description": "Secondary text." },
+        "reply-bold": { "$ref": "#/$defs/value", "description": "Bold text in model replies. Left out, bold keeps the reply's text color." },
         "border": { "$ref": "#/$defs/value", "description": "Hairlines and card outlines." },
         "border-strong": { "$ref": "#/$defs/value", "description": "Emphasized outlines." },
         "accent": { "$ref": "#/$defs/value", "description": "Accent ink (highlights, active states)." },

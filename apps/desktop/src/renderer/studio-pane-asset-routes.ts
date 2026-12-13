@@ -1,4 +1,13 @@
-import { type Dispatch, type RefObject, type SetStateAction, useCallback, useMemo, useState } from 'react';
+import {
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
 import {
@@ -8,11 +17,10 @@ import {
   studioAttachmentsTakeOneMore,
   studioFitAttachments,
   studioShowsClip,
-  studioShowsPicture,
   studioSlotAdd,
   studioVisibleRoomSpare,
 } from './studio-attachments';
-import type { StudioKindRoute } from './studio-draft-cache';
+import { onStudioAssetReferencesRemoved, type StudioKindRoute } from './studio-draft-cache';
 import type { StudioPictureLike } from './studio-frame-slots';
 import type { StudioReference } from './studio-media-types';
 import {
@@ -219,28 +227,43 @@ function uniqueLaneLabels(lanes: readonly MediaLane[]): string[] {
   return labels;
 }
 
+/** A picture's content digest: two 32-bit hashes of its base64. Equal digests only name a picture worth comparing;
+ *  the bytes decide. */
+export function studioPictureDigest(base64: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9747b28c;
+  for (let index = 0; index < base64.length; index += 1) {
+    const code = base64.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ code, 0x5bd1e995);
+    second ^= second >>> 15;
+  }
+  return `${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+}
+
 /** Whether `asset` already shows in the current slots; a kept one comes back when it is added again. */
 function studioAssetAlreadyAttached<R extends StudioPictureLike = StudioReference>(
   attachments: StudioAttachments<R>,
-  asset: Pick<MediaAsset, 'id' | 'kind'>,
-  knownPictureBase64?: string
+  asset: Pick<MediaAsset, 'id' | 'kind'>
 ): boolean {
   if (asset.kind === 'video' || asset.kind === 'audio') {
     return studioShowsClip(attachments, { kind: asset.kind, assetId: asset.id, mime: '', name: '' });
   }
-  if (knownPictureBase64 && studioShowsPicture(attachments, { base64: knownPictureBase64 })) return true;
   return attachments.pictures.some((entry) => entry !== null && (entry as { assetId?: string }).assetId === asset.id);
 }
 
 /** `attachments` with the picture of `base64` marked as read from gallery work `assetId`, so it still counts
- *  as that work after a restart. */
+ *  as that work after a restart; `unmarkedOnly` leaves a picture that stands for another work as it is. */
 export function studioMarkPictureAsset(
   attachments: StudioAttachments<StudioReference>,
   base64: string,
-  assetId: string
+  assetId: string,
+  unmarkedOnly = false
 ): StudioAttachments<StudioReference> {
   const mark = (entry: StudioReference): StudioReference =>
-    entry.base64 === base64 && entry.assetId !== assetId ? { ...entry, assetId } : entry;
+    entry.base64 === base64 && entry.assetId !== assetId && !(unmarkedOnly && entry.assetId)
+      ? { ...entry, assetId }
+      : entry;
   const pictures = attachments.pictures.map((entry) => entry && mark(entry));
   const keptPictures = attachments.keptPictures.map(mark);
   const changed =
@@ -258,7 +281,7 @@ export function studioReferenceActionState<R extends StudioPictureLike = StudioR
   attachments,
   assetKind,
   assetId,
-  knownPictureBase64,
+  shownCopy = false,
   busy = false,
 }: {
   controls: MediaControls;
@@ -268,7 +291,8 @@ export function studioReferenceActionState<R extends StudioPictureLike = StudioR
   attachments: StudioAttachments<R>;
   assetKind: MediaKind;
   assetId?: string;
-  knownPictureBase64?: string;
+  /** The work's bytes are confirmed to be those of a picture shown for another work. */
+  shownCopy?: boolean;
   busy?: boolean;
 }): StudioActionState {
   if (busy) return { enabled: false, busy: true, reason: t('Loading original…') };
@@ -285,7 +309,7 @@ export function studioReferenceActionState<R extends StudioPictureLike = StudioR
     else if (assetKind === 'audio') reason = t("This model doesn't support reference audio.");
     return { enabled: false, reason };
   }
-  if (assetId && studioAssetAlreadyAttached(attachments, { id: assetId, kind: assetKind }, knownPictureBase64)) {
+  if (assetId && (shownCopy || studioAssetAlreadyAttached(attachments, { id: assetId, kind: assetKind }))) {
     return { enabled: false, reason: t('Already attached.') };
   }
   if (!studioAttachmentsTakeOneMore(controls, kind, options, assetKind, attachments)) {
@@ -472,7 +496,8 @@ interface StudioAssetRoutesInput extends StudioDraftSetters {
   setBusyReferenceIds?: Dispatch<SetStateAction<ReadonlySet<string>>>;
   busyVideoIds?: ReadonlySet<string>;
   setBusyVideoIds?: Dispatch<SetStateAction<ReadonlySet<string>>>;
-  pictureBase64ById?: ReadonlyMap<string, string>;
+  /** Gallery works whose picture is shown as another work of the same bytes. */
+  shownPictureIds?: ReadonlySet<string>;
   showToast?: typeof showDesktopToast;
 }
 
@@ -524,7 +549,7 @@ function buildStudioAssetRoutes(
     setBusyReferenceIds,
     busyVideoIds,
     setBusyVideoIds,
-    pictureBase64ById,
+    shownPictureIds,
     showToast = showDesktopToast,
   }: StudioAssetRoutesInput,
   soundVideo: StudioSoundVideoTarget | null,
@@ -539,7 +564,7 @@ function buildStudioAssetRoutes(
       attachments,
       assetKind: asset.kind,
       assetId: asset.id,
-      knownPictureBase64: asset.kind === 'image' ? pictureBase64ById?.get(asset.id) : undefined,
+      shownCopy: Boolean(shownPictureIds?.has(asset.id)),
       busy: Boolean(busyReferenceIds?.has(asset.id)),
     });
 
@@ -653,20 +678,98 @@ export function createStudioAssetRoutes(input: StudioAssetRoutesInput) {
   );
 }
 
-/** Tracks assetId -> base64 for pictures read from the gallery in this session so already-attached
- *  pictures show "Use as reference" disabled across tiles, menus, and detail view. */
-export function useStudioAssetPictureIndex() {
-  const [pictureBase64ById, setPictureBase64ById] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const rememberPicture = useCallback((assetId: string, base64: string) => {
-    if (!assetId || !base64) return;
-    setPictureBase64ById((current) => {
-      if (current.get(assetId) === base64) return current;
-      const next = new Map(current);
-      next.set(assetId, base64);
-      return next;
-    });
-  }, []);
-  return { pictureBase64ById, rememberPicture };
+interface RememberedPicture {
+  asset: MediaAsset;
+  digest: string;
+  length: number;
+  /** The work a shown picture of these very bytes stands for, when that is another one. */
+  copyOf?: string;
+}
+
+/** Pictures read from the gallery in this session, kept as a digest each, never as bytes, until their work is deleted.
+ *  A shown picture of the same length and digest is only a candidate: the work's original is read again and, when its
+ *  bytes are the same, the picture is marked as that work, or, when it already stands for another work, this work is
+ *  recorded as its copy. Either one then shows "Use as reference" disabled across tiles, menus, and detail view. */
+export function useStudioAssetPictureIndex({
+  attachments,
+  setAttachments,
+  readPicture,
+  digestOf = studioPictureDigest,
+}: {
+  attachments: StudioAttachments<StudioReference>;
+  setAttachments: Dispatch<SetStateAction<StudioAttachments<StudioReference>>>;
+  /** A gallery picture's base64, read again from the asset store. */
+  readPicture: (asset: MediaAsset) => Promise<string>;
+  digestOf?: (base64: string) => string;
+}) {
+  const [remembered, setRemembered] = useState<ReadonlyMap<string, RememberedPicture>>(() => new Map());
+  const digests = useRef(new WeakMap<StudioReference, string>());
+  const compared = useRef(new WeakMap<StudioReference, Set<string>>());
+  const rememberPicture = useCallback(
+    (asset: MediaAsset, base64: string) => {
+      if (!asset.id || !base64) return;
+      const digest = digestOf(base64);
+      setRemembered((current) => {
+        const held = current.get(asset.id);
+        if (held?.digest === digest && held.length === base64.length) return current;
+        return new Map(current).set(asset.id, { asset, digest, length: base64.length });
+      });
+    },
+    [digestOf]
+  );
+  useEffect(
+    () =>
+      onStudioAssetReferencesRemoved((assetId) =>
+        setRemembered((current) => {
+          if (!current.has(assetId)) return current;
+          const next = new Map(current);
+          next.delete(assetId);
+          return next;
+        })
+      ),
+    []
+  );
+  useEffect(() => {
+    for (const [assetId, { asset, digest, length }] of remembered) {
+      if (attachments.pictures.some((entry) => entry?.assetId === assetId)) continue;
+      for (const entry of attachments.pictures) {
+        if (!entry || entry.base64.length !== length) continue;
+        const seen = compared.current.get(entry) ?? new Set<string>();
+        if (seen.has(assetId)) continue;
+        let entryDigest = digests.current.get(entry);
+        if (entryDigest === undefined) {
+          entryDigest = digestOf(entry.base64);
+          digests.current.set(entry, entryDigest);
+        }
+        if (entryDigest !== digest) continue;
+        seen.add(assetId);
+        compared.current.set(entry, seen);
+        const { base64, assetId: shownAs } = entry;
+        void readPicture(asset).then(
+          (read) => {
+            if (read !== base64) return;
+            // Marking a picture that stands for a work already would only hand it back and forth between copies.
+            if (!shownAs) {
+              setAttachments((current) => studioMarkPictureAsset(current, base64, assetId, true));
+              return;
+            }
+            setRemembered((current) => {
+              const held = current.get(assetId);
+              return held && held.copyOf !== shownAs ? new Map(current).set(assetId, { ...held, copyOf: shownAs }) : current;
+            });
+          },
+          () => undefined
+        );
+      }
+    }
+  }, [attachments, digestOf, readPicture, remembered, setAttachments]);
+  const shownPictureIds = useMemo(() => {
+    const marked = new Set(attachments.pictures.map((entry) => entry?.assetId));
+    const shown = new Set<string>();
+    for (const [assetId, { copyOf }] of remembered) if (copyOf && marked.has(copyOf)) shown.add(assetId);
+    return shown;
+  }, [attachments, remembered]);
+  return { rememberPicture, shownPictureIds };
 }
 
 /** React hook wrapper for `StudioView.tsx` that tracks per-asset busy download state for "Use as reference" and "To video". */

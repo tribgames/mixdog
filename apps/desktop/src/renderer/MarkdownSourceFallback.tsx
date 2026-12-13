@@ -1,57 +1,52 @@
-import type { ComponentType, ReactNode } from 'react';
+import { type ReactNode, useLayoutEffect, useRef } from 'react';
+import type { CodeOnUse, MarkdownCopyControl } from './markdown-components';
+import { codeBlockRead, type FenceRead, readCodeOn, readPieces } from './markdown-document';
 import { escapedAt } from './markdown-plugins';
 
-type MarkdownSourcePart = { kind: 'text'; text: string } | { kind: 'code'; text: string; language: string };
+/** Prose as written, or a fenced code block as read (markdown-document's read: its lines as the parser gives them, line
+ *  endings and indentation alike). */
+type MarkdownSourcePart = { kind: 'text'; text: string } | { kind: 'code'; read: FenceRead; language: string };
 
-const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?/gm;
+const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gm;
 const FENCE_PROBE = /(?:^|\n) {0,3}(?:`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)/;
 
 export function containsFencedCodeMarkdown(text: string): boolean {
   return FENCE_PROBE.test(String(text ?? ''));
 }
 
-function trimPartialClosingFence(text: string, marker: string, minimumLength: number): string {
-  const partial = /(?:^|\r?\n) {0,3}([`~]+)$/.exec(text);
-  const run = partial?.[1] || '';
-  if (!partial || !run || run[0] !== marker || run.length >= minimumLength) return text;
-  return text.slice(0, partial.index).replace(/\r?\n$/, '');
-}
-
-function sourceParts(text: string): MarkdownSourcePart[] {
+/** The parts `text` shows. `before`: the parts of the text it grew from, whose open code block reads on from where it
+ *  stopped, so the work goes with the text added. */
+function sourceParts(text: string, before: readonly MarkdownSourcePart[] | null): MarkdownSourcePart[] {
   const value = String(text ?? '');
+  const last = before?.[before.length - 1];
+  if (before && last?.kind === 'code' && !last.read.closed) {
+    const read = readCodeOn(last.read, value);
+    if (!read.closed) return [...before.slice(0, -1), { ...last, read }];
+  }
   const parts: MarkdownSourcePart[] = [];
   let cursor = 0;
   OPEN_FENCE.lastIndex = 0;
   for (let opening = OPEN_FENCE.exec(value); opening; opening = OPEN_FENCE.exec(value)) {
     if (opening.index < cursor) continue;
-    if (opening.index > cursor) {
-      parts.push({ kind: 'text', text: value.slice(cursor, opening.index) });
-    }
-    const marker = opening[1][0];
-    const minimumLength = opening[1].length;
-    const closingPattern = new RegExp(`^ {0,3}${marker}{${minimumLength},}[ \\t]*\\r?$`, 'gm');
-    closingPattern.lastIndex = OPEN_FENCE.lastIndex;
-    const closing = closingPattern.exec(value);
-    const contentEnd = closing?.index ?? value.length;
-    const language = opening[2].trim().split(/\s+/, 1)[0] || '';
-    const source = value.slice(OPEN_FENCE.lastIndex, contentEnd).replace(/\r?\n$/, '');
-    parts.push({
-      kind: 'code',
-      text: closing ? source : trimPartialClosingFence(source, marker, minimumLength),
-      language,
-    });
-    if (!closing) {
+    const start = codeBlockRead(value, opening.index + opening[0].length - opening[0].trimStart().length);
+    if (!start) continue;
+    if (opening.index > cursor) parts.push({ kind: 'text', text: value.slice(cursor, opening.index) });
+    const read = readCodeOn(start, value);
+    parts.push({ kind: 'code', read, language: opening[2].trim().split(/\s+/, 1)[0] || '' });
+    if (!read.closed) {
       cursor = value.length;
       break;
     }
-    cursor = closingPattern.lastIndex;
-    if (value[cursor] === '\n') cursor += 1;
+    cursor = read.line;
     OPEN_FENCE.lastIndex = cursor;
   }
   if (cursor < value.length) parts.push({ kind: 'text', text: value.slice(cursor) });
   if (parts.length === 0) parts.push({ kind: 'text', text: value });
   return parts;
 }
+
+/** The code `read` read, whole. */
+const codeText = (read: FenceRead): string => readPieces(read).join('');
 
 const SOURCE_HEADING = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const SOURCE_BULLET = /^ {0,3}[-*+]\s+(.*)$/;
@@ -217,27 +212,72 @@ function sourceInlineNodes(text: string, key: string): ReactNode[] {
   return nodes;
 }
 
-/** Source-shaped Markdown shown while the rich parser settles; fenced code already uses its code-block grammar. */
+/** The code blocks each fallback rendered (no fence lines), by what it was told to publish them for: a live reply's unit
+ *  waiting for its parse. Find reads them; prose shown as written is not rendered text and is left out. */
+const fallbackCode = new WeakMap<object, readonly FenceRead[]>();
+
+/** The code the fallback rendered for `unit`; null when none rendered for it. */
+export function renderedFallbackCode(unit: object): readonly string[] | null {
+  return fallbackCode.get(unit)?.map(codeText) ?? null;
+}
+
+/** A fallback rendered the code blocks `code` reads (none: no code block) for `unit` (null: for nothing that
+ *  publishes). */
+export function usePublishedFallbackCode(unit: object | null, code: readonly FenceRead[]): void {
+  useLayoutEffect(() => {
+    if (unit) fallbackCode.set(unit, code);
+  }, [unit, code]);
+}
+
+const NO_CODE: readonly FenceRead[] = [];
+
+/** What a block's copy control copies of `read`, read only when used. */
+const copiedCode = (read: FenceRead): CodeOnUse => ({
+  revision: read,
+  empty: read.length === 0,
+  text: () => codeText(read),
+});
+
+/** Source-shaped Markdown shown while the rich parser settles; fenced code already uses its code-block grammar. What
+ *  code it renders is published for `unit` (renderedFallbackCode). `grows`: what its text is of; while it stays, a
+ *  longer text grew the one before. */
 export function MarkdownSourceFallback({
   text,
   copyControl: CopyControl,
+  unit = null,
+  grows,
 }: {
   text: string;
-  copyControl?: ComponentType<{ value: string; label: string; className: string }>;
+  copyControl?: MarkdownCopyControl;
+  unit?: object | null;
+  grows?: unknown;
 }) {
+  const last = useRef<{ text: string; grows: unknown; parts: MarkdownSourcePart[] } | null>(null);
+  const before = last.current;
+  let parts = before?.parts ?? null;
+  if (!before || before.text !== text || before.grows !== grows) {
+    const grew = before !== null && grows !== undefined && before.grows === grows && text.length >= before.text.length;
+    parts = sourceParts(text, grew ? before.parts : null);
+    last.current = { text, grows, parts };
+  }
+  const shown = parts as MarkdownSourcePart[];
+  const code = shown.flatMap((part) => (part.kind === 'code' ? [part.read] : NO_CODE));
+  usePublishedFallbackCode(unit, code);
   return (
     <>
-      {sourceParts(text).map((part, index) => {
+      {shown.map((part, index) => {
         if (part.kind === 'text') return sourceTextNodes(part.text, `text-${index}`);
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional segments of a static source text and never reorder.
           <div className="markdown-code markdown-code-fallback" key={`code-${index}`}>
             <header>
               <span>{part.language}</span>
-              {CopyControl ? <CopyControl value={part.text} label="Copy code" className="markdown-code-copy" /> : null}
+              {CopyControl ? (
+                <CopyControl value={copiedCode(part.read)} label="Copy code" className="markdown-code-copy" />
+              ) : null}
             </header>
             <pre data-scrollable>
-              <code className={part.language ? `language-${part.language}` : undefined}>{part.text}</code>
+              <code className={part.language ? `language-${part.language}` : undefined}>{readPieces(part.read)}</code>
             </pre>
           </div>
         );

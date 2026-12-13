@@ -504,7 +504,7 @@ for (const { runtime, present } of runtimes) {
         );
         assert.equal(offline.reason, 'desktop offline');
         assert.equal(offline.info.remote, true);
-        assert.equal(terminalOfClose(offline.code, offline.reason), undefined);
+        assert.equal(terminalOfClose(offline.code, offline.reason, false), undefined);
         const raw = await observer.end(OFFLINE_WINDOW_LIMIT_MS);
         assert.deepEqual(raw, { code: 4002, reason: 'desktop offline' });
         // A phone without `&hold=1` (older app build) is still refused 4002 at once.
@@ -532,12 +532,12 @@ for (const { runtime, present } of runtimes) {
       const closed = await stale.end();
       assert.equal(closed.code, 4005);
       assert.equal(closed.reason, 'pairing rescan required');
-      assert.equal(terminalOfClose(closed.code, closed.reason), 'pairing-lost');
+      assert.equal(terminalOfClose(closed.code, closed.reason, false), 'pairing-lost');
 
       const lost = phoneConnector(relay, identity, () => randomBytes(32).toString('hex'), sockets);
       await assert.rejects(lost.connector.open({ id: deviceId }, recordingSink().sink), /closed before ready \(4005/);
       assert.equal(lost.ends.at(-1)!.code, 4005);
-      assert.equal(terminalOfClose(lost.ends.at(-1)!.code, lost.ends.at(-1)!.reason), 'pairing-lost');
+      assert.equal(terminalOfClose(lost.ends.at(-1)!.code, lost.ends.at(-1)!.reason, false), 'pairing-lost');
       assert.equal(lost.ends.at(-1)!.info.ready, false);
     });
 

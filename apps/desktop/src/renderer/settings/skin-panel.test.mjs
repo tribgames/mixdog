@@ -362,6 +362,30 @@ test('the None preview shows the theme, not a retained accent override', async (
   await act(async () => root.render(null));
 });
 
+test('the None preview shows the bubble the transcript would: the theme own, even under a picture skin', async (t) => {
+  const { card, preview, root } = await mountPanel(t);
+  const userTheme = await import('../appearance/user-theme');
+  const { THEME_SCHEMA_URL } = await import('../appearance/theme-file');
+  const bubble = () => preview().style.getPropertyValue('--mx-user-bubble');
+  await act(async () => card('white').focus());
+  assert.equal(preview().dataset.skinPreview, 'none');
+  assert.equal(bubble(), 'color-mix(in srgb, #e9e9e9 5%, #111113)', 'the built-in theme: 5% of its ink over its paper');
+  await act(async () => card('white').blur());
+
+  await act(async () => card('night-city').click());
+  await act(async () => {
+    userTheme.importUserTheme(
+      JSON.stringify({ $schema: THEME_SCHEMA_URL, name: 'Bubble', roles: { 'user-bubble': '#1c2633' } })
+    );
+  });
+  assert.equal(bubble(), '', 'a skin preview keeps the skin card');
+  await act(async () => card('dark').focus());
+  assert.equal(preview().dataset.skinPreview, 'none');
+  assert.equal(bubble(), '#1c2633', 'the imported theme own user-bubble, not the skin ink and paper');
+  await act(async () => card('dark').blur());
+  await act(async () => root.render(null));
+});
+
 test('System / Dark / Light tiles turn the skin off and set the theme; one tile is selected at a time', async (t) => {
   const { card, skin, html, document, root } = await mountPanel(t);
   const theme = await import('../desktop-theme');

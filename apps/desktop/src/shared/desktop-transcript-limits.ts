@@ -60,6 +60,7 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
     const savedFast = typeof row.savedFast === 'boolean' ? row.savedFast : undefined;
     const savedEffortAuto = typeof row.savedEffortAuto === 'boolean' ? row.savedEffortAuto : undefined;
     const savedContextPercent = Number(row.savedContextPercent);
+    const savedContextTokens = Number(row.savedContextTokens);
     const modelParameterOptions = Array.isArray(row.modelParameterOptions)
       ? (row.modelParameterOptions as DesktopModelOption['modelParameterOptions'])
       : [];
@@ -100,6 +101,7 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
         ...(Number.isFinite(savedContextPercent) && savedContextPercent >= 10 && savedContextPercent <= 100
           ? { savedContextPercent }
           : {}),
+        ...(Number.isInteger(savedContextTokens) && savedContextTokens > 0 ? { savedContextTokens } : {}),
         ...(typeof row.savedHidden === 'boolean' ? { savedHidden: row.savedHidden } : {}),
         ...(row.favorite === true ? { favorite: true } : {}),
         // Marks a quick answer that already holds the full catalog (see

@@ -16,10 +16,10 @@ import {
 import {
   readStudioAssetMask,
   readStudioAssetReferences,
-  removeStudioAssetReferences,
   type StudioKindRoute,
   type StudioReferenceStore,
 } from './studio-draft-cache';
+import { mediaJobHostFor, outputAssetIdsOf, removeHostResults, studioResultInputs } from './studio-media-job-host';
 import {
   type QueuedMediaRequest,
   studioReferenceChip,
@@ -92,7 +92,7 @@ export async function deleteStudioAsset(
   referenceStore?: StudioReferenceStore
 ): Promise<void> {
   await callCapability(api, 'deleteMediaAsset', [asset.id]);
-  await removeStudioAssetReferences(asset.id, referenceStore);
+  await removeHostResults(mediaJobHostFor(api), [asset.id], referenceStore);
 }
 
 /** A deleted work leaves the gallery at once and the store only when its Undo toast has gone: until then
@@ -151,25 +151,20 @@ export function useStudioDeferredDeletes(
   return { hiddenIds, hide, undo };
 }
 
-/** Remembers queued job requests by job id and landed asset id for the lifetime of this Studio pane,
- *  so Regenerate of a clip-based work created in this session still has its clips after the job settles. */
-export function useStudioCompletedJobRequests(jobs: readonly StudioMediaJob[]) {
-  const byJobId = useRef(new Map<string, QueuedMediaRequest>());
-  const byAssetId = useRef(new Map<string, QueuedMediaRequest>());
-  for (const job of jobs) {
-    if (!job.request) continue;
-    byJobId.current.set(job.id, job.request);
-    if (job.assetId) byAssetId.current.set(job.assetId, job.request);
-    if (Array.isArray(job.assetIds)) {
-      for (const id of job.assetIds) {
-        if (id) byAssetId.current.set(id, job.request);
-      }
-    }
-  }
+/** What Regenerate and Reuse need of a result: the request of its run while this pane lists it, else the inputs its
+ *  host keeps on the result for every pane (the clips the asset store cannot give back; its pictures and mask are on
+ *  the result in the reference store). */
+export function useStudioCompletedJobRequests(jobs: readonly StudioMediaJob[], api: StudioApi | undefined) {
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
   return useCallback(
-    (asset: Pick<MediaAsset, 'id' | 'jobId'>): QueuedMediaRequest | null =>
-      byAssetId.current.get(asset.id) ?? (asset.jobId ? byJobId.current.get(asset.jobId) : undefined) ?? null,
-    []
+    (asset: Pick<MediaAsset, 'id' | 'jobId'>): QueuedMediaRequest | null => {
+      for (const job of jobsRef.current) {
+        if (job.request && (job.id === asset.jobId || outputAssetIdsOf(job).includes(asset.id))) return job.request;
+      }
+      return api ? studioResultInputs(mediaJobHostFor(api), asset) : null;
+    },
+    [api]
   );
 }
 
@@ -217,8 +212,8 @@ export function createStudioAssetActions({
   promptRef: RefObject<HTMLTextAreaElement | null>;
   readOriginalMedia: ReturnType<typeof createStudioMediaActions>['readOriginalMedia'];
   referenceStore?: StudioReferenceStore;
-  /** Records assetId -> base64 once a gallery picture's bytes are read so duplicates show disabled. */
-  rememberPicture?: (assetId: string, base64: string) => void;
+  /** Records a gallery picture once its bytes are read, so a shown copy of it can be told and shows disabled. */
+  rememberPicture?: (asset: MediaAsset, base64: string) => void;
   selected: MediaAsset | null;
   setAttachments: Dispatch<SetStateAction<StudioAttachments<StudioReference>>>;
   setError(error: ScreenNotice): void;
@@ -386,8 +381,8 @@ export function createStudioAssetActions({
           }
         }
         let sourcePicture: StudioReference;
+        const sourceAsset: MediaAsset = { ...asset, id: asset.edit.assetId, kind: 'image' };
         try {
-          const sourceAsset: MediaAsset = { ...asset, id: asset.edit.assetId, kind: 'image' };
           sourcePicture = await readStudioReference(mediaFile(sourceAsset, await readOriginalMedia(sourceAsset)));
         } catch {
           showToast(
@@ -399,7 +394,7 @@ export function createStudioAssetActions({
           );
           return;
         }
-        if (sourcePicture.base64) rememberPicture?.(asset.edit.assetId, sourcePicture.base64);
+        if (sourcePicture.base64) rememberPicture?.(sourceAsset, sourcePicture.base64);
         const previous = replaceComposerDraft({
           kind: 'image',
           laneId: targetLaneId,
@@ -484,7 +479,7 @@ export function createStudioAssetActions({
     try {
       const file = mediaFile(asset, await readOriginalMedia(asset));
       const picture = await readStudioReference(file);
-      if (picture.base64) rememberPicture?.(asset.id, picture.base64);
+      if (picture.base64) rememberPicture?.(asset, picture.base64);
       const liveDraft = readDraft();
       const duplicate = Boolean(liveDraft && picture.base64 && studioShowsPicture(liveDraft.attachments, picture));
       await addFiles([file], false, target, held);
@@ -502,7 +497,7 @@ export function createStudioAssetActions({
   const startVideoFrom = async (asset: MediaAsset, target: { lane: string; model: string }) => {
     try {
       const picture = await readStudioReference(mediaFile(asset, await readOriginalMedia(asset)));
-      if (picture.base64) rememberPicture?.(asset.id, picture.base64);
+      if (picture.base64) rememberPicture?.(asset, picture.base64);
       const liveDraft = readDraft();
       const previous = liveDraft ? cloneStudioDraft(liveDraft) : null;
       const targetLane = lanes?.find((entry) => entry.id === target.lane) ?? null;
@@ -574,7 +569,9 @@ export function createStudioAssetActions({
       if (sessionRequest) {
         const restarted = await startQueuedRequest({
           ...sessionRequest,
-          references: sessionRequest.references.map((ref) => ({ ...ref })),
+          references: sessionRequest.references.length
+            ? sessionRequest.references.map((ref) => ({ ...ref }))
+            : await assetReferences(asset),
           ...(sessionRequest.clips?.length ? { clips: sessionRequest.clips.map((clip) => ({ ...clip })) } : {}),
         });
         if (restarted) {

@@ -1,4 +1,4 @@
-import type { DesktopApi } from '../shared/contract';
+import type { DesktopApi, PreviewDownloadOptions } from '../shared/contract';
 import {
   MAX_VISUALIZE_SOURCE_BYTES,
   type VisualizePaneSource,
@@ -7,17 +7,20 @@ import {
   type VisualizeResourceFailure,
 } from '../shared/visualize';
 import {
-  bytesFromBase64,
   concat,
   createRemoteByteBudget,
+  rangeBytes,
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
   RemoteFileChangedError,
   RemoteFileTooLargeError,
+  releaseRemoteFileResume,
+  shareRemoteFileResume,
   type Call,
   type RangeResult,
 } from './remote-file-range';
 import { t } from './i18n';
+import { isRemoteConnectionInterruptedError } from './remote-connection-state';
 import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from './remote-page-inliner';
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
@@ -198,6 +201,62 @@ function translateRangeError(error: unknown): never {
   throw error;
 }
 
+/** The stop of a download the user cancelled. */
+export function previewCancelled(): Error {
+  return new DOMException(t('Cancelled'), 'AbortError');
+}
+
+export function isPreviewCancelled(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'AbortError';
+}
+
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = (): void => reject(previewCancelled());
+    if (signal.aborted) {
+      stop();
+      return;
+    }
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/** `call` as one whole-file download sees it: once `signal` stops, no range is asked for and the ones still out leave the call
+ *  queue. */
+function downloadCall(call: Call, signal?: AbortSignal): Call {
+  if (!signal) return call;
+  return async <T>(method: string, params: unknown[] = []): Promise<T> => {
+    if (signal.aborted) throw previewCancelled();
+    return untilAborted(call<T>(method, params, signal), signal);
+  };
+}
+
+/** A whole-file download's options for `readRemoteFile`: its progress, its restart and the token it goes on from. */
+const downloadRead = (download?: PreviewDownloadOptions) => ({
+  onProgress: download?.onProgress,
+  onRestart: download?.onRestart,
+  resume: download?.resume,
+});
+
+/** `work`, a preview load given `download`: a load that succeeds by any route (whole, streamed, already cached) or fails lets
+ *  its kept bytes go. A lost connection keeps them for the next load; a stop leaves them to the caller, whose next load may
+ *  already go on from them (Cancel and closing the preview let them go there). */
+function settleResume<T>(work: Promise<T>, download?: PreviewDownloadOptions): Promise<T> {
+  const token = download?.resume;
+  if (!token) return work;
+  return work.then(
+    (value) => {
+      releaseRemoteFileResume(token);
+      return value;
+    },
+    (error: unknown) => {
+      if (!isRemoteConnectionInterruptedError(error) && !isPreviewCancelled(error)) releaseRemoteFileResume(token);
+      throw error;
+    }
+  );
+}
+
 /** A visualize pane's content for a paired client (main/remote-visualize.ts):
  *  the same bounded range reads and caps as file previews, addressed by tab
  *  and working-directory-relative path. Pages become a self-contained
@@ -206,24 +265,38 @@ function translateRangeError(error: unknown): never {
  *  on the encrypted media lane when `laneUrl` yields one that answers;
  *  everything else (and media without the lane) becomes a blob: URL the
  *  caller revokes. */
-export async function readRemoteVisualizePane(
+export function readRemoteVisualizePane(
   call: Call,
   sessionId: string,
   tabId: string,
   index: number,
   laneUrl?: (assetId: string, variant?: string) => string,
   /** This connection's built pages (none: every page is read). */
-  pages?: RemotePageCache
+  pages?: RemotePageCache,
+  /** A media pane read whole (no lane): its progress and stop. */
+  download?: PreviewDownloadOptions
+): Promise<VisualizePaneSource> {
+  return settleResume(readPane(call, sessionId, tabId, index, laneUrl, pages, download), download);
+}
+
+async function readPane(
+  call: Call,
+  sessionId: string,
+  tabId: string,
+  index: number,
+  laneUrl?: (assetId: string, variant?: string) => string,
+  pages?: RemotePageCache,
+  download?: PreviewDownloadOptions
 ): Promise<VisualizePaneSource> {
   // The host authorizes every load here (containment re-checked), cached or not.
   const meta = await call<VisualizeRemotePaneFile>('visualizePaneFile', [sessionId, tabId, index]);
   // The page builder and the whole-file reader speak the preview range call;
   // route it to the pane's own range method.
-  const paneCall: Call = <T>(method: string, params: unknown[] = []) => {
+  const paneCall: Call = <T>(method: string, params: unknown[] = [], signal?: AbortSignal) => {
     if (method !== 'previewProjectFileRange') return Promise.reject(new Error(`Unsupported pane call ${method}.`));
     // The pane index scopes `rel` to that pane's root (a kept version's
     // snapshot or the live files).
-    return call<T>('visualizePaneRange', [sessionId, tabId, params[1], params[3], params[4], index]);
+    return call<T>('visualizePaneRange', [sessionId, tabId, params[1], params[3], params[4], index], signal);
   };
   if (meta.kind === 'html') {
     // A revision bump with the same content (a reopen, a reload racing an
@@ -269,9 +342,12 @@ export async function readRemoteVisualizePane(
   if (streamUrl && (await mediaLaneAnswers(streamUrl))) return { kind: meta.kind, url: streamUrl };
   if (meta.size > REMOTE_PREVIEW_MAX_BYTES)
     throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
-  const file = await readRemoteFile(paneCall, ['', meta.rel, null], REMOTE_PREVIEW_MAX_BYTES).catch(
-    translateRangeError
-  );
+  const file = await readRemoteFile(
+    downloadCall(paneCall, download?.signal),
+    ['', meta.rel, null],
+    REMOTE_PREVIEW_MAX_BYTES,
+    downloadRead(download)
+  ).catch(translateRangeError);
   return { kind: meta.kind, url: URL.createObjectURL(new Blob(file.parts as BlobPart[], { type: meta.mime })) };
 }
 
@@ -284,31 +360,34 @@ async function buildKeptPage(
   rel: string,
   contentId: string
 ): Promise<{ srcdoc: string; resourceFailures: VisualizeResourceFailure[]; keep: boolean }> {
-  const parts: Uint8Array[] = [];
-  let read = 0;
+  // The main file's ranges by offset: they may answer out of order, and a restart after a version change asks for an offset again.
+  const parts = new Map<number, Uint8Array>();
   let mainExact = true;
   const resourceFailures: VisualizeResourceFailure[] = [];
   const recording: Call = async <T>(method: string, params: unknown[] = []) => {
     const value = await paneCall<T>(method, params);
     if (params[1] === rel) {
-      if (params[3] !== read) {
-        mainExact = false;
-      } else {
-        const bytes = bytesFromBase64((value as RangeResult).data);
-        parts.push(bytes);
-        read += bytes.length;
-      }
+      const offset = params[3] as number;
+      if (parts.has(offset)) mainExact = false;
+      else parts.set(offset, rangeBytes((value as RangeResult).data));
     }
     return value;
   };
   const built = await buildPageSrcdocDetailed(recording, '', rel, null, {
     onFailure: (failure) => resourceFailures.push(failure),
   });
+  const ordered: Uint8Array[] = [];
+  let read = 0;
+  for (const [offset, bytes] of [...parts].sort(([a], [b]) => a - b)) {
+    if (offset !== read) mainExact = false;
+    ordered.push(bytes);
+    read += bytes.length;
+  }
   const subtle = globalThis.crypto?.subtle;
   if (!mainExact || built.inlinedSibling || !built.allFailuresFinal || !subtle) {
     return { srcdoc: built.html, resourceFailures, keep: false };
   }
-  const digest = new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(concat(parts))));
+  const digest = new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(concat(ordered))));
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
   return {
     srcdoc: built.html,
@@ -336,7 +415,7 @@ export async function readRemoteVisualizePaneText(
     MAX_VISUALIZE_SOURCE_BYTES,
     index,
   ]);
-  const bytes = bytesFromBase64(range.data);
+  const bytes = rangeBytes(range.data);
   return { text: new TextDecoder().decode(bytes), truncated: range.size > bytes.length };
 }
 
@@ -648,8 +727,30 @@ function createBlobUrlCache() {
     return url;
   };
 
-  return { getOrCreate, beginPreview };
+  /** Drops the entry of `key` while its read is still out (every preview of it was closed), so the next preview reads it anew. */
+  const discard = (key: string): void => {
+    const entry = blobs.get(key);
+    if (!entry || entry.resolvedUrl !== null) return;
+    blobs.delete(key);
+    batchPinned.delete(entry);
+    retainedChars -= entry.chars;
+    if (!blobs.size) unregisterCaches();
+  };
+
+  return { getOrCreate, beginPreview, discard };
 }
+
+/** One whole-file read every open preview of that file version shares: its progress so far and who hears it, its own token its
+ *  bytes are kept under while it reads, and the stop it gets once no preview is left. */
+type SharedRead = {
+  consumers: number;
+  listeners: Set<PreviewDownloadOptions>;
+  progress: [number, number] | null;
+  restarted: boolean;
+  resume: object;
+  controller: AbortController;
+  done: boolean;
+};
 
 /** The remote implementations of the preview calls on DesktopApi.
  *  `laneUrl` yields an encrypted-media-lane URL for a host asset id, or ''
@@ -659,46 +760,120 @@ export function createRemotePreviewApi(
   laneUrl?: (assetId: string, variant?: string) => string
 ): Pick<DesktopApi, 'previewProjectFile' | 'localPageSource' | 'captureFileSnapshot'> {
   const blobCache = createBlobUrlCache();
+  const reads = new Map<string, SharedRead>();
+  /** `url` for one preview of the shared read under `key`: its own progress and its own stop; the read stops with the last one. */
+  const join = async (
+    key: string,
+    read: SharedRead,
+    url: Promise<string>,
+    download: PreviewDownloadOptions | undefined
+  ): Promise<string> => {
+    read.consumers += 1;
+    if (download) {
+      read.listeners.add(download);
+      if (read.restarted) download.onRestart?.();
+      if (read.progress) download.onProgress?.(...read.progress);
+    }
+    try {
+      return await (download?.signal ? untilAborted(url, download.signal) : url);
+    } finally {
+      if (download) read.listeners.delete(download);
+      read.consumers -= 1;
+      if (!read.consumers && !read.done) {
+        read.controller.abort();
+        if (reads.get(key) === read) reads.delete(key);
+        blobCache.discard(key);
+      }
+    }
+  };
+  const previewFile: NonNullable<DesktopApi['previewProjectFile']> = async (projectPath, relPath, accessToken, download) => {
+    const finishPreview = blobCache.beginPreview();
+    try {
+      const target: [string, string, string | null] = [projectPath, relPath, accessToken ?? null];
+      const meta = await call<{
+        kind: 'image' | 'pdf' | 'audio' | 'video';
+        mime: string;
+        mtimeMs: number;
+        size: number;
+        /** Present when the host can serve this file on the media lane. */
+        mediaAssetId?: string;
+      }>('previewProjectFile', target);
+      // Streamed and seekable: no whole-file download, so no size ceiling.
+      const streamUrl = meta.mediaAssetId && meta.kind !== 'pdf' ? laneUrl?.(meta.mediaAssetId, 'original') : '';
+      if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
+        return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
+      }
+      if (meta.size > REMOTE_PREVIEW_MAX_BYTES) {
+        throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+      }
+      const key = `${target.join('\0')}\0${meta.mtimeMs}:${meta.size}`;
+      const url = blobCache.getOrCreate(key, meta.size, () => {
+        const read: SharedRead = {
+          consumers: 0,
+          listeners: new Set(),
+          progress: null,
+          restarted: false,
+          resume: {},
+          controller: new AbortController(),
+          done: false,
+        };
+        reads.set(key, read);
+        // It goes on from the bytes the preview that starts it kept.
+        if (download?.resume) shareRemoteFileResume(download.resume, read.resume);
+        const onProgress = (received: number, total: number): void => {
+          read.progress = [received, total];
+          for (const listener of [...read.listeners]) listener.onProgress?.(received, total);
+        };
+        const onRestart = (): void => {
+          read.restarted = true;
+          for (const listener of [...read.listeners]) listener.onRestart?.();
+        };
+        return readRemoteFile(downloadCall(call, read.controller.signal), target, REMOTE_PREVIEW_MAX_BYTES, {
+          onProgress,
+          onRestart,
+          resume: read.resume,
+        })
+          .catch((error: unknown) => {
+            // Cut short by a lost connection: its bytes go to each preview still waiting on it, for its next load.
+            if (isRemoteConnectionInterruptedError(error)) {
+              for (const listener of read.listeners) {
+                if (listener.resume) shareRemoteFileResume(read.resume, listener.resume);
+              }
+            }
+            return translateRangeError(error);
+          })
+          .then(({ parts }) => {
+            // Stopped as the last range came in: no URL nobody holds.
+            if (read.controller.signal.aborted) throw previewCancelled();
+            const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
+            return {
+              url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: meta.mime })),
+              bytes: totalBytes,
+            };
+          })
+          .finally(() => {
+            read.done = true;
+            releaseRemoteFileResume(read.resume);
+            if (reads.get(key) === read) reads.delete(key);
+          });
+      });
+      const read = reads.get(key);
+      return {
+        url: await (read ? join(key, read, url, download) : url),
+        kind: meta.kind,
+        mime: meta.mime,
+        mtimeMs: meta.mtimeMs,
+        size: meta.size,
+      };
+    } finally {
+      finishPreview();
+    }
+  };
   return {
     captureFileSnapshot: (projectPath, relPath, accessToken) =>
       call('captureFileSnapshot', [projectPath, relPath, accessToken ?? null]),
-    previewProjectFile: async (projectPath, relPath, accessToken) => {
-      const finishPreview = blobCache.beginPreview();
-      try {
-        const target: [string, string, string | null] = [projectPath, relPath, accessToken ?? null];
-        const meta = await call<{
-          kind: 'image' | 'pdf' | 'audio' | 'video';
-          mime: string;
-          mtimeMs: number;
-          size: number;
-          /** Present when the host can serve this file on the media lane. */
-          mediaAssetId?: string;
-        }>('previewProjectFile', target);
-        // Streamed and seekable: no whole-file download, so no size ceiling.
-        const streamUrl = meta.mediaAssetId && meta.kind !== 'pdf' ? laneUrl?.(meta.mediaAssetId, 'original') : '';
-        if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
-          return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
-        }
-        if (meta.size > REMOTE_PREVIEW_MAX_BYTES) {
-          throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
-        }
-        const key = `${target.join('\0')}\0${meta.mtimeMs}:${meta.size}`;
-        const url = await blobCache.getOrCreate(key, meta.size, () =>
-          readRemoteFile(call, target, REMOTE_PREVIEW_MAX_BYTES)
-            .catch(translateRangeError)
-            .then(({ parts }) => {
-              const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
-              return {
-                url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: meta.mime })),
-                bytes: totalBytes,
-              };
-            })
-        );
-        return { url, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
-      } finally {
-        finishPreview();
-      }
-    },
+    previewProjectFile: (projectPath, relPath, accessToken, download) =>
+      settleResume(previewFile(projectPath, relPath, accessToken, download), download),
     localPageSource: async (projectPath, relPath, accessToken) => {
       const resourceFailures: VisualizeResourceFailure[] = [];
       const html = await buildPageSrcdoc(call, projectPath, relPath, accessToken ?? null, {

@@ -104,6 +104,9 @@ function modelOption(value: unknown): DesktopModelOption | null {
     ...(typeof option.savedContextPercent === 'number' && Number.isFinite(option.savedContextPercent)
       ? { savedContextPercent: option.savedContextPercent }
       : {}),
+    ...(Number.isInteger(option.savedContextTokens) && Number(option.savedContextTokens) > 0
+      ? { savedContextTokens: Number(option.savedContextTokens) }
+      : {}),
     ...(typeof option.savedHidden === 'boolean' ? { savedHidden: option.savedHidden } : {}),
     ...(option.favorite === true ? { favorite: true } : {}),
     ...(typeof option.defaultFast === 'boolean' ? { defaultFast: option.defaultFast } : {}),
@@ -116,23 +119,33 @@ function modelOption(value: unknown): DesktopModelOption | null {
   };
 }
 
-export function readCachedModelCatalog(): CachedModelCatalog {
+/** The cached catalog's stored rows, unchecked: each is normalized only when it is used. */
+function readCachedModelCatalogRows(): { rows: unknown[]; updatedAt: number } {
   try {
-    const stored = JSON.parse(window.localStorage.getItem(catalogStorageKey(MODEL_CATALOG_STORAGE_KEY)) || 'null');
-    const cached = record(stored);
-    const models = Array.isArray(cached.models)
-      ? cached.models
-          .map(modelOption)
-          .filter((entry): entry is DesktopModelOption => entry !== null)
-          .slice(0, MODEL_CATALOG_LIMIT)
-      : [];
+    const cached = record(
+      JSON.parse(window.localStorage.getItem(catalogStorageKey(MODEL_CATALOG_STORAGE_KEY)) || 'null')
+    );
     return {
-      models,
+      rows: Array.isArray(cached.models) ? cached.models : [],
       updatedAt: typeof cached.updatedAt === 'number' && Number.isFinite(cached.updatedAt) ? cached.updatedAt : 0,
     };
   } catch {
-    return { models: [], updatedAt: 0 };
+    return { rows: [], updatedAt: 0 };
   }
+}
+
+/** When the cached catalog was written; 0 when there is none. */
+export function cachedModelCatalogUpdatedAt(): number {
+  return readCachedModelCatalogRows().updatedAt;
+}
+
+export function readCachedModelCatalog(): CachedModelCatalog {
+  const { rows, updatedAt } = readCachedModelCatalogRows();
+  const models = rows
+    .map(modelOption)
+    .filter((entry): entry is DesktopModelOption => entry !== null)
+    .slice(0, MODEL_CATALOG_LIMIT);
+  return { models, updatedAt };
 }
 
 let cachedCatalogRevision = 0;
@@ -151,28 +164,47 @@ interface AgentTierRoute {
 let cachedRows: {
   revision: number;
   scope: string;
-  rows: Map<string, DesktopModelOption>;
+  /** Stored rows by route; a row is normalized on its first lookup. */
+  stored: Map<string, unknown>;
+  rows: Map<string, DesktopModelOption | null>;
   tiers: Map<string, AgentTierRoute>;
 } | null = null;
+
+const storedRouteKey = (row: unknown): string => {
+  const option = record(row);
+  return `${String(option.provider || '').trim()}:${String(option.model || '').trim()}`;
+};
 
 function cachedRowMaps(): NonNullable<typeof cachedRows> {
   const scope = catalogStorageScope();
   if (cachedRows?.revision !== cachedCatalogRevision || cachedRows.scope !== scope) {
-    const models = readCachedModelCatalog().models;
-    const rows = new Map(models.map((row) => [`${row.provider}:${row.model}`, row]));
+    // A route's controls need its own row, not the whole catalog normalized: rows are only keyed here.
+    const stored = new Map<string, unknown>();
+    for (const row of readCachedModelCatalogRows().rows.slice(0, MODEL_CATALOG_LIMIT)) {
+      if (row && typeof row === 'object') stored.set(storedRouteKey(row), row);
+    }
+    const rows = new Map<string, DesktopModelOption | null>();
     // An external agent runs one model at several tiers under ids of its own ("<model>-<tier>"); the core lists
     // the model once with the tiers as its efforts.
     const tiers = new Map<string, AgentTierRoute>();
-    for (const row of models) {
-      if (row.runner !== 'acp') continue;
+    for (const [key, raw] of stored) {
+      if (record(raw).runner !== 'acp') continue;
+      const row = modelOption(raw);
+      rows.set(key, row);
+      if (row?.runner !== 'acp') continue;
       for (const option of row.effortOptions ?? []) {
-        const key = `${row.provider}:${row.model}-${option.value}`;
-        if (!rows.has(key)) tiers.set(key, { row, effort: option.value });
+        const tierKey = `${row.provider}:${row.model}-${option.value}`;
+        if (!stored.has(tierKey)) tiers.set(tierKey, { row, effort: option.value });
       }
     }
-    cachedRows = { revision: cachedCatalogRevision, scope, rows, tiers };
+    cachedRows = { revision: cachedCatalogRevision, scope, stored, rows, tiers };
   }
   return cachedRows;
+}
+
+function cachedRow(maps: NonNullable<typeof cachedRows>, key: string): DesktopModelOption | undefined {
+  if (!maps.rows.has(key)) maps.rows.set(key, maps.stored.has(key) ? modelOption(maps.stored.get(key)) : null);
+  return maps.rows.get(key) ?? undefined;
 }
 
 /** A route saved under an external agent's own id of one tier of a model: the model's row and that tier as the
@@ -182,11 +214,33 @@ export function cachedAgentTierRoute(provider: string, model: string): AgentTier
 }
 
 /** The cached catalog's row of a route, read once per catalog write; a route under an agent's tier id reads as
- *  its model's row. */
+ *  its model's row. A route the cache cannot name has the catalog read once per invalidation, which writes the row
+ *  if the provider lists it. */
 export function cachedModelRow(provider: string, model: string): DesktopModelOption | undefined {
   const key = `${provider}:${model}`;
   const maps = cachedRowMaps();
-  return maps.rows.get(key) ?? maps.tiers.get(key)?.row;
+  const row = cachedRow(maps, key) ?? maps.tiers.get(key)?.row;
+  if (!row && provider && model && !missedRoutes.has(key)) {
+    missedRoutes.add(key);
+    readCatalogForMissingRow();
+  }
+  return row;
+}
+
+/** Routes whose miss already had the catalog read: a route no provider lists asks again only after an invalidation. */
+const missedRoutes = new Set<string>();
+let missingRowReadQueued = false;
+
+function readCatalogForMissingRow(): void {
+  if (missingRowReadQueued || typeof window === 'undefined') return;
+  const api = window.mixdogDesktop;
+  if (typeof api?.listProviderModels !== 'function') return;
+  missingRowReadQueued = true;
+  queueMicrotask(() => {
+    missingRowReadQueued = false;
+    const request = requestModelCatalog(api);
+    void Promise.allSettled([request.full, request.setup]);
+  });
 }
 
 /** The agent's own name for a model in an external agent's picker row ("<agent> · <model>"); '' for the agent's own
@@ -482,6 +536,20 @@ export function readModelManagementCatalog(api: ModelManagementApi, force: boole
   return issued;
 }
 
+/** One read's own rows, none held from an earlier read: each carries the model preferences stored when the core answered
+ *  (`savedHidden`, `favorite`). Rejects when the read does not answer. */
+export async function readStoredModelPreferences(api: ModelManagementApi): Promise<DesktopModelOption[]> {
+  if (!api.invokeCapability) throw new Error('The model list cannot be read here.');
+  const reply = await api.invokeCapability({
+    capability: 'listProviderModels',
+    args: [{ quick: false, withCatalogState: true }],
+  });
+  const payload = record(reply?.value);
+  const rows = Array.isArray(payload.models) ? payload.models : reply?.value;
+  if (!Array.isArray(rows)) throw new Error('The model list did not answer.');
+  return normalizedProviderModels(rows);
+}
+
 type SharedModelCatalogRequest = {
   api: DesktopApi;
   scope: string;
@@ -532,6 +600,8 @@ export function invalidateSharedModelCatalogRequest(): void {
   if (isSshConnectionWindow()) forceNextCatalog = true;
   providerModelsGeneration += 1;
   sharedModelCatalogRequest = null;
+  cachedRows = null;
+  missedRoutes.clear();
   clearPartialExpiry();
   notifyModelCatalogListeners();
 }
@@ -576,6 +646,50 @@ export function releaseSettledModelCatalogRequest(): void {
   if (fetched) fetched.complete = undefined;
 }
 
+type ProviderSetupRead = { api: DesktopApi; scope: string; generation: number; answer: Promise<unknown> };
+
+/** The provider setup read still on its way, until it settles or providers change. */
+let outstandingSetupRead: ProviderSetupRead | null = null;
+
+function heldSetupRead(api: DesktopApi): Promise<unknown> | null {
+  const held = outstandingSetupRead;
+  return held && held.api === api && held.scope === catalogStorageScope() && held.generation === providerModelsGeneration
+    ? held.answer
+    : null;
+}
+
+/** Holds until providers change or the storage scope moves, for an answer read before either. */
+export function providerSetupStillCurrent(): () => boolean {
+  const generation = providerModelsGeneration;
+  const scope = catalogStorageScope();
+  return () => generation === providerModelsGeneration && scope === catalogStorageScope();
+}
+
+/** Provider setup as a route control filters the catalog with: the held `providerSetup` section on a core
+ *  connection, else the host's answer. A read still on its way is shared unless `force` asks again. */
+export function readProviderSetup(api: DesktopApi, force = false): Promise<unknown> {
+  const held = force ? null : heldSetupRead(api);
+  if (held) return held;
+  const answer = Promise.resolve(
+    invokeOrHeld(api, { capability: 'getProviderSetup', args: force ? [{ force: true }] : [] })
+  )
+    // Settings may render the offline snapshot, but a picker must retry it
+    // instead of caching an empty authenticated-provider set for a day.
+    .then((result) => requireDesktopProviders(result?.value));
+  const read: ProviderSetupRead = {
+    api,
+    scope: catalogStorageScope(),
+    generation: providerModelsGeneration,
+    answer,
+  };
+  outstandingSetupRead = read;
+  const settle = () => {
+    if (outstandingSetupRead === read) outstandingSetupRead = null;
+  };
+  answer.then(settle, settle);
+  return answer;
+}
+
 export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest {
   const scope = catalogStorageScope();
   const current = sharedModelCatalogRequest;
@@ -599,16 +713,8 @@ export function requestModelCatalog(api: DesktopApi): SharedModelCatalogRequest 
       // An empty answer must not replace the last good catalog on disk.
       return rows.length ? writeCachedModelCatalog(rows, scope).models : [];
     });
-  const setup = quickSettled
-    .then(() =>
-      invokeOrHeld(api, {
-        capability: 'getProviderSetup',
-        args: forceSetup ? [{ force: true }] : [],
-      })
-    )
-    // Settings may render the offline snapshot, but a picker must retry it
-    // instead of caching an empty authenticated-provider set for a day.
-    .then((result) => requireDesktopProviders(result?.value));
+  // A setup read already on its way answers this request too, as soon as it lands.
+  const setup = (!forceSetup && heldSetupRead(api)) || quickSettled.then(() => readProviderSetup(api, forceSetup));
   const request: SharedModelCatalogRequest = {
     api,
     scope,

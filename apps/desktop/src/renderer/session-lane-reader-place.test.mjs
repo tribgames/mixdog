@@ -271,6 +271,20 @@ test('rows of sessions no pane shows are kept for an entry at their end: none wi
   keepReaderPlaces(tabs({}));
 });
 
+test('a lane swept while its tab was open is let go by a later sweep once the tab closes', (t) => {
+  t.after(() => keepReaderPlaces(tabs({})));
+  const store = createSessionLaneStore();
+  keepReaderPlaces(tabs({ one: ['tabbed'] }));
+  store.apply(positioned('tabbed', rows(50)));
+  store.sweepHidden();
+  assert.equal(store.get('tabbed').items.length, 50, 'a tabbed tail within the budget is kept');
+  store.sweepHidden();
+  assert.equal(store.get('tabbed').items.length, 50, 'a later sweep keeps it while the tab stays');
+  keepReaderPlaces(tabs({}));
+  store.sweepHidden();
+  assert.equal(store.get('tabbed'), null, 'no pane holds a tab of it any more');
+});
+
 test('idle reclaim uses bounded sweepHidden (keeping tabbed tails under budget, trimming apart views, evicting untabbed lanes and ended markers) and growing positioned views enforce the shared budget', () => {
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;

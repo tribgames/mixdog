@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
+import { enforceRendererCacheBudget, totalBudgetedChars } from './renderer-cache-budget.ts';
 import { readVisualizeInlineBody, resetVisualizeInlineBodies } from './visualize-inline-body.ts';
 
 const at = { sessionId: 's1', tabId: 'i1', revision: 2, index: 0 };
@@ -40,4 +42,24 @@ test('a failed read is not kept: the next showing asks again', async () => {
   await assert.rejects(readVisualizeInlineBody(deferredPane, at, failing), /closed/);
   await assert.rejects(readVisualizeInlineBody(deferredPane, at, failing), /closed/);
   assert.equal(calls, 2);
+});
+
+test('kept sources count against the renderer cache budget by length and go on idle reclaim', async () => {
+  resetVisualizeInlineBodies();
+  let calls = 0;
+  const read = async (_s, _t, index) => {
+    calls += 1;
+    return { kind: 'mermaid', source: 'x'.repeat(1000 * (index + 1)) };
+  };
+  await readVisualizeInlineBody(deferredPane, at, read);
+  await readVisualizeInlineBody(deferredPane, { ...at, index: 1 }, read);
+  assert.equal(totalBudgetedChars(), 3000);
+  enforceRendererCacheBudget(2000);
+  assert.equal(totalBudgetedChars(), 2000, 'the oldest source goes first');
+  await readVisualizeInlineBody(deferredPane, { ...at, index: 1 }, read);
+  assert.equal(calls, 2, 'the newer source is still kept');
+  _runIdleReclaimForTest();
+  assert.equal(totalBudgetedChars(), 0);
+  await readVisualizeInlineBody(deferredPane, { ...at, index: 1 }, read);
+  assert.equal(calls, 3, 'a reclaimed source is read again');
 });

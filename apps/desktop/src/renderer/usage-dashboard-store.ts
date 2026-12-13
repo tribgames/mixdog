@@ -3,6 +3,7 @@ import type { DesktopSectionEntry } from '../shared/contract-sections';
 import { readGlobalCapabilities } from './global-capability-reads';
 import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
 import { sectionStoreFor } from './section-store';
+import { afterStartupReads } from './startup-reads';
 import { usageTimestamp } from './usage-window-text';
 
 export type UsageApi = Partial<
@@ -506,7 +507,37 @@ export function getUsageDashboardSnapshot(): UsageDashboardSnapshot {
   return snapshot;
 }
 
+/** The window's host API as a usage reader, for readers that name none. */
+function windowUsageApi(): UsageApi | undefined {
+  return typeof window === 'undefined' ? undefined : (window.mixdogDesktop as UsageApi | undefined);
+}
+
+/** A reader's demand: once the restored conversation is shown, the dashboard is revalidated and follows its pushed
+ *  section and account changes until every reader has let go. Returns the release. */
+function holdUsageDashboardDemand(api: UsageApi | undefined = windowUsageApi()): () => void {
+  let release: (() => void) | undefined;
+  const cancel = afterStartupReads(() => {
+    release = holdUsageDashboardCadence(api);
+    void refreshUsageDashboard(api);
+  });
+  return () => {
+    cancel();
+    release?.();
+  };
+}
+
+/** Subscribes a reader of the dashboard; reading it is what starts and keeps it live (holdUsageDashboardDemand). */
 export function subscribeUsageDashboard(listener: Listener): () => void {
+  const releaseCache = subscribeUsageDashboardCache(listener);
+  const releaseDemand = holdUsageDashboardDemand();
+  return () => {
+    releaseCache();
+    releaseDemand();
+  };
+}
+
+/** Hears the cached snapshot only, asking for nothing: the rail while its meter is neither pinned nor open. */
+export function subscribeUsageDashboardCache(listener: Listener): () => void {
   ensureHost();
   listeners.add(listener);
   const owner = listeners;
@@ -606,13 +637,16 @@ export function publishUsageDashboard(
 }
 
 /** Hears every switch of a provider's account in use — automatic or picked
- *  by hand — so subscription usage can follow it to the new account. */
+ *  by hand — so subscription usage can follow it to the new account. A listener
+ *  keeps the account changes followed while it is subscribed. */
 export function subscribeAccountSwitches(listener: (provider: string) => void): () => void {
   ensureHost();
   accountSwitchListeners.add(listener);
   const owner = accountSwitchListeners;
+  const releaseDemand = holdUsageDashboardDemand();
   return () => {
     owner.delete(listener);
+    releaseDemand();
   };
 }
 

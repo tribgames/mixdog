@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { parseQuotaLimitScope, type QuotaLimitScope } from './quota-continue';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
-import { getUsageDashboardSnapshot, subscribeUsageDashboard, type UsageApi } from './usage-dashboard-store';
+import { getUsageDashboardSnapshot, subscribeUsageDashboardCache, type UsageApi } from './usage-dashboard-store';
 
 export const PROVIDER_ACCOUNTS_CHANGED = 'mixdog:provider-accounts-changed';
 
@@ -148,7 +148,7 @@ function dashboardRow(provider: string): string {
 }
 
 function attachShared(): void {
-  const unsubscribe = subscribeUsageDashboard(() => {
+  const unsubscribe = subscribeUsageDashboardCache(() => {
     for (const [provider, watch] of watches) {
       const row = dashboardRow(provider);
       if (row === watch.row && Date.now() - watch.readAt < ACCOUNT_REREAD_WINDOW_MS) continue;

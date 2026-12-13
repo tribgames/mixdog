@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -24,6 +24,7 @@ const HARNESS = `
   import { useTranscriptFollow } from './use-transcript-follow';
   import { SteerContext } from './steer-actions';
   import { registerSentAttachments } from './attachment-menu';
+  import { ConversationFindQueryContext } from './conversation-find-hint';
 
   const releases = [];
   window.mixdogDesktop = {
@@ -42,7 +43,7 @@ const HARNESS = `
   const pane = { follow: null };
 
   function Shell({ sessionId }) {
-    const { items, busy, liveItem = null, activityAt = 0 } = useSyncExternalStore(store.subscribe, store.get);
+    const { items, busy, liveItem = null, activityAt = 0, query = '' } = useSyncExternalStore(store.subscribe, store.get);
     const viewport = useRef(null), content = useRef(null);
     const scrollToEndRef = useRef(noop), setAnchorBottomRef = useRef(noop);
     const follow = useTranscriptFollow({ viewport, content, sessionKey: sessionId, scrollToEndRef, setAnchorBottomRef });
@@ -64,6 +65,7 @@ const HARNESS = `
       submit: async () => true, questionCard: null, agentMode: false,
     });
     return <SteerContext.Provider value={steer}><TurnChangesContext.Provider value={links.turnChangesSurface}>
+      <ConversationFindQueryContext.Provider value={query}>
       <section className="conversation"><div className="transcript-shell">
         <div className="transcript" ref={viewport} role="log" tabIndex={0} onScroll={follow.handleScroll}
           onWheel={follow.handleWheel} onPointerDown={follow.handlePointerDown}
@@ -80,7 +82,7 @@ const HARNESS = `
           </div>
         </div>
       </div></section>
-    </TurnChangesContext.Provider></SteerContext.Provider>;
+    </ConversationFindQueryContext.Provider></TurnChangesContext.Provider></SteerContext.Provider>;
   }
 
   const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -200,6 +202,14 @@ const HARNESS = `
       registerSentAttachments(id, [{ token, kind: 'text', name: 'Pasted text', mimeType: 'text/plain', data: text, paste: true }]);
     },
     pasteState,
+    // Where the paste's "Match in folded content" hint stands in the view, or null with none shown.
+    hintState() {
+      const hint = document.querySelector('.transcript .conversation-find-fold-hint');
+      if (!hint) return null;
+      const box = hint.getBoundingClientRect();
+      const viewTop = document.querySelector('.transcript').getBoundingClientRect().top;
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2, top: box.top - viewTop, bottom: box.bottom - viewTop };
+    },
     // The reader scrolls the paste's control \`top\` px under the view's top, its row's bottom \`rowBottom\` px under it,
     // or the view \`gap\` px above the end.
     async placePaste({ top, rowBottom, gap }) {
@@ -826,41 +836,88 @@ test('held at the end, a row that shrinks never drops the scroll extent under th
 
 test('a press on a word still fading in, held while its fade ends, drags a selection from that word', async (t) => {
   const { page, errors } = await mountedAtEnd(t);
-  // Sent at the pace a reply arrives (a step far ahead of the reveal catches up unfaded), and then nothing more: once
-  // the reveal has written the last word, only the newest words' fades change the reply.
-  await page.evaluate((s) => window.fixture.step(s, 2), running(history, [reply('r', 50, 1_100, true)]));
-  // A word of the streaming reply still in the first half of its fade, and where it is.
-  const fading = await page.waitForFunction(
+  // The reply's last word arrives once the rest has shown and faded in, and then nothing more: once the reveal has
+  // written it, only its fade changes the reply. Revealed on with the rest, it would join a phrase that opened before it
+  // and show past the first half of that phrase's fade.
+  const last = (count) => running(history, [reply('r', count, 1_100, true)]);
+  await page.evaluate((s) => window.fixture.step(s, 2), last(49));
+  await page.waitForFunction(
     () => {
       const row = [...document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')].at(-1);
-      if (!row?.textContent.endsWith('word49')) return null;
-      for (const wrapper of row.querySelectorAll('mx-fade')) {
-        const [animation] = wrapper.getAnimations();
-        const text = wrapper.firstChild;
-        const at = text?.nodeType === Node.TEXT_NODE ? text.textContent.search(/word\d+/) : -1;
-        if (animation?.playState !== 'running' || at < 0) continue;
-        if (animation.effect.getComputedTiming().progress > 0.5) continue;
-        const word = text.textContent.slice(at).match(/word\d+/)[0];
-        const range = document.createRange();
-        range.setStart(text, at);
-        range.setEnd(text, at + word.length);
-        const box = range.getClientRects()[0];
-        if (!box || box.top < 0 || box.bottom > innerHeight) continue;
-        window.__pressed = wrapper;
-        return { word, x: box.left + box.width / 2, y: box.top + box.height / 2 };
-      }
-      return null;
+      return row?.textContent.endsWith('word48') && row.querySelectorAll('mx-fade').length === 0;
     },
     { polling: 'raf', timeout: 10_000 }
   );
-  const { word, x, y } = await fading.jsonValue();
+  // A word of the streaming reply still in the first half of its fade, and where it is: looked for from the change that
+  // writes it (and every frame after), armed before the word is sent, as that half lasts a few frames at most.
+  await page.evaluate(() => {
+    window.__fading = new Promise((resolve) => {
+      const find = () => {
+        const row = [...document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')].at(-1);
+        if (!row?.textContent.endsWith('word49')) return null;
+        for (const wrapper of row.querySelectorAll('mx-fade')) {
+          const [animation] = wrapper.getAnimations();
+          const text = wrapper.firstChild;
+          const at = text?.nodeType === Node.TEXT_NODE ? text.textContent.search(/word\d+/) : -1;
+          if (animation?.playState !== 'running' || at < 0) continue;
+          if (animation.effect.getComputedTiming().progress > 0.5) continue;
+          const word = text.textContent.slice(at).match(/word\d+/)[0];
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, at + word.length);
+          const box = range.getClientRects()[0];
+          if (!box || box.top < 0 || box.bottom > innerHeight) continue;
+          window.__pressed = { wrapper, row, animations: wrapper.getAnimations() };
+          return { word, x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        }
+        return null;
+      };
+      let done = false;
+      const settle = () => {
+        if (done) return;
+        const found = find();
+        if (!found) return;
+        done = true;
+        mutations.disconnect();
+        resolve(found);
+      };
+      const mutations = new MutationObserver(settle);
+      mutations.observe(document.querySelector('.transcript'), { childList: true, subtree: true, characterData: true });
+      const tick = () => {
+        settle();
+        if (!done) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    // What the press lands on, as it lands.
+    document.addEventListener(
+      'mousedown',
+      (event) => {
+        const pressed = window.__pressed;
+        window.__press = {
+          onWord: Boolean(pressed?.wrapper.isConnected && pressed.wrapper.contains(event.target)),
+          fading: Boolean(pressed?.animations.some((animation) => animation.playState === 'running')),
+        };
+      },
+      { capture: true, once: true }
+    );
+  });
+  // The word is sent and found in one call, and pressed straight after: no frames are waited out in between.
+  const { word, x, y } = await page.evaluate((s) => {
+    window.fixture.step(s, 0);
+    return window.__fading;
+  }, last(50));
   await page.mouse.move(x, y);
   await page.mouse.down();
+  assert.deepEqual(
+    await page.evaluate(() => window.__press),
+    { onWord: true, fading: true },
+    'the press landed on the word while it faded in'
+  );
   // The fades end under the press: the pressed word's and every later one of its reply finish, and the reply renders on
   // for two more frames.
   const fadedOut = await page.evaluate(async () => {
-    const row = window.__pressed.closest('.transcript-virtual-row-content');
-    const pressed = window.__pressed.getAnimations();
+    const { row, animations: pressed } = window.__pressed;
     const animations = [...row.querySelectorAll('mx-fade')].flatMap((wrapper) => wrapper.getAnimations());
     await Promise.all(pressed.map((animation) => animation.finished.catch(() => undefined)));
     const finished = pressed.every((animation) => animation.playState === 'finished');
@@ -924,11 +981,11 @@ const PASTE = '[Pasted text #1 +200 lines]';
 const pasteText = Array.from({ length: 200 }, (_, at) => `pasted log line ${at}`).join('\n');
 const pasteMessage = { kind: 'user', id: 'u-paste', text: `Read this log\n${PASTE}`, at: 1_000 };
 
-/** Mounted with `items` settled and a paste sent, then scrolled off the end by the reader. */
-async function readingPaste(t, items, layout) {
+/** Mounted with `items` settled and a paste sent, then scrolled off the end by the reader; `query`: the open find bar's. */
+async function readingPaste(t, items, layout, query = '') {
   const { page, errors } = await openPage(t);
   await page.evaluate((token, text) => window.fixture.paste('u-paste', token, text), PASTE, pasteText);
-  const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false, query });
   assert.ok(mounted.at(-1).following, 'mounted at the end, following');
   if (layout) await page.evaluate((l) => window.fixture.layout(l), layout);
   await page.mouse.move(600, 150);
@@ -1078,5 +1135,26 @@ test('a paste unfolded from a row that fills the view stays under the pointer', 
   const opened = await clickPaste(page, 'Show more');
   assert.ok(opened.before.top > 0 && opened.change > viewHeight, 'the control is in view and the paste opens past it');
   assertKept(opened, 'opened');
+  assert.deepEqual(errors, []);
+});
+
+test('a paste opened from its find hint, which goes as it opens, keeps the reader’s place as Show more does', async (t) => {
+  const { page, errors } = await readingPaste(
+    t,
+    [...history, pasteMessage, reply('r0', 200, 1_100)],
+    undefined,
+    'pasted log line 150'
+  );
+  await page.evaluate(() => window.fixture.placePaste({ gap: 120 }));
+  const before = await page.evaluate(() => window.fixture.pasteState());
+  const hint = await page.evaluate(() => window.fixture.hintState());
+  assert.equal(before.label, 'Show more');
+  assert.ok(hint && hint.top >= 0 && hint.bottom <= before.viewHeight, `the hint is in view at ${hint?.top}`);
+  await page.evaluate(() => window.fixture.watchClick());
+  await page.mouse.click(hint.x, hint.y);
+  const frames = await page.evaluate(() => window.fixture.clicked());
+  assert.equal(frames.at(-1).label, 'Show less', 'the hint opened the paste');
+  assert.equal(await page.evaluate(() => window.fixture.hintState()), null, 'the hint went as the paste opened');
+  assertKept({ before, frames }, 'opened from the hint');
   assert.deepEqual(errors, []);
 });

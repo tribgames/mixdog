@@ -5,6 +5,7 @@ const { desktopToolActivityItemPresentation, outputFactsOf, toolOutputFacts } = 
   './transcript-tool-model.ts'
 );
 const { initUiLanguage } = await import('./i18n.ts');
+const { formatElapsed } = await import('./text-format.ts');
 
 const log = (count) =>
   Array.from({ length: count }, (_, n) => `step ${n}: compiled module-${n} in ${n * 3}ms`).join('\n');
@@ -48,13 +49,18 @@ async function inLanguage(language, run) {
   }
 }
 
-test('output facts are plain data, the same in every language', async () => {
+test('output facts are plain data, the same in every language but the elapsed time the failure line ends with', async () => {
   const english = ROWS.map((row) => outputFactsOf(row));
+  const englishElapsed = formatElapsed(12_000);
   const korean = await inLanguage('ko', () => {
     assert.equal(desktopToolActivityItemPresentation(ROWS[0], 1e13).resultLabel, '120줄', 'the language did switch');
-    return ROWS.map((row) => outputFactsOf(row));
+    return { facts: ROWS.map((row) => outputFactsOf(row)), elapsed: formatElapsed(12_000) };
   });
-  assert.deepEqual(korean, english);
+  assert.notEqual(korean.elapsed, englishElapsed);
+  assert.deepEqual(
+    korean.facts,
+    english.map((facts) => ({ ...facts, failure: facts.failure.replace(englishElapsed, korean.elapsed) }))
+  );
   for (const facts of english) assert.deepEqual(JSON.parse(JSON.stringify(facts)), facts);
   assert.deepEqual(english[0].summaryDisplay, {
     text: '\uE0000\uE001',
@@ -86,6 +92,48 @@ test('a row reads its own facts, and a cut copy the whole output ones it carries
       '120줄',
       'translated where shown'
     );
+  });
+});
+
+test("a shell git run's patch counts are its facts, and a cut copy shows the whole patch's", () => {
+  const hunk = (n) => `diff --git a/f${n}.ts b/f${n}.ts\n--- a/f${n}.ts\n+++ b/f${n}.ts\n@@ -1 +1 @@\n-a\n+b`;
+  const patch = Array.from({ length: 30 }, (_, n) => hunk(n)).join('\n');
+  const whole = tool('sh-diff', 'shell', { command: 'git diff' }, `[exit code: 0]\n\n${patch}\n`);
+  assert.deepEqual(outputFactsOf(whole).patchCounts, { additions: 30, deletions: 30 });
+  assert.equal(outputFactsOf(tool('sh-ls', 'shell', { command: 'ls' }, `[exit code: 0]\n\n${patch}`)).patchCounts, null);
+  const chained = tool('sh-cd', 'shell', { command: 'cd repo && git diff' }, `[exit code: 0]\n\n${patch}\n`);
+  assert.deepEqual(outputFactsOf(chained).patchCounts, { additions: 30, deletions: 30 });
+  const marked = `${hunk(0)}\n[… 9 lines, 1.0 KB omitted — read with offset/limit or grep, full log: /l]\n${hunk(9)}`;
+  assert.equal(outputFactsOf(tool('sh-cut', 'shell', { command: 'git diff' }, marked)).patchCounts, null);
+  const blank = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n \n';
+  assert.deepEqual(outputFactsOf(tool('git-blank', 'git', { command: 'git diff' }, blank)).patchCounts, {
+    additions: 1,
+    deletions: 1,
+  });
+  const shown = `[exit code: 0]\n\ncommit abc1234def\nAuthor: A <a@example.com>\n\n    x\n\n${blank}`;
+  assert.deepEqual(outputFactsOf(tool('sh-quoted', 'shell', { command: 'git -C "C:\\My Repo" show' }, shown)).patchCounts, {
+    additions: 1,
+    deletions: 1,
+  });
+  const cut = {
+    ...whole,
+    result: `[exit code: 0]\n\n${hunk(0)}\n${hunk(1).replace(/\n\+b$/, '')}`,
+    rawResult: undefined,
+    remoteOutputTruncated: 1,
+    remoteOutputFacts: outputFactsOf(whole),
+  };
+  assert.deepEqual(desktopToolActivityItemPresentation(cut, 1e13).diffCounts, { additions: 30, deletions: 30 });
+});
+
+test("a cut copy's carried elapsed time is milliseconds, worded in the reader's language", async () => {
+  const { remoteTranscriptSnapshot } = await import('../main/remote-transcript.ts');
+  const whole = ROWS[2];
+  const cut = remoteTranscriptSnapshot({ items: [whole] }, 1).items[0];
+  assert.equal(cut.remoteOutputFacts.failure, 'Exit 2 · \uE00212000\uE003', 'no language in the carried fact');
+  assert.equal(toolOutputFacts(cut).failure, `Exit 2 · ${formatElapsed(12_000)}`);
+  await inLanguage('ko', () => {
+    assert.equal(toolOutputFacts({ ...cut }).failure, 'Exit 2 · 12초');
+    assert.equal(toolOutputFacts({ ...cut }).failure, outputFactsOf(whole).failure, 'as the whole row reads it');
   });
 });
 

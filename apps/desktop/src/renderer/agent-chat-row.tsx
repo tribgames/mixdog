@@ -460,6 +460,7 @@ export function AgentChatRow({
   faceState,
   band = false,
   after,
+  copyText = '',
   children,
 }: {
   /** The typing band: its name line is one fixed line (agent-chat.css). */
@@ -474,6 +475,8 @@ export function AgentChatRow({
   card?: boolean;
   /** The face's motion (the typing bubble's head-bob). */
   faceState?: AvatarMotionState;
+  /** What the reply's Copy response writes (the coding transcript's response footer copy). */
+  copyText?: string;
   children?: ReactNode;
 }) {
   useClockStyle();
@@ -484,6 +487,11 @@ export function AgentChatRow({
   // The hand-off block takes the time onto its first line.
   const sharesTime = Boolean(time) && isValidElement(after) && after.type === AgentHandoffBlock;
   const timedAfter = sharesTime ? cloneElement(after as ReactElement<{ time?: string }>, { time }) : null;
+  const copy = copyText ? (
+    <CopyControl value={copyText} label="Copy response" className="message-actions response-copy mx-chat-copy" />
+  ) : null;
+  // Copy ends the time's line under the bubble; with no time line of its own it sits beside the bubble's foot.
+  const footed = Boolean(copy && time && !sharesTime);
   return (
     <>
       {place?.newDay && (
@@ -510,8 +518,18 @@ export function AgentChatRow({
               {place?.bot && <span className="mx-chat-bot-tag">{t('Bot message')}</span>}
             </div>
           )}
-          <div className="mx-chat-line">{children}</div>
-          {timedAfter ?? (time && <time className="mx-chat-time">{time}</time>)}
+          <div className="mx-chat-line">
+            {children}
+            {footed ? null : copy}
+          </div>
+          {footed ? (
+            <div className="mx-chat-foot">
+              <time className="mx-chat-time">{time}</time>
+              {copy}
+            </div>
+          ) : (
+            (timedAfter ?? (time && <time className="mx-chat-time">{time}</time>))
+          )}
           {sharesTime ? null : after}
         </div>
       </div>

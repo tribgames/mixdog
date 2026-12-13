@@ -265,6 +265,23 @@ function SmallButton({ disabled, onClick, children }: { disabled?: boolean; onCl
   );
 }
 
+/** What this PC takes as the device: secured by its device key (and since
+ *  when), or still open to any phone that holds the pairing secret; and when
+ *  another device's key was refused as it. Empty from a core that says none. */
+function deviceKeyText(client: DesktopRemoteClientInfo): string {
+  const key = client.deviceKey;
+  if (!key) return '';
+  const state =
+    key.state === 'secured'
+      ? key.securedAt
+        ? t('Secured {{when}}', { when: relativeWhen(key.securedAt) })
+        : t('Secured')
+      : t('Not secured yet: secured when it next connects');
+  return key.refusedAt
+    ? `${state} · ${t('Another device was refused as this one {{when}}', { when: relativeWhen(key.refusedAt) })}`
+    : state;
+}
+
 /** The devices connected to this PC, each with rename/disconnect actions. */
 function ConnectedDevicesGroup({
   clients,
@@ -319,7 +336,7 @@ function ConnectedDevicesGroup({
             if (client.pendingRemoval) status = t('Removing…');
             else if (enabled) status = client.online ? t('Online') : t('Offline');
             const defaultTitle = deviceTitle(client, kind);
-            const baseMeta = `${deviceKindText(client, kind)} · ${lastSeen}`;
+            const baseMeta = [deviceKindText(client, kind), lastSeen, deviceKeyText(client)].filter(Boolean).join(' · ');
             return (
               <ConnRow
                 key={client.id}

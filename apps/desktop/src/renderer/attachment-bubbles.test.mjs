@@ -156,6 +156,85 @@ const visibleText = (html) =>
     .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&');
 
+test('each image part names its pasted entry by id, in the order sent, whatever order the ids are in', async () => {
+  const { promptRestoreRecord } = await import('./steer-actions.ts');
+  // A queued a.png (id 1) restored behind b.png (id 2) already in the composer: the images go out as [b, a].
+  const [a, b] = [Buffer.from('a bytes').toString('base64'), Buffer.from('b bytes').toString('base64')];
+  const built = buildSubmissionContent('', [{ ...image(2, 'b.png'), data: b }, { ...image(1, 'a.png'), data: a }]);
+  const parts = built.content.filter((part) => part.type === 'image');
+  assert.deepEqual(
+    parts.map((part) => [part.pasteId, part.data]),
+    [
+      [2, b],
+      [1, a],
+    ]
+  );
+  assert.deepEqual(
+    Object.entries(built.pastedImages).map(([key, entry]) => [key, entry.filename]),
+    [
+      ['1', 'a.png'],
+      ['2', 'b.png'],
+    ]
+  );
+  // Taken back to the composer, each entry gets its own image's bytes, and the composer gets the images in the order sent.
+  const restored = promptRestoreRecord(built.content, { pastedImages: built.pastedImages });
+  assert.deepEqual(
+    Object.entries(restored.pastedImages).map(([key, entry]) => [key, entry.filename, entry.content]),
+    [
+      ['1', 'a.png', a],
+      ['2', 'b.png', b],
+    ]
+  );
+  const { restoreAttachmentsFromRecord } = await import('./composer-attachment-restore.ts');
+  const composer = restoreAttachmentsFromRecord(restored, restored.text, { reservedIds: new Set(), sequence: { current: 3 } });
+  assert.deepEqual(
+    composer.attachments.map((attachment) => [attachment.id, attachment.name, attachment.data]),
+    [
+      [2, 'b.png', b],
+      [1, 'a.png', a],
+    ]
+  );
+  // Sent again, they go out in that order, each part naming its own entry.
+  const again = buildSubmissionContent('', composer.attachments);
+  assert.deepEqual(
+    again.content.filter((part) => part.type === 'image').map((part) => [part.pasteId, part.data]),
+    [
+      [2, b],
+      [1, a],
+    ]
+  );
+});
+
+test('a queued message the core hands back puts its images in the composer in the order sent', async () => {
+  const { restoreAttachmentsFromRecord } = await import('./composer-attachment-restore.ts');
+  const [a, b] = [Buffer.from('a bytes').toString('base64'), Buffer.from('b bytes').toString('base64')];
+  // `thread/queue/delete` with restore: the table keyed by ids, each image with the place it was sent at.
+  const reply = {
+    count: 1,
+    ids: ['q1'],
+    text: '',
+    pastedImages: {
+      1: { id: 1, type: 'image', mediaType: 'image/png', filename: 'a.png', content: a, order: 1 },
+      2: { id: 2, type: 'image', mediaType: 'image/png', filename: 'b.png', content: b, order: 0 },
+    },
+  };
+  const composer = restoreAttachmentsFromRecord(reply, reply.text, { reservedIds: new Set(), sequence: { current: 3 } });
+  assert.deepEqual(
+    composer.attachments.map((attachment) => [attachment.id, attachment.name, attachment.data]),
+    [
+      [2, 'b.png', b],
+      [1, 'a.png', a],
+    ]
+  );
+  // A 1.5.5 core sends no order: the table's.
+  for (const entry of Object.values(reply.pastedImages)) delete entry.order;
+  const plain = restoreAttachmentsFromRecord(reply, reply.text, { reservedIds: new Set(), sequence: { current: 3 } });
+  assert.deepEqual(
+    plain.attachments.map((attachment) => attachment.name),
+    ['a.png', 'b.png']
+  );
+});
+
 test('a restored paste whose line count was not worked out still shows as its chip', () => {
   const html = renderToStaticMarkup(
     React.createElement(TranscriptRow, { item: { kind: 'user', id: 'r1', text: 'see\n[Pasted text #1]' } })

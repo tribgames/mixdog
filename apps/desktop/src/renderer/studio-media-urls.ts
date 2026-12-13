@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useMediaSessionEpoch } from './remote-file-preview';
 import {
   mediaTransportIsLocal,
   mediaUrl,
@@ -8,6 +9,9 @@ import {
   type StudioApi,
 } from './studio-support';
 
+/** Any asset id: the URL it is given changes exactly when the lane's session, route or credential does. */
+const LANE_SAMPLE_ASSET = 'lane';
+
 export function useStudioMediaUrls(api: StudioApi, active: boolean) {
   const localTransport = useMemo(() => mediaTransportIsLocal(), []);
   const [laneReady, setLaneReady] = useState<boolean | null>(localTransport ? true : null);
@@ -15,11 +19,18 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
   const urlBrokenRef = useRef<Record<string, boolean>>({});
   const failCounts = useRef<Record<string, number>>({});
   const probing = useRef(false);
+  // A lane URL names the media session it was made on: a new session (a reconnect) makes every URL again, and what failed while the
+  // last one ended is tried again on the new one. A resumed session, or a media-session notice that left the URLs as they were (the
+  // page's return), makes nothing again: a URL an asset would get is the lane's identity.
+  const mediaSession = useMediaSessionEpoch();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a media-session notice is when the lane may have changed.
+  const lane = useMemo(() => mediaUrl(api, LANE_SAMPLE_ASSET, 'thumb'), [api, mediaSession]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new lane only makes the URLs again.
   const assetUrl = useCallback(
     (assetId: string, variant: string): string =>
       laneReady === true && !urlBroken[mediaVariantKey(assetId, variant)] ? mediaUrl(api, assetId, variant) : '',
-    [api, laneReady, urlBroken]
+    [api, laneReady, urlBroken, lane]
   );
 
   const markUrlBroken = useCallback(
@@ -49,6 +60,7 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
     [api, localTransport]
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new lane probes again.
   useEffect(() => {
     if (!active) return undefined;
     const clearBroken = () => {
@@ -77,7 +89,7 @@ export function useStudioMediaUrls(api: StudioApi, active: boolean) {
     return () => {
       stopped = true;
     };
-  }, [active, api, localTransport]);
+  }, [active, api, localTransport, lane]);
 
   return { assetUrl, laneReady, localTransport, markUrlBroken };
 }

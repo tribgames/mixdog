@@ -22,6 +22,12 @@ export interface DesktopRemoteClientInfo {
   pendingRemoval?: boolean;
   /** Local nickname set on this PC; shown instead of `name` when present. */
   alias?: string;
+  /** What this PC takes as the device. `secured`: only its device key (since
+   *  `securedAt` when known). `open`: paired before device keys and not
+   *  connected since, so any phone holding the pairing secret that the relay
+   *  names as it is taken as it until its next connection secures it.
+   *  `refusedAt`: when another device key was last refused as it. */
+  deviceKey?: { state: 'secured' | 'open'; securedAt?: number; refusedAt?: number };
 }
 
 export interface DesktopRemoteAccessInfo {
@@ -643,7 +649,8 @@ export interface DesktopLocalFileData {
   name: string;
   size: number;
   mimeType: string;
-  data: string;
+  /** The file's bytes as base64, or as they are when a paired device's binary-record session carried them raw. */
+  data: string | Uint8Array;
 }
 
 /** One rasterized page of a converted Office document. */

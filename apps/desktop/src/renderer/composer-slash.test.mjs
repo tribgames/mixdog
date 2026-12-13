@@ -16,6 +16,7 @@ const EXPECTED_COMMANDS = [
   '/stop',
   '/doctor',
   '/fast',
+  '/persistent',
 ];
 
 let mounts = 0;
@@ -205,7 +206,7 @@ composerTest('arrow keys move the palette selection and Tab completes the comman
   const { calls, input, key, palette, selected, type } = ui;
   await type('/');
   await key('ArrowUp');
-  assert.equal(selected(), '/fast');
+  assert.equal(selected(), '/persistent');
   await key('ArrowDown');
   await key('ArrowDown');
   await key('ArrowDown');

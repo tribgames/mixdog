@@ -780,7 +780,7 @@ try {
     while ((Get-Date) -lt $deadline) {
         if (Test-Path -LiteralPath $receiptPath) {
             try {
-                $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+                $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 # Another deploy's receipt says nothing of this one.
                 if ([string]$receipt.deployId -ne $deployId) { Start-Sleep -Seconds 2; continue }
                 $status = [string]$receipt.status

@@ -270,6 +270,38 @@ test('the sign-in window is built and wired in one fixed order once human contro
   assert.deepEqual(shell.openHandler(), { action: 'deny' });
 });
 
+test("the sign-in page loads only once the partition's saved cookies are restored", async () => {
+  let restore;
+  const f = fixture({
+    partitionReady: () => {
+      log.push('partitionReady()');
+      return new Promise((resolve) => {
+        restore = resolve;
+      });
+    },
+  });
+  await f.ready();
+  assert.ok(log.includes('session()'), 'the window is built on the partition');
+  assert.ok(!log.some((line) => line.startsWith('site.loadURL')), 'nothing loads in the partition during the restore');
+  restore();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(log.at(-1), `site.loadURL ${PAGE_URL}`);
+
+  // A window closed during the restore loads nothing afterwards.
+  let late;
+  const closed = fixture({
+    partitionReady: () =>
+      new Promise((resolve) => {
+        late = resolve;
+      }),
+  });
+  const { window } = await closed.ready();
+  window.emit('closed');
+  late();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!log.some((line) => line.startsWith('site.loadURL')));
+});
+
 test('a refused or non-HTTPS navigation is blocked and said; a provider refusal ends the window as refused', async () => {
   const f = fixture();
   const { window, site, shell } = await f.ready();

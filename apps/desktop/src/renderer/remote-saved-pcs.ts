@@ -1,4 +1,4 @@
-import { DEVICE_STORAGE_KEY } from './remote-shim-state';
+import { REMOTE_PAIRING_STORAGE_KEYS } from './remote-pairing-recovery';
 
 const SAVED_PCS_KEY = 'mixdog.savedPcs';
 const MAX_SAVED = 16;
@@ -59,7 +59,7 @@ export function currentDeviceId(): string {
   const fromRoute = /^\/d\/([^/]+)/u.exec(location.pathname)?.[1] ?? '';
   if (ROUTE_ID.test(fromRoute)) return fromRoute.toLowerCase();
   try {
-    return localStorage.getItem(DEVICE_STORAGE_KEY) ?? '';
+    return localStorage.getItem(REMOTE_PAIRING_STORAGE_KEYS.device) ?? '';
   } catch {
     return '';
   }

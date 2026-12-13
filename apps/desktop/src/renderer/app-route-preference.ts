@@ -5,8 +5,12 @@ export function mergeRoutePreference(
   next: DesktopModelSelection
 ): DesktopModelSelection {
   const sameModel = current?.provider === next.provider && current.model === next.model;
+  const { contextTokens, ...earlier }: Partial<DesktopModelSelection> = (sameModel && current) || {};
+  // A percentage stated without an exact window replaces an earlier exact one.
+  const keepsTokens = next.contextPercent === undefined && contextTokens !== undefined;
   return {
-    ...(sameModel ? current : {}),
+    ...earlier,
+    ...(keepsTokens ? { contextTokens } : {}),
     ...next,
   };
 }

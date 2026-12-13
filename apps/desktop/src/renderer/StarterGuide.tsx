@@ -11,12 +11,11 @@ import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
-import { setStarterGuideBlocking } from './starter-guide-gate';
+import { STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY, setStarterGuideBlocking } from './starter-guide-gate';
 import { StarterTour, StarterWelcome, type TourStop } from './StarterTour';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import './starter-guide.css';
 
-const STORAGE_KEY = 'mixdog.desktop.starter-guide.v1';
 const REFERENCE_KEYS = ['providerSetup', 'projects'] as const;
 
 type StepId = 'provider' | 'project' | 'workflow' | 'extensions' | 'remote' | 'mixy';

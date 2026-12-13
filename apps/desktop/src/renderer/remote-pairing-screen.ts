@@ -122,10 +122,11 @@ interface RemotePairingScreenDeps {
   /** The relay origin to ask, read per attempt because a credential reset
    *  returns it to this page's own origin. */
   serverBase: () => string;
-  /** This container's id, which a re-registration may have rotated. */
-  clientId: () => string;
+  /** The id this container claims with (its device key's id, made and kept
+   *  on first use), which a re-registration may have rotated. */
+  clientId: () => string | Promise<string>;
   /** Replaces this container's id with a fresh one (stored): the relay pairs an id once. */
-  renewClientId: () => void;
+  renewClientId: () => void | Promise<void>;
   /** Store and adopt an approval. False is a refused approval — a credential
    *  that cannot be stored is never a half pairing. */
   acceptApproval: (credential: string, material: RelayE2EEPairingMaterial) => Promise<boolean> | boolean;
@@ -276,6 +277,15 @@ const requestApproval = async (
   const keyPair = resumed?.keyPair ?? (await generateRelayClaimKeyPair());
   let claimId = resumed?.claimId ?? '';
   const profile = await browserProfile();
+  // The id the claim names; the approval must be for it.
+  let clientId: string;
+  try {
+    clientId = await deps.clientId();
+  } catch {
+    // No device key this container could keep: no claim it could keep the approval of.
+    report(failure(earlyUiT('Could not verify the connection. Try again.')));
+    return;
+  }
   const open = async (): Promise<string> => {
     let ticketFields: { ticket?: string; retry?: boolean } = {};
     if (pairTicket) ticketFields = { ticket: pairTicket };
@@ -286,7 +296,7 @@ const requestApproval = async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         deviceId,
-        clientId: deps.clientId(),
+        clientId,
         publicKey: keyPair.publicKey,
         ...ticketFields,
         ...profile,
@@ -310,7 +320,14 @@ const requestApproval = async (
         // This device lost the credential of its id, which stays paired on the relay: it asks again as a new device.
         if (error instanceof ClaimRefusedError && error.status === CLAIM_ID_PAIRED && !renewed) {
           if (stale()) return;
-          deps.renewClientId();
+          try {
+            await deps.renewClientId();
+            clientId = await deps.clientId();
+          } catch {
+            report(failure(earlyUiT('Could not verify the connection. Try again.')));
+            return;
+          }
+          if (stale()) return;
           renewed = true;
           continue;
         }
@@ -342,7 +359,7 @@ const requestApproval = async (
     if (polled.kind === 'stale') return;
     if (polled.kind === 'approved') {
       const { payload } = polled;
-      const material = await openSealedRelayE2EEPairingMaterial(payload.sealed, keyPair);
+      const material = await openSealedRelayE2EEPairingMaterial(payload.sealed, keyPair, clientId);
       const credential = String(payload.token || '');
       // Every side effect below re-checks: a cancel while the answer was in
       // flight or being opened must store nothing.

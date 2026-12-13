@@ -2,9 +2,9 @@ import i18next from 'i18next';
 import { markKoValue, resolveKoParticles } from '../shared/ko-particle';
 import pluralSources from './ui-plurals.json';
 
+import { nativeAppInfo } from '../shared/native-app';
+import { publishUiLanguage } from './app-state-cache';
 import { hasLocalDisplayChoice, markHostDisplayChoice, markLocalDisplayChoice } from './display-preference-source';
-import { publishNativeNotificationLabels } from './native-push-bridge';
-import { publishUiLanguage } from './push-notification-bridge';
 import {
   SUPPORTED_UI_LANGUAGES,
   UI_LANGUAGE_STORAGE_KEY,
@@ -199,8 +199,11 @@ export async function initUiLanguage(
   const active = uiLanguageForLocale(i18next.language) || 'en';
   if (typeof document !== 'undefined') document.documentElement.lang = active;
   void publishUiLanguage(active);
-  // The phone app labels an approval notification's actions as the card does.
-  void publishNativeNotificationLabels({ deny: t('Approval: Deny'), allowOnce: t('Allow just once') });
+  // The phone app labels an approval notification's actions as the card does; only its native shell takes them.
+  if (nativeAppInfo()?.call) {
+    const labels = { deny: t('Approval: Deny'), allowOnce: t('Allow just once') };
+    void import('./native-push-bridge').then((bridge) => bridge.publishNativeNotificationLabels(labels));
+  }
 }
 
 /** All UI formatting follows the loaded catalog, including its English fallback. */

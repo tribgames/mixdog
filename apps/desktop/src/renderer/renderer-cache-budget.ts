@@ -1,6 +1,6 @@
 // Chars, not bytes: probes count JS string length and V8 stores these as
 // UTF-16, so the real cost is roughly twice the number below.
-const RENDERER_CACHE_BUDGET_CHARS = 24 * 1024 * 1024;
+export const RENDERER_CACHE_BUDGET_CHARS = 24 * 1024 * 1024;
 /** The share of the budget the caches that can be trimmed keep however much pinned content counts against it: content
  *  shown past the budget would otherwise empty them on every frame, and each would rebuild what it is trimmed of at once. */
 const TRIMMABLE_RESERVE_SHARE = 0.25;

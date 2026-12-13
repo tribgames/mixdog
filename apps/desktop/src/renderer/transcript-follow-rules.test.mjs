@@ -103,7 +103,8 @@ test("an upward move leaves only with the reader's upward input behind it; anyth
 });
 
 test('a clamp or move within two pixels of the end is never a leave; the reader leaves past a line of text and shorter moves are put back', () => {
-  assert.equal(judge({ upward: true, distance: 2 }), 'none');
+  assert.equal(judge({ upward: true, distance: 2 }), 'restore', 'a nudge within the end tolerance is put back too');
+  assert.equal(judge({ upward: true, inFlight: true, distance: 2 }), 'none', 'not under a hand still on the view');
   assert.equal(judge({ upward: true, distance: 24 }), 'restore', 'a nudge shorter than a line of text is put back');
   assert.equal(judge({ upward: true, distance: 25 }), 'unpin');
   assert.equal(

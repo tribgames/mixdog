@@ -103,10 +103,10 @@ export function createIdleReclaim(hooks: IdleReclaimHooks): IdleReclaim {
   };
 }
 
-export function attachWindowIdleReclaim(
-  window: Pick<BrowserWindow, 'on' | 'once' | 'isDestroyed' | 'isFocused'>,
-  hooks: Pick<IdleReclaimHooks, 'reclaim' | 'delayMs' | 'systemIdleMs' | 'pollMs'>
-): IdleReclaim {
+type IdleReclaimWindow = Pick<BrowserWindow, 'on' | 'once' | 'isDestroyed' | 'isFocused'>;
+type WindowIdleReclaimHooks = Pick<IdleReclaimHooks, 'reclaim' | 'delayMs' | 'systemIdleMs' | 'pollMs'>;
+
+export function attachWindowIdleReclaim(window: IdleReclaimWindow, hooks: WindowIdleReclaimHooks): IdleReclaim {
   const controller = createIdleReclaim({
     ...hooks,
     isFocused: () => window.isDestroyed() || window.isFocused(),
@@ -115,6 +115,25 @@ export function attachWindowIdleReclaim(
   window.on('blur', controller.onBlur);
   window.once('closed', controller.dispose);
   return controller;
+}
+
+/** One controller per attached window, each retired with its window; `dispose` retires the rest at quit. */
+export function createWindowIdleReclaims<W extends IdleReclaimWindow>(
+  hooksFor: (window: W) => WindowIdleReclaimHooks
+): { attach(window: W): IdleReclaim; dispose(): void } {
+  const live = new Set<IdleReclaim>();
+  return {
+    attach(window) {
+      const controller = attachWindowIdleReclaim(window, hooksFor(window));
+      live.add(controller);
+      window.once('closed', () => live.delete(controller));
+      return controller;
+    },
+    dispose() {
+      for (const controller of live) controller.dispose();
+      live.clear();
+    },
+  };
 }
 
 /** The subset of Electron's WebContents this module drives. */

@@ -68,10 +68,13 @@ function inlineDecisions(approval: Approval, model: CardModel, rows: CardRows) {
 function fullText(model: CardModel): string {
   if (model.kind === 'outbound') {
     return [
+      model.detail,
       model.target,
       model.account,
       model.payload,
-      ...Object.entries(model.details).map(([key, value]) => `${key}: ${value}`),
+      ...Object.entries(model.details)
+        .filter(([key]) => key !== 'command')
+        .map(([key, value]) => `${key}: ${value}`),
     ]
       .filter(Boolean)
       .join('\n');
@@ -87,8 +90,10 @@ export function petApproval(
 ): DesktopPetApproval {
   const model = approvalCardModel(approval);
   const rows = approvalCardRows(model, { agentName, officeLabel: '' });
-  const { decisions, inline, primary, deny } = inlineDecisions(approval, model, rows);
+  const { decisions, inline: plain, primary, deny } = inlineDecisions(approval, model, rows);
   const full = fullText(model);
+  // A command the bubble would cut is read and decided on the card, where it shows whole.
+  const inline = plain && !(model.kind === 'outbound' && model.detail && full.length > DESKTOP_PET_APPROVAL_TEXT_MAX);
   return {
     id: String(approval.id ?? ''),
     title: petText(model.kind === 'outbound' ? actionQuestion(model.action) : model.title),

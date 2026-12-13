@@ -357,8 +357,11 @@ export function createSessionLane({
       const client = held();
       if (!client) return false;
       const reader = move.reader ?? '';
-      if (move.kind === 'follow') spokenFor.get(sessionId)?.delete(reader);
-      else spokenFor.set(sessionId, (spokenFor.get(sessionId) ?? new Set()).add(reader));
+      if (move.kind === 'follow') {
+        const readers = spokenFor.get(sessionId);
+        readers?.delete(reader);
+        if (readers?.size === 0) spokenFor.delete(sessionId);
+      } else spokenFor.set(sessionId, (spokenFor.get(sessionId) ?? new Set()).add(reader));
       return moveTranscriptWindow(client, sessionId, move);
     },
     async listRewindTargets(sessionId, options) {

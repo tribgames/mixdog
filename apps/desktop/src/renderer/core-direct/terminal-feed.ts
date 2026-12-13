@@ -9,18 +9,14 @@ import {
 } from '../../shared/terminal-protocol';
 import { TerminalDataBufferer, type TerminalDataEvent } from './terminal-data-buffer';
 import type { DirectContext } from './context';
+import {
+  isTerminalAttachCancelled,
+  sessionOf,
+  TerminalAttachCancelledError,
+  type TerminalSession,
+} from './terminal-session';
 
-/** What the pane gets of a tab: its id, the screen up to the feed's position and who owns the size (never this window), and which
- *  terminal of the id that is (none from a core that predates terminal names). `replayGrids` and `spawned` are the core's, as it sent
- *  them (`terminalReplayGrids` reads the grids); `spawned` belongs to one ensure call, never to an attach that several share. */
-export type TerminalSession = {
-  id: string;
-  replay: string;
-  sizeOwner?: { cols: number; rows: number; own: boolean };
-  terminal?: TerminalId;
-  replayGrids?: unknown;
-  spawned?: true;
-};
+export { isTerminalAttachCancelled, sessionOf, TerminalAttachCancelledError, type TerminalSession };
 
 /** `a` is a later terminal of the id than `b`, or another run's: what `b` was attached for does not show it. */
 const replaces = (a: TerminalId, b: TerminalId): boolean => (compareTerminals(a, b) ?? 1) > 0;
@@ -47,37 +43,19 @@ const OUTPUT_COALESCE_MS = 5;
 const HIGH_WATERMARK_CHARS = 256 * 1024;
 const LOW_WATERMARK_CHARS = 32 * 1024;
 
-export function sessionOf(value: object): TerminalSession {
-  const result = value as Record<string, unknown>;
-  // The window is never a size owner: a phone's grid is followed, not claimed.
-  const owner = result.sizeOwner as { cols?: unknown; rows?: unknown } | undefined;
-  const terminal = terminalOf(result.terminal);
-  return {
-    id: String(result.id || ''),
-    replay: String(result.replay || ''),
-    ...(owner ? { sizeOwner: { cols: Number(owner.cols) || 0, rows: Number(owner.rows) || 0, own: false } } : {}),
-    ...(terminal ? { terminal } : {}),
-    ...(result.replayGrids !== undefined ? { replayGrids: result.replayGrids } : {}),
-    ...(result.spawned === true ? { spawned: true as const } : {}),
-  };
+/** Link state the window saw before the feed existed: the feed is made on the first terminal use, not with the window. */
+export interface TerminalFeedLinkState {
+  ready: boolean;
+  unreplacedReady: boolean;
 }
-
-/** Raised when an in-flight attach is invalidated by a detach or dispose before it settles. */
-export class TerminalAttachCancelledError extends Error {
-  constructor(id: string) {
-    super(`Terminal feed attach for ${id} was cancelled.`);
-    this.name = 'TerminalAttachCancelledError';
-  }
-}
-
-export const isTerminalAttachCancelled = (error: unknown): boolean => error instanceof TerminalAttachCancelledError;
 
 /** The terminal tabs whose output feed this connection reads (`process:<id>`): attaching and re-attaching them, the feed
  *  positions they resume from, and the flow control that holds the core's pty back while the page's buffer is full. */
 export function createTerminalFeed(
   ctx: DirectContext,
   onData: (event: TerminalDataEvent, gen: number) => void,
-  hasConsumer?: (id: string) => boolean
+  hasConsumer?: (id: string) => boolean,
+  link: TerminalFeedLinkState = { ready: false, unreplacedReady: false }
 ) {
   const { connection } = ctx;
   const output = createTerminalOutputDecoder();
@@ -167,8 +145,8 @@ export function createTerminalFeed(
   // Incremented on link loss/replacement so same-link refresh rejection can tell whether the prior subscription is still live
   // and `onReplaced` never clears held frames belonging to an attach already running on the current link.
   let linkGen = 0;
-  let ready = false;
-  let unreplacedReady = false;
+  let ready = link.ready;
+  let unreplacedReady = link.unreplacedReady;
   const currentClient = (): unknown =>
     typeof connection.client === 'function' ? (connection.client() ?? null) : undefined;
   let activeLinkClient: unknown = currentClient();

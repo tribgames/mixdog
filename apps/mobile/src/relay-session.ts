@@ -3,7 +3,9 @@
 import type { SentClaim, TransportSink, TransportWriter } from '../../../packages/protocol-client/src/index.ts';
 import {
   createRelayE2EEClientHandshake,
+  createRelayE2EEResume,
   isRelayE2EEChallenge,
+  verifyRelayE2EEResumed,
   type RelayE2EEChannel,
   type RelayE2EEChallenge,
   type RelayE2EEPairingMaterial,
@@ -14,8 +16,23 @@ import {
   CarrierDeparture,
   type RemoteTransportPeer,
 } from '../../desktop/src/renderer/remote-transport-peer.ts';
-import { FRAME_NOT_SENT_MESSAGE } from '../../desktop/src/shared/remote-transport.ts';
+import {
+  createRemoteTransportMediaClient,
+  type RemoteTransportMediaClient,
+} from '../../desktop/src/renderer/remote-transport-media-client.ts';
+import { FRAME_NOT_SENT_MESSAGE, remoteTransportWithBase64 } from '../../desktop/src/shared/remote-transport.ts';
+import {
+  CLOSE_DESKTOP_OFFLINE,
+  DEVICE_KEY_REQUIRED_CLOSE,
+  DEVICE_KEY_UNAVAILABLE,
+  DEVICE_KEY_WITHHELD,
+  deviceKeysOn,
+  terminalOfClose,
+} from './phone-status.ts';
 import type { RelayConnectorDeps, RelaySocket } from './relay-connector.ts';
+
+/** A frame the client wrote: a request when it has both. */
+type Frame = { id?: unknown; method?: unknown } | null;
 
 /** A socket whose desktop leg went away while the relay kept it: the relay re-challenges it when the desktop returns, so the
  *  next open takes it over instead of dialing again. Frames that arrive meanwhile (the new challenge) wait in `inbox`. */
@@ -76,6 +93,9 @@ const CLOSE_CATEGORIES: readonly string[] = [
   'connect timed out',
   'abandoned',
   'client closed',
+  'resume failed',
+  DEVICE_KEY_WITHHELD,
+  DEVICE_KEY_UNAVAILABLE,
 ];
 export const closeCategory = (reason: string): string =>
   CLOSE_CATEGORIES.find((c) => reason === c || reason.startsWith(`${c} `) || reason.startsWith(`${c}:`)) ?? 'other';
@@ -113,6 +133,8 @@ export interface RelaySessionInit {
   readonly state: ConnectorState;
   readonly deps: RelayConnectorDeps;
   readonly ws: RelaySocket;
+  /** Where a socket of this target is dialed: the next leg of a kept session is dialed there. */
+  readonly url: string;
   readonly pairing: RelayE2EEPairingMaterial;
   /** The parked socket this session takes over; its queued frames are replayed first. */
   readonly reuse: ParkedSocket | null;
@@ -125,7 +147,9 @@ export interface RelaySessionInit {
 export class RelaySession {
   private readonly state: ConnectorState;
   private readonly deps: RelayConnectorDeps;
-  private readonly ws: RelaySocket;
+  /** The socket that carries the session now: a kept session's next leg replaces it. */
+  private ws: RelaySocket;
+  private readonly url: string;
   private readonly pairing: RelayE2EEPairingMaterial;
   private readonly reuse: ParkedSocket | null;
   private readonly sink: TransportSink;
@@ -140,8 +164,16 @@ export class RelaySession {
   private mediaSid = '';
   private binaryFrames = false;
   private peer: RemoteTransportPeer | null = null;
+  /** The media lane's client on the transport stream, offered to the page's media worker once the session is ready. */
+  private media: RemoteTransportMediaClient | null = null;
   // The current challenge offered the transport: a transcript in `e2ee-ready` is then expected, and without the offer forbidden.
   private offerSeen = false;
+  // The hello sent answered a challenge without the device-key offer, so it presented no key.
+  private keyless = false;
+  // The hello sent answered the offer without a key: the pairing's durable record could not give one.
+  private keyUnavailable = false;
+  // This page ended the attempt for its device key (`CloseInfo.deviceKey`).
+  private keyEnd: 'withheld' | 'unavailable' | undefined;
   private ready = false;
   private finished = false;
   private quiet = false;
@@ -161,11 +193,20 @@ export class RelaySession {
   private deadline: ReturnType<typeof setTimeout> | undefined;
   private inbound: Promise<void> = Promise.resolve();
   private outbound: Promise<void> = Promise.resolve();
+  /** The relay leg ended and the session is kept for the next one (the PC keeps its side): the client sees no close, its sends wait
+   *  in the transport, and a resume on a new socket takes it up again. */
+  private kept = false;
+  /** The socket a kept session is being resumed on, until the PC's `e2ee-resumed` or the end of the attempt. */
+  private resuming: { ws: RelaySocket; deadline: ReturnType<typeof setTimeout>; challenge: string | null; inbox: unknown[] } | null =
+    null;
+  /** A suspension still completing (what was handed to the socket leaving first); `woken` once the page came back meanwhile. */
+  private suspending: { woken: boolean } | null = null;
 
   constructor(init: RelaySessionInit) {
     this.state = init.state;
     this.deps = init.deps;
     this.ws = init.ws;
+    this.url = init.url;
     this.pairing = init.pairing;
     this.reuse = init.reuse;
     this.sink = init.sink;
@@ -190,7 +231,9 @@ export class RelaySession {
       timers
     );
     this.writer = {
-      send: (text, claim) => this.send(text, claim),
+      send: (text, claim) => this.send(JSON.parse(text) as Frame, claim),
+      // A Uint8Array field goes raw on a binary-record session, as standard base64 on any other.
+      sendValue: (frame, claim) => this.send(frame, claim),
       close: (code, reason) => this.fail(code, reason),
       // The receive work already accepted: this session's own chain, then the transport peer's (authentication, assembly).
       settled: async () => {
@@ -206,25 +249,228 @@ export class RelaySession {
     this.state.current = this;
 
     const ws = this.ws;
-    ws.onmessage = (event) => {
-      const wakeGeneration = this.wakeGeneration;
-      this.lastTrafficAt = Date.now();
-      this.lastTrafficMono = this.now();
-      this.lastTrafficGeneration = wakeGeneration;
-      this.inbound = this.inbound
-        .then(() => (this.finished ? undefined : this.handle(event.data, wakeGeneration)))
-        .catch(() => this.fail(CLOSE_PROTOCOL_ERROR, 'frame failed', true));
-    };
-    ws.onclose = (event) => this.finish(event.code, event.reason, true);
-    ws.onerror = () => {};
+    this.carry(ws);
     ws.onopen = () => {
       this.arm(HANDSHAKE_DEADLINE_MS);
       this.deps.encrypting?.();
     };
-    if (init.reuse) for (const data of init.reuse.inbox) ws.onmessage({ data });
+    if (init.reuse) for (const data of init.reuse.inbox) this.received(data);
+  }
+
+  /** `ws` carries this session: its frames are handled in order, and its end ends the session or, for a resumable one, keeps it. */
+  private carry(ws: RelaySocket): void {
+    ws.onmessage = (event) => this.received(event.data);
+    this.endsWith(ws);
+  }
+
+  /** One frame of the socket that carries the session, handled in arrival order. */
+  private received(data: unknown): void {
+    const wakeGeneration = this.wakeGeneration;
+    this.lastTrafficAt = Date.now();
+    this.lastTrafficMono = this.now();
+    this.lastTrafficGeneration = wakeGeneration;
+    this.inbound = this.inbound
+      .then(() => (this.finished ? undefined : this.handle(data, wakeGeneration)))
+      .catch(() => this.fail(CLOSE_PROTOCOL_ERROR, 'frame failed', true));
+  }
+
+  private endsWith(ws: RelaySocket): void {
+    ws.onclose = (event) => {
+      // The PC asked for the device key that the challenge it answered never offered: the offer was removed on the way.
+      const keyRequired = event.code === DEVICE_KEY_REQUIRED_CLOSE.code && event.reason === DEVICE_KEY_REQUIRED_CLOSE.reason;
+      if (keyRequired && this.keyless) {
+        this.keyEnd = 'withheld';
+        this.finish(CLOSE_PROTOCOL_ERROR, DEVICE_KEY_WITHHELD, true);
+        return;
+      }
+      // The PC takes this pairing only with its key, which this page could not read: redialing reads it no better.
+      if (keyRequired && this.keyUnavailable) {
+        this.keyEnd = 'unavailable';
+        this.finish(CLOSE_PROTOCOL_ERROR, DEVICE_KEY_UNAVAILABLE, true);
+        return;
+      }
+      // The network or the relay ended a leg the PC keeps the session of: the next leg resumes it.
+      if (this.legLost(event.code, event.reason) && this.keep(event.code, event.reason)) this.resumeKept();
+      else this.finish(event.code, event.reason, true);
+    };
+    ws.onerror = () => {};
+  }
+
+  // Keeping the session across relay legs.
+
+  /** A close that ends only the leg, not the session: neither the PC offline nor a close that ends the pairing. */
+  private legLost(code: number, reason: string): boolean {
+    return code !== CLOSE_DESKTOP_OFFLINE && !terminalOfClose(code, reason, deviceKeysOn(this.deps));
+  }
+
+  /** A ready transport session whose handshake both ends declared resumable. */
+  private resumable(): boolean {
+    return this.ready && !this.finished && !this.kept && this.peer !== null && this.channel?.resumeKey != null;
+  }
+
+  /** Ends the current leg and keeps the session for the next one; false when the session cannot be kept (it ends as before). */
+  private keep(code: number, reason: string): boolean {
+    if (!this.resumable()) return false;
+    this.kept = true;
+    this.clearWakeTimer();
+    this.awaitingPong = false;
+    this.unproven = false;
+    const ws = this.ws;
+    ws.onmessage = null;
+    ws.onclose = null;
+    try {
+      ws.close(code === CLOSE_NORMAL ? CLOSE_NORMAL : CLOSE_PHONE_ENDED, closeCategory(reason));
+    } catch {
+      // already gone
+    }
+    void this.peer?.park(false);
+    return true;
+  }
+
+  /** A kept session dials its next leg now, unless the page is away (the wake does) or a dial is already under way. True while the
+   *  session is kept. */
+  resumeKept(): boolean {
+    if (!this.kept || this.finished) return false;
+    if (this.resuming || !(this.deps.visible?.() ?? true)) return true;
+    let ws: RelaySocket;
+    try {
+      ws = this.deps.createSocket(this.url);
+    } catch {
+      this.giveUp(null, 'resume failed');
+      return false;
+    }
+    ws.binaryType = 'arraybuffer';
+    const attempt = {
+      ws,
+      challenge: null as string | null,
+      inbox: [] as unknown[],
+      deadline: setTimeout(() => this.giveUp(attempt, 'resume failed'), OPEN_DEADLINE_MS),
+    };
+    this.resuming = attempt;
+    let chain = Promise.resolve();
+    ws.onerror = () => {};
+    ws.onclose = (event) => this.giveUp(attempt, 'resume failed', undefined, event);
+    ws.onmessage = (event) => {
+      chain = chain.then(() => this.resumeFrame(attempt, event.data)).catch(() => this.giveUp(attempt, 'resume failed'));
+    };
+    return true;
+  }
+
+  /** One frame of the leg a kept session is resumed on, before the PC's answer. */
+  private async resumeFrame(attempt: NonNullable<RelaySession['resuming']>, data: unknown): Promise<void> {
+    if (this.resuming !== attempt) {
+      // Resumed on this socket: what follows the answer is the session's, still in arrival order.
+      if (!this.finished && this.ws === attempt.ws) this.received(data);
+      return;
+    }
+    if (typeof data !== 'string') return;
+    const word = JSON.parse(data) as Record<string, unknown> | null;
+    if (!word || typeof word !== 'object' || 'pong' in word) return;
+    if (word.resync === 'desktop-gone') {
+      this.giveUp(attempt, 'resume failed', { inbox: [], offline: true });
+      return;
+    }
+    if ('resync' in word) return;
+    const channel = this.channel;
+    if (isRelayE2EEChallenge(word)) {
+      // A PC that keeps no session (an older one), or a second challenge (its leg was replaced): this leg's challenge is answered
+      // with a full hello by the connection that takes the socket over.
+      if (attempt.challenge !== null || word.resume !== 1 || !channel) {
+        this.giveUp(attempt, 'resume failed', { inbox: [data] });
+        return;
+      }
+      attempt.challenge = word.challenge;
+      attempt.inbox = [data];
+      const resume = await createRelayE2EEResume(channel, this.mediaSid, word.challenge);
+      if (this.resuming !== attempt) return;
+      if (!resume) {
+        this.giveUp(attempt, 'resume failed', { inbox: attempt.inbox });
+        return;
+      }
+      attempt.ws.send(JSON.stringify(resume));
+      return;
+    }
+    if (attempt.challenge === null || !channel) return;
+    if (word.type === 'e2ee-resume-refused') {
+      this.giveUp(attempt, 'resume failed', { inbox: attempt.inbox });
+      return;
+    }
+    if (word.type !== 'e2ee-resumed') return;
+    const proven = await verifyRelayE2EEResumed(channel, this.mediaSid, attempt.challenge, word);
+    if (this.resuming !== attempt) return;
+    // A PC that cannot prove the session is not this session's PC: nothing of the session goes on that leg.
+    if (!proven) {
+      this.giveUp(attempt, 'resume failed');
+      return;
+    }
+    clearTimeout(attempt.deadline);
+    this.resuming = null;
+    this.kept = false;
+    this.ws = attempt.ws;
+    this.lastTrafficAt = Date.now();
+    this.lastTrafficMono = this.now();
+    this.pingSentMono = this.lastTrafficMono;
+    this.endsWith(attempt.ws);
+    this.peer?.resumeRelay();
+    this.deps.resumed?.();
+  }
+
+  /** The resume attempt (or a kept session with none) ends: the session ends as a lost connection, so the client reconnects as it
+   *  always did, from its feed positions. `handover`: the leg's socket is parked with what it said (a challenge the connection that
+   *  takes it over answers with a full hello), else it is closed. `closed`: the relay's close of the leg, which ends the session
+   *  with its own code and reason when it is more than a lost leg (the PC offline, the pairing revoked). */
+  private giveUp(
+    attempt: NonNullable<RelaySession['resuming']> | null,
+    reason: string,
+    handover?: { inbox: unknown[]; offline?: boolean },
+    closed?: { code: number; reason: string }
+  ): void {
+    if (attempt) {
+      if (this.resuming !== attempt) return;
+      clearTimeout(attempt.deadline);
+      this.resuming = null;
+      const { ws } = attempt;
+      ws.onmessage = null;
+      ws.onclose = null;
+      if (handover) {
+        closeParked(this.state);
+        const parked: ParkedSocket = { ws, inbox: [...handover.inbox], offline: handover.offline === true };
+        this.state.parked = parked;
+        ws.onmessage = (event) => {
+          if (typeof event.data === 'string') parked.inbox.push(event.data);
+        };
+        ws.onclose = (event) => {
+          if (this.state.parked !== parked) return;
+          this.state.parked = null;
+          this.deps.closed?.(event.code, event.reason, { ready: false, remote: true, quiet: false });
+        };
+        if (handover.offline) this.deps.desktopOffline?.();
+      } else {
+        try {
+          ws.close(CLOSE_PHONE_ENDED, closeCategory(reason));
+        } catch {
+          // already gone
+        }
+      }
+    }
+    if (!this.kept) return;
+    this.kept = false;
+    if (closed && !this.legLost(closed.code, closed.reason)) {
+      this.finish(closed.code, closed.reason, true);
+      return;
+    }
+    this.quiet = true;
+    this.finish(CLOSE_NORMAL, reason, false);
   }
 
   // Page lifecycle hooks, reached through the connector.
+
+  /** The page is back from a suspension: a kept session dials its next leg, and one whose suspension is still completing dials it
+   *  once that suspension has kept it. True while the session is kept. */
+  woke(): boolean {
+    if (this.suspending) this.suspending.woken = true;
+    return this.resumeKept();
+  }
 
   unprove(): void {
     if (this.finished) return;
@@ -235,7 +481,7 @@ export class RelaySession {
 
   /** False for a socket that is still opening or handshaking: nothing to prove yet, and a wake must not recycle a healthy first dial. */
   probe(): boolean {
-    if (this.finished || !this.ready) return false;
+    if (this.finished || !this.ready || this.kept) return false;
     if (this.wakeTimer !== undefined) return true;
     this.unproven = true;
     this.wakeGeneration += 1;
@@ -266,11 +512,28 @@ export class RelaySession {
     return true;
   }
 
-  /** Recycle a live or dialing socket immediately (after a freeze or network switch) instead of waiting on a probe. */
+  /** Recycle a live or dialing socket immediately (after a freeze or network switch) instead of waiting on a probe. A kept
+   *  session's dial on the old network starts over. */
   recycleNow(reason: string): boolean {
     if (this.finished) return false;
+    if (this.kept && this.resuming) this.giveUpDial();
     this.recycle(CLOSE_NORMAL, reason);
     return true;
+  }
+
+  /** Drops the resume dial under way, the session staying kept for the next. */
+  private giveUpDial(): void {
+    const attempt = this.resuming;
+    if (!attempt) return;
+    clearTimeout(attempt.deadline);
+    this.resuming = null;
+    attempt.ws.onmessage = null;
+    attempt.ws.onclose = null;
+    try {
+      attempt.ws.close(CLOSE_PHONE_ENDED, 'aborted');
+    } catch {
+      // already gone
+    }
   }
 
   silentSince(since: number): boolean {
@@ -278,7 +541,7 @@ export class RelaySession {
   }
 
   silentFor(windowMs: number): boolean {
-    if (!this.ready) return true;
+    if (!this.ready || this.kept) return true;
     return this.wakeTimer === undefined && this.now() - this.lastTrafficMono >= windowMs;
   }
 
@@ -286,11 +549,30 @@ export class RelaySession {
     this.fail(CLOSE_NORMAL, 'view sync failed', true);
   }
 
-  /** What was handed to the socket (the background report) leaves first, then the transport says it is suspended. */
+  /** What was handed to the socket (the background report) leaves first, then the transport says it is suspended. A resumable
+   *  session is kept for the next leg instead of ended: the PC keeps its side, and the wake resumes it. */
   suspend(): void {
     this.quiet = true;
     this.wakeGeneration += 1;
     this.clearWakeTimer();
+    if (this.kept) {
+      this.giveUpDial();
+      return;
+    }
+    if (this.resumable()) {
+      const peer = this.peer;
+      const suspension = { woken: false };
+      this.suspending = suspension;
+      this.outbound = this.outbound
+        .then(() => peer?.park(true))
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.suspending === suspension) this.suspending = null;
+          if (!this.keep(CLOSE_NORMAL, 'background')) this.fail(CLOSE_NORMAL, 'background');
+          else if (suspension.woken) this.resumeKept();
+        });
+      return;
+    }
     this.outbound = this.outbound
       .then(() => this.peer?.suspend())
       .catch(() => undefined)
@@ -322,6 +604,8 @@ export class RelaySession {
 
   /** A new handshake or the end of the socket ends the transport stream with it. */
   private closePeer(): void {
+    this.media?.close();
+    this.media = null;
     this.peer?.close();
     if (this.state.active === this.peer) this.state.active = null;
     this.peer = null;
@@ -331,11 +615,13 @@ export class RelaySession {
   private finish(code: number, reason: string, remote: boolean): void {
     if (this.finished) return;
     this.finished = true;
+    this.kept = false;
+    this.giveUpDial();
     this.deps.signal?.removeEventListener('abort', this.onAbort);
     this.stopTimers();
     this.closePeer();
     if (this.unproven) this.quiet = true;
-    this.deps.closed?.(code, reason, { ready: this.ready, remote, quiet: this.quiet });
+    this.deps.closed?.(code, reason, { ready: this.ready, remote, quiet: this.quiet, ...(this.keyEnd ? { deviceKey: this.keyEnd } : {}) });
     if (this.ready) this.sink.closed(code, reason);
     else this.rejectOpen(new Error(`relay socket closed before ready (${code}${reason ? ` ${reason}` : ''})`));
   }
@@ -354,7 +640,22 @@ export class RelaySession {
     this.finish(code, reason, false);
   }
 
+  /** Ends the attempt for this pairing's device key (`CloseInfo.deviceKey`), with `reason` as its words. */
+  private endForKey(end: 'withheld' | 'unavailable', reason: string): void {
+    this.keyEnd = end;
+    this.fail(CLOSE_PROTOCOL_ERROR, reason);
+  }
+
   private recycle(code: number, reason: string): void {
+    // A leg that stopped answering, or one on a network that went away: the session is kept and its next leg dialed at once.
+    if (this.keep(CLOSE_PHONE_ENDED, reason)) {
+      this.resumeKept();
+      return;
+    }
+    if (this.kept) {
+      this.resumeKept();
+      return;
+    }
     if (this.inflight.size === 0) this.quiet = true;
     this.fail(code, reason, true);
   }
@@ -404,7 +705,7 @@ export class RelaySession {
   }
 
   private keepaliveTick(): void {
-    if (this.finished || !(this.deps.visible?.() ?? true)) {
+    if (this.finished || this.kept || !(this.deps.visible?.() ?? true)) {
       this.awaitingPong = false;
       return;
     }
@@ -492,13 +793,34 @@ export class RelaySession {
     this.arm(HANDSHAKE_DEADLINE_MS);
     const webrtc = this.deps.webrtc;
     const optIn = webrtc !== undefined && remoteTransportOptIn(challenge, true);
-    const handshake = await createRelayE2EEClientHandshake(
-      this.pairing,
-      challenge,
-      optIn ? { transportWebrtc: true } : {}
-    );
+    // Device keys are on only for a phone given them (`RelayConnectorDeps.deviceKey`); off, the hello is 1.5.5's.
+    const keys = deviceKeysOn(this.deps);
+    // Stored before it is presented: the PC binds the first key a hello of this pairing signs with, and takes no other after.
+    const deviceKey = keys && challenge.deviceKey === 1 ? await this.deps.deviceKey?.() : undefined;
+    // A PC that offered this pairing device keys offers them on every challenge: one without the offer had it removed on the way,
+    // and a hello without the key would let the relay keep this device off it while another device binds its own.
+    let offered: boolean | undefined;
+    if (keys && challenge.deviceKey !== 1) {
+      try {
+        offered = await this.deps.deviceKeysOffered?.();
+      } catch {
+        // The pairing's record cannot be read, so whether the offer was removed is unknown: the page says so instead of redialing.
+        if (!this.finished && mine === this.generation) this.endForKey('unavailable', DEVICE_KEY_UNAVAILABLE);
+        return;
+      }
+    }
+    if (offered) {
+      if (!this.finished && mine === this.generation) this.endForKey('withheld', DEVICE_KEY_WITHHELD);
+      return;
+    }
+    const handshake = await createRelayE2EEClientHandshake(this.pairing, challenge, {
+      ...(optIn ? { transportWebrtc: true, resume: true } : {}),
+      ...(deviceKey ? { deviceKey } : {}),
+    });
     // A newer challenge arrived while this one was being answered.
     if (this.finished || mine !== this.generation) return;
+    this.keyless = keys && challenge.deviceKey !== 1;
+    this.keyUnavailable = keys && challenge.deviceKey === 1 && !deviceKey;
     const channel = handshake.channel;
     this.channel = channel;
     this.mediaSid = challenge.challenge;
@@ -516,7 +838,11 @@ export class RelaySession {
       channel,
       sessionId,
       relay: { send: (bytes) => this.ws.send(bytes), bufferedAmount: () => this.ws.bufferedAmount },
-      deliver: (message) => this.deliver(message),
+      // The media lane's windows travel on this stream (`transport-media`); everything else is the client's.
+      deliver: (message) => {
+        if (!this.media?.receive(message)) this.deliver(message);
+      },
+      deliverMedia: (id, frame) => this.media?.receiveFrame(id, frame),
       // Each newly authenticated record of a message still arriving is the core's progress (the peer reports it once, before
       // assembly); the relay's pong and the transport's acknowledgements never reach here.
       progress: () => {
@@ -533,6 +859,7 @@ export class RelaySession {
     });
     this.peer = created;
     this.state.active = created;
+    this.media = createRemoteTransportMediaClient({ send: (message) => created.send(message).then(() => undefined) });
   }
 
   /** One authenticated application message, whichever lane carried it. */
@@ -544,7 +871,9 @@ export class RelaySession {
     }
     const answered = message as { id?: unknown; method?: unknown } | null;
     if (answered && answered.id !== undefined && answered.method === undefined) this.inflight.delete(answered.id);
-    this.sink.frame(JSON.stringify(message));
+    // The value is already parsed (the channel or the transport did): it is handed over as it is.
+    if (this.sink.message) this.sink.message(message);
+    else this.sink.frame(JSON.stringify(remoteTransportWithBase64(message)));
   }
 
   private confirmReady(message: unknown): void {
@@ -561,6 +890,8 @@ export class RelaySession {
     clearTimeout(this.deadline);
     this.deadline = undefined;
     const key = channel.mediaKey;
+    // The page's media worker takes this session's windows over the stream; one it cannot place there goes on the HTTP lane.
+    if (key) this.media?.attach(this.mediaSid);
     this.deps.ready?.(hello as Record<string, unknown>, key ? { sid: this.mediaSid, key } : undefined);
     this.resolveOpen(this.writer);
   }
@@ -572,11 +903,10 @@ export class RelaySession {
     this.wsDeparture.enqueue(typeof data === 'string' ? textEncoder.encode(data).byteLength : data.byteLength);
   }
 
-  private send(text: string, claim?: SentClaim): void {
+  private send(request: Frame, claim?: SentClaim): void {
     // The call that wrote this request frame handed its own claim down with it; that call alone learns when the frame left.
     // "Left" is local departure: the frame handed to the carrier and the carrier's own buffer empty again (the socket's
     // `bufferedAmount`, or the peer's carrier), never the admission of the frame to a queue and never the core's answer.
-    const request = JSON.parse(text) as { id?: unknown; method?: unknown } | null;
     const isRequest = request !== null && request.id !== undefined && request.method !== undefined;
     let left: (() => void) | undefined;
     let notLeft: ((error: Error) => void) | undefined;
@@ -599,7 +929,8 @@ export class RelaySession {
           const { departed } = await this.peer.sendDeparting(request);
           if (left) departed.then(left, notLeft);
         } else {
-          const sealed = this.binaryFrames ? await channel.encryptBinary(request) : await channel.encryptJson(request);
+          const plain = remoteTransportWithBase64(request);
+          const sealed = this.binaryFrames ? await channel.encryptBinary(plain) : await channel.encryptJson(plain);
           // The leg may have ended while the frame was sealing: it never reaches the relay, and its call is not told it left.
           if (this.finished) return notLeft?.(new Error(FRAME_NOT_SENT_MESSAGE));
           this.sendPlain(sealed);

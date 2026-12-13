@@ -3,6 +3,7 @@ import test from 'node:test';
 import { startRestoredSessionReads } from './boot-session-read.ts';
 import { previewSessionTranscript, requestSessionRead } from './session-read-request.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
+import { enforceRendererCacheBudget } from './renderer-cache-budget.ts';
 import { createPaneLeaf } from './pane-layout.ts';
 
 const PANE_LAYOUT_KEY = 'mixdog.desktop.pane-layout.v1';
@@ -68,6 +69,26 @@ test('core-direct boot previews a restored transcript before registration withou
   assert.deepEqual(calls, [['preview', 'restored']]);
   assert.equal(defaultSessionLaneStore.get('restored').items[0].id, 'stored');
   assert.equal(defaultSessionLaneStore.liveSessionIds().has('restored'), false);
+});
+
+test('a warm-up preview of a recent session is not held for a pane, while a preview a pane is about to show is', async (t) => {
+  fixture(t, {
+    previewSession: async (id) => ({
+      sessionId: id,
+      items: [{ id: `${id}-row`, kind: 'user', text: 'x'.repeat(20_000) }],
+    }),
+  });
+  assert.equal(await previewSessionTranscript('recent', { warmup: true }), true);
+  assert.equal(await previewSessionTranscript('restored'), true);
+  // A navigation that joins a warm-up still in flight holds what it lands.
+  const joinedWarmup = previewSessionTranscript('joined', { warmup: true });
+  const joined = previewSessionTranscript('joined');
+  assert.equal(await joinedWarmup, true);
+  assert.equal(await joined, true);
+  enforceRendererCacheBudget(1_000);
+  assert.equal(defaultSessionLaneStore.get('recent'), null, 'the warm-up seed makes room');
+  assert.notEqual(defaultSessionLaneStore.get('restored'), null, 'the pending seed waits for the shown set');
+  assert.notEqual(defaultSessionLaneStore.get('joined'), null, 'the joined seed waits for the shown set');
 });
 
 test('the profile-file layout restores when localStorage has none', (t) => {

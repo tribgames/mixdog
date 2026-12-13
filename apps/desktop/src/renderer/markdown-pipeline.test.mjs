@@ -168,6 +168,46 @@ test('source fallback keeps fenced code in its final card grammar', () => {
   assert.match(markup, /const a = 1;/);
 });
 
+test('a fenced block’s CRLF line endings read as line breaks alike, highlighted or not', () => {
+  const codeText = (source) => {
+    const out = [];
+    const visit = (node, inCode) => {
+      if (node.type === 'text' && inCode) out.push(node.value);
+      for (const child of node.children ?? []) visit(child, inCode || node.tagName === 'pre');
+    };
+    visit(parseMarkdownToHast(source), false);
+    return out.join('');
+  };
+  for (const info of ['ts', 'nosuchlanguage', '']) {
+    assert.equal(codeText(`\`\`\`${info}\r\nlet a = 1;\r\n\r\nlet b = 2;\r\n\`\`\`\r\n`), 'let a = 1;\n\nlet b = 2;', info);
+  }
+});
+
+test('the source fallback’s code shows and copies CRLF line endings as the parse does, its fence open or closed', async () => {
+  const { dom, restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' } });
+  const root = createRoot(dom.window.document.getElementById('root'));
+  let copied = null;
+  const CopyControl = ({ value }) => {
+    copied = typeof value === 'string' ? value : value.text();
+    return null;
+  };
+  // What a render puts in the DOM (markup parsed again would turn CRLF into LF on its own).
+  const fallbackCode = async (text) => {
+    await act(async () => root.render(React.createElement(MarkdownSourceFallback, { text, copyControl: CopyControl })));
+    return dom.window.document.querySelector('code')?.textContent;
+  };
+  try {
+    const open = '```ts\r\nlet a = 1;\r\n\r\nlet b = 2;\r\n';
+    assert.equal(await fallbackCode(open), 'let a = 1;\n\nlet b = 2;', 'open');
+    assert.equal(copied, 'let a = 1;\n\nlet b = 2;', 'open, copied');
+    assert.equal(await fallbackCode(`${open}\`\`\`\r\n`), 'let a = 1;\n\nlet b = 2;', 'closed');
+    assert.equal(copied, 'let a = 1;\n\nlet b = 2;', 'closed, copied');
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
 test('streaming markdown never exposes source while its first AST is pending', async () => {
   const { dom, restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' } });
   const root = createRoot(dom.window.document.getElementById('root'));

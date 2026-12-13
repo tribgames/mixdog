@@ -98,6 +98,8 @@ export type ConversationProps = {
   transcriptPending?: boolean;
   /** This session's entry settled: populated rows mounted and placed, or none to show. */
   onEntryRevealed?: (sessionKey: string) => void;
+  /** This session's entry, its records in hand, stayed unshown with no read out for as long as a read is given. */
+  onEntryStalled?: (sessionKey: string) => void;
   /** The transcript is hidden awaiting its reveal. The pane keeps its loading
    *  cover up for as long as this holds. */
   onTranscriptHiddenChange?: (hidden: boolean) => void;

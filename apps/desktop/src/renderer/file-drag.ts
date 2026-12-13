@@ -1,5 +1,6 @@
 import type { DesktopApi, DesktopLocalPathEntry } from '../shared/contract';
 import { localFileMimeTypeForPath } from '../shared/local-files';
+import { rangeBytes } from './remote-file-range';
 
 export const MIXDOG_PROJECT_PATHS_MIME = 'application/x-mixdog-project-paths';
 export const MIXDOG_ABSOLUTE_PATHS_MIME = 'application/x-mixdog-folder-paths';
@@ -128,12 +129,8 @@ export async function localFilesFromPaths(
     }
     try {
       const loaded = await api.readLocalFile(entry.absolutePath);
-      const binary = atob(loaded.data);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-      }
-      const file = new File([bytes], loaded.name, {
+      const bytes = rangeBytes(loaded.data);
+      const file = new File([bytes as BlobPart], loaded.name, {
         type: loaded.mimeType || localFileMimeTypeForPath(loaded.name),
       });
       files.push(file);

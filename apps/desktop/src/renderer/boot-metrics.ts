@@ -1,17 +1,16 @@
 import type { DesktopBootContext } from '../shared/contract';
 
+/** The desktop updater's state is no prerequisite: its rail slot fills in when it answers. */
 export function desktopBootPrerequisitesReady({
   snapshotHydrated,
   onboardingReady,
-  updaterStateReady,
   startupSettled,
 }: {
   snapshotHydrated: boolean;
   onboardingReady: boolean;
-  updaterStateReady: boolean;
   startupSettled: boolean;
 }): boolean {
-  return snapshotHydrated && onboardingReady && updaterStateReady && startupSettled;
+  return snapshotHydrated && onboardingReady && startupSettled;
 }
 
 interface BootMetricEntry {
@@ -311,6 +310,15 @@ export function onFirstConversationPaint(listener: () => void): () => void {
   return () => {
     conversationPaintListeners.delete(listener);
   };
+}
+
+/** Whether the first conversation paint can still come: a conversation surface has begun and is not ready yet. */
+export function conversationPaintAwaited(): boolean {
+  if (conversationPainted) return false;
+  for (const [id, metric] of surfaceMetrics) {
+    if (id.startsWith('conversation:') && !metric.stages.has('ready')) return true;
+  }
+  return false;
 }
 
 export function reportBootSurfaceReady(surface: string, rawKey: string, details = ''): void {

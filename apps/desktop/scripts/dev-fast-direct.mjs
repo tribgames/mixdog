@@ -52,8 +52,16 @@ export async function hashInstalledRuntime(installedResources) {
   return treeDigest(join(installedResources, 'runtime.asar.unpacked', 'node_modules'));
 }
 
+// What a plan's `core` was built from, besides its artifact: the core's sources (`sources`, the Office templates among
+// them), the templates it installs (`templates`) and, for a prebuilt binary, the binary's bytes (`hash`).
+const coreInputKeys = ['sources', 'templates', 'hash'];
+
 export function changedPlanGroups(planned = {}, current = {}) {
-  return Object.keys(current).filter((name) => planned?.[name]?.hash !== current?.[name]?.hash);
+  return Object.keys(current).filter((name) =>
+    name === 'core'
+      ? coreInputKeys.some((key) => key in current.core && planned?.core?.[key] !== current.core[key])
+      : planned?.[name]?.hash !== current?.[name]?.hash
+  );
 }
 
 function packagedAsarPosixPath(entry) {
@@ -536,7 +544,7 @@ export function coreGroup(artifact) {
 const coreExeName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
 const askpassExeName = process.platform === 'win32' ? 'mixdog-askpass.exe' : 'mixdog-askpass';
 /** The Office templates the core reads beside mixdogd (installed as `resources/core/assets/templates`). */
-const officeTemplatesDir = join(repoRoot, 'native', 'core', 'crates', 'mixdog-office-design', 'assets', 'templates');
+const officeTemplates = (root) => join(root, 'native', 'core', 'crates', 'mixdog-office-design', 'assets', 'templates');
 
 /** The `core` group of a prebuilt mixdogd (`-CoreBinary`): its bytes and the askpass helper's beside it. */
 export async function binaryGroup(binary) {
@@ -671,6 +679,15 @@ async function currentGroups() {
   );
 }
 
+/** The core's inputs in the checkout `root` now, as `plannedCore` (a plan's `core` group) recorded them. */
+export async function currentCoreInputs(plannedCore = {}, root = repoRoot) {
+  return {
+    sources: (await coreSourceFingerprint(root)).hash,
+    templates: await hashTree(officeTemplates(root)),
+    ...(plannedCore?.binary ? { hash: (await binaryGroup(plannedCore.binary)).hash } : {}),
+  };
+}
+
 async function artifactFresh(path, newestInputMtimeMs) {
   try {
     return (await stat(path)).mtimeMs >= newestInputMtimeMs;
@@ -760,7 +777,7 @@ async function createPlan({
 }) {
   const groups = await currentGroups();
   groups.core = coreBinary ? await binaryGroup(coreBinary) : coreGroup(await readArtifactManifest(coreArtifactDir));
-  groups.core.templates = await hashTree(officeTemplatesDir);
+  Object.assign(groups.core, await currentCoreInputs(groups.core));
   const prebuilt = await currentPrebuilt(groups);
   const previous = await readState(statePath);
   const hashes = await installedHashes(installDir);
@@ -815,7 +832,8 @@ async function writePlan(planPath, plan) {
  *  deployed ones (an edit cargo found irrelevant to them leaves the core running). */
 async function setCoreArtifact({ planPath, statePath, artifactDir }) {
   const plan = JSON.parse(await readFile(planPath, 'utf8'));
-  plan.groups.core = { ...coreGroup(await readArtifactManifest(artifactDir)), templates: plan.groups.core?.templates };
+  const { sources, templates } = plan.groups.core ?? {};
+  plan.groups.core = { ...coreGroup(await readArtifactManifest(artifactDir)), sources, templates };
   const decision = decidePlan({
     previous: await readState(statePath),
     groups: plan.groups,
@@ -1179,7 +1197,10 @@ async function main() {
   }
   const plan = JSON.parse(await readFile(planPath, 'utf8'));
   if (action === 'assert-current') {
-    const changed = changedPlanGroups(plan.groups, await currentGroups());
+    const changed = changedPlanGroups(plan.groups, {
+      ...(await currentGroups()),
+      core: await currentCoreInputs(plan.groups?.core),
+    });
     if (changed.length) {
       throw new Error(
         `FastDirect inputs changed after planning/build (${changed.join(', ')}); rerun the deploy so stale artifacts are never installed`

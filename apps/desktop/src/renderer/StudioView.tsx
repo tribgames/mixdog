@@ -15,7 +15,7 @@ import { isMobileDeviceSurface, isMobileRemoteSurface, isPhoneSurfaceMarked } fr
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { StudioCleanupBar } from './studio-cleanup';
 import { ensureStudioLoad, reportStudioLoadStage } from './renderer-load-metrics';
-import type { StudioReferenceStore } from './studio-draft-cache';
+import { holdStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
 import { studioTargetRowHeight } from './studio-gallery-layout';
 import { posterFromVideo } from './studio-media-decode';
 import { requestOptions } from './studio-request-options';
@@ -43,7 +43,7 @@ import {
 } from './studio-boards';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { shouldFocusSurfaceInput, touchPrimaryPointer } from './surface-input-focus';
-import { EAGER_THUMB_COUNT, TILE_SIZES, studioRouteRows } from './studio-pane-support';
+import { EAGER_THUMB_COUNT, mediaFile, TILE_SIZES, studioRouteRows } from './studio-pane-support';
 import { useStudioLaneCatalog, useStudioLaneChoice, useStudioLoad } from './studio-pane-catalog';
 import { useStudioDetailPaging } from './studio-pane-detail';
 import { useStudioJobClock, useStudioReadyReport } from './studio-pane-status';
@@ -68,7 +68,7 @@ import { useStudioJobReveal } from './studio-pane-job-reveal';
 import { createStudioMediaActions } from './studio-pane-media-actions';
 import { useStudioSelectedPreview } from './studio-pane-preview';
 import type { StudioRecentItem } from './studio-pane-references';
-import { createStudioGenerationActions } from './studio-pane-generation';
+import { createStudioGenerationActions, readStudioReference } from './studio-pane-generation';
 import { useStudioGridRows } from './studio-pane-layout';
 import { useStudioPaneNotices } from './studio-pane-notices';
 import { StudioPaneOverlays } from './studio-pane-overlays';
@@ -269,6 +269,11 @@ function StudioPaneSurface({
   // under it shows or whether the viewer is still open (a board switch, a work opened from the panel).
   const [painting, setPainting] = useState<MediaAsset | null>(null);
   const preview = useStudioSelectedPreview(api, assetUrl, laneReady, painting ?? selected, setError);
+  // The works open now keep their pictures and mask where a memory budget would let older ones go.
+  const selectedId = selected?.id ?? '';
+  const paintingId = painting?.id ?? '';
+  useEffect(() => holdStudioAssetReferences(selectedId), [selectedId]);
+  useEffect(() => holdStudioAssetReferences(paintingId), [paintingId]);
 
   useStudioThumbnailHydration({
     state: thumbnails.hydration,
@@ -410,8 +415,19 @@ function StudioPaneSurface({
   });
   draftRef.current = { kind, laneId, model, routes, options, prompt, attachments: currentAttachments };
   const getDraft = () => draftRef.current;
-  const getJobRequest = useStudioCompletedJobRequests(jobs);
-  const { pictureBase64ById, rememberPicture } = useStudioAssetPictureIndex();
+  const getJobRequest = useStudioCompletedJobRequests(jobs, api);
+  const readOriginalMediaRef = useRef(readOriginalMedia);
+  readOriginalMediaRef.current = readOriginalMedia;
+  const readPicture = useCallback(
+    async (asset: MediaAsset) =>
+      (await readStudioReference(mediaFile(asset, await readOriginalMediaRef.current(asset)))).base64,
+    []
+  );
+  const { rememberPicture, shownPictureIds } = useStudioAssetPictureIndex({
+    attachments: currentAttachments,
+    setAttachments,
+    readPicture,
+  });
 
   const { addAssetReference, regenerate, remove, reusePrompt, startVideoFrom } = createStudioAssetActions({
     addFiles,
@@ -524,8 +540,8 @@ function StudioPaneSurface({
     options,
     prompt,
     attachments: currentAttachments,
+    shownPictureIds,
     getDraft,
-    pictureBase64ById,
     controls,
     clipLookOf,
     addAssetClip,

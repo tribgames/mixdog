@@ -1,7 +1,9 @@
+import type { ParkedPayload, ParkedPayloadStore } from './composer-parked-payloads';
 import type { ComposerAttachment } from './composer-support';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { sha256Hex } from './sha256';
+import { transcriptRowNamespace } from './transcript-virtual-cache';
 
 let submissionSequence = 0;
 let recoverySequence = 0;
@@ -20,22 +22,138 @@ type StoredComposerSubmissionRecovery = ComposerSubmissionRecovery & {
 
 const composerSubmissionRecoveries = new Map<string, StoredComposerSubmissionRecovery>();
 
+// Payloads of chips nobody shows go to disk once written there; null keeps them in memory (the remote surface). The
+// composer module installs this window's store.
+let parkedPayloads: ParkedPayloadStore | null = null;
+
+export function setParkedPayloadStore(store: ParkedPayloadStore | null): void {
+  parkedPayloads = store;
+}
+
+// A stored payload is its draft's for as long as the draft exists: reading it back into a chip keeps it, so a
+// descriptor anywhere (a parked scope, a history seed, a refused command, a refused submission) can always be read
+// again. It goes only at its draft's owner events: sent and acknowledged, discarded, or its session deleted.
+// The ids this window stored and has not deleted.
+const storedPayloads = new Set<string>();
+const payloadReads = new Map<string, Promise<string>>();
+
+/** The owner event of these chips' draft (sent and acknowledged, discarded, its session deleted): their stored
+ *  payloads are deleted. */
+export function discardParkedPayloads(chips: readonly ComposerAttachment[]): void {
+  for (const chip of chips) {
+    const id = chip.parked?.id;
+    if (id && storedPayloads.delete(id)) void parkedPayloads?.remove(id).catch(() => undefined);
+  }
+}
+
+/** The owner event "draft replaced": the chips of `previous` that `next` no longer carries are discarded. Every path
+ *  that drops a draft's descriptors for others (a scope parking new chips, a resent submission, a history seed left
+ *  behind, a draft swapped for another) goes through it. */
+export function discardReplacedPayloads(
+  previous: readonly ComposerAttachment[],
+  next: readonly ComposerAttachment[]
+): void {
+  const kept = new Set(next.map((chip) => chip.parked?.id).filter(Boolean));
+  discardParkedPayloads(previous.filter((chip) => !kept.has(chip.parked?.id)));
+}
+
+async function writeParkedPayload(store: ParkedPayloadStore, chip: ComposerAttachment): Promise<ParkedPayload> {
+  const preview = await store.preview(chip);
+  const id = await store.write(chip.data);
+  return { id, length: chip.data.length, preview };
+}
+
+function descriptorOf(chip: ComposerAttachment, parked: ParkedPayload): ComposerAttachment {
+  // The digest keeps the data it was computed for; the chip works it out again once read back.
+  const { contentDigest: _digest, ...rest } = chip;
+  return { ...rest, data: '', parked };
+}
+
+/** The chip's stored copy, confirmed present in the store now; else (never stored, or lost to a store cleared or
+ *  evicted outside this window) a new copy written. */
+async function storedCopy(store: ParkedPayloadStore, chip: ComposerAttachment): Promise<ParkedPayload> {
+  const known = chip.parked;
+  if (known && storedPayloads.has(known.id)) {
+    if (await store.has(known.id)) return known;
+    storedPayloads.delete(known.id);
+  }
+  return writeParkedPayload(store, chip);
+}
+
+/** Swaps each chip of `chips` that holds its payload for its descriptor once the store has confirmed, in this park, that
+ *  the payload is stored, while `chips` is still held (`held`) and the chip unchanged. A failed write or check leaves the
+ *  payload where it is. */
+function parkPayloads(chips: ComposerAttachment[], held: () => boolean, swapped: () => void = () => {}): void {
+  const store = parkedPayloads;
+  if (!store) return;
+  chips.forEach((chip, index) => {
+    if (!chip.data) return;
+    void storedCopy(store, chip).then(
+      (parked) => {
+        if (held() && chips[index] === chip) {
+          storedPayloads.add(parked.id);
+          chips[index] = descriptorOf(chip, parked);
+          swapped();
+        } else if (parked !== chip.parked) {
+          // No chip ever named this copy: the chip left before its write landed, and holds its bytes.
+          void store.remove(parked.id).catch(() => undefined);
+        }
+      },
+      () => undefined
+    );
+  });
+}
+
+/** The payload of a parked chip, read back from the store; one read serves every caller while it runs. */
+export function readParkedPayload(id: string): Promise<string> {
+  let read = payloadReads.get(id);
+  if (!read) {
+    read = parkedPayloads ? parkedPayloads.read(id) : Promise.reject(new Error('No parked attachment store.'));
+    payloadReads.set(id, read);
+    void read.then(
+      () => payloadReads.delete(id),
+      () => payloadReads.delete(id)
+    );
+  }
+  return read;
+}
+
+/** Payload characters parked chips keep in memory: those not written to the store (yet). */
+export function parkedPayloadChars(): number {
+  let total = 0;
+  const count = (chips: readonly ComposerAttachment[]) => {
+    for (const chip of chips) total += chip.data.length;
+  };
+  for (const chips of composerAttachmentsByScope.values()) count(chips);
+  for (const recovery of composerSubmissionRecoveries.values()) if (recovery.rejected) count(recovery.attachments);
+  return total;
+}
+
 export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRecovery): void {
+  const previous = composerSubmissionRecoveries.get(recovery.id);
   composerSubmissionRecoveries.set(recovery.id, {
     ...recovery,
     attachments: [...recovery.attachments],
     rejected: false,
     sequence: ++recoverySequence,
   });
+  if (previous) discardReplacedPayloads(previous.attachments, recovery.attachments);
 }
 
+/** A refused submission waits for its conversation to be shown again: its payloads go to the store meanwhile. */
 export function rejectComposerSubmissionRecovery(id: string): void {
   const recovery = composerSubmissionRecoveries.get(id);
-  if (recovery) recovery.rejected = true;
+  if (!recovery || recovery.rejected) return;
+  recovery.rejected = true;
+  parkPayloads(recovery.attachments, () => composerSubmissionRecoveries.get(id) === recovery);
 }
 
+/** The submission was acknowledged (or a Stop took it, whose hand-back carries the content): its attachments' stored
+ *  copies go. */
 export function resolveComposerSubmissionRecovery(id: string): void {
+  const recovery = composerSubmissionRecoveries.get(id);
   composerSubmissionRecoveries.delete(id);
+  if (recovery) discardParkedPayloads(recovery.attachments);
 }
 
 export function takeRejectedComposerSubmissionRecoveries(scope: string): ComposerSubmissionRecovery[] {
@@ -127,11 +245,11 @@ export function dropComposerDraft(scope: string): void {
 const composerAttachmentsByScope = new Map<string, ComposerAttachment[]>();
 const composerAttachmentCharsByScope = new Map<string, number>();
 let parkedAttachmentChars = 0;
-const PARKED_ATTACHMENT_SCOPES_LIMIT = 20;
 
 function measureComposerAttachments(scope: string, attachments: readonly ComposerAttachment[]): number {
   let total = scope.length;
   for (const attachment of attachments) {
+    const parked = attachment.parked;
     total +=
       attachment.data.length +
       attachment.name.length +
@@ -139,18 +257,28 @@ function measureComposerAttachments(scope: string, attachments: readonly Compose
       (attachment.token?.length ?? 0) +
       (attachment.metadataText?.length ?? 0) +
       (attachment.originalRef?.length ?? 0) +
-      (attachment.originalMimeType?.length ?? 0);
+      (attachment.originalMimeType?.length ?? 0) +
+      (parked ? parked.id.length + parked.preview.chars : 0);
   }
   return total;
 }
 
-function dropParkedAttachments(scope: string): void {
+function measureParkedAttachments(scope: string, attachments: readonly ComposerAttachment[]): void {
+  const chars = measureComposerAttachments(scope, attachments);
+  parkedAttachmentChars += chars - (composerAttachmentCharsByScope.get(scope) ?? 0);
+  composerAttachmentCharsByScope.set(scope, chars);
+}
+
+function dropParkedAttachments(scope: string): ComposerAttachment[] | undefined {
+  const parked = composerAttachmentsByScope.get(scope);
   const chars = composerAttachmentCharsByScope.get(scope) ?? 0;
   composerAttachmentCharsByScope.delete(scope);
   parkedAttachmentChars -= chars;
   composerAttachmentsByScope.delete(scope);
+  return parked;
 }
 
+// Never trimmed: an unsent chip is the user's input. Its payload leaves memory by being written to the store.
 registerBudgetedCache({
   name: 'composer-parked-attachments',
   chars: () => parkedAttachmentChars,
@@ -159,24 +287,28 @@ registerBudgetedCache({
 });
 
 export function stashComposerAttachments(scope: string, attachments: readonly ComposerAttachment[]): void {
-  dropParkedAttachments(scope);
-  if (!attachments.length || forgottenComposerScopes.has(scope)) return;
-  const copy = [...attachments];
-  const chars = measureComposerAttachments(scope, copy);
-  composerAttachmentsByScope.set(scope, copy);
-  composerAttachmentCharsByScope.set(scope, chars);
-  parkedAttachmentChars += chars;
-  while (composerAttachmentsByScope.size > PARKED_ATTACHMENT_SCOPES_LIMIT) {
-    dropParkedAttachments(composerAttachmentsByScope.keys().next().value as string);
+  const previous = dropParkedAttachments(scope) ?? [];
+  if (forgottenComposerScopes.has(scope)) {
+    discardParkedPayloads(attachments);
+  } else if (attachments.length) {
+    const copy = [...attachments];
+    composerAttachmentsByScope.set(scope, copy);
+    parkPayloads(
+      copy,
+      () => composerAttachmentsByScope.get(scope) === copy,
+      () => measureParkedAttachments(scope, copy)
+    );
+    measureParkedAttachments(scope, copy);
+    enforceRendererCacheBudget();
   }
-  enforceRendererCacheBudget();
+  // Chips the scope parked before that it no longer parks are gone from the draft.
+  discardReplacedPayloads(previous, forgottenComposerScopes.has(scope) ? [] : attachments);
 }
 
-/** Hands the parked chips back once; the live composer owns them again. */
+/** Hands the parked chips back once; the live composer owns them again. A chip whose payload is in the store comes back
+ *  as its descriptor (`parked`, empty `data`), and the composer reads the payload back. */
 export function takeStashedComposerAttachments(scope: string): ComposerAttachment[] {
-  const parked = composerAttachmentsByScope.get(scope) ?? [];
-  dropParkedAttachments(scope);
-  return parked;
+  return [...(dropParkedAttachments(scope) ?? [])];
 }
 
 /** Room members tagged with `@` per composer identity, parked the same way
@@ -284,7 +416,14 @@ export function forgetComposerScope(scope: string): void {
   if (!scope) return;
   loadPersistedDrafts();
   composerDraftsByScope.delete(scope);
-  dropParkedAttachments(scope);
+  discardParkedPayloads(dropParkedAttachments(scope) ?? []);
+  // A refused send of the session waits under its transcript's namespace.
+  const recoveryScopes = new Set([scope, transcriptRowNamespace(scope)]);
+  for (const [id, recovery] of [...composerSubmissionRecoveries]) {
+    if (!recovery.rejected || !recoveryScopes.has(recovery.scope)) continue;
+    composerSubmissionRecoveries.delete(id);
+    discardParkedPayloads(recovery.attachments);
+  }
   dropParkedTags(scope);
   appliedPromptRestores.delete(scope);
   appliedPromptRestoreSubmissionIds.get(appliedPromptRestores)?.delete(scope);

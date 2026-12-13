@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
@@ -12,12 +12,14 @@ import type { ConversationViewport } from './use-conversation-viewport';
 import { TRANSCRIPT_HISTORY_TOP_PX, useTranscriptHistoryFill } from './use-transcript-history';
 import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
-import { useTranscriptReveal } from './use-transcript-reveal';
+import { bodyPendingInView, useTranscriptReveal } from './use-transcript-reveal';
 import { reportEntryWaiting } from './session-read-diagnostics';
+import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { useSurfaceActive } from './surface-activity';
 import { usePanePresentation } from './pane-presentation';
 import {
   openReaderPlace,
+  owedReaderPlace,
   pendingReaderPlace,
   placeOffRows,
   readerPlace,
@@ -95,6 +97,7 @@ export function useConversationTimeline({
   agentMode = false,
   listHeld = false,
   onEntryRevealed,
+  onEntryStalled,
   onTranscriptHiddenChange,
 }: {
   view: Pick<ConversationViewport, 'viewport' | 'content' | 'follow' | 'scrollToEndRef'>;
@@ -129,6 +132,9 @@ export function useConversationTimeline({
    *  reveal and the entry record start only once it is. */
   listHeld?: boolean;
   onEntryRevealed?: (sessionKey: string) => void;
+  /** The entry, its records in hand, stayed unshown with no read out for `TRANSCRIPT_READ_TIMEOUT_MS`: its failure path
+   *  (the pane offers Retry). Nothing is shown by it. */
+  onEntryStalled?: (sessionKey: string) => void;
   onTranscriptHiddenChange?: (hidden: boolean) => void;
 }) {
   const { viewport, content, follow, scrollToEndRef } = view;
@@ -172,8 +178,12 @@ export function useConversationTimeline({
   const opening = draftMode ? null : pendingReaderPlace(pane, sessionKey);
   const placedRows = !opening || rowOfPlace(transcriptRows, opening) >= 0;
   // A place whose record is held and shows no row (a record the rows hide) puts its reader on the first row after it,
-  // or at the end when none follows: it is not waited on.
-  const offRows = opening && !placedRows ? placeOffRows(transcriptRows, settledItems, opening) : null;
+  // or at the end when none follows: it is not waited on. A window paged by scroll offsets reads nothing around a record
+  // (no `transcriptReaderAt`, no read around out): a record its rows do not hold is not reached, and the reader is at the
+  // end. A stored preview waits for the lane, whose window may read it.
+  const unreached =
+    !source.transcriptReaderAt && !source.transcriptAroundReading && snapshot.transcriptPreview !== true ? 'end' : null;
+  const offRows = opening && !placedRows ? (placeOffRows(transcriptRows, settledItems, opening) ?? unreached) : null;
   useLayoutEffect(() => {
     if (offRows === 'end') voidReaderPlace(pane, sessionKey);
     else if (offRows) openReaderPlace(pane, sessionKey, offRows);
@@ -215,7 +225,16 @@ export function useConversationTimeline({
   }
   const authoritative = snapshot.transcriptPreview !== true;
   const populated = transcriptListShown && transcriptRows.length > 0;
-  const readerPlaced = useCallback(() => pendingReaderPlace(pane, sessionKey) === null, [pane, sessionKey]);
+  // The visit waits for what would move its rows once shown, whether the pane still shows the conversation it leaves or
+  // has put this one's loading state up: a place the rows cannot reach yet while bodies in view or below it are still
+  // to parse (owed: put again as they land; the list parses those rows in the entry's commit).
+  const readerPlaced = useCallback(() => {
+    if (pendingReaderPlace(pane, sessionKey) !== null) return false;
+    if (!owedReaderPlace(pane, sessionKey)) return true;
+    const root = viewport.current;
+    const space = content.current;
+    return !root || !space || !bodyPendingInView(root, space, true);
+  }, [content, pane, sessionKey, viewport]);
   const readerAt = source.transcriptReaderAt;
   const revision = source.transcriptHistoryRevision;
   const rowsRef = useRef(transcriptRows);
@@ -238,8 +257,11 @@ export function useConversationTimeline({
   // are left above); a later page lands above rows shown, under the list's anchor.
   const fillAsking = useTranscriptHistoryFill(viewport, fillRequestEarlier, revision, populated, Boolean(readerAt));
   const revealWaits = useRef<TranscriptEntryWait[] | null>(null);
+  // The dock's bands (Files, Git, turn review) are not waited for: each settles on its own read, and one opening, closing
+  // or changing height later moves the list's inset under the reader's anchor or followed end (TranscriptList.tsx).
   const transcriptRevealed = useTranscriptReveal({
     identity,
+    visit: presentation.visit,
     enabled: populated,
     // Keep preview rows mounted while hidden, but let only the authoritative transcript complete the visit.
     provisional: !authoritative,
@@ -255,6 +277,15 @@ export function useConversationTimeline({
     growing: Boolean(source.transcriptOlderReading),
     asking: fillAsking,
   });
+  // Only a list's first reveal enters it (TranscriptEnteringContext): a later visit of the list kept mounted puts up rows
+  // its reader saw, whose live text goes on revealing from what showed. The list is keyed by its identity, so another
+  // identity in between unmounted it and the next one mounts fresh.
+  const [shownIdentity, setShownIdentity] = useState('');
+  if (shownIdentity !== identity) {
+    if (populated && transcriptRevealed) setShownIdentity(identity);
+    else if (shownIdentity !== '') setShownIdentity('');
+  }
+  const transcriptEntering = !transcriptRevealed && shownIdentity !== identity;
   // No rows to show and no read out that may bring some: the visit is entered as empty. Rows a later read brings are
   // revealed as any.
   const rowless =
@@ -314,6 +345,16 @@ export function useConversationTimeline({
     );
     return () => clearTimeout(timer);
   }, [authoritative, entryUnshown, entryVisit, sessionKey, surfaceActive, visit]);
+  // What the entry still waits on when no read is out that may bring it (a stored preview is the lane read's own wait)
+  // ends nowhere by itself: past the bound a read has, the entry has failed.
+  const entryStalling =
+    entryUnshown && authoritative && !listHeld && !source.transcriptOlderReading && !source.transcriptAroundReading;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each visit is waited on anew
+  useEffect(() => {
+    if (!surfaceActive || !entryStalling || !onEntryStalled) return undefined;
+    const timer = setTimeout(() => onEntryStalled(sessionKey), TRANSCRIPT_READ_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [entryStalling, entryVisit, onEntryStalled, sessionKey, surfaceActive]);
   // A disabled reveal reads as revealed: rows count as an entry once revealed, and only an authoritative lane's.
   useLayoutEffect(() => {
     if (authoritative && entered) onEntryRevealed?.(sessionKey);
@@ -409,6 +450,8 @@ export function useConversationTimeline({
     trailingCheckpointShown,
     transcriptRows,
     transcriptRevealed,
+    /** The list has not been revealed yet: its rows are laid out unseen for the first time. */
+    transcriptEntering,
     /** The list is mounted: its rows hold the place its reader is put at. */
     transcriptListShown,
     /** The rows sit at the pane's foot while they do not fill it (`.thread[data-rows-at-foot]`). */

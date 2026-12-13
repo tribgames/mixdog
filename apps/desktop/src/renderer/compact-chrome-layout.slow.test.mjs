@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -186,8 +186,8 @@ test('compact chrome preserves input growth, readable rows and accessible action
       answer: '0px',
       answerStep: '8px',
       turnGap: '20px',
-      font: '15px',
-      line: '26px',
+      font: '14px',
+      line: '24px',
       menu: 30,
     });
     await page.evaluate(() => {

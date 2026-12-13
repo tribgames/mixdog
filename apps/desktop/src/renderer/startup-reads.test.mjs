@@ -9,7 +9,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const HELD_READS = ['getBranchMenu', 'getQuotaHistory', 'getUsageStats'];
 
-async function bootWorld(t) {
+async function bootWorld(t, { conversation = true } = {}) {
   const clock = createRendererClock();
   const { restore } = installTestDom(null, {
     html: '<!doctype html><body><main></main></body>',
@@ -63,7 +63,7 @@ async function bootWorld(t) {
     restore();
   });
   function Workspace() {
-    beginBootSurface('conversation', 'restored');
+    if (conversation) beginBootSurface('conversation', 'restored');
     useEffect(() => holdStatsDataCache(window.mixdogDesktop), []);
     useEffect(() => prefetchQuotaUsage(window.mixdogDesktop), []);
     useBranchMenuData({ draft: false, projectPath: 'C:/repo', sessionId: 's1', intentKey: 's1', refreshKey: '' });
@@ -116,4 +116,17 @@ test('a boot cover that times out on a transcript that never paints still releas
   for (const request of requests) {
     assert.equal(request.composerInert, false, `${request.capability} waited for the composer`);
   }
+});
+
+test('a restored file alone, revealed before the cover times out, releases the held reads at the handoff', async (t) => {
+  const { requests, render, advance } = await bootWorld(t, { conversation: false });
+  await render(false);
+  await render(true);
+  await advance(1_000);
+  assert.equal(document.querySelector('textarea').closest('[inert]'), null, 'the revealed cover hands off');
+  assert.deepEqual(
+    requests.map((request) => request.capability).sort(),
+    HELD_READS,
+    'no conversation can paint, so nothing waits for one'
+  );
 });

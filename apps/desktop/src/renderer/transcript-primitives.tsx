@@ -62,6 +62,14 @@ export function TextShimmer({ text, active = true }: { text: string; active?: bo
   );
 }
 
+/** Text a control copies only when used: `text()` gives it, `revision` is new whenever it is, `empty` when there is
+ *  none. */
+export interface CopiedOnUse {
+  revision: unknown;
+  empty: boolean;
+  text: () => string;
+}
+
 export function CopyControl({
   value,
   label,
@@ -69,7 +77,7 @@ export function CopyControl({
   className,
   tooltipSide = 'top',
 }: {
-  value: string;
+  value: string | CopiedOnUse;
   /** Catalog key; interpolated with `labelOptions`. */
   label: string;
   labelOptions?: Record<string, unknown>;
@@ -80,7 +88,9 @@ export function CopyControl({
   const generation = useRef(0);
   const pending = useRef(false);
   const [status, setStatus] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: value is the reset trigger; the body does not read it
+  // A new text to copy shows the control idle again.
+  const revision = typeof value === 'string' ? value : value.revision;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision is the reset trigger; the body does not read it
   useLayoutEffect(() => {
     pending.current = false;
     setStatus('idle');
@@ -88,15 +98,17 @@ export function CopyControl({
       generation.current += 1;
       window.clearTimeout(copiedTimer.current);
     };
-  }, [value]);
+  }, [revision]);
+  const empty = typeof value === 'string' ? !value : value.empty;
   const copy = async () => {
-    if (!value || pending.current) return;
+    const text = typeof value === 'string' ? value : value.text();
+    if (!text || pending.current) return;
     const requestGeneration = generation.current;
     pending.current = true;
     window.clearTimeout(copiedTimer.current);
     setStatus('pending');
     try {
-      await copyTextToClipboard(value);
+      await copyTextToClipboard(text);
       if (requestGeneration !== generation.current) return;
       setStatus('copied');
       announceStatus(t('Copied'));
@@ -118,7 +130,7 @@ export function CopyControl({
       type="button"
       className={className}
       onClick={() => void copy()}
-      disabled={!value || status === 'pending'}
+      disabled={empty || status === 'pending'}
       aria-busy={status === 'pending' || undefined}
       aria-label={feedback || t(label, labelOptions)}
       data-copied={copied || undefined}

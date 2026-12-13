@@ -26,6 +26,15 @@ function installProbe() {
     };
   };
   const tenth = (value) => Math.round(value * 10) / 10;
+  const textGap = (view, status) => {
+    const band = status.closest('.transcript-virtual-row');
+    const reply = [...view.querySelectorAll('.message.streaming')].at(-1);
+    const row = reply?.closest('.transcript-virtual-row');
+    if (!band || !row || Number(band.dataset.index) !== Number(row.dataset.index) + 1) return null;
+    // The reply's last block as drawn: a paragraph's last line, or a code block's box around its last line.
+    const block = reply.querySelector('.markdown')?.lastElementChild;
+    return block ? tenth(band.getBoundingClientRect().top - block.getBoundingClientRect().bottom) : null;
+  };
   const sample = () => {
     const { view, dock } = parts();
     let last = null;
@@ -34,8 +43,18 @@ function installProbe() {
         last = row;
     }
     const jump = surface().querySelector('.jump-to-latest');
+    // Every live status row the pane draws: the band's is the only one.
+    const statuses = [...view.closest('.conversation').querySelectorAll('.live-activity-status')].filter(
+      (node) => node.getClientRects().length > 0
+    );
+    const status = statuses.length === 1 ? statuses[0] : null;
     return {
       client: view.clientHeight,
+      statuses: statuses.length,
+      // The status row's painted top above the dock's top edge, as it is drawn.
+      status: status ? tenth(dock.getBoundingClientRect().top - status.getBoundingClientRect().top) : null,
+      // The room from the last line of the streaming reply's text down to the band, when the band follows the reply.
+      textGap: status ? textGap(view, status) : null,
       top: tenth(view.scrollTop),
       // The painted tail's distance above the dock's top edge.
       tail: last ? tenth(dock.getBoundingClientRect().top - last.getBoundingClientRect().bottom) : null,
@@ -159,7 +178,8 @@ function tailDrift(frames, rest) {
   return Math.max(0, ...frames.filter((frame) => frame.tail !== null).map((frame) => Math.abs(frame.tail - rest)));
 }
 
-async function streamingPane(t) {
+/** `reply: false`: the turn runs with no reply streaming yet. */
+async function streamingPane(t, { reply = true } = {}) {
   const p = await openSwitchPage(browser);
   t.after(async () => {
     const { errors } = p;
@@ -171,10 +191,10 @@ async function streamingPane(t) {
     window.rig.ws.open(window.rig.ws.session('A'));
   });
   await p.run(installProbe);
-  await p.act(() => {
+  await p.act((reply) => {
     window.rig.core.prompt('A');
-    window.rig.core.stream('A', 'The reply starts streaming with a first paragraph of words. ');
-  });
+    if (reply) window.rig.core.stream('A', 'The reply starts streaming with a first paragraph of words. ');
+  }, reply);
   await p.run(() => window.__jitter.watch());
   const rest = await p.run(() => window.__jitter.sample());
   assert.equal(rest.following, true, 'the pane follows the running turn');
@@ -210,6 +230,96 @@ test('a turn that ends hands its live band to its footer without the spacer shri
     if (!metrics.following || Math.abs(frames.at(-1).end) > 1) problems.push(`${label}: the end was not kept`);
     assert.equal(rest.following, true);
   }
+  assert.deepEqual(problems, []);
+});
+
+/** Each frame of a followed turn whose live status moved off its place above the dock (`rest`, its top above the dock's
+ *  top), was drawn other than once, or whose band stood off the streaming reply's last line by other than `gap`. */
+function statusProblems(label, frames, rest, gap) {
+  const problems = [];
+  for (const [at, frame] of frames.entries()) {
+    if (frame.statuses !== 1) {
+      problems.push(`${label} frame ${at}: ${frame.statuses} status rows`);
+      continue;
+    }
+    if (Math.abs(frame.status - rest) > 1) {
+      problems.push(`${label} frame ${at}: the status is ${frame.status}px above the dock, not ${rest}px`);
+    }
+    if (frame.textGap !== null && Math.abs(frame.textGap - gap) > 1) {
+      problems.push(`${label} frame ${at}: the band is ${frame.textGap}px under the reply's text, not ${gap}px`);
+    }
+  }
+  return problems;
+}
+
+const STATUS_WORDS = 'more words of the reply that carry its paragraph on across the reading column, line after line ';
+
+test('the live status stays where it sits above the dock in every frame of a followed turn, drawn once, the band a fixed way under the text', async (t) => {
+  const problems = [];
+  let rest = null;
+  /** The frames of each step `steps` paints in `p`, judged against where the status sat at rest. */
+  const judge = async (p, steps) => {
+    await p.run(() => window.__jitter.paint(30));
+    const still = await p.run(() => window.__jitter.sample());
+    assert.equal(still.statuses, 1, 'the running turn draws its status once');
+    rest ??= still;
+    if (still.textGap !== null) assert.equal(still.textGap, rest.textGap, 'the band stands under the text as it did');
+    assert.equal(still.status, rest.status, 'the status sits above the dock as it did');
+    let last = still;
+    for (const [label, step] of steps) {
+      const frames = await step();
+      t.diagnostic(`${label}: ${JSON.stringify(frames.map((frame) => [frame.statuses, frame.status, frame.textGap, frame.top]))}`);
+      problems.push(...statusProblems(label, frames, rest.status, rest.textGap));
+      last = frames.at(-1);
+    }
+    // The paced reveal shows each step over frames of its own: what grew is judged over them all.
+    assert.ok(last.top > still.top + 20, `the transcript grew under the status (${still.top} to ${last.top})`);
+  };
+  const streamStep = (p, delta) => () =>
+    p.run((delta) => window.__jitter.paint(24, (rig) => rig.core.stream('A', delta)), delta);
+
+  // A reply streaming Markdown, its last paragraph then arriving whole and draining out as the reply is stored.
+  const streaming = (await streamingPane(t)).p;
+  await judge(streaming, [
+    ...[1, 2, 3, 4, 5].map((line) => [`line wrap ${line}`, streamStep(streaming, STATUS_WORDS)]),
+    ['a paragraph starts', streamStep(streaming, `\n\nA new paragraph opens under the last one, ${STATUS_WORDS}`)],
+    ['a list starts', streamStep(streaming, '\n\n- A list item that says a few words\n- And a second item after it\n')],
+    ['a code block starts', streamStep(streaming, '\n\n```js\nconst first = 1;\nconst second = 2;\n```\n\n')],
+    ['a paragraph after the code', streamStep(streaming, `After the code, ${STATUS_WORDS}`)],
+    [
+      'the final drain',
+      async () => {
+        const drain = await streaming.run(
+          (words) =>
+            window.__jitter.paintUntil(
+              () => window.rig.rowText('pane-1', 'A:A-r31')?.includes('drained.'),
+              (rig) => {
+                rig.core.stream('A', `\n\nThe last paragraph arrives whole: ${words.repeat(4)}drained.`);
+                rig.core.reply('A');
+              },
+              { max: 900 }
+            ),
+          STATUS_WORDS
+        );
+        assert.ok(drain.reached, 'the reply drained out');
+        return [...drain.frames, ...(await streaming.run(() => window.__jitter.paint(20)))];
+      },
+    ],
+  ]);
+
+  // A tool row arriving under the prompt, completing and easing to its size, and the reply streaming after it.
+  const tooled = (await streamingPane(t, { reply: false })).p;
+  await judge(tooled, [
+    [
+      'a tool row arrives',
+      () => tooled.run(() => window.__jitter.paint(40, (rig) => rig.core.tool('A', 'A-status', { done: false, name: 'grep' }))),
+    ],
+    [
+      'the tool row completes and eases',
+      () => tooled.run(() => window.__jitter.paint(60, (rig) => rig.core.tool('A', 'A-status', { name: 'grep' }))),
+    ],
+    ['the reply streams after it', streamStep(tooled, `The reply after the tool, ${STATUS_WORDS}`)],
+  ]);
   assert.deepEqual(problems, []);
 });
 

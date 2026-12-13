@@ -7,13 +7,14 @@ import type {
   DesktopCapabilityResult,
   DesktopModelSelection,
   DesktopPromptContent,
+  DesktopStreamPosition,
   DesktopSubmitOptions,
   SessionSnapshot,
 } from '../shared/contract';
 import type { GoalSnapshot } from './desktop-types';
 import { goalStatusLabel } from './session-goal-presentation';
 import { effortAutoField, hostRouteAutoEffort } from './auto-effort-store';
-import { type RouteSpeed, speedRouteFields } from './model-route-utils';
+import { defaultEffortLevel, type RouteSpeed, speedRouteFields } from './model-route-utils';
 import {
   resolveDesktopSlashCommand,
   slashCommandNotApplicable,
@@ -25,8 +26,21 @@ import { announceConnectorsChanged, openConnectorsTab, startConnectorLogin } fro
 import { connectorAccountRows } from './connectors-model';
 import { confirmText } from './confirm-text';
 import { t } from './i18n';
+import {
+  isPersistentEffort,
+  offersPersistent,
+  PERSISTENT_EFFORT,
+  persistentInEffect,
+  type RouteEffortState,
+} from './persistent-effort';
 import { modelRouteDisplayParts } from './provider-display';
 import { readHeldCapability } from './section-capabilities';
+import {
+  beginModelSelection,
+  settleModelSelection,
+  shownModelSelection,
+  streamMarkAfterCall,
+} from './use-model-selection';
 import { TURN_LOCKED_SLASH_COMMANDS, asRecord } from './text-format';
 
 type SlashExecutorDeps = {
@@ -46,6 +60,8 @@ type SlashExecutorDeps = {
   modelParameters?: Record<string, string>;
   /** Whether the current model offers the Ultrafast service tier. */
   ultrafastCapable?: () => boolean;
+  /** The conversation's route effort as its picker shows it (`useRouteEffort`); null before it is first read. */
+  routeEffort?: () => RouteEffortState | null;
   onDraftModelSelection?: (selection: DesktopModelSelection) => void;
   onRoutePreferenceApplied?: (selection: DesktopModelSelection, options?: { modelChoice?: boolean }) => void;
   invokeResult: <T>(action: () => T | Promise<T>) => Promise<T | undefined>;
@@ -129,6 +145,7 @@ async function runSlashCommand(
   if (name === 'btw') return runBtw(run, argument);
   if (name === 'goal') return runGoal(run, argument);
   if (name === 'fast') return runFast(run, argument);
+  if (name === 'persistent') return runPersistent(run);
   if (name === 'stop') return runStopShells(run);
   if (name === 'shells') return runShells(run, argument);
   if (name === 'mcp' && /^(login|logout)(\s|$)/i.test(argument)) return runMcpAuth(run, argument);
@@ -505,6 +522,42 @@ async function runFast(run: SlashRun, argument: string): Promise<boolean | undef
   deps.showNotice(
     speed === 'ultrafast' ? t('Ultrafast mode on') : speed === 'fast' ? t('Fast mode on') : t('Fast mode off')
   );
+  return undefined;
+}
+
+// /persistent turns Persistent reasoning on for the current model, or, while it is in effect (Auto not replacing it),
+// off to the model's default level. It reads the route as the pickers show it, a pick still on its way included, and
+// previews its own change the same way, so a pick and the command, in either order, build on each other.
+async function runPersistent(run: SlashRun): Promise<boolean | undefined> {
+  const { deps } = run;
+  const state = deps.routeEffort?.() ?? null;
+  if (!state || !offersPersistent(state.values)) {
+    deps.setAttachmentError(t('Persistent is not available for the current model.'));
+    return false;
+  }
+  const on = persistentInEffect(state);
+  const next = on ? defaultEffortLevel(state.values.filter((value) => !isPersistentEffort(value))) : PERSISTENT_EFFORT;
+  const sessionId = deps.draftMode ? '' : deps.sessionId;
+  if (!sessionId) {
+    await commandCapability(run, 'setEffort', [next]);
+  } else {
+    // The preview changes the effort alone; speed, context and the rest show as the session stores them.
+    const shown = shownModelSelection(sessionId, modelSelection(deps, {}));
+    const token = beginModelSelection(sessionId, shown, {
+      provider: shown.provider,
+      model: shown.model,
+      effort: next,
+      ...(hostRouteAutoEffort() ? { effortAuto: false } : {}),
+    });
+    let mark: DesktopStreamPosition | null = null;
+    try {
+      await commandCapability(run, 'setEffort', [next]);
+      if (!run.failed) mark = await streamMarkAfterCall(sessionId);
+    } finally {
+      settleModelSelection(sessionId, token, mark);
+    }
+  }
+  if (!run.failed) deps.showNotice(on ? t('Persistent mode off') : t('Persistent mode on'));
   return undefined;
 }
 

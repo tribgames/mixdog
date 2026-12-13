@@ -1,5 +1,5 @@
 import { app, type BrowserWindow } from 'electron';
-import { translateNativeUi } from '../shared/native-ui';
+import { translateNativeUi } from './native-ui';
 import { UI_LANGUAGE_STORAGE_KEY, selectUiLanguage } from '../shared/ui-language';
 
 let language: string | undefined;

@@ -11,10 +11,12 @@ import springWindowLoop from './skins/spring-window.webm';
 import techStudioLoop from './skins/tech-studio.webm';
 
 import {
+  blend,
   castOfColor,
   clampTransparency,
   DEFAULT_MAIN_TRANSPARENCY,
   DEFAULT_TRANSPARENCY,
+  fitInk,
   focalOfPoint,
   hslToHex,
   LEGACY_DIM_TRANSPARENCY,
@@ -25,6 +27,8 @@ import {
   type SkinTheme,
 } from './skin-color';
 import { SKIN_MANIFEST } from './skin-manifest';
+import { stylesheetColor } from './appearance/reading-surfaces';
+import { GUARD_CONTRAST } from './appearance/theme-file';
 import { subscribeUserTheme, userThemeAccent } from './appearance/user-theme';
 import { syncNativeMobileTheme } from './desktop-theme';
 import { syncSkinBootSnapshot } from './skin-boot-snapshot';
@@ -260,6 +264,8 @@ const SKIN_PROPS = [
   '--mx-skin-fill-strong-amount',
   '--mx-skin-chrome-ink',
   '--mx-skin-chrome-muted',
+  '--mx-skin-danger',
+  '--mx-skin-danger-bg',
 ];
 
 function customMeta(): CustomMeta | null {
@@ -333,7 +339,19 @@ export function skinVars(id: SkinId, settings: SkinSettings, theme: SkinTheme): 
     picture: colors.picture ?? FALLBACK_PICTURE,
   });
   const percent = (amount: number) => `${Math.round(amount * 1000) / 10}%`;
+  // The destructive pair of the plate's tone (the tinted plate follows the theme), its ink fitted to read on its wash
+  // as the skin paints it: bare, and under the skin's hover and press fills.
+  const tone = image && settings.plate !== 'tint' ? settings.plate : theme;
+  const dangerBg = stylesheetColor('--mx-danger-bg', tone);
+  const filled = (amount: number) => blend(palette.chromeInk, dangerBg, Math.round(amount * 1000) / 1000);
+  const danger = fitInk(
+    stylesheetColor('--mx-danger', tone),
+    [dangerBg, filled(palette.marks.fill), filled(palette.marks.fillStrong)],
+    GUARD_CONTRAST
+  );
   return {
+    '--mx-skin-danger': danger,
+    '--mx-skin-danger-bg': dangerBg,
     '--mx-skin-image': image ? `url("${image}")` : 'none',
     '--mx-skin-pos': colors.focal,
     '--mx-skin-accent': palette.accent,

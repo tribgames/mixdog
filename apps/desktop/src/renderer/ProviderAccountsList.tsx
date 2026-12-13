@@ -155,6 +155,7 @@ function resolveAccountUsage(
 }
 
 const capText = (cap: number) => (cap < 100 ? t('Max {{percent}}%', { percent: cap }) : t('No cap'));
+const MIN_USAGE_CAP = 10;
 
 /** One row per quota window the account carries, in the sidebar usage flyout's
  *  grammar: label | meter | percent | short reset time. With `onCap`, each meter
@@ -220,9 +221,10 @@ function AccountUsage({
                   <i style={{ width: `${percent ?? 0}%` }} />
                   {shownCap < 100 && <i className="provider-account-cap-unused" />}
                 </i>
+                {/* From 0, so the thumb sits at the cap's share of the meter; the least cap stays 10%. */}
                 <input
                   type="range"
-                  min={10}
+                  min={0}
                   max={100}
                   step={10}
                   value={shownCap}
@@ -233,8 +235,11 @@ function AccountUsage({
                       ? t('{{name}} usage cap ({{window}})', { name, window: label })
                       : t('{{name}} usage cap', { name })
                   }
+                  aria-valuemin={MIN_USAGE_CAP}
                   aria-valuetext={capText(shownCap)}
-                  onChange={(event) => setDraft(Math.round(Number(event.currentTarget.value) / 10) * 10)}
+                  onChange={(event) =>
+                    setDraft(Math.max(MIN_USAGE_CAP, Math.round(Number(event.currentTarget.value) / 10) * 10))
+                  }
                   onPointerUp={commitCap}
                   onKeyUp={commitCap}
                   onBlur={commitCap}

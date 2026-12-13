@@ -1,7 +1,7 @@
 // The app's own stylesheets bundled for a real-Chrome probe, and the contrast
 // probe the skin tests share: text against what it actually sits on.
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './cached-build.mjs';
 
 /* MIXDOG_PROBE_CSS_ROOT: another renderer tree's stylesheets (a before/after
    comparison against an exported revision). */

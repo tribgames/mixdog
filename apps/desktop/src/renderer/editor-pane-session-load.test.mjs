@@ -120,6 +120,105 @@ test('a media-session change refreshes an SVG preview URL without touching its u
   assert.equal(reads, readsBefore, 'the source is not read again');
 });
 
+test('only the newest renewal of a preview sets its URL, whichever answers last', async (t) => {
+  const renewals = [];
+  const api = {
+    readProjectFile: async () => ({ content: '<svg/>', mtimeMs: 1, binary: false, tooLarge: false, encoding: 'utf8' }),
+    previewProjectFile: () => {
+      const url = `https://host.test/m?sid=${renewals.length + 1}`;
+      const answer = () => ({ url, kind: 'image', mime: 'image/svg+xml', mtimeMs: 1, size: 1 });
+      if (!renewals.length) {
+        renewals.push(null);
+        return Promise.resolve(answer());
+      }
+      return new Promise((resolve) => renewals.push(() => resolve(answer())));
+    },
+  };
+  const model = { value: '<svg/>', setValue() {}, getValue: () => '<svg/>' };
+  const ref = (current) => ({ current });
+  const noop = () => undefined;
+  let previewState = null;
+  let session = null;
+  const stable = {
+    notifyReady: noop,
+    readModel: () => model,
+    markDirty: noop,
+    deleteBackup: async () => undefined,
+    resetDocument: () => 0,
+    setError: noop,
+    setSaveError: noop,
+    setRevertError: noop,
+    setPreviewLoaded: noop,
+    setPreviewError: noop,
+    setRecovery: noop,
+    setDiskChanged: noop,
+    setContentRevision: noop,
+    setDocumentPreview: noop,
+    setDocumentError: noop,
+    setDocumentOfficeMissing: noop,
+  };
+  function Probe() {
+    const [preview, setPreview] = React.useState(null);
+    previewState = preview;
+    const [load, setLoad] = React.useState(null);
+    const refs = React.useRef({
+      loaded: ref(false),
+      readOnly: ref(false),
+      mtime: ref(0),
+      disk: ref(''),
+      text: ref(''),
+      generation: ref(0),
+    });
+    session = useEditorSessionLoad({
+      ...stable,
+      api,
+      projectPath: '/p',
+      relPath: 'b.svg',
+      loadedRef: refs.current.loaded,
+      readOnlyRef: refs.current.readOnly,
+      savedMtime: refs.current.mtime,
+      savedDiskText: refs.current.disk,
+      savedText: refs.current.text,
+      documentGeneration: refs.current.generation,
+      load,
+      preview,
+      documentPreview: null,
+      error: '',
+      setLoad,
+      setPreview,
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await act(async () => root.render(React.createElement(Probe)));
+  await settle();
+  assert.equal(previewState.url, 'https://host.test/m?sid=1');
+  // A renewal is out when the connection changes again: the change starts a second one.
+  await act(async () => notifyMediaSessionChanged());
+  const older = session.renewPreview();
+  await act(async () => notifyMediaSessionChanged());
+  await settle();
+  assert.equal(renewals.length, 4, 'three renewals out');
+  let olderSettled = false;
+  void older.then(() => {
+    olderSettled = true;
+  });
+  await act(async () => renewals[3]());
+  await settle();
+  assert.equal(previewState.url, 'https://host.test/m?sid=4');
+  await act(async () => {
+    renewals[1]();
+    renewals[2]();
+  });
+  await settle();
+  assert.equal(previewState.url, 'https://host.test/m?sid=4', 'an older renewal answering last never replaces the newest URL');
+  assert.equal(olderSettled, true, 'a replaced renewal settles with the newest one');
+});
+
 test('a 50 MiB over-budget preview stays pinned across idle reclaim, backgrounding, and budget trim before React commits', async (t) => {
   _runIdleReclaimForTest();
   await Promise.resolve();
@@ -455,6 +554,90 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   assert.equal(model.getValue(), 'line1\nline2\nline3 with more text\nline4');
   model.undo();
   assert.equal(model.getValue(), 'earlier user text');
+});
+
+test('a paired device downloading a preview whole sees its bytes and can cancel it', async (t) => {
+  window.mixdogRemoteServer = 'https://relay.test';
+  t.after(() => {
+    delete window.mixdogRemoteServer;
+  });
+  let download = null;
+  const api = {
+    previewProjectFile: (_project, _rel, _token, options) => {
+      download = options;
+      return new Promise((_resolve, reject) =>
+        options.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')))
+      );
+    },
+  };
+  const ref = (current) => ({ current });
+  const noop = () => undefined;
+  const errors = [];
+  let session = null;
+  // The same callbacks every render, as the editor's own are: a new one would load the file again.
+  const stable = {
+    notifyReady: noop,
+    readModel: () => null,
+    markDirty: noop,
+    deleteBackup: async () => undefined,
+    resetDocument: () => 0,
+    setError: (notice) => errors.push(notice),
+    setSaveError: noop,
+    setRevertError: noop,
+    setPreviewLoaded: noop,
+    setPreviewError: noop,
+    setRecovery: noop,
+    setDiskChanged: noop,
+    setContentRevision: noop,
+    setDocumentPreview: noop,
+    setDocumentError: noop,
+    setDocumentOfficeMissing: noop,
+    setDocumentPassword: noop,
+  };
+  function Probe() {
+    const [load, setLoad] = React.useState(null);
+    const [preview, setPreview] = React.useState(null);
+    const refs = React.useRef({
+      loaded: ref(false),
+      readOnly: ref(false),
+      mtime: ref(0),
+      disk: ref(''),
+      text: ref(''),
+      generation: ref(0),
+    });
+    session = useEditorSessionLoad({
+      ...stable,
+      api,
+      projectPath: '/p',
+      relPath: 'clip.mp4',
+      loadedRef: refs.current.loaded,
+      readOnlyRef: refs.current.readOnly,
+      savedMtime: refs.current.mtime,
+      savedDiskText: refs.current.disk,
+      savedText: refs.current.text,
+      documentGeneration: refs.current.generation,
+      load,
+      preview,
+      documentPreview: null,
+      error: '',
+      setLoad,
+      setPreview,
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  await act(async () => root.render(React.createElement(Probe)));
+  assert.ok(download?.signal, 'the download is handed its stop');
+  await act(async () => download.onProgress(2048, 8192));
+  assert.deepEqual(session.previewDownload, { received: 2048, total: 8192 });
+  await act(async () => session.cancelPreview());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(download.signal.aborted, true);
+  assert.equal(session.previewDownload, null);
+  assert.equal(errors.at(-1), 'Cancelled');
 });
 
 test('a reload whose line endings changed on disk leaves the buffer equal to the disk text', async () => {

@@ -81,7 +81,12 @@ export function preferredModelEffort(
   if ('resolvedEffort' in model) {
     return model.resolvedEffort && values.includes(model.resolvedEffort) ? model.resolvedEffort : undefined;
   }
-  return EFFORT_FALLBACK_ORDER.find((value) => values.includes(value)) || values[0];
+  return defaultEffortLevel(values);
+}
+
+/** The level the core defaults to among `values` (EFFORT_FALLBACK_ORDER), else the first. */
+export function defaultEffortLevel(values: ReadonlyArray<string>): string {
+  return EFFORT_FALLBACK_ORDER.find((value) => values.includes(value)) || values[0] || '';
 }
 
 export type RouteSpeed = 'standard' | 'fast' | 'ultrafast';

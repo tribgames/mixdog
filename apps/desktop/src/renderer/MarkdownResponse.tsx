@@ -2,9 +2,9 @@ import { memo, useContext, useEffect, useLayoutEffect, useReducer, useRef, useSt
 
 import type { MarkdownAstRoot } from './markdown-ast';
 import { createBlockParking, MarkdownBlockParkingContext } from './markdown-block-parking';
-import { finishDocument, LiveMarkdownDocument, type MarkdownPage } from './markdown-document';
+import { finishDocument, LiveMarkdownDocument, type MarkdownPage, NO_REPLACEMENT } from './markdown-document';
 import type { StreamFadeTimeline } from './markdown-stream-fade';
-import { containsMarkdownMath } from './markdown-math-detect';
+import { type MathScan, scanMarkdownMath } from './markdown-math-detect';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import {
   canSyncParseMarkdown,
@@ -54,11 +54,18 @@ interface ReplyDocument {
 
 export const MarkdownResponse = memo(function MarkdownResponse({
   text,
+  rewrites = 0,
+  publishKey = '',
   streaming,
   fadeTimeline = null,
   preparsedRoot = null,
 }: {
   text: string;
+  /** How many times the text was rewritten rather than grown (useTranscriptTextReveal): while it stays, each text
+   *  continues the one before. */
+  rewrites?: number;
+  /** While it streams, the pages it renders are published under this key (publishedPages: Find reads them). */
+  publishKey?: string;
   streaming: boolean;
   /** The reply's fade timeline (useStreamFade); null: nothing fades. */
   fadeTimeline?: StreamFadeTimeline | null;
@@ -95,7 +102,15 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   useEffect(() => {
     void preloadSyncMarkdownParser();
   }, []);
-  const hasMath = containsMarkdownMath(text);
+  // A streamed text that continues the last one is scanned for math only where it grew.
+  const math = useRef<{ text: string; rewrites: number; scan: MathScan | null; found: boolean } | null>(null);
+  if (math.current?.text !== text) {
+    const last = math.current;
+    const grows = streaming && last !== null && last.rewrites === rewrites && text.length >= last.text.length;
+    const { scan, math: found } = scanMarkdownMath(grows ? last.scan : null, text);
+    math.current = { text, rewrites, scan, found };
+  }
+  const hasMath = math.current.found;
   useEffect(() => {
     if (hasMath) void preloadMarkdownMath();
   }, [hasMath]);
@@ -106,11 +121,14 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   // The parse of `text` this reply awaited: the cache may not keep it (a failed parse, a reply past the cache's entry
   // bound, an eviction before this commit).
   const ended = useRef<{ text: string; root: MarkdownAstRoot } | null>(null);
+  // The last replacement of the live text: it holds for the pages finished from it too.
+  const replaced = useRef(NO_REPLACEMENT);
   if (streaming) {
     ended.current = null;
     state.finished = null;
-    state.live ??= new LiveMarkdownDocument(landed);
-    pages = state.live.update(text);
+    state.live ??= new LiveMarkdownDocument(landed, undefined, publishKey || null);
+    pages = state.live.update(text, rewrites);
+    replaced.current = state.live.replacement();
   } else if (state.finished && state.text === text) {
     pages = state.finished;
   } else {
@@ -160,7 +178,12 @@ export const MarkdownResponse = memo(function MarkdownResponse({
         className={`markdown ${streaming ? 'streaming' : ''}${workerPipeline.current ? ' streamed' : ''}`}
       >
         {pages ? (
-          <MarkdownDocumentView root={pages} fadeTimeline={fadeTimeline} copyControl={CopyControl} />
+          <MarkdownDocumentView
+            root={pages}
+            fadeTimeline={fadeTimeline}
+            copyControl={CopyControl}
+            replaced={replaced.current}
+          />
         ) : (
           <span hidden data-transcript-pending />
         )}

@@ -387,6 +387,10 @@ function namedToolActivityUnit(
   };
 }
 
+/** A card's member as a row, by the member: a member the card kept (its call unchanged) stays the row it was, so what
+ *  draws it is not drawn again. */
+const memberRows = new WeakMap<object, TranscriptItem>();
+
 export function flattenedToolActivityItems(items: readonly TranscriptItem[]): TranscriptItem[] {
   const flattened: TranscriptItem[] = [];
   for (const item of items) {
@@ -398,11 +402,13 @@ export function flattenedToolActivityItems(items: readonly TranscriptItem[]): Tr
     members.forEach((member, index) => {
       if (!member || typeof member !== 'object' || Array.isArray(member)) return;
       const record = member as TranscriptItem;
-      flattened.push({
-        ...record,
-        kind: 'tool',
-        id: record.id ?? `${String(item.id ?? 'aggregate')}:member:${index}`,
-      });
+      const id = record.id ?? `${String(item.id ?? 'aggregate')}:member:${index}`;
+      let row = memberRows.get(record);
+      if (row?.id !== id) {
+        row = { ...record, kind: 'tool', id };
+        memberRows.set(record, row);
+      }
+      flattened.push(row);
     });
   }
   return flattened;

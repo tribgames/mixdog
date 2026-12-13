@@ -7,6 +7,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { lineStretches } from './markdown-code-lines';
+import { countCharacterWork } from './test-support/character-work.mjs';
 
 const span = (className, ...children) => React.createElement('span', { className, key: className }, ...children);
 const markupOf = (children) => renderToStaticMarkup(React.createElement(React.Fragment, null, ...children));
@@ -73,4 +74,50 @@ test('a stretch is told from one that renders otherwise', () => {
   // An element opened in an earlier stretch tells the later ones too.
   const within = lineStretches([span('comment', 'a\nb\nsame\nsame\n')], 2);
   assert.notEqual(within[1].hash, first.hash);
+});
+
+const memo = () => ({ children: null, lines: 0, stretches: [], starts: [] });
+const sameStretches = (made, whole, when) => {
+  assert.deepEqual(
+    made.map((stretch) => [markupOf(stretch.children), stretch.hash]),
+    whole.map((stretch) => [markupOf(stretch.children), stretch.hash]),
+    when
+  );
+};
+
+test('stretches made again from the first change are those made whole, whatever changed', () => {
+  const kept = memo();
+  const steps = [
+    [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */')],
+    [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\n'],
+    [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\nmore'],
+    [span('keyword', 'let'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\nmore'],
+    [span('keyword', 'let'), ' a = 1;\n', span('string', '/* one\n'), '\nend\n'],
+    ['a\nb\nc\nd\n', ['e\nf', ['\ng\n']], 'h'],
+    ['a\nb\nc\nd\n', ['e\nf', ['\ng\nh\n']], 'h'],
+    ['a\nb\n'],
+  ];
+  for (const [index, children] of steps.entries()) {
+    sameStretches(lineStretches(children, 2, kept), lineStretches(children, 2), `step ${index}`);
+  }
+});
+
+test('a code block growing at its end makes again only its last stretches: the characters read go with what it adds', () => {
+  const kept = memo();
+  const pieces = Array.from({ length: 600 }, (_, index) => `const value${index} = ${index}; // a line of code here\n`);
+  const blocks = Array.from({ length: pieces.length / 20 }, (_, at) => pieces.slice(at * 20, at * 20 + 20).join(''));
+  const base = [span('keyword', 'const'), ' first = 0;\n'];
+  let added = 0;
+  let read = 0;
+  for (let count = 1; count <= pieces.length; count += 1) {
+    // Pieces of 20 lines stay as they are; the last one grows.
+    const whole = Math.floor((count - 1) / 20) * 20;
+    const kept20 = blocks.slice(0, whole / 20);
+    const children = [...base, React.createElement('span', { key: 'run' }, ...kept20, pieces.slice(whole, count).join(''))];
+    added += pieces[count - 1].length;
+    const work = countCharacterWork();
+    lineStretches(children, 40, kept);
+    read += work.stop();
+  }
+  assert.ok(read < 40 * added, `read ${read} characters for ${added} added`);
 });

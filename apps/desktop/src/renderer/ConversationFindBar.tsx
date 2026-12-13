@@ -10,10 +10,9 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { createFindPainter } from './conversation-find-highlight';
-import { type FindMatch, findMatches, stepMatch } from './conversation-find-model';
+import { type FindMatch, type FindPass, FindReading, findPass, stepMatch } from './conversation-find-model';
 import { offerConversationFind } from './conversation-find-store';
-import { desktopStreamingTailSnapshotsEqual, liveAssistantItem } from './desktop-snapshot-store';
-import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
+import { publishedPagesVersion, subscribePublishedPages } from './markdown-document';
 import {
   readBackStoredPastes,
   storedPasteIds,
@@ -102,14 +101,11 @@ export function useConversationFind({
   const searching = open && shown;
   // Replies are read as they render: the bar waits for the resident markdown parser, and reads again once it is in.
   const parser = useSyncExternalStore(subscribeSyncMarkdownParser, syncMarkdownParserLoad, syncMarkdownParserLoad);
-  // A live reply is read as its row shows it, from the lane its row reads (PaneAssistantRow); a paste as its row shows
-  // it, read back from the store after a restart.
-  const liveLane = useSessionLane(
-    sessionId,
-    defaultSessionLaneStore,
-    desktopStreamingTailSnapshotsEqual,
-    // From the bar's opening, not its first query: a query's first pass reads the reply as it is by then.
-    searching && sessionId !== '' && rows.some((row) => row._tag === 'AssistantPart' && row.live)
+  // A live reply is read as its row rendered it (publishedPages): the live rows are read again when a row renders anew.
+  const watchesLive = searching && rows.some((row) => row._tag === 'AssistantPart' && row.live);
+  const published = useSyncExternalStore(
+    watchesLive ? subscribePublishedPages : subscribeNothing,
+    watchesLive ? publishedPagesVersion : noVersion
   );
   // A paste of a row never mounted is read back for the search: every loaded row is searched, not only those drawn.
   const pasteIds = useMemo(
@@ -138,30 +134,44 @@ export function useConversationFind({
   rowsRef.current = rows;
   const currentRef = useRef(currentKey);
   currentRef.current = currentKey;
-  // One pass over the rows per query or rows change: the pass a keystroke runs is the one its render reads.
+  // One pass over the rows per query or rows change: the pass a keystroke runs is the one its render reads. A live row
+  // rendering anew searches the live rows alone.
   const scan = useRef<{
     rows: readonly TranscriptRowModel[];
     query: string;
     read: readonly unknown[];
-    matches: readonly FindMatch[];
+    live: number;
+    pass: FindPass;
   } | null>(null);
-  // Everything a pass reads besides the rows and the query.
+  const [reading] = useState(() => new FindReading());
+  // Everything a pass reads besides the rows, the query and the live rows' pages: what the settled rows are read with.
   const readRef = useRef<readonly unknown[]>([]);
-  const read = [parser, sessionId, liveLane, pastes];
+  const read = [parser, sessionId, pastes];
   if (read.some((value, index) => value !== readRef.current[index])) readRef.current = read;
   const matchesFor = useCallback(
     (inRows: readonly TranscriptRowModel[], text: string): readonly FindMatch[] => {
       if (!text) return NO_MATCHES;
       const held = scan.current;
-      if (held && held.rows === inRows && held.query === text && held.read === readRef.current) return held.matches;
-      const [, session, lane] = readRef.current as [unknown, string, typeof liveLane];
-      const matches = findMatches(inRows, text, { session, live: (id) => liveAssistantItem(lane, id) });
-      scan.current = { rows: inRows, query: text, read: readRef.current, matches };
-      return matches;
+      const same = held && held.rows === inRows && held.query === text && held.read === readRef.current;
+      if (same && held.live === published) return held.pass.matches;
+      const [, session] = readRef.current as [unknown, string];
+      const pass = findPass(inRows, text, { session, reading }, same ? held.pass : null);
+      scan.current = { rows: inRows, query: text, read: readRef.current, live: published, pass };
+      return pass.matches;
     },
-    []
+    [reading, published]
   );
   const matches = searching ? matchesFor(rows, query) : NO_MATCHES;
+  // What a search read (the prompts' text with their pastes) and the pass over it live while the bar searches a query,
+  // and go together.
+  const active = searching && query !== '';
+  useEffect(() => {
+    if (!active) return undefined;
+    return () => {
+      reading.clear();
+      scan.current = null;
+    };
+  }, [active, reading]);
   const currentIndex = currentKey === null ? -1 : matches.findIndex((match) => match.key === currentKey);
 
   const view = useCallback(() => (viewport.current ? readerRows(viewport.current) : null), [viewport]);

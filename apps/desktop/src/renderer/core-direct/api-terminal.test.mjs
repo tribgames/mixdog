@@ -369,6 +369,30 @@ test('an ensure that names the terminal a tab is attached for, or an earlier one
   assert.equal(rig.calls.filter((c) => c.method === 'terminal/attach').length, 1);
 });
 
+test('a first attach cancelled while the feed module loads attaches nothing', async () => {
+  const rig = setup({
+    answers: {
+      'terminal/attach': { id: 't1', replay: '', subscription: { mode: 'snapshot', epoch: 'e1', startSeq: 1 } },
+    },
+  });
+  rig.api.subscribeTermData(() => undefined);
+  const controller = new AbortController();
+  const attach = rig.api.termAttach('t1', controller.signal);
+  controller.abort();
+  await assert.rejects(attach, { name: 'TerminalAttachCancelledError' });
+  assert.equal(rig.api.isTerminalAttached('t1'), false);
+  assert.deepEqual(
+    rig.calls.map((c) => c.method),
+    []
+  );
+  rig.emit(delta('t1', 'a'.repeat(300 * 1024), 1));
+  await wait(30);
+  assert.equal(
+    rig.calls.some((c) => c.method === 'terminal/pause'),
+    false
+  );
+});
+
 test('flow control: 256 KiB unacknowledged pauses the core, under 32 KiB resumes it', async () => {
   const rig = setup({
     answers: {

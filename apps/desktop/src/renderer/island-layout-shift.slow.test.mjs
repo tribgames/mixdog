@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
@@ -356,6 +356,32 @@ for (const surface of SURFACES) {
         `${label}: the panel settles ${rowsAdded} row(s) taller: ${before.island[3]} -> ${end.island[3]}`
       );
     }
+  });
+
+  test(`agents panel (${surface.name}): a kind whose first agent leaves keeps its place: the rows after it stay where they were`, async (t) => {
+    const page = await islandPage(t, surface);
+    await page.evaluate(() =>
+      window.__pool([
+        window.__agent('w1', { startedAt: Date.now() - 300_000 }),
+        window.__agent('r2', { agent: 'reviewer', startedAt: Date.now() - 200_000 }),
+        window.__agent('w3', { startedAt: Date.now() - 100_000 }),
+      ])
+    );
+    await page.click('.composer-island-seg-agents');
+    const { before, start, end } = await page.evaluate(() =>
+      window.__change(() =>
+        window.__pool([
+          window.__agent('r2', { agent: 'reviewer', startedAt: Date.now() - 200_000 }),
+          window.__agent('w3', { startedAt: Date.now() - 100_000 }),
+        ])
+      )
+    );
+    assert.deepEqual(moved(start, end), [], 'settled without a second jump');
+    assert.deepEqual(
+      moved(before, end, ['row:w3', 'row:r2', 'composer']),
+      [],
+      'the rows after it and the composer stay'
+    );
   });
 
   test(`agents panel (${surface.name}): folding or unfolding a kind moves only the body's room: the foot and head ride the island's edges, the foot and the later kinds' rows never move`, async (t) => {

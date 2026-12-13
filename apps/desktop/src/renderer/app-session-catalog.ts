@@ -43,6 +43,15 @@ function publishSessionStores(rows: readonly DesktopSessionSummary[]): void {
   publishAgentRooms(kept);
   publishAgentModeSessions(kept);
   publishSessionGlances(kept);
+  pruneHostListedSessions(listed);
+}
+
+/** A host-listed mark is read only of a session a view shows or a row is held of: a session no list, view or held row
+ *  names any more needs none. */
+function pruneHostListedSessions(listed: ReadonlySet<string>): void {
+  for (const id of hostListedSessions) {
+    if (!listed.has(id) && !openSessionViews.has(id) && !unlistedSessions.has(id)) hostListedSessions.delete(id);
+  }
 }
 
 /** The sessions every pane's tabs show now: what is held for a session goes with its last view. */
@@ -53,6 +62,7 @@ export function setOpenSessionViews(sessionIds: Iterable<string>): void {
     if (!openSessionViews.has(id)) released = unlistedSessions.delete(id) || released;
   }
   if (released) publishSessionStores(listedSessions);
+  else pruneHostListedSessions(new Set(listedSessions.map((row) => row.id)));
 }
 
 /** Restored views whose record read is out, each with whether a catalog has supplied the session since the read began:
@@ -128,7 +138,11 @@ export function useSessionCatalog(
   const pendingCreates = useRef(new Map<string, DesktopSessionSummary>());
   const refreshVersion = useRef(0);
   const removalListeners = useRef(new Set<(sessionIds: string[]) => void>());
-
+  /** The rows the next startup paints first: never a renderer-staged create, which is presentation state until a host
+   *  catalog confirms the id. */
+  const persistCatalog = useCallback((rows: readonly DesktopSessionSummary[]) => {
+    scheduleCachedSessionCatalogWrite(rows.filter((session) => !pendingCreates.current.has(session.id)));
+  }, []);
   const invalidateInFlight = useCallback(() => {
     refreshVersion.current += 1;
   }, []);
@@ -232,7 +246,7 @@ export function useSessionCatalog(
       const approvalsChanged = publishCatalogApprovalSessions(merged);
       // A renderer-staged create is presentation state, not durable startup
       // truth. It enters the cache only after a host catalog confirms the id.
-      scheduleCachedSessionCatalogWrite(merged.filter((session) => !pendingCreates.current.has(session.id)));
+      persistCatalog(merged);
       const publish = () => {
         setSessionsState(() => sessionsRef.current);
         reconcileUnreadSessions(merged);
@@ -244,7 +258,7 @@ export function useSessionCatalog(
       else publish();
       return merged;
     },
-    [reconcileUnreadSessions]
+    [persistCatalog, reconcileUnreadSessions]
   );
 
   const subscribeRemoved = useCallback((listener: (sessionIds: string[]) => void) => {
@@ -328,11 +342,13 @@ export function useSessionCatalog(
       setSessions((current) => current.filter((session) => session.id !== sessionId));
       // A row only the stores still held (it was unlisted first) leaves them too.
       publishSessionStores(sessionsRef.current);
+      // The next startup's cache loses the row now, whether a write is pending or one was made before the deletion.
+      persistCatalog(sessionsRef.current);
       forgetUnreadSession?.(sessionId);
       if (pendingDeletes.current.has(sessionId)) return;
       for (const listener of [...removalListeners.current]) listener([sessionId]);
     });
-  }, [forgetUnreadSession, setSessions]);
+  }, [forgetUnreadSession, persistCatalog, setSessions]);
 
   return {
     sessions,

@@ -147,21 +147,22 @@ async function mountFind(t, texts, { older = null, panel = false, follow: clock 
   const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
   const made = new Map();
-  const rowOf = (index, text) => {
+  const rowOf = (index, text, room) => {
     const key = `row-${index}`;
     heights.set(key, ROW);
     const held = made.get(key);
-    if (held?.item.text === text) return held;
+    if (held?.item.text === text && held.item.room === room) return held;
+    const item = room ? { kind: 'notice', id: `m-${index}`, text, room } : { kind: 'assistant', id: `m-${index}`, text };
     const row = {
       _tag: 'AssistantPart',
       key,
       turnKey: `turn-${index}`,
-      item: setHistoryPositions({ kind: 'assistant', id: `m-${index}`, text }, `p-${index}`, `p-${index}`),
+      item: setHistoryPositions(item, `p-${index}`, `p-${index}`),
     };
     made.set(key, row);
     return row;
   };
-  const rowsOf = (entries) => entries.map(([index, text]) => rowOf(index, text));
+  const rowsOf = (entries) => entries.map(([index, text, room]) => rowOf(index, text, room));
   const viewportRef = { current: viewport };
   const renderRow = (row) =>
     h(
@@ -361,6 +362,26 @@ test('Enter and Shift+Enter step through the matching messages and wrap at eithe
   assert.deepEqual(at(), ['3/3 messages', 'row-35'], 'before the first it wraps to the last');
   // The other mounted matches keep their weak marks; the current one alone is strong.
   assert.equal(view.marked('conversation-find-current').length, 1);
+});
+
+test('a room member’s words are a match the steps open and mark like any reply', async (t) => {
+  const entries = filler(40, { 5: 'needle five' });
+  entries[35] = [35, 'The member said the Needle is here.', { kind: 'speech', speaker: 'rel', name: 'Release' }];
+  const view = await mountFind(t, entries);
+  assert.equal(view.rowElement('row-35'), null, 'the member’s row starts unmounted');
+  await act(async () => view.state.find.openFind());
+  await view.type('needle');
+  assert.equal(view.count(), '1/2 messages');
+  await view.key('Enter');
+  assert.equal(view.count(), '2/2 messages');
+  const row = view.rowElement('row-35');
+  assert.ok(row, 'the member’s row is mounted');
+  const top = view.rowTop(row);
+  assert.ok(top >= 0 && top + ROW <= VIEWPORT, `the row is in view (top ${top})`);
+  assert.equal(row.getAttribute('data-find-current'), 'text');
+  const [current] = view.marked('conversation-find-current');
+  assert.equal(current?.toString(), 'Needle');
+  assert.ok(row.contains(current.startContainer));
 });
 
 test('loading earlier history keeps the current match and the view where they are', async (t) => {

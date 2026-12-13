@@ -43,7 +43,7 @@ test('every remote-access action of the window builds its card through the guard
   const source = await readFile(new URL('../renderer/core-direct/api-settings.ts', import.meta.url), 'utf8');
   assert.match(
     source,
-    /const access = async [^\n]*remoteAccessInfoFromDescriptor\(await op\(/,
+    /const access = async [^\n]*\{\n\s*const descriptor = await op\(name, args\);\n\s*const \{ remoteAccessInfoFromDescriptor \} = await import\('\.\.\/\.\.\/main\/remote-access-window\.ts'\);\n\s*return remoteAccessInfoFromDescriptor\(descriptor\);\n\s*\};/,
     'access uses the guarded card builder'
   );
   assert.doesNotMatch(source, /buildRemoteAccessInfo\(/, 'the card is never built unguarded');

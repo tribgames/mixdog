@@ -1,6 +1,7 @@
 // Credentials, browser registration and the approval handoff.
-import type { RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
+import { relayDeviceKeyId, type RelayE2EEDeviceKey, type RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import { earlyUiT } from './early-ui-i18n';
+import { isInstalledMobileWebAppSurface, markDirectBrowserSurface } from './mobile-surface';
 import {
   REMOTE_PAIRING_STORAGE_KEYS,
   clearStoredRemotePairing,
@@ -8,9 +9,14 @@ import {
 } from './remote-pairing-recovery';
 import { browserProfile, newBrowserId } from './remote-browser-identity';
 import {
+  DurablePairingHeldError,
+  claimDurableDeviceKey,
   clearDurablePairing,
+  durableDeviceKeysOffered,
+  ensureDurableDeviceKey,
   loadDurablePairing,
   saveDurablePairing,
+  type DurableDeviceKey,
   type DurablePairing,
 } from './remote-pairing-durable';
 import { createRemotePairingScreen } from './remote-pairing-screen';
@@ -126,19 +132,64 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     return ctx.registrationInFlight;
   };
 
-  // Created here: the browser's install offer fires once and early.
+  /** The device key the current claim is made with; its id is the id the
+   *  claim names. */
+  let claimKey: RelayE2EEDeviceKey | null = null;
+  /** The id a claim names: its device key's id, so the PC approves this
+   *  container's credential for that key alone. The key is kept in the record
+   *  the approval is written to; `renew` makes a new one (the relay pairs an
+   *  id once). A record that still holds a pairing this container did not
+   *  drop (localStorage lost it, or its read failed at start) is not written
+   *  over: the pairing is restored and the page reloads with it. */
+  const claimClientId = async (renew: boolean): Promise<string> => {
+    try {
+      claimKey = await claimDurableDeviceKey(ctx.pairingKeys.token, renew, pairingDropped());
+    } catch (error) {
+      if (error instanceof DurablePairingHeldError) {
+        await restoreDurablePairing();
+        // A browser tab runs as the app only with its direct-browser mark, which went with the rest of localStorage. Without both
+        // in storage the reloaded page would ask to pair again, and claim, restore and reload without end: it stays on this screen,
+        // which says the attempt failed.
+        if (storedToken() && (isInstalledMobileWebAppSurface() || markDirectBrowserSurface())) location.reload();
+      }
+      throw error;
+    }
+    ctx.browserId = await relayDeviceKeyId(claimKey.publicKey);
+    storeBrowserId();
+    return ctx.browserId;
+  };
+
+  // Created here: the browser's install offer fires once and early. With device keys off the claim names this container's own id,
+  // as 1.5.5's did, and no key is made for it.
   const showPairingScreen = createRemotePairingScreen({
     deviceId: ctx.deviceId,
     claimStorageKey: ctx.pairingKeys.claim,
     serverBase: () => ctx.serverBase || location.origin,
-    clientId: () => ctx.browserId,
-    renewClientId: () => renewBrowserId(),
+    clientId: () => (ctx.deviceKeys ? claimClientId(false) : ctx.browserId),
+    renewClientId: () => (ctx.deviceKeys ? claimClientId(true).then(() => undefined) : renewBrowserId()),
     acceptApproval: (credential, material) => adoptApproval(credential, material),
     verifyConnection: () => verifyApprovedConnection(),
   });
 
+  /** localStorage's sign that a device key was made for the pairing of
+   *  `browserId`: that id with the key's public half. A page that knows no
+   *  device keys (1.5.5, served while the PC is rolled back) pairs again
+   *  under a new id and leaves the sign as it was, so a sign made for another
+   *  id says nothing of the current pairing's key. */
+  const keyMark = (browserId: string, publicKey: string): string => `${browserId} ${publicKey}`;
+  /** The public half of the key the sign says was made for `browserId`'s pairing, or empty. */
+  const keyMadeFor = (browserId: string): string => {
+    try {
+      const [id, publicKey] = (localStorage.getItem(ctx.pairingKeys.deviceKey) || '').split(' ');
+      return id === browserId && publicKey ? publicKey : '';
+    } catch {
+      return '';
+    }
+  };
+
   /** Write a restored or approved pairing into localStorage under this
-   *  container's keys. */
+   *  container's keys, with the sign of its device key if it has one (with
+   *  device keys off no sign is written, nor one a dev build left read). */
   const writeLocalPairing = (pairing: DurablePairing): void => {
     const keys = ctx.pairingKeys;
     localStorage.setItem(keys.server, pairing.server);
@@ -148,6 +199,8 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     localStorage.setItem(keys.e2eePublicKey, pairing.e2eePublicKey);
     localStorage.setItem(keys.e2eeSecret, pairing.e2eeSecret);
     localStorage.setItem(keys.browserId, pairing.browserId);
+    if (ctx.deviceKeys && pairing.deviceKey) localStorage.setItem(keys.deviceKey, keyMark(pairing.browserId, pairing.deviceKey.publicKey));
+    else if (ctx.deviceKeys) localStorage.removeItem(keys.deviceKey);
     if (ctx.deviceId) localStorage.setItem(DEVICE_STORAGE_KEY, ctx.deviceId);
   };
 
@@ -168,6 +221,21 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
       /* the flag stays; restore retries the delete */
     }
   };
+  /** Whether this container dropped the pairing its durable record may still hold (its delete not committed yet). */
+  const pairingDropped = (): boolean => {
+    try {
+      return localStorage.getItem(durableRevokedKey()) === '1';
+    } catch {
+      return false;
+    }
+  };
+  const storedToken = (): string => {
+    try {
+      return localStorage.getItem(ctx.pairingKeys.token) || '';
+    } catch {
+      return '';
+    }
+  };
   /** An id goes with the credential minted for it: the relay keeps it paired and refuses to pair it again. */
   const renewBrowserId = (): void => {
     ctx.browserId = newBrowserId();
@@ -176,7 +244,8 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   const dropLocalCredential = (): void => {
     try {
       const keys = ctx.pairingKeys;
-      for (const key of [keys.token, keys.e2eePublicKey, keys.e2eeSecret]) localStorage.removeItem(key);
+      const dropped = [keys.token, keys.e2eePublicKey, keys.e2eeSecret, ...(ctx.deviceKeys ? [keys.deviceKey] : [])];
+      for (const key of dropped) localStorage.removeItem(key);
     } catch {
       /* nothing was written */
     }
@@ -184,17 +253,24 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   };
 
   /** What an approval hands back: a credential minted for THIS container, plus
-   *  E2EE material that travelled sealed to a key only this container holds.
-   *  Nothing usable is published before the durable copy has committed — the
-   *  one that survives an OS trimming this web app's localStorage — and a
-   *  failure after it rolls both back. */
-  const persistApproval = async (credential: string, material: RelayE2EEPairingMaterial): Promise<boolean> => {
+   *  E2EE material that travelled sealed to a key only this container holds,
+   *  and the approval secret the PC confirms the approval with (kept with the
+   *  device key it goes with). Nothing usable is published before the durable
+   *  copy has committed — the one that survives an OS trimming this web app's
+   *  localStorage — and a failure after it rolls both back. */
+  const persistApproval = async (
+    credential: string,
+    material: RelayE2EEPairingMaterial & { approval?: string }
+  ): Promise<boolean> => {
+    const claimed = claimKey && (await relayDeviceKeyId(claimKey.publicKey)) === ctx.browserId ? claimKey : null;
     const pairing: DurablePairing = {
       token: credential,
       e2eePublicKey: material.serverPublicKey,
       e2eeSecret: material.pairingSecret,
       browserId: ctx.browserId,
       server: ctx.serverBase || location.origin,
+      ...(claimed ? { deviceKey: claimed } : {}),
+      ...(claimed && material.approval ? { approval: material.approval } : {}),
     };
     try {
       await saveDurablePairing(ctx.pairingKeys.token, pairing);
@@ -282,7 +358,10 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
 
   /** An approval this container may keep: stored first, because a credential
    *  that cannot be stored is a refused approval rather than a half pairing. */
-  const adoptApproval = async (credential: string, material: RelayE2EEPairingMaterial): Promise<boolean> => {
+  const adoptApproval = async (
+    credential: string,
+    material: RelayE2EEPairingMaterial & { approval?: string }
+  ): Promise<boolean> => {
     if (!(await persistApproval(credential, material))) return false;
     ctx.rosterCache.clear();
     ctx.visualizePages.clear();
@@ -301,6 +380,50 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     const key = await ensureControllerKey(ctx.pairingKeys.token);
     await ctx.invoke<boolean>(REMOTE_CONTROLLER_KEY_METHOD, [key.publicKey]);
   };
+
+  /** This pairing's device key, kept in its durable record so the two are
+   *  kept or lost together (`ensureDurableDeviceKey`): the one it was claimed
+   *  and approved with, or, for a pairing approved before device keys, one made
+   *  on first use. Null when the record cannot hold it: the phone presents no
+   *  key it could lose, and a PC that has none bound for it keeps taking its
+   *  credential on the pairing secret. A pairing whose key is gone is gone
+   *  with it: the PC takes no other key for it, so it is dropped and the phone
+   *  asks to be paired again. With device keys off: none, and none is made
+   *  or read. */
+  const deviceKey = async (): Promise<RelayE2EEDeviceKey | null> => {
+    const keys = ctx.pairingKeys;
+    const material = ctx.e2eePairing;
+    if (!ctx.deviceKeys || !material) return null;
+    const made = keyMadeFor(ctx.browserId);
+    const pairing: DurablePairing = {
+      token: currentToken(),
+      e2eePublicKey: material.serverPublicKey,
+      e2eeSecret: material.pairingSecret,
+      browserId: ctx.browserId,
+      server: ctx.serverBase || location.origin,
+    };
+    let outcome: DurableDeviceKey;
+    try {
+      outcome = await ensureDurableDeviceKey(keys.token, pairing, made);
+    } catch {
+      return null;
+    }
+    if ('lost' in outcome) {
+      resetApprovalAndAsk(earlyUiT('This connection is incomplete. Connect again.'));
+      throw new Error('This pairing lost its device key.');
+    }
+    try {
+      localStorage.setItem(keys.deviceKey, keyMark(ctx.browserId, outcome.key.publicKey));
+    } catch {
+      /* the durable record holds it */
+    }
+    return outcome.key;
+  };
+
+  /** Whether this pairing's PC has offered device keys: kept in the durable
+   *  record with the key, so the OS trimming localStorage does not forget it.
+   *  With device keys off it is not read: never. */
+  const deviceKeysOffered = async (): Promise<boolean> => ctx.deviceKeys && durableDeviceKeysOffered(ctx.pairingKeys.token);
 
   const verifyApprovedConnection = async (): Promise<void> => {
     ctx.approvalVerificationInFlight = true;
@@ -341,7 +464,8 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     // the delete fails and the app reloads before it is retried.
     markDurableRevoked();
     void dropDurablePairing().catch(() => undefined);
-    // The secure-desktop helper's controller key belonged to this pairing.
+    // The secure-desktop helper's controller key belonged to this pairing; its
+    // device key went with the durable record.
     void clearControllerKey(ctx.pairingKeys.token).catch(() => undefined);
     ctx.serverBase = location.origin;
     ctx.token = '';
@@ -363,5 +487,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     restoreDurablePairing,
     verifyApprovedConnection,
     resetApprovalAndAsk,
+    deviceKey,
+    deviceKeysOffered,
   });
 };

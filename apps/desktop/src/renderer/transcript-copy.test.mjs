@@ -260,6 +260,22 @@ test('streaming code block copies the latest content after it changes', async ()
   }
 });
 
+test('a code block replaced by another of the same length shows its copy control idle again', async () => {
+  const writes = recordClipboard();
+  const body = (source) => React.createElement(MarkdownAstBody, { root: parseMarkdownToHast(source), copyControl: CopyControl });
+  const view = await mountSurface(body('```js\nlet a = 1;\n```'));
+  try {
+    await view.click('.markdown-code-copy');
+    assert.equal(view.host.querySelector('.markdown-code-copy').dataset.copied, 'true');
+    await view.render(body('```js\nlet b = 2;\n```'));
+    assert.equal(view.host.querySelector('.markdown-code-copy').hasAttribute('data-copied'), false, 'new text, idle');
+    await view.click('.markdown-code-copy');
+    assert.deepEqual(writes, ['let a = 1;', 'let b = 2;']);
+  } finally {
+    await view.cleanup();
+  }
+});
+
 async function openToolDetails(view) {
   await view.click('.tool-activity-header');
   const row = view.host.querySelector('.tool-activity-details button, .tool-activity-item-toggle');

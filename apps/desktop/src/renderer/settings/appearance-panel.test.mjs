@@ -62,7 +62,25 @@ test('importing a theme file applies it live and lists it in the picker; Built-i
   assert.ok(document.querySelector('.appearance-swatches [data-role="background"]'));
   await act(async () => document.querySelector('[aria-label="Color theme"]').click());
   const options = [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent.trim());
-  assert.deepEqual(options, ['Built-in', 'Harbor']);
+  assert.deepEqual(options, [
+    'Built-in',
+    'Tidewater',
+    'Almanac',
+    'Mossgrove',
+    'Lupine',
+    'Basalt',
+    'Catppuccin',
+    'Dracula',
+    'Everforest',
+    'Gruvbox',
+    'Kanagawa',
+    'Nord',
+    'One',
+    'Rosé Pine',
+    'Solarized',
+    'Tokyo Night',
+    'Harbor',
+  ]);
   const builtin = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'Built-in');
   await act(async () => builtin.click());
   assert.equal(html.dataset.mixdogUserTheme, undefined);
@@ -71,6 +89,50 @@ test('importing a theme file applies it live and lists it in the picker; Built-i
   await act(async () => root.render(null));
 });
 
+test('a preset applies on select, shows its swatches and exports, but offers no Remove', async (t) => {
+  const { document, root, saved, theme, button } = await mountPanel(t);
+  const html = document.documentElement;
+  await act(async () => document.querySelector('[aria-label="Color theme"]').click());
+  const lupine = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'Lupine');
+  await act(async () => lupine.click());
+  assert.equal(theme.getActiveUserThemeId(), 'preset:lupine');
+  assert.equal(html.dataset.mixdogUserTheme, 'preset:lupine');
+  assert.match(document.getElementById('mixdog-user-theme').textContent, /--mx-bg-deep: #15121f;/);
+  assert.equal(document.querySelector('[aria-label="Color theme"]').textContent.trim(), 'Lupine');
+  assert.equal(button('Remove theme'), undefined, 'presets are read-only');
+  assert.equal(
+    document.querySelector('.appearance-swatches [data-role="background"]').style.background,
+    'rgb(21, 18, 31)'
+  );
+  // The note lists exactly what the guard fitted for this preset.
+  const note = document.querySelector('.appearance-message[data-tone="note"]');
+  const { adjustments } = theme.userThemeReport();
+  assert.equal(Boolean(note), adjustments.length > 0);
+  for (const entry of adjustments) assert.ok(note.textContent.includes(`${entry.role} ${entry.from} → ${entry.to}`));
+  await act(async () => button('Export theme file').click());
+  assert.equal(saved[0].name, 'lupine.mixdog-theme.json');
+  assert.equal(JSON.parse(decodeURIComponent(saved[0].source.slice(saved[0].source.indexOf(',') + 1))).name, 'Lupine');
+  assert.deepEqual(theme.listUserThemes(), []);
+  await act(async () => root.render(null));
+});
+
+test('an import named like a preset is tagged Custom in the picker and on the trigger, and each picks its own', async (t) => {
+  const { document, root, theme, pickFile } = await mountPanel(t);
+  await pickFile(THEME.replace('"Harbor"', '"NORD"'));
+  const imported = theme.getActiveUserThemeId();
+  assert.ok(imported && !theme.listColorThemes().find((entry) => entry.id === imported).preset);
+  const trigger = document.querySelector('[aria-label="Color theme"]');
+  assert.equal(trigger.textContent.trim(), 'NORD · Custom');
+  await act(async () => trigger.click());
+  const options = [...document.querySelectorAll('[role="option"]')];
+  const labels = options.map((option) => option.textContent.trim());
+  assert.equal(labels.filter((label) => label === 'Nord').length, 1, 'the preset keeps its name');
+  assert.equal(labels.at(-1), 'NORD · Custom');
+  await act(async () => options.find((option) => option.textContent.trim() === 'Nord').click());
+  assert.equal(theme.getActiveUserThemeId(), 'preset:nord');
+  assert.equal(trigger.textContent.trim(), 'Nord');
+  await act(async () => root.render(null));
+});
 test('an invalid file shows a visible error and leaves the built-in theme', async (t) => {
   const { document, root, pickFile } = await mountPanel(t);
   await pickFile('{"name":"Broken","roles":{"accent":"#zzz"}}');

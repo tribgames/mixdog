@@ -29,7 +29,8 @@
  * A paced reveal (coding transcript) holds less: a line that is only a list
  * or heading marker, a closing fence still being typed, and a table row until
  * its newline arrives (a half row makes the columns jitter sideways);
- * everything else reveals word by word (pacedRevealCeiling, pacedRevealStep).
+ * everything else reveals character by character (pacedRevealCeiling,
+ * pacedRevealStep).
  */
 
 /** A line longer than this is prose, not a row or heading worth holding. */
@@ -51,41 +52,105 @@ const CODE_SPAN = /`+[^`\n]*`+/g;
 /** What a delimiter row may look like while it streams in. */
 const PARTIAL_DELIMITER = /^[ \t>]*\|?[ \t:|-]*$/;
 const TABLE_LOOKBACK_LINES = 64;
-/** A paced step finishes a word it cuts only this far on: a longer run (a path, a URL, unspaced CJK prose) is paced
- *  through as it is. */
-const WORD_REST_MAX = 24;
 
-let fenceCache: { text: string; ranges: number[] } | null = null;
+/** How far fencedRanges read a growing text: where the first line it has not read whole starts, the fence open there
+ *  ('' none), the ranges the lines before gave (an open one's start only), and how far into the last line it settled
+ *  what that line is (LastFenceLine). A caller keeps it while the text only grows. */
+export interface RevealHoldScan {
+  lineStart: number;
+  fence: string;
+  ranges: number[];
+  last: LastFenceLine;
+}
+
+/** What the unfinished last line at `start` is for the fences, read up to `read`: `open` names the fence it opens,
+ *  `closes` whether it closes the open one; `settled` once nothing after `read` can change that. */
+interface LastFenceLine {
+  start: number;
+  read: number;
+  open: string;
+  closes: boolean;
+  settled: boolean;
+}
+
+export function createRevealHoldScan(): RevealHoldScan {
+  return { lineStart: 0, fence: '', ranges: [], last: { start: -1, read: 0, open: '', closes: false, settled: false } };
+}
+
+const BACKTICK = 96;
+const TILDE = 126;
+
+/** Where the line at `from` starts once its quote markers and indentation are left out. */
+function afterContainer(text: string, from: number): number {
+  let at = from;
+  for (let code = text.charCodeAt(at); code === 32 || code === 9 || code === 62; code = text.charCodeAt(at)) at += 1;
+  return at;
+}
+
+/** `scan.last` gone on through the unfinished line at `start`, read only past where it was settled so far. */
+function lastFenceLine(text: string, start: number, scan: RevealHoldScan): LastFenceLine {
+  let last = scan.last;
+  if (last.start !== start) last = { start, read: start, open: '', closes: false, settled: false };
+  if (last.settled || last.read === text.length) return last;
+  const head = afterContainer(text, start);
+  const marker = text.charCodeAt(head);
+  let run = head;
+  while (text.charCodeAt(run) === marker) run += 1;
+  const isFence = (marker === BACKTICK || marker === TILDE) && run - head >= 3;
+  if (!scan.fence) {
+    // A backtick fence's info string holds no backtick; a tilde fence's anything.
+    if (!isFence) last = { ...last, read: text.length, open: '', settled: run < text.length };
+    else if (marker === TILDE || run === text.length) last = { ...last, read: text.length, open: text.slice(head, run) };
+    else {
+      const tick = text.indexOf('`', Math.max(last.read, run));
+      last =
+        tick >= 0
+          ? { ...last, read: text.length, open: '', settled: true }
+          : { ...last, read: text.length, open: text.slice(head, run) };
+    }
+  } else {
+    // A closing fence: a run of the open fence's character at least as long, then fence characters and blanks only.
+    // Only fence characters and blanks so far, so the line is read again from its run.
+    const char = scan.fence.charCodeAt(0);
+    let ends = marker === char && run - head >= scan.fence.length;
+    for (let at = run, blank = false; ends && at < text.length; at += 1) {
+      const code = text.charCodeAt(at);
+      if (code === 32 || code === 9) blank = true;
+      else if (blank || (code !== BACKTICK && code !== TILDE)) ends = false;
+    }
+    last = { ...last, read: text.length, closes: ends, settled: !ends };
+  }
+  scan.last = last;
+  return last;
+}
 
 /** Content ranges of fenced code blocks, flat [start, end) pairs: from the
  *  line after an opening fence to the start of its closing fence line
- *  (Infinity while unclosed). */
-function fencedRanges(text: string): number[] {
-  if (fenceCache?.text === text) return fenceCache.ranges;
-  const ranges: number[] = [];
-  if (text.includes('```') || text.includes('~~~')) {
-    let fence = '';
-    let at = 0;
-    while (at < text.length) {
-      let end = text.indexOf('\n', at);
-      if (end < 0) end = text.length;
-      const line = text.slice(at, end).replace(CONTAINER_PREFIX, '');
-      if (!fence) {
-        const open = FENCE_OPEN.exec(text.slice(at, end));
-        if (open) {
-          fence = open[1] ?? open[2];
-          ranges.push(end + 1);
-        }
-      } else if (line.startsWith(fence[0].repeat(fence.length)) && /^[`~]+[ \t]*$/.test(line) && line[0] === fence[0]) {
-        ranges.push(at);
-        fence = '';
+ *  (Infinity while unclosed). With `scan` (kept while `text` only grows) the lines read before are not read again;
+ *  without, the text is read from its start. */
+function fencedRanges(text: string, scan: RevealHoldScan = createRevealHoldScan()): number[] {
+  let at = scan.lineStart;
+  for (let end = text.indexOf('\n', at); end >= 0; end = text.indexOf('\n', at)) {
+    const raw = text.slice(at, end);
+    if (!scan.fence) {
+      const open = FENCE_OPEN.exec(raw);
+      if (open) {
+        scan.fence = open[1] ?? open[2];
+        scan.ranges = [...scan.ranges, end + 1];
       }
-      at = end + 1;
+    } else {
+      const line = raw.replace(CONTAINER_PREFIX, '');
+      if (line.startsWith(scan.fence[0].repeat(scan.fence.length)) && /^[`~]+[ \t]*$/.test(line)) {
+        scan.ranges = [...scan.ranges, at];
+        scan.fence = '';
+      }
     }
-    if (fence) ranges.push(Number.POSITIVE_INFINITY);
+    at = end + 1;
   }
-  fenceCache = { text, ranges };
-  return ranges;
+  scan.lineStart = at;
+  const last = at < text.length ? lastFenceLine(text, at, scan) : null;
+  if (!scan.fence) return last?.open ? [...scan.ranges, text.length + 1, Number.POSITIVE_INFINITY] : scan.ranges;
+  return last?.closes ? [...scan.ranges, at] : [...scan.ranges, Number.POSITIVE_INFINITY];
 }
 
 function insideCode(ranges: number[], at: number): boolean {
@@ -220,7 +285,7 @@ function imageHold(text: string, lineStart: number, cut: number, live: boolean):
   return image >= 0 ? image : cut;
 }
 
-function tableHeadHold(text: string, at: number, live: boolean): number {
+function tableHeadHold(text: string, at: number, live: boolean, scan?: RevealHoldScan): number {
   if (at <= 0 || (!live && at >= text.length)) return at;
   // The line after the possible header: `at` starts it, or `at` is inside it
   // while it reads as a delimiter row so far.
@@ -231,7 +296,7 @@ function tableHeadHold(text: string, at: number, live: boolean): number {
   const start = text.lastIndexOf('\n', below - 2) + 1;
   const line = text.slice(start, below - 1);
   if (!HEADER_PIPE.test(line.replace(CODE_SPAN, '')) || isDelimiterRow(line)) return at;
-  if (insideCode(fencedRanges(text), start) || tableAbove(text, start)) return at;
+  if (insideCode(fencedRanges(text, scan), start) || tableAbove(text, start)) return at;
   if (below >= text.length) return live ? start : at;
   return next.trim() && PARTIAL_DELIMITER.test(next) ? start : at;
 }
@@ -244,19 +309,34 @@ const BARE_HEADING_MARKER = /^ {0,3}(?:>[ \t]*)*#{1,6}[ \t]*$/;
 /** What a closing fence looks like while it is typed. */
 const FENCE_BEING_TYPED = /^[ \t>]*(?:`+|~+)$/;
 
-function pacedHoldStart(text: string, at: number): number {
+/** Where the line `at` is in starts, looked for at most LINE_HOLD_MAX characters back (-1: further back: a line that
+ *  long is no marker, row or fence line). */
+function nearLineStart(text: string, at: number): number {
+  const floor = Math.max(0, at - LINE_HOLD_MAX - 1);
+  for (let back = at - 1; back >= floor; back -= 1) if (text.charCodeAt(back) === 10) return back + 1;
+  return floor === 0 ? 0 : -1;
+}
+
+/** Where the line at `start` ends, looked for at most LINE_HOLD_MAX characters on (-1: further on). */
+function nearLineEnd(text: string, start: number): number {
+  const stop = Math.min(text.length, start + LINE_HOLD_MAX + 1);
+  for (let at = start; at < stop; at += 1) if (text.charCodeAt(at) === 10) return at;
+  return text.length - start <= LINE_HOLD_MAX ? text.length : -1;
+}
+
+function pacedHoldStart(text: string, at: number, scan?: RevealHoldScan): number {
   if (at <= 0) return -1;
-  const start = text.lastIndexOf('\n', at - 1) + 1;
-  if (start === at) return -1;
+  const start = nearLineStart(text, at);
+  if (start < 0 || start === at) return -1;
   const line = text.slice(start, at);
   if (BARE_LIST_MARKER.test(line) || BARE_HEADING_MARKER.test(line)) return start;
-  const code = insideCode(fencedRanges(text), start);
+  const lineEnd = nearLineEnd(text, start);
+  // A fence line cut short paints its backticks as text: it shows whole (its start tells it).
+  const head = text.slice(start, lineEnd < 0 ? start + LINE_HOLD_MAX : lineEnd);
+  if ((lineEnd < 0 || at < lineEnd) && FENCE_LINE.test(head)) return start;
+  const code = insideCode(fencedRanges(text, scan), start);
   if (code) return FENCE_BEING_TYPED.test(line) ? start : -1;
-  const lineEnd = lineEndOf(text, start);
-  if (at < lineEnd || lineEnd >= text.length) {
-    const whole = text.slice(start, lineEnd);
-    if (whole.length <= LINE_HOLD_MAX && tableRow(text, start, whole)) return start;
-  }
+  if (lineEnd >= 0 && (at < lineEnd || lineEnd >= text.length) && tableRow(text, start, head)) return start;
   return -1;
 }
 
@@ -268,55 +348,52 @@ function wholeChar(text: string, at: number): number {
 /** How far the paced reveal of live `text` may go: everything but a last
  *  line that is only a marker, a closing fence being typed or a table row
  *  without its newline. Code lines and heading text stream within their
- *  line; the streaming healer closes their inline syntax. */
-export function pacedRevealCeiling(text: string): number {
-  const held = pacedHoldStart(text, text.length);
+ *  line; the streaming healer closes their inline syntax. `scan`: a fence scan (createRevealHoldScan) kept while
+ *  `text` only grows. */
+export function pacedRevealCeiling(text: string, scan?: RevealHoldScan): number {
+  const held = pacedHoldStart(text, text.length, scan);
   return wholeChar(text, held === -1 ? text.length : held);
 }
 
-/** `size` characters on from `from`, never past `ceiling`, back to just
- *  after the last space when that keeps more than half the step, else on to
- *  the end of a word it cuts when that end has arrived: the first part of a
- *  word shown at a line's end would jump to the next line once the rest shows,
- *  the row growing a line only then. */
-function wordStep(text: string, from: number, ceiling: number, size: number): number {
+/** `size` characters on from `from`, never past `ceiling` nor ending inside
+ *  a surrogate pair (on past it when stopping before it would take nothing). */
+function charStep(text: string, from: number, ceiling: number, size: number): number {
   const cut = Math.min(from + size, ceiling);
-  if (cut < ceiling) {
-    const space = text.lastIndexOf(' ', cut);
-    if (space > from + size / 2) return space + 1;
-    if (/\S/.test(text[cut - 1] ?? '') && /\S/.test(text[cut])) {
-      const rest = text.slice(cut, Math.min(ceiling, cut + WORD_REST_MAX)).search(/\s/);
-      if (rest > 0) return cut + rest + 1;
-    }
-  }
-  return wholeChar(text, cut);
+  const end = wholeChar(text, cut);
+  return end > from ? end : Math.min(ceiling, cut + 1);
 }
 
 /** End of one paced reveal step of `size` characters from `from`: it never
  *  stops on a line that is only a marker or a fence being typed (it stops
  *  before that line, or steps on past it). */
-export function pacedRevealStep(text: string, from: number, ceiling: number, size: number): number {
-  let end = wordStep(text, from, ceiling, size);
-  for (let held = pacedHoldStart(text, end); held !== -1; held = pacedHoldStart(text, end)) {
+export function pacedRevealStep(
+  text: string,
+  from: number,
+  ceiling: number,
+  size: number,
+  scan?: RevealHoldScan
+): number {
+  let end = charStep(text, from, ceiling, size);
+  for (let held = pacedHoldStart(text, end, scan); held !== -1; held = pacedHoldStart(text, end, scan)) {
     if (held > from) return held;
     if (end >= ceiling) return ceiling;
-    end = wordStep(text, end, ceiling, size);
+    end = charStep(text, end, ceiling, size);
   }
   return end;
 }
 
 /** The furthest cut at or before `cut` that paints no unfinished construct of
  *  `text`. */
-export function revealHold(text: string, cut: number, live: boolean): number {
-  return tableHeadHold(text, lineHold(text, cut, live), live);
+export function revealHold(text: string, cut: number, live: boolean, scan?: RevealHoldScan): number {
+  return tableHeadHold(text, lineHold(text, cut, live, scan), live, scan);
 }
 
-function lineHold(text: string, cut: number, live: boolean): number {
+function lineHold(text: string, cut: number, live: boolean, scan?: RevealHoldScan): number {
   if (cut <= 0) return 0;
   if (cut >= text.length && !live) return text.length;
   const lineStart = text.lastIndexOf('\n', cut - 1) + 1;
   if (lineStart === cut) return cut;
-  if (insideCode(fencedRanges(text), lineStart)) return lineStart;
+  if (insideCode(fencedRanges(text, scan), lineStart)) return lineStart;
   const lineEnd = lineEndOf(text, lineStart);
   const line = text.slice(lineStart, lineEnd);
   const prefix = text.slice(lineStart, cut);

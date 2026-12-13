@@ -1,4 +1,5 @@
 import { DESKTOP_CAPABILITIES, DESKTOP_READ_CAPABILITIES } from '../shared/contract-capabilities';
+import { FILE_DOWNLOAD_RANGES_IN_FLIGHT } from '../shared/file-downloads';
 
 const PARALLEL_READS = new Set([
   'getSnapshot',
@@ -9,6 +10,14 @@ const PARALLEL_READS = new Set([
   'listHostDirectories',
   'readProjectFile',
   'statProjectFile',
+  // Remote file preview: its meta read (its ranges ride PREVIEW_RANGE_READS).
+  'previewProjectFile',
+  // `mutation: none` on the core (methods.rs): a page lease only its own URL uses (serve.rs `lease_url`), a stored image or its
+  // scaled copy (`blob/read`, `desktop/attachment/thumbnail`), and the undo plan (undo_to_point
+  // "preview (read-only)").
+  'localPageUrl',
+  'readAttachmentThumbnail',
+  'previewUndo',
   // Validated to read-only capabilities (ipc-validation) and served by the
   // control session's read path, so it need not fence later calls.
   'readCapabilities',
@@ -18,9 +27,8 @@ const PARALLEL_READS = new Set([
   'gitBranches',
   'gitShow',
   'gitShowDiff',
-  // Agent visualize panel: the tab list and pane byte ranges.
+  // Agent visualize panel: the tab list and inline panes (pane byte ranges ride PREVIEW_RANGE_READS).
   'visualizeState',
-  'visualizePaneRange',
   'visualizePaneInline',
   // A phone's resume reads. As unknown-method barriers each one waited for
   // every in-flight read (a 3-6s usage sweep) and then ran one at a time,
@@ -79,6 +87,8 @@ const SLOW_READS = new Set([
   'previewDocumentPages',
   // A visualize Office pane converts the document before answering.
   'visualizePaneFile',
+  // A page rendered in the PC's hidden window (up to 4s, file-snapshot.ts); `mutation: none`, its cache is its own.
+  'captureFileSnapshot',
   // Visualize page images (rasterized) and PNG/PDF exports (rendered in a
   // hidden window into a temp file; nothing in the project changes).
   'visualizePanePages',
@@ -106,6 +116,22 @@ const SLOW_READS = new Set([
   ...[...REVIEW_FILE_PATCH_CALLS],
   SLOW_CAPABILITY_READ_CALL,
 ]);
+
+// A download's range reads (renderer/file-download-transfer.ts): several at once, in slots of their own, so a download never
+// fences or crowds out the calls the screen waits on.
+const DOWNLOAD_READS: ReadonlySet<string> = new Set(['fileDownloadRange']);
+
+// A preview's or pane's ranges (remote-file-range.ts): a file's first range, then up to three read ahead within the page's shared
+// byte budget. A range read ahead holds its share of that budget until it is answered, so it waits for a slot only behind other
+// ranges, never behind an interactive call or a bulk read that itself waits for the budget.
+const PREVIEW_RANGE_READS: ReadonlySet<string> = new Set(['previewProjectFileRange', 'visualizePaneRange']);
+// The three ranges read ahead and one file's first range.
+const PREVIEW_RANGE_CONCURRENCY = 4;
+
+// A local file read whole for an attachment (remote-protocol-attachments.ts): its ranges wait for the same byte budget as
+// previews, so it holds no general slot and fences no preview range while it waits.
+const LOCAL_FILE_READS: ReadonlySet<string> = new Set(['readLocalFile']);
+const LOCAL_FILE_CONCURRENCY = 2;
 
 // A transcription runs for seconds.
 const VOICE_CALLS: ReadonlySet<string> = new Set([
@@ -140,6 +166,8 @@ const TERMINAL_METHODS = new Set([
 ]);
 
 type CallLane = ReturnType<typeof createCallLane>;
+
+const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
 
 const supersedeWaiting = (waitingByKey: Map<string, Set<() => void>>, key: string): void => {
   const waiting = waitingByKey.get(key);
@@ -209,12 +237,23 @@ export function createRemoteCallQueue(
   const search = createCallLane(searchConcurrency);
   const terminal = createCallLane(1);
   const turnChanges = createCallLane(TURN_CHANGES_CONCURRENCY);
+  const download = createCallLane(FILE_DOWNLOAD_RANGES_IN_FLIGHT);
+  const previewRanges = createCallLane(PREVIEW_RANGE_CONCURRENCY);
+  const localFiles = createCallLane(LOCAL_FILE_CONCURRENCY);
+  const lanes = [general, slow, voice, side, catalog, search, terminal, turnChanges, download, previewRanges, localFiles];
   // key -> supersede hooks of the calls under that key not yet started: a
   // session's side questions, or one search scope's queries.
   const waitingSide = new Map<string, Set<() => void>>();
   const waitingSearch = new Map<string, Set<() => void>>();
   return {
-    run(method: string, task: () => Promise<void>, call?: SideQuestionCall | LatestCall): Promise<void> {
+    /** `signal`: a read whose caller stopped waiting leaves its lane at once: never run if it still waits, its slot freed if it
+     *  runs (a request already sent cannot be taken back; its answer is dropped). */
+    run(
+      method: string,
+      task: () => Promise<void>,
+      call?: SideQuestionCall | LatestCall,
+      signal?: AbortSignal
+    ): Promise<void> {
       if (TERMINAL_METHODS.has(method)) return terminal.run(method, task);
       if (call && 'sessionId' in call && call.sessionId) {
         if (method === SIDE_QUESTION_CANCEL_CALL) supersedeWaiting(waitingSide, call.sessionId);
@@ -231,19 +270,26 @@ export function createRemoteCallQueue(
       else if (SIDE_QUESTION_CALLS.has(method)) lane = side;
       else if (CATALOG_READS.has(method)) lane = catalog;
       else if (SEARCH_READS.has(method)) lane = search;
-      if (!lane) return general.run(method, task);
+      else if (DOWNLOAD_READS.has(method)) lane = download;
+      else if (PREVIEW_RANGE_READS.has(method)) lane = previewRanges;
+      else if (LOCAL_FILE_READS.has(method)) lane = localFiles;
+      if (!lane) return general.run(method, task, signal);
       const writes = general.writesSettled();
-      return lane.run(method, async () => {
-        await writes;
-        await task();
-      });
+      return lane.run(
+        method,
+        async () => {
+          await writes;
+          await task();
+        },
+        signal
+      );
     },
     /** Test/diagnostic seam: calls queued and running in every lane, and the
      *  newest-wins keys still holding waiting calls. */
     stats(): { queued: number; active: number; waitingKeys: number } {
       let queued = 0;
       let active = 0;
-      for (const lane of [general, slow, voice, side, catalog, search, terminal, turnChanges]) {
+      for (const lane of lanes) {
         const counts = lane.stats();
         queued += counts.queued;
         active += counts.active;
@@ -251,14 +297,7 @@ export function createRemoteCallQueue(
       return { queued, active, waitingKeys: waitingSide.size + waitingSearch.size };
     },
     close(): void {
-      general.close();
-      slow.close();
-      voice.close();
-      side.close();
-      catalog.close();
-      search.close();
-      terminal.close();
-      turnChanges.close();
+      for (const lane of lanes) lane.close();
     },
   };
 }
@@ -269,6 +308,9 @@ function createCallLane(concurrency: number) {
     run: () => Promise<void>;
     resolve: () => void;
     reject: (error: unknown) => void;
+    signal?: AbortSignal;
+    /** Takes the entry out of the queue while it still waits for a slot. */
+    withdraw: () => void;
   };
   const queued: Entry[] = [];
   let active = 0;
@@ -282,21 +324,32 @@ function createCallLane(concurrency: number) {
       const next = queued[0];
       if (!next.read && active > 0) return;
       queued.shift();
+      next.signal?.removeEventListener('abort', next.withdraw);
       active += 1;
       writing = !next.read;
+      let over = false;
+      const end = (): void => {
+        if (over) return;
+        over = true;
+        next.signal?.removeEventListener('abort', stop);
+        active -= 1;
+        writing = false;
+        pump();
+      };
+      const stop = (): void => {
+        next.reject(abortError());
+        end();
+      };
+      next.signal?.addEventListener('abort', stop, { once: true });
       void Promise.resolve()
         .then(next.run)
         .then(next.resolve, next.reject)
-        .finally(() => {
-          active -= 1;
-          writing = false;
-          pump();
-        });
+        .finally(end);
       if (writing) return;
     }
   };
   return {
-    run(method: string, task: () => Promise<void>): Promise<void> {
+    run(method: string, task: () => Promise<void>, signal?: AbortSignal): Promise<void> {
       if (closed) return Promise.reject(new Error('Remote client disconnected.'));
       const read =
         PARALLEL_READS.has(method) ||
@@ -305,9 +358,28 @@ function createCallLane(concurrency: number) {
         CATALOG_READS.has(method) ||
         SEARCH_READS.has(method) ||
         VOICE_CALLS.has(method) ||
-        SIDE_QUESTION_CALLS.has(method);
+        SIDE_QUESTION_CALLS.has(method) ||
+        DOWNLOAD_READS.has(method) ||
+        PREVIEW_RANGE_READS.has(method) ||
+        LOCAL_FILE_READS.has(method);
+      // A mutation holds its place to the end: what is queued after it relies on its order.
+      const stops = read ? signal : undefined;
+      if (stops?.aborted) return Promise.reject(abortError());
       const result = new Promise<void>((resolve, reject) => {
-        queued.push({ read, run: task, resolve, reject });
+        const entry: Entry = {
+          read,
+          run: task,
+          resolve,
+          reject,
+          signal: stops,
+          withdraw: () => {
+            const at = queued.indexOf(entry);
+            if (at >= 0) queued.splice(at, 1);
+            reject(abortError());
+          },
+        };
+        queued.push(entry);
+        stops?.addEventListener('abort', entry.withdraw, { once: true });
       });
       if (!read) {
         lastWrite = result.then(
@@ -428,7 +500,8 @@ export function runQueued<T>(
   connection: object,
   method: string,
   params: unknown[],
-  task: () => T | Promise<T>
+  task: () => T | Promise<T>,
+  signal?: AbortSignal
 ): Promise<T> {
   if (replacesAttach(method, params)) return Promise.resolve().then(task);
   return new Promise<T>((resolve, reject) => {
@@ -446,7 +519,7 @@ export function runQueued<T>(
       call = { sessionId: sideSessionId, superseded: async () => reject(new Error(SIDE_QUESTION_CANCELED)) };
     else if (latest !== undefined) call = { latest, superseded: async () => reject(new Error(SEARCH_SUPERSEDED)) };
     callQueueFor(connection)
-      .run(remoteCallQueueKey(method, remoteCallStatName(method, params)), run, call)
+      .run(remoteCallQueueKey(method, remoteCallStatName(method, params)), run, call, signal)
       .catch(reject);
   });
 }

@@ -870,10 +870,10 @@ test('queued feedback alone is sendable and rides with the message', async () =>
     assert.match(first.content[0].text, /choice: "b"/);
     assert.deepEqual(first.content.slice(1), [
       { type: 'text', text: '[Image: visualize pin 1 · Button · Rename, 80x28]' },
-      { type: 'image', data: 'PNGDATA', mimeType: 'image/png' },
+      { type: 'image', data: 'PNGDATA', mimeType: 'image/png', pasteId: 1 },
     ]);
     assert.equal(first.options.displayText, '1 · Button · Rename — Make this bigger\n☑ Two columns');
-    assert.equal(Object.keys(first.options.pastedImages).length, 1);
+    assert.deepEqual(Object.keys(first.options.pastedImages), ['1'], 'the crop is the entry its part names');
   } finally {
     await composer.unmount();
   }

@@ -1,7 +1,12 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
-import { createBootSurfaceBarrier, markBootStage, onFirstConversationPaint } from './boot-metrics';
+import {
+  conversationPaintAwaited,
+  createBootSurfaceBarrier,
+  markBootStage,
+  onFirstConversationPaint,
+} from './boot-metrics';
 import { useBootFailure, useBootProgress, useBootUpdating } from './boot-progress';
 import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
@@ -303,8 +308,9 @@ export function DesktopBootGate({
   useEffect(() => () => barrier.dispose(), [barrier]);
   useEffect(() => {
     if (!handoffComplete) return undefined;
-    // A timed-out cover hands off a usable workspace whose transcript may never paint.
-    if (timedOut) {
+    // A timed-out cover hands off a usable workspace whose transcript may never paint; one with no conversation
+    // surface on the way (a restored file alone) has none to wait for.
+    if (timedOut || !conversationPaintAwaited()) {
       releaseStartupReads();
       return undefined;
     }
@@ -538,12 +544,7 @@ function movePersistentPaneHost(host: HTMLElement, target: HTMLElement, scrollOf
   }
 }
 
-function applyPersistentHostState(
-  host: HTMLElement,
-  retained: boolean,
-  preparing: boolean,
-  outgoing: boolean
-): void {
+function applyPersistentHostState(host: HTMLElement, retained: boolean, preparing: boolean, outgoing: boolean): void {
   host.toggleAttribute('data-retained', retained);
   host.toggleAttribute('data-preparing', preparing);
   host.inert = retained || outgoing || preparing;

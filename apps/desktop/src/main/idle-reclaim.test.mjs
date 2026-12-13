@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 
-import { attachWindowIdleReclaim, createIdleReclaim, purgeRendererMemory } from './idle-reclaim.ts';
+import {
+  attachWindowIdleReclaim,
+  createIdleReclaim,
+  createWindowIdleReclaims,
+  purgeRendererMemory,
+} from './idle-reclaim.ts';
 
 // The release is a pure logic timer, so the tests drive it with mock timers
 // instead of sleeping on the real clock.
@@ -134,6 +139,37 @@ test('closing the window retires its reclaim controller without affecting a repl
   first.controller.onBlur();
   elapse(t, 20);
   assert.deepEqual(calls, ['second'], 'a late event cannot rearm the closed window');
+});
+
+test('every attached window gets its own reclaim controller, retired with it or at quit', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const reclaims = createWindowIdleReclaims((window) => ({ delayMs: 20, reclaim: () => calls.push(window.name) }));
+  const open = (name) => {
+    const window = Object.assign(new EventEmitter(), { name, isDestroyed: () => false, isFocused: () => false });
+    reclaims.attach(window);
+    return window;
+  };
+  const leave = (windows) => {
+    for (const window of windows) {
+      window.emit('focus');
+      window.emit('blur');
+    }
+    elapse(t, 20);
+  };
+  const local = open('local');
+  const ssh = open('ssh');
+  const server = open('server');
+  leave([local, ssh, server]);
+  assert.deepEqual(calls, ['local', 'ssh', 'server']);
+
+  ssh.emit('closed');
+  leave([local, ssh, server]);
+  assert.deepEqual(calls.slice(3), ['local', 'server'], 'a closed window no longer reclaims');
+
+  reclaims.dispose();
+  leave([local, server]);
+  assert.equal(calls.length, 5, 'quit retires the rest');
 });
 
 test('purge drops renderer caches', async () => {

@@ -6,6 +6,9 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { useStudioMediaJobs } from './studio-media-state.ts';
 import { catalogStorageKey } from './catalog-storage-scope.ts';
 import { readStudioAssetMask, readStudioAssetReferences } from './studio-draft-cache.ts';
+import { cacheHostJobOutputs, mediaJobHostFor, retireHostJob } from './studio-media-job-host.ts';
+import * as jobHost from './studio-media-job-host.ts';
+import { useStudioCompletedJobRequests } from './studio-pane-asset-actions.ts';
 import { useStudioBoards, useStudioBoardsWatch } from './studio-boards.ts';
 import { screenNoticeText } from './ErrorNotice.tsx';
 import { MEDIA_JOBS_FEED_ID } from '../shared/contract-sections.ts';
@@ -148,6 +151,8 @@ async function mountJobs(
     transportFails = [],
     deferSnapshots = false,
     invokeCapability,
+    /** Another hook the pane runs on the same jobs and api, its answer kept as `state.extra`. */
+    extra,
   } = {}
 ) {
   const { restore } = installTestDom(null, { html: '<!doctype html><main></main>' });
@@ -192,6 +197,7 @@ async function mountJobs(
       refreshAssetKind: stableRefresh,
       setError,
     });
+    if (extra) state.extra = extra(state.current.jobs, api);
     return null;
   }
   const root = createRoot(document.querySelector('main'));
@@ -211,7 +217,7 @@ async function mountJobs(
   // The pushes land on the event loop, so a step waits for the macrotask the store's delivery takes.
   const drain = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
   const unmount = () => act(async () => root.unmount());
-  return { core, errors, referenceStore, refreshed, setActive, setAssets, state, drain, unmount, written };
+  return { api, core, errors, referenceStore, refreshed, setActive, setAssets, state, drain, unmount, written };
 }
 
 test('Studio follows every running job from the core push, however many, with no read of its own', async (context) => {
@@ -1274,6 +1280,516 @@ test('a run that finished and was swept while the pane was inactive is not repor
     'failed',
     'a genuinely lost run with no saved asset is still marked failed'
   );
+});
+
+test('a clip run found finished in the store after the feed swept it keeps its clips for Regenerate, whatever board is shown', async (context) => {
+  withTimers(context);
+  let storedAssets = [];
+  const { state, setActive, drain } = await mountJobs(context, {
+    // The board shown is another one: its refresh lists none of the run's results.
+    refreshAssetKind: async () => [],
+    invokeCapability: async ({ capability }) => {
+      if (capability === 'listMediaAssets') return { ok: true, value: { assets: storedAssets, total: storedAssets.length } };
+      return { ok: true, value: undefined };
+    },
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YmVhdA==' };
+  const request = {
+    lane: 'dreamina',
+    kind: 'video',
+    model: 'seedance',
+    prompt: 'dance to the beat',
+    options: {},
+    references: [],
+    clips: [clip],
+  };
+  await act(async () => state.current.setJobs([job('clip-swept', { kind: 'video', request })]));
+  await drain();
+
+  // Disconnected while the run finishes, saves its result on its own board and is swept from the feed.
+  await setActive(false);
+  storedAssets = [{ id: 'clip-out-1', kind: 'video', jobId: 'clip-swept', createdAt: 50 }];
+  await drain();
+  await setActive(true);
+  await drain();
+  await tick(1_500);
+  await drain();
+  await drain();
+
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'clip-swept'), false, 'the run left the queue');
+  assert.deepEqual(state.extra({ id: 'clip-out-1', jobId: 'clip-swept' })?.clips, [clip], 'its result keeps the clips');
+});
+
+test('a store search that loses a later page lets the run go and keeps its clips on the results it found and on its run', async (context) => {
+  withTimers(context);
+  const storedAssets = [
+    { id: 'clip-part-1', kind: 'video', jobId: 'clip-partial', createdAt: 100 },
+    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+  ];
+  const { state, drain } = await mountJobs(context, {
+    // The board shown is another one: its refresh lists none of the run's results.
+    refreshAssetKind: async () => [],
+    invokeCapability: async ({ capability, args = [] }) => {
+      if (capability !== 'listMediaAssets') return { ok: true, value: undefined };
+      const { limit = 60, offset = 0 } = args[0] ?? {};
+      if (offset > 0) throw new Error('media store temporarily unavailable');
+      return { ok: true, value: { assets: storedAssets.slice(offset, offset + limit), total: storedAssets.length } };
+    },
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YmVhdA==' };
+  const request = { lane: 'dreamina', kind: 'video', model: 'seedance', prompt: 'p', options: {}, references: [], clips: [clip] };
+  await act(async () => state.current.setJobs([job('clip-partial', { kind: 'video', request })]));
+  await drain();
+  await tick(1_500);
+  await drain();
+  await drain();
+
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'clip-partial'), false, 'the tile does not stay running');
+  assert.deepEqual(state.extra({ id: 'clip-part-1', jobId: 'clip-partial' })?.clips, [clip], 'the result found keeps the clips');
+  assert.deepEqual(state.extra({ id: 'clip-hidden', jobId: 'clip-partial' })?.clips, [clip], 'and one the lost page hid');
+});
+
+test('every way a run ends forgets the results it wrote', async () => {
+  const host = mediaJobHostFor({ sections: {} });
+  const written = new Map();
+  const store = {
+    read: async (key) => written.get(key),
+    write: async (key, value) => void written.set(key, value),
+    remove: async (key) => void written.delete(key),
+  };
+  const request = {
+    lane: 'gemini',
+    kind: 'image',
+    model: 'm',
+    prompt: 'p',
+    options: {},
+    references: [{ base64: 'UkVG', mime: 'image/png', url: 'data:image/png;base64,UkVG' }],
+  };
+  // A first result landed before the run's whole set was known, then the run failed.
+  await cacheHostJobOutputs(host, 'job-partial', ['partial-out'], request, store, false);
+  assert.ok(host.writtenReferenceAssets.has('partial-out'));
+  retireHostJob(host, 'job-partial');
+  assert.equal(host.writtenReferenceAssets.has('partial-out'), false, 'a failed run forgets what it wrote');
+});
+
+test('a late write for a deleted result is refused in either order, among the latest deleted results the host keeps', async () => {
+  const host = mediaJobHostFor({ sections: {} });
+  const written = new Map();
+  let writesWait = null;
+  const store = {
+    read: async (key) => written.get(key),
+    write: async (key, value) => {
+      if (writesWait) await writesWait;
+      written.set(key, value);
+    },
+    remove: async (key) => void written.delete(key),
+  };
+
+  // The write is on its way when its result is deleted: it is undone as it lands.
+  let land = () => undefined;
+  writesWait = new Promise((resolve) => {
+    land = resolve;
+  });
+  const writing = cacheHostJobOutputs(host, 'job-late', ['late-out'], pictureRequest, store, false);
+  await jobHost.removeHostResults(host, ['late-out'], store);
+  writesWait = null;
+  land();
+  await writing;
+  assert.equal(written.has('asset:late-out'), false, 'the late write is undone');
+
+  // The result is deleted first: a replay from another pane or a late answer writes nothing.
+  await jobHost.removeHostResults(host, ['early-out'], store);
+  await cacheHostJobOutputs(host, 'job-early', ['early-out'], pictureRequest, store, true);
+  assert.equal(written.has('asset:early-out'), false, 'the replay is refused');
+
+  // The set keeps only the latest deleted results: the oldest goes as later ones come.
+  const later = Array.from({ length: jobHost.MAX_DELETED_RESULTS }, (_, index) => `gone-${index}`);
+  await jobHost.removeHostResults(host, later, store);
+  assert.equal(host.deletedResults.size, jobHost.MAX_DELETED_RESULTS, 'bounded');
+  assert.equal(host.deletedResults.has('late-out'), false, 'the oldest deletions are forgotten');
+  assert.equal(host.deletedResults.has(`gone-${jobHost.MAX_DELETED_RESULTS - 1}`), true, 'the latest kept');
+});
+
+const clipRequest = (clip) => ({
+  lane: 'dreamina',
+  kind: 'video',
+  model: 'seedance',
+  prompt: 'p',
+  options: {},
+  references: [],
+  clips: [clip],
+});
+const beat = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YmVhdA==' };
+const pictureRequest = {
+  lane: 'gemini',
+  kind: 'image',
+  model: 'm',
+  prompt: 'p',
+  options: {},
+  references: [{ base64: 'UkVG', mime: 'image/png', url: 'data:image/png;base64,UkVG' }],
+};
+
+test('a start answer that comes after its result was deleted does not write that result again', async (context) => {
+  const { api, state, drain, written } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+  const dropKeys = { read: async () => undefined, write: async () => undefined, remove: async (key) => void written.delete(key) };
+  // The result is deleted while the start answer is still on its way; the answer names the finished run.
+  await jobHost.removeHostResults(host, ['answered-out'], dropKeys);
+  await act(async () =>
+    state.current.setJobs((current) => [
+      job('answered-run', { status: 'done', progress: 100, assetIds: ['answered-out'], request: pictureRequest }),
+      ...current,
+    ])
+  );
+  await drain();
+  assert.equal(written.has('asset:answered-out'), false, 'its references are not written again');
+
+  // The answer lands first and the result is deleted after: its references go.
+  await act(async () =>
+    state.current.setJobs((current) => [
+      job('answered-first', { status: 'done', progress: 100, assetIds: ['first-out'], request: pictureRequest }),
+      ...current,
+    ])
+  );
+  await drain();
+  assert.equal(written.has('asset:first-out'), true, 'written while it exists');
+  await jobHost.removeHostResults(host, ['first-out'], dropKeys);
+  assert.equal(written.has('asset:first-out'), false, 'gone with it');
+});
+
+test('results deleted without their run are matched to it when its whole list is known, in either order', async (context) => {
+  const { api, core, referenceStore, state, drain } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+  const inputsOf = (jobId) => jobHost.studioResultInputs(host, { id: '', jobId });
+  const listed = (id) => job(id, { kind: 'video', request: clipRequest(beat) });
+  core.set(job('bulk-a', { kind: 'video' }), job('bulk-b', { kind: 'video' }));
+  await drain();
+  await act(async () => state.current.setJobs([listed('bulk-a'), listed('bulk-b')]));
+  await drain();
+
+  // A bulk delete names only ids, before the run's whole list is known.
+  await jobHost.removeHostResults(host, ['bulk-a-1', 'bulk-a-2'], referenceStore);
+  core.set(job('bulk-a', { kind: 'video', status: 'done', progress: 100, assetIds: ['bulk-a-1', 'bulk-a-2'] }));
+  await drain();
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'bulk-a'), false, 'the run whose results are all gone leaves');
+  assert.equal(inputsOf('bulk-a'), null, 'with its request and clips');
+
+  // The whole list is known first, then a bulk delete names the ids.
+  core.set(job('bulk-b', { kind: 'video', status: 'done', progress: 100, assetIds: ['bulk-b-1', 'bulk-b-2'] }));
+  await drain();
+  await drain();
+  assert.deepEqual(inputsOf('bulk-b')?.clips, [beat], 'its inputs are on its results');
+  await jobHost.removeHostResults(host, ['bulk-b-1', 'bulk-b-2'], referenceStore);
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'bulk-b'), false, 'it leaves');
+  assert.equal(inputsOf('bulk-b'), null);
+});
+
+test('a run that failed after saving results keeps inputs only while one of them survives, in either order', async (context) => {
+  const { api, core, referenceStore, state, drain } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+  const listed = (id) => job(id, { kind: 'video', request: clipRequest(beat) });
+  const failed = (id, assetIds) => job(id, { kind: 'video', status: 'failed', error: 'quota', assetIds });
+  core.set(job('part-a', { kind: 'video' }), job('part-b', { kind: 'video' }));
+  await drain();
+  await act(async () => state.current.setJobs([listed('part-a'), listed('part-b')]));
+  await drain();
+
+  // Its results are deleted before the failure reports them.
+  await jobHost.removeHostResults(host, ['part-b-1', 'part-b-2'], referenceStore);
+  core.set(failed('part-b', ['part-b-1', 'part-b-2']));
+  await drain();
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-b'), false, 'it leaves');
+  assert.equal(jobHost.studioResultInputs(host, { id: '', jobId: 'part-b' }), null, 'keeping nothing');
+
+  // It fails with two results saved, then they are deleted one by one.
+  core.set(failed('part-a', ['part-a-1', 'part-a-2']));
+  await drain();
+  await drain();
+  await jobHost.removeHostResults(host, ['part-a-1'], referenceStore);
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-a'), true, 'one surviving result keeps the failed tile');
+  assert.deepEqual(jobHost.studioResultInputs(host, { id: 'part-a-2' })?.clips, [beat], 'and the inputs on it');
+  await jobHost.removeHostResults(host, ['part-a-2'], referenceStore);
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-a'), false, 'none surviving takes the run away');
+  assert.equal(host.runInputs.has('part-a'), false, 'with its inputs');
+});
+
+test('a run leaves the list at its first shown result as it did before, and its later results still get its clips', async (context) => {
+  const { api, core, referenceStore, setAssets, state, drain } = await mountJobs(context, {
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const host = mediaJobHostFor(api);
+  core.set(job('two-out', { kind: 'video' }));
+  await drain();
+  await act(async () => state.current.setJobs([job('two-out', { kind: 'video', request: clipRequest(beat) })]));
+  await drain();
+  await setAssets([{ id: 'two-out-1', kind: 'video', jobId: 'two-out', createdAt: 10 }]);
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'two-out'), false, 'its first result takes the tile away');
+  assert.deepEqual(state.extra({ id: 'two-out-1', jobId: 'two-out' })?.clips, [beat], 'the result keeps the clips');
+
+  core.set(job('two-out', { kind: 'video', status: 'done', progress: 100, assetId: 'two-out-1', assetIds: ['two-out-1', 'two-out-2'] }));
+  await drain();
+  await drain();
+  await jobHost.removeHostResults(host, ['two-out-1'], referenceStore);
+  assert.deepEqual(state.extra({ id: 'two-out-2', jobId: 'two-out' })?.clips, [beat], 'the result left keeps the clips');
+  await jobHost.removeHostResults(host, ['two-out-2'], referenceStore);
+  assert.equal(host.runInputs.has('two-out'), false, 'none left, none kept');
+});
+
+test('when another pane deletes every result of a finished run shown on no board here, this pane lets its request go', async (context) => {
+  const { api, referenceStore, state, drain } = await mountJobs(context, {
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const host = mediaJobHostFor(api);
+  const finished = job('cross-run', {
+    kind: 'video',
+    status: 'done',
+    progress: 100,
+    assetId: 'cross-1',
+    assetIds: ['cross-1', 'cross-2'],
+    request: clipRequest(beat),
+  });
+  await act(async () => state.current.setJobs([finished]));
+  await drain();
+  assert.equal(state.current.jobs.length, 1, 'its results never land on the board shown');
+
+  await jobHost.removeHostResults(host, ['cross-1'], referenceStore);
+  await drain();
+  assert.equal(state.current.jobs.length, 1, 'one result left keeps it');
+  await jobHost.removeHostResults(host, ['cross-2'], referenceStore);
+  await drain();
+  assert.deepEqual(state.current.jobs, [], 'every result gone takes the run away');
+  assert.equal(state.extra({ id: '', jobId: 'cross-run' }), null, 'with its request and clips');
+  assert.equal(host.runInputs.has('cross-run'), false);
+});
+
+test('a cleanup of 201 results, newest first as the core answers, refuses the late start answer of a run not listed yet', async (context) => {
+  const { api, referenceStore, state, drain, written } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+
+  // The run's start answer is still on its way, so no pane lists it; its result is the newest work, so the core names
+  // it first among the ids it deleted.
+  const removed = ['answer-out', ...Array.from({ length: 200 }, (_, index) => `old-${index}`)];
+  await jobHost.removeHostResults(host, removed, referenceStore);
+  await drain();
+
+  await act(async () =>
+    state.current.setJobs((current) => [
+      job('answer-run', { status: 'done', progress: 100, assetIds: ['answer-out'], request: pictureRequest }),
+      ...current,
+    ])
+  );
+  await drain();
+  await drain();
+  assert.equal(written.has('asset:answer-out'), false, 'the late answer writes nothing for it');
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'answer-run'), false, 'the run leaves with its request');
+  assert.equal(host.deletedResults.size, 201, 'the whole batch is remembered');
+});
+
+test('deletions no run is known for, made while many runs overlap, never take the set past its bound', async (context) => {
+  const { api, core, referenceStore, state, drain } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+  const running = (id) => job(id, { request: pictureRequest });
+  core.set(running('overlap-0'), running('overlap-1'), running('overlap-2'));
+  await act(async () => state.current.setJobs([running('overlap-0'), running('overlap-1'), running('overlap-2')]));
+  await drain();
+
+  const batchSize = 1_500;
+  for (let round = 0; round < 8; round += 1) {
+    // Runs keep starting and ending around the deletions, so one is always in flight or pending.
+    const started = running(`overlap-${round + 3}`);
+    core.set(started, job(`overlap-${round}`, { status: 'done', progress: 100, assetIds: [`overlap-${round}-out`] }));
+    await act(async () => state.current.setJobs((current) => [started, ...current]));
+    await drain();
+    const ids = Array.from({ length: batchSize }, (_, index) => `unowned-${round}-${index}`);
+    await jobHost.removeHostResults(host, ids, referenceStore);
+    assert.ok(host.deletedResults.size <= jobHost.MAX_DELETED_RESULTS, `within the bound after batch ${round}`);
+  }
+  assert.ok(host.pendingRequests.size > 0 || state.current.jobs.some((entry) => entry.status === 'running'));
+  assert.equal(host.deletedResults.size, jobHost.MAX_DELETED_RESULTS, 'full, oldest gone first');
+  assert.equal(host.deletedResults.has('unowned-0-0'), false);
+  assert.equal(host.deletedResults.has(`unowned-7-${batchSize - 1}`), true);
+});
+
+test('closing the last pane lets go of every kept input, a clip-only run still in flight included', async (context) => {
+  const { api, core, referenceStore, setAssets, state, drain, unmount } = await mountJobs(context);
+  await drain();
+  const host = mediaJobHostFor(api);
+  const clip = (name) => ({ ...beat, name });
+  core.set(
+    job('fin-done', { kind: 'video', status: 'done', progress: 100, assetIds: ['fin-done-1'] }),
+    job('fin-failed', { kind: 'video', status: 'failed', error: 'quota', assetIds: ['fin-failed-1'] }),
+    job('still-running', { kind: 'video' })
+  );
+  await drain();
+  await act(async () =>
+    state.current.setJobs([
+      job('fin-done', { kind: 'video', status: 'done', progress: 100, assetIds: ['fin-done-1'], request: clipRequest(clip('a')) }),
+      job('fin-failed', { kind: 'video', status: 'failed', error: 'quota', assetIds: ['fin-failed-1'], request: clipRequest(clip('b')) }),
+      job('still-running', { kind: 'video', request: clipRequest(clip('c')) }),
+    ])
+  );
+  await drain();
+  // The running one's first result is shown; more may come.
+  await setAssets([{ id: 'still-running-1', kind: 'video', jobId: 'still-running', createdAt: 10 }]);
+  await drain();
+  assert.deepEqual(jobHost.studioResultInputs(host, { id: 'fin-done-1' })?.clips, [clip('a')], 'kept while the pane is open');
+  assert.deepEqual(jobHost.studioResultInputs(host, { id: 'fin-failed-1' })?.clips, [clip('b')]);
+  assert.deepEqual(jobHost.studioResultInputs(host, { id: 'still-running-1' })?.clips, [clip('c')]);
+
+  await unmount();
+  assert.equal(host.runInputs.size, 0, 'nothing is kept, the run in flight included');
+  assert.equal(host.inputsByResult.size, 0);
+  assert.equal(jobHost.studioResultInputs(host, { id: 'still-running-2', jobId: 'still-running' }), null);
+
+  // The run finishes with every pane closed: its results get nothing kept either.
+  await cacheHostJobOutputs(host, 'still-running', ['still-running-1', 'still-running-2'], clipRequest(clip('c')), referenceStore, true);
+  assert.equal(host.runInputs.size, 0);
+});
+
+test('a result found through its run keeps the run inputs for Regenerate when its known sibling is deleted', async (context) => {
+  withTimers(context);
+  const storedAssets = [
+    { id: 'sib-found', kind: 'video', jobId: 'sib-run', createdAt: 100 },
+    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+  ];
+  const { api, referenceStore, state, drain, unmount } = await mountJobs(context, {
+    refreshAssetKind: async () => [],
+    invokeCapability: async ({ capability, args = [] }) => {
+      if (capability !== 'listMediaAssets') return { ok: true, value: undefined };
+      const { limit = 60, offset = 0 } = args[0] ?? {};
+      if (offset > 0) throw new Error('media store temporarily unavailable');
+      return { ok: true, value: { assets: storedAssets.slice(offset, offset + limit), total: storedAssets.length } };
+    },
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const host = mediaJobHostFor(api);
+  await act(async () => state.current.setJobs([job('sib-run', { kind: 'video', request: clipRequest(beat) })]));
+  await drain();
+  // The run left the feed; the store search finds one result and loses the page holding the other.
+  await tick(1_500);
+  await drain();
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'sib-run'), false);
+
+  assert.deepEqual(state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips, [beat], 'the hidden one finds them through its run');
+  await jobHost.removeHostResults(host, ['sib-found'], referenceStore);
+  assert.deepEqual(state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips, [beat], 'and keeps them once its sibling is gone');
+
+  await unmount();
+  assert.equal(host.runInputs.has('sib-run'), false, 'with every pane closed they go, as before');
+});
+
+test('a result the gallery loads after a partial store search keeps the run clips once its found sibling is deleted', async (context) => {
+  withTimers(context);
+  const storedAssets = [
+    { id: 'pair-found', kind: 'video', jobId: 'pair-run', createdAt: 100 },
+    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+  ];
+  const { api, referenceStore, setAssets, state, drain } = await mountJobs(context, {
+    refreshAssetKind: async () => [],
+    invokeCapability: async ({ capability, args = [] }) => {
+      if (capability !== 'listMediaAssets') return { ok: true, value: undefined };
+      const { limit = 60, offset = 0 } = args[0] ?? {};
+      if (offset > 0) throw new Error('media store temporarily unavailable');
+      return { ok: true, value: { assets: storedAssets.slice(offset, offset + limit), total: storedAssets.length } };
+    },
+    extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
+  });
+  await drain();
+  const host = mediaJobHostFor(api);
+  await act(async () => state.current.setJobs([job('pair-run', { kind: 'video', request: clipRequest(beat) })]));
+  await drain();
+  // The swept run's store search finds A, fails on the page holding B and lets the run go.
+  await tick(1_500);
+  await drain();
+  await drain();
+  assert.equal(state.current.jobs.some((entry) => entry.id === 'pair-run'), false, 'the run left the list');
+
+  // The gallery loads B later; nothing has asked for its inputs yet.
+  await setAssets([{ id: 'pair-loaded', kind: 'video', jobId: 'pair-run', createdAt: 99 }]);
+  await drain();
+  await jobHost.removeHostResults(host, ['pair-found'], referenceStore);
+  await drain();
+  assert.deepEqual(state.extra({ id: 'pair-loaded', jobId: 'pair-run' })?.clips, [beat], 'Regenerate on B has its clips');
+});
+
+test('results another pane loaded before a run held inputs keep its clips once one of them is deleted from that pane', async (context) => {
+  withTimers(context);
+  const { restore } = installTestDom(null, { html: '<!doctype html><div id="a"></div><div id="b"></div>' });
+  const core = mediaCore();
+  const storedAssets = [
+    { id: 'shared-found', kind: 'video', jobId: 'shared-run', createdAt: 100 },
+    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+  ];
+  const api = {
+    sections: core.sections,
+    invokeCapability: async ({ capability, args = [] }) => {
+      if (capability !== 'listMediaAssets') return { ok: true, value: undefined };
+      const { limit = 60, offset = 0 } = args[0] ?? {};
+      if (offset > 0) throw new Error('media store temporarily unavailable');
+      return { ok: true, value: { assets: storedAssets.slice(offset, offset + limit), total: storedAssets.length } };
+    },
+  };
+  const refreshAssetKind = async () => [];
+  const setError = () => undefined;
+  const paneA = { current: null, inputs: null };
+  const paneB = { current: null, inputs: null };
+  function Pane({ slot, assets }) {
+    slot.current = useStudioMediaJobs({ active: true, api, assets, refreshAssetKind, setError });
+    slot.inputs = useStudioCompletedJobRequests(slot.current.jobs, api);
+    return null;
+  }
+  const rootA = createRoot(document.querySelector('#a'));
+  const rootB = createRoot(document.querySelector('#b'));
+  context.after(async () => {
+    await act(async () => {
+      rootA.unmount();
+      rootB.unmount();
+    });
+    restore();
+  });
+  const drain = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+  const loadedInB = [
+    { id: 'shared-found', kind: 'video', jobId: 'shared-run', createdAt: 100 },
+    { id: 'shared-hidden', kind: 'video', jobId: 'shared-run', createdAt: 99 },
+  ];
+  await act(async () => rootA.render(React.createElement(Pane, { slot: paneA, assets: [] })));
+  // Pane B has both results loaded before the run holds any inputs.
+  await act(async () => rootB.render(React.createElement(Pane, { slot: paneB, assets: loadedInB })));
+  await drain();
+  const host = mediaJobHostFor(api);
+  assert.equal(host.runInputs.has('shared-run'), false, 'no inputs yet');
+
+  // Pane A lists the run; it was swept, and the store search finds one result and fails on the other's page.
+  await act(async () => paneA.current.setJobs([job('shared-run', { kind: 'video', request: clipRequest(beat) })]));
+  await drain();
+  await tick(1_500);
+  await drain();
+  await drain();
+  assert.equal(paneA.current.jobs.some((entry) => entry.id === 'shared-run'), false, 'the run left pane A');
+
+  // Pane B deletes the found result; the host learns of it before B's gallery drops it.
+  await jobHost.removeHostResults(host, ['shared-found'], undefined);
+  await drain();
+  assert.deepEqual(paneB.inputs({ id: 'shared-hidden', jobId: 'shared-run' })?.clips, [beat], 'Regenerate on the sibling has its clips');
 });
 
 test('a run whose first result already appeared in the gallery still writes references and mask for every output on done', async (context) => {

@@ -6,7 +6,7 @@ import { t } from './i18n';
 import { observeFileLinkFit } from './markdown-file-link-fit';
 import { localPathMentionHref, PATH_LINK_CLASS } from './markdown-plugins';
 import { isLocalMarkdownLink, localMarkdownPath, projectRelativeFilePath } from './markdown-url';
-import { prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
+import { cancelEditorPanePrefetch, prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { resolveLocalLinkForOpen, verifyLocalLink, type ResolvedLocalLink } from './local-link-resolver';
 import { isLocalWebPage, localLinkKind, parseLocalFileLocation } from '../shared/local-files';
 import { documentPreviewFormatForPath, editorFileOpener } from '../shared/file-preview';
@@ -151,8 +151,10 @@ interface LocalLinkTarget {
   suffix: string;
   /** Full path for the tooltip; bare names fill it in after `revealTitle`. */
   title?: string;
-  /** Hover intent: warms the editor chunk and fills the tooltip in. */
+  /** Hover intent: downloads the editor chunk and fills the tooltip in. */
   revealTitle?: () => void;
+  /** The hover ended: a download not yet started does not start. */
+  leaveHover?: () => void;
   /** Press intent, for surfaces that never hover: start the editor chunk
    *  before the click so the click itself no longer pays for it. */
   onPointerDown: (event: LinkPress) => void;
@@ -578,6 +580,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     suffix,
     title,
     revealTitle,
+    leaveHover: editorTarget ? cancelEditorPanePrefetch : undefined,
     prefetchDocument,
     onPointerDown: (event) => {
       if (press.down(event)) warmEditor();
@@ -606,6 +609,7 @@ export function LocalPathMention({ path, line, children }: { path: string; line?
       className="tool-path-link"
       title={link.title}
       onMouseEnter={link.revealTitle}
+      onMouseLeave={link.leaveHover}
       onPointerDown={(event) => {
         event.stopPropagation();
         link.onPointerDown(event);
@@ -816,6 +820,7 @@ export function MarkdownLink({
         className={mention ? mentionClass : linkClass}
         title={local ? title || link.title : title}
         onMouseEnter={link.revealTitle}
+        onMouseLeave={link.leaveHover}
         onPointerEnter={
           link.prefetchDocument
             ? (event) => {

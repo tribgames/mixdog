@@ -541,7 +541,7 @@ export function StudioInputIcon({ input, size = 16 }: { input: StudioInput; size
   return <ImageIcon size={size} aria-hidden="true" />;
 }
 
-function StudioDragGhost({
+export function StudioDragGhost({
   ghostRef,
   source,
   action,

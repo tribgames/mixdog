@@ -1,3 +1,4 @@
+import { fixedErrorCopy } from './error-copy';
 import { t } from './i18n';
 import { formatElapsed } from './text-format';
 
@@ -95,7 +96,7 @@ function localizedLatestTurnSentence(sentence: string): string | null {
   return null;
 }
 
-function localizedLatestTurnReason(text: string): string | null {
+function localizedLatestTurnSentences(text: string): string[] | null {
   // Sentence ends: a period before a capital (the sizes carry commas only).
   const sentences = text.split(/(?<=\.) (?=[A-Z])/);
   const localized: string[] = [];
@@ -104,16 +105,126 @@ function localizedLatestTurnReason(text: string): string | null {
     if (spoken === null) return null;
     localized.push(spoken);
   }
-  return localized.join(' ');
+  return localized;
+}
+
+/** A fixed sentence in the UI language, with the diagnostic code or retry wait it was written with. */
+type FixedReason = { sentence: string; ended: boolean; code: string; waitMs: number | null };
+
+function fixedReason(text: string): FixedReason | null {
+  const match = FIXED_REASON_RE.exec(text);
+  const localize = match ? FIXED_REASONS.get(match[1]) : undefined;
+  if (!match || !localize) return null;
+  const wait = match[2] ? /^retry in (\d+)(ms|s|m)$/.exec(match[2]) : null;
+  return {
+    sentence: localize(),
+    ended: Boolean(match[3]),
+    code: wait ? '' : (match[2] ?? ''),
+    waitMs: wait ? Number(wait[1]) * { ms: 1, s: 1_000, m: 60_000 }[wait[2] as 'ms' | 's' | 'm'] : null,
+  };
+}
+
+const waitText = (waitMs: number) => formatElapsed(Math.ceil(waitMs / 1_000) * 1_000);
+
+const fixedHeadline = (fixed: FixedReason) =>
+  fixed.ended ? t('{{sentence}}.', { sentence: fixed.sentence }) : fixed.sentence;
+
+// The wait a failure reported stays the wait it asked for, not a countdown read later.
+function fixedDetail(fixed: FixedReason): string[] {
+  if (fixed.waitMs !== null) {
+    return [t('The provider asked to wait {{wait}} before retrying.', { wait: waitText(fixed.waitMs) })];
+  }
+  return fixed.code ? [fixed.code] : [];
+}
+
+// A compaction that failed on a summary route (presentErrorText): the route stays as named, its cause is re-spoken.
+const COMPACT_ROUTE_CAUSE_RE = /^Compact failed on (.+?): (.+)$/;
+const COMPACT_ROUTE_RE = /^Compact failed on (.+)\.$/;
+
+// The cause may carry the provider's own words after the fixed sentence ("Provider is rate-limited (retry in 90s): …"):
+// the sentence is re-spoken, the provider's words stay as written.
+function localizedCompactCause(cause: string): string {
+  const parts = /^(.+?): (.+)$/.exec(cause);
+  if (!parts) return localizedTurnFailureReason(cause);
+  const sentence = localizedTurnFailureReason(parts[1]);
+  return sentence === parts[1] ? cause : `${sentence}: ${parts[2]}`;
+}
+
+function localizedCompactRouteReason(text: string): string | null {
+  const caused = COMPACT_ROUTE_CAUSE_RE.exec(text);
+  if (caused) {
+    return t('Compact failed on {{route}}: {{reason}}', {
+      route: caused[1],
+      reason: localizedCompactCause(caused[2]),
+    });
+  }
+  const bare = COMPACT_ROUTE_RE.exec(text);
+  return bare ? t('Compact failed on {{route}}.', { route: bare[1] }) : null;
+}
+
+/** A runtime failure reason as a notice shows it: `headline` the fixed reason alone, `route` the summary route a
+ *  compaction failed on ('' for none), and `detail` the lines behind the notice's expander (the full route, cause,
+ *  sizes, attempt count, reported retry wait, the provider's own words, diagnostic code). `known` is false for a
+ *  reason none of the runtime's fixed sentences matches: it is its own headline, as written. */
+export interface TurnFailureParts {
+  headline: string;
+  route: string;
+  detail: string[];
+  known: boolean;
+}
+
+function reasonParts(text: string): Omit<TurnFailureParts, 'route'> {
+  const timeout = localizedTimeoutReason(text);
+  if (timeout) {
+    return {
+      headline: t('{{sentence}}.', { sentence: t('The provider did not respond in time') }),
+      detail: [timeout],
+      known: true,
+    };
+  }
+  const latestTurn = localizedLatestTurnSentences(text);
+  if (latestTurn) return { headline: t('The latest message cannot fit this model.'), detail: latestTurn, known: true };
+  const fixed = fixedReason(text);
+  if (fixed) return { headline: fixedHeadline(fixed), detail: fixedDetail(fixed), known: true };
+  const copy = fixedErrorCopy(text);
+  if (copy) return { headline: copy, detail: [], known: true };
+  return { headline: localizedTurnFailureReason(text), detail: [], known: false };
+}
+
+// The cause may carry the provider's own words after its fixed sentence ("Provider is rate-limited (retry in 90s): …").
+function compactCauseDetail(cause: string): string[] {
+  const whole = reasonParts(cause);
+  if (whole.known) return [whole.headline, ...whole.detail];
+  const parts = /^(.+?): (.+)$/.exec(cause);
+  const sentence = parts ? reasonParts(parts[1]) : null;
+  if (parts && sentence?.known) return [sentence.headline, ...sentence.detail, parts[2]];
+  return [localizedCompactCause(cause)];
+}
+
+export function turnFailureParts(reason: string): TurnFailureParts {
+  const text = String(reason || '').trim();
+  const compact = COMPACT_ROUTE_CAUSE_RE.exec(text) ?? COMPACT_ROUTE_RE.exec(text);
+  if (compact) {
+    return {
+      headline: t('Compact failed'),
+      route: compact[1],
+      detail: [
+        t('Compact failed on {{route}}.', { route: compact[1] }),
+        ...(compact[2] ? compactCauseDetail(compact[2]) : []),
+      ],
+      known: true,
+    };
+  }
+  return { ...reasonParts(text), route: '' };
 }
 
 /** A fixed reason heading an error notice: localized as a reason, keeping the
  *  sentence end it was written with in the UI language's own mark. */
 export function localizedFailureHeadline(reason: string): string {
   const text = String(reason || '').trim();
-  const match = FIXED_REASON_RE.exec(text);
+  const fixed = fixedReason(text);
   const spoken = localizedTurnFailureReason(text);
-  return match?.[3] && FIXED_REASONS.has(match[1]) ? t('{{sentence}}.', { sentence: spoken }) : spoken;
+  return fixed?.ended ? t('{{sentence}}.', { sentence: spoken }) : spoken;
 }
 
 /** Localize a runtime failure reason when it is one of the fixed sentences;
@@ -123,15 +234,14 @@ export function localizedTurnFailureReason(reason: string): string {
   if (!text) return '';
   const timeout = localizedTimeoutReason(text);
   if (timeout) return timeout;
-  const latestTurn = localizedLatestTurnReason(text);
-  if (latestTurn) return latestTurn;
-  const match = FIXED_REASON_RE.exec(text);
-  const localize = match ? FIXED_REASONS.get(match[1]) : undefined;
-  if (!match || !localize) return text;
-  const sentence = localize();
-  if (!match[2]) return sentence;
-  const wait = /^retry in (\d+)(ms|s|m)$/.exec(match[2]);
-  if (!wait) return `${sentence} (${match[2]})`;
-  const waitMs = Number(wait[1]) * { ms: 1, s: 1_000, m: 60_000 }[wait[2] as 'ms' | 's' | 'm'];
-  return t('{{sentence}} (retry in {{wait}})', { sentence, wait: formatElapsed(Math.ceil(waitMs / 1_000) * 1_000) });
+  const latestTurn = localizedLatestTurnSentences(text);
+  if (latestTurn) return latestTurn.join(' ');
+  const compactRoute = localizedCompactRouteReason(text);
+  if (compactRoute) return compactRoute;
+  const fixed = fixedReason(text);
+  if (!fixed) return text;
+  if (fixed.waitMs !== null) {
+    return t('{{sentence}} (retry in {{wait}})', { sentence: fixed.sentence, wait: waitText(fixed.waitMs) });
+  }
+  return fixed.code ? `${fixed.sentence} (${fixed.code})` : fixed.sentence;
 }

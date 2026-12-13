@@ -221,6 +221,7 @@ export function RouteSheetRows({
   rows,
   triggerModel,
   effortLabel,
+  persistentEffort = false,
   contextTokens,
   parameterRows,
   modelParameters,
@@ -242,6 +243,8 @@ export function RouteSheetRows({
   rows: RouteSheetPane[];
   triggerModel: string;
   effortLabel: string;
+  /** The effort is Persistent: its label shows in the Persistent tone. */
+  persistentEffort?: boolean;
   contextTokens: number;
   parameterRows: NonNullable<DesktopModelOption['modelParameterOptions']>;
   modelParameters: Record<string, string>;
@@ -257,7 +260,17 @@ export function RouteSheetRows({
     <div className="route-sheet-rows" key="rows">
       {row('model', t('Model'), triggerModel)}
       {rows.includes('effort') &&
-        row('effort', t('Reasoning effort'), effortLabel || t('Reasoning effort'), tuningDisabled)}
+        row(
+          'effort',
+          t('Reasoning effort'),
+          // The row's value column has no room for the ∞ beside the name at the sheet's narrowest width.
+          persistentEffort ? (
+            <span className="persistent-label">{effortLabel}</span>
+          ) : (
+            effortLabel || t('Reasoning effort')
+          ),
+          tuningDisabled
+        )}
       {rows.includes('context') &&
         row('context', t('Context'), formatContextWindow(contextTokens).replace(/ Context$/, ''), tuningDisabled)}
       {parameterRows.map((parameter) =>

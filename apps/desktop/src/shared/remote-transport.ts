@@ -11,6 +11,7 @@ import {
 } from './remote-webrtc';
 import { RELAY_DEFAULT_MAX_FRAME_BYTES } from './remote-payload-limit';
 import {
+  base64Encode,
   base64UrlEncode,
   binaryBytes,
   RELAY_E2EE_TRANSPORT_MAX_BOX_BYTES,
@@ -26,8 +27,7 @@ export { remoteWebrtcCertificateMatches, remoteWebrtcSdpFingerprints };
 
 export const REMOTE_TRANSPORT_VERSION = 1 as const;
 
-/** The refusal a send gets when the relay leg ended first; the composer shows it translated. */
-export const FRAME_NOT_SENT_MESSAGE = 'The connection ended before the frame was sent.';
+export { FRAME_NOT_SENT_MESSAGE } from './remote-frame-errors';
 /** The application data channel: one per transport peer connection, created
  *  by the desktop (the offerer) before its offer; reliable and ordered. It
  *  carries kinds 1 and 2 (app records and chunks) only. */
@@ -251,6 +251,13 @@ export const REMOTE_TRANSPORT_ASSEMBLY_POOL_BYTES = RELAY_DEFAULT_MAX_FRAME_BYTE
  *  the pool: the relay's bound on a leg waiting for room
  *  (relay-transport.mjs INGRESS_WAIT_TIMEOUT_MS, 60 s). */
 export const REMOTE_TRANSPORT_ASSEMBLY_IDLE_MS = 60_000;
+/** Message bytes per binary part of a large message (binary-record sessions):
+ *  small enough that a message the PC lets overtake a large reply waits for at
+ *  most one part's seal. */
+export const REMOTE_TRANSPORT_PART_BYTES = 256 * 1024;
+export const REMOTE_TRANSPORT_MAX_PARTS = Math.ceil(
+  REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES / REMOTE_TRANSPORT_PART_BYTES
+);
 
 /** Longest diagnostic detail text a close signal or peer report carries. A
  *  Mixdog choice, not a protocol limit: enough for an ICE/DTLS failure
@@ -697,10 +704,11 @@ export const REMOTE_TRANSPORT_MAX_FRAGMENTS = Math.ceil(
  *  own frame ceiling, so the same payloads are refused as today) or does not
  *  serialize, so a refusal never consumes a sequence. */
 export function splitRemoteTransportPayload(payload: unknown, id: number): unknown[] {
-  const text = JSON.stringify(payload);
+  const value = remoteTransportWithBase64(payload);
+  const text = JSON.stringify(value);
   if (typeof text !== 'string') fail('payload');
   const bytes = utf8.encode(text);
-  if (bytes.byteLength <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) return [payload];
+  if (bytes.byteLength <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) return [value];
   if (bytes.byteLength > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES) fail('message size');
   positiveInteger(id, 'fragment id');
   const count = Math.ceil(bytes.byteLength / REMOTE_TRANSPORT_FRAGMENT_BYTES);
@@ -832,6 +840,11 @@ export class RemoteTransportMessageAssembler {
     return this.partial !== null && now - this.partial.at >= REMOTE_TRANSPORT_ASSEMBLY_IDLE_MS;
   }
 
+  /** The session's carrier came back after a time no fragment could arrive in: the partial message's idle wait starts again. */
+  restartIdle(now: number): void {
+    if (this.partial !== null) this.partial.at = now;
+  }
+
   /** The session ended: drop the partial message and free its reservation. */
   close(): void {
     this.partial = null;
@@ -851,6 +864,261 @@ export class RemoteTransportMessageAssembler {
   /** Pool bytes reserved for the message in progress (0 when none). */
   reservedBytes(): number {
     return this.reserved;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Binary records (a session whose handshake settled `binaryRecords`)
+// ---------------------------------------------------------------------------
+
+/** First byte of a binary part of a large message:
+ *    PART_TAG | u32 index | u32 count | bytes of the message's UTF-8 JSON
+ *  Every part but the last carries REMOTE_TRANSPORT_PART_BYTES. */
+export const REMOTE_TRANSPORT_PART_TAG = 0x02;
+/** First byte of a binary media record:
+ *    MEDIA_TAG | u8 id length | id | frame (remote-media-crypto.ts bytes)
+ *  It replaces a `transport-media` `chunk`; never deflated (the frame is
+ *  ciphertext). Neither tag is a byte JSON text starts with, nor the deflate
+ *  tag (0x01), so the first byte of an opened record tells them apart. */
+export const REMOTE_TRANSPORT_MEDIA_TAG = 0x03;
+/** First byte of an attached message, a message whose one field's bytes travel
+ *  raw after its JSON instead of as base64 inside it:
+ *    ATTACHED_TAG | u8 path length | path | u32 head length | head | bytes
+ *  `path` names the field as `member.field`, a field of one of the message's
+ *  top-level members (`result.data`, `params.bytesB64`): 3 to 64 bytes of
+ *  A-Za-z0-9_ with one dot between two non-empty names. `head` is the
+ *  message's JSON with that field the empty string; `bytes`, at least one, are
+ *  the rest. The message stands for its head with the standard base64 of the
+ *  bytes in that string, which is what a session without binary records
+ *  carries, and it is bounded as that text. Whole or in parts, never deflated. */
+export const REMOTE_TRANSPORT_ATTACHED_TAG = 0x04;
+const PART_HEADER_BYTES = 1 + 4 + 4;
+const MAX_ATTACHMENT_PATH_BYTES = 64;
+const ATTACHMENT_NAME = /^[A-Za-z0-9_]+$/u;
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+const isFields = (value: unknown): value is Fields =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value);
+
+/** `payload` with each Uint8Array that a top-level member holds as a field written as `write` makes it, in place of the bytes (a
+ *  shallow copy, so the caller's value is kept); the payload itself when it holds none. */
+function mapBytes(payload: unknown, write: (bytes: Uint8Array, member: string, field: string) => unknown): unknown {
+  if (!isFields(payload)) return payload;
+  let out: Fields | null = null;
+  for (const member of Object.keys(payload)) {
+    const inner = payload[member];
+    if (!isFields(inner)) continue;
+    let copy: Fields | null = null;
+    for (const field of Object.keys(inner)) {
+      const value = inner[field];
+      if (!(value instanceof Uint8Array)) continue;
+      copy ??= { ...inner };
+      copy[field] = write(value, member, field);
+    }
+    if (copy) {
+      out ??= { ...payload };
+      out[member] = copy;
+    }
+  }
+  return out ?? payload;
+}
+
+/** `payload` as a session without binary records carries it: a field holding a Uint8Array as its standard base64. */
+export function remoteTransportWithBase64(payload: unknown): unknown {
+  return mapBytes(payload, (bytes) => base64Encode(bytes));
+}
+
+const base64Length = (bytes: number): number => Math.ceil(bytes / 3) * 4;
+
+/** The records of one message on a binary-record session, unpacked: its JSON
+ *  text when it fits one record, otherwise its parts; an attached message
+ *  instead when a top-level member holds a Uint8Array (the first one; any
+ *  other goes as base64), and then none of them is to be deflated
+ *  (`deflate`). Throws BEFORE anything is sealed when the message exceeds
+ *  REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES or does not serialize. */
+export function remoteTransportRecords(payload: unknown): { records: Uint8Array[]; deflate: boolean } {
+  const found: { path: Uint8Array; bytes: Uint8Array }[] = [];
+  const value = mapBytes(payload, (bytes, member, field) => {
+    const path = `${member}.${field}`;
+    if (found.length || bytes.byteLength === 0 || !ATTACHMENT_NAME.test(member) || !ATTACHMENT_NAME.test(field))
+      return base64Encode(bytes);
+    if (path.length > MAX_ATTACHMENT_PATH_BYTES) return base64Encode(bytes);
+    found.push({ path: utf8.encode(path), bytes });
+    return '';
+  });
+  const text = JSON.stringify(value);
+  if (typeof text !== 'string') fail('payload');
+  const head = utf8.encode(text);
+  const attached = found[0];
+  let bytes = head;
+  if (attached) {
+    if (head.byteLength + base64Length(attached.bytes.byteLength) > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES)
+      fail('message size');
+    const { path } = attached;
+    bytes = new Uint8Array(2 + path.byteLength + 4 + head.byteLength + attached.bytes.byteLength);
+    bytes[0] = REMOTE_TRANSPORT_ATTACHED_TAG;
+    bytes[1] = path.byteLength;
+    bytes.set(path, 2);
+    new DataView(bytes.buffer).setUint32(2 + path.byteLength, head.byteLength, false);
+    bytes.set(head, 6 + path.byteLength);
+    bytes.set(attached.bytes, 6 + path.byteLength + head.byteLength);
+  }
+  const deflate = !attached;
+  if (bytes.byteLength <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) return { records: [bytes], deflate };
+  if (bytes.byteLength > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES) fail('message size');
+  const count = Math.ceil(bytes.byteLength / REMOTE_TRANSPORT_PART_BYTES);
+  const parts: Uint8Array[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const data = bytes.subarray(index * REMOTE_TRANSPORT_PART_BYTES, (index + 1) * REMOTE_TRANSPORT_PART_BYTES);
+    const part = new Uint8Array(PART_HEADER_BYTES + data.byteLength);
+    const view = new DataView(part.buffer);
+    part[0] = REMOTE_TRANSPORT_PART_TAG;
+    view.setUint32(1, index, false);
+    view.setUint32(5, count, false);
+    part.set(data, PART_HEADER_BYTES);
+    parts.push(part);
+  }
+  return { records: parts, deflate };
+}
+
+/** A whole message of a binary-record session, from its bytes: its JSON, or for
+ *  an attached message its head with the field holding the bytes as a
+ *  Uint8Array (a view of `message`). Throws for an attached message that is not
+ *  one: a header cut short, a path that is not `member.field`, a head that is
+ *  not UTF-8 JSON whose member holds the field as the empty string, no bytes, or
+ *  a text it stands for over REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES. */
+export function readRemoteTransportMessage(message: Uint8Array): unknown {
+  if (message[0] !== REMOTE_TRANSPORT_ATTACHED_TAG) return JSON.parse(textDecoder.decode(message)) as unknown;
+  const pathEnd = 2 + (message[1] ?? 0);
+  if (pathEnd - 2 > MAX_ATTACHMENT_PATH_BYTES || message.byteLength < pathEnd + 4) fail('attachment');
+  const [member, field, ...rest] = strictText(message.subarray(2, pathEnd)).split('.');
+  if (
+    member === undefined ||
+    field === undefined ||
+    rest.length ||
+    !ATTACHMENT_NAME.test(member) ||
+    !ATTACHMENT_NAME.test(field)
+  )
+    fail('attachment');
+  const headLength = new DataView(message.buffer, message.byteOffset, message.byteLength).getUint32(pathEnd, false);
+  const headEnd = pathEnd + 4 + headLength;
+  if (headEnd >= message.byteLength) fail('attachment');
+  let value: unknown;
+  try {
+    value = JSON.parse(strictText(message.subarray(pathEnd + 4, headEnd)));
+  } catch {
+    fail('attachment');
+  }
+  const inner = isFields(value) && Object.hasOwn(value, member) ? value[member] : undefined;
+  if (!isFields(inner) || !Object.hasOwn(inner, field) || inner[field] !== '') fail('attachment');
+  const bytes = message.subarray(headEnd);
+  if (headLength + base64Length(bytes.byteLength) > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES)
+    fail('message size');
+  inner[field] = bytes;
+  return value;
+}
+
+const textDecoder = new TextDecoder();
+
+function strictText(bytes: Uint8Array): string {
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return fail('attachment');
+  }
+}
+
+/** A binary media record's stream id and frame; null for a record that is not
+ *  one. Throws for a media record cut short or whose id is not a media id. */
+export function readRemoteTransportMediaRecord(plaintext: Uint8Array): { id: string; frame: Uint8Array } | null {
+  if (plaintext[0] !== REMOTE_TRANSPORT_MEDIA_TAG) return null;
+  if (plaintext.byteLength < 2) fail('media record');
+  const end = 2 + (plaintext[1] ?? 0);
+  if (plaintext.byteLength < end) fail('media record');
+  const id = token(new TextDecoder().decode(plaintext.subarray(2, end)), 'media id');
+  return { id, frame: plaintext.slice(end) };
+}
+
+/** Reassembles the parts of large messages on a binary-record session, with
+ *  the same pool, size, order and idle rules as the fragment assembler. A
+ *  one-record message never reaches it: it may arrive between parts. */
+export class RemoteTransportPartAssembler {
+  private partial: { count: number; next: number; parts: Uint8Array[]; bytes: number; at: number } | null = null;
+  private reserved = 0;
+
+  constructor(private readonly pool: RemoteTransportAssemblyPool = remoteTransportAssemblyPool) {}
+
+  /** One opened part; `complete` carries the message's bytes (`readRemoteTransportMessage`). */
+  accept(
+    plaintext: Uint8Array,
+    now: number
+  ): { state: 'complete'; bytes: Uint8Array } | { state: 'partial' } | { state: 'wait' } {
+    if (plaintext.byteLength < PART_HEADER_BYTES || plaintext[0] !== REMOTE_TRANSPORT_PART_TAG) fail('part header');
+    const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
+    const index = view.getUint32(1, false);
+    const count = view.getUint32(5, false);
+    if (count < 2 || count > REMOTE_TRANSPORT_MAX_PARTS) fail('part count');
+    let partial = this.partial;
+    if (!partial) {
+      if (index !== 0) fail('fragment order');
+      const declared = count * REMOTE_TRANSPORT_PART_BYTES;
+      if (!this.pool.tryReserve(declared)) return { state: 'wait' };
+      this.reserved = declared;
+      partial = { count, next: 0, parts: [], bytes: 0, at: now };
+    }
+    try {
+      if (partial.count !== count || index !== partial.next) fail('fragment order');
+      const data = plaintext.subarray(PART_HEADER_BYTES);
+      const last = partial.next === count - 1;
+      // A last part longer than the others would outgrow the reservation its count made.
+      if (
+        last
+          ? data.byteLength < 1 || data.byteLength > REMOTE_TRANSPORT_PART_BYTES
+          : data.byteLength !== REMOTE_TRANSPORT_PART_BYTES
+      )
+        fail('fragment length');
+      partial.parts.push(data);
+      partial.bytes += data.byteLength;
+      partial.next += 1;
+      partial.at = now;
+      this.partial = partial;
+      if (!last) return { state: 'partial' };
+      this.partial = null;
+      if (partial.bytes <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) fail('fragmented message size');
+      if (partial.bytes > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES) fail('message size');
+      const whole = new Uint8Array(partial.bytes);
+      let offset = 0;
+      for (const part of partial.parts) {
+        whole.set(part, offset);
+        offset += part.byteLength;
+      }
+      this.free();
+      return { state: 'complete', bytes: whole };
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  /** A large message is assembling but got no part for
+   *  REMOTE_TRANSPORT_ASSEMBLY_IDLE_MS: end the session. */
+  stalled(now: number): boolean {
+    return this.partial !== null && now - this.partial.at >= REMOTE_TRANSPORT_ASSEMBLY_IDLE_MS;
+  }
+
+  /** The session's carrier came back after a time no part could arrive in: the partial message's idle wait starts again. */
+  restartIdle(now: number): void {
+    if (this.partial !== null) this.partial.at = now;
+  }
+
+  close(): void {
+    this.partial = null;
+    this.free();
+  }
+
+  private free(): void {
+    this.pool.release(this.reserved);
+    this.reserved = 0;
   }
 }
 
@@ -1065,8 +1333,9 @@ export class RemoteTransportSender {
    *  size is reserved (the size is known only after sealing). A bulk record
    *  (`stream`) is admitted only while the carrier queue is at or below the
    *  low-water mark, the bulk share has room and its stream has credit, so
-   *  media can never starve RPC and state records. Droppable payloads that
-   *  find it closed are coalesced or dropped BEFORE sealing, never after. */
+   *  media can never starve RPC and state records.
+   *  Droppable payloads that find it closed are coalesced or dropped BEFORE
+   *  sealing, never after. */
   canAdmit(admission: RemoteTransportAdmission = {}): boolean {
     const size =
       admission.stream === undefined ? REMOTE_TRANSPORT_MAX_RECORD_BYTES : REMOTE_TRANSPORT_MEDIA_RECORD_MAX_BYTES;
@@ -1293,6 +1562,13 @@ export class RemoteTransportSender {
     return (
       this.retained.size > 0 && this.progressAt !== null && now - this.progressAt >= REMOTE_TRANSPORT_RECORD_EXPIRY_MS
     );
+  }
+
+  /** The session's relay carrier came back after a time no ack could arrive in: expiry and probing count from now. */
+  restartProgress(now: number): void {
+    this.progressAt = this.retained.size > 0 ? now : null;
+    this.ptoCount = 0;
+    this.ptoArmedAt = now;
   }
 
   stats(): RemoteTransportSenderStats {

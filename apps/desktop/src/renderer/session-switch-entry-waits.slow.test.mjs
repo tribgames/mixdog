@@ -92,11 +92,20 @@ for (const [how, late] of [
       window.rig.core.holdParses();
     });
     if (late) await p.run(() => window.rig.core.hold());
-    await p.run(() => window.rig.ws.open(window.rig.ws.session('B')));
+    await p.run(() => {
+      window.switchedAt = performance.now();
+      window.rig.ws.open(window.rig.ws.session('B'));
+    });
     if (late) {
-      await wait(p, 300);
-      const held = await view(p);
-      assert.ok(held.session === 'A' && held.shown !== null, `the pane keeps A while B is read (${describe(held)})`);
+      // Read 300 ms into the switch by the page's own clock: the spinner's delay has not passed.
+      const { view: held, at } = await p.run(async () => {
+        while (performance.now() - window.switchedAt < 300) await new Promise((resolve) => setTimeout(resolve, 10));
+        return { view: window.rig.view()[0], at: Math.round(performance.now() - window.switchedAt) };
+      });
+      assert.ok(
+        held.session === 'A' && held.shown !== null,
+        `the pane keeps A while B is read (${describe(held)}, ${at} ms into the switch)`
+      );
       await wait(p, 300);
       const covered = await view(p);
       assert.ok(covered.session !== 'A', `past the delay the pane leaves A (${describe(covered)})`);

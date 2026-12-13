@@ -25,6 +25,13 @@ const MODEL = {
   defaultModelParameters: {},
   savedModelParameters: {},
 };
+/** A model that offers Persistent reasoning past its levels. */
+const PERSISTENT_MODEL = {
+  ...MODEL,
+  model: 'gpt-rail-persistent',
+  display: 'Rail persistent model',
+  effortOptions: [...MODEL.effortOptions, { value: 'persistent', label: 'Persistent' }],
+};
 const PROJECTS = [
   { path: 'C:/work/app', name: 'app' },
   { path: 'C:/work/other', name: 'other' },
@@ -58,7 +65,7 @@ async function setup(t) {
   const noop = () => {};
   window.mixdogDesktop = {
     rendererDiagnostic: noop,
-    listProviderModels: async () => [MODEL],
+    listProviderModels: async () => [MODEL, PERSISTENT_MODEL],
     sessionStreamPosition: async () => ({ epoch: 'unfed', seq: 1, order: 1 }),
     invokeCapability: async (request) => {
       if (request.capability === 'getProviderSetup') return { value: { api: [{ id: 'openai', authenticated: true }] } };
@@ -483,6 +490,134 @@ test("a New Task's panel rows follow each pick: project, branch, model, workflow
   assert.match(modelText(), /Low/);
   assert.doesNotMatch(modelText(), /High/);
   await act(async () => view.root.render(null));
+});
+
+/** Types `text` into the composer of `composer` (its form) and sends it. */
+async function runCommand(view, composer, text) {
+  const input = composer.querySelector('textarea');
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(input, text);
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+  await view.settle();
+}
+
+test('/persistent in a composer whose panel holds the model picker: it turns Persistent on and off', async (t) => {
+  const view = await setup(t);
+  await import('./SessionRail.tsx');
+  const selection = { kind: 'new', draftId: 'd-persistent' };
+  function DraftPane() {
+    const [model, setModel] = useState({ provider: MODEL.provider, model: PERSISTENT_MODEL.model, effort: 'low' });
+    return React.createElement(
+      'div',
+      { 'data-leaf': 'persistent' },
+      view.card('persistent', selection),
+      view.conversation(selection, 'persistent', { draftModelSelection: model, onDraftModelSelection: setModel })
+    );
+  }
+  await act(async () => view.root.render(React.createElement(DraftPane)));
+  await view.settle();
+  const { document } = view;
+  const composer = document.querySelector('[data-leaf="persistent"] form');
+  assert.equal(controls(composer).modelControls, false, 'the composer is bare: the panel holds the picker');
+  const panelModel = () => document.querySelector('.session-rail-body .session-rail-model');
+  assert.match(panelModel().textContent, /Low/);
+  await runCommand(view, composer, '/persistent');
+  assert.ok(panelModel().querySelector('.persistent-label'), "the panel's picker names Persistent");
+  await runCommand(view, composer, '/persistent');
+  assert.equal(panelModel().querySelector('.persistent-label'), null);
+  assert.match(panelModel().textContent, /High/, 'off lands on the model default level');
+  await act(async () => view.root.render(null));
+});
+
+/** A session pane whose panel holds the picker, on `model` at `effort`; `setEffort` lists the efforts the session was
+ *  asked for, each call held until the test releases it. */
+async function sessionPane(t, { model, effort, served }) {
+  const view = await setup(t);
+  await import('./SessionRail.tsx');
+  window.mixdogDesktop.listProviderModels = async () => served();
+  const asked = [];
+  const held = [];
+  const invoke = window.mixdogDesktop.invokeCapability;
+  window.mixdogDesktop.invokeCapability = async (request) => {
+    if (request.capability !== 'setEffort') return invoke(request);
+    asked.push(request.args[0]);
+    await new Promise((resolve) => held.push(resolve));
+    return { value: request.args[0] };
+  };
+  const selection = { kind: 'session', id: `s-${model.model}` };
+  const snapshot = { sessionId: selection.id, provider: model.provider, model: model.model, effort };
+  await act(async () =>
+    view.root.render(
+      React.createElement(
+        'div',
+        { 'data-leaf': 'pane' },
+        view.card('pane', selection),
+        view.conversation(selection, 'pane', { snapshot, routeSnapshot: snapshot })
+      )
+    )
+  );
+  await view.settle();
+  const composer = view.document.querySelector('[data-leaf="pane"] form');
+  assert.equal(controls(composer).modelControls, false, 'the panel holds the picker');
+  const panelModel = () => view.document.querySelector('.session-rail-body .session-rail-model');
+  const release = () =>
+    act(async () => {
+      for (const resolve of held.splice(0)) resolve();
+      for (let tick = 0; tick < 5; tick += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  return { view, composer, panelModel, asked, release };
+}
+
+test('/persistent follows the catalog a picker refreshed: opening the panel picker updates what the command offers', async (t) => {
+  const levels = { ...PERSISTENT_MODEL, model: 'gpt-rail-refresh', effortOptions: MODEL.effortOptions };
+  let rows = [levels];
+  const pane = await sessionPane(t, { model: levels, effort: 'high', served: () => rows });
+  await runCommand(pane.view, pane.composer, '/persistent');
+  assert.deepEqual(pane.asked, [], 'the model does not offer Persistent yet');
+  // The daemon now lists Persistent for the model; opening the panel's picker asks it again.
+  rows = [{ ...levels, effortOptions: PERSISTENT_MODEL.effortOptions }];
+  const { requestOpenModelPicker } = await import('./model-picker-event.ts');
+  await act(async () => requestOpenModelPicker());
+  await pane.view.settle();
+  await act(async () =>
+    pane.view.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  );
+  await runCommand(pane.view, pane.composer, '/persistent');
+  assert.deepEqual(pane.asked, ['persistent'], 'the command sees what the refreshed picker offers');
+  await pane.release();
+  await act(async () => pane.view.root.render(null));
+});
+
+test('/persistent right after a pick still on its way acts on the pick: picked on, the command turns it off', async (t) => {
+  const pane = await sessionPane(t, {
+    model: { ...PERSISTENT_MODEL, model: 'gpt-rail-pending' },
+    effort: 'high',
+    served: () => [{ ...PERSISTENT_MODEL, model: 'gpt-rail-pending' }],
+  });
+  const { document } = pane.view;
+  // Pick Persistent in the panel; the session has not answered yet.
+  await act(async () => document.querySelector('.session-rail-body .session-rail-model button').click());
+  const effortRow = [...document.querySelectorAll('.route-sheet-row')].find((row) =>
+    row.textContent.includes('Reasoning effort')
+  );
+  await act(async () => effortRow.click());
+  await act(async () => document.querySelector('[data-effort-option="persistent"]').click());
+  await pane.view.settle();
+  assert.deepEqual(pane.asked, ['persistent']);
+  assert.ok(pane.panelModel().querySelector('.persistent-label'), 'the picker previews the pick');
+  await runCommand(pane.view, pane.composer, '/persistent');
+  assert.deepEqual(pane.asked, ['persistent', 'high'], 'the command turns off what the picker shows on');
+  assert.equal(pane.panelModel().querySelector('.persistent-label'), null, 'and the picker shows its change at once');
+  assert.match(pane.panelModel().textContent, /High/);
+  await pane.release();
+  assert.match(pane.panelModel().textContent, /High/, 'the pick answering late does not bring it back');
+  await act(async () => pane.view.root.render(null));
 });
 
 test("a session's panel rows follow its route: effort, workflow and delegation, each with the model unchanged", async (t) => {

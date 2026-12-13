@@ -14,12 +14,13 @@ import {
   UI_SCALE_RANGE,
 } from '../appearance/font-settings';
 import type { ThemeProblem } from '../appearance/theme-file';
+import { BUILTIN_THEME_ID, isPresetThemeId, THEME_PRESETS, type ThemeEntry } from '../appearance/theme-presets';
 import {
   activeUserThemeAppearance,
   exportThemeFile,
   getActiveUserThemeId,
   importUserTheme,
-  listUserThemes,
+  listColorThemes,
   removeUserTheme,
   resolvedUserTheme,
   setActiveUserTheme,
@@ -38,7 +39,6 @@ import { ActionButton, CompactSwitch, Group, SelectRow } from './capability-cont
 import './skin-panel.css';
 import './appearance-panel.css';
 
-const BUILTIN = 'builtin';
 /** Code sample under the font rows: ligature pairs and look-alike glyphs. */
 const CODE_SAMPLE = 'const ok = (a) => a !== 0 && a <= 10; // 0O il1|';
 
@@ -73,9 +73,17 @@ function themeProblemText(problem: ThemeProblem): string {
 }
 
 function useThemeState() {
-  const read = () => [getActiveUserThemeId() ?? '', ...listUserThemes().map((entry) => entry.id)].join('|');
+  const read = () => [getActiveUserThemeId() ?? '', ...listColorThemes().map((entry) => entry.id)].join('|');
   useSyncExternalStore(subscribeUserTheme, read, read);
-  return { active: getActiveUserThemeId(), themes: listUserThemes(), report: userThemeReport() };
+  return { active: getActiveUserThemeId(), themes: listColorThemes(), report: userThemeReport() };
+}
+
+const sameName = (name: string) => name.trim().toLocaleLowerCase();
+
+/** An import named like a shipped theme carries the existing "Custom" tag, so the two read apart, aloud too. */
+function colorThemeLabel(entry: ThemeEntry): string {
+  const shipped = [t('Built-in'), ...THEME_PRESETS.map((preset) => preset.name)].map(sameName);
+  return entry.preset || !shipped.includes(sameName(entry.name)) ? entry.name : `${entry.name} · ${t('Custom')}`;
 }
 
 function useFonts(): FontSettings {
@@ -141,14 +149,14 @@ export function ThemeFilesGroup() {
     >
       <SelectRow
         title={t('Color theme')}
-        value={active ?? BUILTIN}
+        value={active ?? BUILTIN_THEME_ID}
         options={[
-          { value: BUILTIN, label: t('Built-in') },
-          ...themes.map((entry) => ({ value: entry.id, label: entry.name })),
+          { value: BUILTIN_THEME_ID, label: t('Built-in') },
+          ...themes.map((entry) => ({ value: entry.id, label: colorThemeLabel(entry) })),
         ]}
         onChange={(value) => {
           setError('');
-          setActiveUserTheme(value === BUILTIN ? null : value);
+          setActiveUserTheme(value === BUILTIN_THEME_ID ? null : value);
         }}
       />
       <SkinRow
@@ -158,7 +166,7 @@ export function ThemeFilesGroup() {
         <div className="appearance-actions">
           <ActionButton onClick={() => fileInput.current?.click()}>{t('Import theme file')}</ActionButton>
           <ActionButton onClick={exportFile}>{t('Export theme file')}</ActionButton>
-          {active && (
+          {active && !isPresetThemeId(active) && (
             <ActionButton danger onClick={() => removeUserTheme(active)}>
               {t('Remove theme')}
             </ActionButton>

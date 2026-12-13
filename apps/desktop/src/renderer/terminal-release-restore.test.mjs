@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const xtermState = {
   terminals: [],
@@ -1429,6 +1430,7 @@ test('mounting a prewarmed pane during a pending relink does not duplicate repla
             subscription: { mode: 'replay', epoch: 'e1', startSeq: 1 },
           });
           emitDelta(terminalId, 'missed-during-outage\r\n', 'e1', 1);
+          await waitFor(() => term.writes.join('').includes('missed-during-outage'));
           await flush();
           assert.equal(
             term.writes.join(''),
@@ -1444,6 +1446,7 @@ test('mounting a prewarmed pane during a pending relink does not duplicate repla
             terminal: { core: 'run-1', incarnation: 1 },
             subscription: { mode: 'snapshot', epoch: 'e2', startSeq: 2 },
           });
+          await waitFor(() => term.writes.join('').includes('after-snap'));
           await flush();
           assert.equal(
             term.writes.join(''),

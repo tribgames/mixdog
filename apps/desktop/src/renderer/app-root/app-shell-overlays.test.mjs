@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import React, { act, useState } from 'react';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { createExtensionsPane, createSkillsPane, settingsViewModule } from '../app-shell-components';
+import { utilityDockModule } from '../app-snapshot-views';
 import { _resetBootWarmupForTest } from '../boot-warmup';
-import { projectAddDialogModule } from '../first-screen-deferred';
+import { _setChunkFilesForTest } from '../chunk-prefetch';
+import { projectAddDialogModule, starterGuideModule } from '../first-screen-deferred';
 import { studioViewModule } from '../studio-loader';
 import { useAppWorkspaceWarmup } from '../use-app-boot';
+import { loadedSidebarUsageModule } from '../use-usage-rail-pin';
+import { waitFor } from '../test-support/wait-for.mjs';
 import { useAppFrameBootEffects } from './app-frame-boot-effects';
 import { AppSidebarDrawer } from './AppSidebarDrawer.tsx';
 import { AppShellOverlays } from './AppShellOverlays.tsx';
@@ -192,14 +196,8 @@ function SettingsShell() {
     (id) => setMountedSidebarPanels((mounted) => new Set([...mounted, id])),
     []
   );
-  useAppFrameBootEffects(true, noop);
-  useAppWorkspaceWarmup({
-    ready: true,
-    workspace: emptyWorkspace,
-    sessions: noSessions,
-    mountSidebarPanel,
-    trackSidebarPanelModule: noop,
-  });
+  useAppFrameBootEffects(true);
+  useAppWorkspaceWarmup({ ready: true, workspace: emptyWorkspace, sessions: noSessions });
   const openSettings = () => setSettingsOpen(true);
   const renderWorkbenchSideView = (_side, id, active) => {
     if (!active && !mountedSidebarPanels.has(id)) return null;
@@ -214,7 +212,10 @@ function SettingsShell() {
     React.createElement(AppSidebarDrawer, {
       ...drawerProps,
       activeSideViews: { left: activeView, right: null },
-      selectWorkbenchSideView: (id) => setActiveView(id),
+      selectWorkbenchSideView: (id) => {
+        if (id !== 'sessions') mountSidebarPanel(id);
+        setActiveView(id);
+      },
       mountedSidebarPanels,
       renderWorkbenchSideView,
       settingsOpen,
@@ -225,7 +226,36 @@ function SettingsShell() {
   );
 }
 
-test('desktop Settings and hidden rail panes wait for a request and stay mounted for warm reopen', {
+test('a starter guide closed for good loads no guide chunk at launch', async (t) => {
+  const { window, root } = mountShell(t, true);
+  window.localStorage.setItem('mixdog.desktop.starter-guide.v1', JSON.stringify({ closed: true, welcomed: true }));
+  window.mixdogDesktop = {
+    readActivityRailPins: async () => null,
+    subscribeActivityRailPins: () => noop,
+    readCapabilities: async (requests) => requests.map(() => ({ ok: true, value: null })),
+  };
+  const guideLoads = t.mock.method(starterGuideModule, 'load');
+  await act(async () =>
+    root.render(
+      React.createElement(AppSidebarDrawer, {
+        ...drawerProps,
+        activeSideViews: { left: 'sessions', right: null },
+        selectWorkbenchSideView: noop,
+        mountedSidebarPanels: new Set(),
+        renderWorkbenchSideView: () => null,
+        settingsOpen: false,
+        setSettingsOpen: noop,
+        openSettings: noop,
+      })
+    )
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(guideLoads.mock.callCount(), 0);
+  assert.equal(starterGuideModule.peek(), null);
+  await act(async () => root.unmount());
+});
+
+test('desktop Settings and rail panes wait for a request, the rail panes downloaded only, and stay mounted for warm reopen', {
   timeout: 10_000,
 }, async (t) => {
   const { window, document, root } = mountShell(t, true);
@@ -240,6 +270,16 @@ test('desktop Settings and hidden rail panes wait for a request and stay mounted
     subscribeActivityRailPins: () => noop,
     readCapabilities: reads,
   };
+  const panelLoads = [];
+  window.__mixdogSidebarPanelLoader = (panel) => panelLoads.push(panel);
+  const built = Object.fromEntries(
+    ['utility-dock', 'usage-flyout', 'sidebar:extensions', 'sidebar:skills'].map((name) => [
+      name,
+      [`assets/${name.replace(':', '-')}.js`],
+    ])
+  );
+  _setChunkFilesForTest(built);
+  t.after(() => _setChunkFilesForTest({}));
   const loads = t.mock.method(settingsViewModule, 'load');
   const idle = [];
   let wake;
@@ -251,22 +291,42 @@ test('desktop Settings and hidden rail panes wait for a request and stay mounted
   };
   _resetBootWarmupForTest({ requestIdleCallback: enqueue, setTimeout: enqueue, clearTimeout: noop });
   t.after(() => _resetBootWarmupForTest());
+  // jsdom fetches no preload: each lands as soon as it is requested.
+  const landPreloads = () => {
+    for (const link of document.querySelectorAll('link[rel="modulepreload"]:not([data-landed])')) {
+      link.dataset.landed = '';
+      link.dispatchEvent(new window.Event('load'));
+    }
+  };
 
   await act(async () => root.render(React.createElement(SettingsShell)));
   await act(async () => {
     while (!window.__mixdogBootWarmupDrained) {
+      landPreloads();
       if (!idle.length) {
         await new Promise((resolve) => {
           wake = resolve;
+          setTimeout(resolve, 5);
         });
+        continue;
       }
       idle.shift()();
     }
   });
-  const extensionPane = document.querySelector('.extensions-pane:not(.skills-pane)');
-  const skillsPane = document.querySelector('.skills-pane');
-  assert.equal(extensionPane?.dataset.surfaceActive, 'false', 'workspace warmup mounted hidden Extensions');
-  assert.equal(skillsPane?.dataset.surfaceActive, 'false', 'workspace warmup mounted hidden Skills');
+  const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) => link.getAttribute('href'));
+  assert.deepEqual(
+    preloaded.sort(),
+    Object.values(built)
+      .flat()
+      .map((file) => `./${file}`)
+      .sort(),
+    'the dock, the usage flyout and the rail pages are downloaded at idle'
+  );
+  assert.deepEqual(panelLoads, [], 'no rail page is evaluated before its first open');
+  assert.equal(utilityDockModule.peek(), null, 'the utility dock is not evaluated before its first open');
+  assert.equal(loadedSidebarUsageModule(), null, 'the usage flyout is not evaluated before its first open');
+  assert.equal(document.querySelector('.extensions-pane'), null, 'no hidden Extensions page is mounted');
+  assert.equal(document.querySelector('.skills-pane'), null, 'no hidden Skills page is mounted');
   assert.equal(studioViewModule.peek(), null, 'an unopened Studio tab stays cold after desktop idle');
   assert.equal(projectAddDialogModule.peek(), null, 'an unopened Add Project dialog stays cold after desktop idle');
   const dialog = () => document.querySelector('.mixdog-settings-layer:has(.mixdog-settings-v2)');
@@ -277,15 +337,18 @@ test('desktop Settings and hidden rail panes wait for a request and stay mounted
   assert.equal(dialog(), null);
 
   const railButton = (id) => document.querySelector(`.activity-rail-navigation button[data-side-view="${id}"]`);
-  for (const [id, pane] of [
-    ['extensions', extensionPane],
-    ['skills', skillsPane],
+  for (const [id, selector] of [
+    ['extensions', '.extensions-pane:not(.skills-pane)'],
+    ['skills', '.skills-pane'],
   ]) {
     const button = railButton(id);
     const beforeOpen = compactionReads();
     await act(async () => button.click());
+    await waitFor(() => document.querySelector(selector));
+    const pane = document.querySelector(selector);
     assert.equal(pane.dataset.surfaceActive, 'true');
-    assert.ok(compactionReads() > beforeOpen, `${id} reads on activation`);
+    assert.deepEqual(panelLoads.at(-1), id, `${id} is evaluated on its first open`);
+    await waitFor(() => compactionReads() > beforeOpen);
     const beforeClose = compactionReads();
     await act(async () => railButton('sessions').click());
     assert.equal(pane.dataset.surfaceActive, 'false');

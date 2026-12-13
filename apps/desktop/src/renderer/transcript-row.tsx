@@ -32,6 +32,7 @@ import {
   holdFadesWhileSelected,
   type StreamFadeTimeline,
   streamFadeTimeline,
+  watchStreamFadeTimeline,
 } from './markdown-stream-fade';
 import {
   canSyncParseMarkdown,
@@ -45,7 +46,7 @@ import {
 import { CopyControl } from './transcript-primitives';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
-import { loopWaitingOf, useTurnLoopEnd } from './turn-loop';
+import { loopWaitingOf, replyEndedAt, useTurnLoopEnd } from './turn-loop';
 import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -94,11 +95,12 @@ export function SentPasteBlock({ text }: { text?: string }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const keepReadingPoint = useKeepReadingPoint();
+  const control = useRef<HTMLButtonElement>(null);
   const full = text ?? '';
   const lines = full.split('\n');
   const long = lines.length > SENT_PASTE_PREVIEW_LINES;
   const collapsed = long && !expanded;
-  const toggle = (control: Element) => keepReadingPoint(control, () => setExpanded((value) => !value));
+  const toggle = (point: Element) => keepReadingPoint(point, () => setExpanded((value) => !value));
   return (
     <>
       <p id={id} className={collapsed ? 'message-pasted-text message-pasted-text-collapsed' : 'message-pasted-text'}>
@@ -106,6 +108,7 @@ export function SentPasteBlock({ text }: { text?: string }) {
       </p>
       {long && (
         <button
+          ref={control}
           type="button"
           className="message-pasted-toggle"
           aria-expanded={expanded}
@@ -116,10 +119,11 @@ export function SentPasteBlock({ text }: { text?: string }) {
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       )}
+      {/* The hint goes as the paste opens: the toggle, which stays, holds the reader's place. */}
       <FoldedFindHint
         folded={collapsed}
         text={() => lines.slice(SENT_PASTE_PREVIEW_LINES).join('\n')}
-        onOpen={(control) => toggle(control)}
+        onOpen={() => control.current && toggle(control.current)}
       />
     </>
   );
@@ -130,21 +134,25 @@ function useStreamFade(
   text: string,
   streaming: boolean,
   revision: number,
+  resumed: boolean,
   row: RefObject<HTMLElement | null>
 ): { timeline: StreamFadeTimeline | null; live: boolean } {
-  // A first text past REVEAL_JOIN_CHARS showed at once: it opens unfaded.
-  const joinedText = text.length > REVEAL_JOIN_CHARS ? text : undefined;
+  // A first text past REVEAL_JOIN_CHARS showed at once, and a row mounting again shows what showed before: it opens
+  // unfaded.
+  const joinedText = text.length > REVEAL_JOIN_CHARS || resumed ? text : undefined;
   const timeline = key ? streamFadeTimeline(key, streaming, joinedText) : null;
-  const subscribe = useCallback(
-    (listener: () => void) => (timeline ? timeline.subscribe(listener) : () => {}),
-    [timeline]
-  );
-  const version = useCallback(() => timeline?.version ?? 0, [timeline]);
-  useSyncExternalStore(subscribe, version, version);
   const now = performance.now();
-  const pass = timeline ? timeline.read(text, now, revision, !streaming) : null;
   const live =
     streaming || (timeline ? timeline.held || timeline.owes(text.length) || timeline.visibleUntil(now) > 0 : false);
+  // The row follows the timeline only while it is live: once its fades ended nothing holds it.
+  const followed = live ? timeline : null;
+  const subscribe = useCallback(
+    (listener: () => void) => (followed ? watchStreamFadeTimeline(key, followed, listener) : () => {}),
+    [key, followed]
+  );
+  const version = useCallback(() => followed?.version ?? 0, [followed]);
+  useSyncExternalStore(subscribe, version, version);
+  const pass = timeline ? timeline.read(text, now, revision, !streaming) : null;
   const [fadeTick, fadeEnded] = useState(0);
   const visibleUntil = timeline && !streaming && live ? timeline.visibleUntil(now) : 0;
   useLayoutEffect(() => {
@@ -227,8 +235,7 @@ const visibleItems = new WeakMap<TranscriptItem, boolean>();
 function readsVisible(item: TranscriptItem): boolean {
   if (item.kind === 'tool') {
     // Another session's open shows as a card of the turn that launched its work (`withWorkerOpens`), not where it arrived.
-    const hiddenTool = (entry: TranscriptItem) =>
-      entry.provisional === true || isTranscriptHiddenToolRow(entry) || workerOpenOf(entry) !== null;
+    const hiddenTool = (entry: TranscriptItem) => isTranscriptHiddenToolRow(entry) || workerOpenOf(entry) !== null;
     const members = Array.isArray(item.toolMembers) ? item.toolMembers : [];
     const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(hiddenTool);
     return !hiddenTool(item) && !hiddenAggregate;
@@ -354,9 +361,7 @@ export function TranscriptResponseFooter({
   const text = copyText ?? String(item.text || '');
   // A loop still waiting has not ended.
   const loopWaiting = Boolean(loop && loopWaitingOf(loop, backgroundWork));
-  // When the loop settled, else when the turn ended, else when the reply was written.
-  const endedAt =
-    showTime && !loopWaiting ? stampedAt(loop?.settledAt) || stampedAt(completion.at) || stampedAt(item.at) : 0;
+  const endedAt = showTime && !loopWaiting ? replyEndedAt(item, completion, loop) : 0;
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer
@@ -426,11 +431,9 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
   const assistant = item.kind === 'assistant';
   const rawText = assistant ? String(item.text || '') : '';
   const streamedHere = useRef(false);
-  const lastStreamingText = useRef('');
   const cachedFinal = useRef<{ text: string; root: MarkdownAstRoot } | null>(null);
   if (assistant && item.streaming) {
     streamedHere.current = true;
-    lastStreamingText.current = rawText;
     cachedFinal.current = null;
   }
   const parserLoad = useSyncExternalStore(subscribeSyncMarkdownParser, syncMarkdownParserLoad, syncMarkdownParserLoad);
@@ -444,16 +447,15 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
     else if (cachedFinal.current?.text === rawText) knownFinalRoot = cachedFinal.current.root;
     else knownFinalRoot = readCachedStreamingMarkdownAst(rawText);
   }
-  // Long or math-bearing endings parse off-thread before leaving streaming so
-  // the tail, its fade, and settlement commit together.
+  // Long or math-bearing endings parse off-thread: the row stays live, its whole text revealing from the completion on,
+  // until the parse lands and it settles.
   const waitingForFinalParse =
     ending &&
     parserLoad === 'ready' &&
     Boolean(rawText) &&
     !knownFinalRoot &&
     (rawText.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS || !canSyncParseMarkdown(rawText));
-  const holdPreEndText = waitingForParser || waitingForFinalParse;
-  const revealStreaming = Boolean(item.streaming) || holdPreEndText;
+  const awaitingFinal = waitingForParser || waitingForFinalParse;
   useEffect(() => {
     if (waitingForParser) void preloadSyncMarkdownParser();
   }, [waitingForParser]);
@@ -467,21 +469,25 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
       active = false;
     };
   }, [waitingForFinalParse, rawText]);
+  // The reply's end times the reveal of what still waits (REVEAL_END_MS), whatever its parse takes.
   const revealed = useTranscriptTextReveal({
     key: assistant ? revealKey : '',
-    text: holdPreEndText ? lastStreamingText.current : rawText,
-    streaming: revealStreaming,
+    text: rawText,
+    streaming: Boolean(item.streaming),
     paced,
+    // The live text's source tells a rewrite from growth (protocol-client's `textEpoch`).
+    source: item.textEpoch,
   });
-  const streaming = revealStreaming || revealed.draining;
-  // Once settled, end the streaming-to-settled handoff so later AST cache
-  // reclaim + rerender cannot revert the row to stale `lastStreamingText`.
+  const streaming = Boolean(item.streaming) || awaitingFinal || revealed.draining;
+  // Once settled, end the streaming-to-settled handoff so a later AST cache reclaim and rerender cannot take the row
+  // back to waiting for its parse.
   useLayoutEffect(() => {
     if (!assistant) return;
     if (!streaming) {
       streamedHere.current = false;
-      lastStreamingText.current = '';
       cachedFinal.current = null;
+      // The settled body keeps what it built from it.
+      setResolvedFinal(null);
     } else if (ending && knownFinalRoot) {
       cachedFinal.current = { text: rawText, root: knownFinalRoot };
     }
@@ -503,7 +509,14 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
     };
   }, [visualStreaming, revealKey]);
   const finalRoot = !streaming && knownFinalRoot && revealed.text === rawText ? knownFinalRoot : null;
-  const fade = useStreamFade(assistant && paced ? revealKey : '', revealed.text, streaming, revealed.revision, row);
+  const fade = useStreamFade(
+    assistant && paced ? revealKey : '',
+    revealed.text,
+    streaming,
+    revealed.revision,
+    revealed.resumed,
+    row
+  );
   const live = assistant && fade.live;
   const previousStreaming = useRef(streaming);
   const announceSettled = previousStreaming.current && !streaming;
@@ -626,10 +639,7 @@ export const TranscriptRow = memo(
       rowRef
     );
     const { menuProps, menuElement } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
-    if (item.kind === 'tool') {
-      if (item.provisional === true) return null;
-      return <ToolCard item={item} disclosureScope={disclosureScope} />;
-    }
+    if (item.kind === 'tool') return <ToolCard item={item} disclosureScope={disclosureScope} />;
     if (item.kind === 'statusdone' || item.kind === 'turndone') {
       return <CompletionStatus item={item} backgroundWork={backgroundWork} />;
     }
@@ -739,6 +749,8 @@ export const TranscriptRow = memo(
                 <MarkdownTranscriptItemContext.Provider value={streaming ? '' : String(item.id ?? '')}>
                   <MarkdownResponse
                     text={revealed.text}
+                    rewrites={revealed.rewrites}
+                    publishKey={revealKey}
                     // Ended, its text parses as final even while the row
                     // stays live for a parse to land or a fade to run.
                     streaming={streaming}

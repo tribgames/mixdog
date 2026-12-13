@@ -39,6 +39,7 @@ import { tweakOps } from '../shared/visualize-tweaks';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
 import { loadImage } from './load-image';
+import { pageMediaPause, pageMediaSeek } from './media-resume';
 import { useMobileBack } from './mobile-back';
 import { takeVisualizeElementPin, useVisualizeElementPinPending } from './visualize-elements-store';
 import { openVisualizePageLink } from './visualize-store';
@@ -349,7 +350,7 @@ function queueChoiceThumbnail(
 
 /** Pause a video on `time` (s), waiting briefly for it to get there. */
 async function settleVideo(video: HTMLVideoElement, time: number): Promise<void> {
-  video.pause();
+  pageMediaPause(video);
   if (Math.abs(video.currentTime - time) < 0.05) return;
   await new Promise<void>((resolve) => {
     const done = () => {
@@ -359,7 +360,7 @@ async function settleVideo(video: HTMLVideoElement, time: number): Promise<void>
     };
     const timer = setTimeout(done, SEEK_TIMEOUT_MS);
     video.addEventListener('seeked', done);
-    video.currentTime = time;
+    pageMediaSeek(video, time);
   });
 }
 

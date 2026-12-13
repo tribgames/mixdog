@@ -106,30 +106,38 @@ test('paced: only a bare list or heading marker and a closing fence being typed 
   assert.equal(paced('Use **bo'), 'Use **bo');
 });
 
-test('paced step: cut back to the last space past half a step; never stop on a bare marker', () => {
+test('paced step: the plain cut, character by character; never stop on a bare marker', () => {
   const text = 'alpha beta gamma delta epsilon zeta';
-  // 22 characters on from 0 end on the space after "delta": the step ends
-  // after it.
-  assert.equal(text.slice(0, pacedRevealStep(text, 0, text.length, 22)), 'alpha beta gamma delta ');
-  assert.equal(text.slice(0, pacedRevealStep(text, 0, text.length, 20)), 'alpha beta gamma ', 'back to the space');
-  const long = 'abcdefghijklmnopqrstuvwxyz';
-  assert.equal(pacedRevealStep(long, 0, long.length, 22), 22, 'no space: the plain cut');
-  assert.equal(pacedRevealStep('ab cdefghijklmnopqrstuvwxyz', 0, 27, 22), 22, 'a space before half a step is ignored');
+  assert.equal(text.slice(0, pacedRevealStep(text, 0, text.length, 3)), 'alp', 'mid-word');
+  assert.equal(text.slice(0, pacedRevealStep(text, 3, text.length, 1)), 'alph');
+  assert.equal(pacedRevealStep(text, 30, 32, 5), 32, 'never past the ceiling');
   const list = 'Intro words.\n- first item here';
   assert.equal(
     list.slice(0, pacedRevealStep(list, 0, list.length, 15)),
     'Intro words.\n',
     'stops before the marker line'
   );
-  assert.equal(list.slice(13, pacedRevealStep(list, 13, list.length, 2)), '- first ', 'steps on past the marker');
+  assert.equal(list.slice(13, pacedRevealStep(list, 13, list.length, 1)), '- f', 'steps on past the marker');
 });
 
-test('paced step: a word it would cut whose end has arrived shows whole, so no half of it waits at a line end', () => {
-  const text = 'The photography of centuries';
-  assert.equal(text.slice(0, pacedRevealStep(text, 4, text.length, 6)), 'The photography ', 'on to the end of the word');
-  assert.equal(text.slice(0, pacedRevealStep(text, 19, 22, 2)), 'The photography of ce', 'its end not arrived: cut');
-  const run = `See ${'x'.repeat(40)} next`;
-  assert.equal(pacedRevealStep(run, 4, run.length, 6), 10, 'a run past a word is paced through');
+test('paced step: never ends inside a surrogate pair, and always moves on', () => {
+  const text = 'a😀b';
+  assert.equal(pacedRevealStep(text, 1, text.length, 1), 3, 'the whole emoji');
+  assert.equal(pacedRevealStep(text, 0, text.length, 2), 1, 'back before it');
+});
+
+test('paced step: a fence line shows whole, its backticks never half typed', () => {
+  const text = 'Run:\n\n```sh\nnpm test\n```\n\nDone.';
+  let from = 0;
+  while (from < text.length) {
+    const end = pacedRevealStep(text, from, text.length, 1);
+    assert.ok(end > from, 'progress');
+    const start = text.lastIndexOf('\n', end - 1) + 1;
+    const whole = text.slice(start, text.indexOf('\n', start) === -1 ? text.length : text.indexOf('\n', start));
+    const shown = text.slice(start, end);
+    assert.ok(!shown.startsWith('`') || shown === whole, `half a fence: ${JSON.stringify(text.slice(0, end))}`);
+    from = end;
+  }
 });
 
 test('paced: a streaming table never paints a partial row; prose stays word by word', () => {

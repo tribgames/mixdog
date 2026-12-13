@@ -4,16 +4,11 @@ import type { MarkdownAstRoot } from './markdown-ast';
 export const STREAM_FADE_DURATION_MS = 150;
 /** Text revealed this long after a phrase opened still joins it. */
 const STREAM_FADE_PHRASE_OPEN_MS = 100;
-/** Arrivals faster than this (characters per ms, over windows of at least
- *  STREAM_FADE_SPEED_WINDOW_MS) show unfaded. */
-const STREAM_FADE_FAST_CHARS_PER_MS = 1.6;
-const STREAM_FADE_SPEED_WINDOW_MS = 100;
-/** Arrivals stay unfaded this long after the last fast window. */
-const FAST_HOLD_MS = 400;
 /** read compares this much of the end of the text the last pass showed. */
 const SYNC_TAIL_CHARS = 16;
 /** Wrapper tags are `${STREAM_FADE_TAG}${first offset in base 36}`. */
 const STREAM_FADE_TAG = 'mx-fade-';
+/** Timelines made by renders that never committed are let go past this many. */
 const TIMELINE_LIMIT = 64;
 /** Rendered as-is: wrapping inside typeset math or SVG would break it. */
 const OPAQUE_CLASS = /\bkatex\b/;
@@ -164,8 +159,6 @@ export interface StreamFadePass {
   readonly revision: number;
   /** When the last phrase opened while it may still take text; null: none. */
   readonly openedAt: number | null;
-  readonly fast: boolean;
-  readonly speed: { readonly since: number; readonly length: number; readonly fastAt: number };
 }
 
 /** A stretch of revealed text with how it fades (undefined: unfaded). */
@@ -198,15 +191,13 @@ export class StreamFadeTimeline {
   version = 0;
 
   /** `primed`: the first text, shown at once: it shows unfaded. */
-  constructor(now = performance.now(), primed = '') {
+  constructor(primed = '') {
     this.state = {
       phrases: [],
       length: primed.length,
       tail: primed.slice(-SYNC_TAIL_CHARS),
       revision: 0,
       openedAt: null,
-      fast: false,
-      speed: { since: now, length: primed.length, fastAt: Number.NEGATIVE_INFINITY },
     };
     this.onScreen = primed.length > 0 ? [0, primed.length] : [];
   }
@@ -223,25 +214,15 @@ export class StreamFadeTimeline {
   }
 
   /** The pass of a render that shows `text` at `now` (`ended`: the part
-   *  ended, `text` is all of it). It measures the arrival rate and gives the
-   *  text revealed since the last pass its phrase. A rewrite shows unfaded: a
-   *  `revision` above any seen, else text that shrank or whose last
-   *  SYNC_TAIL_CHARS moved (the rest of the prefix is never rescanned). Ended
-   *  phrases are left out. Nothing recorded changes until commit(). */
+   *  ended, `text` is all of it). It gives the text revealed since the last
+   *  pass its phrase, whatever the rate it came at: the reveal paces it in on
+   *  animation frames, so it never lands in a lump worth leaving unfaded. A
+   *  rewrite shows unfaded: a `revision` above any seen, else text that shrank
+   *  or whose last SYNC_TAIL_CHARS moved (the rest of the prefix is never
+   *  rescanned). Ended phrases are left out. Nothing recorded changes until
+   *  commit(). */
   read(text: string, now: number, revision = 0, ended = false): StreamFadePass {
     const prior = this.state;
-    let { since, length: measured, fastAt } = prior.speed;
-    let { fast } = prior;
-    if (now - since >= STREAM_FADE_SPEED_WINDOW_MS) {
-      const limit = STREAM_FADE_FAST_CHARS_PER_MS * (fast ? 0.75 : 1);
-      const quick = (text.length - measured) / (now - since) > limit;
-      // Two fast windows in a row turn fading off; it stays off while
-      // windows are fast, and FAST_HOLD_MS after the last one.
-      fast = quick ? fast || fastAt === since : fast && now - fastAt < FAST_HOLD_MS;
-      if (quick) fastAt = now;
-      since = now;
-      measured = text.length;
-    }
     let openedAt = prior.openedAt;
     const open = openedAt !== null && now - openedAt < STREAM_FADE_PHRASE_OPEN_MS;
     // A phrase all on screen lives on in its stretches; the open one still
@@ -264,7 +245,7 @@ export class StreamFadeTimeline {
         phrases = [...phrases.slice(0, -1), { ...last, to: text.length }];
       } else if (!/\S/.test(added)) {
         // Only spaces: nothing to fade.
-      } else if (this.durationMs > 0 && (ended || !fast)) {
+      } else if (this.durationMs > 0) {
         phrases = [...phrases, { from: prior.length, to: text.length, ms: this.durationMs }];
         openedAt = now;
       } else {
@@ -277,8 +258,6 @@ export class StreamFadeTimeline {
       tail: text.slice(-SYNC_TAIL_CHARS),
       revision: Math.max(revision, prior.revision),
       openedAt: ended ? null : openedAt,
-      fast,
-      speed: { since, length: measured, fastAt },
     };
     this.pending = pass;
     return pass;
@@ -420,16 +399,15 @@ export class StreamFadeTimeline {
 
 const timelines = new Map<string, StreamFadeTimeline>();
 
-/** The fade timeline of the reply row `key`, found again on later renders and
- *  remounts. A streaming reply (with motion allowed) gets one. A settled reply
- *  keeps it until dropStreamFadeTimeline, once its fades ended. A reply that
- *  never streamed here has none. `primed`: the text a new timeline opens on
- *  when it showed at once; it shows unfaded. */
+/** The fade timeline of the reply row `key`, found again on later renders while a row shows it (watchStreamFadeTimeline).
+ *  A streaming reply (with motion allowed) gets one. A settled reply keeps it until dropStreamFadeTimeline, once its
+ *  fades ended. A reply that never streamed here has none. `primed`: the text a new timeline opens on when it showed
+ *  at once; it shows unfaded. */
 export function streamFadeTimeline(key: string, streaming: boolean, primed?: string): StreamFadeTimeline | null {
   const known = timelines.get(key);
   if (known) return known;
   if (!streaming || reducedMotion()) return null;
-  const created = new StreamFadeTimeline(performance.now(), primed);
+  const created = new StreamFadeTimeline(primed);
   timelines.set(key, created);
   while (timelines.size > TIMELINE_LIMIT) timelines.delete(timelines.keys().next().value as string);
   return created;
@@ -438,6 +416,23 @@ export function streamFadeTimeline(key: string, streaming: boolean, primed?: str
 /** The reply `key` settled: its words show unwrapped from now on. */
 export function dropStreamFadeTimeline(key: string): void {
   timelines.delete(key);
+}
+
+/** Rows showing each timeline (watchStreamFadeTimeline). */
+const watchers = new WeakMap<StreamFadeTimeline, number>();
+
+/** A row showing `timeline` of reply `key` calls `listener` on its changes (subscribe); once no row does, the timeline
+ *  is let go: a row mounting again opens a new one on what showed. Returns the call that stops listening. */
+export function watchStreamFadeTimeline(key: string, timeline: StreamFadeTimeline, listener: () => void): () => void {
+  if (!timelines.has(key)) timelines.set(key, timeline);
+  watchers.set(timeline, (watchers.get(timeline) ?? 0) + 1);
+  const stop = timeline.subscribe(listener);
+  return () => {
+    stop();
+    const rows = (watchers.get(timeline) ?? 1) - 1;
+    watchers.set(timeline, rows);
+    if (rows === 0 && timelines.get(key) === timeline) timelines.delete(key);
+  };
 }
 
 /** Drop the timelines of every reply whose key starts with one of

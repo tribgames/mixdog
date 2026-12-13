@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { SESSION_RAIL_DEFAULT_WIDTH, SESSION_RAIL_MAX_WIDTH, SESSION_RAIL_MIN_WIDTH } from './session-rail-layout.ts';
 import { PANEL_TYPE_ROLES, typeOffTier } from './test-support/panel-type-roles.mjs';

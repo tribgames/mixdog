@@ -28,6 +28,7 @@ const { TranscriptResponseFooter, TranscriptRow } = await import('./transcript-r
 const { CompletionStatus } = await import('./transcript-status.tsx');
 const { TurnLoopContext } = await import('./turn-loop.ts');
 const { MessageUndoProvider } = await import('./message-undo.tsx');
+const { AgentChatRow } = await import('./agent-chat-row.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
 const ROOM = 36;
@@ -48,8 +49,9 @@ const items = {
 /** The phone's conversation column (390px screen, 12px insets). */
 const PHONE_WIDTH = 366;
 
-/** The rows as the app renders them, touch (coarse pointer, phone marker) or not. */
-async function rowsMarkup(phone) {
+/** The rows as the app renders them, touch (coarse pointer, phone marker) or not; `chat`: as a bot chat's bubbles, each
+ *  the last of its run (the time under it). */
+async function rowsMarkup(phone, rows = items, chat = false) {
   window.matchMedia = (query) => ({
     matches: phone && (query === '(pointer: coarse)' || query === '(hover: none)'),
     addEventListener() {},
@@ -70,18 +72,28 @@ async function rowsMarkup(phone) {
       React.createElement(
         MessageUndoProvider,
         { enabled: true, steer, sessionId: `foot-${phone}` },
-        ...Object.entries(items).map(([id, item]) =>
-          React.createElement(
+        ...Object.entries(rows).map(([id, item]) => {
+          const row = React.createElement(TranscriptRow, { item, showTime: !chat });
+          return React.createElement(
             'div',
             // Stacked in flow: the list places its rows absolutely.
             { key: id, className: 'transcript-virtual-row', style: { position: 'relative' } },
             React.createElement(
               'div',
               { className: 'transcript-virtual-row-content', 'data-tag': 'UserMessage', id },
-              React.createElement(TranscriptRow, { item, showTime: true })
+              chat
+                ? React.createElement(
+                    AgentChatRow,
+                    {
+                      place: { side: 'user', speaker: '', first: true, last: true, at: item.at, newDay: false },
+                      member: null,
+                    },
+                    row
+                  )
+                : row
             )
-          )
-        )
+          );
+        })
       )
     )
   );
@@ -185,6 +197,129 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
         `${where}: keyboard focus shows the actions and moves nothing`
       );
     }
+  }
+});
+
+test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a fold cover screen, at rest and tapped, at default and large text', async (t) => {
+  const css = await appStyles();
+  const chatItems = { copyUndo: items.prompt, copyOnly: { kind: 'user', id: 'm2', text: 'Thanks', at: sentAt } };
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  const measure = (id) =>
+    page.evaluate(async (id) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const content = document.getElementById(id);
+      const time = content.querySelector('.mx-chat-time').getBoundingClientRect();
+      const actions = [...content.querySelectorAll('.message-actions')];
+      const first = actions[0].getBoundingClientRect();
+      const last = actions.at(-1).getBoundingClientRect();
+      const centre = (rect) => rect.top + rect.height / 2;
+      return {
+        actions: actions.length,
+        shown: actions.every((action) => getComputedStyle(action).opacity === '1'),
+        // Each action's tap target, width by height.
+        targets: actions.map((action) => {
+          const box = action.getBoundingClientRect();
+          return `${box.width}x${box.height}`;
+        }),
+        oneLine: Math.abs(centre(time) - centre(first)) < 1,
+        // The time ends at least 4px short of the first action's box.
+        clear: first.left - time.right >= 4,
+        onScreen: time.left >= 0 && last.right <= innerWidth,
+      };
+    }, id);
+  // A phone's actions take the touch row tier (07-mobile-chrome.css PHONE CONTROL SPEC: --mx-touch-row, 36dp, "a
+  // secondary action sitting beside content … copy"); a mouse keeps the desktop's 24px icons.
+  const expected = (count, size) => ({
+    actions: count,
+    shown: true,
+    targets: Array(count).fill(`${size}x${size}`),
+    oneLine: true,
+    clear: true,
+    onScreen: true,
+  });
+
+  // The app's narrowest page is 320px (styles.css body); a fold's cover screen can be narrower.
+  const markup = await rowsMarkup(true, chatItems, true);
+  for (const screen of [280, 300, 320, 412]) {
+    await page.setViewport({ width: screen, height: 700, hasTouch: true });
+    for (const scale of ['', '--mx-ui-scale:1.5;--mx-chat-scale:1.3']) {
+      await page.setContent(
+        `<!doctype html><html data-mixdog-theme="dark" data-mixdog-mobile-tabs="true" style="${scale}"><body>
+          <section class="conversation" data-chat-mode="agent" style="width:${screen}px">${markup}</section>
+        </body></html>`
+      );
+      await page.addStyleTag({ content: css });
+      assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'touch emulated');
+      for (const [id, count] of [
+        ['copyUndo', 2],
+        ['copyOnly', 1],
+      ]) {
+        const where = `${screen}px ${scale ? 'large' : 'default'} text, ${id}`;
+        assert.deepEqual(await measure(id), expected(count, 36), `${where}: at rest`);
+        // A tap leaves the row hovered and focused.
+        await page.focus(`#${id} .message-actions`);
+        assert.deepEqual(await measure(id), expected(count, 36), `${where}: tapped`);
+        await page.evaluate(() => document.activeElement.blur());
+      }
+    }
+  }
+
+  // A phone layout whose primary pointer is fine and hovers (a tablet with a mouse: surface-class.ts usesPhoneLayout):
+  // hovered or focused, the time still keeps clear of the phone's actions.
+  await page.setViewport({ width: 412, height: 700 });
+  if (await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)) {
+    await page.setContent(
+      `<!doctype html><html data-mixdog-theme="dark" data-mixdog-mobile-tabs="true"><body>
+        <section class="conversation" data-chat-mode="agent" style="width:412px">${markup}</section>
+      </body></html>`
+    );
+    await page.addStyleTag({ content: css });
+    const room = async (id) => {
+      const { actions, shown, oneLine, clear, onScreen } = await measure(id);
+      return { actions, shown, oneLine, clear, onScreen };
+    };
+    for (const [id, count] of [
+      ['copyUndo', 2],
+      ['copyOnly', 1],
+    ]) {
+      const fits = { actions: count, shown: true, oneLine: true, clear: true, onScreen: true };
+      await page.hover(`#${id} .message-body`);
+      assert.deepEqual(await room(id), fits, `phone layout, fine pointer, ${id}: hovered`);
+      await page.mouse.move(0, 690);
+      await page.focus(`#${id} .message-actions`);
+      assert.deepEqual(await room(id), fits, `phone layout, fine pointer, ${id}: focused`);
+      await page.evaluate(() => document.activeElement.blur());
+    }
+  } else {
+    t.diagnostic('no hover-capable pointer on this runner: the phone layout under a mouse not checked');
+  }
+
+  // A mouse: the actions rest hidden and the time makes room for them on hover.
+  await page.setViewport({ width: 900, height: 700 });
+  if (!(await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches))) {
+    t.diagnostic('no hover-capable pointer on this runner: the desktop hover room not checked');
+    return;
+  }
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark"><body>
+      <section class="conversation" data-chat-mode="agent" style="width:800px">${await rowsMarkup(false, chatItems, true)}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  for (const [id, count] of [
+    ['copyUndo', 2],
+    ['copyOnly', 1],
+  ]) {
+    await page.mouse.move(0, 690);
+    assert.equal((await measure(id)).shown, false, `desktop ${id}: the actions rest hidden`);
+    await page.hover(`#${id} .message-body`);
+    assert.deepEqual(await measure(id), expected(count, 24), `desktop ${id}: hovered`);
   }
 });
 
@@ -424,7 +559,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
   }
   assert.equal(seen.elapsed.color, seen.status.color, 'the waiting clock is muted like the band’s');
   assert.equal(seen.weight, '500', 'the waiting phrase carries the band’s medium weight');
-  assert.equal(seen.body, '15px', 'message text stays 15px');
+  assert.equal(seen.body, '14px', 'message text stays 14px');
   for (const row of ['replyRow', 'waitingRow']) {
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }

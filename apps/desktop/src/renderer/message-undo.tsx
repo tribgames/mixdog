@@ -348,14 +348,20 @@ type ForcedStatus = 'available' | 'reapplied' | 'unavailable';
 const forcedRecords = new Map<string, readonly ForcedFile[]>();
 const forcedStatuses = new Map<string, ForcedStatus>();
 const reappliedHere = new Set<string>();
+/** The operation whose forced files each session's receipt names: a later one supersedes it, and its receipt with it. */
+const forcedOpOf = new Map<string, string>();
+
+function retireForcedOp(opId: string): void {
+  forcedRecords.delete(opId);
+  forcedStatuses.delete(opId);
+  reappliedHere.delete(opId);
+}
 
 function forcedFilesOf(pending: DesktopPendingUndoState | null | undefined): readonly ForcedFile[] {
   if (!pending) return [];
   const kind = pending.receipt?.outcome.kind;
   if (kind !== 'committed' && kind !== 'abandoned') return [];
-  const files = pending.receipt?.forcedFiles ?? [];
-  if (files.length > 0) forcedRecords.set(pending.opId, files);
-  return files;
+  return pending.receipt?.forcedFiles ?? [];
 }
 
 /** A rename's row is listed under its new path, and reverting it also changes what sits at the old one. */
@@ -462,6 +468,38 @@ function markUndoOp(opId: string, patch: UndoOpRecord): void {
   const known = ops.find(([id]) => id === opId)?.[1];
   const next: Array<[string, UndoOpRecord]> = [...ops.filter(([id]) => id !== opId), [opId, { ...known, ...patch }]];
   window.localStorage.setItem(UNDO_OPS_KEY, JSON.stringify(next.slice(-UNDO_OPS_KEPT)));
+}
+
+/** A session was deleted for good: what this device kept of its undo goes (a handed-back prompt with its images, the
+ *  forced files of its last operation, the operations it knows). */
+export function releaseSessionUndo(sessionId: string): void {
+  const state = sessionStates.get(sessionId);
+  const forcedOp = forcedOpOf.get(sessionId);
+  if (forcedOp) retireForcedOp(forcedOp);
+  forcedOpOf.delete(sessionId);
+  const ops = new Set([state?.opId, state?.offer?.opId, forcedOp].filter((id): id is string => Boolean(id)));
+  const stored = undoOps();
+  if (stored.some(([id]) => ops.has(id))) {
+    window.localStorage.setItem(UNDO_OPS_KEY, JSON.stringify(stored.filter(([id]) => !ops.has(id))));
+  }
+  sessionHolds.delete(sessionId);
+  if (!sessionStates.delete(sessionId)) return;
+  for (const listener of [...sessionListeners]) listener();
+}
+
+/** One mark per session with a request out; its release drops the mark. */
+const sessionHolds = new Map<string, object>();
+
+/** For a request about to go out: whether its session is still the one it was sent for when the reply comes (not
+ *  released meanwhile). */
+function holdSession(sessionId: string): () => boolean {
+  let hold = sessionHolds.get(sessionId);
+  if (!hold) {
+    hold = {};
+    sessionHolds.set(sessionId, hold);
+  }
+  const mine = hold;
+  return () => sessionHolds.get(sessionId) === mine;
 }
 
 /** Into an empty composer, else onto the band; it counts as delivered only once the composer took it. */
@@ -584,6 +622,7 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
     if (cps.length === 0) missed.add(normPath);
   }
   const replies = new Map<string, Awaited<ReturnType<typeof invokeTurnChanges>>>();
+  const live = holdSession(sessionId);
   updateSessionUndo(sessionId, { reapplying: true, reapplyError: undefined });
   try {
     for (const { normPath, cps } of entries) {
@@ -592,6 +631,7 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
         let reply = replies.get(checkpointId);
         if (!reply) {
           reply = await invokeTurnChanges('getTurnChanges', [{ checkpointId }], sessionId);
+          if (!live()) return;
           replies.set(checkpointId, reply);
         }
         if (reply.status !== 'ready') {
@@ -616,6 +656,7 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
           [checkpointId, file.path, reply.revision],
           sessionId
         );
+        if (!live()) return;
         replies.set(checkpointId, reply);
         const rowPath = normalizeChangePath(file.path);
         const left = reply.undoResult?.outcomes.some(
@@ -630,15 +671,19 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
       }
     }
   } catch (error) {
+    if (!live()) return;
     const notice = turnChangesRefusal(error, true);
     const line = typeof notice === 'string' ? notice : (notice.summary ?? t('Couldn’t reapply'));
     updateSessionUndo(sessionId, { reapplying: false, reapplyError: line });
     return;
   } finally {
-    // The worktree moved: every Git surface re-reads.
-    window.dispatchEvent(new Event('mixdog:git-changed'));
-    publishReviewInvalidation(sessionId);
+    // The worktree moved: every Git surface re-reads. A released session's reply publishes nothing.
+    if (live()) {
+      window.dispatchEvent(new Event('mixdog:git-changed'));
+      publishReviewInvalidation(sessionId);
+    }
   }
+  if (!live()) return;
   const incomplete = [...expectedByPath.entries()].some(
     ([normPath, cps]) =>
       missed.has(normPath) || cps.length === 0 || cps.some((cp) => !verifiedByPath.get(normPath)?.has(cp))
@@ -650,8 +695,11 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
     });
     return;
   }
-  forcedStatuses.set(opId, 'reapplied');
-  reappliedHere.add(opId);
+  // A superseded operation's records are gone: nothing is kept for it again.
+  if (forcedRecords.has(opId)) {
+    forcedStatuses.set(opId, 'reapplied');
+    reappliedHere.add(opId);
+  }
   updateSessionUndo(sessionId, { reapplying: false });
 }
 
@@ -688,6 +736,7 @@ function settleUndo(sessionId: string, opId: string, result: DesktopUndoResult, 
 async function runUndo(sessionId: string, opId: string, request: DesktopUndoRequest, handlers: UndoHandlers) {
   const undo = window.mixdogDesktop?.undoToPoint;
   if (!undo) return;
+  const live = holdSession(sessionId);
   markUndoOp(opId, { mine: true });
   updateSessionUndo(sessionId, {
     opId,
@@ -701,10 +750,12 @@ async function runUndo(sessionId: string, opId: string, request: DesktopUndoRequ
   try {
     result = await undo(sessionId, request);
   } catch (error) {
+    if (!live()) return;
     const cancelled = undoErrorReason(error) === 'undoCancelled';
     updateSessionUndo(sessionId, { running: false, ...(cancelled ? {} : { failure: undoFailureOf(error) }) });
     return;
   }
+  if (!live()) return;
   updateSessionUndo(sessionId, { running: false });
   settleUndo(sessionId, opId, result, handlers);
 }
@@ -712,14 +763,17 @@ async function runUndo(sessionId: string, opId: string, request: DesktopUndoRequ
 async function abandonUndo(sessionId: string, opId: string, handlers: UndoHandlers) {
   const abandon = window.mixdogDesktop?.abandonUndo;
   if (!abandon) return;
+  const live = holdSession(sessionId);
   updateSessionUndo(sessionId, { abandoning: true, abandonError: undefined });
   let result: DesktopUndoResult;
   try {
     result = await abandon(sessionId, opId);
   } catch (error) {
+    if (!live()) return;
     updateSessionUndo(sessionId, { abandoning: false, abandonError: abandonErrorText(error) });
     return;
   }
+  if (!live()) return;
   settleUndo(sessionId, opId, result, handlers);
   updateSessionUndo(sessionId, { abandoning: false });
 }
@@ -910,11 +964,15 @@ export function MessageUndoProvider({
   // biome-ignore lint/correctness/useExhaustiveDependencies: forcedKey fingerprints forcedFiles so probes rerun only when the receipt's forced files change
   useEffect(() => {
     if (!sessionId || !forcedOpId || !forcedFiles?.length) return;
+    const superseded = forcedOpOf.get(sessionId);
+    if (superseded && superseded !== forcedOpId) retireForcedOp(superseded);
+    forcedOpOf.set(sessionId, forcedOpId);
     forcedRecords.set(forcedOpId, forcedFiles);
     let cancelled = false;
     const probe = () => {
       void probeForcedStatus(sessionId, forcedFiles).then((status) => {
-        if (cancelled || !status || forcedStatuses.get(forcedOpId) === status) return;
+        // A retired operation (superseded, or its session released) keeps no status.
+        if (cancelled || !status || !forcedRecords.has(forcedOpId) || forcedStatuses.get(forcedOpId) === status) return;
         forcedStatuses.set(forcedOpId, status);
         if (status !== 'reapplied') reappliedHere.delete(forcedOpId);
         updateSessionUndo(sessionId, {});

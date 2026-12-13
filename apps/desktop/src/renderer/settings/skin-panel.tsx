@@ -20,6 +20,7 @@ import {
   type SkinId,
   type SkinPlate,
 } from '../desktop-skin';
+import { subscribeUserTheme, userThemeBubble } from '../appearance/user-theme';
 import { t } from '../i18n';
 import { ACCENT_SWATCHES } from '../skin-manifest';
 import { ActionButton, CompactSwitch, Group } from './capability-controls';
@@ -63,6 +64,12 @@ function SkinPreview({
 }) {
   // A previewed skin shows with its own default plate: choosing it would too.
   const plate: SkinPlate = previewing ? defaultSkinPlate(id) : state.plate;
+  const theme = currentSkinTheme();
+  const bubble = useSyncExternalStore(
+    subscribeUserTheme,
+    () => userThemeBubble(theme),
+    () => userThemeBubble(theme)
+  );
   const vars = skinVars(
     id,
     {
@@ -71,14 +78,16 @@ function SkinPreview({
       plate,
       accent: state.accent,
     },
-    currentSkinTheme()
+    theme
   );
+  // No skin: the bubble the transcript shows under the theme, not the active skin's.
+  const style = id === 'none' ? { ...vars, '--mx-user-bubble': bubble } : vars;
   return (
     <div
       className="skin-preview"
       role="img"
       aria-label={t('Skin preview')}
-      style={vars as CSSProperties}
+      style={style as CSSProperties}
       data-photo={state.photo && id !== 'none' ? 'on' : 'off'}
       data-skin-preview={id}
     >

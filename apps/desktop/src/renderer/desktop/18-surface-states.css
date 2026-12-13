@@ -270,6 +270,30 @@
 .mx-empty-state:has(> .progress-spinner-turn) {
   flex-direction: row;
 }
+/* A preview downloading before it shows (preview-download-status.tsx): its
+   line, bar and stop stack as one column under any spinner, so a narrow pane
+   never squeezes the stop beside the line. The bar is the app-update meter. */
+.mx-empty-state:has(> .preview-download-status) {
+  flex-direction: column;
+}
+.preview-download-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 20em;
+}
+.preview-download-status > p {
+  margin: 0;
+}
+.preview-download-status > .app-update-meter {
+  align-self: stretch;
+  margin-top: 0;
+}
+.preview-download-status > button {
+  overflow-wrap: normal;
+}
 /* A cover state lies over the content it stands in for (a browser or screen
    stage), filling its nearest positioned box. */
 .mx-empty-state-cover {

@@ -345,7 +345,12 @@ export function approvalCardModel(approval: Approval) {
     agentLabel,
     /** The external agent offers no single-call option: approval is always lasting. */
     lastingOnly: kind === 'approval' && approval.lastingOnly === true,
-    detail: outbound || office || kind !== 'approval' ? '' : approvalDetail(approval.args, text),
+    // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
+    detail: outbound
+      ? (details.command ?? '').trim()
+      : office || kind !== 'approval'
+        ? ''
+        : approvalDetail(approval.args, text),
     // A secret's site is its title; its target is never repeated under it.
     target: String(outbound?.target || ''),
     account: String(outbound?.account || ''),

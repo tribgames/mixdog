@@ -11,6 +11,12 @@ import {
 } from './session-terminal-tabs.ts';
 import { handleTerminalRunRequest, onTerminalRevealRequested } from './terminal-command-request.ts';
 import { applyTerminalActivity } from './terminal-activity-store.ts';
+import { useSessionCatalog } from './app-session-catalog.ts';
+import {
+  isLatestTerminalRun,
+  releaseSessionTerminalRuns,
+  useSessionTerminalRunsHold,
+} from './terminal-run-status.ts';
 import { PaneDockToggles } from './pane-dock-toggles.tsx';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core.ts';
 import { TerminalPeekLines } from './terminal-peek-line.tsx';
@@ -171,11 +177,35 @@ test('a later run in the same terminal leaves the earlier row finished', () =>
       { ...run('second', 'npm test', reply), at: 2_000 },
     ];
     try {
+      // The core's run notice adopts the terminal's tab on this device.
+      await act(async () => handleTerminalRunRequest({ sessionId: sid, terminalId }));
       await act(async () => root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: sid })));
       await openGroup(dom);
       await act(async () => applyTerminalActivity({ id: terminalId, state: 'running' }));
       const dots = [...dom.window.document.querySelectorAll('.terminal-run-dot')].map((dot) => dot.className);
       assert.deepEqual(dots, ['terminal-run-dot is-finished', 'terminal-run-dot is-running']);
+    } finally {
+      await act(async () => applyTerminalActivity({ id: terminalId, state: null }));
+      await unsubscribe();
+    }
+  }));
+
+test('rows mounted before their terminal tab is adopted record their runs once it is', () =>
+  withPeekDom(async ({ dom, root, sid }) => {
+    const unsubscribe = await subscribeReveal([]);
+    const terminalId = `session-terminal:${sid}:2`;
+    const reply = REPLY(terminalId);
+    const items = [
+      { ...run('late-first', 'npm run build', reply), at: 1_000 },
+      { ...run('late-second', 'npm test', reply), at: 2_000 },
+    ];
+    const dots = () => [...dom.window.document.querySelectorAll('.terminal-run-dot')].map((dot) => dot.className);
+    try {
+      await act(async () => root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: sid })));
+      await openGroup(dom);
+      await act(async () => applyTerminalActivity({ id: terminalId, state: 'running' }));
+      await act(async () => handleTerminalRunRequest({ sessionId: sid, terminalId }));
+      assert.deepEqual(dots(), ['terminal-run-dot is-finished', 'terminal-run-dot is-running']);
     } finally {
       await act(async () => applyTerminalActivity({ id: terminalId, state: null }));
       await unsubscribe();
@@ -227,6 +257,109 @@ test('a draft session has no dock to open, so no card', () =>
       await act(async () => root.render(React.createElement(TerminalPeekLines, { items, sessionId: 'new-task' })));
       assert.equal(peekCard(dom), null);
     } finally {
+      await unsubscribe();
+    }
+  }));
+
+test("a deleted session's rows keep their state while its transcript stays, and its runs go when it leaves", () =>
+  withPeekDom(async ({ dom, root }) => {
+    const unsubscribe = await subscribeReveal([]);
+    const sid = 'sess-deleted-shown';
+    const terminalId = `session-terminal:${sid}`;
+    const reply = REPLY(terminalId);
+    const items = [
+      { ...run('gone-first', 'npm run build', reply), at: 1_000 },
+      { ...run('gone-second', 'npm test', reply), at: 2_000 },
+    ];
+    function Transcript() {
+      useSessionTerminalRunsHold(sid);
+      return React.createElement(ToolActivityGroup, { items, disclosureScope: sid });
+    }
+    const dots = () => [...dom.window.document.querySelectorAll('.terminal-run-dot')].map((dot) => dot.className);
+    try {
+      await act(async () => root.render(React.createElement(Transcript)));
+      await openGroup(dom);
+      await act(async () => applyTerminalActivity({ id: terminalId, state: 'running' }));
+      assert.deepEqual(dots(), ['terminal-run-dot is-finished', 'terminal-run-dot is-running']);
+      await act(async () => releaseSessionTerminalRuns(sid));
+      assert.deepEqual(dots(), ['terminal-run-dot is-finished', 'terminal-run-dot is-running']);
+      assert.equal(isLatestTerminalRun(sid, terminalId, 'gone-first'), false);
+      await act(async () => root.render(null));
+      assert.ok(isLatestTerminalRun(sid, terminalId, 'gone-first'), 'the runs went with the last transcript');
+    } finally {
+      await act(async () => applyTerminalActivity({ id: terminalId, state: null }));
+      releaseSessionTerminalTabs(sid);
+      await unsubscribe();
+    }
+  }));
+
+test("a deleted session's transcript shown again records its runs again, and they go each time its last one leaves", () =>
+  withPeekDom(async ({ dom, root }) => {
+    const unsubscribe = await subscribeReveal([]);
+    const sid = 'sess-deleted-again';
+    const terminalId = `session-terminal:${sid}`;
+    const reply = REPLY(terminalId);
+    const items = [
+      { ...run('again-first', 'npm run build', reply), at: 1_000 },
+      { ...run('again-second', 'npm test', reply), at: 2_000 },
+    ];
+    const deletedListeners = new Set();
+    let listed = [];
+    dom.window.mixdogDesktop = {
+      subscribeSessionDeleted(listener) {
+        deletedListeners.add(listener);
+        return () => deletedListeners.delete(listener);
+      },
+      listSessions: async () => listed,
+    };
+    let catalog;
+    function Catalog() {
+      catalog = useSessionCatalog(() => {});
+      return null;
+    }
+    function Transcript() {
+      useSessionTerminalRunsHold(sid);
+      return React.createElement(ToolActivityGroup, { items, disclosureScope: sid });
+    }
+    const show = async (shown) => {
+      await act(async () =>
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(Catalog),
+            shown ? React.createElement(Transcript) : null
+          )
+        )
+      );
+      // The group's open state outlives a remount; its rows record their runs once they show.
+      if (shown && !dom.window.document.querySelector('.tool-activity-item-header')) await openGroup(dom);
+    };
+    const firstIsLatest = () => isLatestTerminalRun(sid, terminalId, 'again-first');
+    try {
+      await show(true);
+      assert.equal(firstIsLatest(), false);
+      // The core deletes the session, and the window lets go of what it held (onSessionDeleted).
+      await act(async () => {
+        for (const listener of [...deletedListeners]) listener(sid);
+        releaseSessionTerminalRuns(sid);
+      });
+      await show(false);
+      assert.ok(firstIsLatest(), 'the runs went with the last transcript');
+      // The host chat comes back to the deleted sub-agent's panel, kept on purpose, and its rows show again.
+      await show(true);
+      assert.equal(firstIsLatest(), false, 'its rows recorded the runs again');
+      await show(false);
+      assert.ok(firstIsLatest(), 'they went again with the last transcript');
+      // A thread of the same id listed again is live: no mark of the deletion is left to drop its runs.
+      listed = [{ id: sid, title: sid, preview: 'p', archived: false }];
+      await act(async () => void (await catalog.refreshSessions()));
+      await show(true);
+      await show(false);
+      assert.equal(firstIsLatest(), false, 'a live session keeps its runs');
+    } finally {
+      await act(async () => applyTerminalActivity({ id: terminalId, state: null }));
+      releaseSessionTerminalTabs(sid);
       await unsubscribe();
     }
   }));

@@ -13,7 +13,7 @@
 // once negotiated, the direct data-channel carrier (the desktop side of that
 // negotiation is the core's carrier, SPEC §4.7).
 import type { Connector, Target, TransportWriter } from '../../../packages/protocol-client/src/index.ts';
-import type { RelayE2EEPairingMaterial } from '../../desktop/src/shared/remote-e2ee.ts';
+import type { RelayE2EEDeviceKey, RelayE2EEPairingMaterial } from '../../desktop/src/shared/remote-e2ee.ts';
 import { CLOSE_NORMAL, CLOSE_PHONE_ENDED, RelaySession, closeParked, type ConnectorState } from './relay-session.ts';
 
 /** The browser WebSocket surface this connector uses. */
@@ -29,22 +29,37 @@ export interface RelaySocket {
 }
 
 /** How a socket ended: `ready` it had finished the handshake; `remote` the network or the relay ended it (this page did not);
- *  `quiet` this page recycled it on purpose (keepalive, wake probe, background), so no outage should be shown. */
+ *  `quiet` this page recycled it on purpose (keepalive, wake probe, background), so no outage should be shown. `deviceKey`: this
+ *  page ended the attempt itself for its device key (with device keys on only), the offer `withheld` or the key `unavailable`;
+ *  a reason the relay or the PC gave is never read so, whatever its words. */
 export interface CloseInfo {
   readonly ready: boolean;
   readonly remote: boolean;
   readonly quiet: boolean;
+  readonly deviceKey?: 'withheld' | 'unavailable';
 }
 
 export interface RelayConnectorDeps {
   /** Read on every open: the pairing may have been renewed since the last one. */
   pairing(target: Target): RelayE2EEPairingMaterial;
+  /** This phone's device key for its pairing, made and stored first when it has none: read when a challenge offers `deviceKey`,
+   *  to present it and sign the handshake with it. Null: the pairing has no key it can keep, and no hello presents one. A rejection
+   *  fails the attempt (the next one tries again). With neither this nor `deviceKeysOffered` the phone runs with device keys off
+   *  (`RELAY_DEVICE_KEYS`), as 1.5.5: no key is asked for or presented, and no close is read as a withheld or unavailable key. */
+  deviceKey?(): Promise<RelayE2EEDeviceKey | null>;
+  /** Whether this pairing's PC has offered device keys before (kept with the pairing once a challenge offered them): a challenge
+   *  without the offer is then answered with no hello, and the attempt ends as `device key withheld`. A rejection fails the
+   *  attempt (the next one tries again). */
+  deviceKeysOffered?(): Promise<boolean>;
   socketUrl(target: Target): string;
   createSocket(url: string): RelaySocket;
   /** Every socket end, before it reaches the client (pre-ready ends included), so the phone can tell a revoked pairing from a lost network. */
   closed?(code: number, reason: string, info: CloseInfo): void;
   /** The desktop's authenticated `e2ee-ready` (host name, open access, routing caps), once per ready session. */
   ready?(hello: Readonly<Record<string, unknown>>, media?: { sid: string; key: CryptoKey }): void;
+  /** A session kept across the end of its relay leg was taken up again on a new one (the PC proved it is the same session): the
+   *  client saw no close, nothing was re-requested, and what either side had not acknowledged is being sent again. */
+  resumed?(): void;
   /** Whether the page is visible; the keepalive does not run while it is not. */
   visible?(): boolean;
   /** The attempt's end: aborted, nothing is dialed, held or kept open for it. */
@@ -126,13 +141,17 @@ export function createRelayConnector(deps: RelayConnectorDeps): RelayConnector {
         release = null;
         held = null;
         resume?.();
+        // A session kept through the background dials its next leg now, or once its suspension has kept it.
+        state.current?.woke();
         return false;
       }
+      // A recycle drops a resume dial under way on the old network and dials the kept session's next leg at once.
       if (options?.recycle) {
         closeParked(state, CLOSE_PHONE_ENDED, options.recycle);
         state.current?.recycleNow(options.recycle);
         return false;
       }
+      if (state.current?.resumeKept()) return false;
       if (state.current?.restartIfStale(options?.force === true)) return false;
       const probing = state.current?.probe() ?? false;
       state.active?.wake();
@@ -165,9 +184,10 @@ export function createRelayConnector(deps: RelayConnectorDeps): RelayConnector {
       return new Promise<TransportWriter>((resolve, reject) => {
         const reuse = state.parked;
         state.parked = null;
-        const ws = reuse?.ws ?? deps.createSocket(deps.socketUrl(target));
+        const url = deps.socketUrl(target);
+        const ws = reuse?.ws ?? deps.createSocket(url);
         ws.binaryType = 'arraybuffer';
-        new RelaySession({ state, deps, ws, pairing: deps.pairing(target), reuse, sink, resolve, reject });
+        new RelaySession({ state, deps, ws, url, pairing: deps.pairing(target), reuse, sink, resolve, reject });
       });
     },
   };

@@ -22,6 +22,7 @@ import {
   terminalRootLabel,
 } from './session-terminal-tabs';
 import { requestTerminalFocus } from './terminal-command-request';
+import { forgetTerminalRun } from './terminal-run-status';
 import {
   cachedShellProfiles,
   loadShellProfiles,
@@ -371,6 +372,7 @@ export function SessionTerminalTabs({
     // Dispose after the pane has unmounted so its cleanup cannot re-persist
     // the disposed terminal's view state.
     setTimeout(() => void disposeTerminalPane(id), 0);
+    forgetTerminalRun(sessionId, id);
   };
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState('');

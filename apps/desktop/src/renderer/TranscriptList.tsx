@@ -272,9 +272,13 @@ export function TranscriptList({
   const endPinGenRef = useRef(0);
   const endPinRafRef = useRef(0);
   const lastPinTargetRef = useRef<number | null>(null);
+  // The native offset the list last left the followed view at (null until it pins after follow begins).
+  const endTopRef = useRef<number | null>(null);
   const streamingPeaksRef = useRef(new Map<unknown, number>());
   const streamingShrinkHoldsRef = useRef(new Map<unknown, { floor: number; heldAt: number; sawPending: boolean }>());
   const streamingShrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The content box of each row a streaming floor stands under, observed for the height it lays out at by itself.
+  const streamingContentRef = useRef(new Map<unknown, Element>());
 
   const { setSelectionPin, selectionPinnedIndexes } = useSelectionPin(rowsRef);
   const activeIndexesRef = useActiveRowIndexes(rows);
@@ -415,12 +419,49 @@ export function TranscriptList({
       clearTimeout(streamingShrinkTimerRef.current);
       streamingShrinkTimerRef.current = null;
     }
-    for (const key of streamingShrinkHoldsRef.current.keys()) {
+    for (const key of new Set([...streamingShrinkHoldsRef.current.keys(), ...streamingPeaksRef.current.keys()])) {
       const el = rowElementsRef.current.get(key);
       if (el?.style.minHeight) el.style.minHeight = '';
     }
+    for (const content of streamingContentRef.current.values()) rowObserverRef.current?.unobserve(content);
+    streamingContentRef.current.clear();
     streamingShrinkHoldsRef.current.clear();
     streamingPeaksRef.current.clear();
+  }, []);
+
+  /** Stops observing the content box watched for the streaming row of `key`. */
+  const unwatchStreamingContent = useCallback((key: unknown) => {
+    const content = streamingContentRef.current.get(key);
+    if (!content) return;
+    rowObserverRef.current?.unobserve(content);
+    streamingContentRef.current.delete(key);
+  }, []);
+
+  /** Lets go of the floor a streaming row stands on. True when a hold had the row taller than its content. */
+  const releaseStreamingFloor = useCallback(
+    (key: unknown, el: HTMLElement | undefined): boolean => {
+      streamingPeaksRef.current.delete(key);
+      const held = streamingShrinkHoldsRef.current.delete(key);
+      unwatchStreamingContent(key);
+      if (!el?.style.minHeight) return false;
+      el.style.minHeight = '';
+      return held;
+    },
+    [unwatchStreamingContent]
+  );
+
+  /** Observes the content box of the streaming row `el` holds: the height it lays out at under the row's floor. */
+  const watchStreamingContent = useCallback((key: unknown, el: HTMLElement) => {
+    const content = el.firstElementChild;
+    const watched = streamingContentRef.current.get(key);
+    if (watched === content) return;
+    if (watched) rowObserverRef.current?.unobserve(watched);
+    if (!content) {
+      streamingContentRef.current.delete(key);
+      return;
+    }
+    streamingContentRef.current.set(key, content);
+    rowObserverRef.current?.observe(content);
   }, []);
 
   const settleExpiredStreamingShrinksRef = useRef<() => void>(() => {});
@@ -551,39 +592,36 @@ export function TranscriptList({
   // Holds brief streaming reflow dips (e.g. raw markdown fallback replaced by
   // shorter parsed AST, or streaming->final AST parse handoff) while following
   // so the timeline never bounces down and back up between consecutive chunks.
+  // The row stands on a floor at its tallest height before any dip comes, so a dip never reaches a layout; the height
+  // its content takes under the floor comes after layout, from its resize (`content`), or is read here when not given.
+  // `settleLater`: a hold that has ended is let go by the settle timer, not here (a resize pass cannot take the row's
+  // own change in the frame it makes it).
   const syncStreamingShrinkHold = useCallback(
-    (key: unknown, el: HTMLDivElement): boolean => {
-      if (!followingRef.current || heldEndRef.current || !el.isConnected) {
-        streamingPeaksRef.current.delete(key);
-        if (streamingShrinkHoldsRef.current.delete(key) && el.style.minHeight) {
-          el.style.minHeight = '';
-          return true;
-        }
-        return false;
-      }
+    (key: unknown, el: HTMLDivElement, content?: number, settleLater = false): boolean => {
+      if (!followingRef.current || heldEndRef.current || !el.isConnected) return releaseStreamingFloor(key, el);
       const pending = Boolean(el.querySelector('[data-transcript-pending]'));
       const streaming = Boolean(el.querySelector('.message.streaming'));
-      if (!streaming && !(streamingPeaksRef.current.has(key) && pending)) {
-        streamingPeaksRef.current.delete(key);
-        if (streamingShrinkHoldsRef.current.delete(key) && el.style.minHeight) {
-          el.style.minHeight = '';
-          return true;
-        }
-        return false;
+      if (!streaming && !(streamingPeaksRef.current.has(key) && pending)) return releaseStreamingFloor(key, el);
+      let height = content;
+      if (height === undefined) {
+        const inner = el.firstElementChild as HTMLElement | null;
+        const naturalRect = (inner ?? el).getBoundingClientRect();
+        if (naturalRect.width === 0 && naturalRect.height === 0) return false;
+        height = naturalRect.height;
       }
-      const inner = el.firstElementChild as HTMLElement | null;
-      const naturalRect = (inner ?? el).getBoundingClientRect();
-      if (naturalRect.width === 0 && naturalRect.height === 0) return false;
-      const natural = ceilRowHeight(naturalRect.height);
+      const natural = ceilRowHeight(height);
       if (natural <= 0) return false;
+      watchStreamingContent(key, el);
+      // The floor only rises with the content: it never makes the row taller than its content already is. A body still
+      // to parse stands on the height the list holds for it instead (`[data-transcript-pending]` in the styles).
+      const floor = Number.parseFloat(el.style.minHeight) || 0;
       const prevPeak = streamingPeaksRef.current.get(key) ?? 0;
       if (natural >= prevPeak) {
         streamingPeaksRef.current.set(key, natural);
-        if (streamingShrinkHoldsRef.current.delete(key) && el.style.minHeight) {
-          el.style.minHeight = '';
-          return true;
-        }
-        return false;
+        const released = streamingShrinkHoldsRef.current.delete(key);
+        if (pending) el.style.minHeight = '';
+        else if (height > floor) el.style.minHeight = `${height}px`;
+        return released;
       }
       const now = Date.now();
       const existing = streamingShrinkHoldsRef.current.get(key);
@@ -591,9 +629,13 @@ export function TranscriptList({
         if (pending) existing.sawPending = true;
         const stillOpen = pending || (streaming && !existing.sawPending && now - existing.heldAt < HELD_SHRINK_WINDOW_MS);
         if (!stillOpen) {
+          if (settleLater) {
+            scheduleStreamingShrinkSettle();
+            return false;
+          }
           streamingShrinkHoldsRef.current.delete(key);
           streamingPeaksRef.current.set(key, natural);
-          if (el.style.minHeight) el.style.minHeight = '';
+          el.style.minHeight = `${height}px`;
           return true;
         }
         const target = `${existing.floor}px`;
@@ -603,13 +645,37 @@ export function TranscriptList({
         }
         return false;
       }
-      streamingShrinkHoldsRef.current.set(key, { floor: prevPeak, heldAt: now, sawPending: pending });
-      el.style.minHeight = `${prevPeak}px`;
+      // A dip: held on the floor that already stands, so nothing laid out moves.
+      streamingShrinkHoldsRef.current.set(key, { floor: floor || prevPeak, heldAt: now, sawPending: pending });
       scheduleStreamingShrinkSettle();
+      if (floor) return false;
+      el.style.minHeight = `${prevPeak}px`;
       return true;
     },
-    [scheduleStreamingShrinkSettle]
+    [releaseStreamingFloor, scheduleStreamingShrinkSettle, watchStreamingContent]
   );
+
+  // A reveal step's floors are settled without reading layout: only a floor whose row's own state has ended it (its
+  // reply settled, or the parse it waited for landed) is let go, before the change is laid out, and a body gone to parse
+  // stands on the height the list holds for it. Dips are held by the floor already, and the rows' sizes are taken from
+  // the resize that lays them out. (A followed end is still pinned in the same pass, which reads the scroll extent.)
+  const releaseEndedStreamingFloors = useCallback(() => {
+    for (const key of [...streamingPeaksRef.current.keys()]) {
+      const el = rowElementsRef.current.get(key);
+      if (!el?.isConnected) {
+        releaseStreamingFloor(key, el);
+        continue;
+      }
+      const pending = Boolean(el.querySelector('[data-transcript-pending]'));
+      const hold = streamingShrinkHoldsRef.current.get(key);
+      if (hold && pending) hold.sawPending = true;
+      if ((!pending && !el.querySelector('.message.streaming')) || (hold?.sawPending && !pending)) {
+        releaseStreamingFloor(key, el);
+      } else if (pending && !hold && el.style.minHeight) {
+        el.style.minHeight = '';
+      }
+    }
+  }, [releaseStreamingFloor]);
 
   const syncMountedStreamingShrinks = useCallback((): boolean => {
     const currentRows = rowsRef.current;
@@ -633,13 +699,12 @@ export function TranscriptList({
       if (el?.isConnected) {
         if (syncStreamingShrinkHold(key, el)) changed = true;
       } else {
-        streamingPeaksRef.current.delete(key);
-        streamingShrinkHoldsRef.current.delete(key);
+        releaseStreamingFloor(key, el);
       }
     }
     if (streamingShrinkHoldsRef.current.size > 0) scheduleStreamingShrinkSettle();
     return changed;
-  }, [scheduleStreamingShrinkSettle, syncStreamingShrinkHold]);
+  }, [releaseStreamingFloor, scheduleStreamingShrinkSettle, syncStreamingShrinkHold]);
 
   // Batch-measures mounted normal-flow rows in one DOM read pass, then applies
   // style/model writes so reading row N+1 never forces a layout after writing row N.
@@ -701,6 +766,7 @@ export function TranscriptList({
     endPinGenRef.current += 1;
     endPinQueuedRef.current = false;
     lastPinTargetRef.current = null;
+    endTopRef.current = null;
     if (endPinRafRef.current) {
       window.cancelAnimationFrame(endPinRafRef.current);
       endPinRafRef.current = 0;
@@ -716,6 +782,7 @@ export function TranscriptList({
       if (!element?.isConnected) return;
       if (!followingRef.current || heldEndRef.current) {
         lastPinTargetRef.current = null;
+        endTopRef.current = null;
         return;
       }
       const heldDeviation = deviation.amount();
@@ -728,7 +795,16 @@ export function TranscriptList({
       const wheelOwnsLanding =
         hasTouchScrollRef.current() &&
         (heldDeviation !== 0 || (nearBottom && Math.abs(element.scrollTop - maxTop) >= 0.5));
-      if ((hasScrollGestureRef.current() && logicalTop < referenceBottom - AT_BOTTOM_EPSILON) || wheelOwnsLanding) {
+      // The reader's gesture holds and has the view above the end, or moved it up at all from where the list last left
+      // it: nothing is written under their hand. A view at the current end is at the end, however it got there (the
+      // browser clamps the offset to a lower end).
+      const readerAbove =
+        hasScrollGestureRef.current() &&
+        (logicalTop < referenceBottom - AT_BOTTOM_EPSILON ||
+          (endTopRef.current !== null &&
+            element.scrollTop < endTopRef.current - 0.5 &&
+            element.scrollTop < maxTop - 0.5));
+      if (readerAbove || wheelOwnsLanding) {
         if (!endPinRafRef.current) {
           const gen = endPinGenRef.current;
           endPinRafRef.current = window.requestAnimationFrame(() => {
@@ -747,6 +823,7 @@ export function TranscriptList({
       }
       const landed = element.scrollTop;
       domTop.current = landed;
+      endTopRef.current = landed;
       if (transcriptScrollDiagnosticsEnabled() && landed !== before) {
         logTranscriptScroll('end-pin', {
           from: before,
@@ -1083,7 +1160,8 @@ export function TranscriptList({
   pendingPlaceRef.current = Boolean(pendingPlace);
 
   /** The rows whose replies the entry parses in the commit that shows them (MarkdownParseOffscreenContext `entry`):
-   *  those in view at the position the entry put its reader, while the viewport is hidden for the visit. Taken after the
+   *  those in view at the position the entry put its reader, and those mounted below it while its place is still owed,
+   *  while the viewport is hidden for the visit. Taken after the
    *  commit that applied the position has ended (a jump sets its place in a later layout effect of that commit), never
    *  while a place is still to land, so no row is parsed for a position the reader is not shown at. A reply not parsed
    *  yet draws no body, so the rows in view are known only as they parse: one row at a time, the nearest the reader's
@@ -1124,7 +1202,10 @@ export function TranscriptList({
             const el = key === undefined ? undefined : rowElementsRef.current.get(key);
             if (!el?.isConnected || taken.has(key) || !el.querySelector(BODY_PENDING)) continue;
             const rect = el.getBoundingClientRect();
-            if (rect.bottom <= viewRect.top || rect.top >= viewRect.bottom) continue;
+            if (rect.bottom <= viewRect.top) continue;
+            // A place the rows cannot reach yet is reached as the rows mounted below the view take their heights: those
+            // are parsed with the entry too, so its reader is shown where its place puts it, never at a clamp.
+            if (rect.top >= viewRect.bottom && !owedPlaceRef.current) continue;
             // Below the anchor before above it at the same distance: a place's row reads downward from its top.
             const distance = Math.abs(i - anchor) * 2 + (i < anchor ? 1 : 0);
             if (!next || distance < next.distance) next = { key, distance };
@@ -1733,7 +1814,7 @@ export function TranscriptList({
         return Boolean(row && view && row.getBoundingClientRect().bottom <= view.getBoundingClientRect().top);
       },
     }),
-    [model, dropEasingBox, viewport]
+    [dropEasingBox, viewport]
   );
 
   // Viewport-bound subscriptions (single ResizeObserver, passive scroll listener,
@@ -1753,9 +1834,9 @@ export function TranscriptList({
     measureMountedRows,
     pinEndNow,
     reconcileInitialWidthCache,
+    releaseEndedStreamingFloors,
     syncDockInset,
     syncLayoutReadiness,
-    syncMountedStreamingShrinks,
     syncStreamingShrinkHold,
     captureLiveAnchor,
     readScrollInset,
@@ -1775,9 +1856,9 @@ export function TranscriptList({
     measureMountedRows,
     pinEndNow,
     reconcileInitialWidthCache,
+    releaseEndedStreamingFloors,
     syncDockInset,
     syncLayoutReadiness,
-    syncMountedStreamingShrinks,
     syncStreamingShrinkHold,
     captureLiveAnchor,
     readScrollInset,
@@ -1854,13 +1935,26 @@ export function TranscriptList({
           return;
         }
 
+        // The height a streaming row's content lays out at under its floor, from its own resize.
+        const contents = new Map<unknown, { el: HTMLDivElement; height: number | undefined }>();
+        let contentsSeen = 0;
+        for (const entry of entries) {
+          const target = entry.target as HTMLElement;
+          const el = target.parentElement as HTMLDivElement | null;
+          const row = el ? rowsRef.current[Number(el.dataset.index)] : undefined;
+          if (!el || !row || streamingContentRef.current.get(row.key) !== target) continue;
+          contentsSeen += 1;
+          const box = entry.borderBoxSize?.[0];
+          contents.set(row.key, { el, height: box ? Number(box.blockSize) : undefined });
+        }
+
         // Batched row size updates (zero scrollTop writes inside this loop).
         let anyRowChanged = false;
         let rowsSeen = 0;
         let easingSeen = 0;
         for (const entry of entries) {
           const target = entry.target as HTMLDivElement;
-          if (target === root || target === space) continue;
+          if (target === root || target === space || !target.classList.contains('transcript-virtual-row')) continue;
           const idx = Number(target.dataset.index);
           if (!Number.isInteger(idx) || idx < 0 || idx >= rowsRef.current.length) continue;
           const row = rowsRef.current[idx];
@@ -1872,7 +1966,11 @@ export function TranscriptList({
           }
           rowsSeen += 1;
           const trackStreaming = (row._tag === 'AssistantPart' && row.live) || streamingPeaksRef.current.has(row.key);
-          const holdAdjusted = trackStreaming ? h.syncStreamingShrinkHold(row.key, target) : false;
+          const content = contents.get(row.key);
+          contents.delete(row.key);
+          const holdAdjusted = trackStreaming
+            ? h.syncStreamingShrinkHold(row.key, target, content?.height, true)
+            : false;
           if (target.querySelector('[data-transcript-pending]')) continue;
           const box = entry.borderBoxSize?.[0];
           const observed = holdAdjusted
@@ -1891,6 +1989,12 @@ export function TranscriptList({
             h.learnRowSizeAt(target, idx, height);
           }
         }
+        // A content box that changed under its row's floor: a dip the floor holds, or growth the row's own resize
+        // did not report.
+        for (const [key, { el, height }] of contents) {
+          if (!easingRowsRef.current.has(key)) h.syncStreamingShrinkHold(key, el, height, true);
+        }
+        if (contentsSeen === entries.length) return;
         if (easingSeen > 0 && rowsSeen === 0 && !heightChanged) return;
 
         h.applySpacers();
@@ -1911,6 +2015,9 @@ export function TranscriptList({
         if (el.isConnected && el.dataset.pinnedOutside !== 'true') {
           observer.observe(el);
         }
+      }
+      for (const content of streamingContentRef.current.values()) {
+        if (content.isConnected) observer.observe(content);
       }
     }
 
@@ -2012,7 +2119,9 @@ export function TranscriptList({
         if (!root.isConnected || lastHeightRef.current <= 0) return;
         if (followingRef.current) {
           if (heldEndRef.current) return;
-          h.syncMountedStreamingShrinks();
+          // The end is put back before any later frame callback reads the view; the rows' sizes come from the resize
+          // that lays them out.
+          h.releaseEndedStreamingFloors();
           h.pinEndNow();
         } else {
           h.compensateReadingAnchor();
@@ -2191,6 +2300,7 @@ export function TranscriptList({
           if (prev && prev !== node) {
             rowElementsDirtyRef.current = true;
             rowObserverRef.current?.unobserve(prev);
+            unwatchStreamingContent(key);
             rowElementsRef.current.delete(key);
             exactRowHeightsRef.current.delete(key);
           }
@@ -2212,7 +2322,7 @@ export function TranscriptList({
       }
       return cb;
     },
-    [model]
+    [model, unwatchStreamingContent]
   );
 
   useMarkdownPrefetch(

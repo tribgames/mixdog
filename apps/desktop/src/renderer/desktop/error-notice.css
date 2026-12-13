@@ -79,6 +79,29 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* A headline with what it concerns (a compaction's route): the reason stays whole on its one line, the route beside it
+   gives way first and ends in an ellipsis, its full name in the tooltip. */
+.error-notice-copy > .error-notice-headline {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+.error-notice-headline > span {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.error-notice-headline > .error-notice-context {
+  flex: 0 1000 auto;
+  min-width: min(4em, 30%);
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.error-notice-context::before {
+  content: "\00B7";
+  margin: 0 6px;
+}
 .error-notice-count {
   flex: none;
   color: var(--mx-text-muted);
@@ -137,6 +160,18 @@
   padding-left: var(--error-notice-indent);
   overflow: auto;
   overscroll-behavior: contain;
+}
+/* What the headline leaves out, in the UI language and font, ahead of the raw bodies. */
+.error-notice-details .error-notice-line {
+  margin: 0;
+  padding: 2px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--mx-font-meta);
+  color: var(--mx-text-muted);
+}
+.error-notice-details .error-notice-line:last-of-type {
+  padding-bottom: 4px;
 }
 .error-notice-details pre {
   margin: 0;

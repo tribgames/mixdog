@@ -73,5 +73,5 @@ test('a narrow chat-pane inside a wide mixdog-pane keeps the 12px conversation i
     assert.equal(wide['--pane-inset'], '24px', `${selector}: 820px chat-pane uses 24px inset`);
   }
   const wideConversation = evaluateTokens('.conversation', { 'chat-pane': 820, 'mixdog-pane': 1000 });
-  assert.equal(wideConversation['--pane-column'], 'clamp(800px, 80cqi, 848px)');
+  assert.equal(wideConversation['--pane-column'], 'calc(768px + 2 * (var(--pane-inset) + var(--transcript-text-inset)))');
 });

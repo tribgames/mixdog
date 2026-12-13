@@ -46,10 +46,10 @@ html[data-mixdog-mobile-tabs] .transcript {
   overscroll-behavior: contain;
 }
 
-/* The phone's main typing surface takes the body size. */
+/* The phone's main typing surface takes the sent message's size. */
 html[data-mixdog-mobile-tabs] .composer textarea,
 html[data-mixdog-mobile-tabs] .studio-composer textarea {
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
 }
 
 /* iOS auto-zooms focused form controls below 16 CSS px, so iOS ALONE keeps
@@ -65,5 +65,5 @@ html[data-mixdog-ios-web]
 html[data-mixdog-ios-web] .composer textarea,
 html[data-mixdog-ios-web] .studio-composer textarea {
   /* The zoom floor; a larger chat text size still grows the composer. */
-  font-size: max(16px, var(--mx-font-body)) !important;
+  font-size: max(16px, var(--mx-font-reply)) !important;
 }

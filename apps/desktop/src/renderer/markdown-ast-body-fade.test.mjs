@@ -12,7 +12,7 @@ test('a body whose fade-end timer wakes before the clock reads the end is unwrap
   t.mock.method(performance, 'now', () => clock);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const text = 'Hi there';
-  const timeline = new StreamFadeTimeline(clock);
+  const timeline = new StreamFadeTimeline();
   timeline.commit(timeline.read(text, clock));
   const wrappers = () => document.querySelectorAll('[data-stream-fade]').length;
   await act(async () =>

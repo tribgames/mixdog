@@ -34,7 +34,7 @@ async function transact<T>(
 
 /** A stored value that is a usable key: a valid public half and a private
  *  ECDSA key that cannot be exported. Anything else is as good as absent. */
-function readStoredKey(value: unknown): SecureDesktopControllerKey | null {
+export function readStoredKey(value: unknown): SecureDesktopControllerKey | null {
   if (!value || typeof value !== 'object') return null;
   const { publicKey, privateKey } = value as Partial<SecureDesktopControllerKey>;
   if (!isSecureDesktopControllerKey(publicKey)) return null;

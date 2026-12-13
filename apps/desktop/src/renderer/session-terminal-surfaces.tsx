@@ -315,12 +315,16 @@ export function useSessionTerminalSurfaces(
 
 const SHELL_PREFETCH_DELAY_MS = 2_000;
 
-export function SessionTerminalParkingHost({ controller }: { controller: SessionTerminalSurfaceController }) {
+/** A shown terminal asks for the detected shells, so its shell picker opens on a ready list; no terminal, no probe. */
+function usePrefetchShellProfiles(): void {
   useEffect(() => {
     if (cachedShellProfiles() || !window.mixdogDesktop?.termProfiles) return undefined;
     const timer = window.setTimeout(() => void loadShellProfiles(), SHELL_PREFETCH_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
+}
+
+export function SessionTerminalParkingHost({ controller }: { controller: SessionTerminalSurfaceController }) {
   return <div ref={controller.setParkingHost} className="session-terminal-parking-host" />;
 }
 
@@ -343,6 +347,7 @@ export function SessionTerminalSlot({
   onOpenPath?(request: TerminalPathRequest): void;
 }) {
   const slotRef = useRef<HTMLDivElement | null>(null);
+  usePrefetchShellProfiles();
   const openPath = useRef(onOpenPath);
   openPath.current = onOpenPath;
   const opens = Boolean(onOpenPath);

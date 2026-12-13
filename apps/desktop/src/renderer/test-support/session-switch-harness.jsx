@@ -2,7 +2,7 @@
 // real lane store, fed by a core stand-in that folds its threads with the protocol client's own reducer. A thread is
 // followed only while a pane shows it, and is resumed with the default tail, as service-route.ts does.
 import { parseMarkdownToHast } from '../markdown-ast';
-import { resetTurnChangesCache } from '../turn-changes-model';
+import { bumpTurnChangesEpoch, resetTurnChangesCache } from '../turn-changes-model';
 import { _failMarkdownParsersForTest, readCachedStreamingMarkdownAst } from '../markdown-worker-client';
 import { preloadMarkdownBody } from '../markdown-body-loader';
 import { _runIdleReclaimForTest } from '../idle-reclaim';
@@ -473,6 +473,54 @@ const core = {
     t.loose = t.loose.filter((item) => item.id !== callId);
     const item = stored({ ...base, output, meta: { status: 'completed' } }, callId);
     store(t, { id: callId, items: [item] });
+    tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
+  },
+  /** A call the model has started and not committed, as the core shows it: the live card `call:<callId>` (observer.rs
+   *  `provisional_tool_item`) the session stamps `provisional` (actor.rs), told again as its arguments stream.
+   *  `core.commit` stores it, `core.withdraw` takes it back. */
+  started(id, callId, { name = 'read', input = {} } = {}) {
+    const t = thread(id);
+    const item = {
+      type: 'toolCall',
+      id: `call:${callId}`,
+      name,
+      input,
+      run: { callId, live: true, count: 1, completedCount: 0 },
+      meta: { status: 'inProgress', ext: { provisional: true } },
+    };
+    t.loose = [...t.loose.filter((held) => held.id !== item.id), item];
+    tell(t, ['item/started', { turnId: `turn${t.turn}`, item }]);
+  },
+  /** The provider names started call `cardCallId` late: its card keeps its id and takes `callId` as its call
+   *  (observer.rs `provisional_tool_item` with `replaces`). */
+  reconcile(id, cardCallId, callId) {
+    const t = thread(id);
+    const card = t.loose.find((held) => held.id === `call:${cardCallId}`);
+    const item = { ...card, run: { ...card.run, callId } };
+    t.loose = t.loose.map((held) => (held === card ? item : held));
+    tell(t, ['item/started', { turnId: `turn${t.turn}`, item }]);
+  },
+  withdraw(id, callId) {
+    const t = thread(id);
+    const item = t.loose.find((held) => held.id === `call:${callId}`);
+    t.loose = t.loose.filter((held) => held !== item);
+    const withdrawn = { ...item, meta: { status: 'interrupted', ext: { withdrawn: true } } };
+    tell(t, ['item/completed', { turnId: `turn${t.turn}`, item: withdrawn }]);
+  },
+  /** The model's message carrying the started calls `callIds` is stored before any of them runs: one record whose calls
+   *  are unanswered, as the core's window holds them (window.rs `open_call`: the provider id on `run.callId`, no `live`,
+   *  no result), each with the id of the card it started as (`apply_provisional_tool_identities`), else `call:<callId>`.
+   *  `input(callId)`: each call's completed arguments. */
+  commit(id, callIds, input = () => ({})) {
+    const t = thread(id);
+    const record = `${id}-m${t.turn}`;
+    const items = callIds.map((callId) => {
+      const live = t.loose.find((held) => held.run?.callId === callId);
+      const call = { type: 'toolCall', id: live?.id ?? `call:${callId}`, name: live?.name ?? 'read', input: input(callId) };
+      return stored({ ...call, run: { callId, count: 1, completedCount: 0 }, meta: {} }, record);
+    });
+    t.loose = t.loose.filter((held) => !items.some((item) => item.id === held.id));
+    store(t, { id: record, items });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
   /** The reply starts streaming (a row no record holds). */
@@ -1028,7 +1076,19 @@ function indicatorOpacity(surface) {
 
 function paneView(cell) {
   const pane = paneIdOf(cell);
-  return surfaceView(pane, surfaceOf(pane), cell);
+  return { ...surfaceView(pane, surfaceOf(pane), cell), drawn: drawnOf(pane) };
+}
+
+/** Every conversation host of the pane the compositor draws, whichever the pane presents: one not skipped (a retained
+ *  host's content-visibility) and not transparent (a preparing host's opacity), by the session its transcript names ('' for
+ *  one that names none yet). More than one is two conversations painting into the pane at once: under a skin every plate
+ *  over them is a translucent veil, so each shows through the other. */
+function drawnOf(leafId) {
+  return hostsOf(leafId)
+    .filter((host) =>
+      host.querySelector('.conversation')?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    )
+    .map((host) => host.querySelector('.transcript')?.dataset.sessionKey ?? '');
 }
 
 /** A conversation surface as painted now: a pane's (`cell`: its cell), or the side dock's agent session panel's. */
@@ -1115,7 +1175,21 @@ function surfaceView(pane, surface, cell) {
     question: Boolean(surface.querySelector('.question-option')),
     approval: Boolean(surface.querySelector('.approval-card, .approval-prompt')),
     liveBand: Boolean(view.querySelector('.live-activity-slot[data-busy="true"]')),
+    ...(watchingCalls ? callsOf(view, box) : {}),
     ...(watched ? { watched: rows.find(({ key }) => key === watched)?.row.textContent ?? null } : {}),
+  };
+}
+
+/** `rig.watchCalls()`: every view also reads the tool call rows of the transcript (`calls`: how many, `callText`: their
+ *  text in order) and where the working band stands from the view's top (`band`, to the tenth of a px). */
+let watchingCalls = false;
+function callsOf(view, box) {
+  const calls = [...view.querySelectorAll('.tool-activity-item')];
+  const band = view.querySelector('.live-activity-slot[data-busy="true"]')?.getBoundingClientRect();
+  return {
+    calls: calls.length,
+    callText: calls.map((call) => call.querySelector('.tool-header, header, button')?.textContent ?? call.textContent),
+    band: band ? round(band.top - box.top) : null,
   };
 }
 
@@ -1184,6 +1258,14 @@ function owed() {
 // one is open). The rig is the reader: it says when its gesture is over by moving that clock past every such window,
 // and never waits one out.
 const wallClock = Date.now.bind(Date);
+// The page's origin is not a secure context, where the app's is: ids a read's trace takes (session-read-diagnostics.ts).
+if (typeof crypto.randomUUID !== 'function') {
+  let uuids = 0;
+  crypto.randomUUID = () => {
+    uuids += 1;
+    return `00000000-0000-4000-8000-${String(uuids).padStart(12, '0')}`;
+  };
+}
 let clockAhead = 0;
 Date.now = () => wallClock() + clockAhead;
 // The page's other clock, moved with it by `advance`: nothing the panes present may depend on either.
@@ -1253,12 +1335,20 @@ function frames(count, act, then = {}) {
   });
 }
 
-/** Scrolls the pane's transcript as a reader's wheel does. */
-async function wheel(leafId, deltaY) {
+/** One wheel notch and the scroll it makes. Chrome delivers a notch's scroll event in the frame of the notch; a
+ *  scrollTop write's own event waits for the next frame, behind whatever tasks are queued, and the product takes a
+ *  notch's scroll as the reader's only within a window of wall time (transcript-follow-rules.ts `wheelUpRecent`). */
+function notch(leafId, deltaY) {
   gesturing = true;
   const log = surfaceOf(leafId).querySelector('.transcript');
   log.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
   log.scrollTop += deltaY;
+  log.dispatchEvent(new Event('scroll'));
+}
+
+/** Scrolls the pane's transcript as a reader's wheel does. */
+async function wheel(leafId, deltaY) {
+  notch(leafId, deltaY);
   await settle();
 }
 
@@ -1270,10 +1360,7 @@ function jump(leafId, top) {
 
 /** One wheel notch, with no wait after it. */
 function nudge(leafId, deltaY) {
-  gesturing = true;
-  const log = surfaceOf(leafId).querySelector('.transcript');
-  log.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
-  log.scrollTop += deltaY;
+  notch(leafId, deltaY);
 }
 
 /** Opens the session at a stored record, as choosing a search hit does (SessionSearchDialog.tsx `openRow`). */
@@ -1320,6 +1407,8 @@ window.rig = {
   reclaim: _runIdleReclaimForTest,
   /** No reply of a turn's changes is held: each card reads again. */
   forgetChanges: resetTurnChangesCache,
+  /** A history mutation of session `id` landed (an Undo): its session changes are read again. */
+  mutated: bumpTurnChangesEpoch,
   core,
   ws,
   view,
@@ -1354,6 +1443,9 @@ window.rig = {
   watch(key) {
     watched = key;
   },
+  watchCalls() {
+    watchingCalls = true;
+  },
   store: defaultSessionLaneStore,
   /** Every pane draws its side dock, folded, and its session panel beside the conversation (`sideDock`). */
   dock() {
@@ -1362,6 +1454,46 @@ window.rig = {
   },
   /** The session panel shown or hidden by the pane header's toggle (side-panel-preferences.ts). */
   panelShown: setSessionPanelShown,
+  /** A skin on (`tint`, its plate tone) or off, as desktop-skin.ts marks the document: every plate over the panes, the
+   *  conversation's covers included, turns a translucent veil (33-skin.css). */
+  skin(tint) {
+    const root = document.documentElement;
+    if (tint) {
+      root.setAttribute('data-mixdog-skin', 'rig');
+      root.style.setProperty('--mx-skin-tint', tint);
+    } else {
+      root.removeAttribute('data-mixdog-skin');
+      root.style.removeProperty('--mx-skin-tint');
+    }
+  },
+  /** Each session's rows painted one flat colour (`colours`: by session id), so a screenshot tells whose rows it shows. */
+  paintRows(colours) {
+    let sheet = document.getElementById('rig-row-colours');
+    if (!sheet) {
+      sheet = document.createElement('style');
+      sheet.id = 'rig-row-colours';
+      document.head.append(sheet);
+    }
+    sheet.textContent = Object.entries(colours)
+      .map(
+        ([id, colour]) =>
+          `.transcript[data-session-key="${id}"] .transcript-virtual-row { background: ${colour} !important; }`
+      )
+      .join('\n');
+  },
+  /** The page's clock as the browser's own (epoch ms): what a screencast frame's timestamp is read against. */
+  wallNow: () => performance.timeOrigin + frameClock(),
+  /** The box of the pane's conversation slot, and of the transcript it presents, in CSS px. */
+  boxes(leafId = 'pane-1') {
+    const box = (element) => {
+      const rect = element?.getBoundingClientRect();
+      return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null;
+    };
+    return {
+      slot: box(document.getElementById(`${SLOT}${leafId}`)),
+      transcript: box(surfaceOf(leafId)?.querySelector('.transcript')),
+    };
+  },
   /** The side dock opened on its view (`open`), or folded. */
   openDock(open) {
     dockOpen = open;

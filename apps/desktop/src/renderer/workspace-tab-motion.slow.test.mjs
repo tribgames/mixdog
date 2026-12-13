@@ -52,6 +52,7 @@ test('tab creation keeps fitting runs anchored and still reveals genuine overflo
                 'export const DiffView = pane;',
                 'export const prefetchEditorPane = prefetch;',
                 'export const prefetchSurfaceForSelection = () => {}, scheduleEditorPanePrefetch = () => {};',
+                'export const cancelEditorPanePrefetch = () => {};',
               ].join('\n'),
             }));
           },

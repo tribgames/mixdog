@@ -118,7 +118,28 @@ function phoneEnv(ctx: RemoteShimContext): PhoneEnv {
             log: devInfo,
           },
         }),
-    updateRequired: (reason) =>
+    updateRequired: (reason) => {
+      if (reason === 'deviceKeyWithheld') {
+        ctx.showPairingScreen(
+          earlyUiT(
+            "The connection to your PC came without its request for this device's key, so this device did not connect. Reload this page. If it keeps happening, the connection may be tampered with: on your PC, remove this device, then pair it again."
+          ),
+          false,
+          earlyUiT('Connection not secure'),
+          'reload'
+        );
+        return;
+      }
+      // This browser's storage did not give this pairing's device key, which its PC takes it with alone.
+      if (reason === 'deviceKeyUnavailable') {
+        ctx.showPairingScreen(
+          earlyUiT('Could not verify the connection. Try again.'),
+          false,
+          earlyUiT('Connection not secure'),
+          'reload'
+        );
+        return;
+      }
       ctx.showPairingScreen(
         reason === 'clientOutdated'
           ? earlyUiT('Your PC has a newer version of Mixdog. Reload this page to get its matching web client.')
@@ -126,6 +147,7 @@ function phoneEnv(ctx: RemoteShimContext): PhoneEnv {
         false,
         earlyUiT('Version mismatch'),
         'reload'
-      ),
+      );
+    },
   };
 }

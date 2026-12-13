@@ -11,9 +11,8 @@ const importDiffView = () => import('./DiffView.lazy');
 const importTerminalPane = () => import('./TerminalPane');
 const importBrowserPane = () => import('./BrowserPane.lazy');
 
-/** The Monaco editor pane chunk. Once loaded (the idle lane, or a hover on a
- *  file row/link), ReadyEditorPane renders it synchronously instead of
- *  through a Suspense placeholder. */
+/** The Monaco editor pane chunk. Once loaded (the idle lane, or an open), ReadyEditorPane renders it synchronously
+ *  instead of through a Suspense placeholder. */
 export const editorPaneModule = deferredModule(async () => {
   await loadMonacoLocale();
   return import('./EditorPane.lazy');
@@ -51,6 +50,9 @@ function createChunkPrefetch(load: () => Promise<unknown>) {
   let pending: Promise<unknown> | null = null;
   return {
     started: () => pending !== null,
+    reset: () => {
+      pending = null;
+    },
     run(): Promise<unknown> {
       pending ||= load().catch((error) => {
         pending = null;
@@ -84,34 +86,69 @@ const SURFACE_PREFETCH: Partial<Record<WorkspaceSelection['kind'], () => Promise
   studio: prefetchStudioView,
 };
 
-/** Starts the chunk a selection is about to need, without waiting for it; a phone calls it on touch-down, having no hover or focus. */
-export function prefetchSurfaceForSelection(selection: WorkspaceSelection): void {
+/** Starts the chunk a selection is about to need, without waiting for it; a phone calls it on touch-down, having no
+ *  hover or focus. On `hover` (or focus) a file's editor is only downloaded: it is evaluated on activation. */
+export function prefetchSurfaceForSelection(selection: WorkspaceSelection, hover = false): void {
+  if (hover && selection.kind === 'file') {
+    scheduleEditorPanePrefetch();
+    return;
+  }
   void SURFACE_PREFETCH[selection.kind]?.().catch(() => undefined);
 }
 
 type EditorIntentHost = typeof window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
   __mixdogWindowShown?: boolean;
   __mixdogDesktopRevealed?: boolean;
 };
-let editorIntentScheduled = false;
+let editorIntentFetched = false;
+let cancelEditorIntent: (() => void) | null = null;
 const EDITOR_INTENT_QUIET_MS = 150;
-/** Starts the editor chunk on explorer intent, before the open click, once the first frame and the boot reveal have happened. */
+/** How an editor intent downloads the editor's chunks. The boot lane hands it in (`setEditorChunkFetch`): the file lists
+ *  are a build-time module, which this module, imported across the renderer, does not pull in. Until then, as on the
+ *  dev server, nothing is downloaded. */
+let fetchEditorChunks = (): Promise<void> => Promise.resolve();
+
+export function setEditorChunkFetch(fetch: () => Promise<void>): void {
+  fetchEditorChunks = fetch;
+}
+
+/** Downloads the editor chunks on hover or focus of a file, once the first frame and the boot reveal have happened;
+ *  evaluating them waits for an open (`prefetchEditorPane`). */
 export function scheduleEditorPanePrefetch(): void {
-  if (editorIntentScheduled || editorPrefetch.started() || typeof window === 'undefined') return;
+  if (editorIntentFetched || cancelEditorIntent || editorPaneModule.peek() || typeof window === 'undefined') return;
   const host = window as EditorIntentHost;
   if (host.__mixdogDesktopRevealed !== true) return;
   const nativeWindow = isNativeDesktopWindow();
   if (nativeWindow && host.__mixdogWindowShown !== true) return;
-  editorIntentScheduled = true;
   const start = () => {
-    void prefetchEditorPane().catch(() => {
-      editorIntentScheduled = false;
-    });
+    cancelEditorIntent = null;
+    editorIntentFetched = true;
+    void fetchEditorChunks();
   };
-  window.setTimeout(() => {
+  const quiet = window.setTimeout(() => {
     if (typeof host.requestIdleCallback === 'function') {
-      host.requestIdleCallback(start, { timeout: 1_000 });
-    } else window.setTimeout(start, 0);
+      const idle = host.requestIdleCallback(start, { timeout: 1_000 });
+      cancelEditorIntent = () => host.cancelIdleCallback?.(idle);
+    } else {
+      const next = window.setTimeout(start, 0);
+      cancelEditorIntent = () => window.clearTimeout(next);
+    }
   }, EDITOR_INTENT_QUIET_MS);
+  cancelEditorIntent = () => window.clearTimeout(quiet);
+}
+
+/** The pointer left before the download started: it does not start. */
+export function cancelEditorPanePrefetch(): void {
+  cancelEditorIntent?.();
+  cancelEditorIntent = null;
+}
+
+/** Test seam: what an editor intent downloads, and a fresh intent and editor load state. */
+export function _setEditorChunkFetchForTest(fetch: () => Promise<void>): void {
+  cancelEditorPanePrefetch();
+  editorIntentFetched = false;
+  editorPrefetch.reset();
+  setEditorChunkFetch(fetch);
 }

@@ -1,5 +1,5 @@
 // A planned relaunch hands the core this app owns to the app that starts next, instead of stopping it: a deploy that
-// replaces only the app shell (dev-update-windows.ps1) asks through `release-core-request`, and the quit that follows tells
+// replaces only the app shell (dev-update-windows.ps1) asks through `quit-request` with `release-core`, and the quit that follows tells
 // the core so (`/mgmt/handoff`) instead of stopping it. The core, which otherwise ends with the process of the app that owns
 // it, then waits a bounded window for the next app. The core alone decides who takes it (`/mgmt/adopt`), once: that app owns
 // it from then on, so every turn, shell and agent the core runs goes on untouched, and any other app is an ordinary client.
@@ -9,8 +9,6 @@ import { join } from 'node:path';
 import type { CoreProcess } from './protocol/local-core';
 import type { CoreControl } from './updater-core';
 
-/** In the profile directory, beside `quit-request`: the pid of the app asked to quit and leave its core running. */
-export const CORE_RELEASE_REQUEST_FILE = 'release-core-request';
 /** In the profile directory: which running app can release its core (a deploy asks only an app that can). */
 export const DESKTOP_INSTANCE_FILE = 'desktop-instance.json';
 

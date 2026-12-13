@@ -4,6 +4,7 @@ import type { TurnChangesRef } from './turn-changes-model';
 import { completionTone, isTakenOverTurnEnd } from './transcript-primitives';
 import { isVisibleTranscriptItem } from './transcript-row';
 import { workerOpenOf } from './visualize-card-model';
+import { replyEndedAt, type TurnLoop, turnLoopEndOf } from './turn-loop';
 import { streamingTextPaints } from './use-transcript-text-reveal';
 import { isLiveOnlyTranscriptRow } from '../../../../packages/protocol-client/src/rows.ts';
 // biome-ignore format: @ts-expect-error must precede the specifier
@@ -1043,18 +1044,20 @@ export interface DayDividerContext {
   historyStart: boolean;
   /** A row the transcript paints nothing for (a task report its hand-off line already shows). */
   hidden?: (index: number) => boolean;
+  /** The transcript's turn loops: a reply closing a loop that settled after it is dated by the settlement. */
+  loop?: TurnLoop;
 }
 
 const localDay = (at: number) => new Date(at).toDateString();
 
 /** The instant a message is dated by, the one its meta line shows: a prompt's send time (a prompt waiting for its row,
- *  its submit time), a reply's turn end, else when it was written. 0 for a row that is no message, or a message with
- *  no time: a reply streams before the core stamps it and has no day until then, so nothing above the lines being
+ *  its submit time), a reply's end as its footer shows it (replyEndedAt). 0 for a row that is no message, or a message
+ *  with no time: a reply streams before the core stamps it and has no day until then, so nothing above the lines being
  *  read changes as the clock passes midnight. */
-function messageDatedAt(row: TranscriptRowModel): number {
+function messageDatedAt(row: TranscriptRowModel, loop: TurnLoop | undefined): number {
   if (row._tag === 'UserMessage') return stamp(row.item.at) || stamp(row.item.submittedAt);
   if (row._tag !== 'AssistantPart' || row.item.kind !== 'assistant') return 0;
-  return stamp(row.completion?.at) || stamp(row.item.at);
+  return replyEndedAt(row.item, row.completion, loop && turnLoopEndOf(loop, row.completion));
 }
 
 /** The date shown above `rows[index]`: the message's time when its local day is not the day of the last dated message
@@ -1064,16 +1067,16 @@ function messageDatedAt(row: TranscriptRowModel): number {
 export function transcriptDayDividerAt(
   rows: readonly TranscriptRowModel[],
   index: number,
-  { historyStart, hidden }: DayDividerContext
+  { historyStart, hidden, loop }: DayDividerContext
 ): number | undefined {
   const row = rows[index];
   if (row?._tag !== 'UserMessage' && !(row?._tag === 'AssistantPart' && row.item.kind === 'assistant')) return 0;
-  const at = messageDatedAt(row);
+  const at = messageDatedAt(row, loop);
   if (!at) return row._tag === 'UserMessage' ? 0 : undefined;
   for (let back = index - 1; back >= 0; back -= 1) {
     const before = rows[back] as TranscriptRowModel;
     if (!rowShowsItem(before) || hidden?.(back)) continue;
-    const dated = messageDatedAt(before);
+    const dated = messageDatedAt(before, loop);
     if (dated) return localDay(dated) === localDay(at) ? 0 : at;
   }
   return historyStart ? at : undefined;

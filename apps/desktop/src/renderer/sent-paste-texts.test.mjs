@@ -236,8 +236,8 @@ test('one finished read does not restart the reads still in flight', async () =>
     id: 'm3',
     text: '[Pasted text #1 +2 lines]\n[Pasted text #2 +2 lines]',
     attachments: [
-      { id: A, name, kind: 'text' },
-      { id: B, name, kind: 'text' },
+      { id: A, name, kind: 'text', size: 7 },
+      { id: B, name, kind: 'text', size: 7 },
     ],
   };
   const calls = [];

@@ -31,7 +31,7 @@ function harness({ teardown } = {}) {
         });
       }),
     exit: () => events.push('exit'),
-    relaunch: () => events.push('relaunch'),
+    relaunch: (sessionId) => events.push(sessionId ? `relaunch:${sessionId}` : 'relaunch'),
     onError: (error) => events.push(`error:${error?.message}`),
   });
   return { events, sequence, finish: () => finishTeardown() };
@@ -145,6 +145,34 @@ test('a second launch during the teardown relaunches once instead of reviving th
   assert.deepEqual(
     events.filter((event) => event === 'relaunch' || event === 'exit'),
     ['relaunch', 'exit']
+  );
+});
+
+test('a session link clicked during the teardown is opened by the relaunch', async () => {
+  const { events, sequence, finish } = harness();
+  const quit = sequence.begin();
+  assert.equal(sequence.secondInstance('sess_1'), true);
+  assert.equal(sequence.secondInstance(null), true, 'a plain launch after it keeps the link');
+  assert.equal(sequence.secondInstance('sess_2'), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  finish();
+  await quit;
+  assert.deepEqual(
+    events.filter((event) => event.startsWith('relaunch') || event === 'exit'),
+    ['relaunch:sess_2', 'exit'],
+    'one relaunch, opening the latest link'
+  );
+  // A launch arriving after the teardown, while the process is ending, still relaunches.
+  const late = harness();
+  const lateQuit = late.sequence.begin();
+  await new Promise((resolve) => setImmediate(resolve));
+  late.finish();
+  await lateQuit;
+  assert.equal(late.sequence.secondInstance('sess_3'), true);
+  assert.equal(late.sequence.secondInstance('sess_4'), true);
+  assert.deepEqual(
+    late.events.filter((event) => event.startsWith('relaunch') || event === 'exit'),
+    ['exit', 'relaunch:sess_3']
   );
 });
 

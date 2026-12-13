@@ -690,6 +690,19 @@ test('prompt content validates image and file parts and keeps their canonical fo
       { type: 'file', data: 'QUJD', mimeType: 'application/pdf', filename: 'a.pdf' },
     ]
   );
+  // The paste id that ties an image to its pasted entry is kept; a value that is no id is left out.
+  assert.deepEqual(
+    requiredPromptContent([
+      { type: 'image', data: 'QUJD', mimeType: 'image/png', pasteId: 7 },
+      { type: 'image', data: 'QUJD', mimeType: 'image/png', pasteId: 'x' },
+      { type: 'image', data: 'QUJD', mimeType: 'image/png', pasteId: 0 },
+    ]),
+    [
+      { type: 'image', data: 'QUJD', mimeType: 'image/png', pasteId: 7 },
+      { type: 'image', data: 'QUJD', mimeType: 'image/png' },
+      { type: 'image', data: 'QUJD', mimeType: 'image/png' },
+    ]
+  );
   assert.throws(
     () => requiredPromptContent([{ type: 'image', data: 'QUJD', mimeType: 'image/bmp' }]),
     /image type is unsupported/

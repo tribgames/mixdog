@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import { ExtensionSection } from './extension-detail';
@@ -14,9 +14,36 @@ const enteredTerms = (text: string): string[] =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-function saveDraft({ draft, savedText, onSave }: { draft: string; savedText: string; onSave(terms: string[]): void }) {
+/** A list handed to `onSave`: its text and whether it landed. */
+type Sent = { text: string; saved: Promise<boolean> };
+
+/** Saves the draft's terms unless they are the saved list or already on their way: a blur, Escape and the dialog's
+ *  close can each end the same edit before its save answers, and the edit is saved once. Only a save that lands stays
+ *  sent; a failed one leaves the draft to the next blur or close. */
+function saveDraft({
+  draft,
+  savedText,
+  sent,
+  onSave,
+}: {
+  draft: string;
+  savedText: string;
+  sent: RefObject<Sent | null>;
+  onSave(terms: string[]): Promise<boolean>;
+}): Sent | null {
   const terms = enteredTerms(draft);
-  if (terms.join('\n') !== savedText) onSave(terms);
+  const text = terms.join('\n');
+  if (text === savedText) return null;
+  if (sent.current?.text === text) return sent.current;
+  const entry: Sent = {
+    text,
+    saved: onSave(terms).then((saved) => {
+      if (!saved && sent.current === entry) sent.current = null;
+      return saved;
+    }),
+  };
+  sent.current = entry;
+  return entry;
 }
 
 /** The dictation vocabulary field: the saved terms, and how many of them the daemon's hint fit keeps (`vocabulary` of the voice status). */
@@ -27,7 +54,8 @@ export function VoiceVocabularySection({
 }: {
   vocabulary: unknown;
   disabled: boolean;
-  onSave(terms: string[]): void;
+  /** Resolves whether the terms were saved. */
+  onSave(terms: string[]): Promise<boolean>;
 }) {
   const saved = record(vocabulary);
   const savedText = strings(saved.terms).join('\n');
@@ -41,10 +69,24 @@ export function VoiceVocabularySection({
     // Any text the user changed, a new empty line included, is theirs until it is saved.
     setDraft((current) => (current === previous ? savedText : current));
   }, [savedText]);
-  const latest = useRef({ draft, savedText, onSave });
-  latest.current = { draft, savedText, onSave };
+  // What this edit has handed to `onSave`; typing starts a new edit.
+  const sent = useRef<Sent | null>(null);
+  const latest = useRef({ draft, savedText, sent, onSave });
+  latest.current = { draft, savedText, sent, onSave };
   // Escape and the phone's Back close the dialog without a blur, so an unsaved draft is saved as the field goes away.
-  useEffect(() => () => saveDraft(latest.current), []);
+  // The close is the draft's last chance: a save of it still on its way that fails is made again.
+  useEffect(
+    () => () => {
+      const before = sent.current;
+      const entry = saveDraft(latest.current);
+      if (entry && entry === before) {
+        void entry.saved.then((saved) => {
+          if (!saved) saveDraft(latest.current);
+        });
+      }
+    },
+    []
+  );
   const total = used.length + dropped.length;
   const shown = dropped.slice(0, DROPPED_SHOWN).join(', ');
   const rest = dropped.length - DROPPED_SHOWN;
@@ -63,9 +105,12 @@ export function VoiceVocabularySection({
           spellCheck={false}
           value={draft}
           disabled={disabled}
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => {
+            sent.current = null;
+            setDraft(event.currentTarget.value);
+          }}
           onBlur={() => {
-            saveDraft({ draft, savedText, onSave });
+            saveDraft({ draft, savedText, sent, onSave });
             setDraft(enteredTerms(draft).join('\n'));
           }}
         />

@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react';
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { formatAutoEffortLabel } from './auto-effort-store';
+import { isPersistentEffort, PersistentLabel } from './persistent-effort';
 import { clampContextTokens, parseContextTokensInput } from './route-editor-context';
 import type { DesktopModelOption } from '../shared/contract';
 import { t, tExisting } from './i18n';
@@ -216,6 +217,31 @@ export function routeEffortPane({
   onChangeAutoEffort?(enabled: boolean): void;
   onOptionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void;
 }): ReactNode {
+  // Persistent is a level like the others, listed last behind a separator with its ∞.
+  const levels = effortOptions.filter((option) => !isPersistentEffort(option.value));
+  const persistent = effortOptions.find((option) => isPersistentEffort(option.value));
+  const levelButton = (option: { value: string; label: string }) => {
+    const selected = option.value === effort && !autoEffortOn;
+    const isPersistent = option === persistent;
+    return (
+      <button
+        type="button"
+        key={option.value}
+        className={isPersistent ? 'route-sheet-option persistent-option' : 'route-sheet-option'}
+        role="menuitemradio"
+        aria-checked={selected}
+        data-effort-option={isPersistent ? option.value : undefined}
+        disabled={tuningDisabled}
+        onClick={() => {
+          if (option.value !== effort || !effortExplicit || autoEffort?.enabled) onChangeEffort(option.value);
+        }}
+        onKeyDown={onOptionKeyDown}
+      >
+        {isPersistent ? <PersistentLabel label={option.label} /> : <span>{option.label}</span>}
+        {selected && <RouteSelectionCheck />}
+      </button>
+    );
+  };
   return (
     <>
       {autoEffort && !autoEffort.unavailable && (
@@ -236,26 +262,9 @@ export function routeEffortPane({
           {autoEffortOn && <RouteSelectionCheck />}
         </button>
       )}
-      {effortOptions.map((option) => {
-        const selected = option.value === effort && !autoEffortOn;
-        return (
-          <button
-            type="button"
-            key={option.value}
-            className="route-sheet-option"
-            role="menuitemradio"
-            aria-checked={selected}
-            disabled={tuningDisabled}
-            onClick={() => {
-              if (option.value !== effort || !effortExplicit || autoEffort?.enabled) onChangeEffort(option.value);
-            }}
-            onKeyDown={onOptionKeyDown}
-          >
-            <span>{option.label}</span>
-            {selected && <RouteSelectionCheck />}
-          </button>
-        );
-      })}
+      {levels.map(levelButton)}
+      {persistent && <hr className="route-sheet-separator" key="persistent-separator" />}
+      {persistent && levelButton(persistent)}
     </>
   );
 }

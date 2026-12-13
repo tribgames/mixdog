@@ -24,10 +24,12 @@ import {
 import type { DesktopAgentActivityState } from '../shared/agent-activity';
 import type { DesktopAgentPoolRow } from '../shared/contract';
 import {
+  agentKindPlace,
   agentPlace,
   agentPoolStore,
   agentRoleLabel,
   islandAgentRows,
+  noteSessionClears,
   poolRowKey,
   startAgentPool,
   type IslandAgentRow,
@@ -70,7 +72,7 @@ import { useMobileBack } from './mobile-back';
 import { ComposerIslandContext, type ComposerIslandTab, type IslandSegmentReserves } from './composer-island-state';
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
 import { desktopJobsSnapshotsEqual, paneJobsView } from './desktop-snapshot-store';
-import { EMPTY_SNAPSHOT } from './desktop-types';
+import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
 import { formatCompactElapsed } from './text-format';
@@ -215,27 +217,19 @@ type AgentKindGroup = {
 };
 
 /** The listed agents by kind (Worker, Reviewer, …), whatever provider or model each runs on, each kind's rows in the
- *  list's order. The kinds stand in the order their first agent appeared (started), so work starting or ending moves
- *  no kind. */
+ *  list's order. The kinds stand in the order they were first listed (agentKindPlace), so work starting, ending or
+ *  being cleared moves no kind. */
 function agentKindGroups(sessionId: string, agents: readonly IslandAgentRow[]): AgentKindGroup[] {
-  const groups = new Map<string, AgentKindGroup & { first: number }>();
+  const groups = new Map<string, AgentKindGroup>();
   for (const row of agents) {
     const { agent } = row.node;
     const kind = agentRoleLabel(agent.agent || agent.tag);
-    // An agent keeps its place through a restart: its kind keeps its fold and its place.
-    const appeared = agentPlace(sessionId, agent).at;
     const group = groups.get(kind);
-    if (group) {
-      group.rows.push(row);
-      group.first = Math.min(group.first, appeared);
-    } else {
-      groups.set(kind, { kind, rows: [row], first: appeared });
-    }
+    if (group) group.rows.push(row);
+    else groups.set(kind, { kind, rows: [row] });
   }
-  // Kinds that started together, or with no start time, stand by name: the input's order follows activity.
-  return [...groups.values()]
-    .sort((a, b) => a.first - b.first || a.kind.localeCompare(b.kind))
-    .map(({ first: _first, ...group }) => group);
+  const places = new Map([...groups.keys()].map((kind) => [kind, agentKindPlace(sessionId, kind)]));
+  return [...groups.values()].sort((a, b) => (places.get(a.kind) ?? 0) - (places.get(b.kind) ?? 0));
 }
 
 /** `agent` on the route its place remembers while its own row carries none, as between turns. */
@@ -672,6 +666,18 @@ function useAutoDismissConcluded(
   }, [sessionId, rows, agents, shellKeys, enabled]);
 }
 
+const sameClears = (left: Snapshot, right: Snapshot) => left.transcriptClears === right.transcriptClears;
+
+/** A clear of the session's conversation (a reset, /clear: its history begins again) releases the places its agents and
+ *  their kinds kept, so the new conversation's list stands in its own order; until then no place moves. */
+function useAgentPlacesUntilClear(sessionId: string): void {
+  const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameClears, Boolean(sessionId));
+  const clears = Number(lane?.transcriptClears) || 0;
+  useEffect(() => {
+    if (sessionId) noteSessionClears(sessionId, clears);
+  }, [sessionId, clears]);
+}
+
 /** The session's agent rows, finished ones included (closed ones while `hideReleased` is off); polls the shared
  *  pool only while any of them is active. */
 function useIslandAgentRows(
@@ -735,6 +741,7 @@ export function useSessionJobs(sessionId: string) {
   const hostJobRows = useMemo(() => backgroundJobRows(snapshot, dismissedShells), [snapshot, dismissedShells]);
   const jobRows = useShellRowsUntilFinished(sessionId, hostJobRows);
   const autoCleanup = useAutoCleanup();
+  useAgentPlacesUntilClear(sessionId);
   // Off lists closed agents too, as before automatic cleanup; unknown keeps the default's list.
   const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false);
   const shellKeys = useMemo(
@@ -746,6 +753,7 @@ export function useSessionJobs(sessionId: string) {
   // asks again.
   const awaitsAutoCleanup =
     autoCleanup === null && (concludedShellRows(jobRows).length > 0 || concludedAgentRows(agentRows).length > 0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each change of the rows asks again while the setting is unknown
   useEffect(() => {
     if (awaitsAutoCleanup) void readDesktopStatus(window.mixdogDesktop, 'settings')?.catch(() => undefined);
   }, [awaitsAutoCleanup, jobRows, agentRows]);

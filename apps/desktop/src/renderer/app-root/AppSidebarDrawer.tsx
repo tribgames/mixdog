@@ -1,5 +1,5 @@
 import type React from 'react';
-import { memo, useCallback, useDeferredValue, useEffect, useMemo } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ActivityRail } from '../ActivityRail';
 import type { DesktopUpdaterState } from '../../shared/contract';
 import type { RailUpdateSettingsTarget } from '../RailUpdateSlot';
@@ -17,6 +17,7 @@ import {
 import { SidebarDiffColumn } from '../sidebar-diff-column';
 import type { StarterGuide as StarterGuideComponent } from '../StarterGuide';
 import { starterGuideModule } from '../first-screen-deferred';
+import { starterGuideRetiredLocally } from '../starter-guide-gate';
 import { useDeferredModule } from '../deferred-module';
 import { settingsViewModule } from '../app-shell-components';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
@@ -87,6 +88,12 @@ const StarterGuide = memo(function StarterGuide(props: React.ComponentProps<type
   return module ? <module.StarterGuide {...props} /> : null;
 });
 
+/** Phones and tablets get no starter guide (welcome, tour, checklist), and a guide closed for good loads no chunk. */
+function useStarterGuideShown(): boolean {
+  const [retired] = useState(starterGuideRetiredLocally);
+  return !retired && !isMobileDeviceSurface();
+}
+
 export function AppSidebarDrawer({
   sidebarOpen,
   sidebarMotion,
@@ -114,6 +121,7 @@ export function AppSidebarDrawer({
   leftViewInputs,
 }: AppSidebarDrawerProps) {
   const phone = useMobileRemoteSurface();
+  const starterGuideShown = useStarterGuideShown();
   const shownViewInputs = inputsKey(useDeferredValue(leftViewInputs));
   const shownView = activeSideViews.left;
   const panelsKey = useCallback(
@@ -202,8 +210,7 @@ export function AppSidebarDrawer({
         renderView={(id, active, titleDragProps) => renderWorkbenchSideView('left', id, active, titleDragProps)}
         hiddenKey={panelsKey}
         footer={
-          // Phones and tablets get no starter guide (welcome, tour, checklist).
-          isMobileDeviceSurface() ? undefined : (
+          starterGuideShown ? (
             <StarterGuide
               descriptors={sideViewDescriptors}
               onboardingActive={onboardingActive}
@@ -211,7 +218,7 @@ export function AppSidebarDrawer({
               onOpenSettings={openSettingsFromRail}
               onCloseSettings={closeSettings}
             />
-          )
+          ) : undefined
         }
       />
       <SidebarDiffColumn

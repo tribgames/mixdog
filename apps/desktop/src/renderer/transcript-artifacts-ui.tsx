@@ -22,6 +22,7 @@ import { openMediaAssetFromWindow, openMediaFolderFromWindow } from './studio-pa
 import { isSshConnectionWindow } from './desktop-connection';
 import { transcriptArtifacts, type TranscriptArtifact } from './transcript-artifacts';
 import { byteSize } from './text-format';
+import { useLaneUrl, useMediaResume } from './media-resume';
 
 /** file:// href for a local artifact path; a Windows drive segment stays unencoded. */
 function artifactHref(path: string): string {
@@ -190,8 +191,7 @@ function MediaFigure({
           {artifact.assetId && isRemoteHostRenderer() && (
             <MediaDownloadButton assetId={artifact.assetId} name={artifact.name} />
           )}
-          {/* biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer. */}
-          {original && <video src={original} poster={preview || undefined} controls preload="none" playsInline />}
+          {original && <ArtifactVideo artifact={artifact} src={original} poster={preview} />}
         </dialog>
       )}
       {expanded && !video && lightbox && (
@@ -199,6 +199,13 @@ function MediaFigure({
       )}
     </figure>
   );
+}
+
+/** The dialog's player: open, it goes on where it was when its stream is replaced (a reconnect); closed, it starts over. */
+function ArtifactVideo({ artifact, src, poster }: { artifact: TranscriptArtifact; src: string; poster: string }) {
+  const resume = useMediaResume(`artifact\0${artifact.assetId || artifact.path || artifact.name}`);
+  // biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer.
+  return <video ref={resume} src={src} poster={poster || undefined} controls preload="none" playsInline />;
 }
 
 /** A paired device's action on generated media: download the original to
@@ -250,8 +257,13 @@ function GeneratedMedia({
       showErrorToast(t('Unable to open file'), error);
     }
   };
-  const laneOriginal = mediaUrl(api, id, 'original');
-  const lanePreview = mediaUrl(api, id, artifact.kind === 'video' ? 'thumb' : 'display');
+  // A reconnect makes a new URL only for the one whose media session ended; the still is kept, it already shows.
+  const laneOriginal = useLaneUrl(id, () => mediaUrl(api, id, 'original'));
+  const lanePreview = useLaneUrl(
+    id,
+    () => mediaUrl(api, id, artifact.kind === 'video' ? 'thumb' : 'display'),
+    false
+  );
   const kind = artifact.kind === 'video' || artifact.kind === 'audio' ? artifact.kind : 'image';
   // No media lane on a paired device: the asset is read over RPC instead.
   const fallback = useGeneratedMediaFallback(api, id, kind, remote && !laneOriginal);
@@ -311,6 +323,7 @@ function AudioFigure({
   src: string;
   actions: ReactNode;
 }) {
+  const resume = useMediaResume(`artifact\0${artifact.assetId || artifact.path || artifact.name}`);
   return (
     <figure
       className="transcript-artifact-media"
@@ -321,7 +334,7 @@ function AudioFigure({
         <AudioLines size={22} aria-hidden="true" />
         {src ? (
           // biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer.
-          <audio src={src} controls preload="none" />
+          <audio ref={resume} src={src} controls preload="none" />
         ) : (
           <button type="button" className="transcript-artifact-audio-load" aria-label={t('Play')} disabled>
             <Play size={16} fill="currentColor" aria-hidden="true" />

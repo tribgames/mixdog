@@ -253,9 +253,93 @@ async function mutateReferenceStore(mutate: (store: IDBObjectStore) => void): Pr
 
 const memoryReferences = new Map<string, unknown>();
 
+// A remote surface keeps each work's pictures and mask in memory only. They only rebuild a Regenerate, so they
+// share one draft picture's limit and the oldest go first, except the works open now and the work written last.
+const memoryAssetEntries = new Map<string, { value: unknown; size: number }>();
+let memoryAssetChars = 0;
+let newestAssetId = '';
+const heldAssetIds = new Map<string, number>();
+
+function isAssetEntryKey(key: string): boolean {
+  return key.startsWith('asset:') || key.startsWith('mask:');
+}
+
+function entryAssetId(key: string): string {
+  return key.slice(key.indexOf(':') + 1);
+}
+
+function heldChars(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (Array.isArray(value)) return value.reduce((sum: number, entry) => sum + heldChars(entry), 0);
+  const fields = record(value);
+  return fields ? Object.values(fields).reduce((sum: number, entry) => sum + heldChars(entry), 0) : 0;
+}
+
+function dropMemoryAssetEntry(key: string): void {
+  const held = memoryAssetEntries.get(key);
+  if (!held) return;
+  memoryAssetEntries.delete(key);
+  memoryAssetChars -= held.size;
+}
+
+function trimMemoryAssetEntries(): void {
+  for (const key of memoryAssetEntries.keys()) {
+    if (memoryAssetChars <= MAX_STUDIO_DRAFT_BASE64_CHARS) break;
+    const id = entryAssetId(key);
+    if (id !== newestAssetId && !heldAssetIds.has(id)) dropMemoryAssetEntry(key);
+  }
+}
+
+function holdMemoryAssetEntry(key: string, value: unknown): void {
+  dropMemoryAssetEntry(key);
+  const size = heldChars(value);
+  memoryAssetEntries.set(key, { value, size });
+  memoryAssetChars += size;
+  newestAssetId = entryAssetId(key);
+  trimMemoryAssetEntries();
+}
+
+function removeMemoryAssetEntry(key: string): void {
+  dropMemoryAssetEntry(key);
+  const id = entryAssetId(key);
+  if (id === newestAssetId && !memoryAssetEntries.has(`asset:${id}`) && !memoryAssetEntries.has(`mask:${id}`)) {
+    newestAssetId = '';
+  }
+}
+
+/** Keeps work `assetId`'s pictures and mask out of the memory budget's eviction while it is open; answers the release. */
+export function holdStudioAssetReferences(assetId: string): () => void {
+  const id = entryAssetId(assetKey('asset', assetId));
+  if (!id) return () => undefined;
+  heldAssetIds.set(id, (heldAssetIds.get(id) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (heldAssetIds.get(id) ?? 1) - 1;
+    if (count > 0) heldAssetIds.set(id, count);
+    else heldAssetIds.delete(id);
+    trimMemoryAssetEntries();
+  };
+}
+
+const memoryReferenceStore: StudioReferenceStore = {
+  async read(key) {
+    return isAssetEntryKey(key) ? memoryAssetEntries.get(key)?.value : memoryReferences.get(key);
+  },
+  async write(key, value) {
+    if (isAssetEntryKey(key)) holdMemoryAssetEntry(key, value);
+    else memoryReferences.set(key, value);
+  },
+  async remove(key) {
+    if (isAssetEntryKey(key)) removeMemoryAssetEntry(key);
+    else memoryReferences.delete(key);
+  },
+};
+
 const indexedDbReferenceStore: StudioReferenceStore = {
   async read(key) {
-    if (isRemoteContentSurface()) return memoryReferences.get(key);
+    if (isRemoteContentSurface()) return memoryReferenceStore.read(key);
     const db = await database();
     return await new Promise((resolve, reject) => {
       const request = db.transaction(REFERENCE_STORE, 'readonly').objectStore(REFERENCE_STORE).get(key);
@@ -264,11 +348,11 @@ const indexedDbReferenceStore: StudioReferenceStore = {
     });
   },
   async write(key, value) {
-    if (isRemoteContentSurface()) memoryReferences.set(key, value);
+    if (isRemoteContentSurface()) await memoryReferenceStore.write(key, value);
     else await mutateReferenceStore((store) => store.put(value, key));
   },
   async remove(key) {
-    if (isRemoteContentSurface()) memoryReferences.delete(key);
+    if (isRemoteContentSurface()) await memoryReferenceStore.remove(key);
     else await mutateReferenceStore((store) => store.delete(key));
   },
 };
@@ -488,8 +572,8 @@ function normalizeStudioRecent(value: unknown): StudioRecentFile[] {
   return unique.slice(0, RECENT_FILE_COUNT);
 }
 
-// Each change reads the list the one before it wrote.
-let recentQueue: Promise<unknown> = Promise.resolve();
+// Each change reads the list the one before it wrote. The queue holds only that a change ended, never its list.
+let recentQueue: Promise<void> = Promise.resolve();
 
 function changeStudioRecent(
   change: (earlier: StudioRecentFile[]) => StudioRecentFile[],
@@ -511,8 +595,15 @@ function changeStudioRecent(
     }
     return next;
   });
-  recentQueue = run;
+  recentQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
   return run;
+}
+
+export function _studioRecentQueueForTest(): Promise<void> {
+  return recentQueue;
 }
 
 /** The files used as references lately, newest first. */
@@ -557,10 +648,21 @@ export function writeStudioAssetReferences(
   return writeReferences(assetReferencesKey(assetId), references, store);
 }
 
+const assetRemovalListeners = new Set<(assetId: string) => void>();
+
+/** Calls `listener` with each work whose references are forgotten; answers the way to stop. */
+export function onStudioAssetReferencesRemoved(listener: (assetId: string) => void): () => void {
+  assetRemovalListeners.add(listener);
+  return () => {
+    assetRemovalListeners.delete(listener);
+  };
+}
+
 export async function removeStudioAssetReferences(
   assetId: string,
   store: StudioReferenceStore = indexedDbReferenceStore
 ): Promise<void> {
+  for (const listener of assetRemovalListeners) listener(assetId);
   try {
     await Promise.all([store.remove(assetReferencesKey(assetId)), store.remove(assetMaskKey(assetId))]);
   } catch {

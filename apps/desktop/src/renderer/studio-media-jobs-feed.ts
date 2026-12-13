@@ -5,7 +5,7 @@ import { scopedFeedSignalOf } from '../shared/core-lanes/scoped-sections';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { sectionStoreFor } from './section-store';
-import { findJobResults, mediaJobHostFor, outputAssetIdsOf } from './studio-media-job-host';
+import { endHostRun, findJobResults, mediaJobHostFor, outputAssetIdsOf, retireHostJob } from './studio-media-job-host';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import { pruneDismissedStudioJobs } from './studio-pane-persisted';
 import { acquireScopedFeed, subscribeScopedFeedPushes, type ScopedFeedLeaseHandle } from './studio-scoped-feed';
@@ -222,6 +222,8 @@ export function subscribeMediaJobsFeed({
   const lose = (id: string) => {
     clearNullRead(id);
     hostState.pendingRequests.delete(id);
+    endHostRun(hostState, id);
+    retireHostJob(hostState, id);
     hostState.syncWatcher?.();
     settle({ updates: [], adopted: [], landedDone: [], canceledIds: new Set(), lost: [id] });
   };
@@ -319,9 +321,22 @@ export function subscribeMediaJobsFeed({
             if (!stopped) setErrorRef.current(rawNotice(reason));
           });
         }
-      } else if ((value.status === 'failed' || value.status === 'canceled') && hostState.pendingRequests.has(id)) {
-        hostState.pendingRequests.delete(id);
-        hostState.syncWatcher?.();
+      } else if ((value.status === 'failed' || value.status === 'canceled') && !hostState.cachedReferenceJobs.has(id)) {
+        // The results a run saved before it failed are its results; nothing more comes.
+        const saved = outputAssetIdsOf(value);
+        if (saved.length) {
+          const queued = jobsRef.current.find((candidate) => candidate.id === id)?.request;
+          void cacheJobOutputs(id, saved, queued, true).catch((reason: unknown) => {
+            if (!stopped) setErrorRef.current(rawNotice(reason));
+          });
+        } else {
+          endHostRun(hostState, id);
+        }
+        if (hostState.pendingRequests.has(id)) {
+          hostState.pendingRequests.delete(id);
+          retireHostJob(hostState, id);
+          hostState.syncWatcher?.();
+        }
       }
       if (dismissedRef.current.has(id) || landingDoneIds.has(id)) continue;
       const existing = currentById.get(id);
@@ -356,6 +371,19 @@ export function subscribeMediaJobsFeed({
           : feedReady;
         if (!sections.get('mediaJobs', existing.id) && missingReady) {
           recordFirstNullRead(existing.id);
+        }
+      }
+      // A run gone from the feed and from this pane can no longer meet its request here.
+      if (feedReady || (allJobsAbsent && storeReady)) {
+        const settled = new Set([
+          ...hostState.cachedReferenceJobs,
+          ...hostState.completedAssetIds.keys(),
+          ...hostState.writtenReferenceAssets.values(),
+        ]);
+        for (const id of settled) {
+          if (!currentById.has(id) && !landingDoneIds.has(id) && !sections.get('mediaJobs', id)) {
+            retireHostJob(hostState, id);
+          }
         }
       }
     }

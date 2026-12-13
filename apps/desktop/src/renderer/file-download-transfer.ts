@@ -1,18 +1,21 @@
 import {
   FileDownloadError,
   fileDownloadErrorReason,
+  FILE_DOWNLOAD_RANGES_IN_FLIGHT,
   FOLDER_ZIP_MAX_BYTES,
   FOLDER_ZIP_MAX_FILES,
   folderTooLargeCounts,
+  readInOrder,
   type FileDownloadApi,
-  type FileDownloadChunk,
   type FileDownloadErrorReason,
+  type FileDownloadGrant,
   type FileDownloadPurpose,
   type FileDownloadSource,
   type FileDownloadTransfer,
   type FolderLeftOut,
 } from '../shared/file-downloads';
 import { nativeAppInfo } from '../shared/native-app';
+import { base64Encode } from '../shared/base64';
 import {
   NATIVE_FILE_SAVE_MAX_CHUNK_BYTES,
   type NativeFileSaveCalls,
@@ -20,6 +23,13 @@ import {
 } from '../shared/native-file-save';
 import { caughtNotice, errorMessageText, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
+import { isRemoteCallTimeoutError } from './remote-call-deadline';
+import {
+  currentRemoteConnectionState,
+  isRemoteConnectionInterruptedError,
+  REMOTE_CONNECTION_READY_EVENT,
+  subscribeRemoteConnectionState,
+} from './remote-connection-state';
 import { fileDownloadLaneUrl } from './remote-media-lane';
 import { base64Bytes } from './studio-pane-support';
 
@@ -57,6 +67,14 @@ export interface FileDownloadEnvironment {
   readLane(url: string, offset: number, length: number, signal: AbortSignal): Promise<ArrayBuffer>;
   /** Hands a lane URL or an assembled file to the browser. */
   deliver(target: { url: string } | { blob: Blob }, transfer: FileDownloadTransfer): Promise<BrowserDelivery>;
+  /** The count of the connection's completed (re)connects so far, taken as a
+   *  read goes out. Absent: 0. */
+  connectionMark?(): number;
+  /** After a failed read sent at `since`: resolves true once the connection
+   *  has come back since then (at once when it already has), false at once
+   *  when there is no connection to wait for or, unless `dropped`, the link
+   *  never went down. Absent: never waits. */
+  reconnected?(signal: AbortSignal, since: number, dropped: boolean): Promise<boolean>;
   /** The share sheet for an assembled file, offered again from the download
    *  row (a fresh tap, after a long read lost the user activation); null when
    *  this browser cannot share files. */
@@ -272,8 +290,29 @@ async function nativeStep<M extends NativeSaveMethod>(
 }
 
 interface RunState {
+  /** The lease to release over RPC when the run fails; null once finished or owned by the lane. */
   transferId: string | null;
   handle: string | null;
+}
+
+/** One range on its way to the sink: base64 from RPC (raw bytes when a binary-record session carried them so), raw bytes from the
+ *  lane. */
+interface RangeBytes {
+  length: number;
+  data: string | Uint8Array | ArrayBuffer;
+}
+
+/** Where the bytes come from: one transfer lease, read over its confirmed lane URL or over RPC. */
+interface Lease {
+  transfer: FileDownloadTransfer;
+  lane: string | null;
+}
+
+/** Where the bytes go, strictly in file order. */
+interface ByteSink {
+  write(part: RangeBytes, offset: number): Promise<void>;
+  /** Drops every byte written, for a restart from zero on `lease` (another file version, possibly of another size). */
+  restart(lease: Lease): Promise<void>;
 }
 
 /** The range at `offset`, checked against the leased version. */
@@ -283,50 +322,248 @@ async function readRange(
   offset: number,
   length: number,
   signal: AbortSignal
-): Promise<FileDownloadChunk> {
+): Promise<RangeBytes> {
   const chunk = await abortable(api.readRange(transfer.transferId, offset, length, transfer.version), signal);
   const short = chunk.length < length && offset + chunk.length < transfer.size;
   if (chunk.version !== transfer.version || chunk.offset !== offset || chunk.length <= 0 || short) {
     throw new FileDownloadError('changed', 'The file changed on the host.');
   }
-  return chunk;
+  return { length: chunk.length, data: chunk.data };
 }
 
-/** Native sink: one range in flight, written only after the previous ack. */
+async function readLaneRange(
+  env: FileDownloadEnvironment,
+  url: string,
+  offset: number,
+  length: number,
+  signal: AbortSignal
+): Promise<RangeBytes> {
+  const part = await abortable(env.readLane(url, offset, length, signal), signal);
+  if (part.byteLength !== length) throw new FileDownloadError('changed', 'The file changed on the host.');
+  return { length, data: part };
+}
+
+/** Bytes `from..size` of the lease into `take`, in order, with up to
+ *  FILE_DOWNLOAD_RANGES_IN_FLIGHT ranges read ahead of the write. */
+function pumpLease(
+  env: FileDownloadEnvironment,
+  api: FileDownloadApi,
+  lease: Lease,
+  from: number,
+  rpcStep: number,
+  signal: AbortSignal,
+  take: (part: RangeBytes) => Promise<void>
+): Promise<void> {
+  const { transfer, lane } = lease;
+  const step = Math.max(1, lane ? LANE_WINDOW_BYTES : rpcStep);
+  return readInOrder(
+    Math.ceil((transfer.size - from) / step),
+    FILE_DOWNLOAD_RANGES_IN_FLIGHT,
+    (index) => {
+      const offset = from + index * step;
+      const length = Math.min(step, transfer.size - offset);
+      return lane ? readLaneRange(env, lane, offset, length, signal) : readRange(api, transfer, offset, length, signal);
+    },
+    take
+  );
+}
+
+/** A lane read that did not complete: the worker unreachable, its body broken off (the media client closed with the connection),
+ *  or its 502/503/504 (no window from the PC while the connection or its media client is gone). */
+class LaneUnreachableError extends Error {
+  constructor() {
+    super('lane-unreachable');
+    this.name = 'LaneUnreachableError';
+  }
+}
+
+/** A browser download restarted on a lease of a file grown past BLOB_FALLBACK_MAX_BYTES: it goes on as a first start that size
+ *  would (`lease`). */
+class TooLargeToHoldError extends Error {
+  readonly lease: Lease;
+
+  constructor(lease: Lease) {
+    super('too-large-to-hold');
+    this.name = 'TooLargeToHoldError';
+    this.lease = lease;
+  }
+}
+
+/** A failure the same bytes can be asked for again after: the connection or
+ *  an unanswered call. */
+function resumable(error: unknown): boolean {
+  return isRemoteConnectionInterruptedError(error) || isRemoteCallTimeoutError(error);
+}
+
+/** The lane URL of `transfer` once the worker confirmed it serves it, else null (RPC). */
+async function confirmedLane(
+  env: FileDownloadEnvironment,
+  transfer: FileDownloadTransfer,
+  signal: AbortSignal
+): Promise<string | null> {
+  const url = transfer.size > 0 ? env.laneUrl(transfer) : null;
+  const probe = url ? await abortable(env.probeLane(url), signal) : 'unavailable';
+  if (probe === 'changed') throw new FileDownloadError('changed', 'The file changed on the host.');
+  return probe === 'ok' ? url : null;
+}
+
+/** Every byte of the lease into `sink`. A lost connection keeps what was
+ *  written: once it is back the same lease is read on from there; a lease the
+ *  PC ended is replaced by a new one, read on from the same offset when it is
+ *  of the same version and size, else from zero. A file that changed starts
+ *  over from zero on a new lease. Answers the lease that read the last byte. */
+async function transferBytes(
+  env: FileDownloadEnvironment,
+  api: FileDownloadApi,
+  first: Lease,
+  options: {
+    rpcStep: (transfer: FileDownloadTransfer) => number;
+    signal: AbortSignal;
+    sink: ByteSink;
+    reopen: (previous: Lease) => Promise<Lease>;
+    report: (received: number) => void;
+  }
+): Promise<Lease> {
+  const { signal, sink } = options;
+  let lease = first;
+  let received = 0;
+  // Why the next attempt first takes a new lease, and whether it first confirms the lane again.
+  let renew: 'expired' | 'changed' | null = null;
+  let relane = false;
+  // Bytes written when the current lease replaced an ended one: ending again without one more byte, with no reconnect between, is final.
+  let renewedAt: number | null = null;
+  // A file that changes again after one start over is being written to: no consistent copy can be read.
+  let restarted = false;
+  // The lane URL set aside after a lane read broke off: the lease is read on over RPC, where a lost connection shows as one, and
+  // the lane is taken again once the connection is back.
+  let parked: string | null = null;
+  for (;;) {
+    const start = received;
+    const mark = env.connectionMark?.() ?? 0;
+    try {
+      if (renew) {
+        renewedAt = received;
+        const next = await options.reopen(parked ? { ...lease, lane: parked } : lease);
+        parked = null;
+        if (
+          renew === 'changed' ||
+          next.transfer.version !== lease.transfer.version ||
+          next.transfer.size !== lease.transfer.size
+        ) {
+          if (restarted) throw new FileDownloadError('changed', 'The file changed on the host.');
+          restarted = true;
+          await sink.restart(next);
+          received = 0;
+          options.report(0);
+        }
+        lease = next;
+        renew = null;
+        relane = false;
+        renewedAt = received;
+      }
+      // The session's lane key may have changed with the connection.
+      if (relane && lease.lane) lease = { ...lease, lane: await confirmedLane(env, lease.transfer, signal) };
+      relane = false;
+      await pumpLease(env, api, lease, received, options.rpcStep(lease.transfer), signal, async (part) => {
+        await sink.write(part, received);
+        received += part.length;
+        options.report(received);
+      });
+      return lease;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const reason = fileDownloadErrorReason(error);
+      if (reason === 'expired' || reason === 'changed') {
+        if (renewedAt === received) throw error;
+        renew = reason;
+        continue;
+      }
+      if (error instanceof LaneUnreachableError && lease.lane) {
+        parked = lease.lane;
+        lease = { ...lease, lane: null };
+        continue;
+      }
+      if (!resumable(error)) throw error;
+      const dropped = isRemoteConnectionInterruptedError(error);
+      const waited = await abortable(env.reconnected?.(signal, mark, dropped) ?? Promise.resolve(false), signal);
+      // A lost connection with none to wait for, or a call that was only late with nothing gained since the last try, is final.
+      if (!waited && (dropped || received === start)) throw error;
+      if (waited) {
+        renewedAt = null;
+        if (parked) lease = { ...lease, lane: parked };
+        parked = null;
+      }
+      relane = true;
+    }
+  }
+}
+
+/** The native sink's writes: each part as base64 of at most NATIVE_FILE_SAVE_MAX_CHUNK_BYTES, the next only after the ack. */
+function nativeSink(
+  call: NativeSaveCall,
+  begin: (transfer: FileDownloadTransfer) => Promise<string>,
+  state: RunState,
+  signal: AbortSignal
+): ByteSink {
+  const writeOne = async (data: string, offset: number, length: number) => {
+    const handle = state.handle as string;
+    const ack = await abortable(nativeStep(call, 'fileSaveWrite', { handle, offset, data }), signal);
+    if (ack.written !== offset + length) throw new FileSaveError('device', 'offset-mismatch');
+  };
+  return {
+    async write(part, offset) {
+      if (typeof part.data === 'string') return writeOne(part.data, offset, part.length);
+      const bytes = part.data instanceof Uint8Array ? part.data : new Uint8Array(part.data);
+      for (let at = 0; at < bytes.length; at += NATIVE_FILE_SAVE_MAX_CHUNK_BYTES) {
+        const piece = bytes.subarray(at, at + NATIVE_FILE_SAVE_MAX_CHUNK_BYTES);
+        await writeOne(base64Encode(piece), offset + at, piece.length);
+      }
+    },
+    async restart(lease) {
+      if (state.handle) void call('fileSaveAbort', { handle: state.handle }).catch(noop);
+      state.handle = null;
+      state.handle = await begin(lease.transfer);
+    },
+  };
+}
+
+/** Native sink: ranges read ahead, written in order after each ack. */
 async function saveNatively(
+  env: FileDownloadEnvironment,
   api: FileDownloadApi,
   call: NativeSaveCall,
-  transfer: FileDownloadTransfer,
+  first: Lease,
   purpose: FileDownloadPurpose,
   state: RunState,
   signal: AbortSignal,
+  reopen: (previous: Lease) => Promise<Lease>,
   report: (progress: Omit<FileDownloadProgress, 'name' | 'total'>) => void
 ): Promise<Pick<FileDownloadOutcome, 'result' | 'persisted' | 'shareAgain'>> {
-  const begun = await abortable(
-    nativeStep(call, 'fileSaveBegin', { name: transfer.name, mime: transfer.mime, size: transfer.size, purpose }),
+  const begin = async (transfer: FileDownloadTransfer) =>
+    (
+      await abortable(
+        nativeStep(call, 'fileSaveBegin', { name: transfer.name, mime: transfer.mime, size: transfer.size, purpose }),
+        signal,
+        (value) => void call('fileSaveAbort', { handle: value.handle }).catch(noop)
+      )
+    ).handle;
+  state.handle = await begin(first.transfer);
+  const last = await transferBytes(env, api, first, {
+    rpcStep: (transfer) => Math.min(transfer.rangeMaxBytes, NATIVE_FILE_SAVE_MAX_CHUNK_BYTES),
     signal,
-    (value) => void call('fileSaveAbort', { handle: value.handle }).catch(noop)
-  );
-  state.handle = begun.handle;
-  const step = Math.max(1, Math.min(transfer.rangeMaxBytes, NATIVE_FILE_SAVE_MAX_CHUNK_BYTES));
-  let written = 0;
-  while (written < transfer.size) {
-    const chunk = await readRange(api, transfer, written, Math.min(step, transfer.size - written), signal);
-    const ack = await abortable(
-      nativeStep(call, 'fileSaveWrite', { handle: begun.handle, offset: written, data: chunk.data }),
-      signal
-    );
-    if (ack.written !== written + chunk.length) throw new FileSaveError('device', 'offset-mismatch');
-    written = ack.written;
-    report({ phase: 'downloading', received: written });
-  }
-  report({ phase: 'saving', received: written });
-  await abortable(api.finish(transfer.transferId), signal);
+    sink: nativeSink(call, begin, state, signal),
+    reopen,
+    report: (received) => report({ phase: 'downloading', received }),
+  });
+  const { size } = last.transfer;
+  report({ phase: 'saving', received: size });
+  await abortable(api.finish(last.transfer.transferId), signal);
   state.transferId = null;
+  const handle = state.handle as string;
   // Not raced against the cancel: once the shell publishes, the file may be
   // on the device whatever was pressed meanwhile, so the cancel is honored
   // below, from what the shell answered.
-  const finished = await nativeStep(call, 'fileSaveFinish', { handle: begun.handle, size: transfer.size });
+  const finished = await nativeStep(call, 'fileSaveFinish', { handle, size });
   state.handle = null;
   // Older shells do not say, and they kept the file.
   const persisted = finished.persisted !== false;
@@ -334,12 +571,12 @@ async function saveNatively(
     if (persisted) return { result: 'saved-before-cancel', persisted };
     throw new FileDownloadCancelledError();
   }
-  report({ phase: 'sharing', received: written });
-  const shared = await shareNatively(call, begun.handle);
+  report({ phase: 'sharing', received: size });
+  const shared = await shareNatively(call, handle);
   return {
     result: shared === 'expired' ? 'share-failed' : shared,
     persisted,
-    shareAgain: () => shareNatively(call, begun.handle),
+    shareAgain: () => shareNatively(call, handle),
   };
 }
 
@@ -354,46 +591,6 @@ async function shareNatively(call: NativeSaveCall, handle: string): Promise<Nati
     // nativeFailure keeps the shell's code as the message of a `device` failure.
     return error instanceof FileSaveError && error.message === 'unknown-handle' ? 'expired' : 'share-failed';
   }
-}
-
-/** Browser fallback: every range of a small file, then one Blob. */
-async function readSmallFile(
-  api: FileDownloadApi,
-  transfer: FileDownloadTransfer,
-  signal: AbortSignal,
-  report: (progress: Omit<FileDownloadProgress, 'name' | 'total'>) => void
-): Promise<Blob> {
-  const parts: ArrayBuffer[] = [];
-  const step = Math.max(1, transfer.rangeMaxBytes);
-  let received = 0;
-  while (received < transfer.size) {
-    const chunk = await readRange(api, transfer, received, Math.min(step, transfer.size - received), signal);
-    parts.push(base64Bytes(chunk.data));
-    received += chunk.length;
-    report({ phase: 'downloading', received });
-  }
-  return new Blob(parts, { type: transfer.mime });
-}
-
-/** Browser lane read: the file in LANE_WINDOW_BYTES Range windows, then one Blob. */
-async function readLaneFile(
-  env: FileDownloadEnvironment,
-  url: string,
-  transfer: FileDownloadTransfer,
-  signal: AbortSignal,
-  report: (progress: Omit<FileDownloadProgress, 'name' | 'total'>) => void
-): Promise<Blob> {
-  const parts: ArrayBuffer[] = [];
-  let received = 0;
-  while (received < transfer.size) {
-    const length = Math.min(LANE_WINDOW_BYTES, transfer.size - received);
-    const part = await abortable(env.readLane(url, received, length, signal), signal);
-    if (part.byteLength !== length) throw new FileDownloadError('changed', 'The file changed on the host.');
-    parts.push(part);
-    received += length;
-    report({ phase: 'downloading', received });
-  }
-  return new Blob(parts, { type: transfer.mime });
 }
 
 /** Downloads one host file to this device. Rejects FileDownloadCancelledError
@@ -413,8 +610,9 @@ export async function runFileDownload(
   let total = 0;
   const report = (progress: Omit<FileDownloadProgress, 'name' | 'total'>) => onProgress?.({ ...progress, name, total });
   report({ phase: 'preparing', received: 0 });
+  // The lease to finish or release over RPC; a browser's lease read on its lane is the worker's once it answered, and is neither.
   const state: RunState = { transferId: null, handle: null };
-  try {
+  const open = async (): Promise<{ grant: FileDownloadGrant; transfer: FileDownloadTransfer }> => {
     const grant = await abortable(
       api.authorize({ source, purpose }),
       signal,
@@ -431,6 +629,18 @@ export async function runFileDownload(
     state.transferId = transfer.transferId;
     name = transfer.name;
     total = transfer.size;
+    return { grant, transfer };
+  };
+  // The PC ended or replaced the previous lease: it is not released here (only a cancel releases a lease).
+  const reopen = async (previous: Lease): Promise<Lease> => {
+    state.transferId = null;
+    const { transfer } = await open();
+    const lane = previous.lane ? await confirmedLane(env, transfer, signal) : null;
+    if (lane && sink.kind === 'browser') state.transferId = null;
+    return { transfer, lane };
+  };
+  try {
+    const { grant, transfer } = await open();
     const outcome = (destination: FileDownloadOutcome['destination'], result: FileDownloadOutcome['result']) => ({
       name,
       size: total,
@@ -438,43 +648,69 @@ export async function runFileDownload(
       result,
       ...(grant.leftOut ? { leftOut: grant.leftOut } : {}),
     });
-    if (sink.kind === 'native') {
-      const saved = await saveNatively(api, sink.call, transfer, purpose, state, signal, report);
-      return { ...outcome('native', saved.result), ...saved };
-    }
     // The lane is used only once the worker answered for this lease (an older
     // relay, an ended lease or a failed stream answer 404/502); otherwise the
-    // same lease is read over RPC below.
-    const url = transfer.size > 0 ? env.laneUrl(transfer) : null;
-    const probe = url ? await abortable(env.probeLane(url), signal) : 'unavailable';
-    if (probe === 'changed') throw new FileDownloadError('changed', 'The file changed on the host.');
-    let blob: Blob;
-    if (url && probe === 'ok') {
-      if (transfer.size > BLOB_FALLBACK_MAX_BYTES) {
-        // Too large to hold: the browser downloads the lane URL on its own.
-        report({ phase: 'saving', received: 0 });
-        await env.deliver({ url }, transfer);
-        state.transferId = null; // the browser now owns the lease
-        return outcome('lane', 'started');
-      }
-      // Read by the page itself, so progress, errors and the share sheet stay
-      // here instead of depending on how the browser treats a worker download.
-      state.transferId = null;
-      blob = await readLaneFile(env, url, transfer, signal, report);
-    } else {
-      if (transfer.size > BLOB_FALLBACK_MAX_BYTES) throw new FileSaveError('browser-too-large');
-      blob = await readSmallFile(api, transfer, signal, report);
-      await abortable(api.finish(transfer.transferId), signal);
+    // same lease is read over RPC.
+    const lane = await confirmedLane(env, transfer, signal);
+    if (sink.kind === 'native') {
+      const saved = await saveNatively(env, api, sink.call, { transfer, lane }, purpose, state, signal, reopen, report);
+      return { ...outcome('native', saved.result), ...saved };
+    }
+    // Too large to hold: the browser downloads the lane URL on its own.
+    const handOff = async (lease: Lease): Promise<FileDownloadOutcome> => {
+      if (!lease.lane) throw new FileSaveError('browser-too-large');
+      report({ phase: 'saving', received: 0 });
+      await env.deliver({ url: lease.lane }, lease.transfer);
+      state.transferId = null; // the browser now owns the lease
+      return outcome('lane', 'started');
+    };
+    if (transfer.size > BLOB_FALLBACK_MAX_BYTES) return await handOff({ transfer, lane });
+    // Read by the page itself, so progress, errors and the share sheet stay
+    // here instead of depending on how the browser treats a worker download.
+    if (lane) state.transferId = null;
+    const parts: BlobPart[] = [];
+    let last: Lease;
+    try {
+      last = await transferBytes(
+        env,
+        api,
+        { transfer, lane },
+        {
+          rpcStep: (leased) => leased.rangeMaxBytes,
+          signal,
+          sink: {
+            async write(part) {
+              parts.push(typeof part.data === 'string' ? base64Bytes(part.data) : (part.data as BlobPart));
+            },
+            async restart(next) {
+              if (next.transfer.size > BLOB_FALLBACK_MAX_BYTES) throw new TooLargeToHoldError(next);
+              parts.length = 0;
+            },
+          },
+          reopen,
+          report: (received) => report({ phase: 'downloading', received }),
+        }
+      );
+    } catch (error) {
+      if (error instanceof TooLargeToHoldError) return await handOff(error.lease);
+      throw error;
+    }
+    if (state.transferId) {
+      await abortable(api.finish(state.transferId), signal);
       state.transferId = null;
     }
+    const blob = new Blob(parts, { type: last.transfer.mime });
     report({ phase: 'saving', received: total });
-    const delivered = await env.deliver({ blob }, transfer);
-    const shareAgain = delivered === 'shared' ? null : (env.shareLater?.(blob, transfer) ?? null);
+    const delivered = await env.deliver({ blob }, last.transfer);
+    const shareAgain = delivered === 'shared' ? null : (env.shareLater?.(blob, last.transfer) ?? null);
     return { ...outcome('blob', delivered), ...(shareAgain ? { shareAgain } : {}) };
   } catch (error) {
     const call = sink.kind === 'native' ? sink.call : null;
     if (state.handle && call) void call('fileSaveAbort', { handle: state.handle }).catch(noop);
-    if (state.transferId) void api.abort(state.transferId).catch(noop);
+    // A lease is never released because the connection dropped.
+    if (state.transferId && (signal.aborted || !isRemoteConnectionInterruptedError(error))) {
+      void api.abort(state.transferId).catch(noop);
+    }
     throw signal.aborted ? new FileDownloadCancelledError() : error;
   }
 }
@@ -535,14 +771,64 @@ async function readLaneWindow(url: string, offset: number, length: number, signa
     headers: { Range: `bytes=${offset}-${offset + length - 1}` },
     cache: 'no-store',
     signal,
+  }).catch((error: unknown) => {
+    throw signal.aborted ? error : new LaneUnreachableError();
   });
   if (response.status === 412) throw new FileDownloadError('changed', 'The file changed on the host.');
   if (response.status === 404 || response.status === 410) {
     throw new FileDownloadError('expired', 'This download is no longer available.');
   }
+  if (response.status === 502 || response.status === 503 || response.status === 504) throw new LaneUnreachableError();
   // A 200 would be the whole file again, not this window.
   if (response.status !== 206) throw new FileSaveError('device', `lane-${response.status}`);
-  return response.arrayBuffer();
+  return response.arrayBuffer().catch((error: unknown) => {
+    throw signal.aborted ? error : new LaneUnreachableError();
+  });
+}
+
+let connectionsReady = 0;
+let countedWindow: Window | null = null;
+let wasConnected = false;
+const connectionWaiters = new Set<() => void>();
+
+const connectionBack = (): void => {
+  connectionsReady += 1;
+  for (const wake of [...connectionWaiters]) wake();
+};
+
+/** How many times the remote shim's connection became usable again since the first download: each synced (re)connect, and each
+ *  return to `connected`, which is all a session resumed on a new leg announces. */
+function remoteConnectionMark(): number {
+  if (countedWindow !== window) {
+    countedWindow = window;
+    wasConnected = currentRemoteConnectionState() === 'connected';
+    window.addEventListener(REMOTE_CONNECTION_READY_EVENT, connectionBack);
+    subscribeRemoteConnectionState(() => {
+      const connected = currentRemoteConnectionState() === 'connected';
+      if (connected && !wasConnected) connectionBack();
+      wasConnected = connected;
+    });
+  }
+  return connectionsReady;
+}
+
+/** Waits for the connection to become usable again after `since`. A
+ *  dropped call waits for it even while the state still reads 'connected':
+ *  the drop can be reported before the state moves on. */
+function remoteReconnected(signal: AbortSignal, since: number, dropped: boolean): Promise<boolean> {
+  const state = currentRemoteConnectionState();
+  if (state === null) return Promise.resolve(false);
+  if (remoteConnectionMark() !== since) return Promise.resolve(true);
+  if (state === 'connected' && !dropped) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const done = () => {
+      connectionWaiters.delete(done);
+      signal.removeEventListener('abort', done);
+      resolve(!signal.aborted);
+    };
+    connectionWaiters.add(done);
+    signal.addEventListener('abort', done);
+  });
 }
 
 /** The browser share sheet for `blob`, when this browser shares files. */
@@ -583,14 +869,6 @@ function probeSink(): Promise<FileSaveSink> {
   );
 }
 
-function bytesBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
-}
-
 /** What happened to bytes handed to this device: `saved` and `shared` are
  *  confirmed; `dismissed` is the user backing out of the sheet or dialog. */
 export type DeviceSaveResult = BrowserDelivery;
@@ -615,7 +893,7 @@ export async function saveBlobWithSink(
     let written = 0;
     while (written < blob.size) {
       const end = Math.min(written + NATIVE_FILE_SAVE_MAX_CHUNK_BYTES, blob.size);
-      const data = bytesBase64(new Uint8Array(await blob.slice(written, end).arrayBuffer()));
+      const data = base64Encode(new Uint8Array(await blob.slice(written, end).arrayBuffer()));
       const ack = await nativeStep(call, 'fileSaveWrite', { handle, offset: written, data });
       if (ack.written !== end) throw new FileSaveError('device', 'offset-mismatch');
       written = end;
@@ -686,6 +964,8 @@ export function defaultFileDownloadEnvironment(): FileDownloadEnvironment {
     probeLane: probeLaneUrl,
     readLane: readLaneWindow,
     deliver: deliverPreferNative,
+    connectionMark: remoteConnectionMark,
+    reconnected: remoteReconnected,
     shareLater: browserShareLater,
   };
 }

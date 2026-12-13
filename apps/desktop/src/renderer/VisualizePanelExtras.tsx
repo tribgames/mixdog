@@ -240,7 +240,7 @@ export function useVisualizePanelExtras(
 
   const index = tab ? visualizeExportPane(tab) : 0;
   const pane = tab?.panes[index];
-  // ↗ opens the file on screen: the pane shown alone, else the exported one.
+  // ↗ and Download / Share act on the file on screen: the pane shown alone, else the exported one.
   const shownIndex = useVisualizeSoloPane(sessionId, tabId, tab?.panes.length ?? 0) ?? index;
   const shownPane = tab?.panes[shownIndex];
   const run = (task: Promise<unknown>, failed: string) =>
@@ -271,7 +271,10 @@ export function useVisualizePanelExtras(
       external = {
         label: t('Download / Share'),
         onOpen: () =>
-          void run(downloadPane(sessionId, tabId, tab.revision, index, pane), t("Couldn't download this view.")),
+          void run(
+            downloadPane(sessionId, tabId, tab.revision, shownIndex, shownPane ?? pane),
+            t("Couldn't download this view.")
+          ),
       };
       // PNG / PDF: rendered on the host, then this device's own download.
       if (visualizeRemoteExportAvailable()) {

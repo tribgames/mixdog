@@ -18,6 +18,7 @@ import {
   routeSheetRows,
   type RouteSheetPane,
 } from './route-editor-logic';
+import { isPersistentEffort } from './persistent-effort';
 import type { RouteAutoEffort, RouteSessionChoice } from './route-editor-panes';
 import { RouteRow, RouteSheetRows, RouteTrigger, routeMorphStyle } from './route-editor-sheet';
 import { useSubmenu } from './submenu';
@@ -267,7 +268,11 @@ export function RouteEditor({
     placement,
     align,
     sheetHeight,
-    effortCount: effortOptions.length + (autoEffort && !autoEffort.unavailable ? 1 : 0),
+    // The Persistent stop's separator counts as one more row of the pane's height cap.
+    effortCount:
+      effortOptions.length +
+      (autoEffort && !autoEffort.unavailable ? 1 : 0) +
+      (effortOptions.some((option) => isPersistentEffort(option.value)) ? 1 : 0),
     surfaceActive,
     onOpenSheet,
   });
@@ -433,6 +438,7 @@ export function RouteEditor({
                 rows={rows}
                 triggerModel={triggerModel}
                 effortLabel={effortLabel}
+                persistentEffort={!autoEffortOn && isPersistentEffort(effort)}
                 contextTokens={contextTokens}
                 parameterRows={parameterRows}
                 modelParameters={modelParameters}

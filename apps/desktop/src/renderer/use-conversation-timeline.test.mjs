@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TRANSCRIPT_ENTRY_REPORT_MS, useConversationTimeline } from './use-conversation-timeline';
+import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { forgetTranscriptVirtualSnapshot, rememberTranscriptVirtualMeasurements } from './transcript-virtual-cache';
 import { PaneKeyContext } from './pane-key-context';
@@ -31,10 +32,20 @@ const ITEMS = [
   { id: 'a1', kind: 'assistant', text: 'hi' },
 ];
 
-/** `submit`: the rows are also rendered, as Conversation.tsx renders them, and a row's retry submits through it. */
+/** `submit`: the rows are also rendered, as Conversation.tsx renders them, and a row's retry submits through it.
+ *  `scrollHeight`: the extent of the content in the viewport, which is 100 px tall. */
 function mount(
   t,
-  { showTimeline = true, items = ITEMS, pane = '', live = items, snapshot = {}, submit, source = {} } = {}
+  {
+    showTimeline = true,
+    items = ITEMS,
+    pane = '',
+    live = items,
+    snapshot = {},
+    submit,
+    source = {},
+    scrollHeight = 100,
+  } = {}
 ) {
   let now = 0;
   let frameId = 0;
@@ -58,7 +69,7 @@ function mount(
   const viewport = { current: document.getElementById('viewport') };
   Object.defineProperties(viewport.current, {
     clientHeight: { value: 100 },
-    scrollHeight: { value: 100 },
+    scrollHeight: { value: scrollHeight },
   });
   const view = {
     viewport,
@@ -79,7 +90,7 @@ function mount(
       },
     },
   };
-  const calls = { revealed: [], hidden: [], resumed: 0, armed: 0, paused: 0, anchored: [] };
+  const calls = { revealed: [], stalled: [], hidden: [], resumed: 0, armed: 0, paused: 0, anchored: [] };
   const identity = { current: 'entry' };
   const props = {
     view,
@@ -100,6 +111,7 @@ function mount(
     pendingItems: [],
     optimisticActivityStartedAt: 0,
     onEntryRevealed: (key) => calls.revealed.push(key),
+    onEntryStalled: (key) => calls.stalled.push(key),
     onTranscriptHiddenChange: (hidden) => calls.hidden.push(hidden),
   };
   // In the order Conversation.tsx calls them: the entry, then the timeline.
@@ -223,6 +235,31 @@ test('a visit whose tail holds only records that draw no row, its page above out
   assert.equal(records[0].itemCount, 48, 'the held records are counted');
   assert.ok(records[0].waits.includes('read-older'), `it names the page above (${records[0].waits})`);
   assert.deepEqual(entry.calls.revealed, [], 'nothing is entered by it');
+});
+
+// The reader is never put where the entry puts it (its end pin does not land): nothing the timeline holds ends that wait.
+test("an entry no read can end reports its failure once, at a read's bound, and shows nothing by it", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const entry = mount(t, { scrollHeight: 400 });
+  entry.ready();
+  entry.tick(16);
+  act(() => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS - 1));
+  assert.deepEqual(entry.calls.stalled, [], 'nothing before the bound');
+  act(() => t.mock.timers.tick(1));
+  assert.deepEqual(entry.calls.stalled, ['session-a'], 'the failure at the bound');
+  act(() => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS * 2));
+  assert.deepEqual(entry.calls.stalled, ['session-a'], 'once');
+  assert.deepEqual(entry.calls.revealed, [], 'and the entry is not shown by it');
+  assert.equal(entry.hidden(), true);
+});
+
+test('an entry waiting on a read of older rows is not failed while the read is out: the read has its own bound', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const entry = mount(t, { scrollHeight: 400, source: { transcriptOlderReading: true } });
+  entry.ready();
+  entry.tick(16);
+  act(() => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS * 3));
+  assert.deepEqual(entry.calls.stalled, []);
 });
 
 test('a revisit hides the transcript again and reports it until it reveals', (t) => {

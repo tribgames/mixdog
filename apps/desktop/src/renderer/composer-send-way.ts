@@ -1,11 +1,18 @@
 import type { DesktopSubmitOptions } from '../shared/contract';
 import { isComposerNewlineChord } from './renderer-logic.mjs';
+import { recognisedAgentRoomSlash, recognisedSlashSpan } from './slash-commands';
+
+/** The submission runs `typed` (already trimmed) as a slash command, at once or refused, never held for a turn's end.
+ *  `plainText`: a bot's chat, which recognises only its own few commands. */
+export function submitsAsSlashCommand(typed: string, plainText: boolean): boolean {
+  return plainText ? recognisedAgentRoomSlash(typed) : recognisedSlashSpan(typed) !== null;
+}
 
 /** How a message sent while a turn runs goes: into that turn ("Insert now"), or held and run as the next turn once it
  *  ends ("Run after this task"). */
 export type SendWay = 'now' | 'later';
 
-/** The send disc offers "Run after this task" for one message (a long press, its context action or Ctrl+Enter) only
+/** The send disc offers "Run after this task" for one message (its menu of both ways, or Ctrl+Enter) only
  *  while a turn runs and the draft has something to send. A group room's message goes to its members, not into a
  *  queue. */
 export function sendWayOffered({

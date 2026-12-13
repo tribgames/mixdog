@@ -150,7 +150,7 @@ export function useEditorFileSession({
     [deleteBackup, heldBackupBase, heldBackupText, writeBackupNow]
   );
 
-  const { reload, unlockDocument, cancelDocumentPassword } = useEditorSessionLoad({
+  const { reload, unlockDocument, cancelDocumentPassword, renewPreview, previewDownload, cancelPreview } = useEditorSessionLoad({
     api,
     projectPath,
     relPath,
@@ -540,5 +540,8 @@ export function useEditorFileSession({
     onEditorChange,
     completePreview,
     failPreview,
+    renewPreview,
+    previewDownload,
+    cancelPreview,
   };
 }

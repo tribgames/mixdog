@@ -11,6 +11,7 @@ import {
   elementMenuPoint,
   isContextMenuKey,
   pointerMenuPoint,
+  type ScmContextMenuItem,
   type ScmContextMenuState,
 } from './ScmContextMenu';
 import { copyTextToClipboard } from './text-format';
@@ -28,6 +29,37 @@ async function pngBlob(dataUrl: string): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((png) => (png ? resolve(png) : reject(new Error(t('Copy failed')))), 'image/png')
   );
+}
+
+function clipboardTakesImages(): boolean {
+  return typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard?.write === 'function';
+}
+
+async function copyImageToClipboard(url: string): Promise<void> {
+  const blob = await pngBlob(url);
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+}
+
+/** "Copy image" of a stored image whose original this window does not hold: it copies the host's file. */
+function storedImageCopyItem(source: AttachmentMenuSource, actions: AttachmentMenuActions): ScmContextMenuItem | null {
+  const read = window.mixdogDesktop?.readSessionAttachment;
+  if (source.kind !== 'image' || source.dataUrl || !source.stored || !read || !clipboardTakesImages()) return null;
+  const { sessionId, id } = source.stored;
+  return {
+    id: 'copy-image',
+    label: t('Copy image'),
+    onSelect: () =>
+      void read(sessionId, id)
+        .then((attachment) => copyImageToClipboard(attachment.dataUrl))
+        .catch((error) => actions.reportError?.(error)),
+  };
+}
+
+/** The menu items of `source`, Copy image of a stored image included. */
+function menuItemsOf(source: AttachmentMenuSource, actions: AttachmentMenuActions): ScmContextMenuItem[] {
+  const items = attachmentMenuItems(source, actions);
+  const copy = items.some((item) => item.id === 'copy-image') ? null : storedImageCopyItem(source, actions);
+  return copy ? [...items, copy] : items;
 }
 
 /** The editor-pane opener chat file links use (`MarkdownOpenFileContext`). */
@@ -91,13 +123,7 @@ export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null)
       (async (source, name) => {
         await api.saveFileAs!(source, name);
       }),
-    copyImage:
-      typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write
-        ? async (url) => {
-            const blob = await pngBlob(url);
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-          }
-        : undefined,
+    copyImage: clipboardTakesImages() ? copyImageToClipboard : undefined,
     copyText: copyTextToClipboard,
     reportError: (error) => showErrorToast(t('Action failed'), error),
   };
@@ -122,10 +148,29 @@ export function openAttachmentSource(source: AttachmentMenuSource, onOpenFile?: 
 export function useAttachmentContextMenu(onOpenFile?: AttachmentOpenFile | null) {
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const close = useCallback(() => setMenu(null), []);
-  const menuProps = (sourceOf: AttachmentMenuSource | (() => AttachmentMenuSource)) => {
+  /** `load`: the source holds stand-in bytes, and the bytes are read when an item is picked (the item then acts on what
+   *  `load` returns). */
+  const menuProps = (
+    sourceOf: AttachmentMenuSource | (() => AttachmentMenuSource),
+    load?: () => Promise<AttachmentMenuSource>
+  ) => {
     const resolve = () => {
       const source = typeof sourceOf === 'function' ? sourceOf() : sourceOf;
-      const items = attachmentMenuItems(source, desktopAttachmentActions(onOpenFile));
+      const actions = desktopAttachmentActions(onOpenFile);
+      let items = menuItemsOf(source, actions);
+      if (load) {
+        items = items.map((item) => ({
+          ...item,
+          onSelect: () =>
+            void load().then(
+              (loaded) =>
+                menuItemsOf(loaded, actions)
+                  .find((entry) => entry.id === item.id)
+                  ?.onSelect?.(),
+              (error) => actions.reportError?.(error)
+            ),
+        }));
+      }
       return items.length ? { label: source.name, items } : null;
     };
     const open = (point: { x: number; y: number }) => {

@@ -16,7 +16,10 @@ import {
   isOfficePreviewUnavailable,
 } from './editor-pane-session-errors';
 import type { DocumentPasswordPrompt } from './use-editor-document-pages';
-import { useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview';
+import { isPreviewCancelled, useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview';
+import { isRemoteHostRenderer } from './remote-ui-projection';
+import { previewDownloadProgress, previewDownloadRestarted, type PreviewDownload } from './preview-download-status';
+import { releaseRemoteFileResume } from './remote-file-range';
 import { reportEditorLoadStage } from './renderer-load-metrics';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
@@ -311,9 +314,26 @@ export function useEditorSessionLoad({
     setBlobRefreshEpoch((count) => count + 1);
   }, []);
   const blobLease = useBlobPreviewLease(preview?.url ?? '', refreshRevokedBlob);
+  // A paired device that downloads the file whole before it shows (no media lane): its bytes so far, and the stop of that load.
+  const [previewDownload, setPreviewDownload] = useState<PreviewDownload | null>(null);
+  const previewStop = useRef<AbortController | null>(null);
+  // The token its bytes so far are kept under: a reload after a lost connection goes on from them. The load lets them go on
+  // success or failure (remote-file-preview.ts); Cancel and closing the file let them go here.
+  const previewResume = useRef<object>({});
+  useEffect(
+    () => () => {
+      previewStop.current?.abort();
+      releaseRemoteFileResume(previewResume.current);
+    },
+    []
+  );
+  const cancelPreview = useCallback(() => previewStop.current?.abort(), []);
 
   const reload = useCallback(() => {
     blobLease.releasePending();
+    previewStop.current?.abort();
+    previewStop.current = null;
+    setPreviewDownload(null);
     setError('');
     setSaveError('');
     setRevertError('');
@@ -331,18 +351,38 @@ export function useEditorSessionLoad({
       // Preview/Source toggle switches views without a reload.
       const svg = /\.svg$/i.test(relPath);
       if (svg) readFileContents();
+      // The PC's own window streams the file; its bridge carries no signal or callback.
+      const stop = isRemoteHostRenderer() ? new AbortController() : null;
+      previewStop.current = stop;
+      const download = stop
+        ? {
+            signal: stop.signal,
+            resume: previewResume.current,
+            onProgress: (received: number, total: number) => {
+              if (generation === documentGeneration.current)
+                setPreviewDownload((current) => previewDownloadProgress(current, received, total));
+            },
+            onRestart: () => {
+              if (generation === documentGeneration.current) setPreviewDownload(previewDownloadRestarted);
+            },
+          }
+        : undefined;
       void api
-        .previewProjectFile(projectPath, relPath, accessToken)
+        .previewProjectFile(projectPath, relPath, accessToken, download)
         .then((result) => {
           if (generation !== documentGeneration.current) return;
+          setPreviewDownload(null);
           blobLease.hold(result.url);
           setPreview(result);
           if (!svg) previewOpened(result);
         })
         .catch((reason) => {
-          if (svg || generation !== documentGeneration.current) return;
+          if (generation !== documentGeneration.current) return;
+          if (isPreviewCancelled(reason)) releaseRemoteFileResume(previewResume.current);
+          setPreviewDownload(null);
+          if (svg) return;
           setLoad(null);
-          setError(fileAccessError(reason));
+          setError(isPreviewCancelled(reason) ? t('Cancelled') : fileAccessError(reason));
         });
       return;
     }
@@ -399,35 +439,34 @@ export function useEditorSessionLoad({
   const shownRefresh = useRef(`${mediaSession}:${blobRefreshEpoch}`);
   const previewShown = useRef(false);
   previewShown.current = preview !== null;
+  // The newest renewal: only its URL is shown, whichever answers last.
+  const renewal = useRef<Promise<void> | null>(null);
+  /** Resolves the shown preview's URL again (a new media session, a released blob, a stream whose lease ended) and swaps only the
+   *  preview; settles once it is set or the file is no longer the one shown. A renewal a newer one replaced settles with that one. */
+  const renewPreview = useCallback((): Promise<void> => {
+    if (!previewShown.current || !api?.previewProjectFile) return Promise.resolve();
+    const generation = documentGeneration.current;
+    const current: Promise<void> = api.previewProjectFile(projectPath, relPath, accessToken).then(
+      (result) => {
+        if (renewal.current !== current) return renewal.current ?? undefined;
+        if (generation !== documentGeneration.current) return;
+        blobLease.hold(result.url);
+        setPreview(result);
+      },
+      (reason: unknown) => {
+        if (renewal.current !== current) return renewal.current ?? undefined;
+        throw reason;
+      }
+    );
+    renewal.current = current;
+    return current;
+  }, [api, blobLease, documentGeneration, projectPath, relPath, accessToken, setPreview]);
   useEffect(() => {
     const token = `${mediaSession}:${blobRefreshEpoch}`;
     if (shownRefresh.current === token) return;
     shownRefresh.current = token;
-    if (!previewShown.current || !api?.previewProjectFile) return;
-    const generation = documentGeneration.current;
-    let active = true;
-    void api
-      .previewProjectFile(projectPath, relPath, accessToken)
-      .then((result) => {
-        if (!active || generation !== documentGeneration.current) return;
-        blobLease.hold(result.url);
-        setPreview(result);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [
-    mediaSession,
-    blobRefreshEpoch,
-    api,
-    blobLease,
-    documentGeneration,
-    projectPath,
-    relPath,
-    accessToken,
-    setPreview,
-  ]);
+    void renewPreview().catch(() => undefined);
+  }, [mediaSession, blobRefreshEpoch, renewPreview]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: documentPreview is read but deliberately not a trigger - reload() clears it while the previous binary load is still present, and re-running then would announce the binary fallback before the new document opens.
   useEffect(() => {
     if ((error && !load) || (load && !preview && !documentPreview && (load.binary || load.tooLarge))) {
@@ -436,5 +475,5 @@ export function useEditorSessionLoad({
     }
   }, [accessToken, error, load, notifyReady, preview, projectPath, relPath]);
 
-  return { reload, unlockDocument, cancelDocumentPassword };
+  return { reload, unlockDocument, cancelDocumentPassword, renewPreview, previewDownload, cancelPreview };
 }

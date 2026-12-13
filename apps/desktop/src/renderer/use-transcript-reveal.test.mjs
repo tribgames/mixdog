@@ -7,9 +7,9 @@ import { useTranscriptReveal } from './use-transcript-reveal';
 // Longer than any wait the reveal once gave up after: no elapsed time presents a view.
 const LONG_MS = 60_000;
 
-// A visit is shown once its rows are mounted and its reader is where the visit puts it (on the end, or on its place's
-// row): in its commit when its position is applied there, else in the frame it lands. What only changes sizes after
-// that (a body parsed, the dock, a font, a row's measured height) is the list's anchor's to keep, never a hold.
+// A visit is shown once its rows are mounted where they rest: its reader where the visit puts it (on the end, or on its
+// place's row) and the rows in view at their final boxes. In its commit when that holds there, else in the frame it
+// does. What changes out of view, or arrives later, is the list's anchor's to keep, never a hold.
 function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScrollGesture = () => false } = {}) {
   let now = 0;
   let frameId = 0;
@@ -38,8 +38,7 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
   const waits = { current: null };
   let revealed = false;
   let identity = 'entry';
-  // The pane's count of the times it put the conversation up (pane-presentation.ts), handed to the hook as the
-  // conversation once did: a timeline shown before does not answer to it.
+  // The pane's count of the times it put the conversation up (pane-presentation.ts): each is a visit of its own.
   let visit = 0;
   let placed = true;
   let provisional = false;
@@ -116,18 +115,41 @@ test('a visit whose reader is placed is revealed in its commit, before any frame
   assert.equal(entry.framesAsked(), 0);
 });
 
-test('what only changes sizes holds nothing: a pending body, dock chrome undecided, a relearn, a row of another size', async (t) => {
-  const entry = mount(t);
+/** The row of `entry` (its only one) is `box` high from the top of a view 100 px high, still to parse its body. */
+function pendingRow(entry, box) {
   const { document } = entry;
+  document.getElementById('viewport').getBoundingClientRect = () => ({ top: 0, bottom: 100, height: 100 });
+  const row = document.querySelector('[data-index="0"]');
+  row.getBoundingClientRect = () => box;
   const marker = document.createElement('span');
   marker.hidden = true;
   marker.setAttribute('data-transcript-pending', '');
-  document.querySelector('[data-index="0"]').append(marker);
-  document.getElementById('viewport').setAttribute('data-transcript-relearn', '');
-  document.querySelector('[data-index="0"]').getBoundingClientRect = () => ({ height: 140, top: 0, bottom: 140 });
+  row.append(marker);
+  return marker;
+}
+
+test('the rows in view rest at their final boxes: a body in view still to parse, or sizes to relearn, hold the visit until they settle', async (t) => {
+  const entry = mount(t);
+  const marker = pendingRow(entry, { height: 140, top: 0, bottom: 140 });
+  const view = entry.document.getElementById('viewport');
+  view.setAttribute('data-transcript-relearn', '');
   entry.visit('other');
   await entry.settleCommit();
-  assert.ok(document.querySelector('[data-entry-pending]'), 'the dock chrome is still undecided');
+  assert.equal(entry.revealed(), false, 'a body in view is still to parse');
+  marker.remove();
+  entry.tick(16);
+  assert.equal(entry.revealed(), false, 'sizes are still to relearn');
+  view.removeAttribute('data-transcript-relearn');
+  entry.tick(32);
+  assert.equal(entry.revealed(), true, 'shown in the frame they settle');
+});
+
+test('what lies out of view or arrives later holds nothing: a body above the view, dock chrome undecided', async (t) => {
+  const entry = mount(t);
+  pendingRow(entry, { height: 140, top: -200, bottom: -60 });
+  entry.visit('other');
+  await entry.settleCommit();
+  assert.ok(entry.document.querySelector('[data-entry-pending]'), 'the dock chrome is still undecided');
   assert.equal(entry.revealed(), true);
 });
 
@@ -146,16 +168,27 @@ test('returning to a session after an interrupted entry waits for its own reveal
   assert.equal(entry.revealed(), true);
 });
 
-test('the same timeline put up again by its pane is drawn at once from what it holds: never hidden for the visit', async (t) => {
+test('the same timeline put up again by its pane is shown in that commit, before it paints, when its rows kept their boxes', async (t) => {
   const entry = mount(t);
   await entry.settleCommit();
-  // Whatever its list does with the place as it is shown again is the list's: the visit waits on nothing.
-  entry.place(false);
   entry.again();
-  assert.equal(entry.revealed(), true, 'shown in the render that puts it up again');
+  assert.equal(entry.revealed(), false, 'the visit is looked at before it is shown');
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), true, 'shown in the commit that puts it up again');
+  assert.equal(entry.framesAsked(), 0, 'and it asks no frame');
+});
+
+test('the same timeline put up again after its rows must lay out anew is shown once they have', async (t) => {
+  const entry = mount(t);
+  await entry.settleCommit();
+  const view = entry.document.getElementById('viewport');
+  view.setAttribute('data-transcript-relearn', '');
+  entry.again();
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), false, 'its rows relearn their sizes');
+  view.removeAttribute('data-transcript-relearn');
   entry.tick(16);
   assert.equal(entry.revealed(), true);
-  assert.equal(entry.framesAsked(), 0, 'and it asks no frame');
 });
 
 test('a visit that follows its end is not revealed before its end pin lands, however long that takes', async (t) => {
@@ -184,10 +217,34 @@ test('a visit handed a place is not revealed before its reader is on its row, ho
   assert.equal(entry.revealed(), true);
 });
 
-test("a reader's scroll owns the position: a visit off its end is revealed", async (t) => {
-  const entry = mount(t, { pinned: true, scrollHeight: 300, hasScrollGesture: () => true });
+test("a reader's scroll in this visit owns the position: a visit off its end is revealed", async (t) => {
+  let gesture = false;
+  const entry = mount(t, { pinned: true, scrollHeight: 300, hasScrollGesture: () => gesture });
   await entry.settleCommit();
+  entry.tick(16);
+  assert.equal(entry.revealed(), false, 'the end pin has not placed the tail');
+  gesture = true;
+  entry.tick(32);
   assert.equal(entry.revealed(), true);
+});
+
+test("a reader's scroll from an earlier visit owns nothing of this one", async (t) => {
+  let gesture = false;
+  const entry = mount(t, { hasScrollGesture: () => gesture });
+  await entry.settleCommit();
+  entry.place(false);
+  gesture = true;
+  entry.visit('other');
+  await entry.settleCommit();
+  entry.tick(16);
+  entry.tick(LONG_MS);
+  assert.equal(entry.revealed(), false, 'the gesture under way when the visit began is not its reader');
+  assert.deepEqual(entry.waits.current, ['reader']);
+  gesture = false;
+  entry.tick(LONG_MS + 16);
+  gesture = true;
+  entry.tick(LONG_MS + 32);
+  assert.equal(entry.revealed(), true, 'a gesture made in this visit owns it');
 });
 
 test('a stored preview is not revealed until the live frame arrives', async (t) => {

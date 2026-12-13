@@ -2,11 +2,12 @@ import { registerIdleReclaim } from './idle-reclaim';
 import { loadImage } from './load-image';
 import { isRemoteContentSurface } from './remote-conversation-privacy';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
+import { afterStartupReads } from './startup-reads';
 
 const PREVIEW_MAX_SIDE = 320;
 export const PREVIEW_MAX_BYTES = 40 * 1024;
 const PREVIEW_STORE_MAX_BYTES = 50 * 1024 * 1024;
-const HOT_LIMIT = 96;
+export const HOT_LIMIT = 96;
 
 export interface PreviewMeta {
   key: string;
@@ -70,14 +71,14 @@ export function memoryPreviewBackend(): PreviewBackend {
 
 const DB_NAME = 'mixdog-image-previews';
 
-function request<T>(req: IDBRequest<T>): Promise<T> {
+export function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-function transactionDone(tx: IDBTransaction): Promise<void> {
+export function transactionDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -342,4 +343,8 @@ export function purgeEmptySessionPreviews(
   );
 }
 
-if (typeof indexedDB !== 'undefined' && !isRemoteContentSurface()) void purgeEmptySessionPreviews();
+// Once the boot hold on startup reads lets go, in any window, never during the launch. Asked after the module graph
+// has run, so the entry's hold (taken in the same job) is already in place.
+if (typeof indexedDB !== 'undefined' && !isRemoteContentSurface()) {
+  queueMicrotask(() => afterStartupReads(() => void purgeEmptySessionPreviews()));
+}

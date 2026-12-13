@@ -1,3 +1,5 @@
+import { earlyUiT } from './early-ui-i18n';
+
 export const REMOTE_PAIRING_STORAGE_KEYS = {
   token: 'mixdog.remote-token',
   server: 'mixdog.remote-server',
@@ -16,6 +18,9 @@ export const REMOTE_PAIRING_STORAGE_KEYS = {
   // Which linked file (path and conversation) each held file-grant token
   // names, so a token restored after a reload can be granted again.
   fileGrants: 'mixdog.remote-file-grants',
+  // The public half of the device key made for this pairing; the key itself is
+  // in the pairing's durable record. A record that lost it gets no other.
+  deviceKey: 'mixdog.remote-device-key',
 } as const;
 
 /** Per-PC pairing state. Everything here belongs to ONE desktop on ONE relay
@@ -30,6 +35,7 @@ const SCOPED_PAIRING_NAMES = [
   'claim',
   'approvedAt',
   'fileGrants',
+  'deviceKey',
 ] as const;
 
 export type RemotePairingKeys = Record<keyof typeof REMOTE_PAIRING_STORAGE_KEYS, string>;
@@ -161,13 +167,28 @@ export function normalizeRemoteExternalUrl(value: string): string {
   }
 }
 
-export function isInvalidRemotePairingClose(event: Pick<CloseEvent, 'code' | 'reason'>): boolean {
+/** A close that ends this pairing for good. `deviceKeys`: the page runs with device keys on (`RELAY_DEVICE_KEYS`), where a PC
+ *  that refused this device's key for another one also ends it; off, the classification is 1.5.5's, and that close is transient. */
+export function isInvalidRemotePairingClose(event: Pick<CloseEvent, 'code' | 'reason'>, deviceKeys: boolean): boolean {
   // 4003: pairing/device revoked. 4005: relay v2 refused a stale or legacy shared token.
   if (event.code === 4003 || event.code === 4005) return true;
   if (event.code !== 4004) return false;
   // 4004 is a generic desktop rejection: a handshake timeout or "handshake required" is transient.
-  return /relay encryption authentication failed|invalid encrypted relay frame/iu.test(event.reason);
+  return (
+    /relay encryption authentication failed|invalid encrypted relay frame/iu.test(event.reason) ||
+    isDeviceTakenClose(event, deviceKeys)
+  );
 }
+
+/** With device keys on, the PC refused this device's key because its credential takes another one: another device took this
+ *  device's place, and only removing this device on the PC and pairing it again gets it back. Off, no close is read so. */
+export function isDeviceTakenClose(event: Pick<CloseEvent, 'code' | 'reason'>, deviceKeys: boolean): boolean {
+  return deviceKeys && event.code === 4004 && event.reason === "another device took this device's place";
+}
+
+/** What the phone tells its user when another device took its place. */
+export const deviceTakenMessage = (): string =>
+  earlyUiT('Another device has taken over this device on your PC. On your PC, remove this device, then pair it again.');
 
 export function clearStoredRemotePairing(
   storage: Pick<Storage, 'removeItem'>,

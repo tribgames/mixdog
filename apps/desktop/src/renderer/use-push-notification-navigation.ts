@@ -5,18 +5,17 @@
 // consumed exactly once.
 import { useEffect, useRef } from 'react';
 
+import { nativeAppInfo } from '../shared/native-app';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
-import { subscribeNativeNotificationActions } from './native-push-bridge';
-import {
-  claimNotificationClick,
-  clearNotificationClick,
-  routeNotificationTap,
-  type NotificationTap,
-  type PushHostEnvironment,
-} from './push-notification-bridge';
+import type { NotificationTap, PushHostEnvironment } from './push-notification-bridge';
+import { isRemoteBrowserRenderer } from './remote-ui-projection';
 import { OPEN_SESSION_LINK_EVENT } from './session-link-events';
 import { logViewChange, shownView } from './view-change-log';
+
+// The relay push helpers (pairing keys, saved PCs, sealing) load on the first tap or parked-tap check: a desktop window only
+// reaches them through a worker message or a launch URL, neither of which it has at boot.
+const pushBridge = () => import('./push-notification-bridge');
 
 /** What opened a session from outside the page (logged, view-change-log.ts); null for a link clicked in the page. */
 type OutsideOpen = 'notification-open' | 'link-open' | null;
@@ -80,9 +79,11 @@ export function usePushNotificationNavigation({
     else deferred.current = { sessionId, link, cause };
   };
   const deliver = (tap: NotificationTap): void => {
-    const route = routeNotificationTap(tap, routeRef.current.hostEnvironment);
-    if (route.action === 'open') openHere(route.sessionId, false, 'notification-open');
-    else if (route.action === 'switch') routeRef.current.switchHost?.(route.url);
+    void pushBridge().then(({ routeNotificationTap }) => {
+      const route = routeNotificationTap(tap, routeRef.current.hostEnvironment);
+      if (route.action === 'open') openHere(route.sessionId, false, 'notification-open');
+      else if (route.action === 'switch') routeRef.current.switchHost?.(route.url);
+    });
   };
   const deliverRef = useRef(deliver);
   deliverRef.current = deliver;
@@ -117,7 +118,7 @@ export function usePushNotificationNavigation({
       const tap = { sessionId, hostId: typeof data.hostId === 'string' ? data.hostId : '' };
       // This document is handling the tap, so the worker's parked copy must
       // not reopen it on a later launch.
-      void clearNotificationClick();
+      void pushBridge().then((bridge) => bridge.clearNotificationClick());
       deliverRef.current(tap);
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
@@ -125,16 +126,25 @@ export function usePushNotificationNavigation({
   }, []);
 
   // The phone app's native shell reports taps (and Allow / Deny, resolved by
-  // the bridge) the same way the worker does: by naming the session.
+  // the bridge) the same way the worker does: by naming the session. Only the
+  // phone app has that shell; the bridge queues what arrives before this subscribes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: subscribed once; openHere reads only refs, so the mount's copy acts like the latest
-  useEffect(
-    () =>
-      subscribeNativeNotificationActions(({ sessionId }) => {
+  useEffect(() => {
+    if (!nativeAppInfo()) return undefined;
+    let unsubscribe: (() => void) | null = null;
+    let mounted = true;
+    void import('./native-push-bridge').then(({ subscribeNativeNotificationActions }) => {
+      if (!mounted) return;
+      unsubscribe = subscribeNativeNotificationActions(({ sessionId }) => {
         // The native bridge already matched the action to this page's host.
         openHere(sessionId, false, 'notification-open');
-      }),
-    []
-  );
+      });
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
+  }, []);
 
   // A desktop click reveals the session's tab when it is open and opens the
   // session otherwise; it never takes the phone's host-routing path.
@@ -176,15 +186,19 @@ export function usePushNotificationNavigation({
       url.searchParams.delete('session');
       url.searchParams.delete('host');
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-      void clearNotificationClick();
+      void pushBridge().then((bridge) => bridge.clearNotificationClick());
       deliverRef.current({ sessionId, hostId });
       return;
     }
     // Neither route delivered it: the phone rebuilt the app around the tap and
-    // the worker's parked copy is the only surviving record.
-    void claimNotificationClick().then((parked) => {
-      if (parked) deliverRef.current(parked);
-    });
+    // the worker's parked copy is the only surviving record. Only a browser page
+    // has that worker (main.tsx registers it); a desktop window parks nothing.
+    if (!isRemoteBrowserRenderer()) return;
+    void pushBridge()
+      .then((bridge) => bridge.claimNotificationClick())
+      .then((parked) => {
+        if (parked) deliverRef.current(parked);
+      });
   }, []);
 
   useEffect(() => {

@@ -78,6 +78,7 @@ test('/goal and the add menu open the same goal editor without creating or faili
                 'export const disposeTerminalPane = prefetch, prefetchDiffView = prefetch, prefetchTerminalPane = prefetch;',
                 'export const prefetchBrowserPane = prefetch, prefetchEditorPane = prefetch;',
                 'export const prefetchSurfaceForSelection = () => {}, scheduleEditorPanePrefetch = () => {};',
+                'export const cancelEditorPanePrefetch = () => {};',
               ].join('\n'),
               loader: 'js',
             }));

@@ -123,15 +123,18 @@ function makeCtx(identity: Identity): RemoteShimContext {
     waitForCredential: async () => undefined,
     ensureClientRegistration: async () => undefined,
     wsUrl: () => 'wss://relay.invalid/d/dev',
+    deviceKey: async () => null,
+    deviceKeysOffered: async () => false,
   } as unknown as RemoteShimContext;
 }
 
 /** A plain-relay socket whose far end answers E2EE, `initialize`, and `app/subscribe`, and counts cleartext pings. Its core
  *  can fall silent (`holdCore`) while the relay still answers pings, and its desktop leg can go and come back on the same socket
  *  (`park`, `rechallenge`). */
-function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; refuseVersion?: boolean } = {}) {
+function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; refuseVersion?: boolean; media?: boolean } = {}) {
+  const challengeFor = () => ({ ...createRelayE2EEChallenge(), ...(options.media ? { mediaE2ee: 1 as const } : {}) });
   let server: RelayE2EEChannel | undefined;
-  let challenge = createRelayE2EEChallenge();
+  let challenge = challengeFor();
   let pings = 0;
   const closes: Array<[number, string]> = [];
   let inbound: Promise<void> = Promise.resolve();
@@ -247,7 +250,7 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
     park: () => ws.onmessage!({ data: '{"resync":"desktop-gone"}' }),
     rechallenge: () => {
       server = undefined;
-      challenge = createRelayE2EEChallenge();
+      challenge = challengeFor();
       ws.onmessage!({ data: JSON.stringify(challenge) });
     },
   };
@@ -503,6 +506,46 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, true);
     assert.deepEqual(sockets[2].closes, [[1000, 'background']]);
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
+test('a media session that replaces another tells mounted previews to resolve their lane URLs again', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const { getMediaSessionEpoch } = await import('../../desktop/src/renderer/remote-file-preview.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const ctx = makeCtx(identity);
+  const boot = bootPhone(ctx, {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity, { media: true });
+      sockets.push(far);
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired() {},
+  });
+  const before = getMediaSessionEpoch();
+  await boot.synced();
+  try {
+    const first = ctx.mediaSid;
+    assert.ok(first, 'the first session published its media key');
+    assert.equal(getMediaSessionEpoch(), before, 'nothing was resolved on an earlier session');
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    await new Promise((r) => setTimeout(r, 15));
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    while (sockets.length < 2) await new Promise((r) => setTimeout(r, 5));
+    await boot.synced();
+    while (!ctx.mediaSid) await new Promise((r) => setTimeout(r, 5));
+    assert.notEqual(ctx.mediaSid, first);
+    assert.equal(getMediaSessionEpoch(), before + 1, 'the replacement session re-resolves mounted previews once');
   } finally {
     boot.resetPairing();
     resetPage();

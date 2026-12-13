@@ -65,6 +65,47 @@ test('an answered pick is previewed until the stream shows the state its call pr
   });
 });
 
+test('a pick its last reader left behind is retired: a session opened again shows its own route', async () => {
+  const { dom } = installTestDom(null, {
+    html: '<!doctype html><body><main></main></body>',
+    jsdom: { url: 'about:blank' },
+  });
+  window.requestAnimationFrame = (callback) => window.setTimeout(callback, 0);
+  window.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
+  const store = createSessionLaneStore({ decorator });
+  const root = createRoot(document.querySelector('main'));
+  const control = {};
+  const source = { provider: 'openai', model: 'gpt-test', effort: 'high' };
+  function Reader({ sessionId }) {
+    control.selection = useModelSelection(sessionId, source, store);
+    return React.createElement('span', null, control.selection.selection.effort);
+  }
+  const open = (sessionId) => act(async () => root.render(React.createElement(Reader, { sessionId })));
+  const close = () => act(async () => root.render(null));
+  const text = () => document.querySelector('span').textContent;
+  const mark = { epoch: 'e', seq: 9, order: 1 };
+  try {
+    // Answered, then closed before the stream reaches the mark.
+    await open('closed-after-answer');
+    let token;
+    await act(async () => (token = control.selection.begin({ ...source, effort: 'low' })));
+    await act(async () => control.selection.settle(token, mark));
+    await close();
+    await open('closed-after-answer');
+    assert.equal(text(), 'high', 'the left-behind pick does not come back');
+    // Closed while the call is out; it answers with a mark nothing will watch for.
+    await act(async () => (token = control.selection.begin({ ...source, effort: 'low' })));
+    await close();
+    await act(async () => control.selection.settle(token, mark));
+    await open('closed-after-answer');
+    assert.equal(text(), 'high', 'the pick settling after its last reader went is retired too');
+  } finally {
+    await close();
+    store.clear();
+    dom.window.close();
+  }
+});
+
 test('a failed pick, or one with no stream to wait for, ends its preview at once', async () => {
   await mounted(async ({ control, text }) => {
     let token;

@@ -251,6 +251,10 @@ export type SkinPalette = PlateTones & {
   chromeMuted: string;
 };
 
+/** The Persistent reasoning ink of each appearance, as desktop/01-tokens.css declares it
+    (--mx-tone-dark-persistent / --mx-tone-light-persistent). */
+export const PERSISTENT_TONES: Readonly<Record<SkinTheme, string>> = { dark: '#b9a0ff', light: '#6a3fd0' };
+
 /** Everything a skin paints. `picture` is the picture's average colour: the
     marks and the chrome ink are guarded against the plates stacked over it.
     Card rule: the text plates (messages, prompt card) are never thinner than

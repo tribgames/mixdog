@@ -10,8 +10,9 @@ const PLACEHOLDER = '__MIXDOG_CHUNK_PREFETCH__';
 export const CHUNK_PREFETCH_SLOT = 16384;
 const SLOT = PLACEHOLDER + '_'.repeat(CHUNK_PREFETCH_SLOT - PLACEHOLDER.length);
 // The literal survives minification as a plain string. The dev server has no
-// bundle: the lists stay empty there.
-export const CHUNK_PREFETCH_SOURCE = `const raw = "${SLOT}";\nexport const chunkFiles = raw.charAt(0) === "{" ? JSON.parse(raw) : {};\n`;
+// bundle: the lists stay empty there. The lists share most files, so each file
+// is written once and every list names its files by index.
+export const CHUNK_PREFETCH_SOURCE = `const raw = "${SLOT}";\nconst packed = raw.charAt(0) === "{" ? JSON.parse(raw) : null;\nexport const chunkFiles = packed ? Object.fromEntries(Object.entries(packed.lists).map(([name, ids]) => [name, ids.map((id) => packed.files[id])])) : {};\n`;
 
 type BundleChunk = {
   type: string;
@@ -66,9 +67,16 @@ export function chunkPrefetchPlugin(targets: Record<string, string>): Plugin {
         const lists = Object.fromEntries(
           Object.entries(targets).map(([name, path]) => [name, chunkFilesFor(outputs, path)])
         );
+        const files = [...new Set(Object.values(lists).flat())];
+        const packed = {
+          files,
+          lists: Object.fromEntries(
+            Object.entries(lists).map(([name, list]) => [name, list.map((file) => files.indexOf(file))])
+          ),
+        };
         // A JSON string body is a valid body of any JS string literal here
         // (file names hold no backtick or `${`).
-        const body = JSON.stringify(JSON.stringify(lists)).slice(1, -1);
+        const body = JSON.stringify(JSON.stringify(packed)).slice(1, -1);
         if (body.length > CHUNK_PREFETCH_SLOT) {
           const perList = Object.entries(lists)
             .map(([name, files]) => `${name}: ${files.length} files, ${JSON.stringify(files).length} chars`)

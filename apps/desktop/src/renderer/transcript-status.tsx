@@ -21,6 +21,7 @@ import { cachedAutoEffortCapable, useAutoEffortShown } from './auto-effort-store
 import { cachedModelCatalogRevision, cachedModelRow, subscribeCachedModelCatalog } from './model-catalog-cache';
 import { useAgentRoute } from './acp-agent-status';
 import { subscribeUiLanguage, t, uiFormatLocale } from './i18n';
+import { isPersistentEffort, PersistentGlyph } from './persistent-effort';
 import { modelDisplayName, modelRouteDisplayParts } from './provider-display';
 import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
@@ -724,9 +725,7 @@ function approvalPausedMs(
  *  holds for the mount so a later frame never cuts a running entrance. */
 function useActivityEntrance(liveKey: string, startedAt: number): boolean {
   const mountedAt = useRef(Date.now());
-  useLayoutEffect(() => {
-    if (liveKey) liveActivityTurns.add(liveKey);
-  }, [liveKey]);
+  useLayoutEffect(() => (liveKey ? mountLiveActivityTurn(liveKey) : undefined), [liveKey]);
   const enterRef = useRef(false);
   if (
     !enterRef.current &&
@@ -1048,15 +1047,23 @@ export function LiveActivity({
     language,
   });
   const reasoning = publicThinkingSummary(snapshot.thinking);
+  // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
+  const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
   return (
-    <div className="live-activity" data-mode={mode}>
+    <div className="live-activity" data-mode={mode} data-persistent={persistentTurn ? '' : undefined}>
       <div
         className="live-activity-status"
         role="status"
         aria-live="polite"
         data-animate={animateEnter ? 'true' : undefined}
       >
-        <LiveActivityIcon gradientId={logoGradientId} />
+        {persistentTurn ? (
+          <span className="live-activity-icon live-activity-persistent" aria-hidden="true" ref={lockDecorativeLoops}>
+            <PersistentGlyph trace />
+          </span>
+        ) : (
+          <LiveActivityIcon gradientId={logoGradientId} />
+        )}
         <TextShimmer text={verb} />
         {activityMeta ? <span className="live-activity-meta">{activityMeta}</span> : null}
         {quietParts ? <QuietCue parts={quietParts} sessionId={liveSessionId} className="live-activity-quiet" /> : null}
@@ -1116,20 +1123,39 @@ function translateStatusDetail(detail: unknown): string {
   return localizedTurnFailureReason(text);
 }
 
+/** Turns a live band was shown for, oldest first: the ENTERED_ACTIVITY_TURN_LIMIT most recent are kept, and every
+ *  turn whose band is mounted now. */
 const liveActivityTurns = new Set<string>();
+const mountedLiveTurns = new Map<string, number>();
+/** Turns whose completion was shown, oldest first; the ENTERED_ACTIVITY_TURN_LIMIT most recent are kept. */
 const completedActivityTurns = new Set<string>();
 /** Turns whose live band already played its entrance in this view, oldest
  *  first; the ENTERED_ACTIVITY_TURN_LIMIT most recently rendered are kept. */
 const enteredActivityTurns = new Set<string>();
 export const ENTERED_ACTIVITY_TURN_LIMIT = 128;
 
-function markActivityTurnEntered(key: string): void {
-  enteredActivityTurns.delete(key);
-  enteredActivityTurns.add(key);
-  for (const oldest of enteredActivityTurns) {
-    if (enteredActivityTurns.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
-    enteredActivityTurns.delete(oldest);
+function rememberActivityTurn(turns: Set<string>, key: string, kept?: (key: string) => boolean): void {
+  turns.delete(key);
+  turns.add(key);
+  for (const oldest of turns) {
+    if (turns.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
+    if (!kept?.(oldest)) turns.delete(oldest);
   }
+}
+
+function markActivityTurnEntered(key: string): void {
+  rememberActivityTurn(enteredActivityTurns, key);
+}
+
+/** A mounted band's turn is live until its completion shows; returns the unmount. */
+function mountLiveActivityTurn(key: string): () => void {
+  mountedLiveTurns.set(key, (mountedLiveTurns.get(key) ?? 0) + 1);
+  rememberActivityTurn(liveActivityTurns, key, (turn) => mountedLiveTurns.has(turn));
+  return () => {
+    const count = (mountedLiveTurns.get(key) ?? 1) - 1;
+    if (count > 0) mountedLiveTurns.set(key, count);
+    else mountedLiveTurns.delete(key);
+  };
 }
 const liveTurnKey = (sessionId: string, turnKey: string) => `${sessionId}\0${turnKey}`;
 
@@ -1333,7 +1359,7 @@ export function CompletionStatus({
   const [animateComplete] = useState(() => animate && !completedActivityTurns.has(activityKey));
   useLayoutEffect(() => {
     if (!activityKey) return;
-    completedActivityTurns.add(activityKey);
+    rememberActivityTurn(completedActivityTurns, activityKey);
     liveActivityTurns.delete(activityKey);
   }, [activityKey]);
   const loop = useTurnLoopEnd(item);

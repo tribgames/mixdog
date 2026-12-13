@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 const HARNESS = `
@@ -22,7 +22,8 @@ const HARNESS = `
       ? { key, _tag: 'ToolActivity', turnKey: key, items: [] }
       : { key, _tag: 'AssistantPart', turnKey: key, item: { id: key, text } };
   });
-  const sessions = { A: make('A', 0, 40), B: make('B', 0, 40), C: make('C', 0, 40) };
+  // M's replies each end in math (a KaTeX glyph run, its face set by class).
+  const sessions = { A: make('A', 0, 40), B: make('B', 0, 40), C: make('C', 0, 40), M: make('M', 0, 40) };
   let setActive, setWidth, setHeight;
   function Pane() {
     const [active, activate] = useState('A');
@@ -55,7 +56,7 @@ const HARNESS = `
                     <span>{row.key} tool</span>
                     {window.toolsOpen ? <div style={{ height: 90 }}>tool output body</div> : null}
                   </div>
-                : <div className="message assistant"><p style={{ margin: 0, padding: window.tallKey === row.key ? '6px 12px 46px' : '6px 12px', fontSize: 'calc(14px * var(--mx-code-scale, 1))', fontFamily: 'var(--mx-font-mono-user,) monospace' }}>{row.key + ' ' + row.item.text}</p></div>} />
+                : <div className="message assistant"><p style={{ margin: 0, padding: window.tallKey === row.key ? '6px 12px 46px' : '6px 12px', fontSize: 'calc(14px * var(--mx-code-scale, 1))', fontFamily: 'var(--mx-font-mono-user,) monospace' }}>{row.key + ' ' + row.item.text}{row.key.startsWith('M-') ? <span className="katex"><span className="mord mathnormal">x</span></span> : null}</p></div>} />
           </div>
         </div>
       </div>
@@ -231,16 +232,49 @@ test('a revisit paints only rows at their final boxes, from its first frame when
   const firstShown = firstVisible(firstB);
   expect(firstShown === 0 || firstShown === 1, 'a first visit with its data present paints settled rows by frame 2');
   assertNoWrongFrame(firstB, 'first visit');
-  // Fonts still loading hold nothing: the rows a font load resizes are the list's to keep in place.
+  // A font loading that none of the rows in view set their text in (another surface's face, a subset their text does
+  // not use) holds nothing: the visit is shown as at rest.
   await page.evaluate(() =>
     Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' })
   );
+  const unrelatedFont = await visit('A');
+  expect(firstVisible(unrelatedFont) === 0, 'a font no row in view uses holds nothing: frame 1');
+  assertNoWrongFrame(unrelatedFont, 'unrelated font loading');
+  await visit('B');
+  // A face the rows in view set their text in, still loading, holds a first visit: once it lands it wraps them anew.
+  // It is shown in the frame it has loaded, settled.
+  await page.evaluate(() => Object.defineProperty(document.fonts, 'check', { configurable: true, value: () => false }));
   const pendingFonts = await visit('C');
-  const fontsShown = firstVisible(pendingFonts);
-  expect(fontsShown === 0 || fontsShown === 1, 'a first visit with fonts loading is not held for them');
-  assertNoWrongFrame(pendingFonts, 'first visit, fonts loading');
-  await page.evaluate(() => delete document.fonts.status);
-
+  expect(firstVisible(pendingFonts) === -1, 'a first visit with a face of its rows loading is held for it');
+  const fontsLoaded = await page.evaluate(async () => {
+    const frames = await window.frames(10, () => {
+      delete document.fonts.status;
+      delete document.fonts.check;
+    });
+    await window.settle();
+    return frames;
+  });
+  const fontsShown = firstVisible(fontsLoaded);
+  expect(fontsShown === 0 || fontsShown === 1, 'shown once the fonts have loaded');
+  assertNoWrongFrame(fontsLoaded, 'first visit, fonts loaded');
+  // A math face still loading, the rows' own text set in faces already loaded: held for it too.
+  await page.evaluate(() => {
+    Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' });
+    Object.defineProperty(document.fonts, 'check', { configurable: true, value: (font) => !font.includes('KaTeX') });
+  });
+  const pendingMath = await visit('M');
+  expect(firstVisible(pendingMath) === -1, 'a first visit with a face of its math loading is held for it');
+  const mathLoaded = await page.evaluate(async () => {
+    const frames = await window.frames(10, () => {
+      delete document.fonts.status;
+      delete document.fonts.check;
+    });
+    await window.settle();
+    return frames;
+  });
+  const mathShown = firstVisible(mathLoaded);
+  expect(mathShown === 0 || mathShown === 1, 'shown once the math face has loaded');
+  assertNoWrongFrame(mathLoaded, 'first visit, math face loaded');
   // Unchanged revisit: rows at the end in frame 1, nothing moves afterwards.
   const unchanged = await visit('A');
   expect(firstVisible(unchanged) === 0, 'an unchanged revisit paints its rows in frame 1');

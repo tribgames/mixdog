@@ -99,11 +99,19 @@ function useGuidanceOverflow(guideRef: RefObject<HTMLSpanElement | null>, watche
   return hidden;
 }
 
-/** Whether the card's row has too little room for the full `title`, so its `short` form shows. The full title's width
- *  is taken while it shows and kept for that title, so showing the short form does not undo the measure. */
+/** A part laid out wholly below `line` (a box's bottom): it wrapped onto a line of its own. */
+function below(part: Element, line: number): boolean {
+  const box = part.getBoundingClientRect();
+  return box.height > 0 && box.top >= line;
+}
+
+/** Whether the card has too little room to show the full `title` on one line, so its `short` form shows. The full
+ *  title's width is taken while it shows and kept for that title, so showing the short form does not undo the measure.
+ *  On one line the title's room is its own box plus the guidance's: the guidance gives all of its room up first. */
 function useShortTitle(
   rowRef: RefObject<HTMLDivElement | null>,
   titleRef: RefObject<HTMLElement | null>,
+  guideRef: RefObject<HTMLElement | null>,
   title: string,
   short: string | undefined
 ): boolean {
@@ -113,20 +121,30 @@ function useShortTitle(
   useEffect(() => {
     const row = rowRef.current;
     const heading = titleRef.current;
-    if (!short || !row || !heading) {
+    const guide = guideRef.current;
+    if (!short || !row || !heading || !guide) {
       setNarrow(false);
       return undefined;
     }
     const measure = () => {
-      if (heading.textContent === title) full.current = { title, width: heading.scrollWidth };
-      setNarrow(full.current.title === title && full.current.width > row.clientWidth);
+      const line = heading.getBoundingClientRect().bottom;
+      const parts = [...row.children, ...(row.parentElement?.children ?? [])];
+      const oneLine = heading.scrollWidth <= heading.clientWidth && !parts.some((part) => below(part, line));
+      if (heading.textContent === title) {
+        full.current = { title, width: heading.scrollWidth };
+        setNarrow(!oneLine);
+        return;
+      }
+      setNarrow(
+        !oneLine || full.current.title !== title || full.current.width > heading.clientWidth + guide.clientWidth
+      );
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rowRef, titleRef, title, short, narrow]);
+  }, [rowRef, titleRef, guideRef, title, short, narrow]);
   return Boolean(short) && narrow;
 }
 
@@ -142,7 +160,7 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const guidanceHidden = useGuidanceOverflow(guideRef, [guidance, time, remaining]);
   const rowRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLElement>(null);
-  const shortTitle = useShortTitle(rowRef, titleRef, title, short);
+  const shortTitle = useShortTitle(rowRef, titleRef, guideRef, title, short);
   return (
     <section
       className="composer-quota-card"
@@ -151,11 +169,13 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
       title={guidanceHidden ? guidance : undefined}
       data-guidance-hidden={guidanceHidden ? 'true' : undefined}
     >
-      <MxIcon name="warning" size={16} className="composer-quota-card-icon" aria-hidden="true" />
       <div className="composer-quota-card-text" ref={rowRef}>
-        <strong className="composer-quota-card-title" ref={titleRef}>
-          {shortTitle ? short : title}
-        </strong>
+        <span className="composer-quota-card-head">
+          <MxIcon name="warning" size={16} className="composer-quota-card-icon" aria-hidden="true" />
+          <strong className="composer-quota-card-title" ref={titleRef}>
+            {shortTitle ? short : title}
+          </strong>
+        </span>
         {time ? <span className="composer-quota-card-reset">{t('· {{remaining}} left', { remaining })}</span> : null}
         <span className="composer-quota-card-guide" ref={guideRef}>
           <span aria-hidden="true">· </span>

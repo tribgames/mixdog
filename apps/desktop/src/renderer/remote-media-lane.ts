@@ -85,6 +85,19 @@ export function fileDownloadLaneUrl(transfer: FileDownloadTransfer): string | nu
   return `${location.origin}${DOWNLOAD_PATH}${media.assetId}?${query.toString()}`;
 }
 
+/** Whether `url` is a lane URL of a media session this page no longer holds (the connection it was made on ended): its stream is
+ *  dead, and the URL resolved on the next session replaces it. False for any other URL. */
+export function mediaLaneUrlStale(url: string): boolean {
+  let query: URLSearchParams;
+  try {
+    query = new URL(url).searchParams;
+  } catch {
+    return false;
+  }
+  const sid = query.get('sid');
+  return query.get('enc') === MEDIA_SCHEME && sid !== null && !sessionKeys.has(sid);
+}
+
 /** The lane needs the host's capability AND a worker controlling this page. */
 export function mediaLaneSupported(peerMediaE2ee: boolean): boolean {
   return peerMediaE2ee && controller() !== null;

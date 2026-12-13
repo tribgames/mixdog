@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { contrastRatio, fitAccent, plateTones, resolvePalette } from './skin-color';
+import { blend, contrastRatio, fitAccent, plateTones, resolvePalette } from './skin-color';
 import { SKIN_MANIFEST } from './skin-manifest';
 import {
   DEVICE_SETTINGS_CATEGORIES,
@@ -104,6 +104,27 @@ test('an accent override goes through the contrast guard; "from the picture" res
       picture: glass.picture,
     }).accent
   );
+});
+
+test('the destructive ink a skin paints reads on its wash bare, hovered and pressed, on every plate', async (t) => {
+  skinDom(t);
+  const skin = await import('./desktop-skin');
+  const glass = SKIN_MANIFEST.find((entry) => entry.id === 'glass-flow');
+  for (const theme of ['dark', 'light']) {
+    for (const plate of ['light', 'dark', 'tint']) {
+      for (const transparency of [0, 50, 100]) {
+        const settings = { outerTransparency: transparency, mainTransparency: transparency, plate, accent: null };
+        const vars = skin.skinVars('glass-flow', settings, theme);
+        const palette = resolvePalette({ accent: glass.accent, cast: glass.cast, plate, theme, outerTransparency: transparency,
+          mainTransparency: transparency, picture: glass.picture });
+        const wash = vars['--mx-skin-danger-bg'];
+        for (const amount of [0, palette.marks.fill, palette.marks.fillStrong]) {
+          const plateColor = blend(palette.chromeInk, wash, amount);
+          assert.ok(contrastRatio(vars['--mx-skin-danger'], plateColor) >= 4.5, `${theme} ${plate} ${transparency} ${amount}`);
+        }
+      }
+    }
+  }
 });
 
 test('the custom picture keeps its subject point and accent across reload and skin switches', async (t) => {

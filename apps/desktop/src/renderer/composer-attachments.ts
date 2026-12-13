@@ -10,6 +10,8 @@ import {
   MAX_INLINE_TEXT_TOTAL,
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
+  attachmentDataLength,
+  attachmentUnread,
   type ComposerAttachment,
 } from './composer-support';
 import { t } from './i18n';
@@ -126,22 +128,28 @@ export function attachmentPolicy(
   attachment: ComposerAttachment
 ): { error: string; oversized: boolean } {
   const refused = (error: string, oversized: boolean) => ({ error, oversized });
+  const dataLength = attachmentDataLength(attachment);
   const remoteError = remoteAttachmentSizeError(
     attachment.name,
-    attachment.kind === 'text'
-      ? new TextEncoder().encode(attachment.data).length
-      : Math.ceil((attachment.data.length * 3) / 4)
+    attachment.kind !== 'text'
+      ? Math.ceil((dataLength * 3) / 4)
+      : attachmentUnread(attachment)
+        ? dataLength
+        : new TextEncoder().encode(attachment.data).length
   );
   if (remoteError) return refused(remoteError, true);
   if (currentAttachments.length >= MAX_COMPOSER_ATTACHMENTS) {
     return refused(t('Attach up to {{count}} items at a time.', { count: MAX_COMPOSER_ATTACHMENTS }), false);
   }
   const dataTotal = (matches: (item: ComposerAttachment) => boolean) =>
-    [...currentAttachments, attachment].reduce((sum, item) => sum + (matches(item) ? item.data.length : 0), 0);
+    [...currentAttachments, attachment].reduce(
+      (sum, item) => sum + (matches(item) ? attachmentDataLength(item) : 0),
+      0
+    );
   if (dataTotal((item) => item.kind === 'text') > MAX_INLINE_TEXT_TOTAL) {
     return refused(t('Inline text attachments are too large together. Keep the total under 850 KB.'), true);
   }
-  if (attachment.kind === 'image' && attachment.data.length > MAX_PROMPT_IMAGE_BASE64_LENGTH) {
+  if (attachment.kind === 'image' && dataLength > MAX_PROMPT_IMAGE_BASE64_LENGTH) {
     return refused(t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: attachment.name }), true);
   }
   if (dataTotal((item) => item.kind === 'image') > MAX_INLINE_IMAGE_BASE64_TOTAL) {

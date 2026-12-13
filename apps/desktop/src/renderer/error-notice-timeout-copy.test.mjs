@@ -28,14 +28,14 @@ test('provider-thinking and agent-watchdog timeouts are localized with their val
   }
 });
 
-test('a rate limit’s wait reads in the standard form, and a stored one without its milliseconds as written', async () => {
+test('a rate limit’s wait reads as the wait the provider reported, never as a countdown from now', async () => {
   const wait = (params) => localizeErrorRecovery({ recovery: '', recoveryTemplate: 'Try again in {{wait}}.', params });
-  assert.equal(wait({ wait: '2m', waitMs: '90000' }), 'Try again in 1m 30s.');
-  assert.equal(wait({ wait: '45s', waitMs: '44500' }), 'Try again in 45s.');
-  assert.equal(wait({ wait: '2m' }), 'Try again in 2m.');
+  assert.equal(wait({ wait: '2m', waitMs: '90000' }), 'The provider asked to wait 1m 30s before retrying.');
+  assert.equal(wait({ wait: '45s', waitMs: '44500' }), 'The provider asked to wait 45s before retrying.');
+  assert.equal(wait({ wait: '2m' }), 'The provider asked to wait 2m before retrying.');
   await i18n.changeLanguage('ko');
   try {
-    assert.equal(wait({ wait: '2m', waitMs: '90000' }), '1분 30초 후에 다시 시도해 주세요.');
+    assert.equal(wait({ wait: '2m', waitMs: '90000' }), '프로바이더가 다시 시도하기 전 1분 30초 대기를 요청했습니다.');
   } finally {
     await i18n.changeLanguage('en');
   }

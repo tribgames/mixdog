@@ -249,19 +249,26 @@ test('a stop at the usage cap the user set says so, and says it short when the f
   const window = document.defaultView;
   const full = translate('Reached the usage cap you set ({{percent}}%)', { percent: 80 });
   const short = translate('Usage cap ({{percent}}%) reached', { percent: 80 });
+  // The line as the stylesheet lays it out: `room` for the title and the guidance together; the title takes its own
+  // width up to all of it (cut past that), the guidance what is left. That it is so in Chrome, and the wrap below one
+  // line, is composer-quota-card-layout.slow.test.mjs.
   let room = 600;
+  const own = (element) => element.textContent.length * 8;
   const scroll = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'scrollWidth');
   const client = Object.getOwnPropertyDescriptor(window.Element.prototype, 'clientWidth');
   Object.defineProperty(window.HTMLElement.prototype, 'scrollWidth', {
     configurable: true,
     get() {
-      return this.classList?.contains('composer-quota-card-title') ? this.textContent.length * 8 : 0;
+      return this.classList?.contains('composer-quota-card-title') ? own(this) : 0;
     },
   });
   Object.defineProperty(window.Element.prototype, 'clientWidth', {
     configurable: true,
     get() {
-      return this.classList?.contains('composer-quota-card-text') ? room : 0;
+      const title = this.parentElement?.querySelector('.composer-quota-card-title');
+      if (this.classList?.contains('composer-quota-card-title')) return Math.min(own(this), room);
+      if (this.classList?.contains('composer-quota-card-guide') && title) return room - Math.min(own(title), room);
+      return 0;
     },
   });
   t.after(() => {

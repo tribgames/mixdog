@@ -450,7 +450,7 @@ function Get-DaemonRecord {
     # serving core. Its owner is the only writer; this script only reads it.
     if (-not (Test-Path -LiteralPath $daemonDiscovery)) { return $null }
     try {
-        $record = Get-Content -LiteralPath $daemonDiscovery -Raw | ConvertFrom-Json
+        $record = Get-Content -LiteralPath $daemonDiscovery -Raw -Encoding UTF8 | ConvertFrom-Json
         return [pscustomobject]@{
             pid  = $record.pid
             port = $record.core.rpc.port
@@ -471,7 +471,7 @@ function Get-InstalledVersion {
 }
 
 function Get-NextDevVersion {
-    $manifest = Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $baseVersion = [Version]([string]$manifest.version)
     $installedVersionText = Get-InstalledVersion
     if (-not [string]::IsNullOrWhiteSpace($installedVersionText)) {
@@ -573,7 +573,7 @@ function Get-DesktopUserDataDir {
 }
 
 function Stop-MixdogApp {
-    # -ReleaseCore: the app quits leaving its core running for the next app (`release-core-request`, core-handoff.ts). Its
+    # -ReleaseCore: the app quits leaving its core running for the next app (`quit-request` with `release-core`, core-handoff.ts). Its
     # window is not closed meanwhile: a close the app takes for an ordinary quit would stop the core.
     param([switch]$ReleaseCore)
     # @() at every call site: PowerShell unrolls a single-element return value,
@@ -582,7 +582,7 @@ function Stop-MixdogApp {
     if (-not $apps.Count) { Write-Host '    app is not running'; return }
     $userDataDir = Get-DesktopUserDataDir
     $quitRequestPath = if ($userDataDir -and (Test-Path -LiteralPath $userDataDir -PathType Container)) {
-        Join-Path $userDataDir $(if ($ReleaseCore) { 'release-core-request' } else { 'quit-request' })
+        Join-Path $userDataDir 'quit-request'
     }
     else { '' }
     foreach ($app in $apps) {
@@ -592,7 +592,9 @@ function Stop-MixdogApp {
         $quitSignaled = $false
         if ($quitRequestPath) {
             try {
-                [IO.File]::WriteAllText($quitRequestPath, [string]$app.ProcessId, [Text.UTF8Encoding]::new($false))
+                # Renamed into place whole: the app polls this file, and one read empty would be an ordinary quit.
+                $request = "$($app.ProcessId)$(if ($ReleaseCore) { ' release-core' })"
+                Write-DeployFile $quitRequestPath ([Text.UTF8Encoding]::new($false).GetBytes($request))
                 $quitSignaled = $true
             }
             catch {}
@@ -645,7 +647,7 @@ function Get-CoreRunningWork {
 # A replacement stop names the build that replaces the core (the core refuses one that does not). A deploy has no
 # build id of its own: its version, the one the receipt and the target line carry, stands for the revision too.
 function Get-ReplacementArguments {
-    $version = if ($targetVersion) { $targetVersion } else { [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version }
+    $version = if ($targetVersion) { $targetVersion } else { [string](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version }
     return @('--revision', $version, '--version', $version)
 }
 
@@ -769,15 +771,16 @@ function Get-RunningCoreDigest {
     }
 }
 
-# Whether the running app hands its core over on request: an app that does writes desktop-instance.json with its pid
-# (core-handoff.ts) and starts its core outside its own process's job. No app running: there is nothing to hand over.
+# Whether the running app hands its core over on request: an app that does writes desktop-instance.json with its pid and
+# `releasesCoreBy: quit-request` (core-handoff.ts) and starts its core outside its own process's job. No app running: there is
+# nothing to hand over.
 function Test-AppReleasesCore {
     $apps = @(Get-AppProcess)
     if ($apps.Count -eq 0) { return $true }
     $marker = Join-Path (Get-DesktopUserDataDir) 'desktop-instance.json'
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $false }
-    try { $instance = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json } catch { return $false }
-    return [bool]$instance.releasesCore -and @($apps | Where-Object { [int]$_.ProcessId -eq [int]$instance.pid }).Count -gt 0
+    try { $instance = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $false }
+    return $instance.releasesCoreBy -eq 'quit-request' -and @($apps | Where-Object { [int]$_.ProcessId -eq [int]$instance.pid }).Count -gt 0
 }
 
 # noop | full | core | renderer-only (dev-fast-direct.mjs deployKind).
@@ -1056,18 +1059,18 @@ function Wait-LocalCoreBuild {
         }
         if (-not (Test-Path -LiteralPath $Build.ResultPath -PathType Leaf)) {
             if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) {
-                Get-Content -LiteralPath $Build.LogPath -Raw | Out-Host
+                Get-Content -LiteralPath $Build.LogPath -Raw -Encoding UTF8 | Out-Host
             }
             throw "Early cargo build ended without writing result file: $($Build.ResultPath)"
         }
-        $result = Get-Content -LiteralPath $Build.ResultPath -Raw | ConvertFrom-Json
+        $result = Get-Content -LiteralPath $Build.ResultPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($null -ne $result.elapsedMs) {
             $script:localStepTimings['coreBuildMs'] = [math]::Round([double]$result.elapsedMs)
         }
         $exitCode = [int]$result.exitCode
         if ($exitCode -ne 0) {
             if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) {
-                Get-Content -LiteralPath $Build.LogPath -Raw | Out-Host
+                Get-Content -LiteralPath $Build.LogPath -Raw -Encoding UTF8 | Out-Host
             }
             Remove-Item -LiteralPath $Build.ResultPath, $Build.LogPath -Force -ErrorAction SilentlyContinue
             throw "cargo build exited with $exitCode"
@@ -1104,10 +1107,10 @@ function Wait-CoreArtifact {
         if (-not (Test-Path -LiteralPath $Build.ResultPath -PathType Leaf)) {
             throw "The core build ended without writing its result: $($Build.ResultPath)"
         }
-        $result = Get-Content -LiteralPath $Build.ResultPath -Raw | ConvertFrom-Json
+        $result = Get-Content -LiteralPath $Build.ResultPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($null -ne $result.buildMs) { $script:localStepTimings['coreBuildMs'] = [math]::Round([double]$result.buildMs) }
         if ([int]$result.exitCode -ne 0) {
-            if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) { Get-Content -LiteralPath $Build.LogPath -Raw | Out-Host }
+            if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) { Get-Content -LiteralPath $Build.LogPath -Raw -Encoding UTF8 | Out-Host }
             throw "The core build failed: $($result.detail)"
         }
         Remove-Item -LiteralPath $Build.ResultPath, $Build.LogPath -Force -ErrorAction SilentlyContinue
@@ -1254,7 +1257,7 @@ function Complete-FastDirectNoOp {
 function Get-FastRendererWatchState {
     if (-not (Test-Path -LiteralPath $fastRendererWatchState -PathType Leaf)) { return $null }
     try {
-        return Get-Content -LiteralPath $fastRendererWatchState -Raw | ConvertFrom-Json
+        return Get-Content -LiteralPath $fastRendererWatchState -Raw -Encoding UTF8 | ConvertFrom-Json
     }
     catch {
         return $null
@@ -1295,7 +1298,7 @@ function Start-FastRendererWatch {
     Start-Sleep -Milliseconds 250
     if ($process.HasExited) {
         $detail = if (Test-Path -LiteralPath $fastRendererWatchErrorLog) {
-            Get-Content -LiteralPath $fastRendererWatchErrorLog -Raw
+            Get-Content -LiteralPath $fastRendererWatchErrorLog -Raw -Encoding UTF8
         }
         else { 'no watcher error output' }
         throw "renderer watcher exited during startup: $detail"
@@ -2112,8 +2115,11 @@ function Install-IncrementalBuild {
             Stop-InstalledMixdogProcess -AppOnly:$KeepCore
         }
         if ($coreRestartRequired) { Stop-Daemon }
-        Undo-DeploySwap -Entries $backedUp
-        Clear-DeployJournal $InstallDir
+        # Nothing journaled means the swap was refused before it moved anything: the journal, if any, is another deploy's.
+        if ($backedUp.Count) {
+            Undo-DeploySwap -Entries $backedUp
+            Clear-DeployJournal $InstallDir
+        }
         $rollback = 'restored, not started (-NoLaunch)'
         if (-not $NoLaunch -and (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
             Start-DetachedMixdogApp
@@ -2135,7 +2141,7 @@ $appBefore = @(Get-AppProcess)
 $daemonBefore = Get-DaemonRecord
 $daemonProcessesBefore = @(Get-DaemonProcess)
 $installedBefore = Get-InstalledVersion
-$sourceDesktopVersion = [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version
+$sourceDesktopVersion = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version
 $targetVersion = if ($ViaUpdater) {
     if ([string]::IsNullOrWhiteSpace($Version)) { Get-NextDevVersion } else { $Version }
 }
@@ -2209,8 +2215,11 @@ if (-not $FastDirectWorker -and -not $SkipUpstreamCheck) {
     Save-LocalStepTiming 'upstreamCheckMs' $upstreamSw
 }
 
+# What an interrupted deploy left is ended before this one plans or installs, whichever route it takes: a swap over its
+# journal would forget the backups it records.
+Resolve-PendingDeploy
 if ($FastDirect -and $SkipBuild) {
-    $fastPlan = Get-Content -LiteralPath $FastPlanPath -Raw | ConvertFrom-Json
+    $fastPlan = Get-Content -LiteralPath $FastPlanPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $assertSw = [Diagnostics.Stopwatch]::StartNew()
     Assert-FastDirectPlanCurrent
     Save-LocalStepTiming 'swapAssertCurrentMs' $assertSw
@@ -2220,7 +2229,6 @@ if ($FastDirect -and -not $FastDirectWorker -and -not $SkipBuild) {
 }
 if (-not $SkipBuild) {
     if ($FastDirect) {
-        Resolve-PendingDeploy
         Write-Step 'fingerprinting FastDirect inputs'
         $planSw = [Diagnostics.Stopwatch]::StartNew()
         $forceFull = [bool]$targetVersion -and ((Get-InstalledSemVer) -ne $targetVersion)

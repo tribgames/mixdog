@@ -16,25 +16,33 @@ export function usesVisibleSessionActivation(): boolean {
   return !isRemoteHostRenderer() && typeof window.mixdogDesktop?.previewSession === 'function';
 }
 
-const previewsInFlight = new Map<string, Promise<boolean>>();
+const previewsInFlight = new Map<string, { request: Promise<boolean>; warmup: boolean }>();
 
-/** A preview can seed the paint cache, but must never fall back to a runtime-opening read. */
-export function previewSessionTranscript(sessionId: string): Promise<boolean> {
+/** A preview can seed the paint cache, but must never fall back to a runtime-opening read. `warmup`: no pane is about to
+ *  show the session (a boot warm-up of recent sessions), so its seed is not held for the next shown set. */
+export function previewSessionTranscript(
+  sessionId: string,
+  { warmup = false }: { warmup?: boolean } = {}
+): Promise<boolean> {
   if (!sessionId || !usesVisibleSessionActivation()) return Promise.resolve(false);
   if (defaultSessionLaneStore.get(sessionId)) return Promise.resolve(true);
   const pending = previewsInFlight.get(sessionId);
-  if (pending) return pending;
+  if (pending) {
+    if (!warmup) pending.warmup = false;
+    return pending.request;
+  }
   const read = window.mixdogDesktop?.previewSession;
   if (!read) return Promise.resolve(false);
   let timer = 0;
   const deadline = new Promise<null>((resolve) => {
     timer = window.setTimeout(() => resolve(null), TRANSCRIPT_READ_TIMEOUT_MS);
   });
-  const request = Promise.race([Promise.resolve().then(() => read(sessionId)), deadline])
+  const entry = { request: Promise.resolve(false), warmup };
+  entry.request = Promise.race([Promise.resolve().then(() => read(sessionId)), deadline])
     .then(
       (snapshot) => {
         if (!snapshot) return false;
-        defaultSessionLaneStore.seedPreview(sessionId, snapshot);
+        defaultSessionLaneStore.seedPreview(sessionId, snapshot, { warmup: entry.warmup });
         return Boolean(defaultSessionLaneStore.get(sessionId));
       },
       () => false
@@ -43,8 +51,8 @@ export function previewSessionTranscript(sessionId: string): Promise<boolean> {
       window.clearTimeout(timer);
       previewsInFlight.delete(sessionId);
     });
-  previewsInFlight.set(sessionId, request);
-  return request;
+  previewsInFlight.set(sessionId, entry);
+  return entry.request;
 }
 
 function authoritativeLane(sessionId: string) {
@@ -57,9 +65,12 @@ function laneHasTranscript(sessionId: string): boolean {
   return Boolean(lane && Array.isArray(lane.items) && lane.items.length > 0);
 }
 
-/** A pane can open a session the Agents surface already observes, without changing the visible subscription set. */
+/** A pane can open a session the Agents surface already observes, without changing the visible subscription set. A lane
+ *  cached from before the session was shown is not current until a frame says so: the delivered frame is asked for too. */
 export function recoverCachedSessionFrame(sessionId: string): void {
-  if (!authoritativeLane(sessionId)) window.mixdogDesktop?.resyncSessionState?.(sessionId, { cachedOnly: true });
+  if (!defaultSessionLaneStore.liveSessionIds().has(sessionId)) {
+    window.mixdogDesktop?.resyncSessionState?.(sessionId, { cachedOnly: true });
+  }
 }
 
 function linkSyncPending(): boolean {

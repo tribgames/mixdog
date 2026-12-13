@@ -149,6 +149,46 @@ for (const preference of ['dark', 'white']) {
   });
 }
 
+test('a preset records its id and sheet, and boot.js replays it before the bundle runs (white)', async (t) => {
+  const run = await firstRun('white', ({ userTheme }) => userTheme.setActiveUserTheme('preset:mossgrove'));
+  const record = JSON.parse(run.entries[KEY]);
+  assert.equal(record.userTheme.id, 'preset:mossgrove');
+  assert.match(record.userTheme.css, /--mx-bg-deep: #f4f8f4;/);
+  assert.equal(run.entries['mixdog.desktop.user-themes.v1'], undefined, 'the preset is not stored as an import');
+  const second = bootWindow(t, run.entries);
+  second.run();
+  assert.deepEqual(painted(second.window), run.painted);
+  assert.equal(second.root.dataset.mixdogUserTheme, 'preset:mossgrove');
+  assert.equal(second.root.dataset.mixdogTheme, 'light');
+  const userTheme = await import('./appearance/user-theme');
+  const sheetBefore = second.window.document.getElementById('mixdog-user-theme');
+  userTheme.applyStoredUserTheme();
+  assert.deepEqual(painted(second.window), run.painted);
+  assert.equal(second.window.document.getElementById('mixdog-user-theme'), sheetBefore);
+});
+
+test('a stored preset id the catalog no longer has boots as Built-in and clears its recorded snapshot', async (t) => {
+  const run = await firstRun('dark', ({ userTheme }) => userTheme.setActiveUserTheme('preset:mossgrove'));
+  const record = JSON.parse(run.entries[KEY]);
+  record.userTheme.id = 'preset:retired';
+  const second = bootWindow(t, {
+    ...run.entries,
+    [KEY]: JSON.stringify(record),
+    'mixdog.desktop.user-theme.v1': 'preset:retired',
+  });
+  second.run();
+  const userTheme = await import('./appearance/user-theme');
+  userTheme.applyStoredUserTheme();
+  assert.equal(userTheme.getActiveUserThemeId(), null);
+  assert.equal(second.root.dataset.mixdogUserTheme, undefined);
+  assert.equal(second.window.document.getElementById('mixdog-user-theme'), null, 'no stale sheet');
+  assert.equal(second.window.localStorage.getItem(KEY), null, 'the snapshot is cleared');
+  const third = bootWindow(t, storedEntries(second.window));
+  second.restore();
+  third.run();
+  assert.equal(third.root.dataset.mixdogUserTheme, undefined, 'the next boot paints Built-in at once');
+  assert.equal(third.window.document.getElementById('mixdog-user-theme'), null);
+});
 test('a built-in skin replays its picture URL and starts decoding it', async (t) => {
   const run = await firstRun('dark', ({ skin }) => skin.setSkin('night-city'));
   const second = bootWindow(t, run.entries);

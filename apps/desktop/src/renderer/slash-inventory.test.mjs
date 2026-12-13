@@ -9,9 +9,14 @@ test('desktop slash commands match the TUI registry', () => {
   assertSlashInventoryMatches(desktopSlashCommands, tuiSlashCommands);
 });
 
-test('the desktop-only allowlist is exactly connect and is declared on desktop', () => {
-  assert.deepEqual(DESKTOP_ONLY_COMMANDS, ['connect']);
-  assert.ok(desktopSlashCommands.some((command) => command.name === 'connect'));
+test('the desktop-only allowlist is exactly connect and persistent, each declared on desktop', () => {
+  assert.deepEqual(DESKTOP_ONLY_COMMANDS, ['connect', 'persistent']);
+  for (const name of DESKTOP_ONLY_COMMANDS) {
+    assert.ok(
+      desktopSlashCommands.some((command) => command.name === name),
+      name
+    );
+  }
 });
 
 test('a desktop-only command is excluded only on the desktop side', () => {

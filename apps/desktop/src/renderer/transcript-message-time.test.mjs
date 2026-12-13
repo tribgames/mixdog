@@ -24,6 +24,7 @@ const { createRoot } = await import('react-dom/client');
 const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
 const { setTimeFormat } = await import('./time-format-preference.ts');
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
+const { REVEAL_END_MS } = await import('./use-transcript-text-reveal.ts');
 
 const MINUTE = 60_000;
 const at = (day, hour, minute) => new Date(2026, 11, day, hour, minute).getTime();
@@ -194,6 +195,10 @@ test('a reply that starts streaming before midnight and is stamped after it move
       { kind: 'turndone', id: 'd1', status: 'complete', at: at(11, 0, 1) },
     ])
   );
+  // The settled reply first reveals what the stream had not shown yet (within REVEAL_END_MS), then shows its footer.
+  for (let frame = 0; frame <= Math.ceil(REVEAL_END_MS / 16) && view.replied('a1') === null; frame += 1) {
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  }
   assert.equal(view.replied('a1'), clock(at(11, 0, 1)));
   assert.equal(view.dateAbove('a1'), date(at(11, 0, 1)), 'filed under its settled time');
 });

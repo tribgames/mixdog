@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import { pageAtRest } from './test-support/page-at-rest.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
@@ -73,6 +73,29 @@ const PAGES = {
       </div>
     </aside>`)
   ),
+  // StudioPanel inside the rail panels scroller, as SessionSidebar mounts it.
+  studio: rowShell(
+    sectioned(`
+    <aside class="sidebar session-sidebar open">
+      ${header('스튜디오')}
+      <div class="session-sidebar-scroll session-sidebar-panels session-sidebar-surface" data-surface-active="true">
+        <div class="studio-panel">
+          <section class="sidebar-recent studio-panel-all">
+            <nav class="session-list recent-session-list">
+              <div class="session-row studio-all-row selected" id="selected" data-board-id=""><button class="session-row-main" type="button"><span class="session-row-slot"><svg width="16" height="16"></svg></span><span class="session-row-copy"><b>전체</b></span><span class="studio-board-count">12</span></button></div>
+            </nav>
+          </section>
+          <section class="sidebar-recent">
+            <div class="sidebar-category-header"><button class="sidebar-recent-heading sidebar-heading-toggle" type="button"><span>보드</span></button></div>
+            <nav class="session-list recent-session-list">
+              <div class="session-row editing studio-board-row" id="editing" data-board-id="new"><input class="session-title-input studio-board-name-input" placeholder="보드 이름"></div>
+              <div class="session-row studio-board-row" id="plain" data-board-id="b"><button class="session-row-main" type="button"><span class="session-row-slot studio-board-icon"><svg width="16" height="16"></svg></span><span class="session-row-copy"><b>보드 하나</b></span><span class="studio-board-count">3</span></button></div>
+            </nav>
+          </section>
+        </div>
+      </div>
+    </aside>`)
+  ),
 };
 
 const round = (value) => Math.round(value * 10) / 10;
@@ -84,6 +107,26 @@ const MEASURE = () => {
     if (!element) return null;
     const box = element.getBoundingClientRect();
     return { left: box.left, right: box.right, height: box.height };
+  };
+  /** The visible horizontal span an element's ancestors leave it, and the
+   *  ancestor that sets its left edge. */
+  const clip = (selector) => {
+    const element = document.querySelector(selector);
+    if (!element) return null;
+    let left = -Infinity;
+    let right = Infinity;
+    let by = null;
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      if (getComputedStyle(node).overflowX === 'visible') continue;
+      const box = node.getBoundingClientRect();
+      const start = box.left + node.clientLeft;
+      if (start > left) {
+        left = start;
+        by = node.className;
+      }
+      right = Math.min(right, start + node.clientWidth);
+    }
+    return { left, right, by };
   };
   const frame = edge('.sidebar-drawer-frame');
   const out = { frame };
@@ -104,9 +147,15 @@ const MEASURE = () => {
     plainAvatar: '#plain .agent-chat-avatar',
     pill: '.starter-guide-pill',
     pillSection: '.connectors-pill',
+    selectedText: '#selected .session-row-main',
+    nameInput: '#editing .session-title-input',
+    allCount: '#selected .studio-board-count',
   })) {
     out[key] = edge(selector);
   }
+  out.selectedClip = clip('#selected');
+  out.plainClip = clip('#plain');
+  out.nameInputClip = clip('#editing .session-title-input');
   const search = document.querySelector('.schedules-search');
   out.pinTone = search ? getComputedStyle(search).getPropertyValue('--mx-rail-pin-bg').trim() : null;
   out.sheetTone = getComputedStyle(document.documentElement).getPropertyValue('--mx-workspace-sheet').trim();
@@ -138,9 +187,8 @@ async function openDrawerPages(t) {
   const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.setViewport({ width: 412, height: 915, isMobile: true, hasTouch: true });
-
-  const measure = async (name, gutter) => {
+  const measure = async (name, gutter, width = 412) => {
+    await page.setViewport({ width, height: 915, isMobile: true, hasTouch: true });
     await page.setContent(
       `<!doctype html><html data-mixdog-mobile-tabs style="--mx-scrollbar-gutter: ${gutter}px"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${PAGES[name]}</body></html>`
     );
@@ -235,6 +283,39 @@ test('the sessions page headings and row text sit on the inset line and row high
         lineRight + bleed,
         `sessions, ${frameLabel}: ${key} highlight ends one bleed outside the line`
       );
+    }
+  }
+});
+
+// The Studio page is the Sessions list inside the panels scroller, which clips
+// sideways: its row pills must stay whole inside it, their text on the line.
+test('the studio page rows stay whole inside the panels scroller, their text on the inset line', async (t) => {
+  const measure = await openDrawerPages(t);
+  for (const width of [360, 412]) {
+    for (const gutter of GUTTERS) {
+      const label = `studio, ${width}px, gutter ${gutter}`;
+      const studio = await measure('studio', gutter, width);
+      const { line, lineRight } = insetLine(studio);
+      for (const [key, clipKey] of [
+        ['selectedRow', 'selectedClip'],
+        ['plainRow', 'plainClip'],
+        ['nameInput', 'nameInputClip'],
+      ]) {
+        const clip = studio[clipKey];
+        assert.ok(
+          studio[key].left >= clip.left - 0.5,
+          `${label}: ${key} starts at ${round(studio[key].left)}, left of its clip ${round(clip.left)} (${clip.by})`
+        );
+        assert.ok(studio[key].right <= clip.right + 0.5, `${label}: ${key} ends inside its clip`);
+      }
+      near(studio.heading.left, line, `${label}: the Boards heading starts on the line`);
+      near(studio.selectedText.left, line, `${label}: the All row's content starts on the line`);
+      near(studio.rowText.left, line, `${label}: a board row's content starts on the line`);
+      for (const key of ['selectedRow', 'plainRow']) {
+        near(studio[key].left, line - BLEED, `${label}: ${key} highlight starts one bleed outside the line`);
+        near(studio[key].right, lineRight + BLEED, `${label}: ${key} highlight ends one bleed outside the line`);
+      }
+      near(studio.allCount.right, lineRight - 14, `${label}: the count keeps its trailing place`);
     }
   }
 });

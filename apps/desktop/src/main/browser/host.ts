@@ -148,6 +148,8 @@ export interface BrowserHost {
   forgetSuspendedSession(sessionId: string): void;
   /** Ensures the browser partition is initialized and returns its session. */
   ensurePartitionSession(): Electron.Session;
+  /** Settles once the partition's saved cookies are restored (initializing it first). */
+  partitionReady(): Promise<void>;
   /** Every live page with what keeps it loaded, for the memory diagnostics: no URL or title. */
   pageRetention(now?: number): BrowserPageRetention[];
   /** Takeover `id` starts: the page it hands over (`tab` of the request, else
@@ -569,6 +571,7 @@ export function createBrowserHost(
     }),
     forgetSuspendedSession: (sessionId) => lifecycle.forgetSuspendedSession(browserSessionId(sessionId)),
     ensurePartitionSession: () => base.partition.session,
+    partitionReady: () => base.ensurePartitionReady(),
     pageRetention: (now = Date.now()) => collectPageRetention(base, now),
     watchNewTab: newTabs.watch,
     remoteWebrtcSignal: async (clientId, signal, iceServers) => {

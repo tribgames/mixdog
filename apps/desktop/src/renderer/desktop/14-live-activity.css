@@ -506,7 +506,7 @@ html[data-pet-over-transcript] .live-activity-tokens {
   background: transparent;
   /* Compaction splits the reading flow, so its label stays on the same tier
      as the prose around it instead of shrinking to operational chrome. */
-  font-size: var(--mx-font-body);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-medium);
   line-height: var(--mx-line-body);
 }
@@ -602,6 +602,43 @@ html[data-pet-over-transcript] .live-activity-tokens {
     .utility-dock-pane[data-surface-active="false"]
   )
   :is(.turn-status-dots > span, .mx-chat-dots > i, .agent-room-dots > i) {
+  animation-play-state: paused;
+}
+/* A Persistent turn's mark (persistent-effort.tsx): a light runs round the ∞ on the arcs' 24 fps grid and
+   holds on the same signals as they do; without motion the whole ∞ stays lit. */
+.live-activity-persistent {
+  color: var(--mx-persistent);
+}
+.live-activity-persistent .persistent-glyph {
+  width: 16px;
+  height: 16px;
+}
+.persistent-glyph-trace {
+  stroke-dasharray: 10 38;
+  animation: live-activity-persistent-trace 2000ms steps(48, end) infinite;
+}
+@keyframes live-activity-persistent-trace {
+  to {
+    stroke-dashoffset: -48;
+  }
+}
+:root[data-mixdog-motion="paused"] .persistent-glyph-trace {
+  animation: none;
+  stroke-dasharray: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .persistent-glyph-trace {
+    animation: none;
+    stroke-dasharray: none;
+  }
+}
+:is(
+    .transcript-virtual-row[data-offscreen="true"],
+    [data-conversation-parked="true"],
+    [data-retained],
+    .utility-dock-pane[data-surface-active="false"]
+  )
+  .persistent-glyph-trace {
   animation-play-state: paused;
 }
 /* The approval card's Office preview strip (ApprovalCard.tsx); the card

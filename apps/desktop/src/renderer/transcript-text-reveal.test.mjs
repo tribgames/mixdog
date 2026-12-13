@@ -7,7 +7,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   jsdom: { pretendToBeVisual: true },
-  expose: ['HTMLElement', 'MutationObserver', 'navigator', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  expose: ['HTMLElement', 'MutationObserver', 'navigator'],
 });
 const { TranscriptResponseFooter, TranscriptRow } = await import('./transcript-row.tsx');
 const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
@@ -93,60 +93,61 @@ async function pane(t, session) {
   return { view, tick };
 }
 
-/** Advance the clock `ms`, then let the step timer run. */
+/** Advance the clock `ms`, then let the animation frames and timers run. */
 async function step(view, tick, ms) {
   tick(ms);
   await act(async () => sleep(40));
   await parsed(view.host);
 }
 
-test('coding: the first text shows as a step and its words fade in', async (t) => {
-  const { view } = await pane(t, 'fade');
+test('coding: the first text shows from its first character and its words fade in as they show', async (t) => {
+  const { view, tick } = await pane(t, 'fade');
   await view.render([prompt('u1'), live('fade', 'f1', 'Hello there friend, here we go again')]);
-  assert.match(view.host.querySelector('.markdown').textContent, /^Hello there friend,\s*$/, 'a first step');
+  assert.equal(view.host.querySelector('.markdown').textContent, 'H', 'a first character');
   assert.deepEqual(
     fading(view.host).map((phrase) => [
       phrase.textContent,
       phrase.style.getPropertyValue('--mx-fade-ms'),
       phrase.style.getPropertyValue('--mx-fade-delay'),
     ]),
-    [['Hello there friend,', FADE, '0ms']],
-    'its words fade as one phrase, at once'
+    [['H', FADE, '0ms']],
+    'it fades in at once'
   );
+  await step(view, tick, 16);
+  const shown = painted(view.host);
+  assert.ok(shown > 1, `the next frames reveal more (${shown})`);
+  assert.ok(fading(view.host).length > 0, 'fading in');
   await view.cleanup();
 });
 
-test('coding: later text reveals in steps, each fading in', async (t) => {
+test('coding: later text reveals on animation frames, fading in', async (t) => {
   const { view, tick } = await pane(t, 'steps');
   await view.render([prompt('u1'), live('steps', 's1', 'Hi ')]);
   await step(view, tick, 5);
   await view.render([prompt('u1'), live('steps', 's1', `Hi ${'word '.repeat(40)}`)]);
-  assert.equal(painted(view.host), 2, 'waits its cadence');
+  assert.equal(painted(view.host), 2, 'nothing before the next frame');
   for (let i = 0; i < 3; i += 1) await step(view, tick, 200);
   const shown = painted(view.host);
-  assert.ok(shown > 2 && shown < 200, `in steps (${shown})`);
+  assert.ok(shown > 2 && shown < 200, `paced (${shown})`);
   assert.ok(fading(view.host).length > 0);
   await view.cleanup();
 });
 
-test('coding: the part ending shows the rest at once as one last phrase from then; once it ended no wrapper stays', async (t) => {
+test('coding: the part ending reveals the rest on the following frames, fading in; once it ended no wrapper stays', async (t) => {
   const { view, tick } = await pane(t, 'end');
   const full = `Hi ${'word '.repeat(40)}`;
   const article = () => view.host.querySelector('.message.assistant');
   await view.render([prompt('u1'), live('end', 'e1', 'Hi ')]);
   await view.render([prompt('u1'), live('end', 'e1', full)]);
   assert.ok(painted(view.host) < full.trim().length, 'streaming, it paces');
-  // 80 ms into the phrase "Hi" opened, the part ends.
   tick(80);
   await view.render([prompt('u1'), live('end', 'e1', full, false)]);
-  assert.equal(view.host.querySelector('.markdown').textContent, full.trim(), 'ended: the rest shows at once');
-  assert.ok(article().classList.contains('streaming'), 'its last phrase fading: still live');
-  const tail = fading(view.host).at(-1);
-  assert.deepEqual(
-    [tail.textContent, tail.style.getPropertyValue('--mx-fade-delay'), tail.style.getPropertyValue('--mx-fade-ms')],
-    [full.trim().slice(3), '0ms', FADE],
-    'the rest is one element fading from the moment the part ended'
-  );
+  const atEnd = painted(view.host);
+  assert.ok(atEnd < full.trim().length, `ended: nothing shows at once (${atEnd})`);
+  assert.ok(article().classList.contains('streaming'), 'still live while the rest reveals');
+  for (let i = 0; i < 20 && painted(view.host) < full.trim().length; i += 1) await step(view, tick, 16);
+  assert.equal(view.host.querySelector('.markdown').textContent, full.trim(), 'the rest showed');
+  assert.ok(fading(view.host).length > 0, 'its last phrases fading');
   const paragraph = view.host.querySelector('.markdown p');
   // Advance past the fade timer.
   tick(STREAM_FADE_DURATION_MS);
@@ -158,9 +159,27 @@ test('coding: the part ending shows the rest at once as one last phrase from the
   await view.cleanup();
 });
 
+test('coding: a part that ended while no row showed it shows whole when its row mounts again', async (t) => {
+  const { view, tick } = await pane(t, 'away');
+  const full = `Hi ${'word '.repeat(40)}`;
+  await view.render([prompt('u1'), live('away', 'a1', 'Hi ')]);
+  await view.render([prompt('u1'), live('away', 'a1', full)]);
+  assert.ok(painted(view.host) < full.trim().length, 'streaming, it paces');
+  // The pane leaves the session: the row unmounts with text still waiting, and the part ends meanwhile.
+  await view.render([prompt('u1')]);
+  tick(80);
+  await view.render([prompt('u1'), live('away', 'a1', `${full}away`, false)]);
+  assert.equal(view.host.querySelector('.markdown').textContent, `${full}away`, 'all of it on its first frame back');
+  await view.cleanup();
+});
+
 test('coding: a still-streaming reply drops its fade wrappers even when the timer for the fade end runs early', async (t) => {
   const { view, tick } = await pane(t, 'early');
   await view.render([prompt('u1'), live('early', 'e1', 'Hi there')]);
+  // The frames reveal the rest at the same clock reading, within the fade's
+  // timer: one phrase.
+  for (let frame = 0; frame < 8; frame += 1) await act(async () => sleep(16));
+  assert.equal(view.host.querySelector('.markdown').textContent, 'Hi there');
   assert.equal(fading(view.host).length, 1, 'its words fade in');
   // The timer set for the fade's end runs while the clock still reads just short of it, as Chromium may run a
   // long timer early and setTimeout drops the fraction of its delay.
@@ -183,51 +202,60 @@ test('coding: a reply that showed unfaded settles the moment it ends, with no fa
   await view.cleanup();
 });
 
-test('coding: a part ending with a tail past the parse cap shows it in the commit that ends it, fading in', async (t) => {
+test('coding: a part ending with a tail past the parse cap reveals it on the frames after, every commit parsed, fading in', async (t) => {
   const { view, tick } = await pane(t, 'late');
   const article = () => view.host.querySelector('.message.assistant');
   await view.render([prompt('u1'), live('late', 'l1', 'Intro ')]);
+  for (let i = 0; i < 20 && painted(view.host) < 'Intro'.length; i += 1) await step(view, tick, 16);
+  // Shown, and its fade long over.
   tick(1000);
   // Past the main-thread parse cap (4,096 units) a streaming tail parses off
-  // the main thread; the part ending with it parses it at once.
+  // the main thread; the part ending with it parses what it shows at once.
   const full = `Intro ${'word '.repeat(1000)}end`;
   const host = view.host;
-  // Every committed state from the end on: whether its tail had shown.
+  // Every committed state from the end on: whether it waited on a parse, and whether its tail had shown.
   const states = [];
   const observer = new MutationObserver(() =>
     states.push({
-      settled: article().classList.contains('settled'),
-      tail: host.querySelector('.markdown').textContent.endsWith('end'),
+      pending: Boolean(host.querySelector('[data-transcript-pending]')),
+      tail: host.querySelector('.markdown')?.textContent.endsWith('end') ?? false,
     })
   );
   observer.observe(host, { subtree: true, childList: true, attributes: true, characterData: true });
   await view.render([prompt('u1'), live('late', 'l1', full, false)]);
-  await act(async () => sleep(0));
+  assert.ok(!host.querySelector('.markdown').textContent.endsWith('end'), 'ended: nothing shows at once');
+  for (let i = 0; i < 20 && !states.at(-1)?.tail; i += 1) await step(view, tick, 16);
   observer.disconnect();
-  assert.ok(states.length > 0);
+  // How many frames it takes is transcript-text-pacer.test.mjs's: these frames are not on the test's clock.
+  assert.ok(states.at(-1)?.tail, 'the tail showed');
   assert.deepEqual(
-    states.filter((state) => !state.tail),
+    states.filter((state) => state.pending),
     [],
-    'no commit of the ended part without its tail'
+    'no commit of the ending part waits on a parse'
   );
   const tail = fading(host).at(-1);
-  assert.match(tail.textContent, /word word[\s\S]*end$/);
+  assert.match(tail.textContent, /word[\s\S]*end$/);
   assert.equal(tail.style.getPropertyValue('--mx-fade-ms'), FADE);
   assert.equal(tail.style.getPropertyValue('--mx-fade-delay'), '0ms', 'its fade starts as it shows');
   assert.ok(article().classList.contains('streaming'), 'still live while it fades');
   await view.cleanup();
 });
 
-test('coding: a part ending inside a code block settles at once: nothing fades in code', async (t) => {
+test('coding: a part ending inside a code block reveals its rest and settles: nothing fades in code', async (t) => {
   const { view, tick } = await pane(t, 'code-end');
   const article = () => view.host.querySelector('.message.assistant');
   await view.render([prompt('u1'), live('code-end', 'c1', 'Run:\n\n```sh\nnpm i')]);
+  for (let i = 0; i < 20 && !/npm i/.test(view.host.textContent); i += 1) await step(view, tick, 16);
   assert.match(view.host.textContent, /npm i/);
   // The fades of what showed ended long ago.
   tick(1000);
   await view.render([prompt('u1'), live('code-end', 'c1', 'Run:\n\n```sh\nnpm install\nnpm test\n```', false)]);
+  for (let i = 0; i < 20 && !article().classList.contains('settled'); i += 1) {
+    await step(view, tick, 16);
+    assert.deepEqual(fading(view.host), [], 'nothing fades in code');
+    assert.doesNotMatch(view.host.textContent, /`/, 'no half fence shows as code');
+  }
   assert.match(view.host.textContent, /npm test/);
-  assert.deepEqual(fading(view.host), []);
   assert.ok(article().classList.contains('settled'), 'no fade shows, so nothing holds it live');
   await view.cleanup();
 });
@@ -317,8 +345,9 @@ test('coding: a table row waits for its newline, a code line streams within its 
 });
 
 test('coding: a bare list marker waits for its first glyph', async (t) => {
-  const { view } = await pane(t, 'list');
+  const { view, tick } = await pane(t, 'list');
   await view.render([prompt('u1'), live('list', 'l1', 'Steps:\n- ')]);
+  for (let i = 0; i < 10; i += 1) await step(view, tick, 16);
   assert.equal(view.host.querySelector('.markdown').textContent.trim(), 'Steps:');
   await view.cleanup();
 });
@@ -340,7 +369,9 @@ test('agent chat: deltas closer than 33 ms land in one paint, unfaded; unfinishe
   await view.cleanup();
 });
 
-test('coding: what arrives while the conversation enters shows whole when it is revealed, paced only from there', async (t) => {
+// The hook under the entering context as Conversation.tsx supplies it; the pane's own return paths (a kept session is
+// not entered, a let-go one is) are transcript-text-reveal-return.slow.test.mjs.
+test('coding: under the entering context what arrived shows whole; once it is off, what arrives is paced', async (t) => {
   const tick = installClock(t);
   const host = document.createElement('div');
   document.body.append(host);

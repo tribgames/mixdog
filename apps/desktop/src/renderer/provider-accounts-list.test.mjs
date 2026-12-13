@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
@@ -1107,6 +1108,43 @@ test('an account has one usage cap: every window’s handle moves together, the 
   await drag(handles('a')[1], 100);
   await act(async () => handles('a')[1].dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true })));
   assert.deepEqual(changes.at(-1), { usageCap: { id: 'a', percent: null } }, 'the far right is no cap');
+});
+
+test('the usage-cap handle, its hatch and its label sit at the stored cap of the meter, in RTL too', async (t) => {
+  const render = harness(t);
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('./provider-accounts.css', import.meta.url), 'utf8');
+  document.head.append(style);
+  document.documentElement.dir = 'rtl';
+  const pool = {
+    selectedId: 'a',
+    auto: true,
+    accounts: [
+      { id: 'a', label: 'Work', authenticated: true, usageCap: 50, usage: { windows: [{ label: '7D', usedPct: 20 }] } },
+    ],
+  };
+  const api = {
+    async invokeCapability({ capability }) {
+      if (capability === 'getUsageDashboard') return { value: { rows: [] } };
+      return { value: structuredClone(pool) };
+    },
+  };
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
+  const handle = document.querySelector('.provider-account-cap input[type="range"]');
+  // A native range puts its thumb at (value - min) / (max - min) of the track, which spans the meter.
+  const thumbAt = () =>
+    ((Number(handle.value) - Number(handle.min)) / (Number(handle.max) - Number(handle.min))) * 100;
+  assert.equal(thumbAt(), 50, 'the thumb at 50% of the meter');
+  const cap = document.querySelector('.provider-account-cap');
+  assert.equal(cap.style.getPropertyValue('--cap'), '50', 'the hatch and the label are placed at --cap% of the meter');
+  assert.equal(window.getComputedStyle(handle).direction, 'ltr', 'the handle runs left to right like the meter in RTL');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(handle, '0');
+    handle.dispatchEvent(new window.Event('input', { bubbles: true }));
+    handle.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  assert.equal(handle.value, '10', 'the least cap is 10%');
+  assert.equal(thumbAt(), 10);
 });
 
 test('credit line renders only with credits, formats Codex count vs Claude USD, and the switch persists', async (t) => {

@@ -38,8 +38,42 @@
 .model-route-label-fast {
   color: var(--mx-text-accent);
 }
+/* A colour theme's guard may fit the mixed word as its own token (appearance/reading-surfaces.ts). */
 .model-route-label-ultra {
-  color: color-mix(in srgb, var(--mx-danger) 50%, var(--mx-warning));
+  color: var(--mx-route-ultra-ink, color-mix(in srgb, var(--mx-danger) 50%, var(--mx-warning)));
+}
+/* Persistent reasoning (persistent-effort.tsx): the ∞ and its name in the tone kept for it alone (over a
+   skin, on its own chip: 33-skin.css). */
+.persistent-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: bottom;
+  color: var(--mx-persistent);
+}
+.persistent-glyph {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+.persistent-label > .persistent-glyph {
+  color: var(--mx-persistent);
+}
+/* The effort pane's row: its name takes the tone once chosen, the check keeps to the row's end. */
+.route-sheet-option > .persistent-label {
+  flex: 0 1 auto;
+}
+.persistent-option > .route-selection-check {
+  margin-left: auto;
+}
+.persistent-option[aria-checked="false"] .persistent-label {
+  color: inherit;
+}
+/* The effort row naming Persistent keeps the whole name at the sheet's narrowest (224px): the tighter gap leaves
+   its title whole there too, and the title gives way first when a longer translation needs it. */
+.route-sheet-row:has(> .route-sheet-value > .persistent-label) {
+  grid-template-columns: minmax(0, max-content) max-content 14px;
+  column-gap: 6px;
 }
 .route-editor > .model-trigger > svg {
   flex: 0 0 auto;

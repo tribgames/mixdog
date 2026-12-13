@@ -521,6 +521,33 @@
   background: var(--mx-flat-press-danger);
   box-shadow: none;
 }
+/* Default look: hovered and pressed, the hover and press washes over the danger plate leave the danger ink short
+   (3.84:1 dark, 4.09:1 light), so the button takes the ink and plate the theme guard fits for them. A colour theme
+   is fitted by that guard and a skin brings its own. The press plate is re-declared here so it takes this plate. */
+:root[data-mixdog-theme="basic"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
+  :is(
+    .schedules-dialog footer button.danger,
+    .settings-confirm-dialog > footer button.danger,
+    .settings-oauth-dialog > footer button.danger,
+    .onboarding-dialog > footer button.danger,
+    .mx-dialog > footer button.danger
+  ) {
+  --mx-danger: #ff7d78;
+  --mx-danger-bg: color-mix(in srgb, #4a1618 70%, #111113);
+  --mx-flat-press-danger: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg);
+}
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
+  :is(
+    .schedules-dialog footer button.danger,
+    .settings-confirm-dialog > footer button.danger,
+    .settings-oauth-dialog > footer button.danger,
+    .onboarding-dialog > footer button.danger,
+    .mx-dialog > footer button.danger
+  ) {
+  --mx-danger: #b61d1c;
+  --mx-danger-bg: color-mix(in srgb, #fdeaea 70%, #fcfcfc);
+  --mx-flat-press-danger: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg);
+}
 .schedules-dialog footer button:disabled,
 .settings-confirm-dialog > footer button:disabled,
 .settings-oauth-dialog > footer button:disabled,

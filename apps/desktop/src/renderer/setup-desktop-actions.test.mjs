@@ -657,10 +657,43 @@ test('appearance skin transparency: one value sets both sliders, a slider field 
   assert.equal(after.skinMainTransparency, 80);
 });
 
-test('appearance imported color theme is listed, selectable, and unknown ids are rejected', async (t) => {
+test('appearance color themes: Built-in, the presets, then imports; selectable, and unknown ids are rejected', async (t) => {
   const prefs = await appearancePreferences(t);
-  const { importUserTheme } = await import('./appearance/user-theme.ts');
+  const { importUserTheme, listUserThemes } = await import('./appearance/user-theme.ts');
   const { THEME_SCHEMA_URL } = await import('./appearance/theme-file.ts');
+  const presets = [
+    'preset:tidewater',
+    'preset:almanac',
+    'preset:mossgrove',
+    'preset:lupine',
+    'preset:basalt',
+    'preset:catppuccin',
+    'preset:dracula',
+    'preset:everforest',
+    'preset:gruvbox',
+    'preset:kanagawa',
+    'preset:nord',
+    'preset:one',
+    'preset:rose-pine',
+    'preset:solarized',
+    'preset:tokyo-night',
+  ];
+  const fresh = await prefs.read();
+  assert.equal(fresh.colorTheme, 'builtin');
+  assert.deepEqual(
+    fresh.colorThemes.map((entry) => entry.value),
+    ['builtin', ...presets]
+  );
+  assert.deepEqual(fresh.colorThemes[1], { value: 'preset:tidewater', label: 'Tidewater', preset: true });
+  const doc = readFileSync(
+    new URL('../../../../src/defaults/skills/setup/references/actions.md', import.meta.url),
+    'utf8'
+  );
+  assert.deepEqual(
+    [...doc.matchAll(/`(preset:[a-z0-9-]+)`/g)].map((match) => match[1]),
+    presets,
+    'the setup skill lists every preset id, in menu order'
+  );
   const imported = importUserTheme(
     JSON.stringify({ $schema: THEME_SCHEMA_URL, name: 'Harbor', roles: { background: '#0f1720', text: '#e6edf3' } })
   );
@@ -669,12 +702,19 @@ test('appearance imported color theme is listed, selectable, and unknown ids are
   assert.equal(start.colorTheme, imported.id);
   assert.deepEqual(
     start.colorThemes.map((entry) => entry.value),
-    ['builtin', imported.id]
+    ['builtin', ...presets, imported.id]
   );
+  assert.equal(start.colorThemes.at(-1).preset, false);
   assert.equal((await prefs.write({ colorTheme: 'builtin' })).colorTheme, 'builtin');
+  const preset = await prefs.write({ colorTheme: 'preset:mossgrove' });
+  assert.equal(preset.colorTheme, 'preset:mossgrove');
+  assert.equal(preset.previous.colorTheme, 'builtin');
+  assert.equal((await prefs.write({ colorTheme: 'preset:rose-pine' })).colorTheme, 'preset:rose-pine');
+  assert.equal(listUserThemes().length, 1, 'a preset is not stored as an import');
   await prefs.write({ colorTheme: imported.id });
   assert.equal((await prefs.read()).colorTheme, imported.id);
   await assert.rejects(prefs.write({ colorTheme: 'theme-missing' }), /Unknown color theme/);
+  await assert.rejects(prefs.write({ colorTheme: 'preset:missing' }), /Unknown color theme/);
   assert.equal((await prefs.read()).colorTheme, imported.id);
 });
 

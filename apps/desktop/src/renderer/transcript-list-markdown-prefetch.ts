@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { prefetchMarkdownAsts } from './markdown-worker-client';
+import { afterStartupReads } from './startup-reads';
 import type { TranscriptRowModel } from './transcript-rows';
 import { TRANSCRIPT_VIRTUAL_OVERSCAN } from './transcript-virtual-cache';
 
@@ -15,10 +16,11 @@ function settledReplyText(row: TranscriptRowModel | undefined): string {
   return String(item.text || '');
 }
 
-/** Parses settled replies just beyond the mounted range in the parser worker, so they mount from the cache. */
+/** Parses settled replies just beyond the mounted range in the parser worker, so they mount from the cache; at start,
+ *  only once the restored conversation has been handed over (startup-reads). */
 export function useMarkdownPrefetch(rows: readonly TranscriptRowModel[], startIndex: number, endIndex: number): void {
   useEffect(() => {
-    if (startIndex < 0 || endIndex < startIndex) return;
+    if (startIndex < 0 || endIndex < startIndex) return undefined;
     const texts: string[] = [];
     for (let step = 1; step <= TRANSCRIPT_VIRTUAL_OVERSCAN + PREFETCH_ROWS; step += 1) {
       for (const index of [endIndex + step, startIndex - step]) {
@@ -26,6 +28,6 @@ export function useMarkdownPrefetch(rows: readonly TranscriptRowModel[], startIn
         if (text) texts.push(text);
       }
     }
-    prefetchMarkdownAsts(texts);
+    return afterStartupReads(() => prefetchMarkdownAsts(texts));
   }, [rows, startIndex, endIndex]);
 }

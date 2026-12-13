@@ -26,7 +26,7 @@ import {
 // the conversation's terminal.
 const SHELL_LANGUAGES = new Set(['bash', 'sh', 'shell', 'zsh', 'powershell', 'pwsh', 'ps1', 'cmd', 'bat']);
 
-function RunInTerminal({ code }: { code: string }) {
+function RunInTerminal({ code }: { code: CodeOnUse }) {
   const sessionId = useContext(MarkdownSessionContext);
   const available = useSyncExternalStore(
     onTerminalCommandAvailabilityChanged,
@@ -40,11 +40,39 @@ function RunInTerminal({ code }: { code: string }) {
       className="markdown-code-run"
       aria-label={t('Run in terminal')}
       data-tooltip={t('Run in terminal')}
-      onClick={() => requestTerminalCommand(sessionId, code)}
+      onClick={() => requestTerminalCommand(sessionId, code.text())}
     >
       <Play size={14} aria-hidden="true" />
     </button>
   );
+}
+
+/** A code block's text, read only when a control uses it: `revision` is new whenever the text is (the block's tree
+ *  node), `empty` when it has none. */
+export interface CodeOnUse {
+  revision: unknown;
+  empty: boolean;
+  text: () => string;
+}
+
+/** Whether `children` render any text, read up to the first that does. */
+function rendersText(node: ReactNode): boolean {
+  if (typeof node === 'string') return node.length > 0;
+  if (typeof node === 'number') return true;
+  if (Array.isArray(node)) {
+    for (const child of node) if (rendersText(child)) return true;
+    return false;
+  }
+  return React.isValidElement(node) && rendersText((node.props as { children?: ReactNode }).children);
+}
+
+/** The text `children`, the code of the block whose tree node is `node`, render (a line break ending it left out). */
+function codeOnUse(node: unknown, children: ReactNode): CodeOnUse {
+  return {
+    revision: node ?? children,
+    empty: !rendersText(children),
+    text: () => childrenText(children).replace(/\n$/, ''),
+  };
 }
 
 /** A table's cells wrap inside the column; one whose words still do not fit
@@ -136,7 +164,7 @@ const MarkdownTd = markdownCell('td');
 const MarkdownTh = markdownCell('th');
 
 export type MarkdownCopyControl = ComponentType<{
-  value: string;
+  value: string | CodeOnUse;
   label: string;
   className: string;
 }>;
@@ -166,10 +194,13 @@ function createMarkdownComponents(CopyControl: MarkdownCopyControl) {
     th: MarkdownTh,
     pre({
       children,
+      node,
       'data-md-unit': unit,
       'data-md-place': place,
     }: {
       children?: ReactNode;
+      /** The block's tree node: a new one shows a new text. */
+      node?: unknown;
       'data-md-unit'?: string;
       /** The code block's place in its reply (markdown-block-parking, PLACE_PROP). */
       'data-md-place'?: string;
@@ -184,7 +215,7 @@ function createMarkdownComponents(CopyControl: MarkdownCopyControl) {
       }
       const props = child.props as { className?: string; children?: ReactNode };
       const language = props.className?.match(/language-([^\s]+)/)?.[1] || '';
-      const code = childrenText(props.children).replace(/\n$/, '');
+      const code = codeOnUse(node, props.children);
       return (
         <div className="markdown-code" data-md-unit={unit}>
           {/* No language, no label — a bare "code" caption named nothing. */}

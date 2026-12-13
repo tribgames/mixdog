@@ -181,10 +181,10 @@ const charWidth = (width: number): CSSProperties => ({
 });
 const unitWidth = (width: number): CSSProperties => ({ width: `calc(var(--file-mini-unit, 2px) * ${width})` });
 
-function CodeMinimap({ text }: { text: string }) {
+function CodeMinimap({ lines }: { lines: CodeStroke[][] }) {
   return (
     <span className="file-minimap" aria-hidden="true">
-      {codeMinimapLines(text).map((strokes, row) => (
+      {lines.map((strokes, row) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional and never reorder.
         <span key={row} className="file-minimap-line">
           {strokes.map((stroke, index) => (
@@ -197,10 +197,10 @@ function CodeMinimap({ text }: { text: string }) {
   );
 }
 
-function TextMinimap({ text }: { text: string }) {
+function TextMinimap({ rows }: { rows: TextRow[] }) {
   return (
     <span className="file-minimap paper" aria-hidden="true">
-      {textMinimapLines(text).map((row, index) =>
+      {rows.map((row, index) =>
         row.kind === 'gap' ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional and never reorder.
           <span key={index} className="file-minimap-gap" />
@@ -215,9 +215,20 @@ function TextMinimap({ text }: { text: string }) {
   );
 }
 
-/** Minimap of a text: code strokes, or paper lines for prose. */
-export function ContentMinimap({ text, prose }: { text: string; prose: boolean }) {
-  return prose ? <TextMinimap text={text} /> : <CodeMinimap text={text} />;
+/** Both minimaps of a text, worked out once: what a card draws without holding the text. */
+export type MinimapRows = { code: CodeStroke[][]; prose: TextRow[] };
+
+export function minimapRows(text: string): MinimapRows {
+  return { code: codeMinimapLines(text), prose: textMinimapLines(text) };
+}
+
+/** Minimap of a text (or of its `rows`): code strokes, or paper lines for prose. */
+export function ContentMinimap({ text, rows, prose }: { text: string; rows?: MinimapRows; prose: boolean }) {
+  return prose ? (
+    <TextMinimap rows={rows?.prose ?? textMinimapLines(text)} />
+  ) : (
+    <CodeMinimap lines={rows?.code ?? codeMinimapLines(text)} />
+  );
 }
 
 // ── Table thumbnail ─────────────────────────────────────────────────────────

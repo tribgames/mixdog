@@ -293,7 +293,7 @@ test('pages fill the budget, ending at a sentence, else a word; a block moves wh
 });
 
 test('in Chrome: paragraph gap and lists render, a long path wraps, pages fit the budget at 50/100/200%', async (t) => {
-  const { build } = await import('esbuild');
+  const { build } = await import('./test-support/cached-build.mjs');
   const { default: puppeteer } = await import('puppeteer-core');
   const { readFileSync } = await import('node:fs');
   const { fileURLToPath } = await import('node:url');

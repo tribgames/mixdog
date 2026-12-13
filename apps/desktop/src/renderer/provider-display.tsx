@@ -5,6 +5,7 @@ import type { DesktopModelOption } from '../shared/contract';
 import { formatAutoEffortLabel, useAutoEffortShown } from './auto-effort-store';
 import { t } from './i18n';
 import { agentModelName, agentNameInDisplay } from './model-catalog-cache';
+import { isPersistentEffort, PersistentLabel } from './persistent-effort';
 // @ts-expect-error Shared runtime ESM intentionally has no separate declaration file.
 import { canonicalModelDisplay } from '../../../../packages/protocol-client/src/rows/model-display.mjs';
 
@@ -406,7 +407,11 @@ export function ModelRouteLabel({
       {parts.effort && (
         <>
           {(parts.model || blue) && ' '}
-          <span className="model-route-label-effort">{parts.effort}</span>
+          {!autoShown && isPersistentEffort(effort) ? (
+            <PersistentLabel label={parts.effort} />
+          ) : (
+            <span className="model-route-label-effort">{parts.effort}</span>
+          )}
         </>
       )}
       {parts.fast && (

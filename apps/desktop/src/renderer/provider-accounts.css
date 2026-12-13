@@ -465,12 +465,15 @@
 .provider-account-usage > span[data-at-cap] i > i:not(.provider-account-cap-unused) {
   background: var(--mx-warning);
 }
+/* The meter, its hatch and the cap label run left to right in every script:
+   so does the handle, or RTL would mirror it alone. */
 .provider-account-cap input {
   position: absolute;
   inset: 0 -6px;
   width: calc(100% + 12px);
   height: 14px;
   margin: 0;
+  direction: ltr;
   appearance: none;
   background: transparent;
   cursor: pointer;

@@ -1,5 +1,6 @@
 import { requiredProjectRecoveryRequest } from '../shared/project-recovery';
 import { requiredString } from '../shared/remote-arguments';
+import { concat, rangeBytes, readRangesAhead } from './remote-file-range';
 import { rpc } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 
@@ -44,12 +45,21 @@ async function resolveLocalPaths(host: PhoneProtocolHost, paths: unknown): Promi
   return rows;
 }
 
-/** `ATTACHMENT_REF_PATTERN`, `REMOTE_ORIGINAL_MAX_BYTES` (attachment-thumbnail.ts): a relay thumbnail is the stored image itself. */
+/** `ATTACHMENT_REF_PATTERN`, `REMOTE_ORIGINAL_MAX_BYTES` (attachment-thumbnail.ts): the stored image a thumbnail falls back to. */
 const ATTACHMENT_REF = /^[a-f0-9]{64}$/;
 const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
-/** Raw bytes per page of a blob or a local file: a multiple of 3, so the pages' base64 joins into the file's, and 256 Ki characters
- *  on the wire, under a connection's 512 KiB per answer. */
+/** Raw bytes per page of a blob: a multiple of 3, so the pages' base64 joins into the file's, and 256 Ki characters on the wire. */
 const PAGE_BYTES = 196_608;
+/** Raw bytes per range of a local file: a multiple of 3 (the pages' base64 joins), ~1.33 MiB on the wire, as a preview range. */
+const LOCAL_PAGE_BYTES = 1_048_575;
+
+/** A page's bytes as a binary string: its base64 decoded, or the raw bytes a binary-record session carried. */
+function binaryText(page: string | Uint8Array): string {
+  if (typeof page === 'string') return atob(page);
+  let text = '';
+  for (let at = 0; at < page.length; at += 0x8000) text += String.fromCharCode(...page.subarray(at, at + 0x8000));
+  return text;
+}
 
 /** `sniffImageMime` (attachment-thumbnail.ts:21-36) over the bytes as a binary string. */
 function imageMime(bytes: string): string | null {
@@ -63,16 +73,32 @@ function imageMime(bytes: string): string | null {
 const failureReason = (error: unknown): unknown =>
   (error as { detail?: { data?: { reason?: unknown } } } | null)?.detail?.data?.reason;
 
-/** The stored image of `ref` as a data URL, or null: no reference, no stored blob (gone or failing its content check), more than
- *  2 MiB (decided before the rest is read), or no image by its bytes. The blob is read a page at a time (`blob/read`). */
+/** The thumbnail of `ref` as a data URL, or null. First the PC's own (`desktop/attachment/thumbnail`, as the desktop window reads it):
+ *  a 320 px JPEG of any decodable JPEG, PNG, GIF or WebP (an animated one's first frame; JPEG and PNG only on a PC before 1.5.6)
+ *  whatever its size, in one small answer. When the PC refuses that call (a PC without it)
+ *  or has none for the image (one it cannot decode over 512 KiB), the stored image itself (`readStoredImage`). */
 async function readAttachmentThumbnail(host: PhoneProtocolHost, ref: unknown): Promise<string | null> {
   if (typeof ref !== 'string' || !ATTACHMENT_REF.test(ref)) return null;
+  const scaled = await host
+    .client()
+    .call('desktop/attachment/thumbnail' as never, { attachmentRef: ref } as never)
+    .then(
+      (answer) => (answer as { dataUrl?: unknown } | null)?.dataUrl,
+      () => null
+    );
+  return typeof scaled === 'string' && scaled ? scaled : readStoredImage(host, ref);
+}
+
+/** The stored image of `ref` as a data URL, or null: no stored blob (gone or failing its content check), more than 2 MiB (decided
+ *  before the rest is read), or no image by its bytes. The blob is read a page at a time (`blob/read`). */
+async function readStoredImage(host: PhoneProtocolHost, ref: string): Promise<string | null> {
   let bytes = '';
   for (;;) {
     let page: string;
     try {
       const params = { digest: `sha256:${ref}`, offset: bytes.length, length: PAGE_BYTES };
-      page = atob(((await host.client().call('blob/read' as never, params as never)) as { bytesB64: string }).bytesB64);
+      const answer = (await host.client().call('blob/read' as never, params as never)) as { bytesB64: string | Uint8Array };
+      page = binaryText(answer.bytesB64);
     } catch (error) {
       const reason = failureReason(error);
       if (reason === 'blobNotFound' || reason === 'blobCorrupt') return null;
@@ -86,24 +112,32 @@ async function readAttachmentThumbnail(host: PhoneProtocolHost, ref: unknown): P
   return mime ? `data:${mime};base64,${btoa(bytes)}` : null;
 }
 
-/** `readLocalFileAbs` (local-files.ts): the core checks the file as Node did and holds it open; its bytes come a page at a time from
- *  that one open file, so the join is one version of it. */
+/** `readLocalFileAbs` (local-files.ts): the core checks the file as Node did and holds it open; its bytes come several ranges at a time
+ *  from that one open file (`readRangesAhead`), joined in order, so the join is one version of it. */
 async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<unknown> {
   const { transferId, version, ...file } = (await rpc(host, 'projectFs/readLocal', {
     path: localPath(path),
     paged: true,
-  })) as { transferId: string; version: string };
+  })) as { transferId: string; version: string; size: number };
   try {
-    let data = '';
-    for (let offset = 0; ; offset += PAGE_BYTES) {
-      const page = (await rpc(host, 'transfer/readRange', { transferId, version, offset, length: PAGE_BYTES })) as {
-        data: string;
-        eof: boolean;
-      };
-      data += page.data;
-      if (page.eof) break;
-    }
-    return { ...file, data };
+    const pages: Array<string | Uint8Array> = [];
+    await readRangesAhead(
+      0,
+      file.size,
+      LOCAL_PAGE_BYTES,
+      async (offset, length) =>
+        ((await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as { data: string | Uint8Array })
+          .data,
+      (data, offset) => {
+        pages[offset / LOCAL_PAGE_BYTES] = data;
+        return true;
+      }
+    );
+    // Base64 pages join as base64; raw pages (a binary-record session) join as bytes.
+    return {
+      ...file,
+      data: pages.every((page) => typeof page === 'string') ? pages.join('') : concat(pages.map(rangeBytes)),
+    };
   } finally {
     await rpc(host, 'transfer/endRead', { transferId }).catch(() => undefined);
   }

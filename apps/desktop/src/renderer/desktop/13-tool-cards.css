@@ -1135,13 +1135,24 @@ html[data-mixdog-mobile-tabs]
   padding: 0 4px;
   font-style: normal;
 }
+/* A colour theme's guard may thin a wash so its count keeps 4.5:1 (appearance/reading-surfaces.ts WASHES). */
 .tool-diff-counts > i {
   color: var(--mx-success);
-  background: color-mix(in srgb, var(--mx-success) 20%, transparent);
+  background: var(--mx-diff-added-fill, color-mix(in srgb, var(--mx-success) 20%, transparent));
 }
 .tool-diff-counts > em {
   color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 20%, transparent);
+  background: var(--mx-diff-removed-fill, color-mix(in srgb, var(--mx-danger) 20%, transparent));
+}
+/* Default light look: on their own washes the status inks fall short (4.25:1 and 3.99:1), so the counts take the
+   inks and washes the theme guard fits for them. A colour theme is fitted by that guard and a skin brings its own. */
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .tool-diff-counts > i {
+  --mx-diff-added-fill: color-mix(in srgb, #077528 17%, transparent);
+  color: #066b25;
+}
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .tool-diff-counts > em {
+  --mx-diff-removed-fill: color-mix(in srgb, #c8201f 14%, transparent);
+  color: #b61d1c;
 }
 /* A running call (or group) shows its elapsed time (from 5s) before the
    chevron; it leaves with the result. */

@@ -100,6 +100,15 @@ const CASES = [
     ['워크트리 관리', '워크트리 관리'],
   ],
   [
+    'worktree tool operations join the old git worktree unit',
+    [
+      finished('worktree', { action: 'snapshot' }, 'wt1'),
+      finished('git', { action: 'worktree', worktree_action: 'enter' }, 'wt2'),
+    ],
+    ['Worktree management ×2', 'Worktree management ×2'],
+    ['워크트리 관리 2회', '워크트리 관리 2회'],
+  ],
+  [
     'session create is not a project check',
     [finished('session', { action: 'create', project: 'mixdog', title: 'UI 테스트', worktree: { mode: 'branch' } })],
     ['Session creation', 'Session creation'],

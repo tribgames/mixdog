@@ -6,6 +6,7 @@ import { type ChangeEvent, type RefObject, useEffect, useState } from 'react';
 
 import { formatVisualizeTime } from '../shared/visualize-comment-kinds';
 import { t } from './i18n';
+import { pageMediaPause } from './media-resume';
 import { paneMedia, paneVideo } from './visualize-comment-pane';
 import type { VisualizePin, VisualizeRegionTarget } from './visualize-feedback-store';
 
@@ -47,7 +48,7 @@ export function useVisualizePaneVideo(
       setMediaState(null);
       return;
     }
-    video.pause();
+    pageMediaPause(video);
     const sync = () =>
       setMediaState({
         time: video.currentTime,

@@ -6,8 +6,10 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
+import type { ComposerAttachment } from './composer-support';
 import { subscribeComposerText, takeComposerText } from './composer-text-inbox';
 import { useSurfaceActive } from './surface-activity';
+import { leavePromptHistory, type PromptHistoryNavigation } from './use-composer-history';
 import { useComposerShareIntake } from './use-composer-share-intake';
 
 /** Text that reaches the draft from outside the textarea: a shared link/note
@@ -18,13 +20,15 @@ export function useComposerExternalDraft({
   setDraft,
   textarea,
   historyNavigation,
+  attachmentsRef,
   attachFiles,
   shareActive,
 }: {
   draftRef: MutableRefObject<string>;
   setDraft: Dispatch<SetStateAction<string>>;
   textarea: RefObject<HTMLTextAreaElement | null>;
-  historyNavigation: MutableRefObject<{ index: number; seed: string }>;
+  historyNavigation: MutableRefObject<PromptHistoryNavigation>;
+  attachmentsRef: RefObject<ComposerAttachment[]>;
   attachFiles: Parameters<typeof useComposerShareIntake>[0]['attachFiles'];
   shareActive: boolean;
 }) {
@@ -58,7 +62,7 @@ export function useComposerExternalDraft({
         draftRef.current = next;
         return next;
       });
-      historyNavigation.current = { index: -1, seed: '' };
+      leavePromptHistory(historyNavigation, attachmentsRef.current);
       window.setTimeout(() => textarea.current?.focus(), 0);
     };
     take();

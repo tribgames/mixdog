@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import { usageSnapshot } from './test-support/usage-stats-fixture.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 

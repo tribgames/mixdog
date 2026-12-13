@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
+
+import { registerIdleReclaim } from './idle-reclaim';
 
 /** Finished rows the user dismissed (shell jobs, settled agent outcomes), per
  *  owner session, persisted locally so a dismissed row never reappears
@@ -7,6 +9,10 @@ const STORAGE_PREFIX = 'mixdog.dismissedShellJobs.';
 const EMPTY: ReadonlySet<string> = new Set();
 
 const cache = new Map<string, ReadonlySet<string>>();
+/** Sessions whose dismissals storage refused: only the cache holds them. */
+const unsaved = new Set<string>();
+/** Sessions a mounted surface reads, with how many. */
+const mounted = new Map<string, number>();
 const listeners = new Set<() => void>();
 /** Advances on every dismissal, in any session. */
 let revision = 0;
@@ -14,7 +20,7 @@ let revision = 0;
 function readStored(sessionId: string): ReadonlySet<string> {
   try {
     const parsed = JSON.parse(globalThis.localStorage?.getItem(STORAGE_PREFIX + sessionId) ?? '[]');
-    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    return Array.isArray(parsed) && parsed.length > 0 ? new Set(parsed.map(String)) : EMPTY;
   } catch {
     return EMPTY;
   }
@@ -28,6 +34,24 @@ export function dismissedShellJobs(sessionId: string): ReadonlySet<string> {
     cache.set(sessionId, set);
   }
   return set;
+}
+
+// What storage holds is read again on the next look; a session on screen keeps its set's identity.
+registerIdleReclaim(() => {
+  for (const sessionId of cache.keys()) {
+    if (!unsaved.has(sessionId) && !mounted.has(sessionId)) cache.delete(sessionId);
+  }
+});
+
+/** A session was deleted for good: its dismissals can hide nothing any more. */
+export function releaseDismissedShellJobs(sessionId: string): void {
+  cache.delete(sessionId);
+  unsaved.delete(sessionId);
+  try {
+    globalThis.localStorage?.removeItem(STORAGE_PREFIX + sessionId);
+  } catch {
+    // Storage is best-effort.
+  }
 }
 
 /** The row keys the runtime lists for the owner now, per kind. A kind left
@@ -72,8 +96,10 @@ export function dismissShellJobs(sessionId: string, keys: readonly string[], lis
   cache.set(sessionId, kept);
   try {
     globalThis.localStorage?.setItem(STORAGE_PREFIX + sessionId, JSON.stringify([...kept]));
+    unsaved.delete(sessionId);
   } catch {
     // Storage is best-effort; the in-memory set still hides the rows.
+    unsaved.add(sessionId);
   }
   revision += 1;
   for (const listener of listeners) listener();
@@ -99,6 +125,15 @@ export function useDismissedJobsRevision(): number {
 }
 
 export function useDismissedShellJobs(sessionId: string): ReadonlySet<string> {
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    mounted.set(sessionId, (mounted.get(sessionId) ?? 0) + 1);
+    return () => {
+      const count = (mounted.get(sessionId) ?? 1) - 1;
+      if (count > 0) mounted.set(sessionId, count);
+      else mounted.delete(sessionId);
+    };
+  }, [sessionId]);
   return useSyncExternalStore(
     subscribe,
     () => dismissedShellJobs(sessionId),
@@ -109,4 +144,5 @@ export function useDismissedShellJobs(sessionId: string): ReadonlySet<string> {
 /** Test seam: forget the in-memory cache so storage is re-read. */
 export function resetDismissedShellJobsCache(): void {
   cache.clear();
+  unsaved.clear();
 }

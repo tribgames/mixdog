@@ -5,14 +5,24 @@ import { useMarkdownAst } from './MarkdownAstBody';
 import { MarkdownBlock } from './markdown-block';
 import { type BlockParking, MarkdownBlockParkingContext, UNIT_ATTRIBUTE } from './markdown-block-parking';
 import type { MarkdownCopyControl } from './markdown-components';
-import { isMarkdownPage, type MarkdownAstChild, type MarkdownPage, type MarkdownUnit } from './markdown-document';
+import {
+  isMarkdownPage,
+  type MarkdownAstChild,
+  type MarkdownPage,
+  type MarkdownReplacement,
+  type MarkdownUnit,
+  NO_REPLACEMENT,
+} from './markdown-document';
 import type { StreamFadeTimeline } from './markdown-stream-fade';
-import { containsFencedCodeMarkdown, MarkdownSourceFallback } from './MarkdownSourceFallback';
+import { containsFencedCodeMarkdown, MarkdownSourceFallback, usePublishedFallbackCode } from './MarkdownSourceFallback';
+
+const NO_CODE = [] as const;
 
 interface DocumentScope {
   fadeTimeline: StreamFadeTimeline | null;
   copyControl: MarkdownCopyControl;
   parking: BlockParking | null;
+  replaced: MarkdownReplacement;
 }
 
 // Stays the same object while the reply streams: a new value would reach
@@ -58,19 +68,27 @@ function UnitBody({ unit, node, scope }: { unit: MarkdownUnit; node: MarkdownAst
 }
 
 /** Text whose parse is still to land: fenced code shows as source and prose
- *  shows as a height-preserving plain-text fallback while the async parse settles. */
+ *  shows as a height-preserving plain-text fallback while the async parse settles. The code it renders is published for
+ *  `unit` (renderedFallbackCode). `replaced`: the replacements of the reply's text so far; while they and where the unit
+ *  starts stay, its text only grows. */
 function UnitWaiting({
+  unit,
   text,
   pending,
   copyControl,
+  replaced,
 }: {
+  unit: MarkdownUnit;
   text: string;
   pending: boolean;
   copyControl: MarkdownCopyControl;
+  replaced: number;
 }) {
+  const fenced = Boolean(text.trim()) && containsFencedCodeMarkdown(text);
+  usePublishedFallbackCode(fenced ? null : unit, NO_CODE);
   const marker = pending ? <span hidden data-transcript-pending /> : null;
   if (!text.trim()) return marker;
-  if (!containsFencedCodeMarkdown(text)) {
+  if (!fenced) {
     // The blank lines around a block are no lines of it once parsed: kept under `pre-wrap` they drew it a line taller.
     return (
       <p className="markdown-plain">
@@ -81,7 +99,7 @@ function UnitWaiting({
   }
   return (
     <>
-      <MarkdownSourceFallback text={text} copyControl={copyControl} />
+      <MarkdownSourceFallback text={text} copyControl={copyControl} unit={unit} grows={`${unit.from}:${replaced}`} />
       {marker}
     </>
   );
@@ -89,10 +107,19 @@ function UnitWaiting({
 
 const MarkdownDocumentUnit = memo(function MarkdownDocumentUnit({ unit }: { unit: MarkdownUnit }) {
   const scope = useContext(DocumentScopeContext) as DocumentScope;
-  const lastBody = useRef<MarkdownUnit | null>(null);
+  const { replaced } = scope;
+  // The last parse this slot showed, and the replacements of the reply's text by then.
+  const lastBody = useRef<{ unit: MarkdownUnit; replaced: number } | null>(null);
   const lastWaitingText = useRef('');
-  if (unit.node) lastBody.current = unit;
-  const bodyUnit = lastBody.current;
+  const kept = lastBody.current;
+  if (unit.node) lastBody.current = { unit, replaced: replaced.count };
+  else if (kept && kept.replaced !== replaced.count) {
+    // The text was replaced since: a parse of what it replaced shows no more.
+    const gone = replaced.count - kept.replaced > 1 || kept.unit.end > replaced.from;
+    lastBody.current = gone ? null : { unit: kept.unit, replaced: replaced.count };
+    if (gone) lastWaitingText.current = '';
+  }
+  const bodyUnit = lastBody.current?.unit ?? null;
   const bodyNode = bodyUnit?.node ?? null;
   const text = unit.text ?? '';
   if (!bodyUnit && text.trim()) lastWaitingText.current = text;
@@ -120,7 +147,13 @@ const MarkdownDocumentUnit = memo(function MarkdownDocumentUnit({ unit }: { unit
           {pendingAfterBody}
         </>
       ) : (
-        <UnitWaiting text={shownText} pending={unit.pending ?? false} copyControl={scope.copyControl} />
+        <UnitWaiting
+          unit={unit}
+          text={shownText}
+          pending={unit.pending ?? false}
+          copyControl={scope.copyControl}
+          replaced={replaced.count}
+        />
       )}
     </div>
   );
@@ -147,18 +180,23 @@ function PageItems({ page }: { page: MarkdownPage }) {
 // Its own pages are this memo too: one page that changes renders alone.
 const MarkdownDocumentPage = memo(PageItems);
 
-/** A reply's pages (markdown-document), live or finished alike. */
+/** A reply's pages (markdown-document), live or finished alike. `replaced`: the last replacement of a live reply's text. */
 export const MarkdownDocumentView = memo(function MarkdownDocumentView({
   root,
   fadeTimeline,
   copyControl,
+  replaced = NO_REPLACEMENT,
 }: {
   root: MarkdownPage;
   fadeTimeline: StreamFadeTimeline | null;
   copyControl: MarkdownCopyControl;
+  replaced?: MarkdownReplacement;
 }) {
   const parking = useContext(MarkdownBlockParkingContext);
-  const scope = useMemo(() => ({ fadeTimeline, copyControl, parking }), [fadeTimeline, copyControl, parking]);
+  const scope = useMemo(
+    () => ({ fadeTimeline, copyControl, parking, replaced }),
+    [fadeTimeline, copyControl, parking, replaced]
+  );
   return (
     <DocumentScopeContext.Provider value={scope}>
       <MarkdownDocumentPage page={root} />

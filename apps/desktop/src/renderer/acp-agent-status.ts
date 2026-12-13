@@ -43,6 +43,8 @@ export interface AcpAgentStatus {
   /** The install or update that failed last; the agent may still work. */
   lastError: { action: 'install' | 'update'; message: string } | null;
   canInstall: boolean;
+  /** The version Mixdog holds the agent at instead of the registry's newest; empty for one it keeps current. */
+  heldAt: string;
   canSignIn: boolean;
   /** The plan the agent reports for the signed-in account: the agent names no one. */
   plan: string;
@@ -89,6 +91,7 @@ export function acpAgentsOf(value: unknown): AcpAgentStatus[] {
             ? { action: fault.action, message: String(fault.message || '') }
             : null,
         canInstall: agent.canInstall === true,
+        heldAt: String(agent.heldAt || ''),
         canSignIn: agent.canSignIn === true,
         plan: String(agent.plan || ''),
         canSignOut: agent.canSignOut === true,

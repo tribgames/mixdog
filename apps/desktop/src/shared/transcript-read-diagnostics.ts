@@ -45,6 +45,12 @@ export const TRANSCRIPT_ENTRY_WAITS = [
   // What the reveal's last look found: its elements missing, the reader not where the visit puts it.
   'refs',
   'reader',
+  // The rows in view not yet at their final boxes: a body still to parse, sizes to relearn, the dock's current height not
+  // yet the list's inset, a font the rows in view use still loading.
+  'parse',
+  'relearn',
+  'dock-inset',
+  'font',
 ] as const;
 
 export type TranscriptEntryWait = (typeof TRANSCRIPT_ENTRY_WAITS)[number];

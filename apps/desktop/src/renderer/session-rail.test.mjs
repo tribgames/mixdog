@@ -811,7 +811,9 @@ test('one kind on several routes is one fold, above a kind started after its fir
   const heavy = run('heavy', now - 80_000, 'anthropic', 'claude-opus-4-5', 'heavy-worker');
   const gpt = run('gpt', now - 70_000, 'openai', 'gpt-5.5');
   const unknown = run('unknown', now - 60_000, null, null);
-  const { document, root } = await mount(t, element([opus, heavy, gpt, unknown]));
+  // Mounted first, so every row is listed under the window's own host, which remembers the routes.
+  const { document, root } = await mount(t, null);
+  await act(async () => root.render(element([opus, heavy, gpt, unknown])));
   await openKinds(document);
   assert.deepEqual(outline(), ['Worker 3', 'opus', 'gpt', 'unknown', 'Heavy Worker 1', 'heavy']);
   assert.equal(worker().title, '', 'two routes: none on the line');
@@ -861,7 +863,7 @@ test('kinds stand in the order their first agent started: work starting or endin
   assert.deepEqual(folds(), ['Reviewer', 'Worker'], 'the finished reviewer started first');
   await act(async () => root.render(element([review('running'), build('completed')])));
   assert.deepEqual(folds(), ['Reviewer', 'Worker']);
-  // Kinds with no start time stand by name, whichever of them works.
+  // Kinds already listed keep their places, whichever of them works.
   const timeless = (id, kind, working) =>
     working
       ? { ...agent(id, 'running', 'streaming'), agent: kind }
@@ -937,6 +939,131 @@ test('restarting agents moves no row and folds no kind: a follow-up, a stop, a c
   const respawned = restarted({ ...heavy, sessionId: 'keep-h-2', createdAt: now, startedAt: now });
   await act(async () => root.render(element([{ ...heavy, released: true }, first, second, respawned])));
   assert.deepEqual(outline(), settled);
+});
+
+test('the list keeps the order its rows and kinds were first listed in: a kind whose first agent leaves and a row whose start time lands late move nothing', async (t) => {
+  const { AgentsSection } = await import('./session-rail-jobs.tsx');
+  const now = Date.now();
+  const element = (pool) =>
+    React.createElement(AgentsSection, {
+      sessionId: LEAD,
+      agents: islandAgentRows(pool, LEAD),
+      poolRows: pool,
+      busy: false,
+      shellKeys: null,
+      open: true,
+      onToggle() {},
+    });
+  const run = (id, startedAt, kind = 'worker') => ({
+    ...agent(id, 'running', 'streaming'),
+    agent: kind,
+    createdAt: startedAt,
+    startedAt,
+    turnStartedAt: startedAt,
+  });
+  const outline = () =>
+    [...document.querySelectorAll('[data-category="agents"] [role="tree"] > *')]
+      .map(
+        (child) =>
+          child.querySelector('.composer-island-agent-fold-name')?.textContent ??
+          child.querySelector('.agent-pool-row')?.dataset.agentTag
+      )
+      .filter(Boolean);
+  const w1 = run('order-w1', now - 300_000);
+  const r2 = run('order-r2', now - 200_000, 'reviewer');
+  const w3 = run('order-w3', now - 100_000);
+  // Mounted first, so every row is listed under the window's own host.
+  const { document, root } = await mount(t, null);
+  await act(async () => root.render(element([w1, r2, w3])));
+  await openKinds(document);
+  assert.deepEqual(outline(), ['Worker', 'order-w1', 'order-w3', 'Reviewer', 'order-r2']);
+  // The first worker finishes and is cleared: the Worker kind keeps its place above the reviewer.
+  await act(async () => root.render(element([r2, w3])));
+  assert.deepEqual(outline(), ['Worker', 'order-w3', 'Reviewer', 'order-r2'], 'a kind whose first agent left');
+  // The Lead sends it a follow-up: it comes back in its own place, and no kind moves.
+  await act(async () => root.render(element([r2, w3, w1])));
+  assert.deepEqual(outline(), ['Worker', 'order-w1', 'order-w3', 'Reviewer', 'order-r2'], 'its follow-up');
+  // A queued agent is listed before the pool knows when it was created; when that lands, it stays where it was
+  // first listed, under the rows listed before it.
+  const queued = { ...agent('order-q', 'queued'), createdAt: null, startedAt: null };
+  await act(async () => root.render(element([r2, w3, w1, queued])));
+  const listed = ['Worker', 'order-w1', 'order-w3', 'order-q', 'Reviewer', 'order-r2'];
+  assert.deepEqual(outline(), listed, 'listed without a start time');
+  await act(async () => root.render(element([r2, w3, w1, run('order-q', now - 400_000)])));
+  assert.deepEqual(outline(), listed, 'its start time landed');
+});
+
+test("a cleared conversation's list orders from scratch: kinds keep their places while it continues, and a reset gives them up", async (t) => {
+  const { useSessionJobs } = await import('./ComposerIsland.tsx');
+  const { AgentsSection } = await import('./session-rail-jobs.tsx');
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const { sectionStoreFor } = await import('./section-store.ts');
+  // A bot's home: one fixed id whose conversation a reset clears in place.
+  const home = 'sess_home_order-reset';
+  let listener = () => {};
+  let revision = 1;
+  const entry = (value) => ({ section: 'agentPool', key: null, revision: ++revision, value });
+  const host = {
+    sections: {
+      snapshot: async () => ({ status: 'ready', entries: [entry([])] }),
+      subscribe: (next) => {
+        listener = next;
+        return () => {};
+      },
+    },
+  };
+  const { document, root } = await mount(t, null, host);
+  await sectionStoreFor(window.mixdogDesktop).ready();
+  const lane = (snapshot) =>
+    act(async () =>
+      defaultSessionLaneStore.apply({
+        sessionId: home,
+        frameSource: 'live',
+        snapshot: { sessionId: home, ...snapshot },
+      })
+    );
+  await lane({});
+  function Panel() {
+    const jobs = useSessionJobs(home);
+    return React.createElement(AgentsSection, {
+      sessionId: home,
+      agents: jobs.agentRows,
+      poolRows: jobs.poolRows,
+      busy: false,
+      open: true,
+      onToggle() {},
+    });
+  }
+  await act(async () => root.render(React.createElement(Panel)));
+  const now = Date.now();
+  const run = (id, startedAt, kind) => ({
+    ...agent(id, 'running', 'streaming'),
+    ownerSessionId: home,
+    parentSessionId: home,
+    agent: kind,
+    createdAt: startedAt,
+    startedAt,
+    turnStartedAt: startedAt,
+  });
+  const push = (rows) =>
+    act(async () => listener({ kind: 'sections', changes: [{ section: 'agentPool', key: null, entry: entry(rows) }] }));
+  const folds = () =>
+    [...document.querySelectorAll('[data-category="agents"] .composer-island-agent-fold-name')].map(
+      (name) => name.textContent
+    );
+  await push([run('reset-r1', now - 300_000, 'reviewer')]);
+  assert.deepEqual(folds(), ['Reviewer']);
+  // Its work is cleared; a worker starts, then another reviewer: the conversation goes on, so Reviewer keeps its place.
+  await push([]);
+  await push([run('reset-w1', now - 200_000, 'worker')]);
+  await push([run('reset-w1', now - 200_000, 'worker'), run('reset-r2', now - 100_000, 'reviewer')]);
+  assert.deepEqual(folds(), ['Reviewer', 'Worker'], 'a kind whose agents all left and came back');
+  // The conversation is reset: its history begins again, and so does the list's order.
+  await push([]);
+  await lane({ transcriptClears: 1 });
+  await push([run('reset-w2', now - 50_000, 'worker')]);
+  await push([run('reset-w2', now - 50_000, 'worker'), run('reset-r3', now - 10_000, 'reviewer')]);
+  assert.deepEqual(folds(), ['Worker', 'Reviewer'], 'the new conversation lists its kinds as they started');
 });
 
 test("a kind's line carries the route its agents with a known route share as its tooltip, not on the line; one whose route is not known yet changes nothing", async (t) => {

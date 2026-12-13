@@ -1,0 +1,104 @@
+import { type MutableRefObject, useEffect } from 'react';
+import type { DesktopModelOption } from '../shared/contract';
+import { useAgentRoute } from './acp-agent-status';
+import { effortAutoField, useAutoEffortRoute } from './auto-effort-store';
+import { cachedAgentTierRoute, cachedModelRow } from './model-catalog-cache';
+import { preferredModelEffort } from './model-route-utils';
+import type { RouteEffortState } from './persistent-effort';
+import { useProviderModelCatalog } from './use-model-catalog';
+import { useModelSelection } from './use-model-selection';
+
+type AgentTierRoute = ReturnType<typeof cachedAgentTierRoute>;
+export type ConversationRoute = {
+  provider: string;
+  model: string;
+  effort?: string;
+  effortAuto?: boolean;
+  /** A New Task draft: a route with no level of its own shows the model's preferred one. */
+  draft: boolean;
+};
+
+/** The catalog row naming a route (a model listed twice by its later row, as /model lists it), else the external
+ *  agent tier the route names, else the cached catalog's row while no read has brought the catalog. */
+export function routeCatalogRow(
+  models: readonly DesktopModelOption[],
+  provider: string,
+  model: string
+): { known: DesktopModelOption | undefined; agentTier: AgentTierRoute } {
+  const agentTier = cachedAgentTierRoute(provider, model);
+  let known: DesktopModelOption | undefined;
+  for (const option of models) if (option.provider === provider && option.model === model) known = option;
+  const cached = models.length === 0 ? cachedModelRow(provider, model) : undefined;
+  return { known: known || agentTier?.row || cached, agentTier };
+}
+
+/** The efforts a route offers, the level it runs with and whether Auto replaces it: what its picker shows and what
+ *  /persistent acts on. */
+export function routeEffortState({
+  route,
+  known,
+  agentTier,
+  notApplicable,
+  autoOn,
+}: {
+  route: ConversationRoute;
+  known: DesktopModelOption | undefined;
+  agentTier: AgentTierRoute;
+  notApplicable: ReadonlySet<string>;
+  autoOn: boolean;
+}): RouteEffortState {
+  if (notApplicable.has('effort')) return { values: [], effort: '', autoOn };
+  return {
+    values: (known?.effortOptions || []).map((option) => option.value),
+    effort: route.effort || agentTier?.effort || (route.draft ? preferredModelEffort(known) || '' : ''),
+    autoOn,
+  };
+}
+
+const NOTHING_LEFT_OUT: ReadonlySet<string> = new Set();
+const noop = () => undefined;
+
+/** `routeEffortState` for a conversation's route over the live catalog, whichever surface hosts its picker; it reads the
+ *  catalog itself only for a route the cached catalog cannot name. */
+export function useRouteEffort(route: ConversationRoute): RouteEffortState {
+  const { models } = useProviderModelCatalog({ load: !cachedModelRow(route.provider, route.model) });
+  const { known, agentTier } = routeCatalogRow(models, route.provider, route.model);
+  const notApplicable = useAgentRoute(route.provider, route.model, known)?.notApplicable ?? NOTHING_LEFT_OUT;
+  const { autoEffort } = useAutoEffortRoute(
+    known?.autoEffortCapable === true && !notApplicable.has('autoEffort'),
+    route.effortAuto,
+    noop,
+    known !== undefined
+  );
+  return routeEffortState({ route, known, agentTier, notApplicable, autoOn: autoEffort?.enabled === true });
+}
+
+/** Keeps `held` on the conversation's route effort as its pickers show it, a pick still being previewed included,
+ *  apart from its host so the catalog's updates redraw only this. */
+export function ConversationRouteEffort({
+  sessionId,
+  route,
+  held,
+}: {
+  sessionId: string;
+  route: ConversationRoute;
+  held: MutableRefObject<RouteEffortState | null>;
+}): null {
+  const { selection } = useModelSelection(sessionId, {
+    provider: route.provider,
+    model: route.model,
+    ...(route.effort ? { effort: route.effort } : {}),
+    ...effortAutoField(route.effortAuto, true),
+  });
+  const state = useRouteEffort({
+    provider: selection.provider,
+    model: selection.model,
+    effort: selection.effort,
+    effortAuto: selection.effortAuto,
+    draft: route.draft,
+  });
+  useEffect(() => {
+    held.current = state;
+  }, [held, state]);
+  return null;
+}

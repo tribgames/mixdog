@@ -2,7 +2,20 @@
 // checked without touching the DOM. The ROLES are the public contract; how a
 // role lands on the app's --mx-* tokens is private to theme-tokens.ts.
 import { blend, contrastRatio, fitInk, TEXT_CONTRAST } from '../skin-color';
+import {
+  type Backdrop,
+  drawnContrast,
+  GUARDED_INKS,
+  type Ink,
+  INKS,
+  inkBackdrops,
+  inkColor,
+  readingSurfaceColors,
+  type Wash,
+  WASHES,
+} from './reading-surfaces';
 import schema from './schema/mixdog-theme/v1.json';
+import { paintedTokens } from './theme-tokens';
 
 export type Appearance = 'dark' | 'light';
 
@@ -16,6 +29,7 @@ export const THEME_ROLES = [
   'sidebar',
   'text',
   'text-muted',
+  'reply-bold',
   'border',
   'border-strong',
   'accent',
@@ -50,6 +64,7 @@ export const BUILTIN_ROLES: Readonly<Record<Appearance, Readonly<Record<ThemeRol
     sidebar: '#18181b',
     text: '#e9e9e9',
     'text-muted': '#a8a8a8',
+    'reply-bold': '#e9e9e9',
     border: '#ffffff20',
     'border-strong': '#ffffff3d',
     accent: '#5bb0ff',
@@ -65,7 +80,7 @@ export const BUILTIN_ROLES: Readonly<Record<Appearance, Readonly<Record<ThemeRol
     success: '#3ddc6e',
     'code-background': '#e9e9e90a',
     'code-text': '#e9e9e9',
-    'user-bubble': '#232326',
+    'user-bubble': '#1c1c1e',
     scrollbar: '#e9e9e93d',
     scrim: '#00000080',
     'terminal-background': '#121215',
@@ -78,6 +93,7 @@ export const BUILTIN_ROLES: Readonly<Record<Appearance, Readonly<Record<ThemeRol
     sidebar: '#f7f7f7',
     text: '#222222',
     'text-muted': '#606060',
+    'reply-bold': '#222222',
     border: '#14141426',
     'border-strong': '#1414144d',
     accent: '#0a5fd1',
@@ -93,7 +109,7 @@ export const BUILTIN_ROLES: Readonly<Record<Appearance, Readonly<Record<ThemeRol
     success: '#077528',
     'code-background': '#2222220a',
     'code-text': '#222222',
-    'user-bubble': '#eeeeee',
+    'user-bubble': '#f1f1f1',
     scrollbar: '#2222223d',
     scrim: '#14141480',
     'terminal-background': '#121215',
@@ -109,20 +125,6 @@ const ROLE_FALLBACK: Partial<Record<ThemeRole, ThemeRole>> = {
   'code-text': 'text',
   'focus-ring': 'border-strong',
 };
-
-/** Ink roles and the backgrounds each is read on: guarded at 4.5:1. */
-const CONTRAST_PAIRS: ReadonlyArray<readonly [ThemeRole, readonly ThemeRole[]]> = [
-  ['text', ['background', 'surface', 'surface-raised', 'sidebar', 'user-bubble']],
-  ['text-muted', ['background', 'surface', 'sidebar']],
-  ['accent', ['background']],
-  ['link', ['background', 'user-bubble']],
-  ['accent-text', ['accent-fill']],
-  ['code-text', ['code-background']],
-  ['danger', ['background']],
-  ['warning', ['background']],
-  ['success', ['background']],
-  ['terminal-text', ['terminal-background']],
-];
 
 export type ThemeProblemCode =
   | 'json'
@@ -252,7 +254,10 @@ export function parseThemeFile(text: string): ThemeParseResult {
   };
 }
 
-export type ThemeAdjustment = { role: ThemeRole; from: string; to: string; against: readonly ThemeRole[] };
+/** `role`: the ink fitted (a theme role, or an ink no role names: reading-surfaces.ts INKS), with its colours; or a
+    wash thinned under its ink (reading-surfaces.ts WASHES), with its weights. `against`: the reading surfaces
+    (reading-surfaces.ts ids) the fitted ink holds 4.5:1 on. */
+export type ThemeAdjustment = { role: Ink | Wash; from: string; to: string; against: readonly string[] };
 
 export type ResolvedTheme = {
   mode: Appearance;
@@ -261,22 +266,63 @@ export type ResolvedTheme = {
   /** Roles the theme decides (set, inherited from a set sibling, or adjusted):
       only these are painted; the rest stay on the built-in CSS. */
   supplied: Set<ThemeRole>;
+  /** Inks no role names that the guard fitted, and washes it thinned: token → value. */
+  derived: Record<string, string>;
   adjustments: ThemeAdjustment[];
 };
+
+/** The guard's target over 4.5:1: the browser composites a mixed plate in 8 bits and dithers a gradient wash, which
+    together move a channel by up to two steps from the exact mix (measured on stacked hover and press washes); on the
+    darkest plates a step is 1% of the contrast. */
+export const GUARD_CONTRAST = TEXT_CONTRAST * 1.02;
+
+/** Body text keeps at least this many times muted text's contrast on the canvas, so muted stays visibly the quieter
+    of the two once the guard has had to lift it to its floor. */
+const HIERARCHY = 1.25;
+
+/** The least share of its ink, in percent, a wash tinted with that ink keeps: below it the status cue is gone. */
+const TINT_FLOOR = 10;
+
+/** How far apart two #rrggbb colours are, in sRGB steps. */
+function distance(a: string, b: string): number {
+  const channels = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
+  const [x, y] = [channels(a), channels(b)];
+  return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
 
 /** `color` with its alpha flattened over `under` (opaque colors unchanged). */
 function flatten(color: string, under: string): string {
   return color.length === 9 ? blend(color.slice(0, 7), under, parseInt(color.slice(7), 16) / 255) : color;
 }
 
+const reads = (ink: string, backdrops: readonly Backdrop[]) =>
+  backdrops.every((backdrop) => drawnContrast(ink, backdrop) >= GUARD_CONTRAST);
+
+/** An opaque ink fitted to read on every backdrop as drawn: a veiled plate dims its ink with it, so the target is
+    raised until the veiled reading holds as well. */
+function fit(ink: string, backdrops: readonly Backdrop[]): string {
+  let fitted = ink.slice(0, 7);
+  const colors = backdrops.map((backdrop) => backdrop.color);
+  for (let target = GUARD_CONTRAST; target <= 21 && !reads(fitted, backdrops); target += 0.05) {
+    fitted = fitInk(ink.slice(0, 7), colors, target);
+    // No lightness reached this target, so none reaches a higher one: fitInk gives this same fallback for every target
+    // left.
+    if (colors.some((color) => contrastRatio(fitted, color) < target)) break;
+  }
+  return fitted;
+}
+
 /** A theme's colors for one appearance (a single-appearance theme always uses
-    its own), then the readability guard: each ink the theme touches (or that
-    sits on a background it touches) is nudged to 4.5:1 and reported. */
+    its own), then the readability guard: every ink, on every surface it is
+    drawn on as the stylesheets compose it under this theme, is nudged to
+    4.5:1 and reported. A theme that sets anything is guarded whole: the
+    built-in look's own scoped fixes (agent-chat.css) step aside under it. */
 export function resolveTheme(theme: ParsedTheme, appMode: Appearance): ResolvedTheme {
   const mode = theme.appearance ?? appMode;
   const builtin = BUILTIN_ROLES[mode];
   const colors = { ...builtin } as Record<ThemeRole, string>;
   const supplied = new Set<ThemeRole>();
+  const derived: Record<string, string> = {};
   for (const role of THEME_ROLES) {
     const own = theme.roles[role]?.[mode];
     if (own) {
@@ -289,21 +335,146 @@ export function resolveTheme(theme: ParsedTheme, appMode: Appearance): ResolvedT
     colors[role] = colors[sibling];
     supplied.add(role);
   }
-  const base = mode === 'light' ? '#ffffff' : '#000000';
-  const background = flatten(colors.background, base);
-  const backdrop = (role: ThemeRole) => (role === 'background' ? background : flatten(colors[role], background));
+  const painted = () =>
+    Object.fromEntries(paintedTokens(colors, supplied, derived).map(({ token, value }) => [token, value]));
+  const published = { ...colors };
   const adjustments: ThemeAdjustment[] = [];
-  for (const [ink, against] of CONTRAST_PAIRS) {
-    if (!supplied.has(ink) && !against.some((role) => supplied.has(role))) continue;
-    const backdrops = against.map(backdrop);
-    const color = colors[ink];
-    if (backdrops.every((under) => contrastRatio(flatten(color, under), under) >= TEXT_CONTRAST)) continue;
-    const fitted = fitInk(color.slice(0, 7), backdrops);
-    adjustments.push({ role: ink, from: color, to: fitted, against });
-    colors[ink] = fitted;
-    supplied.add(ink);
+  const adjusted = (role: ThemeAdjustment['role'], from: string, to: string, against: readonly string[]) => {
+    const earlier = adjustments.find((entry) => entry.role === role);
+    if (earlier) Object.assign(earlier, { to, against });
+    else adjustments.push({ role, from, to, against });
+  };
+  const washed = new Set(WASHES.flatMap((wash) => wash.surfaces));
+  const guardInks = () => {
+    for (const ink of GUARDED_INKS) {
+      const read = () => {
+        const tokens = painted();
+        return {
+          color: inkColor(ink, tokens, mode),
+          backdrops: inkBackdrops(ink, tokens, mode).filter((entry) => !washed.has(entry.id)),
+        };
+      };
+      let current = read();
+      // Unset, reply-bold is the ink it sits in (currentColor), guarded as that ink.
+      if (current.color === null || reads(current.color, current.backdrops)) continue;
+      const from = current.color;
+      const { role, token } = INKS[ink];
+      // A surface mixed from the ink itself (the user bubble takes 5% of the text) moves as the ink is fitted, so the
+      // fit is repeated against the moved surface until it holds.
+      for (let pass = 0; pass < 3 && !reads(current.color as string, current.backdrops); pass += 1) {
+        const fitted = fit(current.color as string, current.backdrops);
+        if (role) {
+          colors[role] = fitted;
+          supplied.add(role);
+        } else derived[token as string] = fitted;
+        current = read();
+      }
+      adjusted(
+        ink,
+        from,
+        current.color as string,
+        current.backdrops.map((entry) => entry.id)
+      );
+    }
+  };
+  // Muted text kept quieter than body text: when muted has risen to its floor, body text is lifted away from the
+  // canvas until it holds HIERARCHY times muted's contrast there (muted is never lowered below its floor), and the
+  // inks read on surfaces mixed from the text are guarded again. Only a palette that ranks them so is held to it.
+  const ranked =
+    contrastRatio(flatten(published['text-muted'], published.background), published.background) <
+    contrastRatio(flatten(published.text, published.background), published.background);
+  const liftText = () => {
+    const canvas = { id: 'canvas', color: readingSurfaceColors(painted(), mode).get('canvas') as string };
+    const text = inkColor('text', painted(), mode) as string;
+    const needed = HIERARCHY * drawnContrast(inkColor('text-muted', painted(), mode) as string, canvas);
+    if (!ranked || drawnContrast(text, canvas) >= needed) return false;
+    const lifted = fitInk(text.slice(0, 7), [canvas.color], needed);
+    if (lifted === text) return false;
+    colors.text = lifted;
+    supplied.add('text');
+    adjusted('text', text, lifted, ['canvas']);
+    return true;
+  };
+  guardInks();
+  for (let round = 0; round < 3 && liftText(); round += 1) guardInks();
+  // A wash tinted with its own ink (a warning notice's card, a changed-line count's chip, a destructive button) cannot
+  // be read by fitting that ink against it alone: a brighter ink tints a brighter wash. The wash is held at a share of
+  // its tint while the ink is fitted against it, and the share kept is the one whose larger change (the ink's or a
+  // wash's, in sRGB steps) is smallest: at share 0 a wash is the plate the ink was already fitted on, so a share holds.
+  for (const ink of new Set(WASHES.map((wash) => wash.ink))) {
+    const washes = WASHES.filter((wash) => wash.ink === ink);
+    const backdrops = () => inkBackdrops(ink, painted(), mode);
+    const on = (ids: readonly string[]) => backdrops().filter((entry) => ids.includes(entry.id));
+    const current = inkColor(ink, painted(), mode) as string;
+    const short = washes.filter((wash) => !reads(current, on(wash.surfaces)));
+    if (!short.length) continue;
+    const canvas = readingSurfaceColors(painted(), mode).get('canvas') as string;
+    const others = backdrops().filter((entry) => !washed.has(entry.id));
+    const original = new Map(backdrops().map((entry) => [entry.id, entry.color]));
+    const shortSurfaces = short.flatMap((wash) => wash.surfaces);
+    const hold = (share: number) => {
+      for (const wash of washes) {
+        const kept = short.includes(wash) ? share : 100;
+        derived[`--mx-${wash.name}`] =
+          wash.under === 'background'
+            ? `color-mix(in srgb, ${original.get(wash.surfaces[0])} ${kept}%, ${colors.background})`
+            : `color-mix(in srgb, ${current} ${(wash.weight * kept) / 100}%, transparent)`;
+      }
+    };
+    let best = { share: 100, fitted: current, cost: Number.POSITIVE_INFINITY };
+    for (let share = 100; share >= 0; share -= 5) {
+      hold(share);
+      const all = [...others, ...on(shortSurfaces)];
+      const fitted = reads(current, all) ? current : fit(current, all);
+      const plates = new Map(backdrops().map((entry) => [entry.id, entry.color]));
+      const cost = Math.max(
+        distance(flatten(current, canvas), flatten(fitted, canvas)),
+        ...shortSurfaces.map((id) => distance(original.get(id) as string, plates.get(id) as string))
+      );
+      if (cost < best.cost) best = { share, fitted, cost };
+    }
+    hold(best.share);
+    // A wash is never thinned past its cue: one left with less than TINT_FLOOR% of its ink instead keeps TINT_FLOOR% of
+    // the ink as published, over its plate moved away from the ink (darkened under a light ink, lightened under a dark
+    // one) by the least, in 5% steps, at which the fitted ink reads there. Where no shade does (a black canvas cannot
+    // darken), the shade needing the smallest further move of the ink is kept and the ink fitted on it.
+    const faded = short.filter((wash) => (wash.weight * best.share) / 100 < TINT_FLOOR);
+    if (faded.length) {
+      const tint = flatten(published[INKS[ink].role as ThemeRole], colors.background);
+      const away =
+        contrastRatio(best.fitted, '#000000') > contrastRatio(best.fitted, '#ffffff') ? '0 0 0' : '255 255 255';
+      const paint = (shade: number) => {
+        for (const wash of faded) {
+          derived[`--mx-${wash.name}`] =
+            wash.under === 'background'
+              ? `color-mix(in srgb, ${tint} ${TINT_FLOOR}%, color-mix(in srgb, ${colors.background} ${100 - shade}%, rgb(${away})))`
+              : `color-mix(in srgb, ${tint} ${TINT_FLOOR}%, rgb(${away} / ${shade}%))`;
+        }
+      };
+      let chosen = { shade: 0, fitted: best.fitted, cost: Number.POSITIVE_INFINITY };
+      for (let shade = 0; shade <= 100 && chosen.cost > 0; shade += 5) {
+        paint(shade);
+        const all = [...others, ...on(shortSurfaces)];
+        const fitted = reads(best.fitted, all) ? best.fitted : fit(best.fitted, all);
+        const cost = distance(flatten(best.fitted, canvas), flatten(fitted, canvas));
+        if (cost < chosen.cost) chosen = { shade, fitted, cost };
+      }
+      paint(chosen.shade);
+      best.fitted = chosen.fitted;
+    }
+    if (best.fitted !== current) {
+      colors[INKS[ink].role as ThemeRole] = best.fitted;
+      supplied.add(INKS[ink].role as ThemeRole);
+      adjusted(ink, current, best.fitted, [...others.map((entry) => entry.id), ...shortSurfaces]);
+    }
+    if (best.share < 100) {
+      for (const wash of short) {
+        const [first] = wash.surfaces;
+        adjusted(wash.name, original.get(first) as string, on([first])[0].color, wash.surfaces);
+      }
+    }
   }
-  return { mode, colors, supplied, adjustments };
+  return { mode, colors, supplied, derived, adjustments };
 }
 
 /** A starter file: the built-in theme as {dark, light} pairs, pointing at the schema. */

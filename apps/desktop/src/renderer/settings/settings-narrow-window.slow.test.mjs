@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from '../test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 // A 400px window: Settings in its narrow layout, the Connections page and a connection dialog over it, as the app draws

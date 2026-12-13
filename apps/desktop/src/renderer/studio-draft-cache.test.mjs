@@ -9,6 +9,10 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 globalThis.window = dom.window;
 
 const {
+  _studioRecentQueueForTest,
+  holdStudioAssetReferences,
+  MAX_STUDIO_DRAFT_BASE64_CHARS,
+  readStudioAssetMask,
   readStudioAssetReferences,
   readStudioDraftClips,
   readStudioDraftMetadata,
@@ -18,13 +22,14 @@ const {
   readStudioRecent,
   rememberStudioRecent,
   removeStudioAssetReferences,
+  writeStudioAssetMask,
   writeStudioAssetReferences,
   writeStudioDraftClips,
   writeStudioDraftMetadata,
   writeStudioDraftReferences,
   writeStudioRoutePreference,
 } = await import('./studio-draft-cache.ts');
-const { purgeRemoteConversationCaches } = await import('./remote-conversation-privacy.ts');
+const { isRemoteContentSurface, purgeRemoteConversationCaches } = await import('./remote-conversation-privacy.ts');
 const {
   EMPTY_STUDIO_ATTACHMENTS,
   studioAllAttachments,
@@ -120,6 +125,73 @@ test('a forgotten recent file leaves the list and the rest keep their order', as
   await rememberStudioRecent([picture('a'), clip, picture('b')], store);
   assert.deepEqual(await forgetStudioRecent({ ...clip, name: 'renamed' }, store), [picture('a'), picture('b')]);
   assert.deepEqual(await readStudioRecent(store), [picture('a'), picture('b')]);
+});
+
+test('the recent-files queue holds only that the last change ended, never its list, and callers still get it', async () => {
+  const store = memoryReferenceStore();
+  const file = { kind: 'image', base64: btoa('queued'), mime: 'image/png' };
+  assert.deepEqual(await rememberStudioRecent([file], store), [file]);
+  assert.equal(await _studioRecentQueueForTest(), undefined, 'the module-wide queue settles to nothing');
+});
+
+test('on a remote surface works keep their pictures in memory under one budget, oldest first, while the draft stays', async () => {
+  assert.equal(isRemoteContentSurface(), true);
+  const picture = (letter) => [{ base64: letter.repeat(Math.ceil(MAX_STUDIO_DRAFT_BASE64_CHARS * 0.6)), mime: 'image/png' }];
+  await writeStudioDraftReferences(picture('D'));
+  await writeStudioAssetReferences('remote-older', picture('A'));
+  await writeStudioAssetReferences('remote-newer', picture('B'));
+  assert.deepEqual(await readStudioAssetReferences('remote-older'), [], 'the oldest work makes room');
+  assert.equal((await readStudioAssetReferences('remote-newer'))[0]?.base64[0], 'B');
+  assert.equal((await readStudioDraftReferenceState()).references[0]?.base64[0], 'D', 'the draft is not evicted');
+  await removeStudioAssetReferences('remote-newer');
+  assert.deepEqual(await readStudioAssetReferences('remote-newer'), [], 'a deleted work leaves memory');
+  await writeStudioDraftReferences([]);
+});
+
+test('on a remote surface the works open now, and a set larger than the budget, stay in memory while held', async () => {
+  const filler = 'x'.repeat(Math.ceil(MAX_STUDIO_DRAFT_BASE64_CHARS * 0.6));
+  const picture = (letter) => [{ base64: letter + filler, mime: 'image/png' }];
+  const mask = 'data:image/png;base64,TUFTSw==';
+  const releaseOpen = holdStudioAssetReferences('remote-open');
+  await writeStudioAssetReferences('remote-open', picture('O'));
+  await writeStudioAssetMask('remote-open', mask);
+  await writeStudioAssetReferences('remote-later-1', picture('L'));
+  await writeStudioAssetReferences('remote-later-2', picture('M'));
+  assert.equal((await readStudioAssetReferences('remote-open'))[0]?.base64[0], 'O', 'the open work keeps its pictures');
+  assert.equal(await readStudioAssetMask('remote-open'), mask, 'and its mask');
+  assert.deepEqual(await readStudioAssetReferences('remote-later-1'), [], 'an older work not open makes room');
+  releaseOpen();
+
+  const releaseLarge = holdStudioAssetReferences('remote-large');
+  await writeStudioAssetReferences('remote-large', [...picture('H'), ...picture('I')]);
+  assert.equal((await readStudioAssetReferences('remote-large')).length, 2, 'a set over the budget is kept on arrival');
+  await writeStudioAssetReferences('remote-after', picture('A'));
+  assert.equal((await readStudioAssetReferences('remote-large')).length, 2, 'and stays while held');
+  releaseLarge();
+  for (const id of ['remote-open', 'remote-later-2', 'remote-large', 'remote-after']) await removeStudioAssetReferences(id);
+});
+
+test('on a remote surface the work written last is never taken by a trim, the work left open before it is', async () => {
+  const filler = 'y'.repeat(Math.ceil(MAX_STUDIO_DRAFT_BASE64_CHARS * 0.6));
+  const picture = (letter) => ({ base64: letter + filler, mime: 'image/png' });
+  const mask = 'data:image/png;base64,TUFTSw==';
+  // The viewer shows work A; work B, larger than the budget alone, is written; the viewer moves straight to B.
+  const releaseA = holdStudioAssetReferences('nav-a');
+  await writeStudioAssetReferences('nav-a', [picture('A')]);
+  await writeStudioAssetReferences('nav-b', [picture('B'), picture('C')]);
+  releaseA();
+  const releaseB = holdStudioAssetReferences('nav-b');
+  assert.equal((await readStudioAssetReferences('nav-b')).length, 2, 'the work being opened keeps its pictures');
+  assert.deepEqual(await readStudioAssetReferences('nav-a'), [], 'the work left makes room');
+  releaseB();
+
+  // A work's mask written after its pictures belongs to the same work just written.
+  await writeStudioAssetReferences('set-d', [picture('D'), picture('E')]);
+  await writeStudioAssetMask('set-d', mask);
+  assert.equal((await readStudioAssetReferences('set-d')).length, 2, 'its pictures stay with its mask');
+  assert.equal(await readStudioAssetMask('set-d'), mask);
+  assert.deepEqual(await readStudioAssetReferences('nav-b'), [], 'only the work written last is spared');
+  await removeStudioAssetReferences('set-d');
 });
 
 test('pictures remembered before clips were kept still come back as recent', async () => {

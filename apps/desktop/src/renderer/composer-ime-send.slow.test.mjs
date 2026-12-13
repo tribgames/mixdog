@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 // A send with an IME composition still open (a phone keyboard keeps the last
@@ -10,7 +10,8 @@ import puppeteer from 'puppeteer-core';
 // session restarts, which Chromium does when the focused field changes. A
 // span it still holds when the page empties the field is written back in.
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' };
+// Component stylesheets (server-transfers.css via use-composer-attachments) style nothing this fixture renders.
+const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.css': 'empty' };
 const PAGE =
   '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>';
 const ANDROID_UA =

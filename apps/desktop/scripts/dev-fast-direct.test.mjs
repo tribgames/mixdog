@@ -18,6 +18,7 @@ import {
   bundleChanges,
   changedPlanGroups,
   coreGroup,
+  currentCoreInputs,
   decidePlan,
   deployKind,
   extractStagedShell,
@@ -161,6 +162,42 @@ test('FastDirect rejects a plan when build inputs changed before staging', () =>
   changedGroups.main.hash = 'main-new';
   changedGroups.runtime.hash = 'runtime-new';
   assert.deepEqual(changedPlanGroups(groups, changedGroups), ['main', 'runtime']);
+});
+
+test('a plan is current only while the core inputs it builds from are: sources, Office templates, a prebuilt binary', async (context) => {
+  const planned = { ...structuredClone(groups), core: { ...structuredClone(groups.core), sources: 'sources-same' } };
+  const current = (core = {}) => ({
+    ...structuredClone(groups),
+    core: { sources: 'sources-same', templates: 'templates-same', ...core },
+  });
+  assert.deepEqual(changedPlanGroups(planned, current()), []);
+  assert.deepEqual(changedPlanGroups(planned, current({ sources: 'sources-new' })), ['core']);
+  assert.deepEqual(changedPlanGroups(planned, current({ templates: 'templates-new' })), ['core']);
+  const binaryPlan = { ...planned, core: { ...planned.core, binary: 'mixdogd', hash: 'built' } };
+  assert.deepEqual(changedPlanGroups(binaryPlan, current({ hash: 'built' })), []);
+  assert.deepEqual(changedPlanGroups(binaryPlan, current({ hash: 'rebuilt' })), ['core']);
+
+  // Read from a checkout: a Rust or a template edit is a different core input.
+  const base = await mkdtemp(join(tmpdir(), 'mixdog-core-inputs-'));
+  context.after(() => rm(base, { recursive: true, force: true }));
+  const checkout = async (name, { rust, template }) => {
+    const root = join(base, name);
+    const templates = join(root, 'native', 'core', 'crates', 'mixdog-office-design', 'assets', 'templates');
+    await mkdir(join(root, 'native', 'core', 'src'), { recursive: true });
+    await mkdir(templates, { recursive: true });
+    await writeFile(join(root, 'native', 'core', 'src', 'lib.rs'), rust);
+    await writeFile(join(templates, 'deck.pptx'), template);
+    await promisify(execFile)('git', ['init', '-q'], { cwd: root });
+    return currentCoreInputs({}, root);
+  };
+  const planning = await checkout('planning', { rust: 'fn a() {}', template: 't1' });
+  const unchanged = await checkout('unchanged', { rust: 'fn a() {}', template: 't1' });
+  const rustEdit = await checkout('rust-edit', { rust: 'fn b() {}', template: 't1' });
+  const templateEdit = await checkout('template-edit', { rust: 'fn a() {}', template: 't2' });
+  assert.deepEqual(changedPlanGroups({ core: planning }, { core: unchanged }), []);
+  assert.deepEqual(changedPlanGroups({ core: planning }, { core: rustEdit }), ['core']);
+  assert.deepEqual(changedPlanGroups({ core: planning }, { core: templateEdit }), ['core']);
+  assert.notEqual(templateEdit.templates, planning.templates);
 });
 
 test('renderer build cache stays warm briefly and then releases memory', () => {

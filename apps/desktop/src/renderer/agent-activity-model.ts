@@ -683,12 +683,10 @@ export interface IslandAgentRow {
   finished: boolean;
 }
 
-/** What a session's agent keeps through its restarts (a follow-up, or a new session on its tag): when it was first
+/** What a session's agent keeps through its restarts (a follow-up, or a new session on its tag): where it was first
  *  listed, and its last known route, which a snapshot between turns can leave out. */
 interface AgentPlace {
-  /** Its first start stamp; Infinity while none is known. */
-  at: number;
-  /** First-seen order, breaking ties when siblings share a stamp or have none. */
+  /** Its place in the order the session's agents were first listed (placeNewAgents); it never changes. */
   seq: number;
   kind: string;
   provider: string;
@@ -698,43 +696,65 @@ interface AgentPlace {
 // Scoped per desktop host so live renderer sessions keep places across pool updates while isolated hosts stay independent.
 const HOST_AGENT_PLACES = new WeakMap<object, Map<string, AgentPlace>>();
 const FALLBACK_AGENT_PLACES = new Map<string, AgentPlace>();
+const HOST_KIND_PLACES = new WeakMap<object, Map<string, number>>();
+const FALLBACK_KIND_PLACES = new Map<string, number>();
 let nextAgentPlaceSeq = 0;
 
-function agentPlacesMap(): Map<string, AgentPlace> {
+function hostPlaces<T>(byHost: WeakMap<object, Map<string, T>>, fallback: Map<string, T>): Map<string, T> {
   const host = globalThis.window?.mixdogDesktop;
-  if (!host || typeof host !== 'object') return FALLBACK_AGENT_PLACES;
-  let places = HOST_AGENT_PLACES.get(host);
+  if (!host || typeof host !== 'object') return fallback;
+  let places = byHost.get(host);
   if (!places) {
     places = new Map();
-    HOST_AGENT_PLACES.set(host, places);
+    byHost.set(host, places);
   }
   return places;
 }
+
+const agentPlacesMap = () => hostPlaces(HOST_AGENT_PLACES, FALLBACK_AGENT_PLACES);
+const kindPlacesMap = () => hostPlaces(HOST_KIND_PLACES, FALLBACK_KIND_PLACES);
 
 /** Releases remembered island places owned by or keyed to a deleted session. */
 export function releaseAgentPlaces(sessionId: string): void {
   const clean = String(sessionId || '').trim();
   if (!clean) return;
+  CLEARS_SEEN.delete(clean);
   const places = agentPlacesMap();
   const prefix = `${clean}\0`;
   const suffix = `\0${clean}`;
   for (const key of [...places.keys()]) {
     if (key.startsWith(prefix) || key.endsWith(suffix)) places.delete(key);
   }
+  const kinds = kindPlacesMap();
+  for (const key of [...kinds.keys()]) {
+    if (key.startsWith(prefix)) kinds.delete(key);
+  }
+}
+
+const CLEARS_SEEN = new Map<string, number>();
+
+/** Notes how many times the session's conversation has been cleared; a clear since the last note releases the places its
+ *  agents and their kinds kept. Shared by every view of the session, so one clear releases once. */
+export function noteSessionClears(sessionId: string, clears: number): void {
+  const seen = CLEARS_SEEN.get(sessionId);
+  if (seen !== undefined && clears > seen) releaseAgentPlaces(sessionId);
+  CLEARS_SEEN.set(sessionId, clears);
+}
+
+function agentPlaceKey(ownerSessionId: string, agent: DesktopAgentPoolRow): string {
+  return `${ownerSessionId}\0${desktopAgentIdentity(agent) || poolSessionId(agent)}`;
 }
 
 /** The place of `agent` among the agents of `ownerSessionId`, by its tag. */
 export function agentPlace(ownerSessionId: string, agent: DesktopAgentPoolRow): AgentPlace {
   const places = agentPlacesMap();
-  const key = `${ownerSessionId}\0${desktopAgentIdentity(agent) || poolSessionId(agent)}`;
+  const key = agentPlaceKey(ownerSessionId, agent);
   const kind = agentRoleLabel(agent.agent || agent.tag);
   let place = places.get(key);
   if (!place) {
-    place = { at: Number.POSITIVE_INFINITY, seq: ++nextAgentPlaceSeq, kind, provider: '', model: '' };
+    place = { seq: ++nextAgentPlaceSeq, kind, provider: '', model: '' };
     places.set(key, place);
   }
-  const stamp = timeMs(agent.createdAt) || timeMs(agent.startedAt);
-  if (stamp && stamp < place.at) place.at = stamp;
   // A closed row still sitting in the pool may seed an empty route, never overwrite a live replacement's.
   if (agent.released === true) {
     if (place.kind === kind && !place.provider && !place.model && (agent.provider || agent.model)) {
@@ -753,6 +773,37 @@ export function agentPlace(ownerSessionId: string, agent: DesktopAgentPoolRow): 
     }
   }
   return place;
+}
+
+/** Places the agents of `ownerSessionId` that have none yet, the earliest started first and those with no start time
+ *  after them, in list order: agents listed together for the first time stand in the order they started, and one
+ *  listed later stands after them, whatever start time it reports afterwards. */
+function placeNewAgents(ownerSessionId: string, agents: readonly DesktopAgentPoolRow[]): void {
+  const places = agentPlacesMap();
+  const fresh = new Map<string, { agent: DesktopAgentPoolRow; start: number }>();
+  for (const agent of agents) {
+    const key = agentPlaceKey(ownerSessionId, agent);
+    if (places.has(key)) continue;
+    const start = timeMs(agent.createdAt) || timeMs(agent.startedAt) || Number.POSITIVE_INFINITY;
+    const known = fresh.get(key);
+    if (known) known.start = Math.min(known.start, start);
+    else fresh.set(key, { agent, start });
+  }
+  const byStart = [...fresh.values()].sort((a, b) => (a.start === b.start ? 0 : a.start - b.start));
+  for (const { agent } of byStart) agentPlace(ownerSessionId, agent);
+}
+
+/** Where `kind` stands among the kinds of `ownerSessionId`'s agents: the order the kinds were first listed in, which
+ *  agents starting, ending or being cleared never change. */
+export function agentKindPlace(ownerSessionId: string, kind: string): number {
+  const places = kindPlacesMap();
+  const key = `${ownerSessionId}\0${kind}`;
+  let seq = places.get(key);
+  if (seq === undefined) {
+    seq = ++nextAgentPlaceSeq;
+    places.set(key, seq);
+  }
+  return seq;
 }
 
 const ISLAND_AGENT_STATES: ReadonlySet<DesktopAgentActivityState> = new Set([
@@ -811,13 +862,12 @@ function buildIslandAgentRows(
   );
   if (!group) return NO_ISLAND_ROWS;
   const placed = (nodes: readonly AgentActivityNode[]) => {
-    for (const node of nodes) agentPlace(ownerSessionId, node.agent);
-    return [...nodes].sort((a, b) => {
-      const left = agentPlace(ownerSessionId, a.agent);
-      const right = agentPlace(ownerSessionId, b.agent);
-      if (left.at !== right.at) return left.at - right.at;
-      return left.seq - right.seq;
-    });
+    placeNewAgents(
+      ownerSessionId,
+      nodes.map(({ agent }) => agent)
+    );
+    const seq = new Map(nodes.map((node) => [node, agentPlace(ownerSessionId, node.agent).seq]));
+    return [...nodes].sort((a, b) => (seq.get(a) ?? 0) - (seq.get(b) ?? 0));
   };
   const walk = (nodes: readonly AgentActivityNode[]): IslandAgentRow[] =>
     placed(nodes).flatMap((node) => {
