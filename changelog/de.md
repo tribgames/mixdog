@@ -4,7 +4,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Diese Version setzt den Durchgang eines ACP-Agenten auf dem Fallback-Modell fort, wenn sein Kontingent erschöpft ist, holt die Modelle von ACP-Agenten in die Modellverwaltung und ergänzt Sitzungslinks sowie Einstellungen zum automatischen Entfernen. Außerdem behebt sie, dass die angezeigte Sitzung von selbst wechselte und Bildgenerierungen nie fertig wurden.
+Diese Version setzt den Durchgang eines ACP-Agenten auf dem Fallback-Modell fort, wenn sein Kontingent erschöpft ist, holt die Modelle von ACP-Agenten in die Modellverwaltung und ergänzt Sitzungslinks sowie Einstellungen zum automatischen Entfernen. Auf dem Smartphone laufen Wiedergabe und Downloads nach einem Verbindungsabbruch weiter, und gestreamte Antworten erscheinen flüssiger. Außerdem behebt die Version, dass die angezeigte Sitzung von selbst wechselte und Bildgenerierungen nie fertig wurden.
 
 ### Neue Funktionen
 
@@ -34,7 +34,7 @@ Diese Version setzt den Durchgang eines ACP-Agenten auf dem Fallback-Modell fort
 - Visualize, Browser Use und Computer Use so angepasst, dass sie bei der ersten Verwendung statt beim Start der App starten, und untätige ACP-Agentenprozesse so, dass sie nach zehn Minuten geschlossen werden.
 - Neue Sitzungen und neue Agenten so geändert, dass sie auf dem ersten nutzbaren Modell der konfigurierten Route starten, solange das primäre Modell sein Kontingent erreicht hat.
 - Die Kopfzeile des Seitenpanels auf eine Zeile verkürzt, die Änderungsliste und die Diffs pro Datei auf getrennte Panels aufgeteilt und eine Rückfrage hinzugefügt, bevor eine Datei in einem externen Programm geöffnet wird.
-- Agenten so geändert, dass sie anhand des Zeilenbereichs der gelesenen Ansicht bearbeiten, und das Zeilennummernformat von `read`, `grep` und ähnlichen Werkzeugen vereinheitlicht. Eine seit dem Lesen unveränderte Datei wird ohne weitere Prüfung bearbeitet, und eine abgelehnte Bearbeitung zeigt die betreffenden Zeilen, sodass sie nicht erneut gelesen werden müssen.
+- Agenten so geändert, dass sie anhand des Zeilenbereichs der gelesenen Ansicht bearbeiten, und das Zeilennummernformat von `read`, `grep` und ähnlichen Werkzeugen vereinheitlicht. Eine seit dem Lesen unveränderte Datei wird ohne weitere Prüfung bearbeitet, und eine abgelehnte Bearbeitung zeigt die betreffenden Zeilen, sodass sie nicht erneut gelesen werden müssen. Auch Zeilennummern aus `grep` oder einem früheren `edit`-Ergebnis werden akzeptiert. Hat sich die Datei geändert, lassen sich unveränderte Zeilen bearbeiten, ohne die Datei erneut zu lesen.
 - Die Zusammenfassungsanfrage einer Komprimierung so geändert, dass sie getrennt vom Chat als Nutzung erfasst wird.
 - Agenten so geändert, dass sie Core Memory erhalten, und wiederholte Sätze in den Regeln und Werkzeugbeschreibungen gekürzt, die mit jeder Anfrage gesendet werden.
 - Die Zeile unter einer Antwort angepasst: Die Endzeit übernimmt die Größe der Uhrzeit an gesendeten Nachrichten, und die Abschlussformulierung behält ihre eigene Größe.
@@ -44,6 +44,13 @@ Diese Version setzt den Durchgang eines ACP-Agenten auf dem Fallback-Modell fort
 - Verstrichene und verbleibende Zeiten überall auf ein einheitliches Format umgestellt (1m 05s, an schmalen Stellen 1:05), einschließlich Nutzungs-Resets und Wartezeiten vor erneuten Versuchen, mit Einheiten in Ihrer Sprache.
 - Eine Sitzung, zu der Sie wechseln, so geändert, dass sie erscheint, sobald ihre Zeilen die Ansicht füllen. Bis dahin bleibt die Unterhaltung stehen, die Sie gerade lesen, und eine Ladeabdeckung erscheint erst nach kurzer Wartezeit.
 - Datei-, Such-, `git`- und Web-Lesevorgänge der Agenten so geändert, dass sie pro Aufruf mehr zurückgeben, sodass Ergebnisse seltener abgeschnitten werden.
+- Die Anzeige gestreamter Antworten so geändert, dass die Zeichen von Anfang bis Ende in gleichmäßigem Tempo einzeln eingeblendet werden. Spätestens eine Viertelsekunde nach Ende der Antwort ist der gesamte Text zu sehen. Wenn Sie der Unterhaltung folgen, scrollt die Ansicht sanft zum neuen Text, statt zu springen. Die Antwort wird beim Streamen nicht mehr kurz kleiner und dann wieder größer.
+- Übertragungen zwischen Smartphone und PC beschleunigt: Bei Downloads werden Daten im Voraus gelesen, Anhänge werden ohne zusätzliche Kodierung gesendet und große Übertragungen halten andere Nachrichten nicht mehr auf.
+- Die Verbindung auf dem Smartphone so geändert, dass sie nach einer kurzen Unterbrechung oder der Rückkehr der App aus dem Hintergrund nahtlos fortgesetzt wird, ohne die Unterhaltung neu zu laden.
+- Downloads auf das Smartphone so geändert, dass sie nach einem Verbindungsabbruch nicht mehr fehlschlagen, sondern an der unterbrochenen Stelle weiterlaufen, sobald die Verbindung wieder steht. Muss eine Datei vor der Vorschau heruntergeladen werden, zeigt die Vorschau den Fortschritt und die Schaltfläche „Abbrechen“ an.
+- Die Video- und Audiowiedergabe auf dem Smartphone so geändert, dass sie nach dem Wiederverbinden oder der Rückkehr der App aus dem Hintergrund an derselben Stelle weiterläuft, auch nach über einer Stunde Wiedergabe. Das gilt für Studio, generierte Medien in der Unterhaltung, Dateivorschauen und Visualize.
+- Agenten so geändert, dass sie Dateien mit ihren eigenen Werkzeugen lesen und durchsuchen statt mit Shell-Befehlen wie `cat`, `grep` oder `Get-Content`.
+- Den Bildimport so geändert, dass er große animierte PNGs akzeptiert und sehr große progressive JPEGs ablehnt, die beim Einlesen zu viel Arbeitsspeicher beanspruchen würden.
 
 ### Fehlerbehebungen
 
@@ -79,6 +86,14 @@ Diese Version setzt den Durchgang eines ACP-Agenten auf dem Fallback-Modell fort
 - Behoben, dass sich die Zeile unter einer Antwort verschob, wenn Sie die nächste Nachricht sendeten.
 - Behoben, dass Werkzeugaufrufe fehlschlugen oder als fehlgeschlagen angezeigt wurden, obwohl sie funktioniert hatten: `git diff --no-index` bei unterschiedlichen Dateien, das Speichern einer To-do-Liste bei ausgelastetem Index und das Anlegen einer neuen Datei mit `edit`.
 - Behoben, dass `code_graph` in Projekten fehlschlug, in denen laufend Dateien wie Screenshots hinzukommen.
+- Behoben, dass Visualize auf dem Smartphone nach einem Verbindungsabbruch nicht mehr funktionierte oder leer blieb. Visualize lädt den Inhalt neu, sobald die Verbindung wieder steht, bietet bei einem Fehler „Erneut versuchen“ an und spielt Video und Audio direkt beim Streamen ab, statt sie erst vollständig herunterzuladen.
+- Behoben, dass sich auf dem Smartphone die Uhrzeit unter Ihrer gesendeten Nachricht mit den Schaltflächen „Kopieren“ und „Rückgängig“ überlappte. Die Schaltflächen sind nun größer und leichter anzutippen, die Uhrzeit steht daneben (#552).
+- Behoben, dass ein Bot einen von Ihnen während seines Durchgangs eingegebenen Auftrag nicht an den Bot weiterleitete, dessen Nachricht den Durchgang ausgelöst hatte. Er hielt das fälschlich für eine Rückgabe des Auftrags (#553).
+- Behoben, dass die Nutzungsanzeige von Antigravity das Kontingent eines anderen Kontos zeigte und die Modelle wegen eines erschöpften Kontingents weiter übersprungen wurden, nachdem Sie sich außerhalb von Mixdog mit einem anderen Konto angemeldet hatten. Die Nutzung wird nun für das Konto abgefragt, unter dem der Agent läuft. Sobald die Nutzungsdaten wieder freies Kontingent für ein Modell ausweisen, wird es erneut angeboten.
+- Behoben, dass die Verbindung zum Smartphone bei vielen gleichzeitigen Übertragungen einfror.
+- Behoben, dass nach einer fehlgeschlagenen Wiederherstellung die Abschlusszeile einer beendeten Arbeit erschien, obwohl sie nicht gespeichert worden war, und dass sie stehen blieb, nachdem „Rückgängig“ die zugehörigen Durchgänge entfernt hatte.
+- Behoben, dass in der Liste der Pinnwände in Studio auf dem Smartphone Zeilen seitlich abgeschnitten wurden und die Anzahl der Elemente verrutschte.
+- Behoben, dass vom Smartphone angehängte GIF- und WebP-Bilder über einem halben Megabyte kein Vorschaubild hatten. Ist ein Bild zu groß, um es sicher einzulesen, erscheint weiterhin kein Vorschaubild.
 
 ### Sonstiges
 

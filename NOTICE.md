@@ -94,6 +94,43 @@ The `processAST` line-token walker and diff syntax highlighter adapter in
 `apps/desktop/src/renderer/shared-diff-lowlight.ts` are adapted from
 `@git-diff-view/lowlight`. Full license text: `LICENSES/MIT.txt`.
 
+### Colour theme presets
+
+The community presets in
+`apps/desktop/src/renderer/appearance/theme-presets.ts` (Settings ›
+Appearance › Color theme) carry the published palette values of these themes,
+mapped onto Mixdog's theme roles; no source file of theirs is copied. Each
+keeps its upstream name. Full license text: `LICENSES/MIT.txt` (Tokyo Night:
+Apache License 2.0 section below).
+
+- **Catppuccin** Mocha / Latte — Copyright (c) 2021 Catppuccin;
+  <https://github.com/catppuccin/palette> (`palette.json` 1.8.0).
+- **Dracula** / Alucard — Copyright (c) 2023 Dracula Theme;
+  <https://github.com/dracula/dracula-theme>, values from
+  <https://draculatheme.com/spec>.
+- **Everforest** dark / light (medium) — Copyright (c) 2019 sainnhe;
+  <https://github.com/sainnhe/everforest> (`autoload/everforest.vim`).
+- **Gruvbox** dark / light (medium) — Pavel Pertsev (morhetz);
+  <https://github.com/morhetz/gruvbox> (`colors/gruvbox.vim`). Licensed
+  "MIT/X11" in its README and "MIT" in `package.json`; the repository has no
+  license file.
+- **Kanagawa** Wave / Lotus — Copyright (c) 2021 Tommaso Laurenzi;
+  <https://github.com/rebelot/kanagawa.nvim> (`lua/kanagawa/colors.lua`,
+  `themes.lua`).
+- **Nord** — Copyright (c) 2016-present Sven Greb;
+  <https://github.com/nordtheme/nord> (`src/nord.css`). Nord publishes no
+  separate light theme; the light side follows the bright-ambiance use of
+  Snow Storm and Polar Night in
+  <https://www.nordtheme.com/docs/colors-and-palettes>.
+- **One** Dark / Light (Atom) — Copyright (c) 2011-2022 GitHub Inc.;
+  <https://github.com/atom/atom> (`packages/one-dark-syntax`,
+  `one-light-syntax`, `one-dark-ui`, `one-light-ui`), converted from their
+  HSL definitions.
+- **Rosé Pine** main / Dawn — Copyright (c) mvllow;
+  <https://github.com/rose-pine/palette> (`palette.json`, `source/index.ts`).
+- **Solarized** dark / light — Copyright (c) 2011 Ethan Schoonover;
+  <https://github.com/altercation/solarized> (`README.md`).
+
 ### ripgrep — Copyright (c) 2015 Andrew Gallant
 
 <https://github.com/BurntSushi/ripgrep>
@@ -188,13 +225,14 @@ terms (`LICENSES/MIT.txt`). The crates are listed with their version and
 copyright line in `LICENSES/rust-crates-NOTICE.txt`; the `rtc-*` sub-crates ship
 no license file of their own and are covered by the `rtc` workspace license.
 
-Four of them are vendored and modified; both license files are kept beside
-each tree (`LICENSE-MIT`, `LICENSE-APACHE`; `rtc-ice`'s and `rtc-turn`'s are
-those of `rtc`):
+Five of them are vendored and modified; both license files are kept beside
+each tree (`LICENSE-MIT`, `LICENSE-APACHE`; `rtc-ice`'s, `rtc-sctp`'s and
+`rtc-turn`'s are those of `rtc`):
 
 - `native/core/vendor/webrtc/`
 - `native/core/vendor/rtc/`
 - `native/core/vendor/rtc-ice/`
+- `native/core/vendor/rtc-sctp/`
 - `native/core/vendor/rtc-turn/`
 
 Statement of changes (listed in each tree's `MIXDOG.md` and marked `mixdog` in
@@ -206,7 +244,11 @@ depends on `rustls`; `rtc` keeps the transport of a local relay candidate's
 TURN allocation in its candidate event and stats entry and can take a relay
 candidate back (`src/peer_connection/mod.rs`, `src/peer_connection/internal.rs`,
 `src/peer_connection/transport/ice/mod.rs`); `rtc-ice`'s agent can remove a
-local candidate with its pairs (`src/agent/mod.rs`); `rtc-turn` reports the success, error and timeout of one Allocate under one
+local candidate with its pairs (`src/agent/mod.rs`); `rtc-sctp`'s association
+reports its retransmission count and congestion state, has a 400 ms RTO floor
+and queues its streams fairly (`src/association/mod.rs`,
+`src/association/stats.rs`, `src/association/timer.rs`,
+`src/queue/pending_queue.rs`); `rtc-turn` reports the success, error and timeout of one Allocate under one
 transaction id and retries a 438 once (`src/client/mod.rs`,
 `src/client/proto.rs`). The manifests drop the examples, tests, benches and
 dev-dependencies.
@@ -319,6 +361,19 @@ beside the crates; the Apache-2.0 text is `LICENSES/Apache-2.0.txt`.
 Statement of changes (Apache-2.0 section 4(b)): translated from JavaScript to
 Rust; no pdf.js source file is distributed.
 
+### Tokyo Night — Folke Lemaitre
+
+<https://github.com/folke/tokyonight.nvim>
+
+The Night and Day palette values (`extras/lua/tokyonight_night.lua`,
+`tokyonight_day.lua`) of the Tokyo Night colour theme preset in
+`apps/desktop/src/renderer/appearance/theme-presets.ts`. The repository is
+licensed under the Apache License 2.0 and carries no NOTICE file.
+
+Statement of changes (Apache-2.0 section 4(b)): only colour values are taken,
+mapped onto Mixdog's theme roles; no upstream file is distributed. Full
+license text: `LICENSES/Apache-2.0.txt`.
+
 ### shiguredo_libvpx 2026.2.0-canary.3 — Shiguredo (libvpx-rs authors)
 
 <https://github.com/shiguredo/libvpx-rs>
@@ -416,16 +471,20 @@ strings do (`CollatorBorrowed::compare_raw_utf16`; `src/elements.rs`,
 
 ## Rust crates
 
-The Rust core links about 850 crates (`native/core/Cargo.lock`; the closure of
-`mixdogd`, `mixdog`, `mixdog-askpass` and `mixdog-relay`). Most are MIT OR
-Apache-2.0, as is usual for the ecosystem; Mixdog takes the MIT terms where both
-are offered (as for ripgrep above) and otherwise the single license a crate
-states. `LICENSES/rust-crates-NOTICE.txt` lists every crate with its version,
-license expression and copyright lines, and reproduces, from the crates' own
-files, each license text other than MIT and Apache-2.0: BSD-2-Clause,
-BSD-3-Clause, ISC, Zlib, Unicode License v3 and the ICU license, MPL-2.0,
-CDLA-Permissive-2.0 (`webpki-roots`), CC0-1.0, the `ring` / BoringSSL terms and
-the other texts a crate ships.
+The Rust core links about 760 third-party crates (`native/core/Cargo.lock`; the
+normal and build dependencies of `mixdogd`, `mixdog`, `mixdog-askpass` and
+`mixdog-relay` on the targets they are released for, listed by
+`scripts/rust-crates-notice.mjs`). Most are MIT OR Apache-2.0, as is usual for
+the ecosystem. Where a crate offers a choice (OR), Mixdog takes the MIT terms if
+offered (as for ripgrep above), else Apache-2.0, else the first license offered;
+where a crate's terms are a conjunction (AND, e.g. `ring`: Apache-2.0 AND ISC),
+every license in it applies. `LICENSES/rust-crates-NOTICE.txt` lists every crate
+with its version, license expression and the copyright lines of its license,
+attribution and source files (whichever license of a choice is taken), and
+reproduces, from the crates' own files, each license and attribution text other
+than MIT and Apache-2.0: BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode License
+v3 and the ICU license, MPL-2.0, CDLA-Permissive-2.0 (`webpki-roots`), CC0-1.0,
+the `ring` / BoringSSL terms and the other texts a crate ships.
 
 MPL-2.0 crates (`avif-parse`, `cssparser`, `cssparser-macros`, `dtoa-short`,
 `nucleo-matcher`, `option-ext`, `selectors`) are used unmodified; their source is

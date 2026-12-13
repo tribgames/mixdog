@@ -4,7 +4,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
-Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô hình dự phòng khi hết hạn mức, đưa các mô hình của agent ACP vào Quản lý mô hình, đồng thời bổ sung liên kết phiên và cài đặt tự động dọn. Bản này cũng sửa lỗi phiên đang xem tự thay đổi và lỗi tạo ảnh mãi không hoàn tất.
+Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô hình dự phòng khi hết hạn mức, đưa các mô hình của agent ACP vào Quản lý mô hình, đồng thời bổ sung liên kết phiên và cài đặt tự động dọn. Trên điện thoại, việc phát nội dung và tải tệp tiếp tục từ chỗ bị gián đoạn khi có kết nối trở lại. Bản này cũng giúp câu trả lời hiển thị mượt hơn khi phát trực tuyến, sửa lỗi phiên đang xem tự thay đổi và lỗi tạo ảnh mãi không hoàn tất.
 
 ### Tính năng mới
 
@@ -34,7 +34,7 @@ Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô 
 - Điều chỉnh Visualize, Browser Use và Computer Use để khởi động ở lần dùng đầu tiên thay vì lúc mở ứng dụng, và các tiến trình agent ACP nhàn rỗi tự đóng sau mười phút.
 - Thay đổi để phiên mới và agent mới bắt đầu trên mô hình dùng được đầu tiên của tuyến đã cấu hình trong khi mô hình chính đang chạm hạn mức.
 - Thay đổi tiêu đề của bảng bên thành một dòng, tách danh sách thay đổi và diff theo từng tệp thành các bảng riêng, đồng thời thêm lời nhắc trước khi mở tệp bằng chương trình bên ngoài.
-- Thay đổi agent để chỉnh sửa theo phạm vi dòng của khung xem đã đọc, và thống nhất định dạng số dòng của `read`, `grep` và các công cụ tương tự. Tệp không thay đổi kể từ khi đọc sẽ được chỉnh sửa mà không cần kiểm tra thêm, và một lần chỉnh sửa bị từ chối sẽ hiển thị các dòng liên quan để không phải đọc lại.
+- Thay đổi agent để chỉnh sửa theo phạm vi dòng của khung xem đã đọc, và thống nhất định dạng số dòng của `read`, `grep` và các công cụ tương tự. Tệp không thay đổi kể từ khi đọc sẽ được chỉnh sửa mà không cần kiểm tra thêm, và một lần chỉnh sửa bị từ chối sẽ hiển thị các dòng liên quan để không phải đọc lại. Nay agent cũng có thể dùng số dòng hiển thị trong kết quả của `grep` hoặc của lần gọi `edit` trước đó. Nếu tệp đã thay đổi, agent vẫn có thể sửa những dòng còn nguyên mà không cần đọc lại tệp.
 - Thay đổi để yêu cầu tóm tắt khi nén được ghi nhận vào mức dùng riêng biệt với trò chuyện.
 - Thay đổi để agent nhận Core Memory, đồng thời rút gọn các câu lặp lại trong quy tắc và mô tả công cụ được gửi kèm mỗi yêu cầu.
 - Điều chỉnh dòng bên dưới câu trả lời: thời gian hoàn tất có cùng cỡ chữ với thời gian trên tin nhắn đã gửi, còn cụm từ hoàn tất giữ cỡ chữ riêng.
@@ -44,6 +44,13 @@ Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô 
 - Thay đổi thời gian đã trôi qua và thời gian còn lại sang một định dạng thống nhất ở mọi nơi (1 phút 05 giây, hoặc 1:05 ở chỗ hẹp), bao gồm cả thời điểm đặt lại mức dùng và thời gian chờ thử lại, với đơn vị theo ngôn ngữ của bạn.
 - Thay đổi để phiên bạn chuyển sang chỉ hiện ra khi các hàng của nó lấp đầy khung xem. Cuộc trò chuyện bạn đang đọc vẫn ở lại đến lúc đó, và lớp phủ đang tải chỉ xuất hiện sau một lúc chờ ngắn.
 - Thay đổi các thao tác đọc tệp, tìm kiếm, `git` và đọc web của agent để trả về nhiều hơn mỗi lần gọi, nhờ đó kết quả ít bị cắt ngắn hơn.
+- Thay đổi cách hiển thị câu trả lời phát trực tuyến để từng ký tự hiện dần lên với nhịp đều đặn từ đầu đến cuối. Toàn bộ nội dung hiện ra trong vòng một phần tư giây kể từ khi nhận xong câu trả lời. Khi bạn theo dõi cuộc trò chuyện, màn hình cuộn nhẹ xuống phần văn bản mới thay vì nhảy đột ngột, và câu trả lời không còn co lại rồi giãn ra khi đang hiển thị.
+- Tăng tốc độ truyền dữ liệu giữa điện thoại và PC: khi tải xuống, ứng dụng đọc trước phần dữ liệu tiếp theo, tệp đính kèm được gửi đi mà không cần mã hóa thêm, và việc truyền nhiều dữ liệu không còn làm chậm các tin nhắn khác.
+- Thay đổi để điện thoại tiếp tục từ chỗ bị gián đoạn sau khi mất kết nối trong giây lát hoặc khi ứng dụng trở lại từ chế độ nền, không cần tải lại cuộc trò chuyện.
+- Thay đổi để khi mất kết nối, các lượt tải xuống điện thoại không báo lỗi mà tiếp tục từ chỗ đã dừng ngay khi có kết nối trở lại. Nếu cần tải tệp xuống trước khi hiển thị, bản xem trước sẽ cho biết tiến độ tải và có nút Hủy.
+- Thay đổi để video và âm thanh trên điện thoại (trong Studio, nội dung đa phương tiện được tạo trong cuộc trò chuyện, bản xem trước tệp và Visualize) tiếp tục phát từ chỗ đã dừng sau khi kết nối lại hoặc khi ứng dụng trở lại từ chế độ nền, kể cả khi đã phát hơn một giờ.
+- Thay đổi để agent dùng công cụ riêng để đọc và tìm kiếm trong tệp thay vì chạy các lệnh như `cat`, `grep` hay `Get-Content` trong shell.
+- Thay đổi tính năng nhập ảnh để chấp nhận ảnh PNG động cỡ lớn và từ chối ảnh JPEG lũy tiến quá lớn nếu việc đọc ảnh cần quá nhiều bộ nhớ.
 
 ### Sửa lỗi
 
@@ -79,6 +86,14 @@ Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô 
 - Sửa lỗi dòng bên dưới câu trả lời bị dịch chuyển khi bạn gửi tin nhắn tiếp theo.
 - Sửa lỗi các lệnh gọi công cụ thất bại, hoặc hiển thị là thất bại dù đã thành công: `git diff --no-index` trên các tệp khác nhau, lưu danh sách việc cần làm khi index đang bận, và `edit` tạo tệp mới.
 - Sửa lỗi `code_graph` thất bại trong các dự án liên tục được thêm tệp, chẳng hạn ảnh chụp màn hình.
+- Sửa lỗi Visualize trên điện thoại báo lỗi hoặc vẫn trắng màn hình sau khi mất kết nối. Nay Visualize tự tải lại ngay khi có kết nối trở lại, hiển thị nút Thử lại nếu tải không thành công và phát video, âm thanh ngay khi nhận được dữ liệu thay vì chờ tải xuống toàn bộ.
+- Sửa lỗi thời gian bên dưới tin nhắn bạn đã gửi trên điện thoại chồng lên các nút Sao chép và Hoàn tác. Nay các nút lớn hơn để dễ chạm và thời gian nằm bên cạnh các nút (#552).
+- Sửa lỗi bot từ chối chuyển công việc bạn nhập trong lượt của nó cho bot đã gửi tin nhắn mở đầu lượt đó vì nhầm đây là thao tác trả lại công việc (#553).
+- Sửa lỗi phần mức dùng của Antigravity hiển thị hạn mức của tài khoản khác và các mô hình của Antigravity vẫn bị bỏ qua do hết hạn mức sau khi bạn đăng nhập bằng tài khoản khác bên ngoài Mixdog. Nay mức dùng được lấy từ tài khoản mà agent đang chạy và mô hình lại có thể được chọn ngay khi số liệu cho thấy tài khoản đó còn hạn mức.
+- Sửa lỗi kết nối với điện thoại bị treo khi gửi nhiều dữ liệu cùng lúc.
+- Sửa lỗi dòng báo hoàn tất công việc xuất hiện sau khi khôi phục thất bại dù chưa được lưu, và vẫn còn sau khi bạn dùng Hoàn tác để xóa các lượt tương ứng.
+- Sửa lỗi các hàng trong danh sách bảng của Studio trên điện thoại bị cắt ở mép và số lượng mục bị lệch vị trí.
+- Sửa lỗi ảnh GIF và WebP lớn hơn nửa megabyte đính kèm từ điện thoại không có hình thu nhỏ. Ảnh quá lớn để đọc một cách an toàn vẫn không có hình thu nhỏ.
 
 ### Khác
 

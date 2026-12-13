@@ -25,7 +25,7 @@ Implementation: [prompt composition](../native/core/crates/mixdog-core-domains/s
 
 ## 2. Purpose-built, bounded tools
 
-File lookup, text search, structural navigation, reading, editing, and Git
+File lookup, text search, structural navigation, reading and editing
 have dedicated tools. The agent can request file paths or match locations
 without full contents, read selected ranges, and batch independent inputs.
 Result limits and pagination keep broad queries from flooding the context.

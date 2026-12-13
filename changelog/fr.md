@@ -5,7 +5,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
-Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque son quota est épuisé, intègre les modèles des agents ACP à la Gestion des modèles, et ajoute les liens de session ainsi que des réglages d'effacement automatique. Elle corrige aussi la session affichée qui changeait d'elle-même et la génération d'images qui ne se terminait jamais.
+Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque son quota est épuisé, intègre les modèles des agents ACP à la Gestion des modèles, et ajoute les liens de session ainsi que des réglages d'effacement automatique. Sur téléphone, la lecture et les téléchargements reprennent après une coupure de connexion. Cette version fluidifie aussi l'affichage des réponses en streaming et corrige la session affichée qui changeait d'elle-même et la génération d'images qui ne se terminait jamais.
 
 ### Nouvelles fonctionnalités
 
@@ -35,7 +35,7 @@ Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque 
 - Ajustement de Visualize, Browser Use et Computer Use pour qu'ils démarrent à la première utilisation plutôt qu'au lancement, et des processus d'agents ACP inactifs pour qu'ils se ferment au bout de dix minutes.
 - Modification des nouvelles sessions et des nouveaux agents pour qu'ils démarrent sur le premier modèle utilisable de la route configurée tant que le modèle principal a atteint son quota.
 - Modification de l'en-tête du panneau latéral pour qu'il tienne sur une ligne, séparation de la liste des modifications et des diffs par fichier en panneaux distincts, et ajout d'une confirmation avant l'ouverture d'un fichier dans un programme externe.
-- Modification des agents pour qu'ils modifient selon la plage de lignes de la vue qu'ils ont lue, et unification du format des numéros de ligne de `read`, `grep` et consorts. Un fichier inchangé depuis sa lecture est modifié sans vérification supplémentaire, et une modification refusée affiche les lignes concernées pour qu'il ne soit pas nécessaire de les relire.
+- Modification des agents pour qu'ils modifient selon la plage de lignes de la vue qu'ils ont lue, et unification du format des numéros de ligne de `read`, `grep` et consorts. Un fichier inchangé depuis sa lecture est modifié sans vérification supplémentaire, et une modification refusée affiche les lignes concernées pour qu'il ne soit pas nécessaire de les relire. Les numéros de ligne affichés par `grep` ou dans un résultat précédent d'`edit` sont également acceptés. Si le fichier a changé, les lignes restées identiques peuvent être modifiées sans relire le fichier.
 - Modification de la demande de résumé d'un compactage pour qu'elle soit comptabilisée comme une utilisation distincte de la discussion.
 - Modification des agents pour qu'ils reçoivent la Core Memory, et raccourcissement des phrases répétées dans les règles et descriptions d'outils envoyées avec chaque requête.
 - Ajustement de la ligne sous une réponse : son heure de fin prend la taille de l'heure des messages envoyés, et la formule de fin conserve sa propre taille.
@@ -45,6 +45,13 @@ Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque 
 - Modification des durées écoulées et restantes pour un format unique partout (1m 05s, ou 1:05 dans les espaces étroits), réinitialisations d'utilisation et attentes avant nouvelle tentative comprises, avec les unités dans votre langue.
 - Modification d'une session vers laquelle vous basculez pour qu'elle apparaisse une fois que ses lignes remplissent la vue. La conversation que vous lisiez reste affichée jusque-là, et un écran de chargement n'apparaît qu'après une courte attente.
 - Modification des lectures de fichiers, recherches, `git` et lectures web des agents pour qu'elles renvoient davantage par appel, afin que les résultats soient moins souvent tronqués.
+- Modification de l'affichage des réponses en streaming : les caractères apparaissent un à un à un rythme régulier, avec un effet de fondu du début à la fin. Le texte s'affiche en entier au plus tard un quart de seconde après la fin de la réponse. Quand vous suivez la conversation, la vue défile en douceur jusqu'au nouveau texte, sans à-coups, et la réponse ne se rétracte plus avant de s'agrandir à nouveau.
+- Accélération des transferts entre le téléphone et le PC : les téléchargements utilisent la lecture anticipée, les pièces jointes sont envoyées sans encodage supplémentaire et les transferts volumineux ne retardent plus les autres messages.
+- Modification de la connexion du téléphone pour qu'elle reprenne là où elle s'était interrompue après une brève coupure ou lorsque l'application revient au premier plan, sans recharger la conversation.
+- Modification des téléchargements sur téléphone pour qu'en cas de coupure, ils reprennent là où ils s'étaient arrêtés dès le rétablissement de la connexion, au lieu d'échouer. Lorsqu'un fichier doit être téléchargé avant de pouvoir être affiché, l'aperçu indique la progression du téléchargement et propose un bouton Annuler.
+- Modification de la lecture vidéo et audio sur téléphone (Studio, médias générés dans la conversation, aperçus de fichiers et Visualize) pour qu'elle reprenne au même endroit après une reconnexion ou le retour de l'application au premier plan, même après plus d'une heure de lecture.
+- Modification des agents pour qu'ils utilisent leurs propres outils pour lire les fichiers et y effectuer des recherches, plutôt que des commandes du shell telles que `cat`, `grep` ou `Get-Content`.
+- Modification de l'importation d'images pour accepter les PNG animés de grande taille et refuser les JPEG progressifs dont la taille exigerait trop de mémoire à la lecture.
 
 ### Corrections de bugs
 
@@ -80,6 +87,14 @@ Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque 
 - Correction de la ligne sous une réponse qui bougeait lorsque vous envoyiez le message suivant.
 - Correction d'appels d'outils qui échouaient, ou s'affichaient comme échoués alors qu'ils avaient abouti : `git diff --no-index` sur des fichiers différents, l'enregistrement d'une liste de tâches pendant que l'index était occupé, et `edit` créant un nouveau fichier.
 - Correction de `code_graph` qui échouait dans les projets où des fichiers tels que des captures d'écran sont ajoutés en continu.
+- Correction de Visualize qui, sur téléphone, affichait une erreur ou restait vide après une coupure de connexion. Visualize se recharge dès que la connexion est rétablie, propose Réessayer en cas d'échec et lit les vidéos et les fichiers audio en streaming sans les télécharger d'abord en entier.
+- Correction de l'heure sous votre message envoyé qui, sur téléphone, chevauchait les boutons Copier et Annuler. Les boutons sont désormais plus grands pour faciliter l'appui et l'heure s'affiche à côté (#552).
+- Correction d'un bot qui refusait de transmettre une tâche saisie par vos soins pendant son tour au bot dont le message avait déclenché ce tour, croyant à tort lui renvoyer la tâche (#553).
+- Correction de l'affichage de l'utilisation d'Antigravity qui indiquait le quota d'un autre compte, et de ses modèles qui restaient écartés pour cause de quota épuisé après votre connexion à un autre compte en dehors de Mixdog. Les données d'utilisation proviennent désormais du compte sous lequel s'exécute l'agent. Un modèle est de nouveau proposé dès que ces données indiquent qu'il reste du quota.
+- Correction de la connexion du téléphone qui se figeait lors de l'envoi simultané d'un grand volume de données.
+- Correction de la ligne de fin de tâche qui apparaissait après l'échec d'une récupération alors qu'elle n'avait pas été enregistrée, et qui restait affichée après la suppression des tours correspondants avec Annuler.
+- Correction de la liste des tableaux de Studio qui, sur téléphone, tronquait les lignes sur le côté et décalait le nombre d'éléments.
+- Correction de l'absence de miniature pour les images GIF et WebP de plus d'un demi-mégaoctet jointes depuis un téléphone. Les images trop volumineuses pour être lues en toute sécurité restent sans miniature.
 
 ### Divers
 

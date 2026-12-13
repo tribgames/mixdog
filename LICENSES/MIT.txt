@@ -46,6 +46,47 @@ component listed here. Each component keeps its own copyright notice.
   https://github.com/MrWangJustToDo/git-diff-view
   Copyright (c) 2022 MrWangJustToDo
 
+  Colour theme presets (palette values only; see NOTICE.md, "Colour theme
+  presets"):
+
+  Catppuccin (catppuccin/palette)
+  https://github.com/catppuccin/palette
+  Copyright (c) 2021 Catppuccin
+
+  Dracula Theme (Dracula and Alucard)
+  https://github.com/dracula/dracula-theme
+  Copyright (c) 2023 Dracula Theme
+
+  Everforest
+  https://github.com/sainnhe/everforest
+  Copyright (c) 2019 sainnhe
+
+  gruvbox (licensed "MIT/X11" in its README and "MIT" in package.json; the
+  repository carries no license file)
+  https://github.com/morhetz/gruvbox
+  Copyright (c) Pavel Pertsev (morhetz)
+
+  Kanagawa (kanagawa.nvim)
+  https://github.com/rebelot/kanagawa.nvim
+  Copyright (c) 2021 Tommaso Laurenzi
+
+  Nord
+  https://github.com/nordtheme/nord
+  Copyright (c) 2016-present Sven Greb <development@svengreb.de>
+
+  Atom One Dark and One Light (packages/one-dark-syntax, one-light-syntax,
+  one-dark-ui, one-light-ui)
+  https://github.com/atom/atom
+  Copyright (c) 2011-2022 GitHub Inc.
+
+  Rosé Pine (rose-pine/palette)
+  https://github.com/rose-pine/palette
+  Copyright (c) mvllow
+
+  Solarized
+  https://github.com/altercation/solarized
+  Copyright (c) 2011 Ethan Schoonover
+
   The remaining MIT-licensed Rust crates, with their copyright holders, are
   listed in rust-crates-NOTICE.txt.
 

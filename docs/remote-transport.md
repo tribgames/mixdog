@@ -28,6 +28,20 @@ E2EE domains: `apps/desktop/src/shared/remote-e2ee.ts`.
   `RelayE2EEChannel`.
   - Its `sessionId` is the challenge, which is also the media lane's `sid`.
   - A new handshake is a new session and resets the stream. A carrier failure does not.
+- **Binary records** (`binaryRecords: 1`) ride on the transport: the PC offers
+  them on the challenge beside `transportWebrtc`, and a phone that selects the
+  transport declares them on its hello. Both members are in the transcript, so
+  a relay that strips or adds either fails the handshake like any other
+  member. The server refuses a hello that declares them without the offer or
+  without selecting the transport. Both channels keep the result
+  (`Channel::binary_records`, `RelayE2EEChannel.binaryRecords`); the session's
+  record format follows it (§3, "Application messages above the record
+  layer"), attached messages for file bytes included.
+  - **New PC, old phone:** the old phone declares nothing; every record is the
+    one of today (JSON, `transport-fragment`, base64 media `chunk`, base64
+    file bytes).
+  - **Old PC, new phone:** the old PC offers nothing; the new phone's hello is
+    the one an old phone sends, and every record is the one of today.
 
 ### Transcript
 
@@ -110,6 +124,354 @@ When neither side offers, nothing on the wire changes:
 `shared/remote-e2ee-transport.test.mjs` checks this against an independently
 derived legacy key.
 
+### Device identity (device keys)
+
+**Present, off in 1.5.6.** Everything in this section is in the code and its
+tests, behind one switch per side, both off: `DEVICE_KEYS`
+(`native/core/crates/mixdog-remote/src/lib.rs`) on the PC and
+`RELAY_DEVICE_KEYS` (`apps/desktop/src/shared/remote-device-keys.ts`) on the
+phone page. Neither is a setting; only the tests of this code turn them on
+(`RemoteRuntime::with_device_keys`, `Roster::load_with`, a page context's
+`deviceKeys`). Off, a 1.5.6 PC and page pair, approve, say hello, list,
+unpair and keep their files exactly as 1.5.5:
+
+- The challenge offers no `deviceKey`; an approval seals the pairing material
+  alone (no credential id, no approval secret); a claim is asked about whatever
+  id it names, and approving a device again withdraws its queued unpair.
+- A phone is refused at the open only for naming no credential or one whose
+  unpair is queued; it is never held for a listing.
+- The roster is 1.5.5's own code (`identity/roster_1_5_5.rs`, unchanged from
+  the v1.5.5 tag): `clients.json` is written byte for byte as 1.5.5 writes it.
+  `devices.json`, `devices.made` and a `deviceBook` member a dev build left are
+  never read or written (1.5.5 drops the member with its next write, and so
+  does 1.5.6).
+- The device list is the relay's listing, with no `deviceKey` state.
+- The page claims under its own container id, makes no device key, writes no
+  key mark, presents no key and refuses no challenge for want of the offer;
+  a key, offer mark or key mark a dev build left is not read.
+
+Why it is off: with the book deciding which credentials are paired, cases an
+ordinary user reaches without any hostile relay end in a lock-out that only a
+re-pair undoes, and they cannot all be closed because 1.5.5 records nothing
+of what it unpaired:
+
+- Taking in a rollback's roster (`write_taken_in` writes the roster before
+  the book): with a device removed while rolled back (`roster_tests.rs`, the
+  omitted-device fixture) the rewritten roster is byte for byte the earlier
+  1.5.6 one, so a process that dies between the two writes leaves the old
+  book recognising its digest and trusting the removed device.
+- Losing both `devices.json` and `devices.made` beside a roster 1.5.6 marked:
+  the start is taken for an upgrade's first one, and migration trust opens
+  again.
+- A lost or damaged book, by design, pairs nothing until the pairing reset:
+  every phone has to be paired again.
+
+The rest of this section describes the code as it runs with the switches on,
+for the version that ships it.
+
+Every paired phone holds the same pairing secret (sealed to it at approval),
+and the relay names the phone's credential in `client-open`. So the pairing
+secret proves only that a phone is paired; the credential, which owns its kept
+session, leases and transfers, is the relay's word. A **device key** makes it
+the phone's own proof.
+
+- **Key.** Each pairing on the phone has an ECDSA P-256 key whose private
+  half cannot be exported, made on first use (when a challenge offers it). It
+  is kept as a CryptoKey in the pairing's own durable record (IndexedDB
+  `mixdog-remote-pairing`, `deviceKey`), so the pairing and its key are kept
+  or lost together; localStorage holds only its public half, after the id of
+  the pairing it was made for (`mixdog.remote-device-key`: `<browserId>
+  <publicKey>`), as a sign one was made for that pairing. A 1.5.5 page (served
+  while the PC is rolled back) that pairs the container again writes a record
+  without a key under a new id and leaves the sign as it was; the sign then
+  names another pairing, so the update makes the new pairing a key of its own
+  instead of dropping it as one whose key was lost.
+  - localStorage trimmed: the pairing is restored from the record, key
+    included.
+  - Record lost, localStorage kept: once a key was made, the pairing is
+    dropped and the phone asks to be paired again, never signing with another
+    key. Before one was made, the record is written again.
+  - A pairing only localStorage holds (approved before 1.5.0, which added the
+    record): the first key is written with the pairing into a new record.
+  - A record that cannot be written: no key is presented, and a credential
+    paired before device keys stays unbound. A claim is not made at all: its
+    key is written to the record first.
+  - A claim writes its key into the record its approval will fill, and the
+    approval keeps it, with the approval secret; an unpair or a refused
+    pairing deletes the record, key and all.
+  - A claim never writes over a record that holds a pairing this page did not
+    drop (localStorage lost it, or the read at start failed): the pairing is
+    restored from the record and the page reloads with it
+    (`claimDurableDeviceKey`, `DurablePairingHeldError`). A browser tab, which
+    runs as the app only with its direct-browser mark (`mixdog.directBrowser`,
+    gone with the rest of localStorage), is marked again before that reload,
+    so the next boot dials instead of asking to pair again.
+  - A record that cannot be read or written when the PC takes the pairing
+    only with its key: the hello goes without the key, and the PC's `this
+    device answers with its device key` (or a record that cannot say whether
+    the offer was seen) ends the attempt as `device key unavailable`; the
+    phone stops redialing and shows *Could not verify the connection. Try
+    again.* with a reload, its pairing kept (`relay-session.ts`,
+    `phone-client.ts`, `remote-shim-boot.ts`).
+- **Offer and hello.** The core offers `deviceKey: 1` on every challenge. A
+  phone that holds a key adds `devicePublicKey` (raw point, base64url) to its
+  hello and `deviceSignature` (P1363 `r‖s`) over
+  `context\0device\0challenge\0serverPublicKey\0clientPublicKey\0transcript`.
+  The transcript (above) leaves out `proof` and `deviceSignature` and covers
+  everything else, the key and the offer included. A hello that presents a
+  key, plain or transport, carries the transcript-covering `proof`
+  (`e2ee/handshake.rs` `accept_client_hello`, `create_client_handshake`;
+  `shared/remote-e2ee.ts` mirrors), so a relay that strips both device members
+  breaks the proof: the hello is closed with `relay encryption authentication
+  failed` and nothing is bound or refused on it. A hello without a key is,
+  byte for byte, what the 1.5.5 page sends for the same challenge
+  (`remote-e2ee-device-key.test.mjs`, a vector made with that page's code).
+- **Approval is confirmed by the device.** A phone claims its pairing under
+  the id of its device key: `device_key_id`, SHA-256 of the raw point in
+  lowercase hex (`e2ee/mod.rs`; `relayDeviceKeyId` on the page). That id is
+  the credential the relay routes by (64 hex characters, a routing id the
+  relays already take), so the relays and the claim frames are unchanged. The
+  PC asks the user only about a claim whose `clientId` is a device key id; any
+  other is denied unasked and logged (`clients/claims.rs`
+  `ClaimStep::Refused`). The id is still the relay's word: a relay could put
+  another device's id (one unpaired here that kept the pairing secret, say)
+  into a phone's claim. So the approval pairs nothing by itself. It makes a
+  random approval secret (`approval_secret`), writes the SHA-256 of it to the
+  book as an approval of that id (`approved`; the credential is *approved*),
+  and only then seals the pairing material, the id and the secret to the
+  claim's key (`seal_pairing_for`, `ClaimBindings::approve`); an approval that
+  cannot be written is not sent, the claim is denied and the window told
+  (`resolve_claim`). The page refuses a sealed approval that names another id,
+  and keeps the secret with its device key in the pairing's durable record.
+  The credential becomes a paired device only when a hello signed with the key
+  whose id it is presents that secret (`deviceApproval`, covered by the
+  transcript the key signs; `clients/table.rs` `handshake`); that hello binds
+  the key (`bound`) and takes the credential back from an unpair of it, which
+  stays queued until then (`bind_device`). A hello signed with that key
+  without the secret, or with another, is closed (`relay encryption
+  authentication failed`) and changes nothing. Until confirmed, an approval
+  outranks an unpair in the check of a phone, but only its secret's holder
+  gets through. The secret is sealed to the claimant alone, so a relay that
+  changed the id gets nothing for that id, and the real phone never confirms
+  an approval naming an id it did not claim. Approving a device that is paired
+  already leaves it as it is. A credential an earlier version approved under a
+  device key id (a 1.5.6 page paired with 1.5.5) is committed without a
+  secret: its key alone binds it.
+- **Binding.** The PC's device book (`devices.json`, beside `clients.json`)
+  holds, per paired credential, one of: unbound (paired before device keys),
+  committed (approved here, its key's id), or the bound key. The first hello
+  of an unbound credential that is signed with a key binds that key, written
+  before `e2ee-ready` is sent; the credential's sessions opened on the pairing
+  secret alone are then closed (`device key bound`). From then on, and for a
+  committed credential from its approval, a hello without a key is closed with
+  `this device answers with its device key` (the phone redials, its pairing
+  kept), and one signed with another key is refused with `another device took
+  this device's place`. Both are recorded as a refused hello, logged and shown
+  beside the device (`clients/table.rs` `handshake`, `access/runtime.rs`
+  `refused_device`, `identity/roster.rs` `bind_device`, `refuse_device`).
+- **Who is paired.** The book is this PC's own source of truth: a credential
+  it holds as unbound, committed or bound is a paired device; anything else is
+  refused at the open (`client-open`), whatever the relay says. It keeps the
+  credentials it unpaired, too, and only a confirmed approval here takes one
+  back. An unpair moves a credential to unpaired at once, in the write that
+  queues the revocation, so neither its key nor the pairing secret opens it
+  again, before or after the relay confirms; other devices are untouched. A
+  rotation leaves nothing paired. A relay listing gives the devices their
+  names and never adds to the book, with the one exception below. Only a
+  credential an unpair can name (`is_credential_id`, what `revoke-client`
+  takes) is ever taken in, from a listing or an earlier version's roster.
+- **The device list is the book's.** The PC's paired-device list (the state
+  section, the descriptor, `list_clients`) shows every credential a hello can
+  be taken for, and every one whose unpair is queued (`Removing…`), named as
+  the relay last listed it and with no name when the relay leaves it out; a
+  credential the relay lists that is not paired here is not shown
+  (`Roster::list`). A relay cannot hide a device that has access.
+- **Upgrade (devices paired before 1.5.6).** The first run makes the book from
+  the roster 1.5.5 left (its devices and controller-key holders, not those
+  whose unpair is queued), all unbound, so they connect on their first attempt.
+  A 1.5.5 install that never wrote a roster (its relay never answered a
+  listing) has its E2EE identity, which says phones may be paired: its book
+  starts empty and waits for the first listing like any other upgrade. Only a
+  new install (neither file) starts with a book that takes nothing from a
+  listing, written at once, before its identity exists.
+  That roster is the relay's last listing, so a phone approved while that
+  listing failed can be missing. The relays list only when asked
+  (`list-clients`) and re-announce the phones already on them (`client-open`)
+  as the PC's leg opens, before any answer. So an open of a credential the book
+  lacks, before the relay's first listing is in, asks for a listing itself and
+  waits for it (at most one control timeout, 5 s). That first listing is taken
+  in, once: every credential it names that the book neither holds nor unpaired
+  is added as unbound, and each is written to `daemon.log`
+  (`remote device identity: device … taken in from the relay's first listing
+  after the upgrade`). This
+  is the one time the PC takes the relay's word that a credential is paired. If
+  the relay answers no listing the phone is closed with `paired devices are
+  being listed`, a close it redials on with its pairing kept, and its next
+  open asks again.
+- **Old phone page, new PC.** It never presents a key; its credential stays
+  unbound and connects on the pairing secret as before. A new pairing from it
+  is denied (its claim names no device key id); such a page also fails the
+  PC's exact-version `initialize` gate, so it could not be used anyway.
+- **New phone page, old PC.** The old PC offers no `deviceKey`, so the phone
+  presents none: the legacy and transport hellos are as before, for a pairing
+  that has not seen its PC offer device keys (one that has answers no
+  challenge without the offer: Downgrade, below). It claims under its device
+  key's id, which an old PC approves as any other id.
+- **Downgrade.** Binding is the PC's record, not a hello member: stripping the
+  key from a hello breaks the proof, and a bound or committed credential
+  refuses (and records) a hello without a key. On the phone, the first
+  challenge that offers device keys marks the pairing's durable record
+  (`deviceKeysOffered`, written with the key; `remote-pairing-durable.ts`
+  `ensureDurableDeviceKey`). After that, a challenge without the offer is
+  answered with no hello at all: the attempt ends `device key withheld`, the
+  phone stops redialing and shows *The connection to your PC came without its
+  request for this device's key, so this device did not connect. Reload this
+  page. If it keeps happening, the connection may be tampered with: on your
+  PC, remove this device, then pair it again.* (`relay-session.ts`
+  `answerChallenge`, `phone-client.ts`, `remote-shim-boot.ts`). A page that
+  never saw the offer, answered a challenge without it and is refused with
+  `this device answers with its device key` shows the same: the PC offers on
+  every challenge, so the offer was removed on the way. Its transport hello
+  proves the challenge as the page saw it, so the PC's check against the
+  challenge it sent fails; the PC tells that from a wrong pairing secret (the
+  hello verifies against its challenge without the offer: `offer_withheld`) and
+  closes it with that same reason, not `relay encryption authentication
+  failed`, so the page says the offer was withheld and keeps its pairing
+  instead of dropping it (`clients/table.rs` `handshake`). A new approval
+  writes a new record without the mark.
+- **A book that cannot be read, or is lost.** It is never made again from
+  `clients.json`, which is the relay's listing: that would open bound devices
+  to the pairing secret and pair unpaired ones again. A book that cannot be
+  read fails the roster's load, which the next start or operation tries again
+  (the leg does not come up meanwhile, and nothing is written over the file).
+  One that is damaged (kept aside as `devices.json.corrupt`; a file missing
+  any member this version always writes, `{}` included, is damaged), or
+  missing once a book was made, is replaced by a book that pairs nothing,
+  keeps every credential `clients.json` names unpaired and holds the pairing
+  reset as due (`repairRequired`, in the book itself): the reset that a
+  damaged roster already asks for follows, and every phone pairs again
+  (`Roster::load`). That a book was made is kept in `devices.made`, written
+  once the first book is on disk and never removed: a rollback drops the
+  roster's `deviceBook` mark but leaves that file, so a book lost after a
+  rollback is a lost book, not an upgrade's first start.
+- **The book alone decides; writes.** Which credentials are paired, with which
+  key, which are unpaired, and whether the reset is due are the book's; the
+  roster gives names, queued revocations and controller keys. Every change
+  that writes `clients.json` writes the book first, and that book names the
+  SHA-256 of the roster on disk and of the one about to be written
+  (`rosters`). So wherever the process ends or a write fails, the roster on
+  disk is one the book has taken account of, and the next start trusts what
+  the book says; a roster with neither digest was written by 1.5.5 since (its
+  bytes never match: it drops the `deviceBook` member this version writes),
+  and is taken in once (Rollback, below), the book written with it before
+  anything else. A change of the book alone (a key bound, a refusal, an
+  approval) writes only the book. A confirmation that withdraws a queued
+  unpair writes that withdrawal first and the binding after, so a failed write
+  leaves the device approved, never bound with its revocation still due. A
+  failed write leaves in memory what the files say: nothing of the change when
+  the book was not written, the book's part when `clients.json` was not
+  (`identity/roster.rs` `persist`, `write`). That each write of each operation
+  can be cut short, by a failed write or the process ending, and the next load
+  finds the operation done or not done, is tested write by write
+  (`identity/roster_tests.rs`). An unpair is in
+  force once the book holds it: one whose book cannot be written is reported as
+  failed before the relay is asked, and the device stays paired; one whose
+  `clients.json` cannot be written after the book is done: the connection is
+  closed, the relay asked, and the revocation and the owed controller key stay
+  queued in memory; a start, finding the book's unpaired credential still
+  listed or holding a controller key in `clients.json` with no revocation
+  queued, queues both again (`queue_revoke`, `owed_revocations`,
+  `revoke_client`). A relay confirmation that cannot be written leaves the
+  revocation queued for the next leg, and the unpair stands. A key that cannot be
+  written closes the open with `device key not recorded` and is logged; a
+  refusal that cannot be written is still refused and logged as not recorded;
+  the devices the upgrade's first listing took in are logged even when the
+  write after the book fails.
+- **Rollback to 1.5.5.** 1.5.5 neither reads nor writes `devices.json`, and
+  drops the `deviceBook` mark from `clients.json` on its next roster write.
+  While rolled back, the PC takes every paired phone on the pairing secret
+  alone, as 1.5.5 always did, and a device it pairs gets no device-key
+  binding. A phone page still open from 1.5.6 meets challenges without the
+  offer and asks for a reload (above); the reloaded page is the PC's version
+  and connects. Back on this version, a roster 1.5.5 wrote is taken in once
+  (`Roster::load`, `reconciled`). 1.5.5 records nothing of an unpair once its
+  relay confirms it: the device is simply gone from its roster. So a
+  credential the book holds as paired that this roster no longer holds as
+  paired (not listed, no controller key, or its unpair queued) is unpaired,
+  whatever this version listed before; one the book holds that it does hold
+  keeps its key, or stays committed or unbound; one it holds that the book
+  neither holds nor unpaired is taken in as unbound (one whose id is a device
+  key id as committed), unless the pairing reset is due. A credential unpaired
+  on this version never comes back: the book keeps it unpaired. Two cases
+  follow from 1.5.5 recording nothing, and no file can settle them: a paired
+  device that 1.5.5's relay left out of the last listing 1.5.5 wrote (and that
+  holds no controller key) is taken as removed and must be paired again; and
+  a device removed while rolled back that the relay listed again before
+  1.5.5's last write is taken as still paired (as it was: bound to its old
+  key, or unbound) until it is removed again. A device paired while rolled
+  back that no roster 1.5.5 wrote names is not known here. These are tested
+  over generated sequences of listings, rollbacks run by 1.5.5's own roster
+  code, updates and book loss (`identity/roster_tests.rs`). A phone paired again from the 1.5.5
+  page while rolled back has a new credential, taken in as above, and keeps
+  that pairing on the update (Key, above). For release notes: *rolling
+  back to 1.5.5 keeps all pairings working (a phone page left open asks for a
+  reload); devices secured on 1.5.6 stay secured when you update again;
+  devices paired while on 1.5.5 are secured at their next connection after you
+  update again; a device you removed while on 1.5.5 that still shows in the
+  device list after you update must be removed again, and a device missing
+  from 1.5.5's device list when you update must be paired again.*
+- **Seen by the user.** Each paired device in the PC's device list shows
+  `Secured {when}` (bound or committed), or `Not secured yet: secured when it
+  next connects` (unbound), and `Another device was refused as this one
+  {when}` after a refused hello, with another key or without one
+  (`settings/connection-panel.tsx` `deviceKeyText`, from `deviceKey` in the
+  client list). `daemon.log` gets a `remote device identity:` line for the
+  first key bound to a device paired before device keys, for each refused
+  hello (credential and the refused key's id, shortened, or `without a device
+  key`; `not recorded` when its write failed), for a key that could not be
+  written, for each claim denied unasked and for each device taken in from a
+  listing. A phone refused because its credential takes another key says:
+  _Another device has taken over this device on your PC. On your PC, remove
+  this device, then pair it again._ (`isDeviceTakenClose`,
+  `deviceTakenMessage`), not the generic pairing-lost text; one whose offer
+  was withheld says so (Downgrade, above).
+- **Pairing secret not rotated.** An unpair does not rotate the pairing secret
+  every paired phone shares. It would not close anything binding leaves open:
+  bound and committed credentials ignore the secret without their key, an
+  unpaired credential is refused whatever it presents, and a remaining unbound
+  device could only receive a new secret inside its next session, which is
+  the moment its key binds and its window closes anyway. What rotation would
+  add is a lock-out: an unbound device offline past the grace could no longer
+  connect without pairing again, which the upgrade must not cause.
+- **Remaining window.** Devices approved on 1.5.6 or later have none. For each
+  device paired before 1.5.6 (or while rolled back), from the upgrade until its
+  own first signed hello: a phone that holds the pairing secret (another
+  paired phone, or a former phone that kept it after its unpair) **and** a
+  relay that names it as that credential in `client-open` can open the
+  device's credential, take its kept session, leases and transfers, and bind
+  its own key first. The PC cannot tell that phone from the device; it logs
+  the binding as the device being secured. The real device's next connection
+  is then refused (with another key: the taken message above; without one,
+  because the relay removed the offer from its challenges: the withheld
+  message), the refusal is logged and shown beside the device, and removing
+  that device on the PC ends the impostor's access at once. The window closes
+  for a device at its first signed hello, in practice its first connection
+  after the upgrade (the PC's `initialize` gate takes only a page of its own
+  version). It stays open for a device that never connects again (shown as not
+  secured until it is unpaired), for a page whose durable record cannot be
+  written (it presents no key), and for as long as the relay removes the offer
+  from the challenges of a device that has never seen it and answers with a
+  plain hello (the PC takes that as before, until another phone binds first; a
+  transport hello is refused as the offer withheld, Downgrade above). Two entries take the relay's word, once each: the upgrade's first
+  listing and, after a rollback, the roster 1.5.5 wrote from its listings. A
+  credential either names that the book neither holds nor unpaired is taken in
+  as unbound, so it is in the window above; one unpaired on this version never
+  is. One unpaired while rolled back stays paired as it was if the relay
+  listed it again before 1.5.5's last roster write (Rollback, above). A relay
+  that serves the
+  phone page can also run its own code there; a device key it cannot export
+  limits that to the time the page is open.
+
 ## 2. Cryptographic domains
 
 The keys come from the same ECDH secret, with the pairing secret as HKDF salt.
@@ -122,6 +484,10 @@ sequence.
 | --------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `app`     | The sequenced application stream (E2EE binary box `MXE\x01`).                                         | The stream core releases boxes strictly in order, so the existing high-water check holds.                                                                                                                                                                             |
 | `control` | Signaling, acks, repairs, ping/pong (`MXC\x01`, `sealControl(value, lane)`/`openControl(raw, lane)`). | One sequence space, the lane bound into the AAD and checked **per authorized lane** (each carrier is a FIFO lane): a box at or below its lane's high-water mark, or on a retired lane, is `stale`. A box for another lane, or unauthentic, throws. Derivation in §10. |
+
+A session both ends declared `resume` on (§5 "Resume") also derives a resume
+key (HKDF purpose `resume`). It is an HMAC key that only proves the session on
+a new relay leg and never seals a record.
 
 A transport app record carries at most 1 MiB of plaintext, both before deflate
 and after inflate (`RELAY_E2EE_TRANSPORT_MAX_PLAINTEXT_BYTES`). Every check
@@ -152,41 +518,46 @@ message, or the data of one binary relay frame (never marked `droppable`).
     held for in-order delivery behind a lost or late app message. It does
     **not** escape the shared path: every data channel of one peer connection
     rides one SCTP association over one DTLS/UDP flow (RFC 8831 §5), so control
-    shares the congestion window, the association's send buffer and the
-    browser's stream scheduler with bulk. With no I-DATA in browsers
-    (RFC 8260), a control message also waits for any app message already being
-    transmitted (≤ `MAX_MESSAGE_BYTES`, 65 466 bytes).
-  - So control latency under load is bounded only by what is queued on the
-    association ahead of it. The aggregate backpressure keeps that bounded:
-    bulk is admitted only while the app channel is at or below
-    `BUFFER_LOW_BYTES`, and nothing is written while the two channels'
-    `bufferedAmount` plus the IPC hops exceed `BUFFER_HIGH_BYTES`. There is no
-    fixed latency guarantee beyond that.
-- **Where the carrier runs: two hops.** The coordinator runs in the machine
-  daemon with the relay (plain Node, no Electron). The peer connections run in
-  the desktop app's hidden peer window. A carrier message
-  crosses daemon → app main over the existing daemon ↔ app lane (a desktop
-  event to the window, answered by desktop operations, like the remote-screen
-  live view's `browserRemoteWebrtcSignal`), then app main → peer page over
-  Electron IPC.
-  - The **direct carrier needs the desktop app running.** A daemon with no app
-    attached is relay-only: the offer attempt is refused before anything is
-    signaled, and the session retries once per negotiation window, so an app
-    that attaches later serves the next offer. An app that detaches, quits,
-    attaches again (restarted), or leaves a command unacknowledged for
-    `MAX_IDLE_TIMEOUT_MS` (the no-progress bound) fails its connections
-    `peer-host-unavailable`, back to the relay.
-  - **Backpressure counts both hops.** The daemon's figure for a connection
-    is the bytes it handed to the app and the app has not yet acknowledged,
-    plus the app's last reported load (its IPC hop and both channels'
-    `bufferedAmount`). The app's load only grows by bytes the daemon sent,
-    which stay counted until the ack that reports the load after them, so the
-    figure never undercounts and `BUFFER_HIGH_BYTES` holds end to end.
-  - **Latency adds the daemon ↔ app hop**: one more local IPC traversal each
-    way (JSON, base64 carrier bytes), and a drain reaches the coordinator one
-    hop later. The bytes on that hop are inside the same bound, so the
-    control-latency bound above is unchanged in form: base RTT plus the time
-    to drain what the backpressure allows ahead, now including both hops.
+    shares the congestion window and the association's send buffer with bulk.
+    The desktop's association sends its streams by fair queueing over bytes,
+    a whole message at a time (`native/core/vendor/rtc-sctp/MIXDOG.md`), so a
+    control message waits for the app message already being transmitted
+    (≤ `MAX_MESSAGE_BYTES`, 65 466 bytes; no I-DATA in browsers, RFC 8260),
+    not for the app channel's whole queue. The browser's own stream scheduler
+    decides the same for the phone's direction.
+  - **App records behind bulk.** Records are delivered in sequence order, so a
+    small record (a streaming delta, a call, a cancel) sealed during a large
+    reply or a media stream waits for the bulk sealed ahead of it. On a direct
+    carrier bulk is admitted only while the app channel holds at most what the
+    path drains in two round trips (`path::PathDrain`: the highest rate the
+    phone acknowledged over the last 5 s times the shortest smoothed round trip
+    of the last 10 s, at least 64 KiB), which the carrier measures, reports as
+    `Window` from its open on, and sets as the app channel's
+    `bufferedAmountLowThreshold`; on the relay it is `BUFFER_LOW_BYTES`. What
+    the app channel holds counts its `bufferedAmount` and what its writer still
+    holds, and its low event follows that count
+    (`native/core/vendor/rtc/MIXDOG.md`); the writer reports again when it
+    empties. A part of a large message (`PART_BYTES`, fixed on the wire), or an
+    attached reply of one record, is admitted whole, so the wait is at most that
+    bound plus one record, and nothing is written while the two channels'
+    `bufferedAmount` plus what their writers still hold exceed
+    `BUFFER_HIGH_BYTES`. There is no fixed latency guarantee beyond that.
+  - The phone keeps every message in its place (no overtaking, and no bulk
+    admission of its own: it sends no media stream), so a message it sends
+    waits for the messages it sent earlier by design.
+- **Where the carrier runs.** The coordinator and the peer connections both
+  run in the core daemon (`mixdog-remote`: `transport/session.rs` owns the
+  coordinator, `webrtc/carrier.rs` one task per connection). A carrier message
+  goes from the coordinator to the connection's channel writer in the same
+  process; nothing crosses to the desktop app, and the direct carrier does not
+  need the app running.
+  - **Backpressure** for a connection is the bytes handed to its channel
+    writers and not yet reported written, plus each channel's last reported
+    `bufferedAmount` (`Peer::load`). App records stop `CONTROL_RESERVE_BYTES`
+    short of `BUFFER_HIGH_BYTES`, so a control box always finds room.
+  - A connection that fails (ICE, DTLS, a channel error) or stops making
+    progress for `MAX_IDLE_TIMEOUT_MS` is closed and the session goes back to
+    the relay.
 - The receiver accepts kind 3 from the control channel and from the relay,
   and opens it with the lane it came on.
 - **Control lanes** (`RelayE2EEControlLane`): `{kind:'relay'}`, or
@@ -418,8 +789,176 @@ of them, charged 8 MiB, however small they really are.
   limits).
 - Droppable traffic is coalesced or dropped before sealing, when `canAdmit()`
   is false.
+- The PC's notice of a reply the relay refused as too large
+  (`relayPayloadRejected`, from a `frame-too-large` naming the phone) is not
+  droppable, and is outstanding one at a time per session: the next is told
+  only once the one before it has entered the stream, and a refusal named
+  meanwhile is not told again (`Wait::Notice`, `access/runtime.rs`). On the
+  legacy channel it is outstanding until it is written to the leg.
+
+**On a session with binary records** (§1):
+
+- A record's packed plaintext (after inflate, when its first byte is the
+  deflate tag `0x01`) is one of:
+  - the JSON text of a whole message (it starts with `{`);
+  - a **part** of a large message: `0x02 | u32 index | u32 count | bytes`,
+    the bytes being `PART_BYTES` (256 KiB, the last part 1 to that many) of
+    the message's UTF-8 JSON — no base64, no envelope
+    (`split::prepare`, `remoteTransportRecords`);
+  - a **media record**: `0x03 | u8 id length | id | frame`, the raw bytes of
+    one `remote-media-crypto.ts` frame for media stream `id`. It replaces the
+    `chunk` message;
+  - an **attached message**, whole or as the bytes its parts carry:
+    `0x04 | u8 path length | path | u32 head length | head | bytes`, a message
+    whose one byte field travels raw (below, "Attached messages").
+    None of these tags is a byte JSON text starts with, so the first byte
+    decides.
+- **Compression.** Whole messages are deflated as before (level 6, kept only
+  when smaller). Parts are deflated at level 2: the fastest level whose blocks
+  carry their own Huffman codes. Level 1 writes every block with deflate's
+  fixed codes, which spend 8 bits on each base64 character, so it does not
+  shrink base64 at all (§4). A media record is never deflated: the frame is
+  ciphertext. Nor is an attached message or any of its parts: its bytes are a
+  file's, and its head is small. Every compression runs **before** the sealing
+  step — on the PC outside the coordinator's lock (`TransportSession::prepare`),
+  on the phone outside the channel's sealing turn (`packRelayE2EEPlaintext`,
+  then `encryptPacked`). Each record is compressed on its own, so any record
+  can be opened alone, on either carrier, after a resend.
+- **Reassembly** (`MessageAssembler::with_format`, `RemoteTransportPartAssembler`)
+  keeps the fragment rules — one large message at a time, the same pool
+  reservation (count × `PART_BYTES`), `wait`, the 60 s stall — but takes the
+  part's bytes as they are: no JSON parse and no base64 decode per part, and
+  the PC no longer parses a message of more than one record before handing it
+  on (a media message always fits one record). A part other than the last is
+  exactly `PART_BYTES`, and the last one is at most that, so a message never
+  outgrows what its count reserved. A media record's id is a media id (1 to 64
+  of `A-Za-z0-9_-`). Anything else ends the session.
+- **The PC assembles no phone message.** Every phone message is delivered to
+  a core, which closes the connection on a text frame above its
+  `maxInboundFrameBytes` (256 KiB, `Limits::default`). The largest call a
+  phone makes, a `blob/put` chunk of `maxBlobPutChunkBytes` (193,536 bytes),
+  is sized to fit that frame as base64, and it crosses smaller still when
+  attached. So a conforming phone's largest message is 256 KiB, which fits one
+  record (1 MiB): it never sends a message in parts or fragments. The PC's
+  sessions therefore take none (`AssemblyPool::for_phones`): a first part or
+  fragment is refused before anything is reserved, and the session ends
+  `protocol-error`. Per message, the bound is one record. Per device, it is
+  nothing of the pool, over however many connections of its credential. Every
+  other device's largest message needs no pool room at all. A phone that sent
+  `0x02 | u32 0 | u32 256 | 256 KiB`, then one part every 10 s, used to hold
+  64 MiB of the 72 MiB pool for 44 minutes, start again at once, and leave
+  any other phone's message over 8 MiB waiting until its session ended. That
+  phone's session now ends at its first part.
+- **Stall and pool wait** (a receiver that takes large messages: the phone,
+  and the Rust receiver that stands in for it in tests). The 60 s clock
+  (`ASSEMBLY_IDLE_MS`) runs from a large message's last part, and also from
+  the moment its first part found the pool full. The session waits that long
+  at most, holding that one record and taking no further record, then ends
+  `assembly-stalled`. In the Rust assembler, the same clock runs while a
+  session is kept without a relay leg (§5 "Resume"), and taking the session up
+  does not restart it. The phone's pool is its page's own, so its clock starts
+  again when the session is taken up: a large reply cut by the gap still
+  completes.
+- **Progress floor (Rust assembler).** A gap under 60 s between parts is not
+  enough: the message must also keep arriving at
+  `ASSEMBLY_FLOOR_BYTES_PER_SEC` (25 kB/s) after 60 s of slack, or the
+  session ends `assembly-stalled`. This is half the slowest supported path,
+  the bench's `poor 150ms 3%` row, whose worst run moved 0.05 MB/s
+  (`SLOWEST_PATH_BYTES_PER_SEC`). There, one 256 KiB part takes 5.2 s and
+  earns 10.5 s. No assembly holds its pool longer than 60 s plus its size at
+  the floor (64 MiB: 46 min). The PC itself never reaches this clock, since
+  it takes no phone message in pieces.
+- **Interleave rule (the PC's replies only).** The invariant: a message keeps
+  its place unless it declares that it settles nothing but its own call. The
+  only such message is a reply the PC attached (`split::Prepared::overtakable`).
+  The PC attaches only the replies of the byte-range reads that
+  `attach::REPLY_FIELDS` lists: `transfer/readRange`, `projectFs/previewRange`,
+  `visualize/command` `paneRange` and `blob/read`. Listing a read there
+  declares that the phone hands its bytes to the call's own waiter, and that
+  nothing else reads them or waits for them. Before each part of such a reply,
+  or ahead of it whole (of one record or of several), the PC seals every
+  one-record message queued behind it that keeps its place, in their order;
+  attached replies keep their order among themselves.
+
+  Everything else keeps its place, whatever its size, and so does a reply of
+  any other method. The transport cannot see what a later message builds on.
+  For example, `terminal/attach` answers a relay caller with a `replayCut`
+  and no `subscription`, and the `process/outputDelta` notifications after it
+  continue that replay. The phone publishes such a notification at once
+  unless it already holds the tab, so one that overtook the reply would be
+  drawn and then wiped by the replay. A reply that opens a subscription comes
+  before that feed's notifications. A method the transport does not know is no
+  exception either. Calls, notifications (such as a view snapshot) and
+  attached calls keep their place too. A message a write gate holds (live
+  view) is never overtaken and overtakes nothing. The receiver delivers each
+  message when it completes, so a delta sent after an attached range reply is
+  delivered before the reply is whole.
+- **The phone overtakes nothing.** Every phone message keeps its place. A later
+  one may depend on an earlier one without waiting for its answer: a cancel
+  that names it, or a call the core runs on the same lane in arrival order. No
+  conforming phone message is larger than one record anyway, because the core
+  refuses an inbound frame above its `maxInboundFrameBytes` (256 KiB).
+- **Large admission (PC).** A record of an overtakable reply (a part, or the
+  whole reply when it is one record) is sealed only while the carrier queue is
+  within the bulk bound above (`BUFFER_LOW_BYTES` on the relay) and the window
+  is at most `LARGE_OUTSTANDING_BYTES` (half of it) full. The other half stays
+  free for the messages that overtake it, so one of them waits behind at most
+  about 4 MiB in flight plus one part, instead of the whole large message.
 - An RPC whose ack never came is never replayed into a new session. It fails as
   ambiguous, and the new session's resync recovers state.
+
+**Attached messages** (binary-record sessions only; `transport/attach.rs`,
+`readRemoteTransportMessage`):
+
+- **Format.** `0x04 | u8 path length | path | u32 head length | head | bytes`.
+  `path` names the field as `member.field`, a field of one of the message's
+  top-level members (`result.data`, `params.bytesB64`): 3 to 64 bytes of
+  `A-Za-z0-9_` with one dot between two non-empty names. `head` is the
+  message's JSON text with that field the empty string. `bytes` is the rest,
+  at least one byte. The message stands for its head with the standard base64
+  of the bytes in that empty string: exactly the text a session without binary
+  records carries. Example, `{"id":1,"result":{"data":"AQID"}}`:
+  `04 0b "result.data" 00 00 00 1d {"id":1,"result":{"data":""}} 01 02 03`
+  (both ends test this vector).
+- **Negotiation.** It is part of binary records (§1): both arrived in the same
+  release, so no peer speaks one without the other, and nothing new is
+  offered or declared. A session without binary records (an old phone, an old
+  PC) carries every byte field as the base64 of today, byte for byte.
+- **Which fields.** The PC lifts the bytes of the replies to
+  `transfer/readRange`, `projectFs/previewRange`, `visualize/command`
+  `paneRange` (`result.data`) and `blob/read` (`result.bytesB64`) when the
+  field holds a non-empty string of standard base64 written without escapes
+  (`attach::ByteReplies`, by the call id the reply answers); anything else goes
+  as its text. The phone attaches the first field of a top-level member that
+  holds a `Uint8Array`, which only its client's `blob/put` hands over
+  (`TransportWriter.sendValue`); any other byte field it writes as base64.
+  The core and the desktop window see none of it: the PC hands the core the
+  text an attached call stands for (`attach::splice`), and the core still
+  answers in base64.
+- **The phone.** An attached reply reaches the client with the field holding
+  the bytes as a `Uint8Array` (a view of the opened record), which the readers
+  take as they are: into the preview's or the download's buffer, a `Blob`, the
+  media element's object URL. Only the native save bridge, whose messages are
+  JSON (`native-file-save.ts`), gets them encoded, by the engine's
+  `Uint8Array.prototype.toBase64` where it has one. A reader still takes base64,
+  which a session without binary records and the desktop window give it.
+- **Bounds.** An attached message is bounded as the text it stands for: its
+  head plus the base64 length of its bytes is at most
+  `MAX_APPLICATION_MESSAGE_BYTES` (64 MiB), checked before sealing on both ends
+  and again on receipt. As a large message it is reassembled by the part rules
+  above (one at a time, the pool, the stall, the progress floor).
+- **Refused** (the session ends, as for a malformed part): a header cut short,
+  a path that is not `member.field` or is over 64 bytes, a head length past
+  the message, no bytes, a head that is not UTF-8 JSON whose member is an
+  object holding the field as the empty string (the PC also refuses a member
+  or a field named twice), or a text over the ceiling.
+- **Unchanged.** The reply still matches its call by its `id`; its other
+  fields (`version`, `offset`, `length`, `eof`, `size`, `mtimeMs`) are the
+  head's, so version checks and resume offsets work as before. The overtaking
+  rule reads the head, so a lifted reply is overtakable exactly as its text
+  would be, and a write gate holds it as it holds any message. The session's
+  `bulk-reads` line counts each reply as the bytes handed to the transport: the
+  attached message's length when its bytes were lifted, its text's otherwise.
 
 ### Signaling (control domain, relay carrier only)
 
@@ -456,6 +995,11 @@ of them, charged 8 MiB, however small they really are.
 | `chunk`        | Desktop → client | `id, frame` (base64url of one `remote-media-crypto.ts` frame, meta first) |
 | `end`, `error` | Desktop → client | `id`                                                                      |
 
+- On a session with binary records a `chunk` travels as a media record
+  (`0x03 | u8 id length | id | frame`, §3): the frame's own bytes, never
+  base64, never deflated. The page's media client hands them to the worker
+  unchanged (`receiveFrame`); `public/sw-media.js` already takes frames as
+  bytes and needs no change.
 - These semantics are unchanged: the 64 KiB segment grid, the 1 MiB and 8 MiB
   windows, the authenticated `version`, and the lease and device checks.
 - The session is the stream's own, so a request has no `sid`.
@@ -470,11 +1014,17 @@ bounds mean for existing payloads.
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ | ----------------------------------------------------- |
 | Most RPCs, state patches, transcript pages (`REMOTE_TRANSCRIPT_TAIL_BYTES` 128 KB)                                                                           | ≤ 1 MiB      | One record                                            |
 | Native file-save chunks (1 MiB raw, base64 ≈ 1.33 MiB)                                                                                                       | > 1 MiB      | 2 fragments                                           |
-| File preview, page and download reads (4 MiB raw, base64 ≈ 5.6 MB), server upload chunks (2 MiB raw)                                                         | 2–6 MB       | Fragments                                             |
+| File preview, page and download reads (4 MiB raw, base64 ≈ 5.6 MB)                                                                                           | 2–6 MB       | Fragments                                             |
 | View baselines and snapshots (measured ≤ 243 KB) and the unbounded producers (uncached view frames at `main/remote-view-sync.ts:228`, unbounded RPC results) | Up to 64 MiB | Fragments, as one relay frame carries them today      |
-| Prompt attachments phone → PC (≈ 58 MB at most)                                                                                                              | ≤ 64 MiB     | Fragments                                             |
-| Anything above 64 MiB, either way                                                                                                                            | —            | Refused before sealing, as the relay refuses it today |
+| Anything above 64 MiB from the PC                                                                                                                            | —            | Refused before sealing, as the relay refuses it today |
 | Media lane: one media-crypto frame (≤ 64 KiB + 32 B, ≈ 87 KiB as base64)                                                                                     | —            | One `chunk` record each                               |
+| Every phone message: its calls, its uploads as `blob/put` chunks of `maxBlobPutChunkBytes` (193,536 B raw), and any larger field (prompt attachments among them) as `blob/put` chunks it names by `$blobRef` (`core-direct/sized-call.ts`) | ≤ 256 KiB (`maxInboundFrameBytes`) | One record; a phone message in fragments or parts ends its session at the first one (§3) |
+
+The table is the session without binary records. With them a large message
+of the PC travels as parts, a media frame as a media record, and the byte
+reads above as attached messages: their bytes raw, in one record up to 1 MiB
+and in parts beyond. A phone's `blob/put` crosses as an attached message of
+one record (§3).
 
 Measurement behind "measured" (`~/.mixdog/data/daemon.log`, 2026-10-27): 49
 `[mixdog-remote-meter]` windows, largest per-lane mean frame ≈ 96 KiB
@@ -490,7 +1040,6 @@ refusal.
   whole today in the same way.
 - Processing lifetime: nothing bounds how long the application keeps a parsed
   message.
-- Prompt attachments are not streamed; a maximal `sendPrompt` is one message.
 - The unbounded producers above (`remote-view-sync.ts:228`, unbounded RPC
   results) should become paged or streamed results.
 - Media adapter buffering on the phone: the phone's stream acknowledges media
@@ -503,20 +1052,93 @@ refusal.
   relay pauses the producer once 1 MiB sits in its response buffer
   (`MEDIA_PAUSE_BUFFER_BYTES`). Accepted as a known bound for this release.
 
-A fragmented message holds back later application messages in its direction
-until its last fragment is sealed. That matches today's single relay frame.
-Control traffic (acks, pings, signaling) is not affected.
+Without binary records a fragmented message holds back later application
+messages in its direction until its last fragment is sealed, as a single relay
+frame does. With them, only an attached reply of the four byte-range reads
+(`attach::REPLY_FIELDS`) is overtaken by the one-record messages sent after
+it. Every other large reply of the PC keeps its place, whether or not it opens
+a subscription (§3, interleave rule). Control traffic (acks, pings, signaling)
+is not affected either way.
+
+**What a 2 MiB chunk of incompressible bytes costs**, deflate negotiated: the
+chunk as base64 inside a reply (2 796 233 B of JSON text), and a media window
+of 32 frames (2 098 176 B). Wire bytes are the carrier bytes of the sealed
+records, from `tests/it/transport_binary_records.rs` (Rust, both sides) and,
+for the phone's own deflate, from
+`renderer/remote-transport-binary-records.test.mjs`. PC milliseconds are the
+Rust `prepare` of the ignored measurement
+`deflate_settings_for_the_parts_of_a_large_message` on a dev build, whose
+dependencies are optimised. Phone milliseconds are a proxy: Node's
+`DecompressionStream` (zlib, as the browser's) on the same records, with the
+parses and base64 steps the phone runs. The phone sends no message of this
+size: its largest is one record (§3).
+
+| Path                      | Records          | Wire bytes | PC ms               | Phone ms       |
+| ------------------------- | ---------------- | ---------- | ------------------- | -------------- |
+| PC → phone (reply)        | fragments today  | 2 640 700  | 54.0 (send)         | 25.4 (receive) |
+| PC → phone (reply)        | parts            | 2 107 782  | 34.2 (send)         | 18.0 (receive) |
+| PC → phone (media window) | `chunk` messages | 2 112 700  | base64 + deflate 6  | base64 decode  |
+| PC → phone (media window) | media records    | 2 101 184  | none (sealing only) | none           |
+
+The level of the parts' deflate, measured the same way for the parts of the
+base64 reply and of a compressible JSON reply of the same size (bytes after
+deflate; deflate and inflate ms in Rust):
+
+| Setting          | Base64 reply               | Compressible JSON          |
+| ---------------- | -------------------------- | -------------------------- |
+| level 1          | 2 792 181 B, 19.0 / 5.7 ms | 866 075 B, 5.7 / 3.2 ms    |
+| level 2 (chosen) | 2 106 119 B, 31.3 / 6.0 ms | 604 231 B, 8.6 / 3.2 ms    |
+| level 3          | 2 106 119 B, 34.8 / 5.8 ms | 559 736 B, 11.5 / 3.0 ms   |
+| level 6          | 2 106 119 B, 36.6 / 6.0 ms | 442 728 B, 38.4 / 2.5 ms   |
+| Huffman only     | 2 105 805 B, 9.7 / 5.9 ms  | 1 523 284 B, 10.0 / 5.9 ms |
+
+Level 1 is zlib-rs's quick deflate (flate2's `Compression::fast()`), which
+writes only fixed-code blocks; level 2 is the cheapest that entropy-codes
+base64 and still finds the repeats of JSON. Huffman only is faster on base64
+but gives up those repeats, and a part's content is not known in advance.
+
+The byte-carrying RPCs (`transfer/readRange`, `projectFs/previewRange`,
+`visualize/command` `paneRange`, `blob/read`, `blob/put`) keep their bytes as
+base64 inside JSON in their own format, which the core and the desktop window
+speak. On a binary-record session the transport carries those bytes raw as an
+attached message (§3) instead: no base64 on the wire, no deflate, no JSON
+escaping. Measured for a 2 MiB range in a reply and in an upload, both on a
+binary-record session with deflate negotiated. The upload rows are the cost
+per byte at the reply's size; a phone's real upload is one `blob/put` chunk of
+at most 193,536 bytes, one record the PC takes whole (§3). PC: `tests/it/transport_attachments.rs`
+`what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message`
+(ignored, dev build, dependencies optimised): `prepare`, or `attach::lift` and
+`prepare_attached`, to send; unpack, reassembly and the splice to receive. The
+core's own base64 of the bytes is the same either way and is not counted.
+Phone: `renderer/remote-transport-binary-records.test.mjs` with
+`MIXDOG_TRANSPORT_MEASURE=1` (Node 22), through the real peer, AES-GCM
+included. Receive runs from the records on the relay to the page's bytes.
+Send runs from the client's frame to the records on the relay, base64 and
+the frame's text included for the base64 row. Fastest of three; a second run
+of the phone's send measured 6.2 to 6.7 ms attached.
+
+| Path                | Format         | Wire bytes | PC ms          | Phone ms              |
+| ------------------- | -------------- | ---------- | -------------- | --------------------- |
+| PC → phone (reply)  | base64 parts   | 2 107 869  | 33.9 (send)    | 30.9 (receive, bytes) |
+| PC → phone (reply)  | attached       | 2 098 716  | 3.9 (send)     | 6.7 (receive, bytes)  |
+| Phone → PC (upload) | base64 parts   | 2 107 865  | 7.0 (receive)  | 77.8 (send)           |
+| Phone → PC (upload) | attached       | 2 098 766  | 2.1 (receive)  | 2.5 (send)            |
+
+Every conversion wins on both ends and is kept. The one place the phone needs
+a string again is the native save bridge, whose messages are JSON: the base64
+reply was handed to it as it came (23.6 ms from the relay), the raw one is
+encoded for it, 7.1 ms with a native encoder (`toBase64`, Buffer in Node) and
+63.5 ms with Node's `btoa`, which is not the browser's. `base64Encode` takes
+the engine's `toBase64` (Chrome 140, Safari 18.2) and falls back to `btoa`;
+the PC's 30 ms saved per 2 MiB stands either way.
 
 ## 5. Lifecycle
 
 1. **Setup.**
    - After `e2ee-ready` and its confirmation, the relay carries all records
-     while the desktop asks its peer host for an offer.
-   - With no peer host attached, the session stays relay-only. That is a
-     supported mode, because the desktop service is a machine daemon: the
-     direct carrier needs the desktop app running (§3, "Where the carrier
-     runs"). The session retries once per negotiation window, so an app
-     that attaches later serves the next offer.
+     while the PC's coordinator opens a direct peer connection and offers it.
+     The peer connections run in the core daemon (§3, "Where the carrier
+     runs"), so the direct carrier needs no desktop app or window running.
 2. **Promotion.** All of these must hold before new sends use the direct carrier:
    - the certificate matches the signaled fingerprints;
    - both channels are `open`;
@@ -557,9 +1179,157 @@ Control traffic (acks, pings, signaling) is not affected.
    - Unacked RPCs fail as ambiguous.
 6. **Mobile suspension.**
    - When the page becomes hidden, it sends `setForeground(false)` first, then
-     `close{reason:'suspended'}` together with the relay socket.
+     `close{reason:'suspended'}`. A resumable session is then kept (item 7);
+     any other session closes its relay socket as before.
    - The desktop counts a leg as foreground only while it has authenticated
      liveness within `FOREGROUND_STALE_MS`.
+7. **Resume.** A ready transport session outlives its relay leg (background, a
+   lost network, a Wi-Fi ↔ cellular switch) when both ends declared `resume`.
+   The PC offers `resume` in the challenge with `transportWebrtc`, and the phone
+   echoes it in the hello, so the transcript covers both.
+   - **Kept.** When the leg ends, the PC parks the session
+     (`relay_detached`): the direct carrier closes, nothing is sealed or
+     written to the relay, and no timer runs. The PC assembles no phone message
+     (§3), so a kept session holds no assembly room. The PC never delivers part
+     of a message: a phone message in parts ends the session at its first part.
+     The phone's resume is then refused, its client reconnects in
+     full, and the call fails visibly (see "What a failed resume does to a
+     call" below). Unacknowledged records stay retained, and the phone parks
+     its side the same way. The client sees no close: its sends are sealed and
+     wait in the stream. A message the PC's core sends meanwhile is not sealed
+     until the session is taken up, so the records a resume replays are only
+     those in flight when the leg ended, and no media record is admitted.
+     Nothing handed over while the session is kept, or waiting when it was
+     kept, is dropped, terminal output included, even when its packing ends
+     after the resume; and nothing at all is dropped until the phone has
+     acknowledged the last record of those (`Coordinator::drops_forbidden`).
+     The phone resyncs nothing after a resume, so a message it is never sent
+     would be a hole it cannot see.
+   - **The core is never left waiting.** The bridge goes on reading the kept
+     session's core connection for the whole stay (`Bridge::set_away`), so no
+     reply, server request or event waits in the core for a phone that is
+     away, and no other client's request queued behind one waits either. What
+     it reads goes to the kept session, which holds it unsealed, and each
+     frame's place in the bridge's room is given back once the session has it.
+     Every byte a kept session holds is counted once, from the moment the
+     bridge reads it until it is acknowledged: the bridge counts it until its
+     hand-over, and the session from the hand-over on (packing, queued,
+     retained), the count passing from one to the other in one table step
+     (`PhoneSink::hand_over_counted`, `TransportSession::hand_over`). That
+     hand-over is where the budget of all kept sessions together (below) is
+     enforced, before the message waits to be packed.
+     If a frame still finds no room in the bridge, the kept session is closed
+     at once rather than leave the core waiting until the phone's return. The
+     bridge answers the core's pings by reading.
+   - **What a kept session keeps.** Its identity (credential, session id,
+     resume key, open generation), its channel's keys and every sequence and
+     control-lane high-water mark, the records retained unacknowledged, the
+     phone's records held out of order (already selectively acknowledged, so
+     the phone no longer has them), every message the bridge took from the core
+     for it, and its core connection with that connection's subscriptions. The
+     phone neither re-initializes nor re-subscribes after a resume
+     (`relay-session.ts` `resumeFrame`, `phone-boot.ts` `resumed`): its request
+     ids, subscription ids and feed positions are that one connection's, and a
+     missing message is a feed gap, which its client answers by dropping the
+     link. None of these can go while the session stays resumable.
+   - **Its core connection.** A session is kept, and taken up, only while its
+     core connection counts as live (`Bridge::core_live`, asked in the table
+     step that keeps or takes it up): the dial to the core succeeded, the
+     connection's end was not seen, and would be. A kept session whose
+     connection stops counting is closed at that moment and what it holds is
+     released (`PhoneSink::core_not_live`, on every change: the connection's
+     end, a new target core, a hold described above or below). Before the dial
+     completes there is no connection: a leg that ends then closes the session,
+     and a resume then is refused. The in-process connection says it began to
+     end apart from what it still holds (`Upstream::end_signal`, the connection
+     writer's close), so its end is seen at once. A WebSocket to a server core
+     has no such signal: its close comes behind the replies the bridge has not
+     read, and a write that succeeds proves nothing. So the moment the bridge
+     holds a reply it has no room for on such a socket, the connection stops
+     counting: a kept session is closed then, one still on its leg is not kept
+     when the leg ends, and a resume is refused. Nothing more is read or
+     buffered to find out.
+   - **What this means for a kept session, whatever the core.** It survives
+     the phone's absence while what the core sends for the phone fits what kept
+     sessions may hold together, and while the frames the bridge handed over
+     before the leg ended, which keep their place in its room until the stream
+     takes them, leave room for the next. Once either fails, as a long download
+     soon does, the session is closed (past the budget, oldest first): the
+     phone reconnects in full on its return, calls in flight are settled as
+     below, and the download starts again. The same happens if the phone
+     leaves or returns while its core connection is still being dialed.
+   - **What a failed resume does to a call.** A call in flight when the
+     session ends fails as `connectionLost`, unless it is a mutation with an
+     `opId`. Such a call waits for the reconnect, which asks the core
+     `op/status` for its scope (`client.ts` `reconcileScope`, `settle`), and
+     settles by the answer. `applied`: it resolves with the stored result,
+     so it is not sent again. `rejected`: it fails with the stored error.
+     `inProgress`: it is sent again with the same `opId` and attaches to the
+     running execution. `notApplied`: it fails as `opNotApplied`, the one
+     answer after which repeating it is safe. Any other answer, or an
+     `op/status` that fails other than by the connection ending, fails it as
+     `opOutcomeUnknown`.
+   - **Taken up.** The phone dials a new leg at once, or at its wake. On the
+     leg's fresh challenge it sends, in clear,
+     `e2ee-resume{challenge, session, proof}`, where `proof` is
+     `HMAC(resumeKey, "mixdog-relay-e2ee-v1\0resume\0client\0<session>\0<challenge>")`.
+     The PC answers `e2ee-resumed` with the `server` proof over the same
+     words, and the phone checks it before anything of the session goes on
+     that leg. The PC takes the session up only in the step that queues that
+     answer on the leg, ahead of every record the session writes there: room
+     for it is taken in the leg's queue before the proof is weighed, so a
+     resume is either answered or not taken up (the session stays kept). The
+     session is its kept open's, and that open leaves the background it was
+     kept in. Then both ends attach the relay as a carrier change: resume
+     ack at once, and unacknowledged records go again from it (or one PTO).
+     Each message, in both directions, is delivered once and in order. The
+     client never re-initializes or re-subscribes, so only what changed during
+     the gap is sent. The direct path is negotiated again in the background.
+   - **Keys and sequences.** No key is derived, used again or restarted. The
+     record sequences and the control lanes' high-water marks go on from where
+     they were, so no nonce repeats. The resume key only makes the two proofs.
+   - **Refused.** The PC answers `e2ee-resume-refused` when it keeps nothing
+     for this proof. That covers another credential, a proof over another
+     leg's challenge or session, a second try on one leg, an unpaired or
+     revoked device, a session past its window, and one whose core connection
+     does not count as live. The leg's challenge then takes a full hello:
+     today's reconnect. A forged `e2ee-resumed` ends the session on the phone,
+     and the unproven leg is closed.
+   - **Bound: 10 minutes** (`RESUME_WINDOW`, `access/runtime.rs`), and only
+     the newest kept session of a credential: the others are closed in the
+     table step that keeps it, so a resume of one comes wholly before (it is on
+     its new leg, and stays) or finds it gone. That bounds what a kept session
+     holds on the PC: its stream state, at most the retained window of
+     unacknowledged records and what the bridge took from the core for it. All
+     kept sessions together hold at most `PARKED_BYTES` (32 MiB, four replay
+     windows, `clients/table.rs`): the step that keeps a session, and each
+     frame's hand-over to a kept session, close the sessions kept longest ago
+     that hold anything until the rest fit, counting that frame once;
+     one that holds nothing is not closed for it. The phone keeps no socket and
+     no radio for it. Its five-second keepalive interval keeps firing but does
+     nothing while the session is kept (`relay-session.ts` `keepaliveTick`),
+     and is cleared only
+     when the session ends (`stopTimers`). A backgrounded mobile app is
+     frozen within seconds to minutes and its sockets are reclaimed, so a
+     longer window would mostly hold sessions no phone returns to. Past the
+     window the PC closes the session, and a proof that arrives after it is
+     refused even before that close has run. The phone's resume is refused and
+     it reconnects in full from its feed positions.
+   - **Slots.** At most 64 opens on a relay leg, pending or established
+     (`MAX_CLIENTS`, `clients/table.rs`); a further open is closed with
+     `remote client limit reached`. A kept session has no leg and does not
+     count: a returning phone arrives on a new leg, and a slot taken by kept
+     sessions would refuse it the challenge it proves itself on. Kept sessions
+     have their own bound, 64 (`MAX_PARKED`): the step that keeps one past it
+     closes the one kept longest ago. A live leg is never refused for a kept
+     session, and a new leg gets only a challenge until it proves a session
+     or completes a full hello. The table holds at most 128 opens.
+   - An unpair ends a kept session at once, and so does a full handshake of the
+     same credential (the phone gave it up), chosen and closed in one table
+     step as above.
+   - **Mixed versions.** An older PC never offers `resume`. An older phone
+     never declares it, and the PC closes its session at the leg's end. Either
+     way the pair reconnects exactly as before.
 
 **Fallback order:** direct → TURN (reported as `turn`/relayed) → relay carrier.
 
@@ -576,12 +1346,12 @@ Control traffic (acks, pings, signaling) is not affected.
    prompt is added: the transport adds no authority (same E2EE session, the
    relay stays the fallback).
 3. **PC.** The direct transport is the **default**, with no option or switch.
-   The desktop service always builds the peer service, the challenge carries
-   `transportWebrtc: 1` (with binary frames), and the desktop app always
-   attaches its hidden peer window (opened on the first session). Direct comes
-   first; if no direct path can be established, or it fails later, the session
-   stays on or returns to the relay (§4), as it does today. A
-   `developer.directPhoneConnection` value left in an older config is ignored.
+   The core daemon always runs the peer connections itself (§3, "Where the
+   carrier runs"; no app window takes part), and the challenge carries
+   `transportWebrtc: 1` (with binary frames). Direct comes first; if no direct
+   path can be established, or it fails later, the session stays on or returns
+   to the relay (§4), as it does today. A `developer.directPhoneConnection`
+   value left in an older config is ignored.
 
 Mixed pairs stay legacy: an old PC never offers, so a new phone never opts in;
 a new PC serves an older phone a legacy session (§1).
@@ -608,9 +1378,7 @@ Log lines (prefix `[mixdog-remote-transport]`):
   diagnostics file, so these lines also reach the app as the
   `remote-transport-log` desktop event and are written to
   `%APPDATA%\mixdog-desktop\logs\desktop-diagnostics.jsonl` as
-  `{"event":"remote-transport-pc","line":"…"}`. The hidden peer window's own
-  events are `remote-transport-peer-*` in the same file; a failed attach is
-  `remote-transport-attach-failed`.
+  `{"event":"remote-transport-pc","line":"…"}`.
 - **Phone** (its browser console, `chrome://inspect` / Safari Web Inspector) —
   `session=<8> offered=1 opt-in=0|1 negotiated=0|1`, the same `path=` lines,
   `carrying path=…` and `ended tx= rx= direct-tx= direct-rx=`.
@@ -752,7 +1520,8 @@ drop the `REMOTE_TRANSPORT_` prefix (`apps/desktop/src/shared/remote-transport.t
 | `BUFFER_HIGH_BYTES`                                        | 8 MiB                                                                                                                              | (b) per-leg queue `relay-transport.mjs:198-199`                                                                                                                                                                                                           | Stop writing; pause readers                                                                                              |
 | `MAX_APPLICATION_MESSAGE_BYTES`                            | 64 MiB                                                                                                                             | (b) `MAX_FRAME_BYTES` `relay-transport.mjs:13` (`RELAY_DEFAULT_MAX_FRAME_BYTES`, `shared/remote-payload-limit.ts:140`)                                                                                                                                    | Message cap, both directions                                                                                             |
 | `FRAGMENT_BYTES` / `MAX_FRAGMENTS`                         | 786 348 / 86                                                                                                                       | derived: largest multiple of 3 whose base64url plus the largest envelope fits one record                                                                                                                                                                  | Fragmentation                                                                                                            |
-| `ASSEMBLY_POOL_BYTES`                                      | 72 MiB                                                                                                                             | (b) 64 MiB frame `relay-transport.mjs:13` + 8 MiB queue `:198-199`                                                                                                                                                                                        | Process-wide large-message assembly                                                                                      |
+| `PART_BYTES` / `MAX_PARTS` / `LARGE_OUTSTANDING_BYTES`     | 262 144 / 256 / 4 MiB                                                                                                              | Mixdog choice: a part small enough that an overtaking message waits for at most one part's seal; half the window kept free for the messages that overtake                                                                                                 | Binary records (§3)                                                                                                      |
+| `ASSEMBLY_POOL_BYTES`                                      | 72 MiB                                                                                                                             | (b) 64 MiB frame `relay-transport.mjs:13` + 8 MiB queue `:198-199`                                                                                                                                                                                        | Large-message assembly of the PC's replies; the PC takes none of a phone's (`AssemblyPool::for_phones`)                  |
 | `ASSEMBLY_IDLE_MS` / `RECORD_EXPIRY_MS`                    | 60 s / 60 s                                                                                                                        | (b) `INGRESS_WAIT_TIMEOUT_MS` `relay-transport.mjs:249`                                                                                                                                                                                                   | Stalled large message; no ack progress ends the session                                                                  |
 | `INITIAL_RTT_MS`                                           | 333 ms                                                                                                                             | (a) RFC 9002 §6.2.2 kInitialRtt                                                                                                                                                                                                                           | RTT before a sample                                                                                                      |
 | `GRANULARITY_MS`                                           | 1 ms                                                                                                                               | (a) RFC 9002 §6.1.2 kGranularity                                                                                                                                                                                                                          | Loss delay, PTO                                                                                                          |

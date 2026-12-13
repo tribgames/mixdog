@@ -5,7 +5,7 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
-Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo cuando se agota su cuota, incorpora los modelos de los agentes ACP a Gestión de modelos y añade enlaces de sesión y ajustes de limpieza automática. También corrige que la sesión en pantalla cambiara por sí sola y que la generación de imágenes nunca terminara.
+Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo cuando se agota su cuota, incorpora los modelos de los agentes ACP a Gestión de modelos y añade enlaces de sesión y ajustes de limpieza automática. También permite reanudar la reproducción y las descargas en el teléfono tras un corte de conexión, da más fluidez a las respuestas en streaming y corrige que la sesión en pantalla cambiara por sí sola y que la generación de imágenes nunca terminara.
 
 ### Nuevas funciones
 
@@ -35,7 +35,7 @@ Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo
 - Se ajustaron Visualize, Browser Use y Computer Use para que se inicien en el primer uso en lugar de al arrancar, y los procesos inactivos de agentes ACP para que se cierren tras diez minutos.
 - Se cambiaron las sesiones y los agentes nuevos para que empiecen en el primer modelo utilizable de la ruta configurada mientras el modelo principal ha alcanzado su cuota.
 - Se cambió el encabezado del panel lateral a una sola línea, se separaron la lista de cambios y los diffs por archivo en paneles distintos, y se añadió una confirmación antes de abrir un archivo en un programa externo.
-- Se cambiaron los agentes para que editen según el rango de líneas de la vista que leyeron, y se unificó el formato de números de línea de `read`, `grep` y similares. Un archivo sin cambios desde que se leyó se edita sin más comprobaciones, y una edición rechazada muestra las líneas en cuestión para que no haya que volver a leerlas.
+- Se cambiaron los agentes para que editen según el rango de líneas de la vista que leyeron, y se unificó el formato de números de línea de `read`, `grep` y similares. Un archivo sin cambios desde que se leyó se edita sin más comprobaciones, y una edición rechazada muestra las líneas en cuestión para que no haya que volver a leerlas. También se aceptan los números de línea que muestra `grep` o un resultado anterior de `edit`. Si el archivo ha cambiado, las líneas que siguen iguales se editan sin volver a leerlo.
 - Se cambió la solicitud de resumen de una compactación para que se registre como uso aparte del chat.
 - Se cambiaron los agentes para que reciban Core Memory, y se acortaron las frases repetidas en las reglas y descripciones de herramientas que se envían con cada solicitud.
 - Se ajustó la línea bajo una respuesta: su hora de finalización toma el tamaño de la hora de los mensajes enviados, y la frase de finalización conserva su propio tamaño.
@@ -45,6 +45,13 @@ Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo
 - Se cambiaron los tiempos transcurridos y restantes a un mismo formato en todas partes (1m 05s, o 1:05 en espacios estrechos), incluidos los restablecimientos de uso y las esperas de reintento, con las unidades en tu idioma.
 - Se cambió una sesión a la que cambias para que aparezca en cuanto sus filas llenan la vista. Hasta entonces se mantiene la conversación que estabas leyendo, y la capa de carga solo aparece tras una breve espera.
 - Se cambiaron las lecturas de archivos, búsquedas, `git` y web de los agentes para que devuelvan más por llamada, de modo que los resultados se corten con menos frecuencia.
+- Se cambió la presentación de las respuestas en streaming para que los caracteres aparezcan uno a uno, a ritmo constante y con un efecto de fundido de principio a fin. El texto completo se muestra como máximo un cuarto de segundo después de terminar la respuesta. Si sigues la conversación, la vista baja suavemente hasta el texto nuevo en lugar de dar saltos, y la respuesta ya no se encoge y vuelve a crecer durante el streaming.
+- Se agilizaron las transferencias entre el teléfono y el PC: las descargas usan lectura anticipada, los adjuntos se envían sin codificación adicional y las transferencias grandes ya no retrasan los demás mensajes.
+- Se cambió la conexión del teléfono para que se reanude donde se quedó tras un corte breve o cuando la app vuelve a primer plano, sin recargar la conversación.
+- Se cambiaron las descargas al teléfono para que, si se corta la conexión, se reanuden donde se quedaron en cuanto se restablezca, en lugar de fallar. Si hay que descargar un archivo antes de mostrar la vista previa, esta muestra el progreso y un botón Cancelar.
+- Se cambió la reproducción de vídeo y audio en el teléfono (Studio, medios generados en la conversación, vistas previas de archivos y Visualize) para que se reanude en el mismo punto al recuperar la conexión o volver a la app desde segundo plano, incluso tras más de una hora de reproducción.
+- Se cambiaron los agentes para que lean archivos y busquen en ellos con sus propias herramientas en lugar de usar comandos como `cat`, `grep` o `Get-Content` en la shell.
+- Se cambió la importación de imágenes para que admita archivos PNG animados de gran tamaño y rechace los JPEG progresivos tan grandes que leerlos consumiría demasiada memoria.
 
 ### Correcciones de errores
 
@@ -80,6 +87,14 @@ Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo
 - Se corrigió que la línea bajo una respuesta se moviera al enviar el siguiente mensaje.
 - Se corrigió que las llamadas a herramientas fallaran, o se mostraran como fallidas aunque hubieran funcionado: `git diff --no-index` con archivos que difieren, guardar una lista de tareas mientras el índice estaba ocupado y `edit` al crear un archivo nuevo.
 - Se corrigió que `code_graph` fallara en proyectos donde se siguen añadiendo archivos como capturas de pantalla.
+- Se corrigió que Visualize fallara o se quedara en blanco en el teléfono tras un corte de conexión. Ahora vuelve a cargarse en cuanto se restablece la conexión, ofrece la opción Reintentar si falla y reproduce el vídeo y el audio en streaming sin descargarlos antes por completo.
+- Se corrigió que en el teléfono la hora bajo tu mensaje enviado se superpusiera a los botones Copiar y Deshacer. Ahora los botones son más grandes para que sea más fácil tocarlos y la hora aparece a su lado (#552).
+- Se corrigió que un bot se negara a pasar una tarea que escribiste durante su turno al bot cuyo mensaje había iniciado ese turno, al interpretar por error que le estaba devolviendo la tarea (#553).
+- Se corrigió que el uso de Antigravity mostrara la cuota de otra cuenta y que se siguieran omitiendo sus modelos por falta de cuota después de iniciar sesión con otra cuenta fuera de Mixdog. Ahora se consulta el uso de la cuenta con la que se ejecuta el agente y cada modelo vuelve a ofrecerse en cuanto los datos de uso indican que hay cuota disponible.
+- Se corrigió que la conexión del teléfono se bloqueara al enviar muchos datos a la vez.
+- Se corrigió que la línea de cierre de un trabajo terminado apareciera tras una recuperación fallida pese a no haberse guardado, y que siguiera visible después de que Deshacer eliminara los turnos a los que correspondía.
+- Se corrigió que en el teléfono la lista de tableros de Studio recortara las filas por los lados y desplazara el número de elementos.
+- Se corrigió que las imágenes GIF y WebP de más de medio megabyte adjuntas desde el teléfono no mostraran miniatura. Si una imagen es demasiado grande para leerla de forma segura, sigue sin mostrarse la miniatura.
 
 ### Otros
 

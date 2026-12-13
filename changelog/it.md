@@ -4,7 +4,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
-Questa versione fa proseguire il turno di un agente ACP sul modello di fallback quando la sua quota si esaurisce, porta i modelli degli agenti ACP in Gestione modelli e aggiunge i link di sessione e le impostazioni di pulizia automatica. Risolve inoltre il cambio spontaneo della sessione visualizzata e la generazione di immagini che non terminava mai.
+Questa versione fa proseguire il turno di un agente ACP sul modello di fallback quando la sua quota si esaurisce, porta i modelli degli agenti ACP in Gestione modelli e aggiunge i link di sessione e le impostazioni di pulizia automatica. Sul telefono, la riproduzione e i download riprendono dopo un'interruzione della connessione. La versione rende inoltre più fluida la visualizzazione delle risposte in streaming e risolve il cambio spontaneo della sessione visualizzata e la generazione di immagini che non terminava mai.
 
 ### Nuove funzionalità
 
@@ -34,7 +34,7 @@ Questa versione fa proseguire il turno di un agente ACP sul modello di fallback 
 - Regolati Visualize, Browser Use e Computer Use affinché si avviino al primo utilizzo invece che all'avvio dell'app, e i processi inattivi degli agenti ACP affinché si chiudano dopo dieci minuti.
 - Modificate le nuove sessioni e i nuovi agenti affinché partano dal primo modello utilizzabile del percorso configurato mentre il modello principale ha raggiunto la quota.
 - Modificata l'intestazione del pannello laterale affinché stia su una riga, separati l'elenco delle modifiche e i diff per file in pannelli distinti, e aggiunta una richiesta di conferma prima di aprire un file in un programma esterno.
-- Modificati gli agenti affinché modifichino in base all'intervallo di righe della vista letta, e unificato il formato dei numeri di riga di `read`, `grep` e simili. Un file invariato dalla lettura viene modificato senza ulteriori verifiche, e una modifica rifiutata mostra le righe interessate così che non debbano essere rilette.
+- Modificati gli agenti affinché modifichino in base all'intervallo di righe della vista letta, e unificato il formato dei numeri di riga di `read`, `grep` e simili. Un file invariato dalla lettura viene modificato senza ulteriori verifiche, e una modifica rifiutata mostra le righe interessate così che non debbano essere rilette. Ora sono accettati anche i numeri di riga mostrati da `grep` o da un risultato precedente di `edit`. Se il file è cambiato, le righe rimaste invariate si possono modificare senza rileggerlo.
 - Modificata la richiesta di riepilogo di una compattazione affinché venga registrata come utilizzo separato dalla chat.
 - Modificati gli agenti affinché ricevano la Core Memory, e accorciate le frasi ripetute nelle regole e nelle descrizioni degli strumenti inviate a ogni richiesta.
 - Regolata la riga sotto una risposta: l'orario di fine assume la dimensione dell'orario dei messaggi inviati, e la frase di completamento mantiene la propria dimensione.
@@ -44,6 +44,13 @@ Questa versione fa proseguire il turno di un agente ACP sul modello di fallback 
 - Modificati i tempi trascorsi e rimanenti affinché usino ovunque un unico formato (1m 05s, oppure 1:05 negli spazi stretti), inclusi i ripristini dell'utilizzo e le attese prima di un nuovo tentativo, con le unità nella tua lingua.
 - Modificata una sessione verso cui passi affinché compaia quando le sue righe riempiono la vista. Fino ad allora resta la conversazione che stavi leggendo, e una copertura di caricamento appare solo dopo una breve attesa.
 - Modificate le letture di file, le ricerche, `git` e le letture web degli agenti affinché restituiscano di più per chiamata, così i risultati vengono troncati meno spesso.
+- Modificata la visualizzazione delle risposte in streaming affinché i caratteri compaiano uno alla volta a ritmo costante, con un effetto di dissolvenza dall'inizio alla fine. Il testo completo è visibile entro un quarto di secondo dalla fine della risposta. Quando segui la conversazione, la vista scorre dolcemente verso il nuovo testo invece di procedere a scatti, e la risposta non si restringe più per poi riallargarsi.
+- Velocizzati i trasferimenti tra telefono e PC: i download usano la lettura anticipata, gli allegati vengono inviati senza ulteriori codifiche e i trasferimenti di grandi dimensioni non rallentano più gli altri messaggi.
+- Modificata la connessione del telefono affinché riprenda da dove si era interrotta dopo una breve disconnessione o quando l'app torna in primo piano, senza ricaricare la conversazione.
+- Modificati i download sul telefono affinché, se cade la connessione, riprendano dal punto in cui si erano interrotti non appena la connessione viene ristabilita, invece di fallire. Se occorre scaricare un file prima di mostrarne l'anteprima, questa mostra lo stato di avanzamento e il pulsante Annulla.
+- Modificata la riproduzione di video e audio sul telefono (Studio, media generati nella conversazione, anteprime dei file e Visualize) affinché riprenda dallo stesso punto dopo la riconnessione o il ritorno dell'app in primo piano, anche dopo più di un'ora di riproduzione.
+- Modificati gli agenti affinché usino i propri strumenti per leggere i file e cercare al loro interno anziché eseguire nella shell comandi come `cat`, `grep` o `Get-Content`.
+- Modificata l'importazione delle immagini affinché accetti PNG animati di grandi dimensioni e rifiuti i JPEG progressivi così grandi da richiedere troppa memoria per la lettura.
 
 ### Correzioni di bug
 
@@ -79,6 +86,14 @@ Questa versione fa proseguire il turno di un agente ACP sul modello di fallback 
 - Risolto il problema per cui la riga sotto una risposta si spostava quando inviavi il messaggio successivo.
 - Risolto il problema per cui alcune chiamate agli strumenti fallivano, o risultavano non riuscite pur avendo funzionato: `git diff --no-index` su file diversi, il salvataggio di una lista di cose da fare mentre l'indice era occupato e `edit` durante la creazione di un nuovo file.
 - Risolto il problema per cui `code_graph` falliva nei progetti in cui vengono aggiunti continuamente file come gli screenshot.
+- Risolto il problema per cui sul telefono Visualize dava errore o rimaneva vuoto dopo un'interruzione della connessione. Ora si ricarica appena la connessione viene ristabilita, propone Riprova in caso di errore e riproduce video e audio in streaming senza prima scaricarli per intero.
+- Risolto il problema per cui sul telefono l'orario sotto il messaggio che avevi inviato si sovrapponeva ai pulsanti Copia e Annulla. Ora i pulsanti sono più grandi e facili da toccare e l'orario compare accanto (#552).
+- Risolto il problema per cui un bot si rifiutava di passare un incarico che avevi digitato durante il suo turno al bot il cui messaggio aveva avviato quel turno, come se gli stesse restituendo l'incarico (#553).
+- Risolto il problema per cui i dati di utilizzo di Antigravity mostravano la quota di un altro account e i suoi modelli continuavano a essere saltati per quota esaurita anche dopo l'accesso con un altro account al di fuori di Mixdog. Ora i dati di utilizzo vengono letti dall'account con cui viene eseguito l'agente e un modello viene riproposto non appena i dati indicano che la quota è di nuovo disponibile.
+- Risolto il problema per cui la connessione del telefono si bloccava durante l'invio di molti dati contemporaneamente.
+- Risolto il problema per cui la riga di fine lavoro compariva dopo un tentativo di recupero non riuscito anche se non era stata salvata, e rimaneva visibile dopo che Annulla aveva rimosso i turni a cui si riferiva.
+- Risolto il problema per cui sul telefono l'elenco delle bacheche di Studio tagliava le righe di lato e disallineava il conteggio degli elementi.
+- Risolto il problema per cui le immagini GIF e WebP di oltre mezzo megabyte allegate dal telefono non mostravano la miniatura. Le immagini troppo grandi per essere lette in sicurezza continuano a non avere una miniatura.
 
 ### Altro
 

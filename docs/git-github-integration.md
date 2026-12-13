@@ -3,7 +3,8 @@
 Git installation and GitHub CLI installation/sign-in live in
 **Extensions → Plugin → Git & GitHub**. The existing `git` feature id, install
 marker, enabled flag, and CLI credentials are preserved. Disabling the feature
-does not uninstall Git or sign out.
+does not uninstall Git or sign out. For agents it closes only the `worktree`
+tool; `git` and `gh` run in the shell are not gated by it.
 
 Source Control commits require a manually entered summary and accept an optional
 description. There are no commit-message presets, format checks, autocomplete,
@@ -15,13 +16,24 @@ The repository selector accepts `owner/name`; Enterprise requests can specify a
 DNS hostname. Clone requires an absolute new destination under an existing
 parent. Review submissions carry the PR head commit id.
 
-The `github` agent tool and desktop IPC use the same allowlisted command builder
-and CLI process runner in `native/core/crates/mixdog-tools/src/github`. No arbitrary `gh` command, raw
+Desktop IPC uses the allowlisted command builder and CLI process runner in
+`native/core/crates/mixdog-scm/src/gh`. No arbitrary `gh` command, raw
 API endpoint, token, shell script, or local request-body filename is accepted.
 The CLI owns credentials. API bodies are JSON on stdin. CLI and API errors are
 visible, responses are bounded, and uncertain writes are not automatically
 replayed. Mutations are serialized per host/repository within the executor.
 Local checkout/clone also use the Git repository write lock.
+
+Agents run `git` and the machine's `gh` through the `shell` tool. Git there
+never waits for a person: no pager, no editor, no terminal credential prompt,
+and no Git Credential Manager window. The shell refuses three kinds of git
+command: managed worktree changes (`git worktree add`, `remove`, `move`,
+`prune`, `lock`, `unlock`, `repair`; `git worktree list` runs), `git config`
+writes with `--global`, `--system`, or `--file`, and manual pages or GUIs
+(`git help <command>`, `git <command> --help`, `git gui`, `gitk`, `git difftool`,
+`git mergetool`). Mixdog-managed worktrees go through the deferred `worktree` tool.
+`GH_TOKEN` and `GITHUB_TOKEN` are removed from the shell environment, so `gh`
+uses its own sign-in (`gh auth login`, or the plugin details).
 
 ## Supported operations
 
@@ -35,9 +47,16 @@ Local checkout/clone also use the Git repository write lock.
 - Notifications: list and mark individual threads read.
 
 Actions dispatches and published releases can trigger deployment. The UI warns
-and confirms before submitting them; the agent tool requires explicit user
-approval for writes. Repository creation requires an explicit visibility choice.
+and confirms before submitting them. Repository creation requires an explicit
+visibility choice.
 Release creation in the UI defaults to a draft.
+
+Where a bot acts or a schedule, webhook, or room run owns the session, a `gh`
+issue or pull-request comment, a review, and a merge or deletion run from the
+shell are outbound actions. A bot in a conversation or a room run is asked
+before each. A schedule or webhook run comments and reviews within the bot's
+permissions without asking, and never merges or deletes. In an interactive
+coding session a `gh` command is judged as any other shell command.
 
 GitHub permissions still apply: issues/PR writes need repository access,
 workflow dispatch needs Actions permission, and notifications require the
@@ -112,7 +131,10 @@ was copied into Mixdog.
 Runtime contracts and agent integration:
 
 ```powershell
-cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools github
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-scm gh::
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools exec::guard::tests
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools policy::pipeline::tests
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools git::
 ```
 
 Desktop integration (from `apps/desktop`):

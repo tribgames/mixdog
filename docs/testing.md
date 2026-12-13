@@ -59,6 +59,13 @@ the lane discovers (one shard per 250 files, at most three; one today).
   unfiltered report in a unique temporary directory.
 - The runner supplies a temporary `MIXDOG_TEST_OOXML_CACHE_DIR` for the pinned
   Office schema validator; downloads are lazy and serialized across processes.
+- The desktop tests that bundle the renderer call `build` from
+  `apps/desktop/src/renderer/test-support/cached-build.mjs`, not esbuild's: one
+  entry per build's options in `MIXDOG_TEST_BUNDLE_CACHE_DIR` (the runner gives
+  each run a temporary one; without it every call is a plain esbuild build),
+  served only while every file the metafile lists,
+  every plugin-loaded module and the package/tsconfig files beside them are
+  byte-identical; processes asking for one entry at once build it once.
 
 ## Local gate
 

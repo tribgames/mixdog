@@ -4,7 +4,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
-Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando a cota dele se esgota, traz os modelos dos agentes ACP para o Gerenciamento de modelos e adiciona links de sessão e configurações de limpeza automática. Também corrige a sessão em exibição que mudava sozinha e a geração de imagens que nunca terminava.
+Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando a cota dele se esgota, traz os modelos dos agentes ACP para o Gerenciamento de modelos e adiciona links de sessão e configurações de limpeza automática. Também retoma a reprodução e os downloads no celular após uma queda de conexão, deixa a exibição das respostas em streaming mais fluida e corrige a sessão em exibição que mudava sozinha e a geração de imagens que nunca terminava.
 
 ### Novos recursos
 
@@ -34,7 +34,7 @@ Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando
 - Ajustados o Visualize, o Browser Use e o Computer Use para iniciarem no primeiro uso em vez de na inicialização, e os processos ociosos de agentes ACP para serem encerrados após dez minutos.
 - Alteradas as novas sessões e os novos agentes para começarem no primeiro modelo utilizável da rota configurada enquanto o modelo principal estiver no limite da cota.
 - Alterado o cabeçalho do painel lateral para uma única linha, separados a lista de alterações e os diffs por arquivo em painéis distintos, e adicionada uma confirmação antes de abrir um arquivo em um programa externo.
-- Alterados os agentes para editarem pelo intervalo de linhas da visualização que leram, e unificado o formato de números de linha de `read`, `grep` e similares. Um arquivo sem alterações desde a leitura é editado sem nova verificação, e uma edição recusada mostra as linhas em questão para que não precisem ser lidas novamente.
+- Alterados os agentes para editarem pelo intervalo de linhas da visualização que leram, e unificado o formato de números de linha de `read`, `grep` e similares. Um arquivo sem alterações desde a leitura é editado sem nova verificação, e uma edição recusada mostra as linhas em questão para que não precisem ser lidas novamente. Também são aceitos os números de linha exibidos pelo `grep` ou em um resultado anterior do `edit`. Se o arquivo mudou, as linhas que continuam iguais podem ser editadas sem reler o arquivo.
 - Alterada a solicitação de resumo de uma compactação para ser registrada como uso separado do chat.
 - Alterados os agentes para receberem a Core Memory, e encurtadas as frases repetidas nas regras e descrições de ferramentas enviadas a cada solicitação.
 - Ajustada a linha abaixo de uma resposta: o horário de término assume o tamanho do horário das mensagens enviadas, e a frase de conclusão mantém o próprio tamanho.
@@ -44,6 +44,13 @@ Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando
 - Alterados os tempos decorridos e restantes para um único formato em todos os lugares (1m 05s, ou 1:05 em espaços estreitos), incluindo redefinições de uso e esperas de nova tentativa, com unidades no seu idioma.
 - Alterada uma sessão para a qual você muda para aparecer quando as linhas dela preenchem a visualização. Até lá, a conversa que você estava lendo permanece, e uma cobertura de carregamento só aparece após uma breve espera.
 - Alteradas as leituras de arquivos, pesquisas, `git` e web dos agentes para retornarem mais por chamada, de modo que os resultados sejam cortados com menos frequência.
+- Alterada a exibição das respostas em streaming para que os caracteres surjam aos poucos, um a um, em ritmo constante e com efeito de fade-in do início ao fim. O texto completo aparece em até um quarto de segundo após o fim da resposta. Quando você acompanha a conversa, a tela rola suavemente até o novo texto em vez de dar saltos, e a resposta não encolhe mais para depois crescer de novo.
+- Aceleradas as transferências entre o celular e o PC: os downloads usam leitura antecipada, os anexos são enviados sem codificação adicional e uma transferência grande não atrasa mais as outras mensagens.
+- Alterada a conexão do celular para ser retomada de onde parou após uma queda breve ou quando o app volta do segundo plano, sem recarregar a conversa.
+- Alterados os downloads no celular para que, se a conexão cair, continuem de onde pararam assim que ela voltar, em vez de falharem. Quando é preciso baixar um arquivo antes de exibir a prévia, ela mostra o progresso do download e o botão Cancelar.
+- Alterada a reprodução de vídeo e áudio no celular (Studio, mídia gerada na conversa, prévias de arquivos e Visualize) para continuar do mesmo ponto após a reconexão ou a volta do app do segundo plano, mesmo após mais de uma hora de reprodução.
+- Alterados os agentes para lerem arquivos e pesquisarem neles com as próprias ferramentas em vez de executarem comandos como `cat`, `grep` ou `Get-Content` no shell.
+- Alterada a importação de imagens para aceitar PNGs animados grandes e recusar JPEGs progressivos tão grandes que a leitura consumiria memória demais.
 
 ### Correções de bugs
 
@@ -79,6 +86,14 @@ Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando
 - Corrigido o problema em que a linha abaixo de uma resposta se movia quando você enviava a mensagem seguinte.
 - Corrigido o problema em que chamadas de ferramentas falhavam, ou apareciam como falhas mesmo tendo funcionado: `git diff --no-index` em arquivos diferentes, salvar uma lista de tarefas enquanto o índice estava ocupado e `edit` criando um novo arquivo.
 - Corrigido o problema em que `code_graph` falhava em projetos nos quais arquivos como capturas de tela são adicionados continuamente.
+- Corrigido o problema em que o Visualize no celular falhava ou ficava em branco após uma queda de conexão. Agora ele recarrega assim que a conexão volta, oferece a opção Tentar novamente em caso de falha e reproduz vídeo e áudio em streaming sem precisar baixá-los por inteiro antes.
+- Corrigido o problema em que, no celular, o horário abaixo da mensagem que você enviou se sobrepunha aos botões Copiar e Desfazer. Agora os botões são maiores para facilitar o toque e o horário fica ao lado deles (#552).
+- Corrigido o problema em que um bot se recusava a repassar uma tarefa que você digitou durante o turno dele ao bot cuja mensagem iniciou o turno, como se estivesse devolvendo a tarefa (#553).
+- Corrigido o problema em que os dados de uso do Antigravity mostravam a cota de outra conta e os modelos dele continuavam sendo ignorados por falta de cota depois que você entrava com outra conta fora do Mixdog. Agora os dados de uso vêm da conta em que o agente roda, e o modelo volta a ser oferecido assim que esses dados indicam que há cota disponível.
+- Corrigido o problema em que a conexão do celular travava ao enviar muitos dados de uma só vez.
+- Corrigido o problema em que a linha de conclusão de um trabalho aparecia após uma falha na recuperação mesmo sem ter sido salva, e continuava visível depois que Desfazer removia os turnos a que ela se referia.
+- Corrigido o problema em que, no celular, a lista de quadros do Studio cortava as linhas nas laterais e deslocava a contagem de itens.
+- Corrigido o problema em que imagens GIF e WebP com mais de meio megabyte anexadas pelo celular não exibiam miniatura. Imagens grandes demais para serem lidas com segurança continuam sem miniatura.
 
 ### Outros
 
