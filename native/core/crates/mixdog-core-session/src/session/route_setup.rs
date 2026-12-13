@@ -18,6 +18,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::SessionDirectory;
+use super::agent_registry::rows::truthy;
 use mixdog_core_agents::setup::LiveRoute;
 use mixdog_core_agents::setup::RoutePositions;
 use mixdog_core_base::rooms::ids::agent_home_session_id;
@@ -182,15 +183,6 @@ impl RouteSetupSessions for SessionRouteSetup {
             other => return Err(session_error(format!("session: unsupported route method \"{other}\""))),
         };
         self.core.call(target, params).await.map_err(mixdog_core_ports::ports::threads::port_error)
-    }
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
     }
 }
 

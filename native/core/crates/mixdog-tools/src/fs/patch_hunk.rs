@@ -33,8 +33,6 @@ const EXCERPT_MAX_LINES: usize = 14;
 const EXCERPT_MAX_CHARS: usize = 1000;
 const NOTICE_CAP: usize = 4;
 
-// ---- parsed patch ----
-
 #[derive(Clone, Default)]
 pub(super) struct Hunk {
     pub anchors: Vec<String>,
@@ -58,8 +56,6 @@ pub(super) struct Section {
     pub hunks: Vec<Hunk>,
     pub lines: Vec<String>,
 }
-
-// ---- lines with terminators ----
 
 #[derive(Clone)]
 pub(super) struct Lines {
@@ -230,8 +226,6 @@ fn terminators_for_ops(ops: &[(Op, String)], old_terms: &[String], fallback: &st
     out
 }
 
-// ---- text normalization ----
-
 fn is_rust_ws(c: char) -> bool {
     matches!(c, '\u{9}'..='\u{D}' | ' ' | '\u{85}' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
 }
@@ -253,23 +247,12 @@ pub(super) fn normalize_typographic(s: &str) -> String {
 }
 
 fn normalize_anchor_text(value: &str) -> String {
-    js_trim(value)
-        .chars()
-        .map(|c| match c {
-            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
-            '\u{2018}'..='\u{201B}' => '\'',
-            '\u{201C}'..='\u{201F}' => '"',
-            '\u{A0}' | '\u{2002}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
-            other => other,
-        })
-        .collect()
+    js_trim(value).chars().map(fold_typographic).collect()
 }
 
 fn collapse_ws(s: &str) -> String {
     js_words(s).collect::<Vec<_>>().join(" ")
 }
-
-// ---- line sequence search ----
 
 type Eq2 = fn(&str, &str) -> bool;
 
@@ -361,8 +344,6 @@ pub(super) fn unique_exact_start(lines: &[String], pattern: &[String]) -> Option
     let starts = exact_starts(lines, pattern, 2);
     (starts.len() == 1).then(|| starts[0])
 }
-
-// ---- anchors ----
 
 pub(super) struct Stats {
     pub old_count: usize,
@@ -458,8 +439,6 @@ fn find_anchor_line(lines: &[String], hunk: &Hunk, from_line: usize) -> Option<u
     numeric_anchor_hint(&list, lines.len())
 }
 
-// ---- notices ----
-
 #[derive(Default)]
 pub(super) struct Notices {
     list: Vec<String>,
@@ -515,8 +494,6 @@ impl Notices {
         std::mem::take(&mut self.list).into_iter().map(|n| format!("\u{26A0}\u{FE0F} {n}")).collect()
     }
 }
-
-// ---- hints ----
 
 pub(super) fn js_string(s: &str) -> String {
     json_stringify(&JsonValue::String(s.to_owned()))
@@ -626,8 +603,6 @@ fn envelope_marker(source: &[String], old: &[String]) -> Option<(usize, String)>
     }
     None
 }
-
-// ---- resolution ----
 
 pub(super) struct Loc {
     pub start: usize,
@@ -986,8 +961,6 @@ pub(super) fn is_eof_marker(raw: &str) -> bool {
     t == "*** End of File" || t.strip_prefix("*** End of File").is_some_and(|rest| rest.chars().all(|c| is_js_space(c) || c == '*'))
 }
 
-// ---- ordering and application ----
-
 fn resolves_in_order(source: &[String], hunks: &[Hunk], fuzzy: bool) -> bool {
     let mut next = 0;
     for h in hunks {
@@ -1078,8 +1051,6 @@ pub(super) fn apply_hunks(
     Ok(Applied { lines })
 }
 
-// ---- unified conversion ----
-
 /// One resolved hunk as a unified-diff hunk: the header, the body lines and the numbers jsdiff's
 /// parser would read from the header (a zero-length old range has its start bumped by one).
 #[derive(Clone)]
@@ -1158,7 +1129,6 @@ pub(super) fn unified_update_hunks(
     found.sort_by_key(|(start, order, _)| (*start, *order));
     Ok(found.into_iter().map(|(_, _, h)| h).collect())
 }
-// ---- applying a unified patch's own hunks (the codec-preserving writer) ----
 
 /// Which side of a hunk carries a `\ No newline at end of file` marker.
 fn unified_eof_intent(hunk: &UHunk) -> (bool, bool) {

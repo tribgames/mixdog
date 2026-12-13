@@ -1017,15 +1017,8 @@ impl ViewStore {
         };
         let changed = read.as_ref().is_some_and(|view| !view.is_of(&raw));
         let via = read.as_ref().filter(|_| changed).and_then(|view| self.via(scope, path, view, cur));
-        let elsewhere: Vec<(u64, u64)> = match &read {
-            Some(view) if changed && via.is_none() => wanted
-                .iter()
-                .copied()
-                .filter(|&(a, b)| {
-                    let (first, last) = (a as usize, (b as usize).min(view.lines.len()));
-                    first >= 1 && first <= last && locate(&view.lines, cur, None, first, last).at() != Some(first - 1)
-                })
-                .collect(),
+        let elsewhere = match &read {
+            Some(view) if changed && via.is_none() => misplaced(&view.lines, cur, None, wanted),
             _ => Vec::new(),
         };
         let stands = |view: &View, n: u64| {
@@ -1122,19 +1115,7 @@ impl ViewStore {
         let moved = !view.is_of(&raw);
         // Placed before the store is locked, each run once: the runs that do not stand at their numbers, whose rows a
         // search's showing at those numbers is not.
-        let elsewhere: Vec<(u64, u64)> = if moved {
-            let via = self.via(scope, path, &view, cur);
-            wanted
-                .iter()
-                .copied()
-                .filter(|&(a, b)| {
-                    let (first, last) = (a as usize, (b as usize).min(view.lines.len()));
-                    first >= 1 && first <= last && locate(&view.lines, cur, via.as_deref(), first, last).at() != Some(first - 1)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let elsewhere = if moved { misplaced(&view.lines, cur, self.via(scope, path, &view, cur).as_deref(), wanted) } else { Vec::new() };
         let inner = self.lock();
         let named = |n: u64| wanted.iter().any(|&(a, b)| a <= n && n <= b);
         let rows: Vec<(u64, &Searched)> = searched_before(&inner, scope, path, now).into_iter().filter(|&(n, _)| named(n)).collect();
@@ -1423,6 +1404,17 @@ pub(super) fn locate(view: &[String], cur: &[String], via: Option<&[Option<usize
     }
 }
 
+/// The runs of `wanted` (1-based, inclusive) that [`locate`] does not place at their own numbers in `cur`.
+fn misplaced(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|&(a, b)| {
+            let (first, last) = (a as usize, (b as usize).min(view.len()));
+            first >= 1 && first <= last && locate(view, cur, via, first, last).at() != Some(first - 1)
+        })
+        .collect()
+}
 /// Where the vanished `view` lines `start..=end` would begin in `cur` (0-based), judged by the nearest neighbour that
 /// [`locate`] places; `None` when none within reach is.
 pub(super) fn estimate(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, start: usize, end: usize) -> Option<usize> {

@@ -59,7 +59,7 @@ fn ordered(mut tools: Tools) -> Tools {
 
 /// `_dedupByName`: the first of each name; nameless tools are dropped.
 fn dedup(tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Tools {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     tools.into_iter().filter(|t| !name(t).is_empty() && seen.insert(name(t).to_owned())).collect()
 }
 
@@ -391,19 +391,12 @@ impl SessionToolBuilder {
         for tool in resolved.iter().chain(&bridge).chain(&standalone) {
             live_by_name.entry(name(tool)).or_insert(tool);
         }
-        let stored_by_name: HashMap<&str, &Value> = header
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(|docs| {
-                let mut map = HashMap::with_capacity(docs.len());
-                for doc in docs {
-                    if let Some(tool_name) = doc.get("name").and_then(Value::as_str) {
-                        map.entry(tool_name).or_insert(doc);
-                    }
-                }
-                map
-            })
-            .unwrap_or_default();
+        let mut stored_by_name: HashMap<&str, &Value> = HashMap::new();
+        for doc in header.get("tools").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(tool_name) = doc.get("name").and_then(Value::as_str) {
+                stored_by_name.entry(tool_name).or_insert(doc);
+            }
+        }
         let tools: Tools = surface
             .active_tools
             .iter()
@@ -653,9 +646,8 @@ mod tests {
         }
     }
 
-    /// A call of a server's tool the session holds while that server is still connecting waits for the connect, where
-    /// it used to be answered "not connected" at once, and one that connected before the call was made is found
-    /// connected. A server that is not there after the connect, and a cancelled call, are not.
+    /// A call of a server's tool the session holds while that server is still connecting waits for the connect, and one
+    /// that connected before the call was made is found connected. A server that is not there after the connect, and a cancelled call, are not.
     #[tokio::test]
     async fn a_held_server_tool_called_while_its_server_connects_waits_for_the_connect() {
         let held = |mcp: &Arc<Connecting>| Retained {

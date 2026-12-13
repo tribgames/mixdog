@@ -176,10 +176,8 @@ fn git_bash() -> Option<PathBuf> {
             git_dirs.push(dir);
         }
     };
-    if let Some(git) = find_on_path("git.exe") {
-        if let Some(root) = git.parent().and_then(Path::parent).and_then(Path::parent) {
-            add(root.to_path_buf());
-        }
+    if let Some(root) = find_on_path("git.exe").and_then(|git| git.parent().and_then(Path::parent).and_then(Path::parent).map(Path::to_path_buf)) {
+        add(root);
     }
     for root in [env_var("ProgramW6432"), env_var("ProgramFiles"), env_var("ProgramFiles(x86)")].into_iter().flatten() {
         add(PathBuf::from(root));

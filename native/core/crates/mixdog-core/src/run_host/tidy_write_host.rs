@@ -88,20 +88,16 @@ impl WriteHost for ReviewedWriteHost {
     async fn record_changes(&self, cwd: &Path, session_id: &str, changes: Vec<FileChange>) {
         let mut with_modes = Vec::with_capacity(changes.len());
         for change in changes {
-            let mode = match absolute(&change.full_path) {
-                Ok(abs) => {
-                    let stat = self.files.stat(self.io.interactive, abs).await.ok();
-                    #[cfg(windows)]
-                    {
-                        stat.map(|st| mixdog_core_api::turn_review::windows_readonly_mode(st.readonly))
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        let _ = stat;
-                        None
-                    }
-                }
+            let stat = match absolute(&change.full_path) {
+                Ok(abs) => self.files.stat(self.io.interactive, abs).await.ok(),
                 Err(_) => None,
+            };
+            #[cfg(windows)]
+            let mode = stat.map(|st| mixdog_core_api::turn_review::windows_readonly_mode(st.readonly));
+            #[cfg(not(windows))]
+            let mode = {
+                let _ = stat;
+                None
             };
             with_modes.push((
                 CallChange {

@@ -57,29 +57,25 @@ pub enum Kind {
     Background,
 }
 
-/// JavaScript truthiness of an optional field, as `Boolean(step.ref)` and `!step.modifiers` read it.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn action_of(step: &Map<String, Value>) -> &str {
     step.get("action").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Whether the command, or a step of its sequence, passes `test`.
+fn command_or_step(command: &Map<String, Value>, test: impl Fn(&Map<String, Value>) -> bool) -> bool {
+    test(command)
+        || (action_of(command) == "sequence"
+            && command.get("steps").and_then(Value::as_array).is_some_and(|steps| steps.iter().filter_map(Value::as_object).any(&test)))
+}
+
 /// `focusGuarded`: the command, or a step of its sequence, is a focus-guarded action or a ref click without modifiers.
 fn focus_guarded(command: &Map<String, Value>) -> bool {
-    let guards = |step: &Map<String, Value>| {
+    command_or_step(command, |step| {
         let action = action_of(step);
         FOCUS_GUARD_ACTIONS.contains(&action) || (action == "click" && truthy(step.get("ref")) && !truthy(step.get("modifiers")))
-    };
-    guards(command)
-        || (action_of(command) == "sequence"
-            && command.get("steps").and_then(Value::as_array).is_some_and(|steps| steps.iter().filter_map(Value::as_object).any(guards)))
+    })
 }
 
 /// `observesOnly`: reads and recovery reads observe the desktop; they never send input.
@@ -90,14 +86,11 @@ pub(super) fn observes_only(action: &str) -> bool {
 /// `drivesForeground`: the command, or a step of its sequence, sends foreground input on the person's shared keyboard and
 /// pointer (`computerDeliveryMode`).
 pub(super) fn drives_foreground(command: &Map<String, Value>) -> bool {
-    let foreground = |step: &Map<String, Value>| match step.get("delivery").and_then(Value::as_str) {
+    command_or_step(command, |step| match step.get("delivery").and_then(Value::as_str) {
         Some("foreground") => true,
         Some("background") => false,
         _ => FOREGROUND_ACTIONS.contains(&action_of(step)),
-    };
-    foreground(command)
-        || (action_of(command) == "sequence"
-            && command.get("steps").and_then(Value::as_array).is_some_and(|steps| steps.iter().filter_map(Value::as_object).any(foreground)))
+    })
 }
 
 impl Kind {

@@ -182,15 +182,7 @@ fn normalize(parsed: &Value, strict: bool) -> io::Result<Vec<ProjectEntry>> {
     Ok(out)
 }
 
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as is_truthy;
 
 fn state_error(error: StateError<io::Error>) -> io::Error {
     match error {
@@ -389,9 +381,7 @@ impl Registry {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
+use mixdog_rt::time::now_ms;
 
 /// `ensureProjectIdMarker`: `<project>/.mixdog/project.id` holds the project's id so the registry
 /// and memory classification agree. An existing marker with data is kept; nothing is created

@@ -1804,6 +1804,8 @@ impl CursorDecoder {
             } else {
                 self.open_tool_calls.insert(call_id);
             }
+            self.exposure.tool_dispatched = true;
+            self.spoke = true;
             self.last_output_was_text = false;
         }
         if let Some(call_id) = update.tool_call_completed {
@@ -1815,6 +1817,8 @@ impl CursorDecoder {
             self.last_output_was_text = false;
         }
         if update.tool_call_partial {
+            self.exposure.tool_dispatched = true;
+            self.spoke = true;
             self.last_output_was_text = false;
         }
         if let Some(delta) = update.text_delta.filter(|t| !t.is_empty()) {
@@ -2499,6 +2503,7 @@ impl CursorDecoder {
         error.code = Some("incomplete_stream".to_owned());
         error.message = message.to_owned();
         error.exposure = self.exposure;
+        error.unsafe_to_retry |= self.exposure.tool_dispatched;
         error
     }
 }

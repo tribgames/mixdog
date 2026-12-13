@@ -429,14 +429,7 @@ pub async fn run_pass(
     let plan = plan?;
     let candidates: Vec<(String, Action)> =
         plan.archive.into_iter().map(|id| (id, Action::Archive)).chain(plan.delete.into_iter().map(|id| (id, Action::Delete))).collect();
-    {
-        let due: HashSet<&str> = candidates.iter().map(|(id, _)| id.as_str()).collect();
-        pending.retain(|id| due.contains(id.as_str()));
-        if pending.is_empty() {
-            pending.extend(due.into_iter().map(str::to_owned));
-        }
-    }
-    let queue: Vec<(String, Action)> = candidates.into_iter().filter(|(id, _)| pending.contains(id)).take(PASS_CAP).collect();
+    let queue = sweep_queue(candidates, pending);
     let mut report = Report::default();
     for (id, action) in queue {
         if cancel.is_cancelled() {
@@ -471,6 +464,19 @@ pub async fn run_pass(
         ));
     }
     Ok(Some(report))
+}
+
+/// The candidates this pass examines: the due ones still pending in the sweep, at most [`PASS_CAP`]. Pending candidates that are
+/// no longer due leave the sweep; an empty sweep begins again over every due candidate.
+fn sweep_queue(candidates: Vec<(String, Action)>, pending: &mut HashSet<String>) -> Vec<(String, Action)> {
+    {
+        let due: HashSet<&str> = candidates.iter().map(|(id, _)| id.as_str()).collect();
+        pending.retain(|id| due.contains(id.as_str()));
+        if pending.is_empty() {
+            pending.extend(due.into_iter().map(str::to_owned));
+        }
+    }
+    candidates.into_iter().filter(|(id, _)| pending.contains(id)).take(PASS_CAP).collect()
 }
 
 /// `startSessionRetentionSchedule`: a pass every [`INTERVAL`], the first one an interval after the start, when the tick allows it:
@@ -525,10 +531,14 @@ pub fn start(
     })
 }
 
-// ---- the host over the session runtime ---------------------------------------------------------------------------------
-
 fn positive(value: Option<&Value>) -> f64 {
     value.and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0).unwrap_or(0.0)
+}
+
+/// `positive(lastUsedAt) || positive(updatedAt)`.
+fn last_activity(row: &Map<String, Value>) -> f64 {
+    let used = positive(row.get("lastUsedAt"));
+    if used > 0.0 { used } else { positive(row.get("updatedAt")) }
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -673,8 +683,7 @@ impl DirectoryAutoRetention {
     fn facts(&self, listed: &LeadRow, flight: &InFlight, archived_stamp: Option<f64>) -> Session {
         let row = &listed.row;
         let id = text(row.get("id"));
-        let activity = positive(row.get("lastUsedAt"));
-        let activity_at = if activity > 0.0 { activity } else { positive(row.get("updatedAt")) };
+        let activity_at = last_activity(row);
         let (task_agent, from) = task_from(row);
         let kind = text(row.get("sourceType")).to_lowercase();
         let cursor = settle_read_cursor(row.get("readState").and_then(Value::as_object), row.get("compactCount"), row.get("messageCount"));
@@ -728,10 +737,8 @@ impl DirectoryAutoRetention {
         if let Some(held) = prep.children() {
             // A stop abandons the judgment's reads: what is held is let go of, nothing committed.
             let judged = unless_stopped(&admit.cancel, async {
-                match self.record().await {
-                    Ok(record) => judged_whole(self, id, now, policy, &prep.judged_record(record), &held).await,
-                    Err(error) => Err(error),
-                }
+                let record = self.record().await?;
+                judged_whole(self, id, now, policy, &prep.judged_record(record), &held).await
             })
             .await;
             match judged.unwrap_or(Ok(Some("stopped"))) {
@@ -813,7 +820,7 @@ impl AutoRetentionHost for DirectoryAutoRetention {
                 (&fresh, false)
             }
         };
-        let by_id: std::collections::HashMap<&str, &Map<String, Value>> = listed.rows.iter().map(|(row_id, row)| (row_id.as_str(), row)).collect();
+        let by_id: HashMap<&str, &Map<String, Value>> = listed.rows.iter().map(|(row_id, row)| (row_id.as_str(), row)).collect();
         let flight = self.directory.in_flight();
         let mut members = Vec::new();
         for child in listed.adjacency.descendants(id) {
@@ -821,8 +828,7 @@ impl AutoRetentionHost for DirectoryAutoRetention {
             if Self::working(&flight, &child) || self.awaiting_approval(&child) {
                 return Ok(None);
             }
-            let used = positive(row.get("lastUsedAt"));
-            let activity = if used > 0.0 { used } else { positive(row.get("updatedAt")) };
+            let activity = last_activity(row);
             if activity > now - window_ms {
                 // The plan reads the stamp the listing read; the judgment before an action reads it now.
                 let archived = if planned { listed.stamps.contains_key(&child) } else { self.archived_stamp(&child).await?.is_some() };

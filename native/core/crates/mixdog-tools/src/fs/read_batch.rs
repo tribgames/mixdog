@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_protocol::JsonValue;
 
+use super::common::fixed_regex as regex;
 use super::read_state::LineRange;
 use super::read_state::merge_ranges;
 
@@ -586,15 +587,12 @@ impl CBody {
     }
 }
 
-fn regex(cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
-    cell.get_or_init(|| regex::Regex::new(pattern).expect("a fixed pattern"))
-}
-
-/// `classifyResultKind(..) === 'error'`.
+/// Whether `text` reads as an error result.
 pub(super) fn is_error_text(text: &str) -> bool {
     static ERROR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     regex(&ERROR, r"(?i)^(?:error(?:\s+\[code\b|\s*:)|\[error)").is_match(text.trim_start())
 }
+
 fn failed(body: &CBody) -> bool {
     match body {
         CBody::Rich { failed, .. } if *failed => true,
@@ -620,6 +618,7 @@ fn truncated_suffix(text: &str) -> String {
         .map(|c| format!(" (truncated {}L/{}KB)", &c[1], &c[2]))
         .unwrap_or_default()
 }
+
 /// A finished entry: the path to print, its body, which disk read produced it, and the mode (and
 /// `n`) it was asked in.
 pub(super) struct Resolved {

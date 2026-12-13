@@ -1,4 +1,4 @@
-//! How a failure reads in the tool's answer (Node `errorLine(err, {surface: 'agent'})`).
+//! How a failure reads in the tool's answer, on the agent surface.
 //!
 //! Node's presenter (`runtime/shared/err-text.mjs`) classifies provider, transport and
 //! cancellation failures before it reaches the plain-message rules. The agent tool's own

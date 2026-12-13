@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1891,7 +1890,6 @@ async fn jobs_action_pages_with_default_and_max_bounds() {
 
 #[tokio::test]
 async fn boards_action_pages_through_media_store_and_generate_finds_boards_past_first_page() {
-    use mixdog_services::media::store::Marks;
     use mixdog_services::media::{GeneratedMedia, GenerationRequest, MediaGenerator, MediaJobs, MediaStore, ResolvedMedia, StudioGraph};
 
     struct StubGen {
@@ -1913,27 +1911,12 @@ async fn boards_action_pages_through_media_store_and_generate_finds_boards_past_
     let data_dir = tempfile::tempdir().unwrap();
     let project_dir = tempfile::tempdir().unwrap();
     let io = mixdog_rt::testing::tokens().durability_io;
-    let tick = Arc::new(AtomicI64::new(1_000));
-    let next_id = Arc::new(AtomicI64::new(0));
-    let store = Arc::new(MediaStore::with_marks(
-        data_dir.path(),
-        io,
-        Marks {
-            now: {
-                let tick = tick.clone();
-                Arc::new(move || tick.fetch_add(1, Ordering::SeqCst))
-            },
-            id: {
-                let next_id = next_id.clone();
-                Arc::new(move || format!("b-{}", next_id.fetch_add(1, Ordering::SeqCst)))
-            },
-        },
-    ));
-    let mut created_ids = Vec::with_capacity(210);
-    for i in 0..210 {
-        let board = store.create_board(Some(&json!(format!("Board {i}")))).unwrap();
-        created_ids.push(board["id"].as_str().unwrap().to_owned());
-    }
+    // Written as one `boards.json`: 210 `create_board` calls are 210 locked durable writes.
+    let created_ids: Vec<String> = (0..210).map(|i| format!("b-{i}")).collect();
+    let boards: Vec<Value> = created_ids.iter().enumerate().map(|(i, id)| json!({"id": id, "name": format!("Board {i}"), "createdAt": 1_000 + i})).collect();
+    std::fs::create_dir_all(data_dir.path().join("media")).unwrap();
+    std::fs::write(data_dir.path().join("media").join("boards.json"), json!({"version": 1, "boards": boards}).to_string()).unwrap();
+    let store = Arc::new(MediaStore::new(data_dir.path(), io));
     // Studio's unpaged list_boards stays intact (total = asset count, every board returned).
     let studio_boards = store.list_boards().unwrap();
     assert_eq!((studio_boards["total"].as_u64(), studio_boards["boards"].as_array().map(Vec::len)), (Some(0), Some(210)));

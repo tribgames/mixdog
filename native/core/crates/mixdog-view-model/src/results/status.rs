@@ -244,15 +244,6 @@ pub fn ui_diff_from_message(source: &Value) -> Option<String> {
     Some(diff.as_str().unwrap_or_default().to_owned())
 }
 
-/// `uiDiffPatchFromMessage`.
-pub fn ui_diff_patch_from_message(source: &Value) -> Map<String, Value> {
-    let mut patch = Map::new();
-    if let Some(diff) = ui_diff_from_message(source) {
-        patch.insert("uiDiff".to_owned(), Value::String(diff));
-    }
-    patch
-}
-
 /// `assignUiDiffFromMessage`: copies the message's `uiDiff` onto `target` (an object) when it has one.
 pub fn assign_ui_diff_from_message(target: &mut Value, source: &Value) {
     if let (Some(diff), Some(map)) = (ui_diff_from_message(source), target.as_object_mut()) {
@@ -379,7 +370,7 @@ pub fn merge_aggregate_category_entries(categories: &mut Vec<AggregateEntry>, en
     }
 }
 
-/// `aggregateLoadingTargets`.
+/// The union of the calls' targets in first-seen order, or none when any call has none, without yield points.
 pub fn aggregate_loading_targets(calls: &[Value]) -> Vec<String> {
     aggregate_loading_targets_steps(calls, || {})
 }

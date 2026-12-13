@@ -42,9 +42,7 @@ fn failed(code: &str, message: &str) -> LoginFailure {
     LoginFailure::Failed { code: code.into(), message: message.into() }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// Who the tokens belong to (`identityFromTokens`): `<sub>:<account id>` and
 /// the email, each from the first token that carries it; `None` when neither.

@@ -102,6 +102,9 @@ fn effort_info(item: &JsonValue) -> (Vec<&'static str>, Option<bool>) {
     (Vec::new(), flag.then_some(true))
 }
 
+/// Model kinds that serve no chat turn, each kept as the listing names it.
+const NON_CHAT_KINDS: [&str; 8] = ["embedding", "embeddings", "image", "audio", "rerank", "moderation", "video", "transcribe"];
+
 /// Provider-native chat-ness: Together `type`, OpenRouter output modalities,
 /// Mistral `capabilities`. `None` when the listing says nothing.
 fn native_mode(item: &JsonValue) -> Option<String> {
@@ -109,7 +112,7 @@ fn native_mode(item: &JsonValue) -> Option<String> {
     match kind.as_deref() {
         Some("chat") => return Some("chat".into()),
         Some("language" | "code") => return Some("completion".into()),
-        Some(k @ ("embedding" | "embeddings" | "image" | "audio" | "rerank" | "moderation" | "video" | "transcribe")) => return Some(k.to_owned()),
+        Some(k) if NON_CHAT_KINDS.contains(&k) => return Some(k.to_owned()),
         _ => {}
     }
     if let Some(outputs) = item.get("architecture").and_then(|a| a.get("output_modalities")).and_then(JsonValue::as_array)
@@ -211,7 +214,7 @@ impl CompatModelInfo {
         if self.output_modalities.as_ref().is_some_and(|m| !m.is_empty() && !m.iter().any(|x| x == "text")) {
             return false;
         }
-        !matches!(self.mode.as_deref(), Some("non_chat" | "embedding" | "embeddings" | "image" | "audio" | "rerank" | "moderation" | "video" | "transcribe"))
+        !self.mode.as_deref().is_some_and(|mode| mode == "non_chat" || NON_CHAT_KINDS.contains(&mode))
     }
 
     /// Fills what this row does not state from `seed` (catalog data the

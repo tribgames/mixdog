@@ -12,10 +12,10 @@ use serde_json::json;
 use crate::service::error_text::format_duration_ms;
 use crate::service::error_text::timed_out_ms;
 
-/// `SERVER_ERROR_CODES` (provider-error-kind.mjs:735).
+/// The codes that name a provider's own server fault.
 const SERVER_ERROR_CODES: [&str; 6] = ["server_error", "api_error", "internal", "internal_error", "unavailable", "service_unavailable"];
 
-/// `safeRetryErrorCode`: the error's code when it is a word of the provider code vocabulary (`CODE_KINDS`, or
+/// The error's code when it is a word of the provider code vocabulary (`CODE_KINDS`, or
 /// `resource_exhausted`, or a Responses auth code), else none.
 fn safe_code(error: &ProviderError) -> Option<&str> {
     let code = error.code.as_deref()?;
@@ -23,7 +23,7 @@ fn safe_code(error: &ProviderError) -> Option<&str> {
     known.then_some(code)
 }
 
-/// `retryReasonClass`.
+/// The retry's reason class, read from the typed kind, status, code and timeout phase, never from the server's text.
 fn reason_class(error: &ProviderError) -> &'static str {
     let status = error.status.unwrap_or(0);
     let code = safe_code(error);

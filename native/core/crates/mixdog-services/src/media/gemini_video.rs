@@ -42,10 +42,6 @@ fn media(message: String, code: &'static str, status: u16) -> AdapterError {
     LaneError { message, code, status }.into()
 }
 
-fn plain(failure: super::catalog_fetch::HttpFailure) -> AdapterError {
-    AdapterError::from_http(failure)
-}
-
 fn is_ok(status: u16) -> bool {
     (200..300).contains(&status)
 }
@@ -155,7 +151,7 @@ async fn via_omni(
         body.insert("generation_config".into(), json!({ "video_config": { "task": task } }));
     }
     let body = Value::Object(body);
-    let reply = http.post(&format!("{BASE_URL}/interactions"), &key_headers(key), &body, OMNI_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http.post(&endpoint, &key_headers(key), &body, OMNI_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(reply.status) {
         return Err(upstream_error("Gemini Omni video", reply.status, &reply.body).into());
     }
@@ -235,8 +231,7 @@ async fn via_veo(
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     let bounded = || Duration::from_millis((deadline - pacer.now()).clamp(1, REQUEST_TIMEOUT_MS) as u64);
     let body = json!({ "instances": [Value::Object(instance)], "parameters": Value::Object(parameters.clone()) });
-    let started =
-        http.post(&format!("{BASE_URL}/models/{}:predictLongRunning", encode_uri_component(model)), &headers, &body, bounded(), cancel).await.map_err(plain)?;
+    let started = http.post(&endpoint, &headers, &body, bounded(), cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(started.status) {
         return Err(upstream_error("Veo video", started.status, &started.body).into());
     }
@@ -253,7 +248,7 @@ async fn via_veo(
             return Err(media("Veo poll budget exceeded".to_owned(), "MEDIA_TIMEOUT", 504));
         }
         pacer.sleep(POLL_INTERVAL_MS).await;
-        let poll = http.get(&format!("{BASE_URL}/{name}"), &headers, bounded(), cancel).await.map_err(plain)?;
+        let poll = http.get(&format!("{BASE_URL}/{name}"), &headers, bounded(), cancel).await.map_err(AdapterError::from_http)?;
         if !is_ok(poll.status) {
             return Err(upstream_error("Veo poll", poll.status, &poll.body).into());
         }

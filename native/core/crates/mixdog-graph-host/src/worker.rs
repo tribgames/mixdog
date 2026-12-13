@@ -312,52 +312,34 @@ fn run_builds(pool: &BuildPool, handler: &impl Handler, output: &Output) {
         let reply = if cancelled.load(Ordering::Acquire) {
             Reply::Cancelled
         } else {
-            match build {
-                Build::Query { query, received, .. } => {
-                    let queue_ms = u64::try_from(received.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    match handler.query_cancellable(query, &cancelled) {
-                        Ok(mut answer) => {
-                            answer.timings.queue_ms = queue_ms;
-                            if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { Reply::Answer { answer } }
-                        }
-                        Err(Rejection::Refused(refusal)) => {
-                            if cancelled.load(Ordering::Acquire) {
-                                Reply::Cancelled
-                            } else {
-                                Reply::Refused { refusal }
-                            }
-                        }
-                        Err(Rejection::Failed(failure)) => {
-                            if cancelled.load(Ordering::Acquire) {
-                                Reply::Cancelled
-                            } else {
-                                Reply::Failed { failure }
-                            }
-                        }
-                    }
-                }
-                Build::Prewarm { prewarm, .. } => match handler.prewarm_cancellable(prewarm, &cancelled) {
-                    Ok(warmed) => {
-                        if cancelled.load(Ordering::Acquire) {
-                            Reply::Cancelled
-                        } else {
-                            Reply::Maintenance { result: MaintenanceResult::Warmed { warmed } }
-                        }
-                    }
-                    Err(failure) => {
-                        if cancelled.load(Ordering::Acquire) {
-                            Reply::Cancelled
-                        } else {
-                            Reply::Failed { failure }
-                        }
-                    }
-                },
-            }
+            let reply = run_build(handler, build, &cancelled);
+            if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { reply }
         };
         pool.state.lock().unwrap_or_else(PoisonError::into_inner).in_flight.remove(&id);
         if output.reply(id, reply).is_err() {
             return;
         }
+    }
+}
+
+/// The reply of `build`'s handler call, before a cancellation that came meanwhile replaces it.
+fn run_build(handler: &impl Handler, build: Build, cancelled: &Arc<AtomicBool>) -> Reply {
+    match build {
+        Build::Query { query, received, .. } => {
+            let queue_ms = u64::try_from(received.elapsed().as_millis()).unwrap_or(u64::MAX);
+            match handler.query_cancellable(query, cancelled) {
+                Ok(mut answer) => {
+                    answer.timings.queue_ms = queue_ms;
+                    Reply::Answer { answer }
+                }
+                Err(Rejection::Refused(refusal)) => Reply::Refused { refusal },
+                Err(Rejection::Failed(failure)) => Reply::Failed { failure },
+            }
+        }
+        Build::Prewarm { prewarm, .. } => match handler.prewarm_cancellable(prewarm, cancelled) {
+            Ok(warmed) => Reply::Maintenance { result: MaintenanceResult::Warmed { warmed } },
+            Err(failure) => Reply::Failed { failure },
+        },
     }
 }
 

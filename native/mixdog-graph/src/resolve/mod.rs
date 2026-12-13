@@ -333,10 +333,8 @@ fn build_graph_index(records: &[impl ImportRecord], root: &Path, file_set: &Hash
                     push_index_set(&mut index.swift_modules, stem, rel);
                 }
                 let parts: Vec<&str> = rel.split('/').collect();
-                if let Some(i) = parts.iter().position(|part| *part == "Sources") {
-                    if let Some(module) = parts.get(i + 1) {
-                        push_index_set(&mut index.swift_modules, module, rel);
-                    }
+                if let Some(module) = parts.iter().position(|part| *part == "Sources").and_then(|i| parts.get(i + 1)) {
+                    push_index_set(&mut index.swift_modules, module, rel);
                 }
             }
             "scala" => {
@@ -345,15 +343,14 @@ fn build_graph_index(records: &[impl ImportRecord], root: &Path, file_set: &Hash
                 }
             }
             "objc" | "c" => {
-                if let Some(name) = rel.rsplit('/').next() {
-                    if name.ends_with(".h") || name.ends_with(".m") || name.ends_with(".mm") {
-                        push_index_set(&mut index.objc_headers, name, rel);
-                        if let Some((parent, _)) = rel.rsplit_once('/') {
-                            if let Some(dir) = parent.rsplit('/').next() {
-                                push_index_set(&mut index.objc_headers, &format!("{dir}/{name}"), rel);
-                            }
-                        }
-                    }
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                if !(name.ends_with(".h") || name.ends_with(".m") || name.ends_with(".mm")) {
+                    continue;
+                }
+                push_index_set(&mut index.objc_headers, name, rel);
+                if let Some((parent, _)) = rel.rsplit_once('/') {
+                    let dir = parent.rsplit('/').next().unwrap_or(parent);
+                    push_index_set(&mut index.objc_headers, &format!("{dir}/{name}"), rel);
                 }
             }
             _ => {}
@@ -463,13 +460,29 @@ fn resolve_indexed_graph_import(rec: &impl ImportRecord, spec: &str, file_set: &
 // Post-join: resolve every record's rawImports → resolvedImports (rel,
 // deduped, order-preserving), then a reverse pass fills importedBy.
 pub fn resolve_and_link<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) {
-    link_records(records, root, file_set);
+    let index = build_graph_index(records, root, file_set);
+    let resolved: Vec<Vec<String>> = records.par_iter().map(|rec| resolve_record_imports(rec, file_set, &index)).collect();
+    // Reverse edges (importedBy), in record order, deduped per target.
+    let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
+    for (i, deps) in resolved.iter().enumerate() {
+        let importer = records[i].rel();
+        for dep in deps {
+            let entry = reverse.entry(dep.clone()).or_default();
+            if entry.last().map(String::as_str) != Some(importer) {
+                entry.push(importer.to_string());
+            }
+        }
+    }
+    for (rec, resolved_imports) in records.iter_mut().zip(resolved) {
+        let imported_by = reverse.remove(rec.rel()).unwrap_or_default();
+        rec.set_edges(resolved_imports, imported_by);
+    }
 }
 
 /// [`resolve_and_link`], returning the paths probed and their stamps just before each probe.
 pub fn resolve_and_link_reporting<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) -> Vec<(PathBuf, Option<(u64, u64)>)> {
     // The loaders run in `build_graph_index`, sequentially on this thread, before the parallel resolve.
-    let ((), inputs) = manifests::recording(|| link_records(records, root, file_set));
+    let ((), inputs) = manifests::recording(|| resolve_and_link(records, root, file_set));
     inputs
 }
 
@@ -477,7 +490,7 @@ pub use manifests::ObservedInput;
 
 /// Same resolution, with the observations needed to revalidate the edges rather than just path stamps.
 pub fn resolve_and_link_observing<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) -> Vec<ObservedInput> {
-    manifests::observing(|| link_records(records, root, file_set)).1
+    manifests::observing(|| resolve_and_link(records, root, file_set)).1
 }
 
 /// Resolves forward import edges for every record (omitting reverse `importedBy` lists when the
@@ -510,26 +523,6 @@ pub fn resolve_record_imports(rec: &impl ImportRecord, file_set: &HashSet<String
         }
     }
     out
-}
-
-fn link_records<R: ImportRecord + Sync>(records: &mut [R], root: &Path, file_set: &HashSet<String>) {
-    let index = build_graph_index(records, root, file_set);
-    let resolved: Vec<Vec<String>> = records.par_iter().map(|rec| resolve_record_imports(rec, file_set, &index)).collect();
-    // Reverse edges (importedBy), in record order, deduped per target.
-    let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
-    for (i, deps) in resolved.iter().enumerate() {
-        let importer = records[i].rel();
-        for dep in deps {
-            let entry = reverse.entry(dep.clone()).or_default();
-            if entry.last().map(String::as_str) != Some(importer) {
-                entry.push(importer.to_string());
-            }
-        }
-    }
-    for (rec, resolved_imports) in records.iter_mut().zip(resolved) {
-        let imported_by = reverse.remove(rec.rel()).unwrap_or_default();
-        rec.set_edges(resolved_imports, imported_by);
-    }
 }
 
 #[cfg(test)]

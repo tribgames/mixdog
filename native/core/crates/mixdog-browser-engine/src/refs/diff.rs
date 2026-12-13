@@ -1,4 +1,3 @@
-//! Owner: s4-engine-refset
 //! Semantic report comparison only (`diffSnapshotElements` of `snapshot-diff.ts`); never supplies identity for input recovery.
 
 use std::collections::HashMap;

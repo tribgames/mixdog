@@ -119,6 +119,28 @@ pub fn materialize_working_copy<P: WriteProof>(
     Ok(target)
 }
 
+/// `fullPath(path, cwd)`: an absolute path stays itself, a relative one is taken against the call's folder (the process's
+/// when the call names none).
+pub fn full_path(path: &str, cwd: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("path is required".to_owned());
+    }
+    Ok(nodepath::resolve_host(&[cwd, path]))
+}
+
+/// `editableTarget(args, cwd, source)`: the file an edit lands in. It is never the source itself.
+pub fn editable_target<P: ReadProof>(proof: &P, args: &Value, cwd: &str, source: &str) -> Result<String, String> {
+    let output = args.get("output").filter(|output| mixdog_office_base::values::truthy(output));
+    let target = match output {
+        Some(output) => assert_document_output(proof, full_path(&mixdog_js::value_to_string(output), cwd)?, source)?,
+        None => default_output(source),
+    };
+    if js_to_lowercase(&target) == js_to_lowercase(source) {
+        return Err("background/portable editing requires an output path different from the source".to_owned());
+    }
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,25 +160,4 @@ mod tests {
         let base = std::env::temp_dir().to_string_lossy().into_owned();
         assert_eq!(full_path("a/b.docx", &base).expect("path"), nodepath::resolve_host(&[&base, "a/b.docx"]));
     }
-}
-
-/// `fullPath(path, cwd)`: an absolute path stays itself, a relative one is taken against the call's folder (the process's
-/// when the call names none).
-pub fn full_path(path: &str, cwd: &str) -> Result<String, String> {
-    if path.is_empty() {
-        return Err("path is required".to_owned());
-    }
-    Ok(nodepath::resolve_host(&[cwd, path]))
-}
-/// `editableTarget(args, cwd, source)`: the file an edit lands in. It is never the source itself.
-pub fn editable_target<P: ReadProof>(proof: &P, args: &Value, cwd: &str, source: &str) -> Result<String, String> {
-    let output = args.get("output").filter(|output| mixdog_office_base::values::truthy(output));
-    let target = match output {
-        Some(output) => assert_document_output(proof, full_path(&mixdog_js::value_to_string(output), cwd)?, source)?,
-        None => default_output(source),
-    };
-    if js_to_lowercase(&target) == js_to_lowercase(source) {
-        return Err("background/portable editing requires an output path different from the source".to_owned());
-    }
-    Ok(target)
 }

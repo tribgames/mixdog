@@ -30,15 +30,7 @@ pub fn sha256_hex_parsed(text: &str) -> String {
     hex(&Sha256::digest(js::node_utf8(text)))
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 15)]));
-    }
-    out
-}
+pub(super) use mixdog_js::hex_encode as hex;
 
 /// `hashesMatch`: the stored digest against the digest of the candidate, in constant time. An empty side never matches.
 pub(super) fn hashes_match(expected_hex: &str, candidate: &str) -> bool {
@@ -164,16 +156,7 @@ pub struct ClientProfile {
     pub browser: String,
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-pub(super) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy;
 
 /// `String(value || fallback)`.
 pub(super) fn text_or(value: Option<&Value>, fallback: &str) -> String {

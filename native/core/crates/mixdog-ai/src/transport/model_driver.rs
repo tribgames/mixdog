@@ -261,6 +261,10 @@ impl BodyStream for DrivenBody {
         self.inner.connection()
     }
 
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
+
     fn expired(&self, exposure: Exposure) -> Option<ProviderError> {
         let expiry = self.expiry?;
         Some(self.failure.get_or_init(|| self.attempt.error(expiry, DeliveryState::Accepted, exposure)).clone())

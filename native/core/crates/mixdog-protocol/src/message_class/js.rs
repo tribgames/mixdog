@@ -5,16 +5,7 @@ use mixdog_js::value_to_string;
 use serde_json::Map;
 use serde_json::Value;
 
-/// JavaScript truthiness of a JSON value.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 pub fn re(pattern: &str, flags: &str) -> JsRegex {
     JsRegex::new_static(pattern, flags)

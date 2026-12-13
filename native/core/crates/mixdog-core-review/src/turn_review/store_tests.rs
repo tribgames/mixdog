@@ -53,14 +53,15 @@ async fn superseded_bytes_are_compacted_once_they_outgrow_the_live_ones() {
     assert!(records[0]["files"][0]["patch"].as_str().unwrap().starts_with('3'));
 }
 
-/// A session past its 32 MB budget drops its oldest turns, in the line that stores the newest: `evict` names them, and a
-/// reader of the file (the core after a restart, or Node) drops them too.
+/// A session past its budget (32 KiB here, in place of 32 MiB) drops its oldest turns, in the line that stores the newest:
+/// `evict` names them, and a reader of the file (the core after a restart, or Node) drops them too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_upsert_over_the_budget_appends_its_evictions() {
     let data = tempfile::tempdir().unwrap();
     let store = store_in(data.path());
+    store.set_change_budget(32 * 1024);
     for id in ["cp-1", "cp-2", "cp-3"] {
-        store.upsert_turn_change_record("budget", big(id, 12 * 1024 * 1024, id).as_object().unwrap()).await.unwrap();
+        store.upsert_turn_change_record("budget", big(id, 12 * 1024, id).as_object().unwrap()).await.unwrap();
     }
     let ids = |records: Vec<Value>| records.iter().map(|r| r["checkpointId"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(ids(read_back(&store, "budget").await), ["cp-2", "cp-3"]);
@@ -77,11 +78,12 @@ async fn an_upsert_over_the_budget_appends_its_evictions() {
 async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
     let data = tempfile::tempdir().unwrap();
     let store = store_in(data.path());
+    store.set_change_budget(32 * 1024);
 
-    // Turn 1: 20 MiB replayable tool undo record.
-    store.upsert_turn_change_record("shell-budget", big("cp-undo", 20 * 1024 * 1024, "u").as_object().unwrap()).await.unwrap();
+    // Turn 1: 20 KiB replayable tool undo record.
+    store.upsert_turn_change_record("shell-budget", big("cp-undo", 20 * 1024, "u").as_object().unwrap()).await.unwrap();
 
-    // Turn 2: 16 MiB view-only shell-made diff (would exceed the 32 MiB session budget if kept).
+    // Turn 2: 16 KiB view-only shell-made diff (would exceed the 32 KiB session budget if kept).
     let shell_turn = json!({
         "checkpointId": "cp-shell",
         "kind": "git",
@@ -96,7 +98,7 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
             "outsideTools": true,
             "reason": "changed during this turn, outside file tools",
             "patch": null,
-            "viewPatch": "s".repeat(16 * 1024 * 1024)
+            "viewPatch": "s".repeat(16 * 1024)
         }],
         "outside": []
     });
@@ -104,7 +106,7 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
 
     let records = read_back(&store, "shell-budget").await;
     assert_eq!(ids_of(&records), ["cp-undo", "cp-shell"], "earlier undo record must survive large shell diff");
-    assert_eq!(records[0]["files"][0]["patch"].as_str().map(str::len), Some(1 + 20 * 1024 * 1024));
+    assert_eq!(records[0]["files"][0]["patch"].as_str().map(str::len), Some(1 + 20 * 1024));
     assert_eq!(records[1]["worktree"][0]["patchOmitted"], json!(true));
     assert!(records[1]["worktree"][0].get("viewPatch").is_none());
     assert_eq!(records[1]["worktree"][0]["reason"], json!("changed during this turn, outside file tools"));
@@ -113,7 +115,8 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
     // the shell-only turn before an even earlier undoable turn.
     let data2 = tempfile::tempdir().unwrap();
     let store2 = store_in(data2.path());
-    store2.upsert_turn_change_record("evict-order", big("cp-1-undo", 10 * 1024 * 1024, "a").as_object().unwrap()).await.unwrap();
+    store2.set_change_budget(32 * 1024);
+    store2.upsert_turn_change_record("evict-order", big("cp-1-undo", 10 * 1024, "a").as_object().unwrap()).await.unwrap();
     let mid_shell = json!({
         "checkpointId": "cp-2-shell",
         "kind": "git",
@@ -128,12 +131,12 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
             "outsideTools": true,
             "reason": "changed during this turn, outside file tools",
             "patch": null,
-            "viewPatch": "m".repeat(15 * 1024 * 1024)
+            "viewPatch": "m".repeat(15 * 1024)
         }],
         "outside": []
     });
     store2.upsert_turn_change_record("evict-order", mid_shell.as_object().unwrap()).await.unwrap();
-    store2.upsert_turn_change_record("evict-order", big("cp-3-undo", 12 * 1024 * 1024, "c").as_object().unwrap()).await.unwrap();
+    store2.upsert_turn_change_record("evict-order", big("cp-3-undo", 12 * 1024, "c").as_object().unwrap()).await.unwrap();
     assert_eq!(ids_of(&read_back(&store2, "evict-order").await), ["cp-1-undo", "cp-3-undo"], "view-only shell turn must evict before an earlier undoable turn");
 }
 
@@ -148,12 +151,6 @@ fn store_with_faults(data: &Path) -> (Store, Arc<LaneDisk>) {
 
 fn ids_of(records: &[Value]) -> Vec<String> {
     records.iter().map(|r| r["checkpointId"].as_str().unwrap().to_owned()).collect()
-}
-
-/// A session's lock is waited for as long as Node waits for it (`timeoutMs: 30_000` of `changesExclusive`).
-#[test]
-fn the_changes_lock_is_waited_for_as_long_as_node_waits() {
-    assert_eq!(super::store::CHANGES_LOCK_WAIT, std::time::Duration::from_millis(30_000));
 }
 
 /// An upsert whose line the file does not show whole (a write cut short that reported success) fails, and the bytes it left
@@ -349,8 +346,10 @@ async fn a_damaged_line_is_skipped_and_the_next_upsert_lands_after_it() {
 async fn evicted_no_edit_checkpoint_survives_compaction_and_clears_on_reupsert() {
     let data = tempfile::tempdir().unwrap();
     let store = store_in(data.path());
+    // An eighth of the 32 MiB budget and of each turn: a superseded turn still passes the 1 MiB compaction floor.
+    store.set_change_budget(4 * 1024 * 1024);
 
-    store.upsert_turn_change_record("s", big("cp-edit-1", 17 * 1024 * 1024, "a").as_object().unwrap()).await.unwrap();
+    store.upsert_turn_change_record("s", big("cp-edit-1", 2176 * 1024, "a").as_object().unwrap()).await.unwrap();
     let chat = json!({"checkpointId": "cp-chat", "kind": "git", "root": "/work/repo", "files": [], "outside": []});
     store.upsert_turn_change_record("s", chat.as_object().unwrap()).await.unwrap();
     let shell = json!({
@@ -363,8 +362,8 @@ async fn evicted_no_edit_checkpoint_survives_compaction_and_clears_on_reupsert()
     });
     store.upsert_turn_change_record("s", shell.as_object().unwrap()).await.unwrap();
 
-    // Cross the 32 MiB budget so cp-chat, cp-shell, and cp-edit-1 are evicted.
-    store.upsert_turn_change_record("s", big("cp-edit-2", 16 * 1024 * 1024, "b").as_object().unwrap()).await.unwrap();
+    // Cross the 4 MiB budget so cp-chat, cp-shell, and cp-edit-1 are evicted.
+    store.upsert_turn_change_record("s", big("cp-edit-2", 2 * 1024 * 1024, "b").as_object().unwrap()).await.unwrap();
     assert!(store.load_turn_change_record("s", "cp-chat").await.is_none());
     assert!(store.is_evicted_no_edit_checkpoint("s", "cp-chat").await);
     assert!(!store.is_evicted_no_edit_checkpoint("s", "cp-shell").await);
@@ -372,32 +371,33 @@ async fn evicted_no_edit_checkpoint_survives_compaction_and_clears_on_reupsert()
     assert!(!store.is_evicted_no_edit_checkpoint("s", "cp-unknown").await);
 
     // Force compaction (`dead > live / 2`) so `whole_file` rewrites the jsonl.
-    store.upsert_turn_change_record("s", big("cp-edit-2", 16 * 1024 * 1024, "c").as_object().unwrap()).await.unwrap();
+    store.upsert_turn_change_record("s", big("cp-edit-2", 2 * 1024 * 1024, "c").as_object().unwrap()).await.unwrap();
     let fresh = store_in(data.path());
+    fresh.set_change_budget(4 * 1024 * 1024);
     assert!(fresh.is_evicted_no_edit_checkpoint("s", "cp-chat").await, "evictedNoEdits must survive compaction and reload");
     assert!(!fresh.is_evicted_no_edit_checkpoint("s", "cp-shell").await);
     assert!(!fresh.is_evicted_no_edit_checkpoint("s", "cp-edit-1").await);
 
     // Re-upserting `cp-chat` with an actual edit clears its no-edit marker; if evicted again it stays false.
-    fresh.upsert_turn_change_record("s", big("cp-chat", 17 * 1024 * 1024, "d").as_object().unwrap()).await.unwrap();
+    fresh.upsert_turn_change_record("s", big("cp-chat", 2176 * 1024, "d").as_object().unwrap()).await.unwrap();
     assert!(!fresh.is_evicted_no_edit_checkpoint("s", "cp-chat").await);
-    fresh.upsert_turn_change_record("s", big("cp-edit-3", 17 * 1024 * 1024, "e").as_object().unwrap()).await.unwrap();
+    fresh.upsert_turn_change_record("s", big("cp-edit-3", 2176 * 1024, "e").as_object().unwrap()).await.unwrap();
     assert!(fresh.load_turn_change_record("s", "cp-chat").await.is_none());
     assert!(!store_in(data.path()).is_evicted_no_edit_checkpoint("s", "cp-chat").await);
 }
 
-/// Two active sessions each exceeding the previous 16 MiB cap stay indexed simultaneously without
-/// evicting each other, keep resident index memory tiny regardless of on-disk patch bytes, and
-/// return exact payloads when alternating reads.
+/// Two active sessions each larger than the index cache's 4 MiB bound stay indexed simultaneously without evicting each
+/// other, keep resident index memory tiny regardless of on-disk patch bytes, and return exact payloads when alternating
+/// reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_large_sessions_do_not_thrash_and_keep_resident_index_memory_small() {
     let data = tempfile::tempdir().unwrap();
     let writer = store_in(data.path());
 
-    // Two sessions each > 18 MiB on disk (> 36 MiB combined), with both large and small turns.
+    // Two sessions each > 4.5 MiB on disk (> 9 MiB combined), with both large and small turns.
     for (sess, tag) in [("sess-a", "A"), ("sess-b", "B")] {
-        writer.upsert_turn_change_record(sess, big("cp-large-1", 10 * 1024 * 1024, tag).as_object().unwrap()).await.unwrap();
-        writer.upsert_turn_change_record(sess, big("cp-large-2", 9 * 1024 * 1024, tag).as_object().unwrap()).await.unwrap();
+        writer.upsert_turn_change_record(sess, big("cp-large-1", 2560 * 1024, tag).as_object().unwrap()).await.unwrap();
+        writer.upsert_turn_change_record(sess, big("cp-large-2", 2 * 1024 * 1024, tag).as_object().unwrap()).await.unwrap();
         writer.upsert_turn_change_record(sess, turn("cp-small").as_object().unwrap()).await.unwrap();
     }
 
@@ -419,7 +419,7 @@ async fn two_large_sessions_do_not_thrash_and_keep_resident_index_memory_small()
 
     let (sessions, resident_bytes) = reader.cached_index_stats();
     assert_eq!(sessions, 2, "both large sessions must stay cached without evicting each other");
-    assert!(resident_bytes < 64 * 1024, "index memory must not grow with 38+ MiB on-disk patches, got {resident_bytes} bytes");
+    assert!(resident_bytes < 64 * 1024, "index memory must not grow with 9+ MiB on-disk patches, got {resident_bytes} bytes");
 }
 
 /// External appends, rewrites/compactions, same-size same-mtime overwrites, deletions, and

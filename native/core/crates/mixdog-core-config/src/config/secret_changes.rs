@@ -143,9 +143,7 @@ impl SecretChanges {
     }
 }
 
-fn now_ms() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
-}
+use mixdog_rt::time::now_ms_u128 as now_ms;
 
 /// A secret store that announces what it writes (`saveSecretAsync` / `deleteSecretAsync`), so a
 /// provider key saved through any holder of this store is a change of the config.

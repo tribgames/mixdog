@@ -65,14 +65,18 @@ fn workbook_defined_names(xml: &str) -> HashMap<String, String> {
     names
 }
 
+/// The text of an error value: its message, as the cell stores it.
+fn error_text(value: &Cell) -> String {
+    match value {
+        Cell::Error(error) => error.message().to_owned(),
+        other => to_js_string(other),
+    }
+}
+
 /// A computed value typed the way [`write_cached_values`] stores it.
 fn cached_cell(value: &Cell) -> CachedValue {
     if is_formula_error(value) {
-        let text = match value {
-            Cell::Error(error) => error.message().to_owned(),
-            other => to_js_string(other),
-        };
-        return CachedValue { kind: "e".to_owned(), text: xml_encode(&text) };
+        return CachedValue { kind: "e".to_owned(), text: xml_encode(&error_text(value)) };
     }
     match value {
         Cell::Bool(flag) => CachedValue { kind: "b".to_owned(), text: (if *flag { "1" } else { "0" }).to_owned() },
@@ -236,11 +240,7 @@ fn evaluate_sheet_formulas(part: &SheetPart, engine: &Engine, tally: &mut Tally)
         match engine.cell_value(sheet_name, &record.reference) {
             Ok(value) => {
                 if is_formula_error(&value) {
-                    let kind = match &value {
-                        Cell::Error(error) => error.message().to_owned(),
-                        other => to_js_string(other),
-                    };
-                    tally.error_cells.push((kind, format!("{sheet_name}!{}", record.reference)));
+                    tally.error_cells.push((error_text(&value), format!("{sheet_name}!{}", record.reference)));
                 }
                 tally.evaluated += 1;
                 match positions.get(&record.reference) {

@@ -34,8 +34,6 @@ const SCOPED_TTL_MS: i64 = 30_000;
 const READ_PREFIX_HASH_BYTES: u64 = 65_536;
 const CURSOR_NATIVE_PREFIX: &str = "cursor_native_";
 
-// ---- paths ----
-
 fn is_abs(path: &str) -> bool {
     if cfg!(windows) {
         let b = path.as_bytes();
@@ -80,8 +78,6 @@ fn normalize(path: &str) -> String {
     if root.is_empty() && body.is_empty() { ".".to_owned() } else { format!("{root}{body}") }
 }
 
-// ---- stat tuples ----
-
 /// What a file was when looked at: the metadata, and the hash of its bytes when it fits the budget. The bytes are the
 /// only proof of sameness: a same-size rewrite inside the clock's granularity, a write by another process and a file
 /// replaced by rename all leave the metadata as it was or change it unseen.
@@ -97,8 +93,6 @@ struct Stat {
 fn cacheable(stat: &Option<Stat>) -> bool {
     stat.as_ref().is_some_and(|s| s.size <= READ_PREFIX_HASH_BYTES && s.digest.is_some())
 }
-
-// ---- bounded text cache ----
 
 struct Entry<T> {
     key: String,
@@ -153,8 +147,6 @@ impl<T> Bounded<T> {
     }
 }
 
-// ---- read cache ----
-
 struct ReadMeta {
     /// Each constituent file with the stat the body was read against.
     stats: Vec<(String, Option<Stat>)>,
@@ -171,8 +163,6 @@ fn path_arg(args: &JsonValue) -> Option<&JsonValue> {
         _ => None,
     }
 }
-
-// ---- scoped cache ----
 
 struct ScopedMeta {
     coverage: Vec<Coverage>,
@@ -280,8 +270,6 @@ fn is_stub_or_error(content: &str) -> bool {
     STUBS.iter().any(|p| head.starts_with(p)) || head.starts_with("Error:") || head.starts_with("Error [code") || head.starts_with("[error")
 }
 
-// ---- the seam ----
-
 /// What one session has cached (`_bySession` and `_scopedBySession`): it outlives the runs of its turns.
 struct Inner {
     read: Bounded<ReadMeta>,
@@ -321,6 +309,575 @@ pub struct LiveReuses {
     mutations: Arc<AtomicUsize>,
     snapshots: std::sync::OnceLock<Arc<ReadState>>,
     revision: std::sync::OnceLock<Revision>,
+}
+
+pub(crate) fn resolve(base: &str, path: &str) -> String {
+    if is_abs(path) {
+        return normalize(path);
+    }
+    let base = if base.is_empty() { std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() } else { base.to_owned() };
+    normalize(&format!("{base}/{path}"))
+}
+
+fn normalize_abs(path: &str, cwd: &str) -> Option<String> {
+    let path = mixdog_tools::fs::read_result_file(Path::new(cwd), path)?;
+    Some(path.to_str()?.to_owned())
+}
+
+/// A UNC, device or unsafe Win32 path, which no cached result may depend on.
+fn is_device_path(raw: &str) -> bool {
+    device_paths::is_unc_path(raw)
+        || device_paths::is_windows_device_path(raw)
+        || device_paths::has_unsafe_win32_component(raw)
+        || device_paths::is_blocked_device_path(raw)
+}
+
+/// The sha256 of the file's bytes, `None` when it is unreadable or past the budget.
+#[allow(clippy::disallowed_methods, reason = "runs inside a lane job body")]
+fn digest_of(lane: &InLane<InteractiveIo>, abs: &str) -> Option<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    mixdog_fsio::File::open(lane, abs).ok()?.take(READ_PREFIX_HASH_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    // A text-only PDF result on one route does not prove that another route
+    // would return text rather than pages or a native attachment.
+    (!bytes.starts_with(b"%PDF-") && bytes.len() as u64 <= READ_PREFIX_HASH_BYTES).then(|| format!("{:x}", sha2::Sha256::digest(&bytes)))
+}
+
+/// Node's `statSync`: one metadata call per path argument, taken inside an io-interactive lane job.
+#[allow(clippy::disallowed_methods, reason = "takes the lane's proof: it runs inside a lane job body")]
+fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str) -> Option<Stat> {
+    if Path::new(abs).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+        return None;
+    }
+    if is_device_path(abs) {
+        return None;
+    }
+    let meta = std::fs::metadata(abs).ok()?;
+    if !meta.is_file() || meta.len() > READ_PREFIX_HASH_BYTES {
+        return None;
+    }
+    // The tool can refuse symlinks even when their target has unchanged bytes.
+    let requested = Path::new(abs);
+    let real = pathguard::canonical(requested).ok()?;
+    if pathguard::comparable(&real) != pathguard::comparable(requested) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ns = |s: i64, n: i64| (s as i128 * 1_000_000_000 + n as i128).max(0) as u128;
+        Some(Stat {
+            size: meta.size(),
+            times: [ns(meta.mtime(), meta.mtime_nsec()), ns(meta.ctime(), meta.ctime_nsec())],
+            ino: meta.ino(),
+            dev: meta.dev(),
+            digest: digest_of(lane, abs),
+        })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Some(Stat {
+            size: meta.file_size(),
+            times: [meta.last_write_time() as u128, meta.creation_time() as u128],
+            ino: 0,
+            dev: 0,
+            digest: digest_of(lane, abs),
+        })
+    }
+}
+
+/// The stat tuples of `paths`, in one lane job. A stat that cannot be taken (the lane refused or
+/// went away) reads as a missing file, which is a cache miss and never a stale hit.
+async fn stats_of(io: &ToolIo, paths: Vec<String>) -> Vec<Option<Stat>> {
+    let missing = vec![None; paths.len()];
+    let Ok(job) = io.interactive.submit(&CancellationToken::new(), move |lane| paths.iter().map(|path| stat_tuple(lane, path)).collect::<Vec<_>>()) else {
+        return missing;
+    };
+    job.await.unwrap_or(missing)
+}
+
+fn dependency_roots(tool: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<PathBuf>> {
+    let roots = match tool {
+        "glob" => mixdog_tools::fs::glob_result_roots(args)?,
+        "list" => vec![mixdog_tools::fs::list_result_root(args)?],
+        "grep" => match args.get("path") {
+            None | Some(JsonValue::Null) => vec![".".to_owned()],
+            Some(JsonValue::String(s)) if mixdog_js::js_trim(s).is_empty() => vec![".".to_owned()],
+            Some(JsonValue::String(s)) => vec![s.clone()],
+            Some(JsonValue::Array(paths)) if (1..=10).contains(&paths.len()) => {
+                paths.iter().map(|p| p.as_str().map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned)).collect::<Option<_>>()?
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    roots.iter().map(|root| mixdog_tools::fs::result_root(cwd, root)).collect()
+}
+
+/// One run's view of its session's cache.
+#[derive(Clone)]
+pub struct ToolResultReuse {
+    io: ToolIo,
+    session_id: String,
+    clock: Arc<dyn Clock>,
+    sessions: Sessions,
+    mutations: Arc<AtomicUsize>,
+    /// The session's read snapshots, which a compaction resets together with the cached results.
+    snapshots: Option<Arc<ReadState>>,
+    revision: Option<Revision>,
+}
+
+struct Write {
+    cache: ToolResultReuse,
+    epoch: Arc<()>,
+    key: String,
+    first: Option<String>,
+    target: WriteTarget,
+}
+
+enum WriteTarget {
+    Read(Vec<(String, Option<Stat>)>),
+    Scoped(Vec<Coverage>),
+}
+
+struct ActiveMutation(Arc<AtomicUsize>);
+
+impl Drop for ActiveMutation {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ToolResultReuse {
+    /// The entry key and the files a read call depends on.
+    fn read_target(args: &JsonValue, cwd: &str) -> Option<(String, Vec<String>)> {
+        let path = path_arg(args)?;
+        let mut paths = Vec::new();
+        match path {
+            JsonValue::String(path) => paths.push(normalize_abs(path, cwd)?),
+            JsonValue::Array(items) if !items.is_empty() => {
+                for item in items {
+                    let path = item.as_str().or_else(|| path_arg(item).and_then(JsonValue::as_str))?;
+                    let abs = normalize_abs(path, cwd)?;
+                    if !paths.contains(&abs) {
+                        paths.push(abs);
+                    }
+                }
+            }
+            _ => return None,
+        }
+        // Even an absolute read can render differently relative to the calling project.
+        Some((scoped_key("read", args, cwd), paths))
+    }
+
+    /// `_bySession.get(sessionId)`: the session's cache as it is now, None when the id holds none (a lookup never creates one).
+    fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if self.mutations.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        sessions.get_mut(&self.session_id).map(f)
+    }
+
+    /// `_getOrCreate(sessionId)`: a store makes the id's cache again after a clear, for whoever reads next under the id.
+    fn with_create<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if self.mutations.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        Some(f(sessions.entry(self.session_id.clone()).or_insert_with(Inner::new)))
+    }
+
+    async fn cover(&self, roots: Vec<(PathBuf, bool)>) -> Option<Vec<Coverage>> {
+        let revision = self.revision.clone()?;
+        if roots.is_empty() {
+            return None;
+        }
+        let job = self
+            .io
+            .interactive
+            .submit(&CancellationToken::new(), move |lane| {
+                roots
+                    .into_iter()
+                    .map(|(root, file_only)| {
+                        let raw = root.to_str()?;
+                        if is_device_path(raw) {
+                            return None;
+                        }
+                        let real = pathguard::canonical(&root).ok()?;
+                        if pathguard::comparable(&real) != pathguard::comparable(&root) {
+                            return None;
+                        }
+                        if file_only && !mixdog_fsio::metadata(lane, &real).ok()?.is_file() {
+                            return None;
+                        }
+                        Some(Coverage { revision: revision(&real)?, root: real, file_only })
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok()?;
+        job.await.ok().flatten()
+    }
+
+    fn revisions_match(&self, coverage: &[Coverage]) -> bool {
+        self.revision.as_ref().is_some_and(|revision| coverage.iter().all(|proof| revision(&proof.root).is_some_and(|now| Arc::ptr_eq(&now, &proof.revision))))
+    }
+
+    async fn lookup_read(&self, call: &ToolCall, cwd: &str, touch: bool) -> Option<Reused> {
+        let (key, paths) = Self::read_target(&call.arguments, cwd)?;
+        let epoch = self.with(|inner| inner.read.position(&key).map(|_| inner.read_epoch.clone())).flatten()?;
+        let current = stats_of(&self.io, paths).await;
+        self.with(|inner| {
+            if !Arc::ptr_eq(&epoch, &inner.read_epoch) {
+                return None;
+            }
+            let index = inner.read.position(&key)?;
+            let entry = &inner.read.entries[index];
+            // The bytes are the same, or the body is not reused, whatever the timestamps say.
+            let fresh = entry.meta.stats.len() == current.len()
+                && entry
+                    .meta
+                    .stats
+                    .iter()
+                    .zip(&current)
+                    .all(|((_, stored), now)| cacheable(stored) && cacheable(now) && stored.as_ref().map(|s| &s.digest) == now.as_ref().map(|s| &s.digest));
+            if !fresh {
+                inner.read.entries.remove(index);
+                return None;
+            }
+            let reused = Reused {
+                content: entry.content.clone(),
+                first_tool_use_id: entry.first.clone().unwrap_or_default(),
+                kind: ReuseKind::Read,
+                explicit_success: entry.meta.explicit_success,
+            };
+            if touch {
+                let entry = inner.read.entries.remove(index);
+                inner.read.entries.push(entry);
+            }
+            Some(reused)
+        })
+        .flatten()
+    }
+
+    async fn lookup_scoped(&self, tool: &str, call: &ToolCall, cwd: &str, touch: bool) -> Option<Reused> {
+        let key = scoped_key(tool, &call.arguments, cwd);
+        let (epoch, coverage) = self
+            .with(|inner| {
+                let row = &inner.scoped.entries[inner.scoped.position(&key)?];
+                Some((inner.scoped_epoch.clone(), row.meta.coverage.clone()))
+            })
+            .flatten()?;
+        let verified = self.cover(coverage.iter().map(|proof| (proof.root.clone(), proof.file_only)).collect()).await;
+        let valid = verified.is_some_and(|verified| verified.iter().zip(&coverage).all(|(now, then)| Arc::ptr_eq(&now.revision, &then.revision)));
+        let now = self.clock.now_ms();
+        self.with(|inner| {
+            if !Arc::ptr_eq(&inner.scoped_epoch, &epoch) {
+                return None;
+            }
+            let index = inner.scoped.position(&key)?;
+            let current = &inner.scoped.entries[index].meta.coverage;
+            if current.len() != coverage.len() || !current.iter().zip(&coverage).all(|(a, b)| a.root == b.root && Arc::ptr_eq(&a.revision, &b.revision)) {
+                return None;
+            }
+            if now - inner.scoped.entries[index].ts >= SCOPED_TTL_MS {
+                inner.scoped.entries.remove(index);
+                return None;
+            }
+            // An unavailable revision can be transient: the watcher may be
+            // draining an unrelated event. Never serve it until proven current.
+            if !valid || !self.revisions_match(current) {
+                return None;
+            }
+            let entry = &inner.scoped.entries[index];
+            let reused = Reused {
+                content: entry.content.clone(),
+                first_tool_use_id: entry.first.clone().unwrap_or_default(),
+                kind: ReuseKind::Scoped,
+                explicit_success: entry.meta.explicit_success,
+            };
+            if touch {
+                let entry = inner.scoped.entries.remove(index);
+                inner.scoped.entries.push(entry);
+            }
+            Some(reused)
+        })
+        .flatten()
+    }
+
+    fn patch_base(args: &JsonValue, cwd: &str) -> String {
+        match args.get("base_path").and_then(|b| b.as_str()) {
+            Some(base) if !base.is_empty() => {
+                if is_abs(base) {
+                    base.to_owned()
+                } else {
+                    PathBuf::from(cwd).join(base).to_string_lossy().into_owned()
+                }
+            }
+            _ => cwd.to_owned(),
+        }
+    }
+
+    /// The paths a mutating call names and the directory they are relative to; `None` for a call that mutates nothing the caches track.
+    fn written_paths(name: &str, args: &JsonValue, cwd: &Path) -> Option<(Vec<String>, PathBuf)> {
+        let mut paths = Vec::new();
+        let base: PathBuf = if name == "apply_patch" {
+            paths = touched_paths(args.get("patch").and_then(|p| p.as_str()).unwrap_or_default());
+            Self::patch_base(args, &cwd.to_string_lossy()).into()
+        } else if matches!(name, "edit" | "write") {
+            for key in ["file_path", "path", "file", "to"] {
+                collect_paths(args.get(key), &mut paths);
+            }
+            cwd.to_path_buf()
+        } else if is_shell_tool(name) || is_git_mutation(name, args) {
+            // These commands can write outside their invocation cwd.
+            cwd.to_path_buf()
+        } else {
+            return None;
+        };
+        Some((paths, base))
+    }
+
+    /// `paths` resolved under `base`, each with its canonical form; `None` when one is unresolvable or a device path.
+    async fn resolve_touched(&self, paths: Vec<String>, base: PathBuf) -> Option<Vec<PathBuf>> {
+        let job = self.io.interactive.submit(&CancellationToken::new(), move |_| {
+            let mut touched = Vec::new();
+            for path in paths {
+                let lexical = mixdog_tools::fs::result_root(&base, &path)?;
+                let text = lexical.to_str()?;
+                if is_device_path(text) {
+                    return None;
+                }
+                touched.push(pathguard::canonical_through_existing(&lexical).ok()?);
+                touched.push(lexical);
+            }
+            Some(touched)
+        });
+        job.ok()?.await.ok().flatten()
+    }
+}
+
+#[async_trait::async_trait]
+impl ResultReuse for ToolResultReuse {
+    async fn has_candidate(&self, call: &ToolCall, cwd: &Path) -> bool {
+        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
+            return false;
+        }
+        let Some(cwd) = cwd.to_str() else { return false };
+        let tool = strip_mcp(&call.name);
+        let key = scoped_key(tool, &call.arguments, cwd);
+        self.with(|inner| match tool {
+            "read" => inner.read.position(&key).is_some(),
+            "glob" | "list" | "grep" => inner.scoped.position(&key).is_some(),
+            _ => false,
+        })
+        .unwrap_or(false)
+    }
+
+    async fn lookup(&self, call: &ToolCall, cwd: &Path, touch: bool) -> Option<Reused> {
+        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
+            return None;
+        }
+        let cwd = cwd.to_str()?;
+        match strip_mcp(&call.name) {
+            "read" => self.lookup_read(call, cwd, touch).await,
+            tool @ ("glob" | "list" | "grep") => self.lookup_scoped(tool, call, cwd, touch).await,
+            _ => None,
+        }
+    }
+
+    async fn prepare(&self, call: &ToolCall, cwd: &Path) -> Option<Box<dyn ReuseWrite>> {
+        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
+            return None;
+        }
+        let tool = strip_mcp(&call.name);
+        let cwd_text = cwd.to_str()?;
+        let (key, target, epoch) = if tool == "read" {
+            let (key, paths) = Self::read_target(&call.arguments, cwd_text)?;
+            if paths.is_empty() {
+                return None;
+            }
+            let epoch = self.with_create(|inner| inner.read_epoch.clone())?;
+            let before = stats_of(&self.io, paths.clone()).await;
+            if !before.iter().all(cacheable) {
+                return None;
+            }
+            (key, WriteTarget::Read(paths.into_iter().zip(before).collect()), epoch)
+        } else {
+            // Graph indexing always uses standard ignore filters. The
+            // graph's own cache reconciles those inputs; tool-result reuse
+            // cannot certify them from the reported workspace roots.
+            let dep_roots = dependency_roots(tool, &call.arguments, cwd)?;
+            // Directory searches with ignore rules can read ancestor ignore
+            // files and global git excludes. A project watch cannot certify
+            // that set. Explicit file grep disables ignore rules in execution.
+            let ignore_uncovered = call.arguments.get("include_noise").and_then(JsonValue::as_bool) != Some(true);
+            if tool == "glob" && ignore_uncovered {
+                return None;
+            }
+            let file_only = tool == "grep" && ignore_uncovered;
+            let key = scoped_key(tool, &call.arguments, cwd_text);
+            let epoch = self.with_create(|inner| inner.scoped_epoch.clone())?;
+            let coverage = self.cover(dep_roots.into_iter().map(|root| (root, file_only)).collect()).await?;
+            (key, WriteTarget::Scoped(coverage), epoch)
+        };
+        Some(Box::new(Write { cache: self.clone(), epoch, key, first: (!call.id.is_empty()).then(|| call.id.clone()), target }))
+    }
+
+    fn mutation_guard(&self) -> Option<Box<dyn Send + Sync>> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        self.mutations.fetch_add(1, Ordering::SeqCst);
+        for inner in sessions.values_mut() {
+            inner.fence_pending_writes();
+        }
+        Some(Box::new(ActiveMutation(self.mutations.clone())))
+    }
+
+    async fn after_call(&self, name: &str, args: &JsonValue, cwd: &Path, _failed: bool) {
+        let Some((paths, base)) = Self::written_paths(strip_mcp(name), args, cwd) else { return };
+        let touched = if paths.is_empty() { None } else { self.resolve_touched(paths, base).await };
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        for inner in sessions.values_mut() {
+            // Fills can discover additional dependencies during execution.
+            // Fence pending writes without evicting established nonoverlapping rows.
+            inner.fence_pending_writes();
+            if let Some(touched) = &touched {
+                let overlaps = |root: &Path| touched.iter().any(|path| pathguard::is_within(root, path) || pathguard::is_within(path, root));
+                inner.read.entries.retain(|row| !row.meta.stats.iter().any(|(path, _)| overlaps(Path::new(path))));
+                inner.scoped.entries.retain(|row| !row.meta.coverage.iter().any(|proof| overlaps(&proof.root)));
+            } else {
+                inner.read = Bounded::new();
+                inner.scoped = Bounded::new();
+            }
+        }
+    }
+
+    fn after_compaction(&self) {
+        reset_reads(&self.sessions, self.snapshots.as_ref(), &self.session_id);
+    }
+    fn results_cut(&self, response: u64, calls: &[String]) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.withhold_results(&self.session_id, response, calls);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ReuseWrite for Write {
+    async fn store(self: Box<Self>, content: &str, output: &ToolOutput) {
+        if content.is_empty() {
+            return;
+        }
+        let Self { cache, epoch, key, first, target } = *self;
+        let ts = cache.clock.now_ms();
+        match target {
+            WriteTarget::Read(stats) => {
+                if is_stub_or_error(content) {
+                    return;
+                }
+                let after = stats_of(&cache.io, stats.iter().map(|(path, _)| path.clone()).collect()).await;
+                if !stats.iter().zip(after).all(|((_, before), after)| before == &after) {
+                    return;
+                }
+                cache.with(|inner| {
+                    if Arc::ptr_eq(&inner.read_epoch, &epoch) {
+                        inner.read.set(Entry {
+                            key,
+                            content: content.to_owned(),
+                            ts,
+                            first,
+                            meta: ReadMeta { stats, explicit_success: output.explicit_success },
+                        });
+                    }
+                });
+            }
+            WriteTarget::Scoped(coverage) => {
+                let Some(meta) = output.meta.as_ref() else { return };
+                if meta.get("complete").and_then(JsonValue::as_bool) != Some(true) || meta.get("cacheSafe").is_some_and(|safe| safe.as_bool() != Some(true)) {
+                    return;
+                }
+                let Some(after) = cache.cover(coverage.iter().map(|proof| (proof.root.clone(), proof.file_only)).collect()).await else { return };
+                if !after.iter().zip(&coverage).all(|(now, then)| Arc::ptr_eq(&now.revision, &then.revision)) {
+                    return;
+                }
+                cache.with(|inner| {
+                    if Arc::ptr_eq(&inner.scoped_epoch, &epoch) && cache.revisions_match(&coverage) {
+                        inner.scoped.set(Entry {
+                            key,
+                            content: content.to_owned(),
+                            ts,
+                            first,
+                            meta: ScopedMeta { coverage, explicit_success: output.explicit_success },
+                        });
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// `resetReadStateAfterCompaction(session_id)`: a fresh read epoch, and the session's read snapshots forgotten.
+fn reset_reads(sessions: &Sessions, snapshots: Option<&Arc<ReadState>>, session_id: &str) {
+    if let Some(inner) = sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+        inner.reset_read();
+    }
+    if let Some(snapshots) = snapshots {
+        snapshots.forget_snapshots(session_id);
+    }
+}
+
+impl LiveReuses {
+    pub fn bind_watcher(&self, watcher: Arc<mixdog_workspace::watcher::FolderWatcher>) {
+        let _ = self.revision.set(Arc::new(move |root| watcher.recursive_revision(root)));
+    }
+
+    /// Ties the caches to the read state: a session it releases (closed) or forgets (deleted) loses its caches
+    /// (`registerSessionPurgeHook` and `releaseSessionReadCaches`), and a compaction resets its snapshots with them.
+    pub fn bind(self: &Arc<Self>, read_state: &Arc<ReadState>) {
+        let _ = self.snapshots.set(read_state.clone());
+        let live = Arc::downgrade(self);
+        read_state.on_released(Arc::new(move |session_id| {
+            if let Some(live) = live.upgrade() {
+                live.clear_session(session_id);
+            }
+        }));
+    }
+
+    /// A run's view of its session's cache; it finds the cache by the session id at every use.
+    pub fn run(&self, io: ToolIo, session_id: &str, clock: Arc<dyn Clock>) -> Arc<ToolResultReuse> {
+        Arc::new(ToolResultReuse {
+            io,
+            session_id: session_id.to_owned(),
+            clock,
+            sessions: self.sessions.clone(),
+            mutations: self.mutations.clone(),
+            snapshots: self.snapshots.get().cloned(),
+            revision: self.revision.get().cloned(),
+        })
+    }
+
+    /// `clearReadDedupSession(session_id)`: the read and scoped caches of the id are dropped.
+    pub fn clear_session(&self, session_id: &str) {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    }
+
+    /// Releases a resting session's cached texts without discarding its `ReadState` snapshots;
+    /// the next turn repopulates from disk if needed.
+    pub fn release_rested(&self, session_id: &str) {
+        self.clear_session(session_id);
+    }
+
+    #[cfg(test)]
+    fn has_session(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
+    }
+
+    /// `resetReadStateAfterCompaction(session_id)`, for a compaction that ran outside a turn.
+    pub fn compacted(&self, session_id: &str) {
+        reset_reads(&self.sessions, self.snapshots.get(), session_id);
+    }
 }
 
 #[cfg(test)]
@@ -750,577 +1307,5 @@ mod tests {
         assert!(cache.lookup(&glob, true).await.is_none());
         cache.fill(&read, "two", "r2").await;
         assert_eq!(cache.lookup(&read, true).await.unwrap().content, "two");
-    }
-}
-
-pub(crate) fn resolve(base: &str, path: &str) -> String {
-    if is_abs(path) {
-        return normalize(path);
-    }
-    let base = if base.is_empty() { std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() } else { base.to_owned() };
-    normalize(&format!("{base}/{path}"))
-}
-fn normalize_abs(path: &str, cwd: &str) -> Option<String> {
-    let path = mixdog_tools::fs::read_result_file(Path::new(cwd), path)?;
-    Some(path.to_str()?.to_owned())
-}
-/// The sha256 of the file's bytes, `None` when it is unreadable or past the budget.
-#[allow(clippy::disallowed_methods, reason = "runs inside a lane job body")]
-fn digest_of(lane: &InLane<InteractiveIo>, abs: &str) -> Option<String> {
-    use sha2::Digest;
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    mixdog_fsio::File::open(lane, abs).ok()?.take(READ_PREFIX_HASH_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    // A text-only PDF result on one route does not prove that another route
-    // would return text rather than pages or a native attachment.
-    (!bytes.starts_with(b"%PDF-") && bytes.len() as u64 <= READ_PREFIX_HASH_BYTES).then(|| format!("{:x}", sha2::Sha256::digest(&bytes)))
-}
-/// Node's `statSync`: one metadata call per path argument, taken inside an io-interactive lane job.
-#[allow(clippy::disallowed_methods, reason = "takes the lane's proof: it runs inside a lane job body")]
-fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str) -> Option<Stat> {
-    if Path::new(abs).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
-        return None;
-    }
-    if device_paths::is_unc_path(abs)
-        || device_paths::is_windows_device_path(abs)
-        || device_paths::has_unsafe_win32_component(abs)
-        || device_paths::is_blocked_device_path(abs)
-    {
-        return None;
-    }
-    let meta = std::fs::metadata(abs).ok()?;
-    if !meta.is_file() || meta.len() > READ_PREFIX_HASH_BYTES {
-        return None;
-    }
-    // The tool can refuse symlinks even when their target has unchanged bytes.
-    let requested = Path::new(abs);
-    let real = pathguard::canonical(requested).ok()?;
-    if pathguard::comparable(&real) != pathguard::comparable(requested) {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let ns = |s: i64, n: i64| (s as i128 * 1_000_000_000 + n as i128).max(0) as u128;
-        Some(Stat {
-            size: meta.size(),
-            times: [ns(meta.mtime(), meta.mtime_nsec()), ns(meta.ctime(), meta.ctime_nsec())],
-            ino: meta.ino(),
-            dev: meta.dev(),
-            digest: digest_of(lane, abs),
-        })
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        Some(Stat {
-            size: meta.file_size(),
-            times: [meta.last_write_time() as u128, meta.creation_time() as u128],
-            ino: 0,
-            dev: 0,
-            digest: digest_of(lane, abs),
-        })
-    }
-}
-/// The stat tuples of `paths`, in one lane job. A stat that cannot be taken (the lane refused or
-/// went away) reads as a missing file, which is a cache miss and never a stale hit.
-async fn stats_of(io: &ToolIo, paths: Vec<String>) -> Vec<Option<Stat>> {
-    let missing = vec![None; paths.len()];
-    let Ok(job) = io.interactive.submit(&CancellationToken::new(), move |lane| paths.iter().map(|path| stat_tuple(lane, path)).collect::<Vec<_>>()) else {
-        return missing;
-    };
-    job.await.unwrap_or(missing)
-}
-fn dependency_roots(tool: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<PathBuf>> {
-    let roots = match tool {
-        "glob" => mixdog_tools::fs::glob_result_roots(args)?,
-        "list" => vec![mixdog_tools::fs::list_result_root(args)?],
-        "grep" => match args.get("path") {
-            None | Some(JsonValue::Null) => vec![".".to_owned()],
-            Some(JsonValue::String(s)) if mixdog_js::js_trim(s).is_empty() => vec![".".to_owned()],
-            Some(JsonValue::String(s)) => vec![s.clone()],
-            Some(JsonValue::Array(paths)) if (1..=10).contains(&paths.len()) => {
-                paths.iter().map(|p| p.as_str().map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned)).collect::<Option<_>>()?
-            }
-            _ => return None,
-        },
-        _ => return None,
-    };
-    roots.iter().map(|root| mixdog_tools::fs::result_root(cwd, root)).collect()
-}
-/// One run's view of its session's cache.
-#[derive(Clone)]
-pub struct ToolResultReuse {
-    io: ToolIo,
-    session_id: String,
-    clock: Arc<dyn Clock>,
-    sessions: Sessions,
-    mutations: Arc<AtomicUsize>,
-    /// The session's read snapshots, which a compaction resets together with the cached results.
-    snapshots: Option<Arc<ReadState>>,
-    revision: Option<Revision>,
-}
-
-struct Write {
-    cache: ToolResultReuse,
-    epoch: Arc<()>,
-    key: String,
-    first: Option<String>,
-    target: WriteTarget,
-}
-
-enum WriteTarget {
-    Read(Vec<(String, Option<Stat>)>),
-    Scoped(Vec<Coverage>),
-}
-
-struct ActiveMutation(Arc<AtomicUsize>);
-
-impl Drop for ActiveMutation {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-impl ToolResultReuse {
-    /// The entry key and the files a read call depends on.
-    fn read_target(args: &JsonValue, cwd: &str) -> Option<(String, Vec<String>)> {
-        let path = path_arg(args)?;
-        let mut paths = Vec::new();
-        match path {
-            JsonValue::String(path) => paths.push(normalize_abs(path, cwd)?),
-            JsonValue::Array(items) if !items.is_empty() => {
-                for item in items {
-                    let path = item.as_str().or_else(|| path_arg(item).and_then(JsonValue::as_str))?;
-                    let abs = normalize_abs(path, cwd)?;
-                    if !paths.contains(&abs) {
-                        paths.push(abs);
-                    }
-                }
-            }
-            _ => return None,
-        }
-        // Even an absolute read can render differently relative to the calling project.
-        Some((scoped_key("read", args, cwd), paths))
-    }
-
-    /// `_bySession.get(sessionId)`: the session's cache as it is now, None when the id holds none (a lookup never creates one).
-    fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if self.mutations.load(Ordering::SeqCst) != 0 {
-            return None;
-        }
-        sessions.get_mut(&self.session_id).map(f)
-    }
-
-    /// `_getOrCreate(sessionId)`: a store makes the id's cache again after a clear, for whoever reads next under the id.
-    fn with_create<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if self.mutations.load(Ordering::SeqCst) != 0 {
-            return None;
-        }
-        Some(f(sessions.entry(self.session_id.clone()).or_insert_with(Inner::new)))
-    }
-
-    /// Compaction removed prior tool results from the context: start a fresh read epoch.
-    pub fn reset_after_compaction(&self) {
-        if let Some(inner) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&self.session_id) {
-            inner.reset_read();
-        }
-        if let Some(snapshots) = &self.snapshots {
-            snapshots.forget_snapshots(&self.session_id);
-        }
-    }
-
-    async fn cover(&self, roots: Vec<(PathBuf, bool)>) -> Option<Vec<Coverage>> {
-        let revision = self.revision.clone()?;
-        if roots.is_empty() {
-            return None;
-        }
-        let job = self
-            .io
-            .interactive
-            .submit(&CancellationToken::new(), move |lane| {
-                roots
-                    .into_iter()
-                    .map(|(root, file_only)| {
-                        let raw = root.to_str()?;
-                        if device_paths::is_unc_path(raw)
-                            || device_paths::is_windows_device_path(raw)
-                            || device_paths::has_unsafe_win32_component(raw)
-                            || device_paths::is_blocked_device_path(raw)
-                        {
-                            return None;
-                        }
-                        let real = pathguard::canonical(&root).ok()?;
-                        if pathguard::comparable(&real) != pathguard::comparable(&root) {
-                            return None;
-                        }
-                        if file_only && !mixdog_fsio::metadata(lane, &real).ok()?.is_file() {
-                            return None;
-                        }
-                        Some(Coverage { revision: revision(&real)?, root: real, file_only })
-                    })
-                    .collect::<Option<Vec<_>>>()
-            })
-            .ok()?;
-        job.await.ok().flatten()
-    }
-
-    fn revisions_match(&self, coverage: &[Coverage]) -> bool {
-        self.revision.as_ref().is_some_and(|revision| coverage.iter().all(|proof| revision(&proof.root).is_some_and(|now| Arc::ptr_eq(&now, &proof.revision))))
-    }
-
-    async fn lookup_read(&self, call: &ToolCall, cwd: &str, touch: bool) -> Option<Reused> {
-        let (key, paths) = Self::read_target(&call.arguments, cwd)?;
-        let epoch = self.with(|inner| inner.read.position(&key).map(|_| inner.read_epoch.clone())).flatten()?;
-        let current = stats_of(&self.io, paths).await;
-        self.with(|inner| {
-            if !Arc::ptr_eq(&epoch, &inner.read_epoch) {
-                return None;
-            }
-            let index = inner.read.position(&key)?;
-            let entry = &inner.read.entries[index];
-            // The bytes are the same, or the body is not reused, whatever the timestamps say.
-            let fresh = entry.meta.stats.len() == current.len()
-                && entry
-                    .meta
-                    .stats
-                    .iter()
-                    .zip(&current)
-                    .all(|((_, stored), now)| cacheable(stored) && cacheable(now) && stored.as_ref().map(|s| &s.digest) == now.as_ref().map(|s| &s.digest));
-            if !fresh {
-                inner.read.entries.remove(index);
-                return None;
-            }
-            let reused = Reused {
-                content: entry.content.clone(),
-                first_tool_use_id: entry.first.clone().unwrap_or_default(),
-                kind: ReuseKind::Read,
-                explicit_success: entry.meta.explicit_success,
-            };
-            if touch {
-                let entry = inner.read.entries.remove(index);
-                inner.read.entries.push(entry);
-            }
-            Some(reused)
-        })
-        .flatten()
-    }
-
-    async fn lookup_scoped(&self, tool: &str, call: &ToolCall, cwd: &str, touch: bool) -> Option<Reused> {
-        let key = scoped_key(tool, &call.arguments, cwd);
-        let (epoch, coverage) = self
-            .with(|inner| {
-                let row = &inner.scoped.entries[inner.scoped.position(&key)?];
-                Some((inner.scoped_epoch.clone(), row.meta.coverage.clone()))
-            })
-            .flatten()?;
-        let verified = self.cover(coverage.iter().map(|proof| (proof.root.clone(), proof.file_only)).collect()).await;
-        let valid = verified.is_some_and(|verified| verified.iter().zip(&coverage).all(|(now, then)| Arc::ptr_eq(&now.revision, &then.revision)));
-        let now = self.clock.now_ms();
-        self.with(|inner| {
-            if !Arc::ptr_eq(&inner.scoped_epoch, &epoch) {
-                return None;
-            }
-            let index = inner.scoped.position(&key)?;
-            let current = &inner.scoped.entries[index].meta.coverage;
-            if current.len() != coverage.len() || !current.iter().zip(&coverage).all(|(a, b)| a.root == b.root && Arc::ptr_eq(&a.revision, &b.revision)) {
-                return None;
-            }
-            if now - inner.scoped.entries[index].ts >= SCOPED_TTL_MS {
-                inner.scoped.entries.remove(index);
-                return None;
-            }
-            // An unavailable revision can be transient: the watcher may be
-            // draining an unrelated event. Never serve it until proven current.
-            if !valid || !self.revisions_match(current) {
-                return None;
-            }
-            let entry = &inner.scoped.entries[index];
-            let reused = Reused {
-                content: entry.content.clone(),
-                first_tool_use_id: entry.first.clone().unwrap_or_default(),
-                kind: ReuseKind::Scoped,
-                explicit_success: entry.meta.explicit_success,
-            };
-            if touch {
-                let entry = inner.scoped.entries.remove(index);
-                inner.scoped.entries.push(entry);
-            }
-            Some(reused)
-        })
-        .flatten()
-    }
-
-    fn patch_base(args: &JsonValue, cwd: &str) -> String {
-        match args.get("base_path").and_then(|b| b.as_str()) {
-            Some(base) if !base.is_empty() => {
-                if is_abs(base) {
-                    base.to_owned()
-                } else {
-                    PathBuf::from(cwd).join(base).to_string_lossy().into_owned()
-                }
-            }
-            _ => cwd.to_owned(),
-        }
-    }
-
-    /// The paths a mutating call names and the directory they are relative to; `None` for a call that mutates nothing the caches track.
-    fn written_paths(name: &str, args: &JsonValue, cwd: &Path) -> Option<(Vec<String>, PathBuf)> {
-        let mut paths = Vec::new();
-        let base: PathBuf = if name == "apply_patch" {
-            paths = touched_paths(args.get("patch").and_then(|p| p.as_str()).unwrap_or_default());
-            Self::patch_base(args, &cwd.to_string_lossy()).into()
-        } else if matches!(name, "edit" | "write") {
-            for key in ["file_path", "path", "file", "to"] {
-                collect_paths(args.get(key), &mut paths);
-            }
-            cwd.to_path_buf()
-        } else if is_shell_tool(name) || is_git_mutation(name, args) {
-            // These commands can write outside their invocation cwd.
-            cwd.to_path_buf()
-        } else {
-            return None;
-        };
-        Some((paths, base))
-    }
-
-    /// `paths` resolved under `base`, each with its canonical form; `None` when one is unresolvable or a device path.
-    async fn resolve_touched(&self, paths: Vec<String>, base: PathBuf) -> Option<Vec<PathBuf>> {
-        let job = self.io.interactive.submit(&CancellationToken::new(), move |_| {
-            let mut touched = Vec::new();
-            for path in paths {
-                let lexical = mixdog_tools::fs::result_root(&base, &path)?;
-                let text = lexical.to_str()?;
-                if device_paths::is_unc_path(text)
-                    || device_paths::is_windows_device_path(text)
-                    || device_paths::has_unsafe_win32_component(text)
-                    || device_paths::is_blocked_device_path(text)
-                {
-                    return None;
-                }
-                touched.push(pathguard::canonical_through_existing(&lexical).ok()?);
-                touched.push(lexical);
-            }
-            Some(touched)
-        });
-        match job {
-            Ok(job) => job.await.ok().flatten(),
-            Err(_) => None,
-        }
-    }
-}
-#[async_trait::async_trait]
-impl ResultReuse for ToolResultReuse {
-    async fn has_candidate(&self, call: &ToolCall, cwd: &Path) -> bool {
-        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
-            return false;
-        }
-        let Some(cwd) = cwd.to_str() else { return false };
-        let tool = strip_mcp(&call.name);
-        let key = scoped_key(tool, &call.arguments, cwd);
-        self.with(|inner| match tool {
-            "read" => inner.read.position(&key).is_some(),
-            "glob" | "list" | "grep" => inner.scoped.position(&key).is_some(),
-            _ => false,
-        })
-        .unwrap_or(false)
-    }
-
-    async fn lookup(&self, call: &ToolCall, cwd: &Path, touch: bool) -> Option<Reused> {
-        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
-            return None;
-        }
-        let cwd = cwd.to_str()?;
-        match strip_mcp(&call.name) {
-            "read" => self.lookup_read(call, cwd, touch).await,
-            tool @ ("glob" | "list" | "grep") => self.lookup_scoped(tool, call, cwd, touch).await,
-            _ => None,
-        }
-    }
-
-    async fn prepare(&self, call: &ToolCall, cwd: &Path) -> Option<Box<dyn ReuseWrite>> {
-        if call.id.starts_with(CURSOR_NATIVE_PREFIX) || self.session_id.is_empty() {
-            return None;
-        }
-        let tool = strip_mcp(&call.name);
-        let cwd_text = cwd.to_str()?;
-        let (key, target, epoch) = if tool == "read" {
-            let (key, paths) = Self::read_target(&call.arguments, cwd_text)?;
-            if paths.is_empty() {
-                return None;
-            }
-            let epoch = self.with_create(|inner| inner.read_epoch.clone())?;
-            let before = stats_of(&self.io, paths.clone()).await;
-            if !before.iter().all(cacheable) {
-                return None;
-            }
-            (key, WriteTarget::Read(paths.into_iter().zip(before).collect()), epoch)
-        } else {
-            // Graph indexing always uses standard ignore filters. The
-            // graph's own cache reconciles those inputs; tool-result reuse
-            // cannot certify them from the reported workspace roots.
-            let dep_roots = dependency_roots(tool, &call.arguments, cwd)?;
-            // Directory searches with ignore rules can read ancestor ignore
-            // files and global git excludes. A project watch cannot certify
-            // that set. Explicit file grep disables ignore rules in execution.
-            let ignore_uncovered = call.arguments.get("include_noise").and_then(JsonValue::as_bool) != Some(true);
-            if tool == "glob" && ignore_uncovered {
-                return None;
-            }
-            let file_only = tool == "grep" && ignore_uncovered;
-            let key = scoped_key(tool, &call.arguments, cwd_text);
-            let epoch = self.with_create(|inner| inner.scoped_epoch.clone())?;
-            let coverage = self.cover(dep_roots.into_iter().map(|root| (root, file_only)).collect()).await?;
-            (key, WriteTarget::Scoped(coverage), epoch)
-        };
-        Some(Box::new(Write { cache: self.clone(), epoch, key, first: (!call.id.is_empty()).then(|| call.id.clone()), target }))
-    }
-
-    fn mutation_guard(&self) -> Option<Box<dyn Send + Sync>> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        self.mutations.fetch_add(1, Ordering::SeqCst);
-        for inner in sessions.values_mut() {
-            inner.fence_pending_writes();
-        }
-        Some(Box::new(ActiveMutation(self.mutations.clone())))
-    }
-
-    async fn after_call(&self, name: &str, args: &JsonValue, cwd: &Path, _failed: bool) {
-        let Some((paths, base)) = Self::written_paths(strip_mcp(name), args, cwd) else { return };
-        let touched = if paths.is_empty() { None } else { self.resolve_touched(paths, base).await };
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        for inner in sessions.values_mut() {
-            // Fills can discover additional dependencies during execution.
-            // Fence pending writes without evicting established nonoverlapping rows.
-            inner.fence_pending_writes();
-            if let Some(touched) = &touched {
-                let overlaps = |root: &Path| touched.iter().any(|path| pathguard::is_within(root, path) || pathguard::is_within(path, root));
-                inner.read.entries.retain(|row| !row.meta.stats.iter().any(|(path, _)| overlaps(Path::new(path))));
-                inner.scoped.entries.retain(|row| !row.meta.coverage.iter().any(|proof| overlaps(&proof.root)));
-            } else {
-                inner.read = Bounded::new();
-                inner.scoped = Bounded::new();
-            }
-        }
-    }
-    fn after_compaction(&self) {
-        self.reset_after_compaction();
-    }
-    fn results_cut(&self, response: u64, calls: &[String]) {
-        if let Some(snapshots) = &self.snapshots {
-            snapshots.withhold_results(&self.session_id, response, calls);
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl ReuseWrite for Write {
-    async fn store(self: Box<Self>, content: &str, output: &ToolOutput) {
-        if content.is_empty() {
-            return;
-        }
-        let Self { cache, epoch, key, first, target } = *self;
-        let ts = cache.clock.now_ms();
-        match target {
-            WriteTarget::Read(stats) => {
-                if is_stub_or_error(content) {
-                    return;
-                }
-                let after = stats_of(&cache.io, stats.iter().map(|(path, _)| path.clone()).collect()).await;
-                if !stats.iter().zip(after).all(|((_, before), after)| before == &after) {
-                    return;
-                }
-                cache.with(|inner| {
-                    if Arc::ptr_eq(&inner.read_epoch, &epoch) {
-                        inner.read.set(Entry {
-                            key,
-                            content: content.to_owned(),
-                            ts,
-                            first,
-                            meta: ReadMeta { stats, explicit_success: output.explicit_success },
-                        });
-                    }
-                });
-            }
-            WriteTarget::Scoped(coverage) => {
-                let Some(meta) = output.meta.as_ref() else { return };
-                if meta.get("complete").and_then(JsonValue::as_bool) != Some(true) || meta.get("cacheSafe").is_some_and(|safe| safe.as_bool() != Some(true)) {
-                    return;
-                }
-                let Some(after) = cache.cover(coverage.iter().map(|proof| (proof.root.clone(), proof.file_only)).collect()).await else { return };
-                if !after.iter().zip(&coverage).all(|(now, then)| Arc::ptr_eq(&now.revision, &then.revision)) {
-                    return;
-                }
-                cache.with(|inner| {
-                    if Arc::ptr_eq(&inner.scoped_epoch, &epoch) && cache.revisions_match(&coverage) {
-                        inner.scoped.set(Entry {
-                            key,
-                            content: content.to_owned(),
-                            ts,
-                            first,
-                            meta: ScopedMeta { coverage, explicit_success: output.explicit_success },
-                        });
-                    }
-                });
-            }
-        }
-    }
-}
-impl LiveReuses {
-    pub fn bind_watcher(&self, watcher: Arc<mixdog_workspace::watcher::FolderWatcher>) {
-        let _ = self.revision.set(Arc::new(move |root| watcher.recursive_revision(root)));
-    }
-
-    /// Ties the caches to the read state: a session it releases (closed) or forgets (deleted) loses its caches
-    /// (`registerSessionPurgeHook` and `releaseSessionReadCaches`), and a compaction resets its snapshots with them.
-    pub fn bind(self: &Arc<Self>, read_state: &Arc<ReadState>) {
-        let _ = self.snapshots.set(read_state.clone());
-        let live = Arc::downgrade(self);
-        read_state.on_released(Arc::new(move |session_id| {
-            if let Some(live) = live.upgrade() {
-                live.clear_session(session_id);
-            }
-        }));
-    }
-
-    /// A run's view of its session's cache; it finds the cache by the session id at every use.
-    pub fn run(&self, io: ToolIo, session_id: &str, clock: Arc<dyn Clock>) -> Arc<ToolResultReuse> {
-        Arc::new(ToolResultReuse {
-            io,
-            session_id: session_id.to_owned(),
-            clock,
-            sessions: self.sessions.clone(),
-            mutations: self.mutations.clone(),
-            snapshots: self.snapshots.get().cloned(),
-            revision: self.revision.get().cloned(),
-        })
-    }
-
-    /// `clearReadDedupSession(session_id)`: the read and scoped caches of the id are dropped.
-    pub fn clear_session(&self, session_id: &str) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
-    }
-
-    /// Releases a resting session's cached texts without discarding its `ReadState` snapshots;
-    /// the next turn repopulates from disk if needed.
-    pub fn release_rested(&self, session_id: &str) {
-        self.clear_session(session_id);
-    }
-
-    #[cfg(test)]
-    fn has_session(&self, session_id: &str) -> bool {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
-    }
-
-    /// `resetReadStateAfterCompaction(session_id)`, for a compaction that ran outside a turn.
-    pub fn compacted(&self, session_id: &str) {
-        if let Some(inner) = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
-            inner.reset_read();
-        }
-        if let Some(snapshots) = self.snapshots.get() {
-            snapshots.forget_snapshots(session_id);
-        }
     }
 }

@@ -57,6 +57,22 @@ fn prompt_of(content: &Value) -> PromptContent {
     })
 }
 
+/// A start of `content` that answers `done` when its turn ends and carries nothing else.
+fn plain_start(content: Value, done: oneshot::Sender<RunOutcome>) -> RoutineStart {
+    RoutineStart {
+        content,
+        trigger: None,
+        hop: None,
+        bot_chain: Vec::new(),
+        room_row: None,
+        sender: None,
+        from_agent: None,
+        skill_selection: None,
+        meta: Map::new(),
+        on_start: Box::new(|| {}),
+        done,
+    }
+}
 /// Registers `start` under the submission `id` and submits it as a `turn/start`: it runs at once
 /// on an idle thread, else rides the queue. The queued entry's id (`None` when the turn started);
 /// `Err` when the thread did not accept it.
@@ -90,19 +106,7 @@ impl SessionDirectory {
         let ctx = CallContext::internal("wake-turn");
         let handle = self.open_handle(thread, &ctx).await.ok()?;
         let (done, outcome) = oneshot::channel();
-        let start = RoutineStart {
-            content: Value::String(prompt.to_owned()),
-            trigger: None,
-            hop: (hop > 0).then_some(hop),
-            bot_chain: Vec::new(),
-            room_row: None,
-            sender: None,
-            from_agent: None,
-            skill_selection: None,
-            meta: Map::new(),
-            on_start: Box::new(|| {}),
-            done,
-        };
+        let start = RoutineStart { hop: (hop > 0).then_some(hop), ..plain_start(Value::String(prompt.to_owned()), done) };
         let options = SubmitOptions { client_submission_id: Some(id.to_owned()).filter(|id| !id.is_empty()), kickoff: Some(true), ..SubmitOptions::default() };
         let op = OpId::from(format!("wake-turn:{id}"));
         enqueue(&handle, id, &op, start, options, &ctx).await.ok()?;
@@ -171,17 +175,13 @@ impl SessionDirectory {
         let handle = self.open_handle(thread, &ctx).await.ok()?;
         let (done, outcome) = oneshot::channel();
         let start = RoutineStart {
-            content: content.clone(),
-            trigger: None,
             hop: (hop > 0).then_some(hop),
             bot_chain: bot_chain.to_vec(),
             room_row: Some(room_row.to_owned()).filter(|row| !row.is_empty()),
             sender: sender.map(|_| "lead"),
             from_agent: sender.flatten().map(str::to_owned),
-            skill_selection: None,
             meta: meta.clone(),
-            on_start: Box::new(|| {}),
-            done,
+            ..plain_start(content.clone(), done)
         };
         let options = SubmitOptions { client_submission_id: Some(id.to_owned()).filter(|id| !id.is_empty()), ..SubmitOptions::default() };
         let op = OpId::from(format!("room-turn:{}", uuid::Uuid::new_v4()));
@@ -192,6 +192,7 @@ impl SessionDirectory {
         }));
         Some(settle)
     }
+
     /// `liveSessionBusy`: the thread is loaded here and runs a turn or holds queued input.
     pub fn thread_busy(&self, id: &ThreadId) -> bool {
         self.handle(id).is_some_and(|handle| handle.cell.run.load().is_some() || handle.cell.queue_holds_work.load(std::sync::atomic::Ordering::SeqCst))
@@ -214,19 +215,8 @@ impl SessionDirectory {
         };
         let (done, outcome) = oneshot::channel();
         let trigger = serde_json::to_value(&turn.trigger).expect("a trigger serializes");
-        let start = RoutineStart {
-            content: turn.content.clone(),
-            trigger: Some(trigger),
-            hop: None,
-            bot_chain: Vec::new(),
-            room_row: None,
-            sender: None,
-            from_agent: None,
-            skill_selection: Some(turn.skill_selection.clone()),
-            meta: Map::new(),
-            on_start,
-            done,
-        };
+        let start =
+            RoutineStart { trigger: Some(trigger), skill_selection: Some(turn.skill_selection.clone()), on_start, ..plain_start(turn.content.clone(), done) };
         // Runs after the thread's current turn, never steered into it.
         let options = SubmitOptions { client_submission_id: Some(turn.id.clone()), priority: Some(PromptPriority::Later), ..SubmitOptions::default() };
         let op = OpId::from(format!("routine-turn:{}", turn.id));

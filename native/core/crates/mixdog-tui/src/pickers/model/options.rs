@@ -63,6 +63,16 @@ fn field_truthy(model: &Value, key: &str) -> bool {
     model.get(key).is_some_and(truthy)
 }
 
+/// `String(m.display || m.name || '')`.
+fn display_or_name(model: &Value) -> String {
+    if field_truthy(model, "display") { field_text(model, "display") } else { field_text(model, "name") }
+}
+
+/// The parts that are not empty, joined with `separator`.
+fn join_present<const N: usize>(parts: [String; N], separator: &str) -> String {
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(separator)
+}
+
 /// `parsedModelVersion(id)`: Claude ids give `[major, minor]`, compact vendor ids and any other id the numbers they carry.
 pub fn parsed_model_version(id: &str) -> Vec<f64> {
     let text = js_to_lowercase(id);
@@ -107,8 +117,7 @@ pub fn model_version(model: &Value) -> Vec<f64> {
     if !from_id.is_empty() {
         return from_id;
     }
-    let display = if field_truthy(model, "display") { field_text(model, "display") } else { field_text(model, "name") };
-    parsed_model_version(&display)
+    parsed_model_version(&display_or_name(model))
 }
 
 /// `compareModelVersion(a, b)`: newest first; a model without a version sorts last.
@@ -307,30 +316,28 @@ pub type ProviderNames = BTreeMap<String, String>;
 /// `resolveProviderDisplayName(provider, providerNames)`: a custom provider reads by the name setup gave it.
 pub fn resolve_provider_display_name(provider: &str, names: Option<&ProviderNames>) -> String {
     let trimmed = js_trim(provider);
-    if trimmed.starts_with("custom-") {
-        if let Some(name) = names.and_then(|names| names.get(trimmed)).filter(|name| !name.is_empty()) {
-            return name.clone();
-        }
+    if trimmed.starts_with("custom-")
+        && let Some(name) = names.and_then(|names| names.get(trimmed)).filter(|name| !name.is_empty())
+    {
+        return name.clone();
     }
     provider_display_name(provider)
 }
 
-/// The rows of one group of provider setup entries (`setup[group]`).
-fn setup_entries<'a>(setup: &'a Value, group: &str) -> impl Iterator<Item = &'a Value> {
-    setup.get(group).and_then(Value::as_array).into_iter().flatten()
+/// The setup entries of every provider group (`setup.api`, `setup.oauth`, `setup.local`).
+fn setup_entries(setup: &Value) -> impl Iterator<Item = &Value> {
+    ["api", "oauth", "local"].into_iter().flat_map(|group| setup.get(group).and_then(Value::as_array).into_iter().flatten())
 }
 
 /// `loadProviderDisplayNames(store)`: the names of the setup rows, best effort (a missing or failing setup gives none).
 pub fn load_provider_display_names(host: &mut dyn PickerHost) -> ProviderNames {
     let Ok(setup) = host.store_call("getProviderSetup", json!([])) else { return ProviderNames::new() };
     let mut names = ProviderNames::new();
-    for group in ["api", "oauth", "local"] {
-        for entry in setup_entries(&setup, group).filter(|entry| entry.is_object()) {
-            let id = first_text(entry, &["id", "provider"]);
-            let name = first_text(entry, &["name", "label"]);
-            if !id.is_empty() && !name.is_empty() {
-                names.insert(id, name);
-            }
+    for entry in setup_entries(&setup).filter(|entry| entry.is_object()) {
+        let id = first_text(entry, &["id", "provider"]);
+        let name = first_text(entry, &["name", "label"]);
+        if !id.is_empty() && !name.is_empty() {
+            names.insert(id, name);
         }
     }
     names
@@ -368,16 +375,14 @@ pub struct CatalogFailure {
 pub fn load_provider_catalog_failures(host: &mut dyn PickerHost) -> Vec<CatalogFailure> {
     let Ok(setup) = host.store_call("getProviderSetup", json!([])) else { return Vec::new() };
     let mut failures = Vec::new();
-    for group in ["api", "oauth", "local"] {
-        for entry in setup_entries(&setup, group) {
-            let Some(failure) = entry.get("catalogError").filter(|failure| failure.get("message").is_some_and(truthy)) else {
-                continue;
-            };
-            let presented =
-                describe_error(Some(&json!({"message": failure["message"], "errorKind": failure.get("errorKind").cloned().unwrap_or(Value::Null)})), None);
-            let text = [presented.summary, presented.recovery].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
-            failures.push(CatalogFailure { id: field_text(entry, "id").trim().to_owned(), text });
-        }
+    for entry in setup_entries(&setup) {
+        let Some(failure) = entry.get("catalogError").filter(|failure| failure.get("message").is_some_and(truthy)) else {
+            continue;
+        };
+        let presented =
+            describe_error(Some(&json!({"message": failure["message"], "errorKind": failure.get("errorKind").cloned().unwrap_or(Value::Null)})), None);
+        let text = join_present([presented.summary, presented.recovery], " ");
+        failures.push(CatalogFailure { id: field_text(entry, "id").trim().to_owned(), text });
     }
     failures
 }
@@ -434,12 +439,11 @@ pub fn fast_display_label(enabled: bool) -> String {
 pub fn model_description(model: &Value) -> String {
     let description = js_trim(&field_text(model, "description")).to_owned();
     let fast = if field_truthy(model, "fastCapable") { "Fast Available".to_owned() } else { String::new() };
-    [description, fast].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+    join_present([description, fast], " \u{b7} ")
 }
 
 fn model_record_display_name(model: &Value) -> String {
-    let hint = if field_truthy(model, "display") { field_text(model, "display") } else { field_text(model, "name") };
-    display_model_name(&field_text(model, "id"), &hint)
+    display_model_name(&field_text(model, "id"), &display_or_name(model))
 }
 
 /// `daybreakBlueOn(modelParameters)`.
@@ -453,7 +457,7 @@ fn route_model_display_name(route: &Value) -> String {
     let name = display_model_name(&field_text(route, "model"), &field_text(route, "modelDisplay"));
     let blue =
         if field_text(route, "provider") == DAYBREAK_PROVIDER && daybreak_blue_on(route.get("modelParameters")) { "Blue".to_owned() } else { String::new() };
-    [name, blue].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+    join_present([name, blue], " ")
 }
 
 /// The configured speed tier: Ultrafast when the fast route asks for it.
@@ -466,10 +470,13 @@ fn route_speed_label(route: &Value) -> String {
     label.to_owned()
 }
 
+fn route_effort_label(route: &Value) -> String {
+    if field_truthy(route, "effort") { effort_display_label(&field_text(route, "effort")) } else { String::new() }
+}
+
 /// Model, effort, then Fast or Ultrafast, dropping the empty parts.
 fn route_model_details(route: &Value) -> String {
-    let effort = if field_truthy(route, "effort") { effort_display_label(&field_text(route, "effort")) } else { String::new() };
-    [route_model_display_name(route), effort, route_speed_label(route)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+    join_present([route_model_display_name(route), route_effort_label(route), route_speed_label(route)], " \u{b7} ")
 }
 
 /// `groupModelsByProvider`: the providers in list order (rank, then name, then id) and their models.
@@ -539,11 +546,7 @@ pub fn route_label(route: &Value, names: Option<&ProviderNames>) -> String {
     if !field_truthy(route, "provider") || !field_truthy(route, "model") {
         return "(unset)".to_owned();
     }
-    [resolve_provider_display_name(&field_text(route, "provider"), names), route_model_details(route)]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+    join_present([resolve_provider_display_name(&field_text(route, "provider"), names), route_model_details(route)], " \u{b7} ")
 }
 
 /// `routeModelLabel(route)`.
@@ -559,8 +562,7 @@ pub fn agent_model_profile(route: &Value) -> String {
 /// `agentModelParts(route)`: the model, effort and speed columns of an agent row.
 pub fn agent_model_parts(route: &Value) -> Vec<MetaPart> {
     let model = if field_truthy(route, "model") { route_model_display_name(route) } else { String::new() };
-    let effort = if field_truthy(route, "effort") { effort_display_label(&field_text(route, "effort")) } else { String::new() };
-    vec![MetaPart { text: model, width: 17 }, MetaPart { text: effort, width: 6 }, MetaPart { text: route_speed_label(route), width: 9 }]
+    vec![MetaPart { text: model, width: 17 }, MetaPart { text: route_effort_label(route), width: 6 }, MetaPart { text: route_speed_label(route), width: 9 }]
 }
 
 /// `routeFromModel(model, effort)`: the route naming a model, with an effort other than `auto`.

@@ -61,16 +61,7 @@ impl HookRuleSetup {
     }
 }
 
-/// JavaScript truthiness of a value that came through JSON.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `a || b || …` over the fields of `rule`.
 fn first_truthy<'a>(rule: &'a Value, keys: &[&str]) -> Option<&'a Value> {

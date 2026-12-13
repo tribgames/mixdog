@@ -655,15 +655,7 @@ fn told_record(session: &Header, presented: &Value) -> Value {
     Value::Object(next)
 }
 
-fn crate_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as crate_truthy;
 
 /// Compare a conversation's settings with `sections` as they stand now.
 /// Returns the keys that differ from the prompt (a later fold presents them), staging one notice for what differs from

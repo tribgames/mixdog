@@ -258,9 +258,16 @@ impl Routing {
     }
 
     fn issue(&mut self, agent_id: &str, turn: &str, epoch: u64) -> String {
+        self.issue_avoiding(agent_id, turn, epoch, |_| false)
+    }
+
+    fn issue_avoiding(&mut self, agent_id: &str, turn: &str, epoch: u64, taken: impl FnMut(&str) -> bool) -> String {
         let base = format!("{turn}.{agent_id}");
-        let id =
-            (1..).map(|n| mixdog_protocol::tool_call_ids::distinct_id(&base, epoch, n)).find(|id| !self.issued.contains(id)).expect("an id not yet issued");
+        self.claim_avoiding(|n| mixdog_protocol::tool_call_ids::distinct_id(&base, epoch, n as u32), taken)
+    }
+
+    fn claim_avoiding(&mut self, mut candidate: impl FnMut(u64) -> String, mut taken: impl FnMut(&str) -> bool) -> String {
+        let id = (1..).map(&mut candidate).find(|id| !self.issued.contains(id) && !taken(id)).expect("an id not yet issued");
         self.issued.insert(id.clone());
         id
     }
@@ -416,11 +423,17 @@ pub fn digest(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Computes the expected prompt digest for `rules` on `preset` given whether tools are handed over.
-pub(crate) fn prompt_digest_for(preset: &AgentPreset, rules: Option<&str>, has_handed: bool) -> Option<String> {
+/// Mixdog's prompt for a session of `preset` and, with tools handed over, the word to prefer them where the preset appends
+/// it; `None` when there is neither.
+fn prompt_appendix(preset: &AgentPreset, rules: Option<&str>, has_handed: bool) -> Option<String> {
     let preference = (has_handed && preset.quirks.append_tool_guidance).then(crate::mcp::preference);
     let appendix: Vec<&str> = rules.into_iter().chain(preference.as_deref()).filter(|text| !text.trim().is_empty()).collect();
-    (!appendix.is_empty()).then(|| digest(&appendix.join("\n\n")))
+    (!appendix.is_empty()).then(|| appendix.join("\n\n"))
+}
+
+/// Computes the expected prompt digest for `rules` on `preset` given whether tools are handed over.
+pub(crate) fn prompt_digest_for(preset: &AgentPreset, rules: Option<&str>, has_handed: bool) -> Option<String> {
+    prompt_appendix(preset, rules, has_handed).as_deref().map(digest)
 }
 
 /// `initialize`: advertises `clientCapabilities.fs.readTextFile` per `read_text_file`, never writes or terminal.
@@ -495,7 +508,7 @@ pub(crate) fn not_offered(method: &str) -> RpcError {
 /// The answer to a request of the agent's about no session this client holds open: a question is cancelled, a read refused.
 pub(crate) fn unheld(method: &str) -> Result<Value, RpcError> {
     match method {
-        "session/request_permission" => Ok(json!({ "outcome": { "outcome": "cancelled" } })),
+        "session/request_permission" => Ok(refusal()),
         "fs/read_text_file" => Err(RpcError { code: -32602, message: "the read names no session this client holds open".to_owned(), data: Value::Null }),
         _ => Err(not_offered(method)),
     }
@@ -798,11 +811,8 @@ impl AgentSession {
             None => None,
         };
         let digested = digesting.elapsed();
-        // Mixdog's prompt for the session, and, with the tools handed over, the word to prefer them where the preset
-        // appends it. It goes with every open of the agent's session, a reopen included, as do the agent's settings.
-        let preference = (handed.is_some() && quirks.append_tool_guidance).then(crate::mcp::preference);
-        let appendix: Vec<&str> = open.rules.as_deref().into_iter().chain(preference.as_deref()).filter(|text| !text.trim().is_empty()).collect();
-        let appendix = (!appendix.is_empty()).then(|| appendix.join("\n\n"));
+        // Mixdog's prompt goes with every open of the agent's session, a reopen included, as do the agent's settings.
+        let appendix = prompt_appendix(open.preset, open.rules.as_deref(), handed.is_some());
         let prompt = appendix.as_deref().map(digest);
         let appended =
             quirks.system_prompt_append.as_ref().filter(|path| offered(capabilities.pointer("/agentCapabilities/_meta").and_then(|meta| at(meta, path))));
@@ -1313,6 +1323,14 @@ impl AgentSession {
             routing.quiet = true;
             std::mem::take(&mut routing.waiting)
         };
+        self.refuse_waiting(dropped, why);
+        self.settle_shared();
+        self.settled();
+    }
+
+    /// Answers what waited for a turn and is dropped: a permission request, which the agent waits on, is cancelled, and a
+    /// call of a Mixdog tool refused with `why`.
+    fn refuse_waiting(&self, dropped: Vec<Incoming>, why: &str) {
         for incoming in dropped {
             match incoming {
                 Incoming::Request { id, .. } => self.refuse(id),
@@ -1320,8 +1338,6 @@ impl AgentSession {
                 _ => {}
             }
         }
-        self.settle_shared();
-        self.settled();
     }
 
     /// Puts the agent on `model`; a model it is already on asks nothing.
@@ -1398,18 +1414,7 @@ impl AgentSession {
         impl Drop for DetachingReset<'_> {
             fn drop(&mut self) {
                 if self.1 {
-                    let end = {
-                        let mut routing = lock(&self.0.routing);
-                        routing.detaching = false;
-                        routing.turn_ended();
-                        std::mem::take(&mut routing.end_after_turn)
-                    };
-                    if end {
-                        self.0.end();
-                    } else {
-                        self.0.settle_shared();
-                        self.0.settled();
-                    }
+                    self.0.finish_detach();
                 }
             }
         }
@@ -1429,6 +1434,11 @@ impl AgentSession {
             self.act(routed).await;
         }
         reset.1 = false;
+        self.finish_detach()
+    }
+
+    /// Ends a detach: runs the end left to the turn's end, else lets the session settle. `true` if the end ran.
+    fn finish_detach(&self) -> bool {
         // Ids carry their turn, so none of this turn's is issued again by a later one; a call left running keeps its
         // id, which the later turn that shows its result must not issue again.
         let end = {
@@ -1471,14 +1481,7 @@ impl AgentSession {
             routing.woken = false;
             std::mem::take(&mut routing.waiting)
         };
-        // A permission request among what waited for a turn is answered: the agent waits on it.
-        for incoming in dropped {
-            match incoming {
-                Incoming::Request { id, .. } => self.refuse(id),
-                Incoming::Tool(ask) => ask.refuse(NO_TURN),
-                _ => {}
-            }
-        }
+        self.refuse_waiting(dropped, NO_TURN);
         self.tell("session/cancel", json!({ "sessionId": self.session_id }));
         self.settle_shared();
         self.settled();
@@ -1505,6 +1508,16 @@ impl AgentSession {
     /// carrying the turn, from every id of an earlier process of the agent, which counts its calls from the start again.
     pub fn call_id(&self, agent_id: &str, turn: &str, epoch: u64) -> String {
         lock(&self.routing).issue(agent_id, turn, epoch)
+    }
+
+    /// Like [`Self::call_id`], while also skipping any id already issued by an earlier segment of the same logical turn.
+    pub(crate) fn call_id_avoiding(&self, agent_id: &str, turn: &str, epoch: u64, taken: impl FnMut(&str) -> bool) -> String {
+        lock(&self.routing).issue_avoiding(agent_id, turn, epoch, taken)
+    }
+
+    /// Claims the first candidate id absent from both this session's issued set and `taken`.
+    pub(crate) fn claim_call_id_avoiding(&self, candidate: impl FnMut(u64) -> String, taken: impl FnMut(&str) -> bool) -> String {
+        lock(&self.routing).claim_avoiding(candidate, taken)
     }
 
     /// Folds `update` into the background call `agent_id` and tells whether that ended it; `None` for a call
@@ -1834,12 +1847,7 @@ async fn route_own(
         }
     }
     drop(server);
-    if let Some(mut calls) = calls {
-        calls.close();
-        while let Ok(ask) = calls.try_recv() {
-            ask.refuse(LEFT);
-        }
-    }
+    refuse_left(calls);
     session.gone.cancel();
     session.routing_ended();
     session.abandon_waiting(LEFT);
@@ -1888,15 +1896,20 @@ async fn route_on_shared(session: Arc<AgentSession>, tools: Option<Tools>, on_ex
         session.act(routed).await;
     }
     drop(server);
+    refuse_left(calls);
+    session.routing_ended();
+    session.abandon_waiting(LEFT);
+    on_exit();
+}
+
+/// Closes a session's tool calls once its tool server is gone, refusing those still queued.
+fn refuse_left(calls: Option<mpsc::UnboundedReceiver<ToolAsk>>) {
     if let Some(mut calls) = calls {
         calls.close();
         while let Ok(ask) = calls.try_recv() {
             ask.refuse(LEFT);
         }
     }
-    session.routing_ended();
-    session.abandon_waiting(LEFT);
-    on_exit();
 }
 
 #[cfg(test)]
@@ -1913,6 +1926,25 @@ mod tests {
         routing.turn_ended();
         assert!(routing.issued.is_empty());
         assert_ne!(routing.issue("call", "turn-2", 0), first, "ids carry their turn");
+    }
+
+    #[test]
+    fn routing_issue_avoiding_skips_turn_ids_and_preserves_background_ids_across_turn_ended() {
+        let mut routing = Routing::default();
+        let first = routing.issue_avoiding("call", "turn-1", 0, |_| false);
+        let bg_id = routing.issue_avoiding("bg", "turn-1", 0, |id| id == first);
+        routing.background.insert("bg".into(), Background { id: bg_id.clone(), tool: AgentTool::default() });
+        routing.turn_ended();
+        assert!(!routing.issued.contains(&first), "completed call id leaves session routing");
+        assert!(routing.issued.contains(&bg_id), "active background call id stays in session routing");
+
+        let mut logical_turn_taken = HashSet::from([first.clone(), bg_id.clone()]);
+        let second = routing.issue_avoiding("call", "turn-1", 0, |id| logical_turn_taken.contains(id));
+        logical_turn_taken.insert(second.clone());
+        assert_ne!(second, first, "same-turn continuation must avoid earlier segment ids after turn_ended");
+
+        let next_bg = routing.issue_avoiding("bg", "turn-1", 0, |_| false);
+        assert_ne!(next_bg, bg_id, "session routing must still protect active background call ids");
     }
 
     struct Writes(Mutex<Vec<(AbsPath, String)>>, bool);

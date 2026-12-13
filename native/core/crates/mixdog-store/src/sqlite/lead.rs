@@ -134,6 +134,7 @@ pub fn lead_page_of(rows: Vec<LeadRow>, after: Option<&CatalogCursor>, filter: &
     let more = kept.len() > limit;
     LeadPage { rows: kept.into_iter().take(limit).map(|(_, row)| row).collect(), more }
 }
+
 /// The archived flag of `id` as the archive authority resolves it: its entry, else the flag the index keeps (its header's).
 fn resolved_archived(archive: Option<&crate::archive_state::ArchiveSnapshot>, id: &str, indexed: bool) -> bool {
     archive.and_then(|archive| archive.entry(id)).map_or(indexed, |entry| entry.archived_at().is_some())
@@ -149,6 +150,15 @@ pub(super) fn withhold(withheld: bool, row: &mut Map<String, Value>) {
     if withheld {
         super::withheld::blank_row(row);
     }
+}
+
+/// The list row a `summary` column holds, withheld as [`withhold`] says.
+fn list_row(summary: &str, withheld: bool) -> Result<Map<String, Value>, DbError> {
+    let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(summary) else {
+        return Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text)));
+    };
+    withhold(withheld, &mut row);
+    Ok(row)
 }
 
 /// Rows read from the table per round trip while looking for lead-visible ones.
@@ -173,10 +183,7 @@ impl SqliteStore {
                 .optional()?;
             let Some((summary, archived, withheld, user_name)) = found else { return Ok(None) };
             let archived = resolved_archived(archive.as_deref(), &session, archived);
-            let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&summary) else {
-                return Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text)));
-            };
-            withhold(withheld, &mut row);
+            let row = list_row(&summary, withheld)?;
             Ok(is_lead_visible_row(&row).then_some(LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) }))
         })
         .await
@@ -193,13 +200,10 @@ impl SqliteStore {
                 stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
             found
                 .into_iter()
-                .map(|(summary, archived, withheld, user_name)| match serde_json::from_str::<Value>(&summary) {
-                    Ok(Value::Object(mut row)) => {
-                        withhold(withheld, &mut row);
-                        let archived = resolved_archived(archive.as_deref(), &id_of(&row), archived);
-                        Ok(LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) })
-                    }
-                    _ => Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text))),
+                .map(|(summary, archived, withheld, user_name)| {
+                    let row = list_row(&summary, withheld)?;
+                    let archived = resolved_archived(archive.as_deref(), &id_of(&row), archived);
+                    Ok(LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) })
                 })
                 .collect()
         })
@@ -228,15 +232,7 @@ impl SqliteStore {
                 for (summary, activity, id, archived, withheld, user_name) in batch {
                     position = Some(CatalogCursor { activity, id });
                     // Withheld before the filter: a session owing its sensitive rewrite is never matched by its content.
-                    let row = match serde_json::from_str::<Value>(&summary) {
-                        Ok(Value::Object(mut row)) => {
-                            withhold(withheld, &mut row);
-                            row
-                        }
-                        _ => {
-                            return Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text)));
-                        }
-                    };
+                    let row = list_row(&summary, withheld)?;
                     // Resolved before the filter and the page: a commit of the authority the index has not taken yet is listed as committed.
                     let archived = resolved_archived(archive.as_deref(), &id_of(&row), archived);
                     let listed = LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) };

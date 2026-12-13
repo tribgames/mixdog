@@ -72,9 +72,7 @@ fn decode_cursor(cursor: Option<&str>) -> Option<Cursor> {
     Some(Cursor { ts: ts.parse().ok()?, id })
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 struct Row {
     id: Vec<u8>,

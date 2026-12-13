@@ -462,7 +462,6 @@ fn read_group_file(mut head: HeadRead, blobs: &BlobStore, index: &dyn LineageInd
     };
     let mut fold = before.clone();
     let mut log_bytes = 0u64;
-    // `Some(None)`: a member that is no record; `Some(Some(_))`: one that did not fold.
     let mut halted: Option<Option<OpenError>> = None;
     if whole {
         let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
@@ -481,19 +480,7 @@ fn read_group_file(mut head: HeadRead, blobs: &BlobStore, index: &dyn LineageInd
                 break;
             }
             if halted.is_none() {
-                let members: Result<Vec<_>, _> = members.into_iter().map(|(r, pos)| r.map(|r| (r, pos))).collect();
-                halted = match members {
-                    Err(_) => Some(None),
-                    Ok(members) => match fold.prepare(members.iter().map(|(r, _)| r), index, &mut resolve) {
-                        Err(e) => Some(Some(e.into())),
-                        Ok(effects) => {
-                            for (effect, (_, pos)) in effects.into_iter().zip(members) {
-                                fold.apply(effect, pos);
-                            }
-                            None
-                        }
-                    },
-                };
+                halted = fold_members(&mut fold, members, index, &mut resolve);
             }
             at += n as u64;
         }
@@ -510,6 +497,28 @@ fn read_group_file(mut head: HeadRead, blobs: &BlobStore, index: &dyn LineageInd
     drop(resolve);
     head.bytes_read = bytes_read + log_bytes;
     Ok(TailRead { head, fold, anchor_offset: 0, status, committed_end, records: Vec::new(), effects: Vec::new(), last_is_anchor, lost })
+}
+
+/// Folds one checked chunk of group members into `fold`; what halts the folding: `Some(None)` for a member that is no
+/// record, `Some(Some(_))` for members that did not fold.
+fn fold_members(
+    fold: &mut Fold,
+    members: Vec<(Result<Record, String>, FramePos)>,
+    index: &dyn LineageIndex,
+    resolve: &mut crate::fold::ResolveBody<'_>,
+) -> Option<Option<OpenError>> {
+    let Ok(members) = members.into_iter().map(|(r, pos)| r.map(|r| (r, pos))).collect::<Result<Vec<_>, _>>() else {
+        return Some(None);
+    };
+    match fold.prepare(members.iter().map(|(r, _)| r), index, resolve) {
+        Err(e) => Some(Some(e.into())),
+        Ok(effects) => {
+            for (effect, (_, pos)) in effects.into_iter().zip(members) {
+                fold.apply(effect, pos);
+            }
+            None
+        }
+    }
 }
 
 /// J2's tail part: parses the anchor and the tail, reads the anchor state's blob, and runs
@@ -616,19 +625,9 @@ fn decode_tail_unlaned(tail: TailRead) -> OpenedLog {
 
 /// J2: a window or open-set frame read and checked, left unparsed (decode parses it).
 pub fn read_frame_payload<L: IoLane>(_lane: &InLane<L>, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Vec<u8>, ReadError> {
-    let path = dir.join(log_name(pos.file_no));
-    let damaged = || ReadError::Damaged(Damage { file_no: pos.file_no, offset: pos.offset, ordinal: pos.ordinal });
-    if frame_len as usize > MAX_FRAME_LEN {
-        return Err(damaged());
-    }
-    let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
-    let mut buf = match read_range(&mut file, &path, pos.offset, frame_len as usize) {
-        Ok(b) => b,
-        Err(e) if e.source.kind() == io::ErrorKind::UnexpectedEof => return Err(damaged()),
-        Err(e) => return Err(e.into()),
-    };
+    let mut buf = read_frame_bytes(dir, pos, frame_len)?;
     // The payload is a part of the frame just read: the frame's buffer is cut down to it, not copied a second time.
-    let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged())?;
+    let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged_at(pos))?;
     let start = payload.as_ptr() as usize - buf.as_ptr() as usize;
     let end = start + payload.len();
     buf.truncate(end);
@@ -639,7 +638,30 @@ pub fn read_frame_payload<L: IoLane>(_lane: &InLane<L>, dir: &Path, pos: FramePo
 /// Decode: one payload from `read_frame_payload` parsed; a payload that is not a valid
 /// record is damage of the record layer at `pos`.
 pub fn parse_frame_payload(_lane: &InLane<mixdog_rt::CpuInteractive>, pos: FramePos, payload: &[u8]) -> Result<Record, ReadError> {
-    parse_record(payload).map_err(|_| ReadError::Damaged(Damage { file_no: pos.file_no, offset: pos.offset, ordinal: pos.ordinal }))
+    parse_record(payload).map_err(|_| damaged_at(pos))
+}
+
+fn damaged_at(pos: FramePos) -> ReadError {
+    ReadError::Damaged(Damage { file_no: pos.file_no, offset: pos.offset, ordinal: pos.ordinal })
+}
+
+/// `len` bytes of the log file of `pos` from its offset; a file that ends first is damage at `pos`.
+fn read_or_damaged(file: &mut File, path: &Path, pos: FramePos, len: usize) -> Result<Vec<u8>, ReadError> {
+    match read_range(file, path, pos.offset, len) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.source.kind() == io::ErrorKind::UnexpectedEof => Err(damaged_at(pos)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The `frame_len` bytes of the frame at `pos`, unchecked; a length past `MAX_FRAME_LEN` is damage at `pos`.
+fn read_frame_bytes(dir: &Path, pos: FramePos, frame_len: u64) -> Result<Vec<u8>, ReadError> {
+    if frame_len as usize > MAX_FRAME_LEN {
+        return Err(damaged_at(pos));
+    }
+    let path = dir.join(log_name(pos.file_no));
+    let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
+    read_or_damaged(&mut file, &path, pos, frame_len as usize)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -657,19 +679,9 @@ pub fn read_frame<L: IoLane>(_lane: &InLane<L>, dir: &Path, pos: FramePos, frame
 }
 
 pub(crate) fn read_frame_unlaned(dir: &Path, pos: FramePos, frame_len: u64) -> Result<Record, ReadError> {
-    let path = dir.join(log_name(pos.file_no));
-    let damaged = || ReadError::Damaged(Damage { file_no: pos.file_no, offset: pos.offset, ordinal: pos.ordinal });
-    if frame_len as usize > MAX_FRAME_LEN {
-        return Err(damaged());
-    }
-    let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
-    let buf = match read_range(&mut file, &path, pos.offset, frame_len as usize) {
-        Ok(b) => b,
-        Err(e) if e.source.kind() == io::ErrorKind::UnexpectedEof => return Err(damaged()),
-        Err(e) => return Err(e.into()),
-    };
-    let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged())?;
-    parse_record(payload).map_err(|_| damaged())
+    let buf = read_frame_bytes(dir, pos, frame_len)?;
+    let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged_at(pos))?;
+    parse_record(payload).map_err(|_| damaged_at(pos))
 }
 
 /// The ordinal of the `session` frame (0, or a fork's `base.end_ordinal_exclusive`),
@@ -690,16 +702,10 @@ pub fn first_frame<L: IoLane>(_lane: &InLane<L>, dir: &Path) -> Result<FramePos,
 /// entries carry `FramePos`): the header names the length.
 pub fn read_frame_at<L: IoLane>(lane: &InLane<L>, dir: &Path, pos: FramePos) -> Result<Record, ReadError> {
     let path = dir.join(log_name(pos.file_no));
-    let damaged = || ReadError::Damaged(Damage { file_no: pos.file_no, offset: pos.offset, ordinal: pos.ordinal });
     let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
-    let header = match read_range(&mut file, &path, pos.offset, HEADER_LEN) {
-        Ok(h) => h,
-        Err(e) if e.source.kind() == io::ErrorKind::UnexpectedEof => return Err(damaged()),
-        Err(e) => return Err(e.into()),
-    };
-    let len = match framing::check_header(&header, pos.ordinal) {
-        Ok(Some(len)) => len,
-        _ => return Err(damaged()),
+    let header = read_or_damaged(&mut file, &path, pos, HEADER_LEN)?;
+    let Ok(Some(len)) = framing::check_header(&header, pos.ordinal) else {
+        return Err(damaged_at(pos));
     };
     read_frame(lane, dir, pos, (len + FRAME_OVERHEAD) as u64)
 }
@@ -878,9 +884,6 @@ fn continue_group_file(file: &mut File, path: &Path, from: FramePos, head_len: u
     }
     Ok(Some(frames))
 }
-
-// ---------------------------------------------------------------------------------------
-// Writer
 
 /// The log file operations of the writer; the production impl is `OsIo`. Tests inject
 /// faults here (SM §11.8 §8 transitions, RL G3 (e)).
@@ -1339,10 +1342,7 @@ impl LogWriter {
             self.state = WriterState::Clean { end: buf.len() as u64 };
         } else {
             let written = end + buf.len() as u64;
-            let file = match self.file_handle() {
-                Ok(f) => f,
-                Err(e) => return Err(AppendError::BarrierFailed(e)),
-            };
+            let file = self.file_handle().map_err(AppendError::BarrierFailed)?;
             let write = match write_fault {
                 Some(fault) => file.write_at(end, &buf[..buf.len() / 2]).and(Err(fault)),
                 None => file.write_at(end, buf),
@@ -1539,9 +1539,6 @@ fn frame_batch(
     (buf, positions, lens)
 }
 
-// ---------------------------------------------------------------------------------------
-// Repair
-
 /// `quarantine/session_damage/<escaped key>/`.
 pub fn escape_key(key: &str) -> String {
     let mut out = String::with_capacity(key.len());
@@ -1589,27 +1586,24 @@ pub fn repair_damage(_lane: &InLane<DurabilityIo>, data_dir: &Path, session: &st
     let path = dir.join(log_name(damage.file_no));
     let whole = is_group_file(&files, damage.file_no);
     let mut sources = Vec::new();
+    let source = |file_no: u32, bytes: &[u8]| QuarantinedSource {
+        root: Root::Data,
+        path: format!("sessions/{session}/{}", log_name(file_no)),
+        sha256: crate::blobs::hex(&crate::blobs::digest_of(bytes)).to_owned(),
+    };
     let mut cut_file = None;
     if !whole {
         let mut file = OpenOptions::new().read(true).write(true).open(&path).map_err(err(IoOp::Open, &path))?;
         let size = file.metadata().map_err(err(IoOp::Read, &path))?.len();
         let cut = read_range(&mut file, &path, damage.offset, (size - damage.offset.min(size)) as usize)?;
-        sources.push(QuarantinedSource {
-            root: Root::Data,
-            path: format!("sessions/{session}/{}", log_name(damage.file_no)),
-            sha256: crate::blobs::digest_of(&cut).as_str()["sha256:".len()..].to_owned(),
-        });
+        sources.push(source(damage.file_no, &cut));
         fsio::publish_file_unlaned(&qdir.join(log_name(damage.file_no)), &cut)?;
         cut_file = Some(file);
     }
     for &n in files.iter().filter(|&&n| n > damage.file_no || (whole && n == damage.file_no)) {
         let from = dir.join(log_name(n));
         let bytes = std::fs::read(&from).map_err(err(IoOp::Read, &from))?;
-        sources.push(QuarantinedSource {
-            root: Root::Data,
-            path: format!("sessions/{session}/{}", log_name(n)),
-            sha256: crate::blobs::digest_of(&bytes).as_str()["sha256:".len()..].to_owned(),
-        });
+        sources.push(source(n, &bytes));
         fsio::create_dir_durable(&qdir)?;
         fsio::durable_rename(&from, &qdir.join(log_name(n)))?;
     }

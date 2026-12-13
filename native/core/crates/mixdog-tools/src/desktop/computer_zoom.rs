@@ -247,6 +247,20 @@ fn recognized_text(result: &Map<String, Value>, frame_size: (i64, i64), space: C
     format!("\nOCR {} lines, language {language}; {boxes_clause}:\n{}", rows.len(), rows.join("\n"))
 }
 
+/// What both zooms read of the command before they capture: the encoding bounds, the region, and the frame it names, which must be
+/// issued in `space`.
+fn zoom_request(command: &Map<String, Value>, frames: &FrameStore, space: CoordinateSpace) -> Result<(i64, i64, [i64; 4], Frame), ComputerError> {
+    let quality = bounded_integer(command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
+    let max_width = bounded_integer(command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
+    let region = region_of(command, space)?;
+    let frame_id = text(command, "frame_id");
+    let frame = frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
+    if frame.space != space {
+        return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
+    }
+    Ok((quality, max_width, region, frame))
+}
+
 /// `captureZoom`: the region of a frame the backend holds, re-captured from the window's own surface and cut out; the crop is the
 /// backend's new frame.
 pub(super) async fn zoom(
@@ -255,14 +269,7 @@ pub(super) async fn zoom(
     space: CoordinateSpace,
     cancel: &CancellationToken,
 ) -> Result<Vec<ToolPart>, ComputerError> {
-    let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
-    let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
-    let region = region_of(&command, space)?;
-    let frame_id = text(&command, "frame_id");
-    let frame = backend.frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
-    if frame.space != space {
-        return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
-    }
+    let (quality, max_width, region, frame) = zoom_request(&command, &backend.frames, space)?;
     let physical = physical_region_in_space(&frame, region, space)?;
     let Some(window_id) = frame.window_id.as_deref() else {
         return Err(stale(&format!("exact capture source is unavailable ({})", frame.id)));
@@ -356,14 +363,7 @@ pub(super) async fn zoom_display_in_space(
     space: CoordinateSpace,
     cancel: &CancellationToken,
 ) -> Result<Vec<ToolPart>, ComputerError> {
-    let quality = bounded_integer(&command, "quality", DEFAULT_QUALITY, 0, 100, "quality")?;
-    let max_width = bounded_integer(&command, "maxWidth", DEFAULT_MAX_WIDTH, MIN_MAX_WIDTH, MAX_MAX_WIDTH, "maxWidth")?;
-    let region = region_of(&command, space)?;
-    let frame_id = text(&command, "frame_id");
-    let frame = frames.lookup(Some(frame_id), Instant::now())?.ok_or_else(|| stale(&format!("unknown frame_id {frame_id} in this session")))?;
-    if frame.space != space {
-        return Err(stale_frame_error(space_mismatch_message(&frame.id, frame.space, space)));
-    }
+    let (quality, max_width, region, frame) = zoom_request(&command, frames, space)?;
     let source = frames.display_of(&frame.id).ok_or_else(|| stale(&format!("exact capture source is unavailable ({})", frame.id)))?;
     let physical = physical_region_in_space(&frame, region, space)?;
 

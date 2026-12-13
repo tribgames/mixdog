@@ -53,6 +53,19 @@ impl Descriptor {
     pub fn unknown() -> Self {
         Self { kind: "unknown".into(), code: String::new(), status: 0, retry_after_ms: None, reset_at: None }
     }
+
+    /// The verdict a classified provider error carries (`providerErrorKind`'s answer): the kind the adapter
+    /// stamped, the code trimmed and lower-cased, the status, and the positive retry advice and reset it named.
+    pub fn of(error: &ProviderError) -> Self {
+        let retry_after_ms = error.retry_after.map_or(0, |d| d.as_millis() as u64);
+        Self {
+            kind: kind_name(error.kind).into(),
+            code: sent_code(error).trim().to_lowercase(),
+            status: error.status.map_or(0, u32::from),
+            retry_after_ms: (retry_after_ms > 0).then_some(retry_after_ms),
+            reset_at: error.reset_at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64),
+        }
+    }
 }
 
 /// The fields of a failure `presentErrorText` reads.
@@ -311,22 +324,20 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
         Some(TransportFault::CorruptBody) => return "Couldn't decode the provider's response: the compressed response is corrupt.".into(),
         _ => {}
     }
+    let max = options.max.unwrap_or(240.0);
     if re!(
         r"^(?:\S[^:]{0,40} quota/rate limit hit: |Provider usage limit reached|Out of credits or at spend limit|Not included in your plan|Access denied by the provider|Provider is rate-limited|Every model in the fallback chain failed|Fallback chain stopped before)"
     )
     .is_match(error.message.trim())
     {
-        return cap_text(&one_line(&error.message), options.max.unwrap_or(240.0).max(PRESENTED_LIMIT));
+        return cap_text(&one_line(&error.message), max.max(PRESENTED_LIMIT));
     }
     if let Some(chain) = chain_line(&error.message) {
-        return cap_text(&chain, options.max.unwrap_or(240.0).max(PRESENTED_LIMIT));
+        return cap_text(&chain, max.max(PRESENTED_LIMIT));
     }
     let compact_cause_surface = options.surface.eq_ignore_ascii_case("agent") || options.surface.to_lowercase().contains("compact");
-    if compact_cause_surface
-        && error.descriptor.is_none()
-        && re!(r"(?i)\bcompact(?:ion)?\b.*\b(?:failed|error|overflow)\b|\b(?:failed|error)\b.*\bcompact(?:ion)?\b").is_match(&error.message)
-    {
-        return cap_text(&one_line(&strip_error_prefix(&error.message)), options.max.unwrap_or(240.0));
+    if compact_cause_surface && error.descriptor.is_none() && mentions_compact_failure(&error.message) {
+        return cap_text(&one_line(&strip_error_prefix(&error.message)), max);
     }
     // A route-scoped compaction failure names its route whatever its cause; the conversation's own too-large messages it
     // wraps keep their wording.
@@ -355,7 +366,6 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     }
     let surface = options.surface.as_str();
     let subject = subject_for_surface(surface);
-    let max = options.max.unwrap_or(240.0);
     let mut text = err_text(error);
     let name = if error.is_object { error.name.as_str() } else { "" };
     let code = if error.is_object { error.code.as_str() } else { "" };
@@ -400,8 +410,8 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     if re!(r"(?i)\bAGENT_CONTEXT_OVERFLOW\b|agent context overflow|latest turn cannot fit|context budget|context window").is_match(&text) {
         return "Context too large.".into();
     }
-    if re!(r"(?i)\bcompact(?:ion)?\b.*\b(?:failed|error|overflow)\b|\b(?:failed|error)\b.*\bcompact(?:ion)?\b").is_match(&text) {
-        if surface.eq_ignore_ascii_case("agent") || surface.to_lowercase().contains("compact") {
+    if mentions_compact_failure(&text) {
+        if compact_cause_surface {
             return cap_text(&text, max);
         }
         return "Compact failed.".into();
@@ -459,6 +469,10 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
     cap_text(if safe.is_empty() { "Unknown error" } else { &safe }, max)
 }
 
+fn mentions_compact_failure(text: &str) -> bool {
+    re!(r"(?i)\bcompact(?:ion)?\b.*\b(?:failed|error|overflow)\b|\b(?:failed|error)\b.*\bcompact(?:ion)?\b").is_match(text)
+}
+
 /// A compaction that failed on a summary route, as the user reads it: the route by provider name and model, and the cause in
 /// the words it is presented with anywhere else.
 pub fn compact_route_failure_text(provider: &str, model: &str, cause: &str) -> String {
@@ -501,7 +515,7 @@ fn plain_message(message: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.to_owned())
 }
 
-/// `errorLine`: `Error: <text>` unless the text already starts that way.
+/// `Error: <text>` unless the text already starts that way.
 pub fn error_line(error: &ErrorView, options: &PresentOptions) -> String {
     let text = present_error_text(error, options);
     if re!(r"(?i)^error\s*:").is_match(&text) { text } else { format!("Error: {text}") }
@@ -550,8 +564,6 @@ fn err_text_json(value: &Value) -> String {
     }
 }
 
-// safeErrorDetails
-
 /// Diagnostic text made safe to show: control sequences, credentials and image data removed.
 pub fn safe_error_details(value: &str) -> String {
     let text = re!(r"\x1b\[[0-?]*[ -/]*[@-~]").replace_all(value, "").into_owned();
@@ -576,8 +588,6 @@ pub fn safe_error_details(value: &str) -> String {
     }
     text.to_owned()
 }
-
-// transportErrorText
 
 const LOST_CODES: &[&str] = &[
     "ECONNRESET",
@@ -631,7 +641,7 @@ pub struct TransportInput {
 impl TransportInput {
     fn of(view: &ErrorView) -> Self {
         if !view.is_object {
-            return Self { message: view.message.trim().to_owned(), ..Self::default() };
+            return Self::text(&view.message);
         }
         Self {
             chain: true,
@@ -698,7 +708,7 @@ fn typed_transport_kind(input: &TransportInput) -> Option<Verdict> {
 }
 
 fn status_transport_kind(input: &TransportInput) -> Option<Verdict> {
-    if input.chain && (100..=599).contains(&input.status) && UNAVAILABLE_STATUSES.contains(&input.status) {
+    if input.chain && UNAVAILABLE_STATUSES.contains(&input.status) {
         return verdict("unavailable", "", input.status);
     }
     if let Some(c) = re!(r"\b(?:API|HTTP(?: fallback)?)\s+(50[234]|52[1-4])\b").captures(&input.message) {
@@ -744,10 +754,7 @@ fn message_transport_kind(message: &str) -> Option<Verdict> {
 
 /// `transportErrorText`: the sentence for a connection-level failure, `None` when it is not one.
 pub fn transport_error_text(input: &TransportInput) -> Option<String> {
-    let verdict = typed_transport_kind(input)
-        .map(|v| Verdict { status: 0, ..v })
-        .or_else(|| status_transport_kind(input))
-        .or_else(|| message_transport_kind(&input.message))?;
+    let verdict = typed_transport_kind(input).or_else(|| status_transport_kind(input)).or_else(|| message_transport_kind(&input.message))?;
     let sentence = match verdict.kind {
         "lost" => "Connection to the provider was lost",
         "unreachable" => "Could not reach the provider",
@@ -766,8 +773,6 @@ pub fn transport_error_text(input: &TransportInput) -> Option<String> {
     };
     Some(if detail.is_empty() { format!("{sentence}.") } else { format!("{sentence} ({detail}).") })
 }
-
-// describeError
 
 struct Presentation {
     kind: &'static str,
@@ -877,8 +882,9 @@ fn legacy_kind(clean: &str) -> Option<&'static str> {
 
 /// `classify`: the verdict and whether it is typed (wording must not override a typed one).
 fn classify(view: &ErrorView, raw: &str, clean: &str) -> (Descriptor, bool) {
-    let has_typed_fields = view.is_object && (view.status > 0 || !view.code.is_empty() || view.retry_after_ms > 0);
-    if !has_typed_fields && let Some(kind) = legacy_kind(clean) {
+    if !has_typed_evidence(view)
+        && let Some(kind) = legacy_kind(clean)
+    {
         let wait = re!(r"(?i)retryAfter=([0-9]+)(ms|s|m)\b").captures(raw).and_then(|c| {
             let n: u64 = c[1].parse().ok()?;
             Some(
@@ -1006,8 +1012,6 @@ fn describe_error(view: &ErrorView) -> Presentation {
     }
     Presentation { kind, summary, provider_kind: descriptor.kind, retry_after_ms }
 }
-
-// presentErrorText helpers
 
 fn kind_line(provider_kind: &str, retry_after_ms: Option<u64>) -> Option<String> {
     Some(match provider_kind {
@@ -1183,7 +1187,6 @@ fn typed_stream_failure_text(error: &ErrorView, text: &str, provider_label: Opti
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     fn typed(kind: ErrorKind, status: u16, message: &str) -> ProviderError {
@@ -1243,7 +1246,6 @@ mod tests {
     /// A peer that closed or a failed lookup carries the code Node's `cause` names, as a reset does.
     #[test]
     fn a_closed_socket_and_a_failed_lookup_name_their_node_codes() {
-        use mixdog_core_api::domain::provider::DeliveryState;
         for (fault, text) in [
             (TransportFault::Closed, "Connection to the provider was lost (UND_ERR_SOCKET)."),
             (TransportFault::Dns, "Could not reach the provider (ENOTFOUND)."),
@@ -1257,7 +1259,6 @@ mod tests {
     /// fault carries: a reset, a peer's EOF without GOAWAY, a GOAWAY. Never `Error` or `Unknown error`.
     #[test]
     fn a_cut_stream_without_a_message_names_the_lost_connection() {
-        use mixdog_core_api::domain::provider::DeliveryState;
         for (fault, text) in [
             (TransportFault::Reset, "Connection to the provider was lost (ECONNRESET)."),
             (TransportFault::Closed, "Connection to the provider was lost (UND_ERR_SOCKET)."),
@@ -1279,27 +1280,11 @@ mod tests {
 
     #[test]
     fn a_provider_error_reads_through_its_stamped_kind() {
-        use mixdog_core_api::domain::provider::DeliveryState;
         let mut error = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
         error.status = Some(429);
         error.retry_after = Some(std::time::Duration::from_secs(4));
         assert_eq!(present_error_text(&ErrorView::from(&error), &PresentOptions::default()), "Provider is rate-limited (retry in 4s).");
         let cut = ProviderError::transport(TransportFault::TruncatedStream, DeliveryState::Accepted);
         assert_eq!(present_error_text(&ErrorView::from(&cut), &PresentOptions::default()), "Connection to the provider was lost (TRUNCATED_STREAM).");
-    }
-}
-
-impl Descriptor {
-    /// The verdict a classified provider error carries (`providerErrorKind`'s answer): the kind the adapter
-    /// stamped, the code trimmed and lower-cased, the status, and the positive retry advice and reset it named.
-    pub fn of(error: &ProviderError) -> Self {
-        let retry_after_ms = error.retry_after.map_or(0, |d| d.as_millis() as u64);
-        Self {
-            kind: kind_name(error.kind).into(),
-            code: sent_code(error).trim().to_lowercase(),
-            status: error.status.map_or(0, u32::from),
-            retry_after_ms: (retry_after_ms > 0).then_some(retry_after_ms),
-            reset_at: error.reset_at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64),
-        }
     }
 }

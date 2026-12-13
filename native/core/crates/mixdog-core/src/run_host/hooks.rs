@@ -88,6 +88,40 @@ pub struct SessionToolHooks {
     asked: std::sync::atomic::AtomicBool,
 }
 
+impl SessionToolHooks {
+    pub fn new(session_id: &str, cwd: &Path, dispatch: Arc<dyn PostToolDispatch>, unattended: bool) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            dispatch,
+            unattended,
+            worker: None,
+            asked: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// The session is a worker running as `agent` (`SubagentStop`'s `agent_type`), as its header says: whatever this
+    /// process has seen of it, every turn it runs ends with its `SubagentStop`.
+    pub fn worker(mut self, agent: Option<String>) -> Self {
+        self.worker = agent;
+        self
+    }
+
+    /// The event reports the folder the call was prepared in (`call.cwd = prepared.cwd`), not the session's folder at the time
+    /// it finished.
+    fn event(&self, call_id: &str, call: &GateCall, result: &str) -> PostToolEvent {
+        let cwd = call.cwd.as_ref().map_or_else(|| self.cwd.clone(), |cwd| cwd.to_string_lossy().into_owned());
+        PostToolEvent {
+            call_id: call_id.to_owned(),
+            name: call.name.clone(),
+            args: call.args.clone(),
+            cwd: effective_tool_cwd(&call.name, &call.args, &cwd),
+            session_id: self.session_id.clone(),
+            result: result.to_owned(),
+        }
+    }
+}
+
 /// `normalizeHookUpdatedToolOutput` for a text result: a string as is, null as empty, a legacy
 /// MCP text envelope joined. A value with non-text parts or of another type is not text, so the
 /// result stays as the tool gave it.
@@ -195,6 +229,73 @@ fn stop_verdict(event: &str, decision: StopDecision, unattended: bool) -> StopVe
         };
     }
     StopVerdict::Continue(reason.to_owned())
+}
+
+fn expand_home(path: &str) -> String {
+    let home = || std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+    if path == "~" {
+        return home();
+    }
+    match path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None }) {
+        Some(rest) => super::result_reuse::resolve(&home(), rest),
+        None => path.to_owned(),
+    }
+}
+
+/// `effectiveToolCwd`: the shell's `cwd` argument resolved against the session cwd; the session
+/// cwd for every other tool.
+pub(crate) fn effective_tool_cwd(tool: &str, args: &JsonValue, session_cwd: &str) -> String {
+    if tool != "shell" {
+        return session_cwd.to_owned();
+    }
+    let Some(requested) = args.get("cwd").and_then(|c| c.as_str()).filter(|c| !mixdog_js::js_trim(c).is_empty()) else {
+        return session_cwd.to_owned();
+    };
+    let resolved = super::result_reuse::resolve(session_cwd, &expand_home(requested));
+    if cfg!(windows) { resolved.replace('/', "\\") } else { resolved }
+}
+
+/// What a hook payload carries besides the event: the worker session's directory and common
+/// fields (`hookCommonPayload`, which reads the transcript path of the session it is given).
+pub type SubagentContext = Arc<dyn Fn(&str) -> (std::path::PathBuf, mixdog_mcp::hook_bus::HookCommon) + Send + Sync>;
+
+/// `SubagentEvents` over the hook bus (`onSubagentEvent` → `hooks.dispatch`). Fire and forget:
+/// a hook problem never reaches the worker's lifecycle.
+pub struct HookSubagentEvents {
+    bus: Arc<mixdog_mcp::hook_bus::HookBus>,
+    context: SubagentContext,
+}
+
+impl HookSubagentEvents {
+    pub fn new(bus: Arc<mixdog_mcp::hook_bus::HookBus>, context: SubagentContext) -> Self {
+        Self { bus, context }
+    }
+
+    fn emit(&self, stop: bool, agent: &str, session_id: &str) {
+        let bus = self.bus.clone();
+        let (cwd, common) = (self.context)(session_id);
+        let (agent, session_id) = (agent.to_owned(), session_id.to_owned());
+        tokio::spawn(async move {
+            bus.subagent(stop, &session_id, Some(&agent), &cwd, &common).await;
+        });
+    }
+}
+
+impl mixdog_agent::agent_tool::flow::seams::SubagentEvents for HookSubagentEvents {
+    fn start(&self, agent: &str, session_id: &str, _tag: &str) {
+        spawn_runs().insert(session_id.to_owned(), false);
+        self.emit(false, agent, session_id);
+    }
+
+    // The bus takes the agent and session only: the tag and status are not part of the payload. A spawn whose loop
+    // already delivered `SubagentStop` at a stop that ended the turn does not fire it twice; one that failed or was
+    // cancelled before that (a block's continuation included) does.
+    fn stop(&self, agent: &str, session_id: &str, _tag: &str, _status: &str) {
+        let accepted = spawn_runs().remove(session_id).unwrap_or(false);
+        if !accepted {
+            self.emit(true, agent, session_id);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -482,103 +583,4 @@ mod tests {
         *fake.decision.lock().unwrap() = Some((true, Some("stop".into())));
         assert_eq!(h.after_batch(1).await.as_deref(), Some("stop"));
     }
-}
-
-/// What a hook payload carries besides the event: the worker session's directory and common
-/// fields (`hookCommonPayload`, which reads the transcript path of the session it is given).
-pub type SubagentContext = Arc<dyn Fn(&str) -> (std::path::PathBuf, mixdog_mcp::hook_bus::HookCommon) + Send + Sync>;
-
-/// `SubagentEvents` over the hook bus (`onSubagentEvent` → `hooks.dispatch`). Fire and forget:
-/// a hook problem never reaches the worker's lifecycle.
-pub struct HookSubagentEvents {
-    bus: Arc<mixdog_mcp::hook_bus::HookBus>,
-    context: SubagentContext,
-}
-
-impl HookSubagentEvents {
-    pub fn new(bus: Arc<mixdog_mcp::hook_bus::HookBus>, context: SubagentContext) -> Self {
-        Self { bus, context }
-    }
-
-    fn emit(&self, stop: bool, agent: &str, session_id: &str) {
-        let bus = self.bus.clone();
-        let (cwd, common) = (self.context)(session_id);
-        let (agent, session_id) = (agent.to_owned(), session_id.to_owned());
-        tokio::spawn(async move {
-            bus.subagent(stop, &session_id, Some(&agent), &cwd, &common).await;
-        });
-    }
-}
-
-impl mixdog_agent::agent_tool::flow::seams::SubagentEvents for HookSubagentEvents {
-    fn start(&self, agent: &str, session_id: &str, _tag: &str) {
-        spawn_runs().insert(session_id.to_owned(), false);
-        self.emit(false, agent, session_id);
-    }
-
-    // The bus takes the agent and session only: the tag and status are not part of the payload. A spawn whose loop
-    // already delivered `SubagentStop` at a stop that ended the turn does not fire it twice; one that failed or was
-    // cancelled before that (a block's continuation included) does.
-    fn stop(&self, agent: &str, session_id: &str, _tag: &str, _status: &str) {
-        let accepted = spawn_runs().remove(session_id).unwrap_or(false);
-        if !accepted {
-            self.emit(true, agent, session_id);
-        }
-    }
-}
-
-impl SessionToolHooks {
-    pub fn new(session_id: &str, cwd: &Path, dispatch: Arc<dyn PostToolDispatch>, unattended: bool) -> Self {
-        Self {
-            session_id: session_id.to_owned(),
-            cwd: cwd.to_string_lossy().into_owned(),
-            dispatch,
-            unattended,
-            worker: None,
-            asked: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    /// The session is a worker running as `agent` (`SubagentStop`'s `agent_type`), as its header says: whatever this
-    /// process has seen of it, every turn it runs ends with its `SubagentStop`.
-    pub fn worker(mut self, agent: Option<String>) -> Self {
-        self.worker = agent;
-        self
-    }
-
-    /// The event reports the folder the call was prepared in (`call.cwd = prepared.cwd`), not the session's folder at the time
-    /// it finished.
-    fn event(&self, call_id: &str, call: &GateCall, result: &str) -> PostToolEvent {
-        let cwd = call.cwd.as_ref().map_or_else(|| self.cwd.clone(), |cwd| cwd.to_string_lossy().into_owned());
-        PostToolEvent {
-            call_id: call_id.to_owned(),
-            name: call.name.clone(),
-            args: call.args.clone(),
-            cwd: effective_tool_cwd(&call.name, &call.args, &cwd),
-            session_id: self.session_id.clone(),
-            result: result.to_owned(),
-        }
-    }
-}
-fn expand_home(path: &str) -> String {
-    let home = || std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
-    if path == "~" {
-        return home();
-    }
-    match path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None }) {
-        Some(rest) => super::result_reuse::resolve(&home(), rest),
-        None => path.to_owned(),
-    }
-}
-/// `effectiveToolCwd`: the shell's `cwd` argument resolved against the session cwd; the session
-/// cwd for every other tool.
-pub(crate) fn effective_tool_cwd(tool: &str, args: &JsonValue, session_cwd: &str) -> String {
-    if tool != "shell" {
-        return session_cwd.to_owned();
-    }
-    let Some(requested) = args.get("cwd").and_then(|c| c.as_str()).filter(|c| !mixdog_js::js_trim(c).is_empty()) else {
-        return session_cwd.to_owned();
-    };
-    let resolved = super::result_reuse::resolve(session_cwd, &expand_home(requested));
-    if cfg!(windows) { resolved.replace('/', "\\") } else { resolved }
 }

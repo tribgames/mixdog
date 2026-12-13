@@ -228,18 +228,22 @@ fn read_resized(mut ok: JsonValue) -> Option<ReadResize> {
     Some(ReadResize { data_base64, mime, original_w: original.width, original_h: original.height, display_w: display.width, display_h: display.height })
 }
 
+fn resized_image(r: ReadResize) -> ResizedImage {
+    ResizedImage {
+        data_base64: r.data_base64,
+        mime: r.mime,
+        original_w: r.original_w,
+        original_h: r.original_h,
+        display_w: r.display_w,
+        display_h: r.display_h,
+    }
+}
+
 #[async_trait::async_trait]
 impl ImageResizer for ExtImageCodec {
     async fn resize(&self, thread: &ThreadId, bytes: &[u8], ext: &str) -> Result<Option<ResizedImage>, ImageResizeError> {
         match self.read_resize(thread, bytes, ext).await {
-            Ok(resized) => Ok(resized.map(|r| ResizedImage {
-                data_base64: r.data_base64,
-                mime: r.mime,
-                original_w: r.original_w,
-                original_h: r.original_h,
-                display_w: r.display_w,
-                display_h: r.display_h,
-            })),
+            Ok(resized) => Ok(resized.map(resized_image)),
             Err(ReadResizeError::Invalid) => Err(ImageResizeError::Invalid),
             Err(ReadResizeError::Host(error)) => Err(ImageResizeError::Host(error)),
         }
@@ -252,14 +256,7 @@ impl ImageResizer for ExtImageCodec {
 impl ProfiledImageResizer for ExtImageCodec {
     async fn resize_profiled(&self, thread: &ThreadId, bytes: &[u8], ext: &str, profile: ImageProfile) -> Result<Option<ResizedImage>, ProfiledResizeError> {
         match self.resize_with(thread, bytes, ext, Some(profile)).await {
-            Ok(resized) => Ok(resized.map(|r| ResizedImage {
-                data_base64: r.data_base64,
-                mime: r.mime,
-                original_w: r.original_w,
-                original_h: r.original_h,
-                display_w: r.display_w,
-                display_h: r.display_h,
-            })),
+            Ok(resized) => Ok(resized.map(resized_image)),
             Err(Failure::Invalid(message)) => Err(ProfiledResizeError::Invalid(message)),
             Err(other) => Err(ProfiledResizeError::Host(host_error(other))),
         }

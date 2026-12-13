@@ -23,6 +23,13 @@ pub const KILL_GRACE: Duration = Duration::from_secs(10);
 /// How often a wait looks at the cancellation flag and the clock.
 pub(crate) const POLL: Duration = Duration::from_millis(25);
 
+/// `windowsHide`.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// So the job holds the launcher before it runs.
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 /// What a run came to: `{ ok: true }` or `{ ok: false, error }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunResult {
@@ -233,8 +240,7 @@ pub async fn run_soffice(program: &str, args: &[String], options: &RunOptions<'_
         command.env(name, value);
     }
     #[cfg(windows)]
-    // CREATE_NO_WINDOW (`windowsHide`) and CREATE_SUSPENDED (so the job holds the launcher before it runs).
-    command.creation_flags(0x0800_0000 | 0x0000_0004);
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return RunResult::Failed(spawn_message(program, &error)),
@@ -329,7 +335,7 @@ pub async fn command_exists(program: &str, probe_timeout: Duration) -> bool {
     let mut command = tokio::process::Command::new(program);
     command.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(CREATE_NO_WINDOW);
     let Ok(mut child) = command.spawn() else { return false };
     match mixdog_rt::time::timeout(probe_timeout, child.wait()).await {
         Ok(Ok(status)) => status.success(),
@@ -346,7 +352,7 @@ pub async fn command_output(program: &str, args: &[&str], limit: Duration) -> St
     let mut command = tokio::process::Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(CREATE_NO_WINDOW);
     let Ok(child) = command.spawn() else { return String::new() };
     match mixdog_rt::time::timeout(limit, child.wait_with_output()).await {
         Ok(Ok(output)) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),

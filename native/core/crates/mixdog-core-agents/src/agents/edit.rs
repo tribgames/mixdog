@@ -70,11 +70,7 @@ pub(super) fn definition_write() -> state::Opts {
 }
 
 pub(super) fn write_text(lane: &InLane<DurabilityIo>, file: &Path, text: &str, opts: &state::Opts) -> Result<(), String> {
-    write_text_with(lane, file, text.as_bytes(), opts)
-}
-
-fn write_text_with(lane: &InLane<DurabilityIo>, file: &Path, bytes: &[u8], opts: &state::Opts) -> Result<(), String> {
-    write_bytes(lane, file, bytes, opts).map_err(|error| error_text(&error))
+    write_bytes(lane, file, text.as_bytes(), opts).map_err(|error| error_text(&error))
 }
 
 /// The atomic publication, its failure as Node throws it (text and errno `code`).
@@ -147,10 +143,8 @@ pub(super) fn read_manifest_coded(lane: &InLane<DurabilityIo>, dir: &Path) -> Re
     }
 }
 
-/// `setLeadConnectorPolicy(next)`: Mixy's `agent.json` takes the policy (`None` removes it),
-/// every other key kept.
-pub(super) fn set_lead_connectors(lane: &InLane<DurabilityIo>, dir: &Path, next: Option<Value>) -> Result<(), String> {
-    let mut manifest = read_manifest_for_update(lane, dir)?;
+/// A manifest's `connectors` field set to `next`; `None` removes it.
+fn set_connectors(manifest: &mut Map<String, Value>, next: Option<Value>) {
     match next {
         Some(policy) => {
             manifest.insert("connectors".into(), policy);
@@ -159,6 +153,13 @@ pub(super) fn set_lead_connectors(lane: &InLane<DurabilityIo>, dir: &Path, next:
             manifest.shift_remove("connectors");
         }
     }
+}
+
+/// `setLeadConnectorPolicy(next)`: Mixy's `agent.json` takes the policy (`None` removes it),
+/// every other key kept.
+pub(super) fn set_lead_connectors(lane: &InLane<DurabilityIo>, dir: &Path, next: Option<Value>) -> Result<(), String> {
+    let mut manifest = read_manifest_for_update(lane, dir)?;
+    set_connectors(&mut manifest, next);
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     write_manifest(lane, &dir.join("agent.json"), &manifest)
 }
@@ -469,14 +470,7 @@ fn apply_manifest_edits(
         if let Some(approved) = no_widen {
             assert_not_widened(manifest.get("connectors"), connectors.as_ref(), approved)?;
         }
-        match connectors {
-            Some(policy) => {
-                manifest.insert("connectors".into(), policy);
-            }
-            None => {
-                manifest.shift_remove("connectors");
-            }
-        }
+        set_connectors(manifest, connectors);
     }
     // Off is no key, so a copy that turns a shipped default off differs from the shipped one.
     match payload.get(NO_FILE_EDITS_KEY) {

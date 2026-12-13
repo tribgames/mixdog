@@ -3,10 +3,6 @@
 //! and the owner's inbox. Each is one Node collaborator of `createSpawnRunner`,
 //! `createJobStarter` and `createWorkerTurns`; the decisions around them are the port.
 
-// Private spelling of the existing callback, with unchanged representation.
-type TerminalResultCallback = dyn Fn(&TurnResult) + Send + Sync;
-type SubmittedCallback = dyn Fn(&str) + Send + Sync;
-
 use std::sync::Arc;
 
 use crate::cancel::Cancel;
@@ -16,6 +12,9 @@ use serde_json::Value;
 
 use super::stages::StageCallback;
 use crate::response::Termination;
+
+type TerminalResultCallback = dyn Fn(&TurnResult) + Send + Sync;
+type SubmittedCallback = dyn Fn(&str) + Send + Sync;
 
 /// What a finished ask hands its caller: the fields the flow reads of Node's result.
 #[derive(Clone, Default, PartialEq, Debug)]

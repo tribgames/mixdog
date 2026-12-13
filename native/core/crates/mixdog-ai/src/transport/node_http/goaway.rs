@@ -45,6 +45,15 @@ enum Frame {
     GoAway { last: u32, code: u32, debug: Vec<u8> },
 }
 
+/// Facts captured from a whole GOAWAY frame before any stream cutoff changes `open_streams`.
+/// `local_reason` holds only `h2`'s own static reason when this side sent the frame; peer debug bytes are never kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoAwayFact {
+    pub code: u32,
+    pub local_reason: Option<String>,
+    pub open_streams: usize,
+}
+
 /// The streams of one connection, behind one lock.
 #[derive(Default)]
 struct Streams {
@@ -56,6 +65,10 @@ struct Streams {
     reserved: usize,
     /// The streams the peer has sent response HEADERS on.
     answered: HashSet<u32>,
+    /// The latest GOAWAY received from the peer, with the open stream count it found.
+    peer_goaway: Option<GoAwayFact>,
+    /// The latest GOAWAY sent locally, with `h2`'s static reason and the open stream count it found.
+    local_goaway: Option<GoAwayFact>,
 }
 
 impl Streams {
@@ -145,6 +158,12 @@ impl ConnState {
         self.streams().answered.contains(&stream)
     }
 
+    /// Facts captured from the latest peer (`peer == true`) or local (`peer == false`) GOAWAY frame.
+    pub fn goaway_fact(&self, peer: bool) -> Option<GoAwayFact> {
+        let streams = self.streams();
+        if peer { streams.peer_goaway.clone() } else { streams.local_goaway.clone() }
+    }
+
     fn frame(&self, peer: bool, frame: Frame) {
         match frame {
             // A response HEADERS counts from its first byte: a peer that goes before the block is whole may have processed
@@ -179,13 +198,25 @@ impl ConnState {
             Frame::GoAway { last, code, debug } => {
                 // The count is the one the GOAWAY found; the streams it cuts leave afterwards. The debug data of a GOAWAY
                 // this side sends is h2's own reason, a static string (`too_many_internal_resets`, `too_many_data_frames`);
-                // the peer's is whatever the peer chose to send, and is never logged.
-                let reason = if peer || debug.is_empty() { String::new() } else { format!(" reason={}", debug.escape_ascii()) };
+                // the peer's is whatever the peer chose to send, and is never logged or stored.
+                let local_reason = (!peer && !debug.is_empty()).then(|| debug.escape_ascii().to_string());
+                let (open_streams, exchanges) = {
+                    let mut streams = self.streams();
+                    let open_streams = streams.open.len();
+                    let exchanges = streams.held.len();
+                    let fact = GoAwayFact { code, local_reason: local_reason.clone(), open_streams };
+                    if peer {
+                        streams.peer_goaway = Some(fact);
+                    } else {
+                        streams.local_goaway = Some(fact);
+                    }
+                    (open_streams, exchanges)
+                };
+                let reason = local_reason.as_deref().map_or_else(String::new, |r| format!(" reason={r}"));
                 mixdog_rt::node_stderr!(
-                    "[http] connection={} protocol=h2 goaway by={} code={code} last_stream_id={last}{reason} {}",
+                    "[http] connection={} protocol=h2 goaway by={} code={code} last_stream_id={last}{reason} open_streams={open_streams} exchanges={exchanges}",
                     self.id,
                     if peer { "peer" } else { "local" },
-                    self.counts()
                 );
                 if peer {
                     self.cutoff.fetch_min(last, Ordering::SeqCst);
@@ -476,5 +507,26 @@ mod tests {
         state.unreserve();
         let streams = state.streams();
         assert!(streams.answered.is_empty() && streams.held.is_empty() && streams.open.is_empty() && streams.reserved == 0);
+    }
+
+    #[test]
+    fn goaway_facts_keep_local_reason_and_open_count_but_drop_peer_debug_bytes() {
+        let state = ConnState::new(7);
+        let (mut out, mut inn) = (Frames::new(0), Frames::new(0));
+        for stream in [1, 3, 5] {
+            feed(&state, &mut out, false, &frame(HEADERS, END_HEADERS, stream, &[0x83]));
+        }
+        assert_eq!(state.open_streams(), 3);
+
+        feed(&state, &mut out, false, &goaway_with(0, 5, 11, b"too_many_data_frames"));
+        assert_eq!(state.goaway_fact(false), Some(GoAwayFact { code: 11, local_reason: Some("too_many_data_frames".into()), open_streams: 3 }));
+
+        feed(&state, &mut inn, true, &goaway_with(0, 1, 11, b"peer-secret-debug-bytes"));
+        assert_eq!(state.open_streams(), 1, "peer GOAWAY cuts streams above last_stream_id");
+        assert_eq!(
+            state.goaway_fact(true),
+            Some(GoAwayFact { code: 11, local_reason: None, open_streams: 3 }),
+            "peer GOAWAY captures pre-cutoff open_streams and never retains peer debug bytes"
+        );
     }
 }

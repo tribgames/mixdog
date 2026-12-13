@@ -22,16 +22,7 @@ fn slice_units(text: String, max: usize) -> String {
     if units.len() <= max { text } else { String::from_utf16_lossy(&units[..max]) }
 }
 
-/// JavaScript truthiness of a field.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `sanitizeHandoffParts`: only the reference fields of `parts`, never inline bytes or paths.
 pub fn sanitize_handoff_parts(parts: &[Value]) -> Vec<Value> {

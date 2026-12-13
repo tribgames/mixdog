@@ -206,7 +206,7 @@ struct Reserved {
 
 impl Drop for Reserved {
     fn drop(&mut self) {
-        self.handle.cell.retention.held.fetch_sub(1, SeqCst);
+        self.handle.cell.retention.unpin();
     }
 }
 
@@ -315,13 +315,9 @@ impl ArchiveTrees {
         }
     }
 
-    fn authority(&self) -> &Arc<ArchiveStates> {
-        &self.directory.deps().archive
-    }
-
     /// The archive authority the trees commit to.
     pub fn archive_states(&self) -> &Arc<ArchiveStates> {
-        self.authority()
+        &self.directory.deps().archive
     }
 
     /// The next tree operation that reaches `step` tells `arrived` and waits for `go`.
@@ -376,7 +372,7 @@ impl ArchiveTrees {
         }
         let (id, stamps, clock) = (root.as_str().to_owned(), self.stamps.clone(), self.directory.deps().clock.clone());
         let committed = self
-            .authority()
+            .archive_states()
             .commit(move |snapshot, _| {
                 let own = snapshot.resolve(&id, root_stamp.as_ref());
                 if own.archived() == archived {
@@ -455,7 +451,7 @@ impl ArchiveTrees {
         prep.created = self.directory.created_count();
         self.at(TreeStep::Descendants).await;
         let descendants = self.adjacency().await?.descendants(&prep.root);
-        let snapshot = self.authority().snapshot();
+        let snapshot = self.archive_states().snapshot();
         for (at, id) in std::iter::once(prep.root.clone()).chain(descendants).enumerate() {
             if at == 1 {
                 self.at(TreeStep::Reserving).await;
@@ -476,7 +472,7 @@ impl ArchiveTrees {
             if opened {
                 prep.opened.push(thread);
             }
-            handle.cell.retention.held.fetch_add(1, SeqCst);
+            handle.cell.retention.pin();
             let epoch = handle.cell.retention.epoch();
             let closed = handle.cell.closed.load(SeqCst);
             let state = snapshot.resolve(&id, handle.cell.header.load().get("archivedAt"));
@@ -533,7 +529,7 @@ impl ArchiveTrees {
             prep.members.iter().map(|member| (member.id.clone(), member.handle.clone(), member.epoch, member.entry, member.archived)).collect();
         let (directory, stamps, admit, created, op) = (self.directory.clone(), self.stamps.clone(), admit.clone(), prep.created, op_id.clone());
         let committed = self
-            .authority()
+            .archive_states()
             .commit(move |snapshot, tx| {
                 if let Some(reason) = admit.refusal() {
                     return Ok((Err(reason), Vec::new()));
@@ -577,7 +573,7 @@ impl ArchiveTrees {
                 }
             }
             // No answer: the committed outcome says whether it was admitted, never a compensation.
-            Err(error) => match self.authority().outcome(&op_id).await {
+            Err(error) => match self.archive_states().outcome(&op_id).await {
                 Ok(Some(row)) => TreeOutcome::Archived(archived_of(&row)),
                 Ok(None) => TreeOutcome::Failed(error.to_string()),
                 Err(read) => TreeOutcome::Failed(format!("{error}; its outcome could not be read: {read}")),
@@ -593,7 +589,7 @@ fn archived_of(row: &OpRow) -> Vec<String> {
 }
 
 /// `header` with its `archivedAt` as `archive` resolves it: what a summary or a judgment built from a header reads.
-/// The header itself when it already states what rchive resolves (nearly always): a view is rebuilt on every published
+/// The header itself when it already states what `archive` resolves (nearly always): a view is rebuilt on every published
 /// note, and a copy of the header there was megabytes a second for a session at work.
 pub fn resolved_header<'a>(archive: &ArchiveStates, id: &str, header: &'a Header) -> std::borrow::Cow<'a, Header> {
     let held = header.get("archivedAt");

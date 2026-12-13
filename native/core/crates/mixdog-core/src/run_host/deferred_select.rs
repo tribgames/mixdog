@@ -24,12 +24,14 @@ use super::tool_surface::ToolSurface;
 use super::tool_surface::clean;
 use super::tool_surface::expand_selection_names;
 use super::tool_surface::filter_disallowed_tools;
+use super::tool_surface::names_value;
 use super::tool_surface::parse_tool_selection;
 use super::tool_surface::permitted_by_session_policy;
 use super::tool_surface::readonly_selectable;
 use super::tool_surface::sorted_names_by_measured_usage;
 use super::tool_surface::tool_name;
 use super::tool_surface::truthy;
+use super::tool_surface::unique;
 
 /// What `selectDeferredTools` did.
 pub(super) struct Selection {
@@ -71,10 +73,6 @@ pub(super) fn insert(set: &mut Vec<String>, name: String) {
     }
 }
 
-pub(super) fn names_value(names: &[String]) -> Value {
-    Value::Array(names.iter().cloned().map(Value::String).collect())
-}
-
 /// `resolvableCatalog(session)`: the deferred catalog union, or the session's own tools when
 /// nothing is deferred, within what the session's policy lets it run.
 pub(super) fn resolvable(surface: &ToolSurface<'_>, session: &Value) -> Vec<Value> {
@@ -113,17 +111,10 @@ pub(super) fn select(
 ) -> Selection {
     let header = session.as_object().cloned().unwrap_or_default();
     let catalog = resolvable(surface, session);
-    let mut active: Vec<String> = Vec::new();
-    let eager = session.get("tools").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    for name in eager.iter().map(tool_name).filter(|name| !name.is_empty()).chain(parse_tool_selection(session.get("deferredCallableTools"))) {
-        insert(&mut active, name);
-    }
+    let mut active = active_names(session);
     let native =
         session.get("deferredProviderMode").and_then(Value::as_str) == Some("native") || session.get("deferredNativeTools") == Some(&Value::Bool(true));
-    let mut discovered: Vec<String> = Vec::new();
-    for name in session.get("deferredDiscoveredTools").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        insert(&mut discovered, name.to_owned());
-    }
+    let mut discovered = unique(discovered_names(session));
     // Bridge sessions keep a fixed surface: deferred tools are described and run through the
     // bridge, never appended to `session.tools`.
     let bridge = super::tool_exposure::is_tool_bridge_enabled(session);
@@ -151,12 +142,8 @@ pub(super) fn select(
             })
             .collect()
     };
-    let mut unique: Vec<String> = Vec::new();
-    for raw in requested {
-        insert(&mut unique, raw);
-    }
     let mut selection = Selection { added: Vec::new(), already: Vec::new(), blocked: Vec::new(), missing: Vec::new(), native, unavailable: Vec::new() };
-    for raw in unique {
+    for raw in unique(requested) {
         let requested = mixdog_js::js_trim(&raw);
         let Some(tool) = lookup(requested).filter(|tool| deferred_available(session, &tool_name(tool))) else {
             selection.missing.push(requested.to_owned());
@@ -260,8 +247,7 @@ fn active_tool_schemas(catalog: &[Value], session: &Value, names: &[String]) -> 
     let wanted: Vec<&str> = names.iter().map(|name| mixdog_js::js_trim(name)).filter(|name| !name.is_empty()).collect();
     let mut seen: Vec<String> = Vec::new();
     let mut specs = Vec::new();
-    let eager = session.get("tools").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    for tool in eager.iter().chain(catalog) {
+    for tool in eager_tools(session).iter().chain(catalog) {
         let name = tool_name(tool);
         if name.is_empty() || !wanted.contains(&name.as_str()) || seen.contains(&name) {
             continue;
@@ -312,17 +298,24 @@ fn permitted(surface: &ToolSurface<'_>, session: &Value, names: Vec<String>) -> 
 
 /// `sentOnRoute(session, catalog)`: the names the route sends (a name of no known tool is sent).
 fn sent_on_route(header: &Header, excluded: &[(String, String)], session: &Value, catalog: &[Value], names: Vec<String>) -> Vec<String> {
-    let eager = session.get("tools").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let mut by_name: HashMap<String, &Value> = HashMap::new();
-    for tool in catalog.iter().chain(eager) {
+    for tool in catalog.iter().chain(eager_tools(session)) {
         by_name.insert(clean(tool.get("name")), tool);
     }
     names.into_iter().filter(|name| by_name.get(name).is_none_or(|tool| route_exclusion(header, excluded, tool).is_none())).collect()
 }
 
+fn eager_tools(session: &Value) -> &[Value] {
+    session.get("tools").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)
+}
+
 /// The names of the session's own tools.
 fn eager_names(session: &Value) -> Vec<String> {
-    session.get("tools").and_then(Value::as_array).into_iter().flatten().map(tool_name).filter(|name| !name.is_empty()).collect()
+    eager_tools(session).iter().map(tool_name).filter(|name| !name.is_empty()).collect()
+}
+
+fn active_names(session: &Value) -> Vec<String> {
+    unique(eager_names(session).into_iter().chain(parse_tool_selection(session.get("deferredCallableTools"))))
 }
 
 /// `JSON.stringify(value, null, 2)`.
@@ -363,10 +356,7 @@ pub(super) fn render_tool_search(
         return pretty(&Value::Object(out));
     }
     let selection = select(surface, session, excluded, &requested, mode == "readonly", false);
-    let mut next_active: Vec<String> = Vec::new();
-    for name in eager_names(session).into_iter().chain(parse_tool_selection(session.get("deferredCallableTools"))) {
-        insert(&mut next_active, name);
-    }
+    let next_active = active_names(session);
     let loaded = selection.added.clone();
     let already = selection.already.clone();
     // A tool a settings gate closed is named as such, not as unknown.

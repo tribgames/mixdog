@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::todo::TodoStore;
+use super::todo::quoted_wordings;
 use crate::orch::ports::CallerFacts;
 use crate::orch::ports::HEARTBEAT_NO_HANDOFF;
 use crate::orch::util::PortError;
@@ -213,13 +214,13 @@ impl Tool for GoalTool {
                 let list = self.todos.read(thread).await;
                 let open = list.open_items();
                 if !open.is_empty() {
-                    let mut named: Vec<String> = open.iter().take(5).map(|task| format!("\"{}\"", task.content)).collect();
-                    if open.len() > named.len() {
-                        named.push(format!("{} more", open.len() - named.len()));
-                    }
                     return Err(refused(
                         "open-todo",
-                        format!("goal: cannot complete with {} open todo item(s) ({}); finish them or drop each with its reason", open.len(), named.join(", ")),
+                        format!(
+                            "goal: cannot complete with {} open todo item(s) ({}); finish them or drop each with its reason",
+                            open.len(),
+                            quoted_wordings(&open)
+                        ),
                     ));
                 }
                 reply(&self.goals.settle(thread, GoalSettlement::Complete).await?, false)

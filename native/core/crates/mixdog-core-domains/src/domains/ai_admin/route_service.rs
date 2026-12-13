@@ -210,6 +210,24 @@ impl RouteService {
         resolve_route(config, request, &|p, c| self.facts.is_known(p, c))
     }
 
+    /// `resolveRouteEffort` of a route on `provider`/`model`, with the provider's configured effort and the efforts the
+    /// endpoint refused.
+    fn resolved_effort(&self, provider: &str, model: &str, route_effort: Option<&str>, model_meta: &Value, fast: bool, params: &Value) -> Option<String> {
+        let provider_effort = self.facts.provider_effort(provider);
+        let rejected = self.facts.effort_rejection(provider, model);
+        mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+            provider,
+            model,
+            route_effort,
+            provider_effort: provider_effort.as_deref(),
+            model_meta: Some(model_meta),
+            rejected: rejected.as_ref(),
+            fast,
+            model_parameters: Some(params),
+            ..mixdog_ai::effort::EffortResolveInput::default()
+        })
+    }
+
     /// A lease holds while the session generation it was opened under stands (an unaddressed
     /// selection holds none).
     fn lease_holds(&self, thread: &ThreadId, lease: Option<u64>) -> bool {
@@ -255,20 +273,10 @@ impl RouteService {
         }
         let fast_capable = selection_fast_capable(Some(&meta), || {
             let params = selected.get("modelParameters").cloned().unwrap_or(Value::Null);
-            let provider_effort = self.facts.provider_effort(&provider);
-            let rejected = self.facts.effort_rejection(&provider, &model);
             let effort_meta = self.facts.effort_meta(&provider, &model);
-            let effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-                provider: &provider,
-                model: &model,
-                route_effort: selected.get("effort").and_then(Value::as_str),
-                provider_effort: provider_effort.as_deref(),
-                model_meta: Some(effort_meta.as_ref().unwrap_or(&meta)),
-                rejected: rejected.as_ref(),
-                fast: selected.get("fast") == Some(&Value::Bool(true)),
-                model_parameters: Some(&params),
-                ..mixdog_ai::effort::EffortResolveInput::default()
-            });
+            let fast = selected.get("fast") == Some(&Value::Bool(true));
+            let effort =
+                self.resolved_effort(&provider, &model, selected.get("effort").and_then(Value::as_str), effort_meta.as_ref().unwrap_or(&meta), fast, &params);
             self.facts.fast_capable(&provider, &meta, effort.as_deref(), &params)
         });
         let auto_capable = selection_auto_effort_capable(|| {
@@ -672,20 +680,7 @@ impl RouteService {
             parameters = Value::Object(other);
         }
         let current_params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
-        let route_effort = route.get("effort").and_then(Value::as_str);
-        let provider_effort = self.facts.provider_effort(&provider);
-        let rejected = self.facts.effort_rejection(&provider, &model);
-        let effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-            provider: &provider,
-            model: &model,
-            route_effort,
-            provider_effort: provider_effort.as_deref(),
-            model_meta: Some(&meta),
-            rejected: rejected.as_ref(),
-            fast: enabled,
-            model_parameters: Some(&current_params),
-            ..mixdog_ai::effort::EffortResolveInput::default()
-        });
+        let effort = self.resolved_effort(&provider, &model, route.get("effort").and_then(Value::as_str), &meta, enabled, &current_params);
         let fast_capable = selection_fast_capable(Some(&meta), || self.facts.fast_capable(&provider, &meta, effort.as_deref(), &current_params));
         if enabled && !fast_capable {
             return Err(format!("fast mode is not available for {provider}/{model}"));
@@ -725,19 +720,8 @@ impl RouteService {
         self.writer.set_route_state(thread, route);
         let route = self.writer.route(thread);
         let fast_capable = selection_fast_capable(Some(&meta), || {
-            let provider_effort = self.facts.provider_effort(&provider);
-            let rejected = self.facts.effort_rejection(&provider, &model);
-            let effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-                provider: &provider,
-                model: &model,
-                route_effort: normalized.as_deref(),
-                provider_effort: provider_effort.as_deref(),
-                model_meta: Some(&meta),
-                rejected: rejected.as_ref(),
-                fast: route.get("fast") == Some(&Value::Bool(true)),
-                model_parameters: Some(&params),
-                ..mixdog_ai::effort::EffortResolveInput::default()
-            });
+            let fast = route.get("fast") == Some(&Value::Bool(true));
+            let effort = self.resolved_effort(&provider, &model, normalized.as_deref(), &meta, fast, &params);
             self.facts.fast_capable(&provider, &meta, effort.as_deref(), &params)
         });
         self.commit_route_tuning(thread, fast_capable, meta, session_only).await?;

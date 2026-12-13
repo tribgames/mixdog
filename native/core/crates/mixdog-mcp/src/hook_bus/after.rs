@@ -7,15 +7,7 @@ use mixdog_js::json_stringify;
 use mixdog_js::value_to_string;
 use serde_json::Value;
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 fn js_text(value: &Value) -> String {
     value_to_string(value)

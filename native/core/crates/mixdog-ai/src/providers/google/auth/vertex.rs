@@ -303,22 +303,7 @@ pub struct VertexAuth {
 #[async_trait]
 impl RequestAuth for VertexAuth {
     async fn authorize(&self) -> Result<Authorization, ProviderError> {
-        let token = match self.fresh() {
-            Some(token) => token,
-            None => {
-                let _gate = self.minting.acquire().await.map_err(|_| invalid("mint gate closed"))?;
-                // Another caller may have minted while this one waited.
-                match self.fresh() {
-                    Some(token) => token,
-                    None => {
-                        let minted = self.mint().await?;
-                        let token = minted.token.clone();
-                        *self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(minted);
-                        token
-                    }
-                }
-            }
-        };
+        let token = self.token().await?;
         Ok(Authorization {
             // As `_authorizedFetch` spells it (vertex-ai-auth.mjs), which the wire keeps.
             headers: vec![("Authorization".into(), format!("Bearer {token}"))],
@@ -367,6 +352,22 @@ impl VertexAuth {
     fn fresh(&self) -> Option<String> {
         let cached = self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cached.as_ref().filter(|m| (self.now_ms)() + REFRESH_SKEW_MS < m.expires_at_ms).map(|m| m.token.clone())
+    }
+
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    async fn token(&self) -> Result<String, ProviderError> {
+        if let Some(token) = self.fresh() {
+            return Ok(token);
+        }
+        let _gate = self.minting.acquire().await.map_err(|_| invalid("mint gate closed"))?;
+        // Another caller may have minted while this one waited.
+        if let Some(token) = self.fresh() {
+            return Ok(token);
+        }
+        let minted = self.mint().await?;
+        let token = minted.token.clone();
+        *self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(minted);
+        Ok(token)
     }
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]

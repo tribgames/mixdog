@@ -41,13 +41,17 @@ fn redact_with(text: &str, re: &JsRegex) -> String {
     re.replace_all_with(text, |c| format!("{}[redacted]", c.get(1).unwrap_or("")))
 }
 
+fn redact_userinfo(text: &str) -> String {
+    URL_USERINFO.replace_all_with(text, |c| format!("{}[redacted]{}", c.get(1).unwrap_or(""), c.get(2).unwrap_or("")))
+}
+
 /// `_redactShellCommand`.
 pub fn redact_shell_command(cmd: &str) -> String {
     let mut out = redact_with(cmd, &SECRET_ASSIGNMENT);
     out = redact_with(&out, &BEARER_HEADER);
     out = redact_with(&out, &SECRET_LONG_FLAG);
     out = redact_with(&out, &SECRET_SHORT_FLAG);
-    out = URL_USERINFO.replace_all_with(&out, |c| format!("{}[redacted]{}", c.get(1).unwrap_or(""), c.get(2).unwrap_or("")));
+    out = redact_userinfo(&out);
     redact_with(&out, &SECRET_QUERY_PARAM)
 }
 
@@ -58,12 +62,8 @@ pub fn redact_log_text(text: &str) -> String {
     out = redact_with(&out, &SECRET_ASSIGNMENT);
     out = redact_with(&out, &SECRET_LONG_FLAG);
     out = redact_with(&out, &SECRET_SHORT_FLAG);
-    URL_USERINFO.replace_all_with(&out, |c| format!("{}[redacted]{}", c.get(1).unwrap_or(""), c.get(2).unwrap_or("")))
+    redact_userinfo(&out)
 }
-
-// ---------------------------------------------------------------------------
-// summarizeToolArgs
-// ---------------------------------------------------------------------------
 
 fn tool_arg_keys(tool: &str) -> Option<&'static [&'static str]> {
     Some(match tool {
@@ -160,10 +160,6 @@ pub fn hash_trace_value(value: &Value) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-// ---------------------------------------------------------------------------
-// text helpers
-// ---------------------------------------------------------------------------
-
 /// `toolTraceText`.
 pub fn tool_trace_text(value: &Value) -> String {
     if let Value::String(s) = value {
@@ -236,10 +232,6 @@ fn is_expected_cancellation(raw: &str) -> bool {
 fn is_user_control_cancellation(text: &str) -> bool {
     USER_CONTROL_CANCEL.is_match(mixdog_js::js_trim_start(text))
 }
-
-// ---------------------------------------------------------------------------
-// classifyToolFailure
-// ---------------------------------------------------------------------------
 
 re!(
     PATCH_COMMITTED,
@@ -457,10 +449,6 @@ pub fn classify_tool_failure(result: &Value, tool_name: &str) -> String {
     out("runtime/failure")
 }
 
-// ---------------------------------------------------------------------------
-// countJsonNextCalls, parseGrepCoverage
-// ---------------------------------------------------------------------------
-
 re!(NEXT_CALL, r"next_call:\s*([A-Za-z_][\w]*)\(", "g");
 
 /// `parseNextCallArgs(text, start)`: whether a `{...}` JSON object closed by `)` starts at `start`.
@@ -635,10 +623,6 @@ pub fn parse_grep_coverage(result_text: &Value, tool_name: &str, tool_args: Opti
     })
 }
 
-// ---------------------------------------------------------------------------
-// the rows
-// ---------------------------------------------------------------------------
-
 /// `MIXDOG_SLOW_TOOL_TRACE_MS` / `_NAMES`.
 #[derive(Debug, Clone)]
 pub struct SlowTool {
@@ -712,9 +696,7 @@ fn put(map: &mut Args, key: &str, value: Value) {
 }
 
 fn copy(map: &mut Args, a: &Args, key: &str) {
-    if let Some(v) = a.get(key) {
-        map.insert(key.into(), v.clone());
-    }
+    copy_as(map, a, key, key);
 }
 
 /// The tool name as `String(toolName || '')` reads it.

@@ -158,16 +158,7 @@ pub fn normalize_stream_options(value: Option<&Value>) -> Result<StreamOptions, 
     Ok(StreamOptions { max_width, max_height, fit })
 }
 
-/// JavaScript truthiness of a frame field.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn without_map(obj: &Map<String, Value>, skip: &[&str]) -> Map<String, Value> {
     let mut out = Map::with_capacity(obj.len());

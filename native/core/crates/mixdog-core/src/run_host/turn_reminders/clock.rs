@@ -1,6 +1,5 @@
-//! The current-time reminder (`prompt-utils.mjs` `buildCurrentTimeBlock`, `shared/time-format.mjs`
-//! `formatLocalAndUtcTimestamp`): a prompt that asks about the date or the time carries the moment it was sent, in
-//! the machine's zone and in UTC.
+//! The current-time reminder (`prompt-utils.mjs` `buildCurrentTimeBlock`): a prompt that asks about the date or the
+//! time carries the moment it was sent, in the machine's zone and in UTC.
 
 use std::sync::LazyLock;
 
@@ -85,7 +84,7 @@ fn printed_zone(name: &str) -> &str {
     }
 }
 
-/// `formatLocalAndUtcTimestamp(new Date())` at `now_ms`: `Local: <date> <time> <zone> (UTC±hh:mm)` and `UTC: <ISO>`.
+/// The moment `now_ms` in two lines: `Local: <date> <time> <zone> (UTC±hh:mm)` and `UTC: <ISO>`.
 pub fn timestamp(now_ms: f64) -> String {
     let Some(local) = time::local_fields(now_ms) else { return String::new() };
     let Some(utc) = DateTime::<Utc>::from_timestamp_millis(now_ms as i64) else { return String::new() };

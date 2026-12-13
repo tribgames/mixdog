@@ -489,7 +489,6 @@ fn protection_of(sheet: &Com) -> Result<Value> {
     Ok(Value::Object(record))
 }
 
-/// One worksheet's entry and how many cells its page holds.
 /// Where a paged read of the workbook is: which sheet, and which populated cells of it.
 struct Walk {
     sheet: usize,

@@ -137,7 +137,7 @@ pub(super) fn drop_cwd_anchors(args: &Args, base: &Path) -> Args {
         return args.clone();
     }
     let mut next = args.clone();
-    let base_abs = abs_from(Path::new(""), &base.to_string_lossy());
+    let base_abs = norm(base);
     if let Some(file) = next.file.as_deref().map(str::trim).filter(|f| !f.is_empty())
         && abs_from(base, file) == base_abs
     {
@@ -160,7 +160,7 @@ fn anchors_are_cwd(args: &Args, base: &Path) -> bool {
     if files.is_empty() {
         return false;
     }
-    let base_abs = abs_from(Path::new(""), &base.to_string_lossy());
+    let base_abs = norm(base);
     files.iter().all(|file| {
         let file = file.trim();
         !file.is_empty() && !is_wildcard(file) && abs_from(base, file) == base_abs

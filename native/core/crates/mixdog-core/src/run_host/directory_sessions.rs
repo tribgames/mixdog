@@ -146,8 +146,7 @@ impl DirectorySessions {
         }
         if on {
             let now = self.directory.deps().clock.now_ms();
-            let stamp = if key == "archivedAt" { self.stamps.take(now) } else { now };
-            self.patch(session_id, Map::from_iter([(key.to_owned(), json!(stamp))])).await
+            self.patch(session_id, Map::from_iter([(key.to_owned(), json!(now))])).await
         } else {
             self.patch_unset(session_id, Map::new(), vec![key.to_owned()]).await
         }

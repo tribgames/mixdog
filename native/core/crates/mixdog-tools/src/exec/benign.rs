@@ -22,9 +22,10 @@ fn push_trimmed(parts: &mut Vec<String>, current: &mut String) {
     current.clear();
 }
 
-/// `shellSplitSegments`: on newlines, `;`, `&&` and `||`.
-pub fn split_segments(command: &str) -> Vec<String> {
-    let chars: Vec<char> = command.chars().collect();
+/// `text` split where `separator` (the width of a separator starting at `chars[i]`, if one does) finds one outside quotes
+/// and escapes; each part trimmed, empty parts dropped.
+fn split_unquoted(text: &str, separator: impl Fn(&[char], usize) -> Option<usize>) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let (mut parts, mut current) = (Vec::new(), String::new());
     let (mut quote, mut escaped) = (None, false);
     let mut i = 0;
@@ -44,11 +45,9 @@ pub fn split_segments(command: &str) -> Vec<String> {
         } else if ch == '\'' || ch == '"' {
             quote = Some(ch);
             current.push(ch);
-        } else if ch == '\n' || ch == ';' {
+        } else if let Some(width) = separator(&chars, i) {
             push_trimmed(&mut parts, &mut current);
-        } else if (ch == '&' || ch == '|') && chars.get(i + 1) == Some(&ch) {
-            push_trimmed(&mut parts, &mut current);
-            i += 1;
+            i += width - 1;
         } else {
             current.push(ch);
         }
@@ -58,40 +57,18 @@ pub fn split_segments(command: &str) -> Vec<String> {
     parts
 }
 
+/// `shellSplitSegments`: on newlines, `;`, `&&` and `||`.
+pub fn split_segments(command: &str) -> Vec<String> {
+    split_unquoted(command, |chars, i| match chars[i] {
+        '\n' | ';' => Some(1),
+        ch @ ('&' | '|') if chars.get(i + 1) == Some(&ch) => Some(2),
+        _ => None,
+    })
+}
+
 /// `shellSplitPipelineSegments`: on `|` and `|&`.
 pub fn split_pipeline_segments(segment: &str) -> Vec<String> {
-    let chars: Vec<char> = segment.chars().collect();
-    let (mut parts, mut current) = (Vec::new(), String::new());
-    let (mut quote, mut escaped) = (None, false);
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if escaped {
-            current.push(ch);
-            escaped = false;
-        } else if ch == '\\' && starts_escape(quote, chars.get(i + 1).copied()) {
-            current.push(ch);
-            escaped = true;
-        } else if let Some(q) = quote {
-            current.push(ch);
-            if ch == q {
-                quote = None;
-            }
-        } else if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            current.push(ch);
-        } else if ch == '|' {
-            push_trimmed(&mut parts, &mut current);
-            if chars.get(i + 1) == Some(&'&') {
-                i += 1;
-            }
-        } else {
-            current.push(ch);
-        }
-        i += 1;
-    }
-    push_trimmed(&mut parts, &mut current);
-    parts
+    split_unquoted(segment, |chars, i| (chars[i] == '|').then(|| if chars.get(i + 1) == Some(&'&') { 2 } else { 1 }))
 }
 
 static ESCAPABLE: LazyLock<JsRegex> = LazyLock::new(|| cs(r#"^[\s"'$`;&|<>()*?]$"#));

@@ -33,10 +33,14 @@ pub const AGENT_DENIED_TOOLS: [&str; 4] = ["agent", "ask_user", "handoff_user", 
 /// tool as one that writes files.
 pub const FILE_WRITE_GROUP: &str = "fs-write";
 
+fn writes_files(spec: &ToolSpec) -> bool {
+    spec.exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP)
+}
+
 /// The own names of the tools of `pool` that write files (those of the [`FILE_WRITE_GROUP`]). A call by one of their
 /// aliases is judged by the name of the tool it resolves to ([`SessionSurface::refusal_for_tool`]).
 pub fn file_write_tool_names(pool: &[Arc<dyn Tool>]) -> Vec<String> {
-    pool.iter().filter(|tool| tool.spec().exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP)).map(|tool| tool.spec().name.clone()).collect()
+    pool.iter().filter(|tool| writes_files(tool.spec())).map(|tool| tool.spec().name.clone()).collect()
 }
 
 /// Skill-list plumbing that runs in any read-only session.
@@ -215,7 +219,7 @@ impl SessionSurface {
         if let Some(denied) = std::iter::once(schema).chain(tool.map(|spec| spec.name.as_str())).find(|candidate| listed(&self.disallowed, candidate)) {
             // No setting switches a file-writing tool off: a session without one runs as an agent whose definition
             // allows no file edits.
-            let writes_files = tool.is_some_and(|spec| spec.name == denied && spec.exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP));
+            let writes_files = tool.is_some_and(|spec| spec.name == denied && writes_files(spec));
             return Some(if writes_files {
                 refused(
                     "agent-no-file-edits",

@@ -53,6 +53,7 @@ use crate::providers::cursor::auth::{ApiKeyAccess, FileAccess as CursorAccess};
 use crate::providers::google::auth::antigravity::AntigravityAuth;
 use crate::providers::google::auth::antigravity::FileTokenStore;
 use crate::providers::google::auth::antigravity::VERSION_FALLBACK as ANTIGRAVITY_VERSION_FALLBACK;
+use crate::providers::google::auth::antigravity::user_agent as antigravity_user_agent;
 use crate::providers::grok::auth::GrokCredential;
 use crate::providers::openai::adapter::CredentialSource;
 use crate::providers::openai::oauth::OpenAiOAuth;
@@ -366,7 +367,7 @@ impl ProviderUsageSource {
         let headers = vec![
             ("Authorization".to_owned(), bearer.clone()),
             ("Content-Type".to_owned(), "application/json".to_owned()),
-            ("User-Agent".to_owned(), usage_antigravity::user_agent(&version)),
+            ("User-Agent".to_owned(), antigravity_user_agent(&version)),
         ];
         let body = if authorization.identity.is_empty() { json!({}) } else { json!({ "project": authorization.identity }) };
         let timeout = Duration::from_millis(usage_antigravity::REQUEST_TIMEOUT_MS);

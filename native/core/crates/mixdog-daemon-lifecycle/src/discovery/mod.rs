@@ -225,6 +225,7 @@ pub struct OwnedDiscovery {
     held: std::sync::Arc<std::sync::Mutex<Held>>,
     events: std::sync::mpsc::Sender<WatchSignal>,
 }
+
 impl Drop for OwnedDiscovery {
     fn drop(&mut self) {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document = None;
@@ -442,6 +443,7 @@ pub use mixdog_app_server_client::discovery::runtime_root;
 pub fn publish(root: &Path, discovery: &Discovery) -> io::Result<()> {
     publish_with(root, discovery, &sys::replace, &std::thread::sleep)
 }
+
 /// The retry loop of Node's `renameWithRetry`: attempt `n` that fails with a transient error (not against a read-only destination)
 /// pauses `backoffs[n]` plus a jitter below `min(50, max(1, backoffs[n]))` ms, and the error of the last attempt is the result.
 fn replace_with_retry(from: &Path, to: &Path, replace: &dyn Fn(&Path, &Path) -> io::Result<()>, pause: &dyn Fn(std::time::Duration)) -> io::Result<()> {
@@ -462,6 +464,7 @@ fn replace_with_retry(from: &Path, to: &Path, replace: &dyn Fn(&Path, &Path) -> 
     }
     replace(from, to)
 }
+
 /// [`publish`] with the replace and the pause between attempts supplied.
 fn publish_with(root: &Path, discovery: &Discovery, replace: &dyn Fn(&Path, &Path) -> io::Result<()>, pause: &dyn Fn(std::time::Duration)) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(discovery).map_err(io::Error::other)?;
@@ -480,14 +483,17 @@ fn publish_with(root: &Path, discovery: &Discovery, replace: &dyn Fn(&Path, &Pat
     }
     written
 }
+
 /// The pid of the running core the local discovery file names (Node reads its owner record, `readSingletonOwner(OWNER_PATH).owner?.pid`); `None` while
 /// no file names one: the lock's holder has not published yet, or the file is a dead core's.
 pub fn running_core_pid() -> Option<u32> {
     let core = mixdog_app_server_client::discovery::Discovery::read(&path(&runtime_root())).ok()?;
     names_running_core(core.pid, &core.core.process_start_time).unwrap_or(true).then_some(core.pid)
 }
+
 /// Node watched-file-cache.mjs uses a 50 ms reload debounce, not a polling clock.
 const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
 impl OwnedDiscovery {
     pub fn start(root: PathBuf) -> Self {
         Self::start_with(root, WATCH_INTERVAL)
@@ -578,6 +584,7 @@ impl OwnedDiscovery {
         completion.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| "watcher recheck timed out")
     }
 }
+
 fn republish_if_changed(root: &Path, held: &mut Held) {
     let Some(document) = held.document.as_ref() else { return };
     if std::fs::read(path(root)).is_ok_and(|bytes| names_pid(&bytes, document.pid)) {

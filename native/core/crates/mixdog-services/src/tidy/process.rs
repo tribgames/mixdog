@@ -443,6 +443,14 @@ impl CapturedOutput {
     }
 }
 
+type KillJob = tokio::task::JoinHandle<std::io::Result<Result<(), ProcessError>>>;
+
+/// The kill is a call into the OS; it runs on a lane, not on this thread.
+fn spawn_kill(processes: &Arc<dyn ProcessManager>, handle: &ProcessHandle, lane: DurabilityIo) -> KillJob {
+    let (processes, handle) = (processes.clone(), handle.clone());
+    tokio::spawn(crate::lane::on_lane(lane, move || processes.kill(&handle)))
+}
+
 async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bin: &str, args: &[String], options: RunOptions<'_>) -> ProcessResult {
     let (program, argv) = spawn_form(bin, args);
     let Some(cwd) = AbsPath::new(std::path::absolute(options.cwd).unwrap_or_else(|_| options.cwd.to_owned())) else {
@@ -485,7 +493,7 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
     // The kill in flight. Dropping a JoinHandle detaches the task, it does not cancel it: a run that
     // ends first leaves the job to answer AlreadyExited (the handle is never reused). Only a runtime
     // shutdown cancels the task, which is why owner, not this task, guarantees the kill.
-    let mut kill: Option<tokio::task::JoinHandle<std::io::Result<Result<(), ProcessError>>>> = None;
+    let mut kill: Option<KillJob> = None;
     let never = CancellationToken::new();
     let cancel = options.cancel.unwrap_or(&never);
     loop {
@@ -493,12 +501,10 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
             biased;
             () = cancel.cancelled(), if !killed => {
                 killed = true;
-                // The kill is a call into the OS; it runs on a lane, not on this thread. A lane that
-                // refuses the job (full, wedged) or drops it never ran it, and the child would run on
+                // A lane that refuses the job (full, wedged) or drops it never ran it, and the child would run on
                 // with nobody left to kill it, so the kill is then issued below, inline: a brief block
                 // beats a lost cancel (the lane-refusal rule: on_lane reports it as an error).
-                let (processes, handle) = (processes.clone(), handle.clone());
-                kill = Some(tokio::spawn(crate::lane::on_lane(lane, move || processes.kill(&handle))));
+                kill = Some(spawn_kill(processes, &handle, lane));
             }
             () = async {
                 match idle_deadline {
@@ -508,8 +514,7 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
             }, if idle_deadline.is_some() && !killed => {
                 idle_timed_out = true;
                 killed = true;
-                let (processes, handle) = (processes.clone(), handle.clone());
-                kill = Some(tokio::spawn(crate::lane::on_lane(lane, move || processes.kill(&handle))));
+                kill = Some(spawn_kill(processes, &handle, lane));
             }
             answer = async {
                 match kill.as_mut() {

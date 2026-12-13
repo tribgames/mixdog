@@ -32,8 +32,6 @@ const MAX_DETAIL_TEXT: usize = 2_000;
 #[derive(Debug, PartialEq)]
 pub struct Invalid(pub String);
 
-// -- request: typed → wire ------------------------------------------------------------------
-
 fn replay_out(r: &p::ProviderReplay) -> w::ProxyReplay {
     w::ProxyReplay { owner: r.owner.to_string(), items: r.items.clone() }
 }
@@ -68,6 +66,13 @@ fn phase_out(ph: p::Phase) -> w::ProxyPhase {
     match ph {
         p::Phase::Commentary => w::ProxyPhase::Commentary,
         p::Phase::FinalAnswer => w::ProxyPhase::FinalAnswer,
+    }
+}
+
+fn phase_in(ph: w::ProxyPhase) -> p::Phase {
+    match ph {
+        w::ProxyPhase::Commentary => p::Phase::Commentary,
+        w::ProxyPhase::FinalAnswer => p::Phase::FinalAnswer,
     }
 }
 
@@ -215,8 +220,6 @@ pub fn request_out(r: &p::ModelRequest) -> w::ProxyRequest {
     }
 }
 
-// -- request: wire → typed (the PC side) ----------------------------------------------------
-
 /// `[attachment unavailable: <name>]`, the text a stored attachment missing here lowers to
 /// (model-proxy-host.ts `unavailableAttachment`).
 fn unavailable_text(filename: Option<&str>, mime_type: &str) -> String {
@@ -282,10 +285,7 @@ fn message_in(m: w::ProxyMessage) -> Result<p::Message, Invalid> {
         .collect::<Result<_, Invalid>>()?;
     out.tool_call_id = m.tool_call_id;
     out.is_error = m.is_error;
-    out.phase = m.phase.map(|ph| match ph {
-        w::ProxyPhase::Commentary => p::Phase::Commentary,
-        w::ProxyPhase::FinalAnswer => p::Phase::FinalAnswer,
-    });
+    out.phase = m.phase.map(phase_in);
     out.thinking_blocks = m.thinking_blocks.map(plain_json).transpose()?;
     out.assistant_blocks = m.assistant_blocks.map(plain_json).transpose()?;
     out.native_tool_search = m.native_tool_search.map(plain_json).transpose()?;
@@ -399,8 +399,6 @@ pub fn request_in(r: w::ProxyRequest) -> Result<p::ModelRequest, Invalid> {
     })
 }
 
-// -- events ---------------------------------------------------------------------------------
-
 fn usage_out(u: &p::Usage) -> w::ProxyUsage {
     w::ProxyUsage {
         input_tokens: u.input_tokens,
@@ -509,10 +507,7 @@ pub fn event_in(e: w::ProxyEvent) -> Result<Incoming, String> {
                 w::ProxyItemKind::Reasoning => p::ItemKind::Reasoning,
                 w::ProxyItemKind::Tool => p::ItemKind::Tool,
             },
-            phase: phase.map(|ph| match ph {
-                w::ProxyPhase::Commentary => p::Phase::Commentary,
-                w::ProxyPhase::FinalAnswer => p::Phase::FinalAnswer,
-            }),
+            phase: phase.map(phase_in),
         },
         w::ProxyEvent::TextDelta { text } => E::TextDelta(text),
         w::ProxyEvent::ReasoningDelta { text } => E::ReasoningDelta(text),
@@ -569,8 +564,6 @@ pub fn event_in(e: w::ProxyEvent) -> Result<Incoming, String> {
         w::ProxyEvent::AttemptAbandoned { usage, model } => return Ok(Incoming::Abandoned(usage_in(usage), model)),
     }))
 }
-
-// -- failures -------------------------------------------------------------------------------
 
 macro_rules! kinds {
     ($($v:ident),*) => {
@@ -735,8 +728,6 @@ fn notice_payload_out(payload: &p::NoticePayload) -> w::ProxyNoticePayload {
 fn notice_payload_in(payload: w::ProxyNoticePayload) -> p::NoticePayload {
     p::NoticePayload { code: payload.code, params: payload.params, detail: payload.detail }
 }
-
-// -- models ---------------------------------------------------------------------------------
 
 fn picker_out(p: &p::PickerFields) -> w::ProxyPicker {
     w::ProxyPicker {
@@ -927,10 +918,8 @@ fn wire_in(w: w::ProxyWireIds) -> p::WireIds {
     }
 }
 
-// -- the session owner's checks of a session send ---------------------------------------------
-
 fn hex(digest: &Digest) -> String {
-    digest.0.iter().map(|b| format!("{b:02x}")).collect()
+    mixdog_js::hex_encode(&digest.0)
 }
 
 fn unhex(text: &str) -> Option<Digest> {
@@ -1220,8 +1209,6 @@ impl OwnerEnd {
         }
     }
 }
-
-// -- the PC end -----------------------------------------------------------------------------
 
 /// The PC's providers by name (`ProviderRegistry::get`).
 #[async_trait]
@@ -1558,8 +1545,6 @@ impl ProxyRunner {
             .ok_or_else(|| refusal("MODEL_PROXY_PROVIDER_UNAVAILABLE", format!("Provider \"{name}\" is not enabled on this PC."), p::ErrorKind::InvalidRequest))
     }
 }
-
-// -- the server end -------------------------------------------------------------------------
 
 pub(super) fn transient(message: &str, delivery: p::DeliveryState) -> p::ProviderError {
     let mut error = p::ProviderError::new(p::ErrorKind::Transient, delivery);

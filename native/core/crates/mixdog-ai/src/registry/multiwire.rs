@@ -74,9 +74,20 @@ impl MultiWireAdapter {
         Self { id, engines, profile, model_wires, warm: None }
     }
 
+    fn wire_facts(&self, model: &str) -> WireFacts<'_> {
+        WireFacts { override_wire: self.model_wires.get(model).copied(), known: true, ..WireFacts::default() }
+    }
+
     fn route(&self, model: &str) -> Option<Wire> {
-        let facts = WireFacts { override_wire: self.model_wires.get(model).copied(), known: true, ..WireFacts::default() };
-        resolve_wire(&self.profile, &facts).map(|route| route.wire)
+        resolve_wire(&self.profile, &self.wire_facts(model)).map(|route| route.wire)
+    }
+
+    /// The Messages wire reports input without its cache; the provider's own convention is the declared one.
+    fn in_convention(&self, wire: Wire, result: Result<Box<dyn ModelStream>, ProviderError>) -> Result<Box<dyn ModelStream>, ProviderError> {
+        if wire == Wire::Messages && !crate::registry::accounted::adapter_input_excludes_cache(self) {
+            return crate::registry::inclusive::inclusive_attempt(result);
+        }
+        result
     }
 
     fn engine(&self, wire: Wire) -> &Arc<dyn ProviderAdapter> {
@@ -132,11 +143,7 @@ impl ProviderAdapter for MultiWireAdapter {
         // A refusal on the selected wire is the provider's error: the wire is
         // chosen by config, never switched on the wording of a refusal.
         let result = self.engine(wire).attempt(request).await;
-        // The Messages wire reports input without its cache; the provider's own convention is the declared one.
-        if wire == Wire::Messages && !crate::registry::accounted::adapter_input_excludes_cache(self) {
-            return crate::registry::inclusive::inclusive_attempt(result);
-        }
-        result
+        self.in_convention(wire, result)
     }
 
     /// The images of a send travel the wire its model is routed on: that engine's branch, not the provider's name.
@@ -185,10 +192,7 @@ impl ProviderAdapter for MultiWireAdapter {
         match self.route(request.model.as_str()) {
             Some(wire) => {
                 let result = self.engine(wire).recover_spent(request).await;
-                if wire == Wire::Messages && !crate::registry::accounted::adapter_input_excludes_cache(self) {
-                    return crate::registry::inclusive::inclusive_attempt(result);
-                }
-                result
+                self.in_convention(wire, result)
             }
             None => Err(ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent)),
         }
@@ -237,8 +241,7 @@ impl ProviderAdapter for MultiWireAdapter {
 impl WireRouting for MultiWireAdapter {
     /// The config decides: the model's `modelWires` override, else the protocol's wire.
     async fn resolve_wire_route(&self, model: &str, context: &WireRouteContext) -> Result<Option<WireRoute>, ProviderError> {
-        let facts = WireFacts { override_wire: self.model_wires.get(model).copied(), known: true, ..WireFacts::default() };
-        Ok(route_for(&self.profile, &self.id.to_string(), model, facts, context))
+        Ok(route_for(&self.profile, &self.id.to_string(), model, self.wire_facts(model), context))
     }
 }
 

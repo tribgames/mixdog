@@ -213,10 +213,8 @@ pub fn identifier_hits_multi<'a>(text: &str, lang: ScanLang, symbols: &HashSet<&
     let mut stack = vec![ast.root()];
     while let Some(node) = stack.pop() {
         if kinds.role(node.kind_id()) == KindRole::Identifier {
-            if let Some(slice) = text.get(node.range()) {
-                if let Some(&key) = present.get(slice) {
-                    *counts.entry(key).or_insert(0) += 1;
-                }
+            if let Some(&key) = text.get(node.range()).and_then(|slice| present.get(slice)) {
+                *counts.entry(key).or_insert(0) += 1;
             }
         }
         for child in node.children() {

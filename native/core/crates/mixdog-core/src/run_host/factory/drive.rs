@@ -4,11 +4,47 @@ use super::*;
 
 pub(super) async fn flush_buffered_switches(switch_bus: Option<&Arc<RouteSwitchBus>>, port: &RunPort) {
     if let Some(bus) = switch_bus {
-        let closing = port.closing();
-        for event in bus.drain_buffered() {
-            let _ = closing.stage("route_switch".to_owned(), Some(event.to_value())).await;
+        stage_switches(port, bus.drain_buffered()).await;
+    }
+}
+
+async fn stage_switches(port: &RunPort, events: Vec<mixdog_core_run::run_host::route_fallback::RouteSwitchEvent>) {
+    let closing = port.closing();
+    for event in events {
+        let _ = closing.stage("route_switch".to_owned(), Some(event.to_value())).await;
+    }
+}
+
+async fn post_switch_notice(port: &RunPort, notice: Option<(String, Option<mixdog_agent::env::NoticePayload>)>) {
+    let Some((text, payload)) = notice else { return };
+    match payload {
+        Some(payload) => {
+            let _ = port.coded_notice(text, mixdog_agent::env::Tone::Info, payload).await;
+        }
+        None => {
+            let _ = port.notice(text, mixdog_agent::env::Tone::Info).await;
         }
     }
+}
+
+fn publish_agent_route(
+    liveness: &mixdog_services::task_reports::runtime_state::RuntimeLiveness,
+    thread: &ThreadId,
+    header: &mixdog_store::schema::record::Header,
+) {
+    if header.get("owner").and_then(Value::as_str) == Some("agent") {
+        let route = ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
+        liveness.publish_request_route(thread.as_str(), route);
+    }
+}
+
+/// The end of a turn stopped at a route hop: a watchdog's stop is its stalled failure, any other closes the prompt as stopped.
+async fn hop_stopped(signal: &mixdog_agent::cancel::Cancel, port: &RunPort, input_item: &ItemId, input_body: &Value) -> RunOutcome {
+    if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
+        return failed(signal.reason(), Value::Null);
+    }
+    close_stopped_prompt(port, input_item, input_body, signal.close_reason()).await;
+    RunOutcome::Interrupted
 }
 
 /// What a stop that lands before the model loop needs of the run: the loop closes a stop that lands inside it
@@ -304,6 +340,76 @@ fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_
     }
 }
 
+/// What a run that failed on its own reports: its error, with the report it carried and the fallbacks it skipped.
+fn run_failed(failure: mixdog_agent::run::RunFailure) -> RunOutcome {
+    let data = if failure.carried_report.is_empty() { Value::Null } else { json!({ "carriedReport": failure.carried_report }) };
+    let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(data, failure.skipped_fallbacks);
+    // A provider's refusal keeps what `turnFailureRecord` reads off it: kind, status, code, retry advice and
+    // reset (`provider_turn_error`), named for the provider the run ended on; any other failure is its message.
+    if let AgentError::Provider(error) = &failure.error {
+        return RunOutcome::Failed(provider_turn_error(error, &failure.provider, data));
+    }
+    // The guard's refusal reads as `Session state changed unexpectedly.` (`err-text.mjs:274`, by its code).
+    if matches!(failure.error, AgentError::PrefixMutation(_)) {
+        return failed("Session state changed unexpectedly.".to_owned(), data);
+    }
+    if matches!(failure.error, AgentError::CompactFailed(_)) {
+        let mut fields = match data {
+            Value::Object(fields) => fields,
+            _ => serde_json::Map::new(),
+        };
+        fields.insert("failureReason".into(), Value::String(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE.into()));
+        return failed(failure.error.to_string(), Value::Object(fields));
+    }
+    failed(failure.error.to_string(), data)
+}
+
+/// The messages a run starts from, registered with `sink`.
+fn starting_messages(
+    sink: &PortSink,
+    header: &mixdog_store::schema::record::Header,
+    stored: impl Iterator<Item = (ItemId, Value)>,
+    (input_item, input, input_body): (&ItemId, AgentMessage, Value),
+    committed_after_input: Vec<(ItemId, Value)>,
+) -> Result<Vec<AgentMessage>, RunOutcome> {
+    // A stored row the codec cannot read fails the turn: dropping it would change the context. The row becomes the
+    // message's own `stored` and the turn's registered body at once (one copy, shared).
+    let unreadable = |(error, body): (String, Value)| failed(format!("the model context holds a row this build cannot read: {error}"), body);
+    // The system messages are the header's prompt fields, in Node's order and tiers (WP-PROMPT).
+    let mut messages = system_messages(header);
+    // The context the run starts from with the item each message is, for the rewrite a cancelled turn ends with: the stored
+    // rows, the input and the rows the turn committed after it on an earlier route (its work included), each message as
+    // its stored row (shared with the message), read back into the message only if the turn is cancelled, so the turn
+    // holds no second copy of the conversation. The sink keeps it, and a rewrite of the context replaces it.
+    let mut history: Vec<(ItemId, HistoryRow)> = Vec::new();
+    let mut leading = true;
+    for (iid, body) in stored {
+        let message = mixdog_agent::message_row::message_of_owned(body).map_err(unreadable)?;
+        if leading && is_stale_system_row(&message) {
+            continue;
+        }
+        leading = false;
+        let row = sink.hold(&iid, &message);
+        history.push((iid, row));
+        messages.push(message);
+    }
+    if let Some(id) = &input.message_id {
+        lock(&sink.iids).insert(id.clone(), input_item.clone());
+    }
+    history.push((input_item.clone(), HistoryRow::of_row(&input_body, &input)));
+    sink.rows.record(&input, input_body);
+    sink.seed(&input);
+    messages.push(input);
+    for (iid, body) in committed_after_input {
+        let message = mixdog_agent::message_row::message_of_owned(body).map_err(unreadable)?;
+        let row = sink.hold(&iid, &message);
+        history.push((iid, row));
+        messages.push(message);
+    }
+    sink.restart(history);
+    Ok(messages)
+}
+
 #[inline(never)]
 fn drive_boxed(
     parts: Arc<dyn RunParts>,
@@ -385,6 +491,12 @@ struct LoopState {
 enum NextPhase {
     Outside(Box<Outside>),
     Loop(Box<LoopState>),
+}
+
+/// Where the turn's first phase runs, as its preflight decided.
+enum Start {
+    Outside(Arc<dyn OutsideAgents>, mixdog_store::schema::record::Header),
+    Loop { header: mixdog_store::schema::record::Header, preflight: Option<super::PreflightLoop>, agent_refusal: Option<String> },
 }
 
 enum PhaseOutcome {
@@ -558,12 +670,7 @@ async fn prepare_drive(
     let mut header = header;
     if header.get("sessionStartMetaInjected") != Some(&Value::Bool(true)) && !mixdog_core_session::session::route_session::has_user_conversation(&prior) {
         let patch = super::super::prompt_session::refresh_environment(&header, &mixdog_core_prompt::prompt::blocks::SystemBlocks::from_header(&header));
-        for key in &patch.change.unset {
-            header.shift_remove(key);
-        }
-        for (key, value) in &patch.change.set {
-            header.insert(key.clone(), value.clone());
-        }
+        apply_header_change(&mut header, patch.change.clone());
         if port.save_header(patch.change).await.is_err() {
             return Err(failed("the session's prompt could not be saved", Value::Null));
         }
@@ -604,108 +711,92 @@ async fn prepare_drive(
         return Err(failed(format!("prompt blocked by hook: {}", verdict.reason.as_deref().unwrap_or_default()), Value::Null));
     }
     let turn_context = super::super::lifecycle_hooks::turn_context(own_context.as_deref(), &verdict.context);
-    // Single-pass pre-flight route selection: awaits cold ACP readiness, checks primary recovery across HTTP↔ACP, and
-    // dispatches directly onto whichever runner (Outside or Loop) was selected without double-scanning.
     let compaction_guard = mixdog_agent::limits::CompactionGuard::default();
     let outside = parts.outside_agents();
-    let phase = match parts.preflight_turn(&thread, &turn, &header, &cancel).await {
+    let start = match parts.preflight_turn(&thread, &turn, &header, &cancel).await {
         Ok(super::PreflightTurn::Cancelled { switch_events }) => {
-            if !switch_events.is_empty() {
-                let closing = port.closing();
-                for event in switch_events {
-                    let _ = closing.stage("route_switch".to_owned(), Some(event.to_value())).await;
-                }
-            }
+            stage_switches(&port, switch_events).await;
             return Err(RunOutcome::Interrupted);
         }
         Ok(super::PreflightTurn::Outside { header: next_header, notice, switch_events, leave_old_agent }) => {
-            if !switch_events.is_empty() {
+            stage_switches(&port, switch_events).await;
+            let Some(agents) = outside.clone() else {
+                return Err(failed("the selected route requires an outside agent host", Value::Null));
+            };
+            let mut next_header = next_header;
+            if leave_old_agent {
                 let closing = port.closing();
-                for event in switch_events {
-                    let _ = closing.stage("route_switch".to_owned(), Some(event.to_value())).await;
+                match leave_agent(agents.as_ref(), &thread, &header, &closing, &handover).await {
+                    Ok(Some(change)) => apply_header_change(&mut next_header, change),
+                    Ok(None) => {}
+                    Err(()) => return Err(failed(LEAVE_FAILED, Value::Null)),
+                }
+                if cancel.is_cancelled() || signal.is_aborted() {
+                    return Err(hop_stopped(&signal, &closing, &input_item, &input_body).await);
                 }
             }
-            if let Some(agents) = outside.clone() {
-                let mut next_header = next_header;
-                if leave_old_agent {
-                    let closing = port.closing();
-                    match leave_agent(agents.as_ref(), &thread, &header, &closing, &handover).await {
-                        Ok(Some(change)) => apply_header_change(&mut next_header, change),
-                        Ok(None) => {}
-                        Err(()) => return Err(failed(LEAVE_FAILED, Value::Null)),
-                    }
-                    if cancel.is_cancelled() || signal.is_aborted() {
-                        if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
-                            return Err(failed(signal.reason(), Value::Null));
-                        }
-                        close_stopped_prompt(&closing, &input_item, &input_body, signal.close_reason()).await;
-                        return Err(RunOutcome::Interrupted);
-                    }
-                }
-                if let Some((text, payload)) = notice {
-                    match payload {
-                        Some(payload) => {
-                            let _ = port.coded_notice(text, mixdog_agent::env::Tone::Info, payload).await;
-                        }
-                        None => {
-                            let _ = port.notice(text, mixdog_agent::env::Tone::Info).await;
-                        }
-                    }
-                }
-                let header = next_header;
-                if header.get("owner").and_then(Value::as_str) == Some("agent") {
-                    let route =
-                        ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
-                    liveness.publish_request_route(thread.as_str(), route);
-                }
-                NextPhase::Outside(Box::new(Outside {
-                    parts: parts.clone(),
-                    agents,
-                    thread: thread.clone(),
-                    turn: turn.clone(),
-                    header,
-                    port: port.clone(),
-                    context: context.clone(),
-                    surface: surface.clone(),
-                    progress: progress.clone(),
-                    tool_progress: tool_progress.clone(),
-                    hints,
-                    cancel: cancel.clone(),
-                    signal: signal.clone(),
-                    review: review.clone(),
-                    input_body,
-                    input_item: input_item.clone(),
-                    stored_ids,
-                    prior,
-                    injected,
-                    goal_reminder,
-                    notice: carried_notice,
-                    transcript: turn_transcript.clone(),
-                    turn_context: turn_context.clone(),
-                    unattended,
-                    generation,
-                    request: request.clone(),
-                    asked: asked.clone(),
-                    handover: handover.clone(),
-                    rebound,
-                    rebind_owed,
-                    slot: slot.clone(),
-                    notify: notify.clone(),
-                    on_tool_result: on_tool_result.clone(),
-                    taken_over: None,
-                    loop_produced: false,
-                    guards: None,
-                    skill_selection: skill_selection.clone(),
-                    committed_after_input: Vec::new(),
-                    already_carried: false,
-                    compaction_guard: compaction_guard.clone(),
-                    stop_continuations: 0,
-                }))
-            } else {
-                return Err(failed("the selected route requires an outside agent host", Value::Null));
+            post_switch_notice(&port, notice).await;
+            Start::Outside(agents, next_header)
+        }
+        Ok(super::PreflightTurn::Loop(landed)) => Start::Loop { header, preflight: Some(*landed), agent_refusal: None },
+        Ok(super::PreflightTurn::Continue) => {
+            let agents = outside.clone().filter(|agents| agents.serves(&header));
+            let agent_refusal = agents.as_ref().and_then(|agents| agents.refusal(&header));
+            match agents {
+                Some(agents) if agent_refusal.is_none() => Start::Outside(agents, header),
+                _ => Start::Loop { header, preflight: None, agent_refusal },
             }
         }
-        Ok(super::PreflightTurn::Loop(landed)) => NextPhase::Loop(Box::new(LoopState {
+        Err(error) => return Err(RunOutcome::Failed(error)),
+    };
+    let phase = match start {
+        Start::Outside(agents, header) => {
+            publish_agent_route(&liveness, &thread, &header);
+            NextPhase::Outside(Box::new(Outside {
+                parts: parts.clone(),
+                agents,
+                thread: thread.clone(),
+                turn: turn.clone(),
+                header,
+                port: port.clone(),
+                context: context.clone(),
+                surface: surface.clone(),
+                progress: progress.clone(),
+                tool_progress: tool_progress.clone(),
+                hints,
+                cancel: cancel.clone(),
+                signal: signal.clone(),
+                review: review.clone(),
+                input_body,
+                input_item: input_item.clone(),
+                stored_ids,
+                prior,
+                injected,
+                goal_reminder,
+                notice: carried_notice,
+                transcript: turn_transcript.clone(),
+                turn_context: turn_context.clone(),
+                unattended,
+                generation,
+                request: request.clone(),
+                asked: asked.clone(),
+                handover: handover.clone(),
+                rebound,
+                rebind_owed,
+                slot: slot.clone(),
+                notify: notify.clone(),
+                on_tool_result: on_tool_result.clone(),
+                taken_over: None,
+                loop_produced: false,
+                guards: None,
+                skill_selection: skill_selection.clone(),
+                committed_after_input: Vec::new(),
+                already_carried: false,
+                compaction_guard: compaction_guard.clone(),
+                stop_continuations: 0,
+            }))
+        }
+        Start::Loop { header, preflight, agent_refusal } => NextPhase::Loop(Box::new(LoopState {
             header,
             input_body,
             stored_ids,
@@ -715,111 +806,14 @@ async fn prepare_drive(
             hints,
             rebound,
             rebind_owed,
-            preflight_loop: Some(*landed),
-            agent_refusal: None,
+            preflight_loop: preflight,
+            agent_refusal,
             already_carried: false,
             committed_after_input: Vec::new(),
             carried_guards: None,
             switch_notice: None,
             stop_continuations: 0,
         })),
-        Ok(super::PreflightTurn::Continue) => {
-            let mut agent_refusal = None;
-            if let Some(agents) = outside.clone()
-                && agents.serves(&header)
-            {
-                agent_refusal = agents.refusal(&header);
-                if agent_refusal.is_none() {
-                    if header.get("owner").and_then(Value::as_str) == Some("agent") {
-                        let route =
-                            ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
-                        liveness.publish_request_route(thread.as_str(), route);
-                    }
-                    NextPhase::Outside(Box::new(Outside {
-                        parts: parts.clone(),
-                        agents,
-                        thread: thread.clone(),
-                        turn: turn.clone(),
-                        header,
-                        port: port.clone(),
-                        context: context.clone(),
-                        surface: surface.clone(),
-                        progress: progress.clone(),
-                        tool_progress: tool_progress.clone(),
-                        hints,
-                        cancel: cancel.clone(),
-                        signal: signal.clone(),
-                        review: review.clone(),
-                        input_body,
-                        input_item: input_item.clone(),
-                        stored_ids,
-                        prior,
-                        injected,
-                        goal_reminder,
-                        notice: carried_notice,
-                        transcript: turn_transcript.clone(),
-                        turn_context: turn_context.clone(),
-                        unattended,
-                        generation,
-                        request: request.clone(),
-                        asked: asked.clone(),
-                        handover: handover.clone(),
-                        rebound,
-                        rebind_owed,
-                        slot: slot.clone(),
-                        notify: notify.clone(),
-                        on_tool_result: on_tool_result.clone(),
-                        taken_over: None,
-                        loop_produced: false,
-                        guards: None,
-                        skill_selection: skill_selection.clone(),
-                        committed_after_input: Vec::new(),
-                        already_carried: false,
-                        compaction_guard: compaction_guard.clone(),
-                        stop_continuations: 0,
-                    }))
-                } else {
-                    NextPhase::Loop(Box::new(LoopState {
-                        header,
-                        input_body,
-                        stored_ids,
-                        prior,
-                        goal_reminder,
-                        carried_notice,
-                        hints,
-                        rebound,
-                        rebind_owed,
-                        preflight_loop: None,
-                        agent_refusal,
-                        already_carried: false,
-                        committed_after_input: Vec::new(),
-                        carried_guards: None,
-                        switch_notice: None,
-                        stop_continuations: 0,
-                    }))
-                }
-            } else {
-                NextPhase::Loop(Box::new(LoopState {
-                    header,
-                    input_body,
-                    stored_ids,
-                    prior,
-                    goal_reminder,
-                    carried_notice,
-                    hints,
-                    rebound,
-                    rebind_owed,
-                    preflight_loop: None,
-                    agent_refusal,
-                    already_carried: false,
-                    committed_after_input: Vec::new(),
-                    carried_guards: None,
-                    switch_notice: None,
-                    stop_continuations: 0,
-                }))
-            }
-        }
-        Err(error) => return Err(RunOutcome::Failed(error)),
     };
     let ctx = DriveContext {
         parts,
@@ -863,85 +857,65 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
         super::outside::OutsideOutcome::Done(outcome) => PhaseOutcome::Done(outcome),
         super::outside::OutsideOutcome::SwitchOutside { header: mut next_header, notice, switch_bus, state } => {
             let closing = ctx.port.closing();
-            if let Some(agents) = ctx.outside.clone() {
-                match leave_agent(agents.as_ref(), &ctx.thread, &state.old_header, &closing, &ctx.handover).await {
-                    Ok(Some(change)) => apply_header_change(&mut next_header, change),
-                    Ok(None) => {}
-                    Err(()) => {
-                        flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-                        return PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null));
-                    }
-                }
+            let Some(agents) = ctx.outside.clone() else {
                 flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-                if ctx.cancel.is_cancelled() || ctx.signal.is_aborted() {
-                    if ctx.signal.is_aborted() && is_watchdog_abort(&ctx.signal.reason()) {
-                        return PhaseOutcome::Done(failed(ctx.signal.reason(), Value::Null));
-                    }
-                    close_stopped_prompt(&closing, &ctx.input_item, &state.input_body, ctx.signal.close_reason()).await;
-                    return PhaseOutcome::Done(RunOutcome::Interrupted);
-                }
-                if let Some((text, payload)) = notice {
-                    match payload {
-                        Some(payload) => {
-                            let _ = ctx.port.coded_notice(text, mixdog_agent::env::Tone::Info, payload).await;
-                        }
-                        None => {
-                            let _ = ctx.port.notice(text, mixdog_agent::env::Tone::Info).await;
-                        }
-                    }
-                }
-                if next_header.get("owner").and_then(Value::as_str) == Some("agent") {
-                    let route =
-                        ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), next_header.get(key)?.clone()))).collect();
-                    ctx.liveness.publish_request_route(ctx.thread.as_str(), route);
-                }
-                PhaseOutcome::Next(NextPhase::Outside(Box::new(Outside {
-                    parts: ctx.parts.clone(),
-                    agents,
-                    thread: ctx.thread.clone(),
-                    turn: ctx.turn.clone(),
-                    header: next_header,
-                    port: ctx.port.clone(),
-                    context: ctx.context.clone(),
-                    surface: ctx.surface.clone(),
-                    progress: ctx.progress.clone(),
-                    tool_progress: ctx.tool_progress.clone(),
-                    hints: ToolHints::start(ctx.progress.subscribe(), ctx.port.clone()),
-                    cancel: ctx.cancel.clone(),
-                    signal: ctx.signal.clone(),
-                    review: ctx.review.clone(),
-                    input_body: state.input_body,
-                    input_item: ctx.input_item.clone(),
-                    stored_ids: state.stored_ids,
-                    prior: state.prior,
-                    injected: ctx.injected,
-                    goal_reminder: state.goal_reminder,
-                    notice: state.notice,
-                    transcript: ctx.turn_transcript.clone(),
-                    turn_context: ctx.turn_context.clone(),
-                    unattended: ctx.unattended,
-                    generation: ctx.generation,
-                    request: ctx.request.clone(),
-                    asked: ctx.asked.clone(),
-                    handover: ctx.handover.clone(),
-                    rebound: false,
-                    rebind_owed: false,
-                    slot: ctx.slot.clone(),
-                    notify: ctx.notify.clone(),
-                    on_tool_result: ctx.on_tool_result.clone(),
-                    loop_produced: state.taken_over.is_some(),
-                    taken_over: state.taken_over,
-                    guards: Some(state.guards),
-                    skill_selection: ctx.skill_selection.clone(),
-                    committed_after_input: state.committed_after_input,
-                    already_carried: true,
-                    compaction_guard: ctx.compaction_guard.clone(),
-                    stop_continuations: state.stop_continuations,
-                })))
-            } else {
-                flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-                PhaseOutcome::Done(failed("the selected route requires an outside agent host", Value::Null))
+                return PhaseOutcome::Done(failed("the selected route requires an outside agent host", Value::Null));
+            };
+            let left = leave_agent(agents.as_ref(), &ctx.thread, &state.old_header, &closing, &ctx.handover).await;
+            flush_buffered_switches(switch_bus.as_ref(), &closing).await;
+            match left {
+                Ok(Some(change)) => apply_header_change(&mut next_header, change),
+                Ok(None) => {}
+                Err(()) => return PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null)),
             }
+            if ctx.cancel.is_cancelled() || ctx.signal.is_aborted() {
+                return PhaseOutcome::Done(hop_stopped(&ctx.signal, &closing, &ctx.input_item, &state.input_body).await);
+            }
+            post_switch_notice(&ctx.port, notice).await;
+            publish_agent_route(&ctx.liveness, &ctx.thread, &next_header);
+            PhaseOutcome::Next(NextPhase::Outside(Box::new(Outside {
+                parts: ctx.parts.clone(),
+                agents,
+                thread: ctx.thread.clone(),
+                turn: ctx.turn.clone(),
+                header: next_header,
+                port: ctx.port.clone(),
+                context: ctx.context.clone(),
+                surface: ctx.surface.clone(),
+                progress: ctx.progress.clone(),
+                tool_progress: ctx.tool_progress.clone(),
+                hints: ToolHints::start(ctx.progress.subscribe(), ctx.port.clone()),
+                cancel: ctx.cancel.clone(),
+                signal: ctx.signal.clone(),
+                review: ctx.review.clone(),
+                input_body: state.input_body,
+                input_item: ctx.input_item.clone(),
+                stored_ids: state.stored_ids,
+                prior: state.prior,
+                injected: ctx.injected,
+                goal_reminder: state.goal_reminder,
+                notice: state.notice,
+                transcript: ctx.turn_transcript.clone(),
+                turn_context: ctx.turn_context.clone(),
+                unattended: ctx.unattended,
+                generation: ctx.generation,
+                request: ctx.request.clone(),
+                asked: ctx.asked.clone(),
+                handover: ctx.handover.clone(),
+                rebound: false,
+                rebind_owed: false,
+                slot: ctx.slot.clone(),
+                notify: ctx.notify.clone(),
+                on_tool_result: ctx.on_tool_result.clone(),
+                loop_produced: state.taken_over.is_some(),
+                taken_over: state.taken_over,
+                guards: Some(state.guards),
+                skill_selection: ctx.skill_selection.clone(),
+                committed_after_input: state.committed_after_input,
+                already_carried: true,
+                compaction_guard: ctx.compaction_guard.clone(),
+                stop_continuations: state.stop_continuations,
+            })))
         }
         super::outside::OutsideOutcome::SwitchLoop { preflight, notice, state } => {
             if ctx.cancel.is_cancelled() || ctx.signal.is_aborted() {
@@ -952,11 +926,7 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                     let _ = leave_agent(agents.as_ref(), &ctx.thread, &state.old_header, &closing, &ctx.handover).await;
                 }
                 flush_buffered_switches(Some(&preflight.switch_bus), &closing).await;
-                if ctx.signal.is_aborted() && is_watchdog_abort(&ctx.signal.reason()) {
-                    return PhaseOutcome::Done(failed(ctx.signal.reason(), Value::Null));
-                }
-                close_stopped_prompt(&closing, &ctx.input_item, &state.input_body, ctx.signal.close_reason()).await;
-                return PhaseOutcome::Done(RunOutcome::Interrupted);
+                return PhaseOutcome::Done(hop_stopped(&ctx.signal, &closing, &ctx.input_item, &state.input_body).await);
             }
             PhaseOutcome::Next(NextPhase::Loop(Box::new(LoopState {
                 header: state.old_header,
@@ -1034,7 +1004,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         already_carried,
         committed_after_input,
         carried_guards,
-        mut switch_notice,
+        switch_notice,
         stop_continuations,
     } = state;
     let quiet_changes = progress.subscribe();
@@ -1109,23 +1079,10 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         }
         if cancel.is_cancelled() || signal.is_aborted() {
             flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-            if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
-                return PhaseOutcome::Done(failed(signal.reason(), Value::Null));
-            }
-            close_stopped_prompt(&closing, input_item, &input_body, signal.close_reason()).await;
-            return PhaseOutcome::Done(RunOutcome::Interrupted);
+            return PhaseOutcome::Done(hop_stopped(signal, &closing, input_item, &input_body).await);
         }
     }
-    if let Some((text, payload)) = switch_notice.take() {
-        match payload {
-            Some(payload) => {
-                let _ = port.coded_notice(text, mixdog_agent::env::Tone::Info, payload).await;
-            }
-            None => {
-                let _ = port.notice(text, mixdog_agent::env::Tone::Info).await;
-            }
-        }
-    }
+    post_switch_notice(port, switch_notice).await;
     // From here the turn is on the header it was assembled on: a preflight fallback landed it on another route.
     let Assembled {
         header,
@@ -1222,64 +1179,16 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         (on_tool_result.clone(), shown_tx.clone()),
         (stamp, applied),
     );
-    // The system messages are the header's prompt fields, in Node's order and tiers (WP-PROMPT).
-    let mut messages = system_messages(&header);
-    // The context the run starts from with the item each message is, for the rewrite a cancelled turn ends with: the stored
-    // rows, the input and the rows the turn committed after it on an earlier route (its work included), each message as
-    // its stored row (shared with the message), read back into the message only if the turn is cancelled, so the turn
-    // holds no second copy of the conversation. The sink keeps it, and a rewrite of the context replaces it.
-    let mut history: Vec<(ItemId, HistoryRow)> = Vec::new();
-    let mut leading = true;
-    for (iid, body) in stored_ids.into_iter().zip(prior) {
-        // A stored row the codec cannot read fails the turn: dropping it would change the context. The row becomes the
-        // message's own `stored` and the turn's registered body at once (one copy, shared).
-        let message = match mixdog_agent::message_row::message_of_owned(body) {
-            Ok(message) => message,
-            Err((error, body)) => {
-                flush_buffered_switches(switch_bus.as_ref(), port).await;
-                return PhaseOutcome::Done(failed(format!("the model context holds a row this build cannot read: {error}"), body));
-            }
-        };
-        if leading && is_stale_system_row(&message) {
-            continue;
-        }
-        leading = false;
-        if let Some(id) = &message.message_id {
-            lock(&sink.iids).insert(id.clone(), iid.clone());
-        }
-        history.push((iid, HistoryRow::held(&message)));
-        rows.record_stored(&message);
-        messages.push(message);
-    }
     let input_text = input.text();
-    if let Some(id) = &input.message_id {
-        lock(&sink.iids).insert(id.clone(), input_item.clone());
-    }
-    let input_row = match &input_body {
-        Value::Object(map) => HistoryRow::Stored(Arc::new(mixdog_agent::message::StoredRow::new(map.clone()))),
-        _ => HistoryRow::Message(Box::new(input.clone())),
-    };
-    history.push((input_item.clone(), input_row));
-    rows.record(&input, input_body);
-    sink.seed(&input);
-    messages.push(input);
     let preloaded_after_input = committed_after_input.clone();
-    for (iid, body) in committed_after_input {
-        let message = match mixdog_agent::message_row::message_of_owned(body) {
-            Ok(message) => message,
-            Err((error, body)) => {
-                flush_buffered_switches(switch_bus.as_ref(), port).await;
-                return PhaseOutcome::Done(failed(format!("the model context holds a row this build cannot read: {error}"), body));
-            }
-        };
-        if let Some(id) = &message.message_id {
-            lock(&sink.iids).insert(id.clone(), iid.clone());
+    let started = starting_messages(&sink, &header, stored_ids.into_iter().zip(prior), (input_item, input, input_body), committed_after_input);
+    let messages = match started {
+        Ok(messages) => messages,
+        Err(outcome) => {
+            flush_buffered_switches(switch_bus.as_ref(), port).await;
+            return PhaseOutcome::Done(outcome);
         }
-        rows.record_stored(&message);
-        history.push((iid, HistoryRow::held(&message)));
-        messages.push(message);
-    }
-    sink.restart(history);
+    };
 
     let progress_pub = Arc::new(ProgressPublisher::new(progress.clone(), clock.clone()));
     progress_pub.ask_start();
@@ -1540,15 +1449,8 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
                 && let Some(agents) = outside.clone().filter(|agents| agents.serves(&moved.header))
             {
                 let mut header = moved.header.clone();
-                for key in &saved.unset {
-                    header.shift_remove(key);
-                }
-                header.extend(saved.set);
-                if header.get("owner").and_then(Value::as_str) == Some("agent") {
-                    let route =
-                        ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
-                    liveness.publish_request_route(thread.as_str(), route);
-                }
+                apply_header_change(&mut header, saved);
+                publish_agent_route(liveness, thread, &header);
                 let left = left_turn(&sink, &rows, input_item, &preloaded_after_input);
                 let (stored_ids, prior) = left.ahead.into_iter().unzip();
                 return PhaseOutcome::Next(NextPhase::Outside(Box::new(Outside {
@@ -1602,26 +1504,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
                 parts.reap_turn_shells(thread, asked_at);
             }
             progress_pub.error();
-            let data = if failure.carried_report.is_empty() { Value::Null } else { json!({ "carriedReport": failure.carried_report }) };
-            let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(data, failure.skipped_fallbacks);
-            // A provider's refusal keeps what `turnFailureRecord` reads off it: kind, status, code, retry advice and
-            // reset (`provider_turn_error`), named for the provider the run ended on; any other failure is its message.
-            if let AgentError::Provider(error) = &failure.error {
-                return PhaseOutcome::Done(RunOutcome::Failed(provider_turn_error(error, &failure.provider, data)));
-            }
-            // The guard's refusal reads as `Session state changed unexpectedly.` (`err-text.mjs:274`, by its code).
-            if matches!(failure.error, AgentError::PrefixMutation(_)) {
-                return PhaseOutcome::Done(failed("Session state changed unexpectedly.".to_owned(), data));
-            }
-            if matches!(failure.error, AgentError::CompactFailed(_)) {
-                let mut fields = match data {
-                    Value::Object(fields) => fields,
-                    _ => serde_json::Map::new(),
-                };
-                fields.insert("failureReason".into(), Value::String(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE.into()));
-                return PhaseOutcome::Done(failed(failure.error.to_string(), Value::Object(fields)));
-            }
-            PhaseOutcome::Done(failed(failure.error.to_string(), data))
+            PhaseOutcome::Done(run_failed(failure))
         }
     }
 }

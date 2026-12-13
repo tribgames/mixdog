@@ -485,15 +485,7 @@ fn number_or_zero(value: Option<&Value>) -> f64 {
     if number.is_nan() { 0.0 } else { number }
 }
 
-/// Whether a JSON value is truthy in JavaScript (`null`, `false`, `0` and `''` are not; an empty array or object is).
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `String(value || '')`.
 fn text_or_empty(value: Option<&Value>) -> String {

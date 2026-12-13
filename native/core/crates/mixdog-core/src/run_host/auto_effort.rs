@@ -130,11 +130,7 @@ impl RouteConfiguration {
 impl EffortConfiguration for RouteConfiguration {
     async fn configured(&self, header: &Header) -> bool {
         let (provider, model) = (text(header, "provider"), text(header, "model"));
-        let effort = if header.contains_key("effort") {
-            header.get("effort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
-        } else {
-            header.get("preset").and_then(|p| p.get("effort")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
-        };
+        let effort = super::assemble::route_effort(header);
         let parameters = header.get("modelParameters").filter(|p| !p.is_null()).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         // `getProvider(session.provider)`: none, an agent's route included, reads as a provider without config or row.
         let facts = match self.routes.sender(None, provider).await.ok().flatten().and_then(RouteSender::adapter) {

@@ -1,7 +1,6 @@
 //! The production assembly of the agent tool: the job board's views and starter, the turn runner,
 //! the spawn and send flows and [`AgentRuntime`], wired from the host's collaborators in the one
-//! order they depend on each other (Node `agent-tool/index.mjs` building `execute` over
-//! `createAgentFlows`). [`assemble`] is the constructor the compose root calls; the result serves
+//! order they depend on each other. [`assemble`] is the constructor the compose root calls; the result serves
 //! as the `AgentPort` the orchestration tools take:
 //!
 //! ```text

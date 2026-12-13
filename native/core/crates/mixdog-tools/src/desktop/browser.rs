@@ -146,10 +146,6 @@ fn has_value(input: &Map<String, Value>, name: &str) -> bool {
     input.get(name).is_some_and(|v| !v.is_null())
 }
 
-fn utf16_len(s: &str) -> usize {
-    mixdog_js::utf16_len(s)
-}
-
 /// A parsed `browser` call: the action and its input object.
 #[derive(Clone, PartialEq, Debug)]
 pub struct BrowserCall {
@@ -236,13 +232,13 @@ fn bounded_fields(action: &str, input: &Map<String, Value>, schema: &Map<String,
         let Some(max) = def.get("maxLength").and_then(Value::as_u64) else { continue };
         let Some(value) = input.get(name) else { continue };
         let limit = if name == "script" && action == "init_script" { 20_000 } else { max as usize };
-        if !value.as_str().is_some_and(|s| utf16_len(s) <= limit) {
+        if !value.as_str().is_some_and(|s| mixdog_js::utf16_len(s) <= limit) {
             return Err(format!("browser action \"{action}\" input.{name} must be a string of at most {limit} characters"));
         }
     }
     for (name, count, item) in [("modifiers", 4, 20), ("paths", 10, 32_767), ("resourceTypes", 20, 40), ("values", 100, 4_096), ("tabs", 24, 64)] {
         let Some(value) = input.get(name) else { continue };
-        let ok = value.as_array().is_some_and(|a| a.len() <= count && a.iter().all(|v| v.as_str().is_some_and(|s| utf16_len(s) <= item)));
+        let ok = value.as_array().is_some_and(|a| a.len() <= count && a.iter().all(|v| v.as_str().is_some_and(|s| mixdog_js::utf16_len(s) <= item)));
         if !ok {
             return Err(format!("browser action \"{action}\" input.{name} requires at most {count} strings of at most {item} characters"));
         }
@@ -293,10 +289,6 @@ const RULES: [Rule; 17] = [
 
 fn action_rules(action: &str, input: &Map<String, Value>) -> Result<(), String> {
     RULES.iter().try_for_each(|rule| rule(action, input))
-}
-
-fn string_len(value: &str) -> usize {
-    mixdog_js::utf16_len(value)
 }
 
 fn navigate_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
@@ -387,7 +379,7 @@ fn target_spec(spec: &Value, at: &str) -> Result<(), String> {
     }
     for (name, limit) in [("role", 60), ("name", 500), ("selector", 4_096)] {
         if let Some(v) = spec.get(name)
-            && !v.as_str().is_some_and(|s| string_len(s) <= limit)
+            && !v.as_str().is_some_and(|s| mixdog_js::utf16_len(s) <= limit)
         {
             return Err(format!("{at}.{name} must be a string of at most {limit} characters"));
         }
@@ -452,7 +444,7 @@ fn fill_field_verdict(field: &Value, index: usize) -> Result<bool, String> {
     if payloads != 1 || (has_text && has_value) {
         return Err(format!("{at} requires exactly one of text/value, values, or checked"));
     }
-    let long = |v: Option<&Value>, max: usize| v.and_then(Value::as_str).is_some_and(|s| string_len(s) > max);
+    let long = |v: Option<&Value>, max: usize| v.and_then(Value::as_str).is_some_and(|s| mixdog_js::utf16_len(s) > max);
     if (has_ref && long(field.get("ref"), 128))
         || long(field.get("text"), 100_000)
         || long(field.get("value"), 100_000)
@@ -563,9 +555,9 @@ fn extract_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> 
         return Err("browser action \"extract\" requires a non-empty input.selector".to_owned());
     }
     if let Some(names) = input.get("attributes") {
-        let ok = names
-            .as_array()
-            .is_some_and(|a| !a.is_empty() && a.len() <= 12 && a.iter().all(|n| n.as_str().is_some_and(|n| !n.js_trim().is_empty() && string_len(n) <= 60)));
+        let ok = names.as_array().is_some_and(|a| {
+            !a.is_empty() && a.len() <= 12 && a.iter().all(|n| n.as_str().is_some_and(|n| !n.js_trim().is_empty() && mixdog_js::utf16_len(n) <= 60))
+        });
         if !ok {
             return Err("browser action \"extract\" input.attributes requires 1 to 12 attribute names".to_owned());
         }
@@ -596,7 +588,7 @@ fn expect_rule(action: &str, input: &Map<String, Value>) -> Result<(), String> {
     let Some(expected) = input.get("expect") else { return Ok(()) };
     let ok = expected.as_object().is_some_and(|e| {
         e.keys().all(|k| ["text", "textGone", "url", "timeoutMs"].contains(&k.as_str()))
-            && ["text", "textGone", "url"].iter().all(|n| e.get(*n).is_none_or(|v| v.as_str().is_some_and(|s| string_len(s) <= 10_000)))
+            && ["text", "textGone", "url"].iter().all(|n| e.get(*n).is_none_or(|v| v.as_str().is_some_and(|s| mixdog_js::utf16_len(s) <= 10_000)))
     });
     if ok { Ok(()) } else { Err(format!("browser action \"{action}\" input.expect is invalid or too large")) }
 }
@@ -670,12 +662,12 @@ fn sequence_steps(steps: Option<&Value>) -> Result<(), String> {
         }
         for (name, limit) in [("ref", 128), ("text", 100_000), ("textGone", 10_000), ("url", 8_192), ("key", 100)] {
             if let Some(v) = step.get(name)
-                && !v.as_str().is_some_and(|s| string_len(s) <= limit)
+                && !v.as_str().is_some_and(|s| mixdog_js::utf16_len(s) <= limit)
             {
                 return Err(format!("{at}.{name} must be a string of at most {limit} characters"));
             }
         }
-        if step.get("values").and_then(Value::as_array).is_some_and(|v| v.iter().any(|s| s.as_str().is_some_and(|s| string_len(s) > 4_096))) {
+        if step.get("values").and_then(Value::as_array).is_some_and(|v| v.iter().any(|s| s.as_str().is_some_and(|s| mixdog_js::utf16_len(s) > 4_096))) {
             return Err(format!("{at}.values entries are limited to 4096 characters"));
         }
     }
@@ -1171,7 +1163,6 @@ mod tests {
         let browser_spec = spec_from_def(include_str!("defs/browser.json"), false, &[]);
         let browser = browser_spec.input_schema["properties"]["input"]["properties"].as_object().cloned().unwrap_or_default();
 
-        // Finding #4, #10, #11: opt-in snapshot control on mutations, evaluate, and wait.
         for args in [
             json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none"}}),
             json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "brief"}}),
@@ -1191,7 +1182,6 @@ mod tests {
             "browser action \"click\" cannot combine input.snapshot=\"none\" with input.brief=true"
         );
 
-        // Finding #8: close_tab accepts single tab, tabs array, or all:true, and rejects contradictions.
         for args in [
             json!({"action": "close_tab", "input": {"tab": "alpha"}}),
             json!({"action": "close_tab", "input": {"tabs": ["alpha", "beta"]}}),
@@ -1203,7 +1193,6 @@ mod tests {
         assert!(validate("browser", &json!({"action": "close_tab", "input": {"tabs": []}}), &browser).is_err());
         assert!(validate("browser", &json!({"action": "close_tab", "input": {"all": true, "tab": "alpha"}}), &browser).is_err());
 
-        // Finding #9: navigate rejects mode and accepts includeScreenshot; wait requires a condition; scroll accepts text.
         assert_eq!(
             validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "mode": "visual"}}), &browser).unwrap_err(),
             "browser action \"navigate\" does not accept input field(s): mode"

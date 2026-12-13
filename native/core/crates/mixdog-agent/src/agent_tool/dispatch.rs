@@ -64,6 +64,13 @@ use super::scope::clean;
 use super::scope::clean_str;
 use super::views::is_open_idle;
 
+mod cleanup;
+
+pub use cleanup::CleanupParts;
+pub use cleanup::CleanupReport;
+pub use cleanup::cleanup_idle;
+pub use cleanup::cleanup_idle_with_isolation;
+
 const CLOSE_REASON: &str = "cancelled by agent close";
 /// The reason an owner's close is recorded with on each session of the tree.
 const AGENT_CLOSE_REASON: &str = "cli-agent-close";
@@ -180,17 +187,22 @@ pub(crate) fn requested_route(args: &Value) -> Option<Value> {
     (!route.is_empty()).then_some(Value::Object(route))
 }
 
+/// A close's cancel of one job: the owner's own close reports it only when the run produced partial output.
+fn cancel_for_close(tasks: &dyn Tasks, task_id: &str, reason: &str, owner_close: bool) {
+    if owner_close {
+        tasks.cancel_owner_close(task_id, reason);
+    } else {
+        tasks.cancel(task_id, reason);
+    }
+}
+
 /// Cancels the background tasks bound to a session before the session closes.
 fn cancel_session_tasks(tasks: &dyn Tasks, session_id: &str, target: &str, scope: &Scope, owner_close: bool) {
     for row in tasks.list(scope) {
         if row.session_id.as_deref() != Some(session_id) && row.tag.as_deref() != Some(target) {
             continue;
         }
-        if owner_close {
-            tasks.cancel_owner_close(&row.task_id, CLOSE_REASON);
-        } else {
-            tasks.cancel(&row.task_id, CLOSE_REASON);
-        }
+        cancel_for_close(tasks, &row.task_id, CLOSE_REASON, owner_close);
     }
 }
 
@@ -273,11 +285,7 @@ pub async fn close_tree_members(sessions: &dyn Sessions, tasks: &dyn Tasks, orde
         tasks.cancel_owned(current, reason);
         for row in tasks.list(&Scope::default()) {
             if row.session_id.as_deref() == Some(current.as_str()) {
-                if options.owner_close {
-                    tasks.cancel_owner_close(&row.task_id, reason);
-                } else {
-                    tasks.cancel(&row.task_id, reason);
-                }
+                cancel_for_close(tasks, &row.task_id, reason, options.owner_close);
             }
         }
         match sessions.try_close_covered(current, reason, options).await {
@@ -376,11 +384,7 @@ pub async fn close_resolved_with_isolation(
         cancel_session_tasks(tasks, session_id, target, scope, owner_close);
         drop_gone_row(registry, tasks, row_tag, session_id, owner);
         if let Some(id) = &task_id_out {
-            if owner_close {
-                tasks.cancel_owner_close(id, CLOSE_REASON);
-            } else {
-                tasks.cancel(id, CLOSE_REASON);
-            }
+            cancel_for_close(tasks, id, CLOSE_REASON, owner_close);
         }
         cleanup_isolated_sessions(isolation, &[session_id.to_owned()]).await;
         return Ok(ClosedView {
@@ -399,11 +403,7 @@ pub async fn close_resolved_with_isolation(
     cancel_session_tasks(tasks, session_id, target, scope, owner_close);
     let ok = cancel_agent_tree(sessions, tasks, session_id, AGENT_CLOSE_REASON, CloseOptions { tombstone: false, owner_close }).await?;
     if let Some(id) = &task_id_out {
-        if owner_close {
-            tasks.cancel_owner_close(id, CLOSE_REASON);
-        } else {
-            tasks.cancel(id, CLOSE_REASON);
-        }
+        cancel_for_close(tasks, id, CLOSE_REASON, owner_close);
     }
     // Drop the row only once the cancellation is durably recorded: a failed close that
     // still forgot the row would leave no cancelled state behind.
@@ -435,205 +435,6 @@ fn is_lead_pool_agent(agent: &str) -> bool {
     clean_str(agent).to_lowercase() == "lead"
 }
 
-/// The collaborators of [`cleanup_idle`], owned: a close it accepted goes on after its caller stops waiting.
-#[derive(Clone)]
-pub struct CleanupParts {
-    pub registry: Arc<dyn Registry>,
-    pub sessions: Arc<dyn Sessions>,
-    pub tasks: Arc<dyn Tasks>,
-}
-
-/// What [`cleanup_idle`] did.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct CleanupReport {
-    pub agents_closed: u64,
-    pub gone_rows_cleared: u64,
-    /// The tags the cleanup itself unbound: of the rows it cleared and the trees it closed.
-    pub tags_removed: u64,
-    pub leftovers_hidden: usize,
-    pub not_closed: Vec<Value>,
-    pub not_hidden: Vec<Value>,
-    /// The scope's worker rows a list shows, as the cleanup ends.
-    pub workers: usize,
-    /// The scope's jobs, as the cleanup ends.
-    pub tasks: usize,
-    /// The cancellation stopped it before every planned close was begun.
-    pub cancelled: bool,
-}
-
-/// An open idle worker the plan closes with the agents below it: `members` descendants first and the root last, each
-/// member in one tree of the whole cleanup.
-struct Tree {
-    row: TagRecord,
-    lead: bool,
-    members: Vec<Member>,
-}
-
-struct Member {
-    id: String,
-    /// The turn the plan judged idle.
-    turn: Option<TurnMark>,
-}
-
-/// The one reading a cleanup decides from.
-struct CleanupPlan {
-    scope: Scope,
-    gone: Vec<TagRecord>,
-    trees: Vec<Tree>,
-    open: Vec<OpenSession>,
-    jobs: Vec<TaskFacts>,
-    scoped_jobs: Vec<TaskFacts>,
-}
-
-async fn plan_cleanup(parts: &CleanupParts, scope: &Scope, topology: Topology) -> CleanupPlan {
-    let CleanupParts { registry, sessions, tasks } = parts;
-    let Topology { children, present, leads, open } = topology;
-    let mut plan =
-        CleanupPlan { scope: scope.clone(), gone: Vec::new(), trees: Vec::new(), open, jobs: tasks.list(&Scope::default()), scoped_jobs: tasks.list(scope) };
-    let mut visited = HashSet::new();
-    for row in registry.read_worker_rows(scope).unwrap_or_default() {
-        let id = clean_str(&row.session_id);
-        if id.is_empty() {
-            continue;
-        }
-        // A row of any status whose session was deleted is only a leftover. A listed session is there.
-        if !present.contains(&id) && sessions.session_gone(&id).await {
-            plan.gone.push(row);
-            continue;
-        }
-        if !is_open_idle(&row.status, &row.stage) || visited.contains(&id) {
-            continue;
-        }
-        let mut members = Vec::new();
-        visit_descendants_first(&|current| children.get(current).cloned().unwrap_or_default(), &id, &mut visited, &mut members);
-        // A tree whose every session its owner closed, with no turn started on any since, is closed already: a scan
-        // indexed it again so a send reaches it.
-        if members.iter().all(|member| registry.is_released(member)) {
-            continue;
-        }
-        let members = members.into_iter().map(|id| Member { turn: registry.turn_mark(&id), id }).collect();
-        plan.trees.push(Tree { lead: leads.contains(&id), row, members });
-    }
-    plan
-}
-
-/// `agent cleanup`'s closes (`close-flow.mjs`), over one plan read from `topology` (the listing of the agent sessions
-/// the caller's refresh made, [`Registry::refresh_topology`]): the rows whose session was deleted are dropped, and each
-/// open idle worker whose last result was delivered is closed with the agents below it, as `agent close` closes it;
-/// then the idle sessions of the scope no row points to are hidden.
-///
-/// The plan is applied on a task of its own: a member whose close began is closed, released and hidden whether or not
-/// the caller still waits. `cancel` is read before each member's close; once it is cancelled no other close begins.
-/// Each tree is read again before its close: one that is no longer owned, open and idle, whose member is running or at
-/// another turn than the plan judged idle, or that holds an unread result, is left alone, and each member's stamp lands
-/// only at that turn. The agent-status signals of the planned sessions are announced once, at its end.
-pub async fn cleanup_idle(
-    parts: CleanupParts,
-    scope: &Scope,
-    (topology, recovered): (Topology, Recovered),
-    cancel: CancellationToken,
-) -> Result<CleanupReport, String> {
-    cleanup_idle_with_isolation(parts, None, scope, (topology, recovered), cancel).await
-}
-
-pub async fn cleanup_idle_with_isolation(
-    parts: CleanupParts,
-    isolation: Option<Arc<dyn IsolationPort>>,
-    scope: &Scope,
-    (topology, recovered): (Topology, Recovered),
-    cancel: CancellationToken,
-) -> Result<CleanupReport, String> {
-    let scope = scope.clone();
-    // The task owns what the scan recovered from before the plan is read: a caller that stops waiting leaves one announcement.
-    let cleanup = async move {
-        let plan = plan_cleanup(&parts, &scope, topology).await;
-        apply_cleanup(parts, isolation, plan, recovered, cancel).await
-    };
-    mixdog_rt::spawn("agent-cleanup", mixdog_rt::TaskClass::Work, cleanup).await.map_err(|error| format!("agent cleanup: {error}"))
-}
-
-async fn apply_cleanup(
-    parts: CleanupParts,
-    isolation: Option<Arc<dyn IsolationPort>>,
-    plan: CleanupPlan,
-    recovered: Recovered,
-    cancel: CancellationToken,
-) -> CleanupReport {
-    let CleanupParts { registry, sessions, tasks } = &parts;
-    let Recovered { sessions: scanned, holds: scan_holds } = recovered;
-    let held: Vec<String> = scanned
-        .into_iter()
-        .chain(plan.gone.iter().map(|row| clean_str(&row.session_id)))
-        .chain(plan.trees.iter().flat_map(|tree| tree.members.iter().map(|m| m.id.clone())))
-        .collect();
-    let hold = sessions.hold_publication(&held);
-    // What the refresh's scan wrote is owed to this hold from here.
-    drop(scan_holds);
-    let mut report = CleanupReport::default();
-    let mut removed = HashSet::new();
-    // What an earlier cleanup released and could not store is stored first, as the operation it was, and hidden now
-    // that it is: its hide waited for this receipt.
-    let recovered = receipts(registry.recover_releases(&plan.scope)).await;
-    for (member, reason) in recovered.unstored {
-        report.not_closed.push(release_not_stored("", &member, &reason));
-    }
-    for failed in sessions.hide_sessions(&recovered.hides).await {
-        report.not_hidden.push(json!({ "tag": Value::Null, "sessionId": failed.session_id, "reason": failed.reason }));
-    }
-    for row in &plan.gone {
-        if cancel.is_cancelled() {
-            report.cancelled = true;
-            break;
-        }
-        let id = clean_str(&row.session_id);
-        cancel_planned_jobs(&**tasks, &plan.scoped_jobs, &id, &id);
-        // The tag goes only while it is this row's: it may have been bound to another session since the plan.
-        let tag = clean_str(&row.tag);
-        let own_tag = registry.tag_session(&tag).as_deref() == Some(id.as_str());
-        report.tags_removed += u64::from(own_tag);
-        registry.forget_terminal_session(Some(&tag), &id);
-        tasks.forget_lost(&id, if own_tag { &tag } else { "" }, tag_owner(&row.owner, &plan.scope));
-        cleanup_isolated_sessions(isolation.as_deref(), std::slice::from_ref(&id)).await;
-        removed.insert(id);
-        report.gone_rows_cleared += 1;
-    }
-    for tree in &plan.trees {
-        if report.cancelled || cancel.is_cancelled() {
-            report.cancelled = true;
-            break;
-        }
-        close_tree(&parts, isolation.as_deref(), &plan, tree, &cancel, &mut report, &mut removed).await;
-    }
-    if !report.cancelled {
-        let (hidden, failed) = hide_leftovers(&parts, &plan, &removed).await;
-        report.leftovers_hidden = hidden;
-        for failed in failed {
-            report.not_hidden.push(json!({ "tag": Value::Null, "sessionId": failed.session_id, "reason": failed.reason }));
-        }
-    }
-    sessions.publish_held(hold).await;
-    // Counted once the cleanup's writes landed: what the scope lists as the reply is made.
-    report.tasks = tasks.list(&plan.scope).len();
-    report.workers = registry
-        .read_worker_rows(&plan.scope)
-        .unwrap_or_default()
-        .iter()
-        .filter(|row| !clean_str(&row.tag).is_empty() && !registry.is_released(&clean_str(&row.session_id)))
-        .count();
-    report
-}
-
-fn tag_or_null(tag: &str) -> Value {
-    if tag.is_empty() { Value::Null } else { Value::String(tag.to_owned()) }
-}
-
-/// The planned jobs bound to `session_id` or `target`, cancelled before the session closes.
-fn cancel_planned_jobs(tasks: &dyn Tasks, jobs: &[TaskFacts], session_id: &str, target: &str) {
-    for job in jobs.iter().filter(|job| job.session_id.as_deref() == Some(session_id) || job.tag.as_deref() == Some(target)) {
-        tasks.cancel(&job.task_id, CLOSE_REASON);
-    }
-}
-
 /// What a batch of releases came to, each one's own receipt awaited.
 #[derive(Default)]
 struct Receipts {
@@ -660,178 +461,7 @@ async fn receipts(releases: Vec<Release>) -> Receipts {
     receipts
 }
 
-/// The `notClosed` entry of a member whose release is not stored: the session a later cleanup recovers.
-fn release_not_stored(tag: &str, session_id: &str, reason: &str) -> Value {
-    json!({ "tag": tag_or_null(tag), "sessionId": session_id, "reason": format!("agent close: the release of \"{session_id}\" was not stored: {reason}") })
-}
-
-/// One tree of the plan, closed as [`close_resolved`] closes it once it is read again: each member under the tree's
-/// admission guard and only at the turn the plan judged idle; its jobs (and the root's statusline route) go once its
-/// stamp landed. A tree stopped partway (a cancellation, a member that moved on, a failure) leaves its stamped members
-/// closed, released and hidden, and the rest as they were.
-async fn close_tree(
-    parts: &CleanupParts,
-    isolation: Option<&dyn IsolationPort>,
-    plan: &CleanupPlan,
-    tree: &Tree,
-    cancel: &CancellationToken,
-    report: &mut CleanupReport,
-    removed: &mut HashSet<String>,
-) {
-    let CleanupParts { registry, sessions, tasks } = parts;
-    let root = clean_str(&tree.row.session_id);
-    let ids: Vec<String> = tree.members.iter().map(|member| member.id.clone()).collect();
-    let Some(row) = registry.worker_row(&root) else { return };
-    if !is_open_idle(&row.status, &row.stage) || !plan.scope.owns(&row.owner) {
-        return;
-    }
-    for member in &tree.members {
-        if sessions.turn_in_flight(&member.id) || registry.turn_mark(&member.id) != member.turn {
-            return;
-        }
-        let current = if member.id == root { Some(row.clone()) } else { registry.worker_row(&member.id) };
-        if current.is_some_and(|current| !result_delivered(&**tasks, &current, &plan.scope)) {
-            return;
-        }
-    }
-    let not_closed = |reason: String| json!({ "tag": tag_or_null(&row.tag), "sessionId": root, "reason": reason });
-    if tree.lead {
-        report.not_closed.push(not_closed(format!("agent close: target \"{root}\" is a Lead session")));
-        return;
-    }
-    // No turn is admitted in the tree from here.
-    let _cancelling = sessions.begin_cancellation(&ids);
-    let tag = registry.tag_for_session(&root).await;
-    // Each member's own outcome, under its own id: none stands in for another's.
-    let of_member =
-        |member: &str, reason: String| json!({ "tag": tag_or_null(if member == root { &row.tag } else { "" }), "sessionId": member, "reason": reason });
-    let another_turn = |member: &str| format!("agent close: \"{member}\" started another turn during the cleanup");
-    let (mut closed, mut stamped, mut failed, mut moved) = (false, Vec::new(), false, None);
-    for member in &tree.members {
-        if cancel.is_cancelled() {
-            report.cancelled = true;
-            break;
-        }
-        let fence = MemberClose { turn: member.turn.clone(), stamped: registry.is_released(&member.id) };
-        match sessions.close_member(&member.id, AGENT_CLOSE_REASON, CloseOptions { tombstone: false, owner_close: true }, fence).await {
-            // Neither has anything of this close to stop: the member's jobs are its running turn's. A member that
-            // moved on before anything was done to it leaves the tree as it was, which is said only when members
-            // before it were closed; one stamped and then resumed was not left as it was, and always says so.
-            Ok(outcome @ (MemberOutcome::Moved | MemberOutcome::Resumed)) => {
-                if outcome == MemberOutcome::Resumed {
-                    report.not_closed.push(of_member(&member.id, another_turn(&member.id)));
-                } else if !stamped.is_empty() {
-                    report.not_closed.push(not_closed(another_turn(&member.id)));
-                }
-                moved = Some(member.id.clone());
-                break;
-            }
-            Ok(outcome) => {
-                if member.id == root {
-                    sessions.clear_statusline_route(&root);
-                    cancel_planned_jobs(&**tasks, &plan.scoped_jobs, &root, &root);
-                }
-                tasks.cancel_owned(&member.id, AGENT_CLOSE_REASON);
-                for job in plan.jobs.iter().filter(|job| job.session_id.as_deref() == Some(member.id.as_str())) {
-                    tasks.cancel(&job.task_id, AGENT_CLOSE_REASON);
-                }
-                if outcome == MemberOutcome::Closed {
-                    closed = true;
-                    stamped.push(member.id.clone());
-                    let tag = if member.id == root { clean_str(&row.tag) } else { String::new() };
-                    tasks.forget_lost(&member.id, &tag, tag_owner(&row.owner, &plan.scope));
-                }
-            }
-            Err(error) => {
-                failed = true;
-                report.not_closed.push(of_member(&member.id, error));
-            }
-        }
-    }
-    let whole = moved.is_none() && !report.cancelled;
-    // A tree left as it was (the first member moved on, or the cancellation came first) is no failure; one every
-    // member of which was tried and none closed recorded nothing.
-    if whole && !failed && !closed {
-        report.not_closed.push(not_closed(CLOSE_NOT_RECORDED.to_owned()));
-    }
-    let complete = whole && !failed && closed;
-    // A member a turn started on since its close keeps its row: it is released only at the turn the plan judged idle.
-    let at: HashMap<String, Option<TurnMark>> = tree.members.iter().map(|member| (member.id.clone(), member.turn.clone())).collect();
-    // A release of the root unbinds its tag only while the tag is still its own.
-    let bound = tag.as_deref().is_some_and(|tag| registry.tag_session(tag).as_deref() == Some(root.as_str()));
-    let (hides, released, unstored, spared) = if complete {
-        let Released { releases, mut spared } = registry.release_closed_at(&plan.scope, tag.as_deref(), &root, &ids[..ids.len() - 1], Some(&at));
-        let Receipts { released, hides, unstored } = receipts(releases).await;
-        // A planned member the registry answered nothing for has no receipt either: it is spared like the others.
-        for id in ids.iter().filter(|id| !released.contains(id)) {
-            if !spared.iter().any(|member| member.session_id == *id) {
-                spared.push(Spared { session_id: id.clone(), reason: "was not released".to_owned() });
-            }
-        }
-        if released.contains(&root) {
-            // The tree counts once, here, when its root qualified, no required member was spared and every required
-            // receipt came back stored. The unbind in memory, the hide below and a later recovery of a release that
-            // was not stored stand in for none of them: a partial invocation is never counted.
-            report.agents_closed += u64::from(unstored.is_empty() && spared.is_empty());
-            report.tags_removed += u64::from(bound);
-        }
-        (hides, released, unstored, spared)
-    } else {
-        // The root comes last. One that closed gives its tag back as in a whole close: the next scan indexes it again and
-        // the cleanup after it reaches the members left open below it. One left open keeps its tag and row.
-        let Some((last, rest)) = stamped.split_last() else { return };
-        let tag = if *last == root { tag.as_deref() } else { None };
-        let Released { releases, spared } = registry.release_closed_at(&plan.scope, tag, last, rest, Some(&at));
-        let Receipts { released, hides, unstored } = receipts(releases).await;
-        report.tags_removed += u64::from(tag.is_some() && bound && released.contains(&root));
-        (hides, released, unstored, spared)
-    };
-    // Each spared member is its own outcome, under its own id and with its own reason.
-    for Spared { session_id, reason } in spared {
-        let tag = if session_id == root { row.tag.as_str() } else { "" };
-        report.not_closed.push(json!({ "tag": tag_or_null(tag), "sessionId": session_id, "reason": format!("agent close: \"{session_id}\" {reason}") }));
-    }
-    for (member, reason) in unstored {
-        report.not_closed.push(release_not_stored(if member == root { &row.tag } else { "" }, &member, &reason));
-    }
-    cleanup_isolated_sessions(isolation, &released).await;
-    removed.extend(released);
-    for failed in sessions.hide_sessions(&hides).await {
-        report.not_hidden.push(json!({ "tag": tag_or_null(&row.tag), "sessionId": failed.session_id, "reason": failed.reason }));
-    }
-}
-
-/// `hideLeftovers`: the idle sessions of the scope's agents that no worker row points to (what earlier closes left open)
-/// are hidden, not closed; a session this cleanup closed was hidden with its close. What is read here only picks them:
-/// each hide is written only while no turn runs on its session ([`Hide`]), so one taken up since stays listed. Answers
-/// how many hides were asked for and did not fail, and the ones that failed.
-async fn hide_leftovers(parts: &CleanupParts, plan: &CleanupPlan, closed: &HashSet<String>) -> (usize, Vec<HideFailed>) {
-    let CleanupParts { registry, sessions, tasks } = parts;
-    let mut pointed: HashSet<String> = registry.read_worker_rows(&Scope::default()).unwrap_or_default().iter().map(|row| clean_str(&row.session_id)).collect();
-    pointed.extend(registry.bound_sessions());
-    let mut leftovers = Vec::new();
-    for session in &plan.open {
-        let (id, tag, status) = (clean_str(&session.id), clean_str(&session.tag), clean_str(&session.status));
-        if id.is_empty() || pointed.contains(&id) || closed.contains(&id) {
-            continue;
-        }
-        if tag.is_empty() || is_lead_pool_agent(&session.agent) || !plan.scope.owns(&session.owner) {
-            continue;
-        }
-        if !(status.is_empty() || status == "idle") || sessions.turn_in_flight(&id) || sessions.is_hidden(&id).await {
-            continue;
-        }
-        // The row Node builds here names the session and its tag only: the tag's owner is the caller.
-        let row = TagRecord { session_id: id.clone(), tag, ..TagRecord::default() };
-        if result_delivered(&**tasks, &row, &plan.scope) {
-            leftovers.push(Hide { session_id: id, released_at: None });
-        }
-    }
-    let failed = sessions.hide_sessions(&leftovers).await;
-    (leftovers.len().saturating_sub(failed.len()), failed)
-}
-
-/// `errorLine`: the presented text, headed `Error:` unless it already is.
+/// The presented text, headed `Error:` unless it already is.
 pub(crate) fn error_line(presented: &str) -> String {
     let t = mixdog_js::js_trim_start(presented).to_lowercase();
     let headed = t.strip_prefix("error").is_some_and(|rest| mixdog_js::js_trim_start(rest).starts_with(':'));
@@ -844,8 +474,8 @@ impl AgentRuntime {
         Self { deps, resume, isolation: None, copy_gate: super::isolation::CopyGate::default() }
     }
 
-    fn reserve_copy(&self, worker_id: &str, target_label: &str) -> Result<super::isolation::CopyReservation, String> {
-        self.copy_gate.reserve_integrate(worker_id, target_label)
+    fn close_parts(&self) -> CloseParts<'_> {
+        CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks }
     }
 
     fn admit_copy_use(&self, worker_id: &str) -> Result<super::isolation::CopyUseGuard, String> {
@@ -983,8 +613,6 @@ impl AgentRuntime {
         Ok(AgentReply::Task { view: job.view, diagnostics: true })
     }
 
-    // ---- close / cleanup -------------------------------------------------------------------
-
     /// The owner fields of the agent `target` names, when the caller owns it: its live session's, else its row's.
     async fn tag_bound_by_caller(&self, target: &str, scope: &Scope) -> Option<Owner> {
         let registry = &self.deps.registry;
@@ -1012,11 +640,7 @@ impl AgentRuntime {
         };
         if target.is_empty() {
             if let Some(task) = task {
-                if !keep_row {
-                    self.deps.tasks.cancel_owner_close(&task.task_id, CLOSE_REASON);
-                } else {
-                    self.deps.tasks.cancel(&task.task_id, CLOSE_REASON);
-                }
+                cancel_for_close(&*self.deps.tasks, &task.task_id, CLOSE_REASON, !keep_row);
                 return Ok(ClosedView { closed: true, tag: task.tag.clone(), task_id: Some(task.task_id), ..ClosedView::default() });
             }
             return Err("agent close: tag or sessionId is required".into());
@@ -1032,11 +656,7 @@ impl AgentRuntime {
             {
                 registry.unbind_tag(&target);
                 if let Some(id) = &task_id_out {
-                    if !keep_row {
-                        self.deps.tasks.cancel_owner_close(id, CLOSE_REASON);
-                    } else {
-                        self.deps.tasks.cancel(id, CLOSE_REASON);
-                    }
+                    cancel_for_close(&*self.deps.tasks, id, CLOSE_REASON, !keep_row);
                 }
                 self.deps.tasks.forget_lost("", &target, tag_owner(&held, &scope));
                 if let Some(sid) = task_session.as_deref() {
@@ -1046,16 +666,7 @@ impl AgentRuntime {
             }
             return Err(format!("agent close: target \"{target}\" not found"));
         };
-        close_resolved_with_isolation(
-            CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
-            self.isolation.as_deref(),
-            &session_id,
-            &target,
-            &scope,
-            task_id_out,
-            keep_row,
-        )
-        .await
+        close_resolved_with_isolation(self.close_parts(), self.isolation.as_deref(), &session_id, &target, &scope, task_id_out, keep_row).await
     }
 
     /// `rehydrated`: the stored agent sessions were reloaded, so the refresh scans them as the call's preamble would.
@@ -1083,8 +694,6 @@ impl AgentRuntime {
         reply.insert("workers".into(), json!(report.workers));
         Ok(AgentReply::Json(Value::Object(reply)))
     }
-
-    // ---- send ------------------------------------------------------------------------------
 
     fn compact_failed(&self, session_id: &str) -> bool {
         !session_id.is_empty() && self.deps.registry.worker_row(session_id).is_some_and(|row| row.failure_reason == COMPACT_FAILED_FAILURE)
@@ -1187,16 +796,7 @@ impl AgentRuntime {
             return Err(error);
         };
         if let Some(session_id) = [&inherited.session_id, &inherited.resume_session_id].into_iter().find(|id| self.compact_failed(id)) {
-            close_resolved_with_isolation(
-                CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
-                self.isolation.as_deref(),
-                session_id,
-                tag,
-                &caller.scope,
-                None,
-                false,
-            )
-            .await?;
+            close_resolved_with_isolation(self.close_parts(), self.isolation.as_deref(), session_id, tag, &caller.scope, None, false).await?;
         } else {
             let _copy_guard = self.admit_session_copy_use(&inherited.resume_session_id, &inherited.cwd, &CancellationToken::new()).await?;
             let resumed = self
@@ -1237,24 +837,7 @@ impl AgentRuntime {
             map.insert("agent".into(), inherited.agent.into());
             map.insert("cwd".into(), inherited.cwd.clone().into());
         }
-        let (isolated, copy_guard) = match self.isolation.as_ref() {
-            Some(iso) if !inherited.cwd.is_empty() => {
-                let owner = caller.scope.caller_session_id.as_deref().unwrap_or_default();
-                match iso.worker_for_cwd(&inherited.cwd, owner, &CancellationToken::new()).await {
-                    Some(w) => {
-                        let guard = self.admit_copy_use(&w.worker_id)?;
-                        if iso.worker_for_cwd(&inherited.cwd, owner, &CancellationToken::new()).await.is_some_and(|cur| cur.worker_id == w.worker_id) {
-                            (Some(w), Some(guard))
-                        } else {
-                            drop(guard);
-                            (None, None)
-                        }
-                    }
-                    None => (None, None),
-                }
-            }
-            _ => (None, None),
-        };
+        let (isolated, copy_guard) = self.inherited_copy(&inherited.cwd, caller, &CancellationToken::new()).await?;
         let job = self
             .deps
             .spawn_flow
@@ -1263,7 +846,59 @@ impl AgentRuntime {
         Ok(Self::spawn_result(job))
     }
 
-    // ---- spawn -----------------------------------------------------------------------------
+    /// The isolated copy a respawn inherits with its directory, admitted only while that directory is still the copy.
+    async fn inherited_copy(
+        &self,
+        cwd: &str,
+        caller: &Caller,
+        cancel: &CancellationToken,
+    ) -> Result<(Option<super::isolation::IsolatedWorkerInfo>, Option<super::isolation::CopyUseGuard>), String> {
+        let Some(iso) = self.isolation.as_ref().filter(|_| !cwd.is_empty()) else { return Ok((None, None)) };
+        let owner = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+        let Some(worker) = iso.worker_for_cwd(cwd, owner, cancel).await else { return Ok((None, None)) };
+        let guard = self.admit_copy_use(&worker.worker_id)?;
+        if iso.worker_for_cwd(cwd, owner, cancel).await.is_some_and(|current| current.worker_id == worker.worker_id) {
+            return Ok((Some(worker), Some(guard)));
+        }
+        drop(guard);
+        Ok((None, None))
+    }
+
+    /// The copy an `isolation="worktree"` spawn works in: the tag's kept copy for the same repository while it is still
+    /// there, else a new one.
+    async fn worktree_copy(
+        &self,
+        tag: &str,
+        spawn_args: &Value,
+        caller: &Caller,
+        cancel: &CancellationToken,
+    ) -> Result<(super::isolation::IsolatedWorkerInfo, super::isolation::CopyUseGuard), String> {
+        let iso = self.isolation.as_ref().ok_or_else(|| "[internal] isolated workers are not configured on this runtime".to_owned())?;
+        let lead_cwd = self.deps.spawn_flow.active_lead_cwd(&caller.cwd, caller);
+        let owner_session_id = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+        let caller_is_isolated = (!owner_session_id.is_empty() && iso.worker_for_session(owner_session_id, cancel).await.is_some())
+            || iso.worker_for_cwd(&lead_cwd, "", cancel).await.is_some();
+        if caller_is_isolated {
+            return Err(
+                "agent spawn: an isolated worker or its sub-agent cannot spawn a nested isolation=\"worktree\" checkout; omit isolation to run confined to the parent copy"
+                    .into(),
+            );
+        }
+        // Same-tag isolated spawn after an un-integrated close continues in the tag's kept
+        // copy for the same repository instead of creating a second copy and stranding the first.
+        let existing = if !tag.is_empty() { iso.worker_for_tag(owner_session_id, tag, &lead_cwd, cancel).await } else { None };
+        if let Some(existing) = existing {
+            let guard = self.admit_copy_use(&existing.worker_id)?;
+            if let Some(still_present) = iso.worker_for_tag(owner_session_id, tag, &lead_cwd, cancel).await.filter(|w| w.worker_id == existing.worker_id) {
+                return Ok((still_present, guard));
+            }
+            drop(guard);
+        }
+        let tag_hint = if !tag.is_empty() { tag } else { spawn_args.get("agent").and_then(Value::as_str).unwrap_or("worker") };
+        let created = iso.create_worker(&lead_cwd, owner_session_id, tag_hint, cancel).await.map_err(|e| e.display())?;
+        let guard = self.admit_copy_use(&created.worker_id)?;
+        Ok((created, guard))
+    }
 
     async fn resolve_explicit_tag_spawn(&self, tag: &str, args: &Value, caller: &Caller, scope: &Scope) -> Result<SpawnPlan, String> {
         let registry = &self.deps.registry;
@@ -1279,16 +914,7 @@ impl AgentRuntime {
         };
         if let Some(live) = live {
             if self.compact_failed(&live.id) {
-                close_resolved_with_isolation(
-                    CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
-                    self.isolation.as_deref(),
-                    &live.id,
-                    tag,
-                    scope,
-                    None,
-                    false,
-                )
-                .await?;
+                close_resolved_with_isolation(self.close_parts(), self.isolation.as_deref(), &live.id, tag, scope, None, false).await?;
                 let mut spawn_args = args.clone();
                 if let Some(map) = spawn_args.as_object_mut() {
                     if clean(args.get("agent")).is_empty() && !clean_str(&live.agent).is_empty() {
@@ -1330,10 +956,7 @@ impl AgentRuntime {
             } else {
                 None
             };
-            self.deps.sessions.reveal_session(&prepared.session_id).await;
-            self.deps.send_flow.adopt_caller(&prepared, caller).await?;
-            let reply =
-                self.deps.send_flow.dispatch_to_existing_session(&prepared, caller, DispatchOptions { reused: true, ..DispatchOptions::default() }).await?;
+            let reply = self.dispatch_prepared(&prepared, caller, DispatchOptions { reused: true, ..DispatchOptions::default() }).await?;
             return Ok(SpawnPlan::Reused(Box::new(reply)));
         }
         if self.deps.terminal_trace.has_terminal_trace(tag, scope).await? {
@@ -1415,61 +1038,13 @@ impl AgentRuntime {
             }
         };
         let (isolated, copy_guard) = if requested_isolation == "worktree" {
-            let iso = self.isolation.as_ref().ok_or_else(|| "[internal] isolated workers are not configured on this runtime".to_owned())?;
             if let Some(map) = spawn_args.as_object_mut() {
                 map.shift_remove("cwd");
             }
-            let lead_cwd = self.deps.spawn_flow.active_lead_cwd(&caller.cwd, caller);
-            let owner_session_id = caller.scope.caller_session_id.as_deref().unwrap_or_default();
-            let caller_is_isolated = (!owner_session_id.is_empty() && iso.worker_for_session(owner_session_id, cancel).await.is_some())
-                || iso.worker_for_cwd(&lead_cwd, "", cancel).await.is_some();
-            if caller_is_isolated {
-                return Err(
-                    "agent spawn: an isolated worker or its sub-agent cannot spawn a nested isolation=\"worktree\" checkout; omit isolation to run confined to the parent copy"
-                        .into(),
-                );
-            }
-            // Same-tag isolated spawn after an un-integrated close continues in the tag's kept
-            // copy for the same repository instead of creating a second copy and stranding the first.
-            let existing = if !tag.is_empty() { iso.worker_for_tag(owner_session_id, &tag, &lead_cwd, cancel).await } else { None };
-            let (info, guard) = if let Some(existing) = existing {
-                let guard = self.admit_copy_use(&existing.worker_id)?;
-                if let Some(still_present) = iso.worker_for_tag(owner_session_id, &tag, &lead_cwd, cancel).await.filter(|w| w.worker_id == existing.worker_id) {
-                    (still_present, guard)
-                } else {
-                    drop(guard);
-                    let tag_hint = if !tag.is_empty() { tag.as_str() } else { spawn_args.get("agent").and_then(Value::as_str).unwrap_or("worker") };
-                    let created = iso.create_worker(&lead_cwd, owner_session_id, tag_hint, cancel).await.map_err(|e| e.display())?;
-                    let guard = self.admit_copy_use(&created.worker_id)?;
-                    (created, guard)
-                }
-            } else {
-                let tag_hint = if !tag.is_empty() { tag.as_str() } else { spawn_args.get("agent").and_then(Value::as_str).unwrap_or("worker") };
-                let created = iso.create_worker(&lead_cwd, owner_session_id, tag_hint, cancel).await.map_err(|e| e.display())?;
-                let guard = self.admit_copy_use(&created.worker_id)?;
-                (created, guard)
-            };
+            let (info, guard) = self.worktree_copy(&tag, &spawn_args, caller, cancel).await?;
             (Some(info), Some(guard))
         } else if respawned {
-            let inherited_cwd = clean(spawn_args.get("cwd"));
-            match self.isolation.as_ref() {
-                Some(iso) if !inherited_cwd.is_empty() => {
-                    let owner = caller.scope.caller_session_id.as_deref().unwrap_or_default();
-                    match iso.worker_for_cwd(&inherited_cwd, owner, cancel).await {
-                        Some(w) => {
-                            let guard = self.admit_copy_use(&w.worker_id)?;
-                            if iso.worker_for_cwd(&inherited_cwd, owner, cancel).await.is_some_and(|cur| cur.worker_id == w.worker_id) {
-                                (Some(w), Some(guard))
-                            } else {
-                                drop(guard);
-                                (None, None)
-                            }
-                        }
-                        None => (None, None),
-                    }
-                }
-                _ => (None, None),
-            }
+            self.inherited_copy(&clean(spawn_args.get("cwd")), caller, cancel).await?
         } else {
             let caller_sid = caller.scope.caller_session_id.as_deref().unwrap_or_default();
             let target_cwd = clean(spawn_args.get("cwd"));
@@ -1590,7 +1165,7 @@ impl AgentRuntime {
 
         // Hold the copy reservation and session-tree admission guard for the entire integrate so no
         // queued turn, follow-up send/spawn, or descendant session can touch the copy until removal.
-        let _copy_reservation = self.reserve_copy(&worker.worker_id, target_label)?;
+        let _copy_reservation = self.copy_gate.reserve_integrate(&worker.worker_id, target_label)?;
         let (tree, _admission_guard) = match bound_sid {
             Some(sid) => {
                 let (tree, guard) = self.deps.sessions.cancel_tree(sid).await?;
@@ -1615,16 +1190,7 @@ impl AgentRuntime {
             && let Some(sid) = view.session_id.as_deref().or(bound_sid)
             && self.deps.registry.live_session(sid).await.is_some()
         {
-            let _ = close_resolved_with_isolation(
-                CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
-                None,
-                sid,
-                target_label,
-                &scope,
-                None,
-                false,
-            )
-            .await;
+            let _ = close_resolved_with_isolation(self.close_parts(), None, sid, target_label, &scope, None, false).await;
         }
         Ok(AgentReply::Integrated(view))
     }

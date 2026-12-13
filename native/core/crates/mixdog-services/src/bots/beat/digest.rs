@@ -5,7 +5,6 @@
 use async_trait::async_trait;
 use mixdog_js::{js_trim_end, js_words, slice_utf16, utf16_len};
 use mixdog_tools::exec::escape_harness_tags;
-use serde_json::Value;
 
 use super::state::{HOUR_MS, HeartbeatState, millis};
 use crate::bots::routine::RoutineKind;
@@ -40,16 +39,7 @@ pub fn quoted_text(value: &str, max: usize) -> String {
     }
 }
 
-/// JS truthiness of a stored value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// One session or task session with news.
 #[derive(Clone, Debug, PartialEq)]

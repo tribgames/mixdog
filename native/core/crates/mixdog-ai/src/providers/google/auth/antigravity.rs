@@ -67,9 +67,6 @@ pub const SCOPES: [&str; 5] = [
     "https://www.googleapis.com/auth/cclog",
     "https://www.googleapis.com/auth/experimentsandconfigs",
 ];
-pub const CALLBACK_HOST: &str = "127.0.0.1";
-pub const CALLBACK_PORT: u16 = 51121;
-pub const CALLBACK_PATH: &str = "/oauth-callback";
 pub const REDIRECT_URI: &str = "http://127.0.0.1:51121/oauth-callback";
 /// Generation and account provisioning share the IDE's daily channel.
 pub const ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
@@ -83,12 +80,6 @@ pub const VERSION_FALLBACK: &str = "2.32.1";
 /// (`antigravity-oauth-tokens.mjs`). No source names one for any other version, so any other is sent without it rather than
 /// under an old build's number.
 const KNOWN_CHANGELISTS: &[(&str, &str)] = &[("2.19.1", "963137146")];
-
-/// Whether a changelist is known for `version` ([`user_agent`] sends one only then); a replay of Node's recordings, which sent
-/// 963137146 whatever the version, states that as a decided departure for every other version.
-pub fn changelist_known(version: &str) -> bool {
-    KNOWN_CHANGELISTS.iter().any(|(known, _)| *known == version)
-}
 
 /// The hub client identity Cloud Code Assist expects for `version`: the changelist only where it is known.
 pub fn user_agent(version: &str) -> String {
@@ -141,8 +132,6 @@ impl RequestAuth for AntigravityAuth {
     }
 }
 
-// Login-side requests
-
 pub fn authorize_url(state: &str, code_challenge: &str, redirect_uri: &str) -> String {
     let mut url = url::Url::parse(AUTH_URL).expect("constant url");
     url.query_pairs_mut()
@@ -159,24 +148,28 @@ pub fn authorize_url(state: &str, code_challenge: &str, redirect_uri: &str) -> S
     url.into()
 }
 
-/// The authorization-code exchange request.
-pub fn exchange_request(code: &str, verifier: &str, redirect_uri: &str) -> WireRequest {
-    let id = client_id();
-    let secret = client_secret();
+fn token_request(body: Vec<u8>) -> WireRequest {
     WireRequest {
         transport: TransportKind::Http1,
         method: "POST".into(),
         url: TOKEN_URL.into(),
         headers: vec![("content-type".into(), "application/x-www-form-urlencoded".into())],
-        body: form_body(&[
-            ("client_id", &id),
-            ("client_secret", &secret),
-            ("code", code),
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", verifier),
-        ]),
+        body,
     }
+}
+
+/// The authorization-code exchange request.
+pub fn exchange_request(code: &str, verifier: &str, redirect_uri: &str) -> WireRequest {
+    let id = client_id();
+    let secret = client_secret();
+    token_request(form_body(&[
+        ("client_id", &id),
+        ("client_secret", &secret),
+        ("code", code),
+        ("grant_type", "authorization_code"),
+        ("redirect_uri", redirect_uri),
+        ("code_verifier", verifier),
+    ]))
 }
 
 /// Lets the login flow pace polling without a timer in this module.
@@ -433,9 +426,6 @@ mod tests {
         assert_thrown("antigravityProject", &error.message);
     }
 }
-
-// Stored credentials
-
 /// `antigravity-oauth.json`: the file keeps today's names and schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenDoc {
@@ -515,31 +505,25 @@ pub trait TokenStore: Send + Sync {
     /// A new sign-in replaces whatever the file holds.
     async fn save(&self, doc: &TokenDoc) -> bool;
 }
+impl FileTokenStore {
+    fn signed_in(&self, probe: Probe<serde_json::Map<String, Value>>) -> Option<TokenDoc> {
+        let Probe::Present(map) = probe else { return None };
+        let doc = TokenDoc::from_json(&Value::Object(map))?;
+        self.0.keep(&[&doc.access_token, &doc.refresh_token]);
+        Some(doc)
+    }
+}
 #[async_trait]
 impl TokenStore for FileTokenStore {
     async fn load(&self) -> Option<TokenDoc> {
-        let doc = match self.0.load_document().await {
-            Probe::Present(map) => TokenDoc::from_json(&Value::Object(map)),
-            Probe::Absent | Probe::Unreadable => None,
-        };
-        if let Some(doc) = &doc {
-            self.0.keep(&[&doc.access_token, &doc.refresh_token]);
-        }
-        doc
+        self.signed_in(self.0.load_document().await)
     }
 
     async fn load_checked(&self) -> Result<Option<TokenDoc>, ProviderError> {
-        let doc = match self.0.load_document_checked().await {
-            Ok(Probe::Present(map)) => TokenDoc::from_json(&Value::Object(map)),
-            Ok(Probe::Absent | Probe::Unreadable) => None,
-            Err(error) => {
-                return Err(crate::oauth::Unusable::from(&error).provider_error(format!("The Antigravity sign-in could not be read: {error}")));
-            }
-        };
-        if let Some(doc) = &doc {
-            self.0.keep(&[&doc.access_token, &doc.refresh_token]);
+        match self.0.load_document_checked().await {
+            Ok(probe) => Ok(self.signed_in(probe)),
+            Err(error) => Err(crate::oauth::Unusable::from(&error).provider_error(format!("The Antigravity sign-in could not be read: {error}"))),
         }
-        Ok(doc)
     }
 
     async fn replace_if_current(&self, spent: &TokenDoc, next: &TokenDoc) -> bool {
@@ -588,19 +572,7 @@ impl AntigravityAuth {
         let id = client_id();
         let secret = client_secret();
         let body = form_body(&[("grant_type", "refresh_token"), ("refresh_token", &spent.refresh_token), ("client_id", &id), ("client_secret", &secret)]);
-        let response = self
-            .http
-            .send(
-                WireRequest {
-                    transport: TransportKind::Http1,
-                    method: "POST".into(),
-                    url: TOKEN_URL.into(),
-                    headers: vec![("content-type".into(), "application/x-www-form-urlencoded".into())],
-                    body,
-                },
-                TOKEN_EXCHANGE,
-            )
-            .await?;
+        let response = self.http.send(token_request(body), TOKEN_EXCHANGE).await?;
         let status = response.status;
         let reply = response.read_all().await?;
         if !(200..300).contains(&status) {

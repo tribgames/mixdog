@@ -49,18 +49,10 @@ pub(crate) fn clean(v: Option<&Value>) -> String {
 
 /// JS truthiness of a value, as `a || b` chains read it.
 pub(crate) fn truthy(v: Option<&Value>) -> Option<&Value> {
-    truthy_str(v)
+    v.filter(|x| mixdog_js::truthy(x))
 }
 
-fn truthy_str(v: Option<&Value>) -> Option<&Value> {
-    v.filter(|x| match x {
-        Value::Null => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        _ => true,
-    })
-}
+use mixdog_js::leading_digits;
 
 // route chains
 
@@ -197,13 +189,8 @@ pub fn is_default_web_search_route(route: &Value) -> bool {
         && clean(route.get("model")).to_lowercase() == WEB_SEARCH_DEFAULT_MODEL
 }
 
-/// `normalizeEffortInput` without the throw: `None` for blank/`auto`/invalid.
-fn effort_of(v: Option<&Value>) -> Option<String> {
-    crate::effort::normalize_saved_effort(v)
-}
-
 fn pick<'a>(route: &'a Value, fallback: &'a Value, key: &str) -> Option<&'a Value> {
-    truthy_str(route.get(key)).or_else(|| fallback.get(key).filter(|v| !v.is_null() && !(v.is_string() && v.as_str() == Some(""))))
+    truthy(route.get(key)).or_else(|| fallback.get(key).filter(|v| !v.is_null() && !(v.is_string() && v.as_str() == Some(""))))
 }
 
 fn web_search_leaf(route: &Value, fallback: &Value) -> Option<Value> {
@@ -212,7 +199,7 @@ fn web_search_leaf(route: &Value, fallback: &Value) -> Option<Value> {
     if provider.is_empty() || model.is_empty() {
         return None;
     }
-    let effort = effort_of(route.get("effort").filter(|v| !v.is_null()).or_else(|| fallback.get("effort")));
+    let effort = crate::effort::normalize_saved_effort(route.get("effort").filter(|v| !v.is_null()).or_else(|| fallback.get("effort")));
     let fast = route.get("fast").filter(|v| !v.is_null()).or_else(|| fallback.get("fast"));
     let tool_type = clean(pick(route, fallback, "toolType"));
     let params = route.get("modelParameters").filter(|v| !v.is_null()).or_else(|| fallback.get("modelParameters"));
@@ -331,7 +318,7 @@ fn row_web_search_declaration(row: Option<&Value>) -> Option<bool> {
     }
     let lists = [row.get("supportedTools"), row.get("tools"), row.get("capabilities").and_then(|c| c.get("tools"))];
     let has = lists.into_iter().flatten().filter_map(Value::as_array).flatten().any(|tool| {
-        let name = ["type", "name"].iter().find_map(|k| truthy_str(tool.get(*k))).or(Some(tool)).map(|v| clean(Some(v)).to_lowercase()).unwrap_or_default();
+        let name = ["type", "name"].iter().find_map(|k| truthy(tool.get(*k))).or(Some(tool)).map(|v| clean(Some(v)).to_lowercase()).unwrap_or_default();
         name == "web_search" || name == "web_search_preview"
     });
     has.then_some(true)
@@ -446,9 +433,8 @@ fn resolve_candidate(
             return None;
         }
         let provider = normalize_web_search_provider_id(&main.provider);
-        let canonical_provider = canonical_route_provider(&provider);
         let model_parameters = if main.model_parameters.is_object() { main.model_parameters.clone() } else { Value::Object(Map::new()) };
-        let host_meta = (effort_facts.model_meta)(&canonical_provider, &main.model);
+        let host_meta = (effort_facts.model_meta)(&provider, &main.model);
         let effort_meta = main
             .catalog_row
             .as_ref()
@@ -458,19 +444,7 @@ fn resolve_candidate(
             .or_else(|| main.catalog_row.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
             .or_else(|| host_meta.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
             .or(catalog.as_ref());
-        let provider_effort = (effort_facts.provider_effort)(&canonical_provider);
-        let rejected = (effort_facts.effort_rejection)(&canonical_provider, &main.model);
-        let effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
-            provider: &canonical_provider,
-            model: &main.model,
-            route_effort: main.effort.as_deref(),
-            provider_effort: provider_effort.as_deref(),
-            model_meta: effort_meta,
-            rejected: rejected.as_ref(),
-            fast: main.fast,
-            model_parameters: Some(&model_parameters),
-            ..crate::effort::EffortResolveInput::default()
-        });
+        let effort = candidate_effort(effort_facts, &provider, &main.model, main.effort.as_deref(), effort_meta, main.fast, &model_parameters);
         return Some(SearchCandidate {
             key: format!("default\n{}\n{}", main.provider, main.model),
             provider,
@@ -487,32 +461,19 @@ fn resolve_candidate(
     if !is_web_search_capable_provider(&provider) {
         return None;
     }
-    let canonical_provider = canonical_route_provider(&provider);
     let model = route.get("model").map(|m| clean(Some(m))).unwrap_or_default();
     let fast = route.get("fast") == Some(&Value::Bool(true));
     let model_parameters = route.get("modelParameters").filter(|p| p.is_object()).cloned().unwrap_or_else(|| Value::Object(Map::new()));
-    let host_meta = (effort_facts.model_meta)(&canonical_provider, &model);
-    let catalog = catalog_row_for(&canonical_provider, &model);
+    let host_meta = (effort_facts.model_meta)(&provider, &model);
+    let catalog = catalog_row_for(&provider, &model);
     let effort_meta = host_meta
         .as_ref()
         .filter(|row| crate::effort::meta_declares_effort_fields(row))
         .or_else(|| catalog.as_ref().filter(|row| crate::effort::meta_declares_effort_fields(row)))
         .or_else(|| host_meta.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
         .or(catalog.as_ref());
-    let provider_effort = (effort_facts.provider_effort)(&canonical_provider);
-    let rejected = (effort_facts.effort_rejection)(&canonical_provider, &model);
     let route_effort = Some(clean(route.get("effort"))).filter(|e| !e.is_empty());
-    let effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
-        provider: &canonical_provider,
-        model: &model,
-        route_effort: route_effort.as_deref(),
-        provider_effort: provider_effort.as_deref(),
-        model_meta: effort_meta,
-        rejected: rejected.as_ref(),
-        fast,
-        model_parameters: Some(&model_parameters),
-        ..crate::effort::EffortResolveInput::default()
-    });
+    let effort = candidate_effort(effort_facts, &provider, &model, route_effort.as_deref(), effort_meta, fast, &model_parameters);
     Some(SearchCandidate {
         key: format!("{provider}\n{model}"),
         provider,
@@ -523,6 +484,31 @@ fn resolve_candidate(
         model_parameters,
         tool_type,
         account: None,
+    })
+}
+
+/// A candidate's effort through the core resolver, with the provider's own effort and the model's past rejection.
+fn candidate_effort(
+    effort_facts: &WebSearchEffortFacts<'_>,
+    provider: &str,
+    model: &str,
+    route_effort: Option<&str>,
+    model_meta: Option<&Value>,
+    fast: bool,
+    model_parameters: &Value,
+) -> Option<String> {
+    let provider_effort = (effort_facts.provider_effort)(provider);
+    let rejected = (effort_facts.effort_rejection)(provider, model);
+    crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+        provider,
+        model,
+        route_effort,
+        provider_effort: provider_effort.as_deref(),
+        model_meta,
+        rejected: rejected.as_ref(),
+        fast,
+        model_parameters: Some(model_parameters),
+        ..crate::effort::EffortResolveInput::default()
     })
 }
 
@@ -551,15 +537,14 @@ fn has_model_segment(lower: &str, segment: &str) -> bool {
 
 fn prefixed_version(lower: &str, prefix: &str) -> Vec<u64> {
     let Some(rest) = lower.strip_prefix(prefix) else { return Vec::new() };
-    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
-    let d1 = digits(rest);
+    let d1 = leading_digits(rest);
     if d1 == 0 {
         return Vec::new();
     }
     let mut out = vec![rest[..d1].parse().unwrap_or(0)];
     let after = &rest[d1..];
     if let Some(frac) = after.strip_prefix('.').or_else(|| after.strip_prefix('-')) {
-        let d2 = digits(frac);
+        let d2 = leading_digits(frac);
         if d2 > 0 {
             out.push(frac[..d2].parse().unwrap_or(0));
         }
@@ -681,7 +666,7 @@ pub fn no_candidate_message_with_reason(web_search_route: &Value, main: Option<&
         }
         return format!("default web search route requires the current main model to support native web search ({provider}/{model})");
     }
-    let field = |key: &str| truthy_str(web_search_route.get(key)).map(|v| clean(Some(v))).unwrap_or_else(|| "unknown".into());
+    let field = |key: &str| truthy(web_search_route.get(key)).map(|v| clean(Some(v))).unwrap_or_else(|| "unknown".into());
     format!("web search route \"{}/{}\" cannot run native web search; open /websearch to choose another provider/model", field("provider"), field("model"))
 }
 
@@ -707,16 +692,15 @@ pub fn capacity_fallback(error: &ProviderError, aborted: bool, pool_quota_refusa
 /// `gptVersion`: `[major, minor]` of `gpt-N[.M]`, or `None`.
 pub fn gpt_version(id: &str) -> Option<(u64, u64)> {
     let rest = id.strip_prefix("gpt-")?;
-    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
-    let d1 = digits(rest);
+    let d1 = leading_digits(rest);
     if d1 == 0 {
         return None;
     }
     let boundary = |s: &str| s.is_empty() || s.starts_with('-');
     let after = &rest[d1..];
     let (minor, tail_ok) = match after.strip_prefix('.') {
-        Some(frac) if digits(frac) > 0 => {
-            let d2 = digits(frac);
+        Some(frac) if leading_digits(frac) > 0 => {
+            let d2 = leading_digits(frac);
             (Some(&frac[..d2]), boundary(&frac[d2..]))
         }
         _ => (None, boundary(after)),
@@ -738,14 +722,13 @@ fn claude_version(id: &str) -> Vec<u64> {
     };
     let word = rest.chars().take_while(char::is_ascii_alphabetic).count();
     let Some(after) = (word > 0).then(|| rest[word..].strip_prefix('-')).flatten() else { return Vec::new() };
-    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
-    let major = digits(after);
+    let major = leading_digits(after);
     if major == 0 {
         return Vec::new();
     }
     let mut out = vec![after[..major].parse().unwrap_or(0)];
     if let Some(minor_text) = after[major..].strip_prefix('-') {
-        let minor = digits(minor_text);
+        let minor = leading_digits(minor_text);
         if minor > 0 {
             out.push(minor_text[..minor].parse().unwrap_or(0));
         }
@@ -754,14 +737,7 @@ fn claude_version(id: &str) -> Vec<u64> {
 }
 
 fn compare_anthropic_version(a: &str, b: &str) -> std::cmp::Ordering {
-    let (na, nb) = (claude_version(a), claude_version(b));
-    for i in 0..na.len().max(nb.len()) {
-        let (x, y) = (na.get(i).copied().unwrap_or(0), nb.get(i).copied().unwrap_or(0));
-        if x != y {
-            return x.cmp(&y);
-        }
-    }
-    mixdog_js::locale_compare(a, b)
+    compare_version_vec(&claude_version(a), &claude_version(b)).then_with(|| mixdog_js::locale_compare(a, b))
 }
 
 fn compare_gpt_version(a: &str, b: &str) -> std::cmp::Ordering {

@@ -108,55 +108,7 @@ impl SessionActor {
                 Ok(None) => Ok(Value::Bool(false)),
                 Err(error) => Err(error),
             },
-            "thread/askSide" => {
-                if self.pending_undo_blocking() {
-                    return Err((
-                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                        tx,
-                    ));
-                }
-                let params: mixdog_app_protocol::v2::params::ThreadAskSideParams = match parse(&req.params, "ThreadAskSideParams") {
-                    Ok(params) => params,
-                    Err(error) => return Err((error, tx)),
-                };
-                let background = params.background == Some(true);
-                let generation = self.side_asks.generation;
-                if background {
-                    // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
-                    // moved on from the conversation the guess is of, and a failed or interrupted turn skips suggestions.
-                    if self.side_asks.user > 0 || self.turn_busy() || self.side_asks.last_turn_completed == Some(false) {
-                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
-                        return Ok(());
-                    }
-                    // One runs per session for the current turn generation, and every surface that asked meanwhile gets its answer.
-                    if let Some((in_flight_gen, waiting)) = &mut self.side_asks.background
-                        && *in_flight_gen == generation
-                    {
-                        waiting.push((req.op.clone(), tx));
-                        return Ok(());
-                    }
-                    if let Some(value) = self.side_asks.answered.clone() {
-                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value });
-                        return Ok(());
-                    }
-                    self.side_asks.background = Some((generation, Vec::new()));
-                } else {
-                    self.side_asks.user += 1;
-                }
-                let (side, thread, jobs, op) = (self.deps.side.clone(), self.id.clone(), self.jobs_tx.clone(), req.op.clone());
-                // A cold transcript is compacted before the question only while nothing else runs on the session.
-                let idle = !self.turn_busy() && !self.compacting();
-                tokio::spawn(async move {
-                    let answer = if background {
-                        super::super::turn_ops::ask_in_background(side.as_ref(), &thread, &params.question).await
-                    } else {
-                        super::super::turn_ops::ask_side_question(side.as_ref(), &thread, &params.question, idle).await
-                    };
-                    let result = answer.map(|text| json!({ "text": text }));
-                    let _ = jobs.send(JobDone::SideAnswered { background, generation, op, tx, result });
-                });
-                return Ok(());
-            }
+            "thread/askSide" => return self.ask_side(req, tx),
             // `cancelSide(sessionId)`: the question of the named session, else this one.
             "thread/cancelSide" => {
                 let params: mixdog_app_protocol::v2::params::ThreadCancelSideParams = match parse(&req.params, "ThreadCancelSideParams") {
@@ -168,10 +120,7 @@ impl SessionActor {
             }
             "thread/compact/start" => {
                 if self.pending_undo_blocking() {
-                    return Err((
-                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                        tx,
-                    ));
+                    return Err((undo_pending(), tx));
                 }
                 let params: mixdog_app_protocol::v2::thread::ThreadCompactStartParams = match parse(&req.params, "ThreadCompactStartParams") {
                     Ok(params) => params,
@@ -193,20 +142,14 @@ impl SessionActor {
             // The session tool's `compact` (`pendingCompactSessionIds`): runs once the turn settles.
             "thread/compact/schedule" => {
                 if self.pending_undo_blocking() {
-                    return Err((
-                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                        tx,
-                    ));
+                    return Err((undo_pending(), tx));
                 }
                 self.compact_scheduled = true;
                 Ok(json!({}))
             }
             "turn/retryFailed" => {
                 if self.pending_undo_blocking() {
-                    return Err((
-                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                        tx,
-                    ));
+                    return Err((undo_pending(), tx));
                 }
                 let params: mixdog_app_protocol::v2::thread::TurnRetryFailedParams = match parse(&req.params, "TurnRetryFailedParams") {
                     Ok(params) => params,
@@ -226,10 +169,7 @@ impl SessionActor {
             }
             "thread/clearSessionChangeHistory" => {
                 if self.pending_undo_blocking() {
-                    return Err((
-                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                        tx,
-                    ));
+                    return Err((undo_pending(), tx));
                 }
                 self.clear_change_history(req.op.clone(), tx);
                 return Ok(());
@@ -248,6 +188,56 @@ impl SessionActor {
                 Err((error, tx))
             }
         }
+    }
+
+    /// `thread/askSide`: a question of the user's runs on the session's side run; one a client asked on its own (`background`)
+    /// is a guess, answered empty while anything else holds the session, and shared by every surface that asks for the
+    /// same turn generation.
+    fn ask_side(&mut self, req: CoreRequest, tx: Waiter) -> Result<(), (CoreError, Waiter)> {
+        if self.pending_undo_blocking() {
+            return Err((undo_pending(), tx));
+        }
+        let params: mixdog_app_protocol::v2::params::ThreadAskSideParams = match parse(&req.params, "ThreadAskSideParams") {
+            Ok(params) => params,
+            Err(error) => return Err((error, tx)),
+        };
+        let background = params.background == Some(true);
+        let generation = self.side_asks.generation;
+        if background {
+            // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
+            // moved on from the conversation the guess is of, and a failed or interrupted turn skips suggestions.
+            if self.side_asks.user > 0 || self.turn_busy() || self.side_asks.last_turn_completed == Some(false) {
+                self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
+                return Ok(());
+            }
+            // One runs per session for the current turn generation, and every surface that asked meanwhile gets its answer.
+            if let Some((in_flight_gen, waiting)) = &mut self.side_asks.background
+                && *in_flight_gen == generation
+            {
+                waiting.push((req.op.clone(), tx));
+                return Ok(());
+            }
+            if let Some(value) = self.side_asks.answered.clone() {
+                self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value });
+                return Ok(());
+            }
+            self.side_asks.background = Some((generation, Vec::new()));
+        } else {
+            self.side_asks.user += 1;
+        }
+        let (side, thread, jobs, op) = (self.deps.side.clone(), self.id.clone(), self.jobs_tx.clone(), req.op.clone());
+        // A cold transcript is compacted before the question only while nothing else runs on the session.
+        let idle = !self.turn_busy() && !self.compacting();
+        tokio::spawn(async move {
+            let answer = if background {
+                super::super::turn_ops::ask_in_background(side.as_ref(), &thread, &params.question).await
+            } else {
+                super::super::turn_ops::ask_side_question(side.as_ref(), &thread, &params.question, idle).await
+            };
+            let result = answer.map(|text| json!({ "text": text }));
+            let _ = jobs.send(JobDone::SideAnswered { background, generation, op, tx, result });
+        });
+        Ok(())
     }
 
     /// A side question's answer from its job. One the client asked on its own answers every request that waited for
@@ -293,11 +283,7 @@ impl SessionActor {
     /// compaction, told when it changed nothing.
     pub(super) fn compact_start(&mut self, op: Option<OpId>, tx: Waiter, options: Option<Value>, requested: bool) -> Option<u64> {
         if self.pending_undo_blocking() {
-            self.replied(
-                op,
-                tx,
-                Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread.")),
-            );
+            self.replied(op, tx, Err(undo_pending()));
             return None;
         }
         if self.ui_busy() {

@@ -54,9 +54,7 @@ pub struct CacheFile {
     pub lane: MaintenanceIo,
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// Node `approxEntryBytes`: the key's length plus the serialized entry's length.
 fn approx_entry_bytes(key: &str, json: &str) -> i64 {

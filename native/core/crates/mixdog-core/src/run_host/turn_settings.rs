@@ -22,6 +22,10 @@ impl LateTurnSettings {
     pub fn bind(&self, host: Arc<dyn TurnSettings>) -> Result<(), Arc<dyn TurnSettings>> {
         self.0.set(host)
     }
+
+    fn host(&self) -> Result<&Arc<dyn TurnSettings>, String> {
+        self.0.get().ok_or_else(|| "the turn settings are not bound yet".to_owned())
+    }
 }
 
 impl Bound for LateTurnSettings {
@@ -31,32 +35,6 @@ impl Bound for LateTurnSettings {
 
     fn is_bound(&self) -> bool {
         self.0.get().is_some()
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixed;
-
-    #[async_trait]
-    impl TurnSettings for Fixed {
-        async fn reconcile(&self, _: &ThreadId, _: bool) -> Result<Header, String> {
-            Ok(Header::from_iter([("fold".to_owned(), serde_json::Value::Bool(true))]))
-        }
-    }
-
-    /// A turn before the bind fails with a text; after it the host's header is the turn's.
-    #[tokio::test]
-    async fn an_unbound_cell_refuses_the_turn_and_a_bound_one_answers() {
-        let cell = LateTurnSettings::default();
-        let thread = ThreadId::from("t1");
-        assert!(!cell.is_bound());
-        assert!(cell.reconcile(&thread, false).await.is_err());
-        assert!(cell.bind(Arc::new(Fixed)).is_ok());
-        assert!(cell.is_bound());
-        assert_eq!(cell.reconcile(&thread, false).await.unwrap()["fold"], true);
-        assert!(cell.bind(Arc::new(Fixed)).is_err(), "a second bind is refused");
     }
 }
 
@@ -123,27 +101,19 @@ pub trait TurnSettings: Send + Sync + 'static {
         Err("this host has no orchestration instructions".to_owned())
     }
 }
+
 #[async_trait]
 impl TurnSettings for LateTurnSettings {
     async fn reconcile_admitted(&self, thread: &ThreadId, conversation: bool, pick: Option<&serde_json::Value>) -> Result<Header, String> {
-        match self.0.get() {
-            Some(host) => host.reconcile_admitted(thread, conversation, pick).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.reconcile_admitted(thread, conversation, pick).await
     }
 
     async fn reconcile(&self, thread: &ThreadId, conversation: bool) -> Result<Header, String> {
-        match self.0.get() {
-            Some(host) => host.reconcile(thread, conversation).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.reconcile(thread, conversation).await
     }
 
     async fn refresh_mcp(&self, thread: &ThreadId) -> Result<(), String> {
-        match self.0.get() {
-            Some(host) => host.refresh_mcp(thread).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.refresh_mcp(thread).await
     }
 
     async fn await_initial_mcp(&self, thread: &ThreadId) {
@@ -153,37 +123,49 @@ impl TurnSettings for LateTurnSettings {
     }
 
     async fn migrate_exposure(&self, thread: &ThreadId, rows: &[serde_json::Value]) -> Result<Option<Header>, String> {
-        match self.0.get() {
-            Some(host) => host.migrate_exposure(thread, rows).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.migrate_exposure(thread, rows).await
     }
 
     async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Header>, String> {
-        match self.0.get() {
-            Some(host) => host.migrate_exposure_with_pending(thread, pending_tools).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.migrate_exposure_with_pending(thread, pending_tools).await
     }
 
     async fn fold_compacted(&self, thread: &ThreadId) -> Result<Option<Header>, String> {
-        match self.0.get() {
-            Some(host) => host.fold_compacted(thread).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.fold_compacted(thread).await
     }
 
     async fn current_agents(&self, thread: &ThreadId, header: &Header) -> Result<Option<Vec<super::turn_reminders::AgentEntry>>, String> {
-        match self.0.get() {
-            Some(host) => host.current_agents(thread, header).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
-        }
+        self.host()?.current_agents(thread, header).await
     }
 
     async fn orchestration_instructions(&self, mode: &str) -> Result<String, String> {
-        match self.0.get() {
-            Some(host) => host.orchestration_instructions(mode).await,
-            None => Err("the turn settings are not bound yet".to_owned()),
+        self.host()?.orchestration_instructions(mode).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixed;
+
+    #[async_trait]
+    impl TurnSettings for Fixed {
+        async fn reconcile(&self, _: &ThreadId, _: bool) -> Result<Header, String> {
+            Ok(Header::from_iter([("fold".to_owned(), serde_json::Value::Bool(true))]))
         }
+    }
+
+    /// A turn before the bind fails with a text; after it the host's header is the turn's.
+    #[tokio::test]
+    async fn an_unbound_cell_refuses_the_turn_and_a_bound_one_answers() {
+        let cell = LateTurnSettings::default();
+        let thread = ThreadId::from("t1");
+        assert!(!cell.is_bound());
+        assert!(cell.reconcile(&thread, false).await.is_err());
+        assert!(cell.bind(Arc::new(Fixed)).is_ok());
+        assert!(cell.is_bound());
+        assert_eq!(cell.reconcile(&thread, false).await.unwrap()["fold"], true);
+        assert!(cell.bind(Arc::new(Fixed)).is_err(), "a second bind is refused");
     }
 }

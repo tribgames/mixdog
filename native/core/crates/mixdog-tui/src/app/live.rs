@@ -7,7 +7,7 @@
 //! clock at the frame (the Node component read `Date.now()`), and asks the loop to wake it again one animation tick later
 //! ([`AppState::next_deadline`]); the zoom restore is the terminal layer's own state machine, written to the terminal here.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use mixdog_term::KeyFlags;
 use mixdog_term::guard::TerminalRestorer;
@@ -30,10 +30,7 @@ use crate::view::hint::{HintInputs, WelcomeProbes};
 use crate::view::labels::{provider_prompt_fields, settings_prompt_fields};
 use crate::view::spinner::{LiveSpinner, SpinnerContext, spinner_props};
 
-/// The wall clock in milliseconds since the epoch, as `Date.now()` reads it.
-fn epoch_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-}
+use mixdog_rt::time::now_ms_f64 as epoch_ms;
 
 fn number(value: &Value, key: &str) -> f64 {
     value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
@@ -321,11 +318,25 @@ impl AppState {
         self.terminal = Some(terminal);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_zoom_clock(&mut self, clock: std::rc::Rc<std::cell::Cell<Instant>>) {
+        self.zoom_clock = Some(clock);
+    }
+
+    fn zoom_now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = self.zoom_clock.as_ref() {
+            return clock.get();
+        }
+        Instant::now()
+    }
+
     /// `passthroughCtrlWheelZoom`: mouse tracking and alternate scroll go off so the terminal zooms its font on a ctrl+wheel;
     /// they come back [`mixdog_term::modes::MOUSE_RESTORE_DELAY`] later (with retries when a write fails).
     pub(crate) fn zoom_passthrough(&mut self) {
+        let now = self.zoom_now();
         let (Some(terminal), Some(zoom)) = (self.terminal.as_ref(), self.zoom.as_mut()) else { return };
-        let Some(bytes) = zoom.passthrough(Instant::now()) else { return };
+        let Some(bytes) = zoom.passthrough(now) else { return };
         if terminal.write(&bytes).is_err() {
             zoom.cancel();
         }
@@ -333,19 +344,160 @@ impl AppState {
 
     /// The restore of mouse tracking when it is due.
     pub(crate) fn zoom_restore_due(&mut self) {
+        if self.zoom.as_ref().and_then(MouseTrackingRestore::next_due).is_none() {
+            return;
+        }
+        let now = self.zoom_now();
         let (Some(terminal), Some(zoom)) = (self.terminal.as_ref(), self.zoom.as_mut()) else { return };
-        let now = Instant::now();
-        if let Some(bytes) = zoom.poll(now) {
-            if terminal.write(&bytes).is_err() {
-                zoom.write_failed(now);
-            }
+        if let Some(bytes) = zoom.poll(now)
+            && terminal.write(&bytes).is_err()
+        {
+            zoom.write_failed(now);
         }
     }
 
     /// When the restore of mouse tracking is due, in clock milliseconds.
     pub(crate) fn zoom_deadline(&self) -> Option<u64> {
         let due = self.zoom.as_ref()?.next_due()?;
-        let wait = u64::try_from(due.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u64::MAX);
+        let wait = u64::try_from(due.saturating_duration_since(self.zoom_now()).as_millis()).unwrap_or(u64::MAX);
         Some(self.clock.now().saturating_add(wait))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use mixdog_term::guard::Sink;
+    use mixdog_term::modes::{MOUSE_RESTORE_DELAY, ModeEnv, TerminalModes};
+
+    use super::*;
+    use crate::app::AppOptions;
+    use crate::app::clock::Clock;
+    use crate::mouse::MouseHost;
+
+    struct StubStore(Arc<Value>);
+
+    impl AppStore for StubStore {
+        fn call(&mut self, _action: &str, _args: &[Value]) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+
+        fn has_method(&self, _name: &str) -> bool {
+            false
+        }
+
+        fn state(&self) -> Arc<Value> {
+            Arc::clone(&self.0)
+        }
+
+        fn tick(&mut self) -> bool {
+            false
+        }
+
+        fn push_notice(&mut self, _text: &str, _level: &str) {}
+
+        fn submit(&mut self, _prompt: &Value, _options: &Value) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn abort(&mut self, _options: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+
+        fn restore_queued(&mut self, _current_text: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+
+        fn resolve_tool_approval(&mut self, _id: &str, _decision: &Value) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn onboarding_completed(&mut self) -> bool {
+            true
+        }
+
+        fn dispose(&mut self, _reason: &str) -> bool {
+            true
+        }
+    }
+
+    fn zoom_app(clock_ms: u64) -> (AppState, Clock, Arc<Mutex<Vec<u8>>>) {
+        let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink_written = Arc::clone(&written);
+        let sink: Sink = Arc::new(move |bytes| {
+            sink_written.lock().unwrap().extend_from_slice(bytes);
+            Ok(())
+        });
+        let store = StubStore(Arc::new(json!({ "items": [{ "id": "u0", "kind": "user", "text": "hi" }], "cwd": "C:/work" })));
+        let clock = Clock::new(clock_ms);
+        let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: false, onboarding_completed: Some(true) };
+        let mut app = AppState::new(Box::new(store), clock.clone(), options);
+        app.set_terminal(TerminalRestorer::with_sink(TerminalModes::new(ModeEnv::from_vars(|_| None)), sink));
+        (app, clock, written)
+    }
+
+    #[test]
+    fn a_ctrl_wheel_turns_mouse_tracking_off_and_it_comes_back_after_the_delay() {
+        let (mut app, clock, written) = zoom_app(1_000);
+        let now = Rc::new(Cell::new(Instant::now()));
+        app.set_zoom_clock(Rc::clone(&now));
+
+        MouseHost::passthrough_ctrl_wheel_zoom(&mut app);
+        let first = String::from_utf8(written.lock().unwrap().clone()).expect("text");
+        assert_eq!(first, "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1007l", "tracking and alternate scroll go off");
+        let delay = u64::try_from(MOUSE_RESTORE_DELAY.as_millis()).expect("delay");
+        assert_eq!(app.next_deadline(), Some(clock.now() + delay), "the restore is scheduled");
+
+        now.set(now.get() + MOUSE_RESTORE_DELAY - Duration::from_millis(1));
+        app.on_timers();
+        assert_eq!(written.lock().unwrap().len(), first.len(), "nothing is written before the delay");
+
+        now.set(now.get() + Duration::from_millis(1));
+        app.on_timers();
+        let all = String::from_utf8(written.lock().unwrap().clone()).expect("text");
+        assert_eq!(&all[first.len()..], "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l", "tracking comes back, alternate scroll stays off");
+        assert_eq!(app.zoom_deadline(), None);
+    }
+
+    #[test]
+    fn a_stale_clock_sample_does_not_move_the_zoom_restore_deadline() {
+        let (mut app, clock, written) = zoom_app(1_000);
+        let now = Rc::new(Cell::new(Instant::now()));
+        app.set_zoom_clock(Rc::clone(&now));
+        let delay = u64::try_from(MOUSE_RESTORE_DELAY.as_millis()).expect("delay");
+
+        // Earlier events in the drain took 500 ms before the queued Ctrl+wheel, while the sampled app clock stayed at 1_000.
+        now.set(now.get() + Duration::from_millis(500));
+        MouseHost::passthrough_ctrl_wheel_zoom(&mut app);
+        let first_len = written.lock().unwrap().len();
+        assert!(first_len > 0, "passthrough wrote mouse-off bytes");
+
+        // The run loop refreshes the app clock at the end of the drain: the full delay must still remain.
+        clock.set(1_500);
+        assert_eq!(app.zoom_deadline(), Some(1_500 + delay), "stale pre-drain sample must not shorten the restore delay");
+        app.on_timers();
+        assert_eq!(written.lock().unwrap().len(), first_len, "restore must not fire early when clock catches up");
+
+        // Even jumping the app clock well past the delay must not move the deadline or fire early.
+        clock.advance(delay + 1_000);
+        assert_eq!(app.zoom_deadline(), Some(clock.now() + delay), "jumping the sampled clock must not reduce remaining wait");
+        app.on_timers();
+        assert_eq!(written.lock().unwrap().len(), first_len, "restore still waits for monotonic time");
+
+        // Restore fires only once monotonic time reaches passthrough + MOUSE_RESTORE_DELAY.
+        now.set(now.get() + MOUSE_RESTORE_DELAY - Duration::from_millis(1));
+        assert_eq!(app.zoom_deadline(), Some(clock.now() + 1));
+        app.on_timers();
+        assert_eq!(written.lock().unwrap().len(), first_len, "still 1 ms before monotonic due");
+
+        now.set(now.get() + Duration::from_millis(1));
+        app.on_timers();
+        let all = String::from_utf8(written.lock().unwrap().clone()).expect("text");
+        assert_eq!(&all[first_len..], "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l", "tracking comes back at the monotonic deadline");
+        assert_eq!(app.zoom_deadline(), None);
     }
 }

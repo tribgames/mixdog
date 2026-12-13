@@ -189,6 +189,16 @@ pub enum SkillSource {
     Builtin,
 }
 
+impl SkillSource {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Plugin => "plugin",
+            Self::Builtin => "builtin",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SkillRoot {
     pub dir: PathBuf,
@@ -413,7 +423,7 @@ impl SkillGate {
 
     /// Indexes of `skills` by name, in order of each name's first appearance.
     fn groups<S: Borrow<Skill>>(skills: &[S]) -> Vec<Vec<usize>> {
-        let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (index, skill) in skills.iter().enumerate() {
             let slot = *at.entry(entry_key(&skill.borrow().name)).or_insert_with(|| {

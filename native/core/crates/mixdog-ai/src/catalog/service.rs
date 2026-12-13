@@ -446,18 +446,6 @@ impl CatalogService {
         self.catalog.snapshot()
     }
 
-    /// A read of a loaded catalog: the providers whose retry time has passed are listed again, each by the one read that
-    /// claims it, without the read waiting for them. Their retry time is moved to when the answer can be there, and the
-    /// answer reaches the readers as a late one does ([`Self::on_late_answer`]).
-    pub fn ask_overdue(&self) {
-        let claimed = self.catalog.claim_overdue(&self.sources());
-        if claimed.is_empty() {
-            return;
-        }
-        let catalog = self.catalog.clone();
-        drop(mixdog_rt::spawn("catalog.overdue-refresh", mixdog_rt::TaskClass::Work, async move { catalog.refresh_claimed(&claimed).await }));
-    }
-
     /// Replaces the listings a refresh asks while no registry is bound ([`Self::bind_registered`]).
     pub fn set_sources(&self, sources: Vec<ModelSource>) {
         self.sources.store(Arc::new(sources));

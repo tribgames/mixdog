@@ -32,8 +32,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -56,9 +54,7 @@ pub const REFRESH_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 const FETCH_DEADLINE: Duration = Duration::from_secs(10);
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 #[derive(Default)]
 struct State {

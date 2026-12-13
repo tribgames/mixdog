@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 use super::pptx::{Gate, facts_gate_result, gate_staged_deck, geometry_gate_result, plan_gate_result};
 use super::pptx_session::{AuthorError, land_staged_deck, release_existing_session, release_staging_target, staging_target, throw_if_authoring_cancelled};
 use super::{
-    AuthorCall, AuthorHost, flag_is, mark_authored_from_html, opens_with_markup, pick, render_args, replaced_edits_of, requested_path, script_of, script_source,
+    AuthorCall, AuthorHost, HTML_FAILED_NEXT_ACTION, audit_failed, audit_next_action, failed_audit_after_render, flag_is, html_failed_result,
+    mark_authored_from_html, opens_with_markup, pick, render_args, render_images, replaced_edits_of, requested_path, script_of, script_source, session_result,
+    target_exists,
 };
 use crate::session::SessionHandle;
 use crate::session::registry::lock;
@@ -48,21 +50,6 @@ enum Frame {
     Read(Box<Framed>),
 }
 
-fn html_failed_result(target: &str, error: Option<&Value>, elapsed: Option<&Value>) -> Value {
-    let mut result = Map::new();
-    result.insert("ok".into(), json!(false));
-    result.insert("reason".into(), json!("html_failed"));
-    result.insert("output".into(), json!(target));
-    if let Some(error) = error {
-        result.insert("error".into(), error.clone());
-    }
-    if let Some(elapsed) = elapsed {
-        result.insert("elapsedMs".into(), elapsed.clone());
-    }
-    result.insert("nextAction".into(), json!("Fix the HTML the error names and call author again."));
-    Value::Object(result)
-}
-
 /// Designed pages through the deck's frame: measured on the sheet, gated, audited, and read into a receipt. A gate that holds
 /// is the answer to return; otherwise the audit and receipt ride on to the printed PDF.
 #[allow(clippy::too_many_arguments)]
@@ -80,7 +67,7 @@ async fn frame_designed_pages_in<H: AuthorHost>(
     let run = host.run_pptx_html(html, deck, Path::new(target), pictures, call.signal, true).await?;
     throw_if_authoring_cancelled(call.signal, None)?;
     if run.get("ok") != Some(&Value::Bool(true)) {
-        return Ok(Frame::Refused(html_failed_result(target, run.get("error"), run.get("elapsedMs"))));
+        return Ok(Frame::Refused(html_failed_result(target, None, run.get("error"), run.get("elapsedMs"))));
     }
     if run.get("geometry").and_then(Value::as_array).is_some_and(|pages| !pages.is_empty()) {
         return Ok(Frame::Refused(geometry_gate_result(target, &run)));
@@ -247,7 +234,7 @@ fn print_failed_result(target: &str, source_text: Option<&str>, run: &Value) -> 
         json!(if layout.is_some() {
             "Nothing landed: fix each finding in the HTML (its element and measure are named) and call author again."
         } else {
-            "Fix the HTML the error names and call author again."
+            HTML_FAILED_NEXT_ACTION
         }),
     );
     Value::Object(result)
@@ -273,7 +260,7 @@ fn sheet_count_refusal(target: &str, source_text: Option<&str>, framed: Option<&
         json!({ "message": format!("{slides} section.slide pages printed onto {} sheets: a page is taller than the sheet, or the CSS hides or stacks pages in print. Keep every section.slide exactly the sheet's size and displayed.", value_to_string(run.get("pageCount").unwrap_or(&Value::Null))) }),
     );
     answer.insert("elapsedMs".into(), run.get("elapsedMs").cloned().unwrap_or(Value::Null));
-    answer.insert("nextAction".into(), json!("Fix the HTML the error names and call author again."));
+    answer.insert("nextAction".into(), json!(HTML_FAILED_NEXT_ACTION));
     Some(Value::Object(answer))
 }
 
@@ -300,14 +287,7 @@ fn printed_result(
     framed: Option<&Framed>,
     facts: Option<Value>,
 ) -> Map<String, Value> {
-    let mut result = Map::new();
-    {
-        let held_session = lock(session);
-        result.insert("ok".into(), json!(true));
-        result.insert("session".into(), json!(held_session.id));
-        result.insert("mode".into(), json!(held_session.mode.as_str()));
-        result.insert("backend".into(), json!(held_session.backend.as_str()));
-    }
+    let mut result = session_result(&lock(session));
     result.insert("output".into(), json!(target));
     for (key, from) in [("bytes", "bytes"), ("pageCount", "pageCount"), ("printableArea", "area")] {
         if let Some(value) = run.get(from) {
@@ -356,7 +336,7 @@ pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall
     let replaced_edits = replaced_edits_of(held.as_ref());
     // Its own source names its own output: re-authoring from it replaces the file without overwrite:true.
     if target_existed && held.is_none() && !from_source && !flag_is(args, "overwrite", true) {
-        return Err(AuthorError::Failed(format!("author target already exists: {target}; pass overwrite:true to replace it")));
+        return Err(target_exists(&target));
     }
     // The browser prints beside the target: a failed print or a refused layout leaves the file on disk and any session holding
     // it untouched.
@@ -384,14 +364,12 @@ pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall
     let facts = if frame { None } else { facts_warning(host, &target, &brief).await? };
     let mut result = printed_result(&session, &target, &html_source, &run, replaced_edits, framed_read.filter(|_| frame), facts);
     let audit = framed_read.and_then(|read| read.audit.as_ref());
-    let audit_failed = audit.and_then(|audit| audit.get("status")).and_then(Value::as_str) == Some("fail");
-    let audit_next = audit.and_then(|audit| audit.get("nextAction")).map(value_to_string).unwrap_or_default();
     if flag_is(args, "render", false) {
         if let Some(receipt) = framed_read.and_then(|read| read.receipt.as_ref()) {
             result.insert("receipt".into(), host.receipt_for_delivery(&session, receipt));
         }
-        let next = if audit_failed {
-            audit_next
+        let next = if audit_failed(audit) {
+            audit_next_action(audit)
         } else if frame {
             FRAME_UNRENDERED_NEXT_ACTION.to_owned()
         } else {
@@ -412,15 +390,9 @@ pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall
     if let Some(receipt) = rendered.get("receipt").filter(|receipt| mixdog_office_base::values::truthy(receipt)) {
         result.insert("receipt".into(), receipt.clone());
     }
-    result.insert(
-        "_images".into(),
-        match rendered.get("_images") {
-            Some(Value::Array(images)) => Value::Array(images.clone()),
-            _ => json!([]),
-        },
-    );
-    let next = if audit_failed {
-        format!("{audit_next} The rendered pages are attached; the visual read starts once the audit passes.")
+    result.insert("_images".into(), render_images(&rendered));
+    let next = if audit_failed(audit) {
+        failed_audit_after_render(audit)
     } else if frame {
         FRAME_RENDERED_NEXT_ACTION.to_owned()
     } else {
@@ -473,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_failed_frame_names_the_html_and_has_no_logs() {
-        let answer = html_failed_result("/work/a.pdf", Some(&json!({ "message": "bad" })), Some(&json!(7)));
+        let answer = html_failed_result("/work/a.pdf", None, Some(&json!({ "message": "bad" })), Some(&json!(7)));
         assert_eq!(
             answer,
             json!({ "ok": false, "reason": "html_failed", "output": "/work/a.pdf", "error": { "message": "bad" }, "elapsedMs": 7, "nextAction": "Fix the HTML the error names and call author again." })

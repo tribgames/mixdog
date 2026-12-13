@@ -11,6 +11,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 
 use mixdog_fsio::WriteProof;
@@ -23,7 +24,6 @@ use mixdog_office_design::library::{Context, iso_string};
 use mixdog_ooxml::soffice::{ScratchHooks, Soffice};
 use mixdog_rt::CancellationToken;
 use serde_json::{Map, Value};
-use std::sync::LazyLock;
 
 use super::design::{DesignContext, resolve_office_design_context};
 use super::mode::{OfficeHost, select_mode};
@@ -63,6 +63,22 @@ pub struct SessionEnv<'a, P: WriteProof, H: OfficeHost> {
     pub cwd: &'a str,
     /// `args.__signal`.
     pub cancel: Option<&'a CancellationToken>,
+}
+
+impl<P: WriteProof, H: OfficeHost> SessionEnv<'_, P, H> {
+    /// The same environment with a call's own cancellation.
+    pub(crate) fn with_cancel<'e>(&'e self, cancel: Option<&'e CancellationToken>) -> SessionEnv<'e, P, H> {
+        SessionEnv {
+            design: self.design,
+            note: self.note,
+            registry: self.registry,
+            host: self.host,
+            legacy: self.legacy,
+            data_dir: self.data_dir,
+            cwd: self.cwd,
+            cancel,
+        }
+    }
 }
 
 /// A session open and create answered. `reused` is `session.reused === true`: the document already had a session, and this

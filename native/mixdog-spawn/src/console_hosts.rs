@@ -88,31 +88,25 @@ fn list_pids(job: HANDLE) -> Option<Vec<usize>> {
     }
 }
 
+/// `pid` opened and confirmed a member of `job`: `Ok(None)` when it ended between the list and the open, or its pid was
+/// freed and taken by a process outside the job; `Err` when it could not be opened or asked for another reason.
+fn open_member(job: HANDLE, pid: usize) -> Result<Option<Member>, ()> {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid as u32) };
+    if handle.is_null() {
+        return if io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) { Ok(None) } else { Err(()) };
+    }
+    let member = Member(handle);
+    let mut inside = 0;
+    if unsafe { IsProcessInJob(handle, job, &mut inside) } == 0 {
+        return Err(());
+    }
+    Ok((inside != 0).then_some(member))
+}
+
 /// `job`'s processes as one look found them, each opened and confirmed a member; `None` when the job could not be
 /// listed or a listed process could not be opened for a reason other than having ended.
 fn members(job: HANDLE) -> Option<Vec<Member>> {
-    let ids = list_pids(job)?;
-    let mut members = Vec::with_capacity(ids.len());
-    for pid in ids {
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid as u32) };
-        if handle.is_null() {
-            // A pid that names nothing any more ended between the list and the open.
-            if io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-                continue;
-            }
-            return None;
-        }
-        let member = Member(handle);
-        let mut inside = 0;
-        if unsafe { IsProcessInJob(handle, job, &mut inside) } == 0 {
-            return None;
-        }
-        // Otherwise the pid was freed and taken by a process outside the job.
-        if inside != 0 {
-            members.push(member);
-        }
-    }
-    Some(members)
+    list_pids(job)?.into_iter().filter_map(|pid| open_member(job, pid).transpose()).collect::<Result<Vec<_>, ()>>().ok()
 }
 
 /// Best-effort snapshot of openable `job` members captured before `TerminateJobObject` so teardown can wait on their
@@ -126,21 +120,10 @@ pub(crate) fn snapshot_members(job: HANDLE) -> (Vec<Member>, bool) {
     let mut complete = true;
     let mut members = Vec::with_capacity(ids.len());
     for pid in ids {
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid as u32) };
-        if handle.is_null() {
-            if io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32) {
-                complete = false;
-            }
-            continue;
-        }
-        let member = Member(handle);
-        let mut inside = 0;
-        if unsafe { IsProcessInJob(handle, job, &mut inside) } == 0 {
-            complete = false;
-            continue;
-        }
-        if inside != 0 {
-            members.push(member);
+        match open_member(job, pid) {
+            Ok(Some(member)) => members.push(member),
+            Ok(None) => {}
+            Err(()) => complete = false,
         }
     }
     (members, complete)

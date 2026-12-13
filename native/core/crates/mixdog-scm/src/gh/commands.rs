@@ -38,19 +38,7 @@ impl GhCommand {
 }
 
 pub fn api_get(endpoint: String, hostname: &str) -> GhCommand {
-    GhCommand {
-        args: vec!["api".to_owned(), endpoint, "--hostname".to_owned(), hostname.to_owned(), "--method".to_owned(), "GET".to_owned()],
-        input: None,
-        json: true,
-        list: false,
-        collection: None,
-        page: 1,
-        limit: 30,
-        mutation: false,
-        hostname: None,
-        plain: false,
-        large_output: false,
-    }
+    GhCommand::read(vec!["api".to_owned(), endpoint, "--hostname".to_owned(), hostname.to_owned(), "--method".to_owned(), "GET".to_owned()], None)
 }
 
 pub fn job_logs_command(repo: &str, job_id: u64, hostname: &str) -> GhCommand {
@@ -141,33 +129,9 @@ pub fn build(request: &GithubRequest) -> Result<GhCommand, ScmFailure> {
             args.extend(["--input".to_owned(), "-".to_owned()]);
             body.render()
         });
-        GhCommand {
-            args,
-            input,
-            json: true,
-            list: def.list,
-            collection: def.collection,
-            page,
-            limit,
-            mutation: def.write,
-            hostname: None,
-            plain: false,
-            large_output: false,
-        }
+        GhCommand { input, list: def.list, collection: def.collection, page, limit, mutation: def.write, ..GhCommand::read(args, None) }
     };
-    let cli = |args: Vec<String>| GhCommand {
-        args,
-        input: None,
-        json: false,
-        list: false,
-        collection: None,
-        page,
-        limit,
-        mutation: def.write,
-        hostname: Some(hostname.clone()),
-        plain: false,
-        large_output: false,
-    };
+    let cli = |args: Vec<String>| GhCommand { json: false, page, limit, mutation: def.write, ..GhCommand::read(args, Some(hostname.clone())) };
     let state = request.text("state").unwrap_or("open");
     Ok(match action {
         "repo.list" => match request.text("owner") {

@@ -201,10 +201,8 @@ impl ServerProcess {
             return Ok(());
         }
         state.inner.lock().unwrap().expected_exit = true;
-        // `server-process.mjs:52-57`: `kill()` (SIGTERM) and a wait, and when the child is still
-        // there `kill('SIGKILL')` and a second wait, then the failure. On Unix the first stop is
-        // SIGTERM to the group and the second SIGKILL; on Windows the tree kill is forced both
-        // times (a job object has no gentle stop), so only the Unix path differs.
+        // On Unix the first stop is SIGTERM to the group and the second SIGKILL; on Windows the
+        // tree kill is forced both times (a job object has no gentle stop).
         state.process.terminate();
         if self.exits_within_stop_timeout(state).await {
             return Ok(());
@@ -296,16 +294,13 @@ impl ServerProcess {
         let api_key: String = (0..2).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect();
         let args = (spec.args)(port, &api_key);
         let (log_sink, log_cb) = bounded_log();
-        let process = self.launcher.launch(&spec.executable, &args, &spec.cwd, &launch.env, log_cb).await;
-        let (process, spawn_error) = match process {
-            Ok(p) => (Some(p), None),
-            Err(e) => (None, Some(e)),
-        };
-        let Some(process) = process else {
-            let message = spawn_error.unwrap_or_default();
-            self.owner.lock().unwrap().last_error = Some(format!("[local-provider] llama-server exited (spawn error): {message}"));
-            self.signal.notify();
-            return Err(message);
+        let process = match self.launcher.launch(&spec.executable, &args, &spec.cwd, &launch.env, log_cb).await {
+            Ok(process) => process,
+            Err(message) => {
+                self.owner.lock().unwrap().last_error = Some(format!("[local-provider] llama-server exited (spawn error): {message}"));
+                self.signal.notify();
+                return Err(message);
+            }
         };
         let state = Arc::new(ChildState {
             process: process.clone(),
@@ -345,8 +340,6 @@ impl ServerProcess {
                 };
                 self.owner.lock().unwrap().last_error = (!cancel.is_cancelled()).then(|| failure.clone());
                 self.signal.notify();
-                // `server-process.mjs:99`: awaited bare in the catch, so a server that will not die
-                // ends the start with that error instead of the start's own.
                 self.stop_state(&Some(state)).await?;
                 Err(failure)
             }

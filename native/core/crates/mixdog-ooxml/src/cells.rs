@@ -222,6 +222,16 @@ pub struct CachedValue {
     pub text: String,
 }
 
+/// Whether the cell lies in one of the array blocks.
+fn in_array_block(reference: &str, blocks: &[Bounds]) -> Result<bool, String> {
+    for bounds in blocks {
+        if cell_in_bounds(reference, Some(bounds))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `computedCellValues(xml, strings)`: the results a calculated sheet carries, by cell: each formula's, and the rest of an
 /// array block's, whose formula stands in its first cell alone. A shared-string result is carried as text. The cells in
 /// the order the sheet lists them.
@@ -239,17 +249,8 @@ pub fn computed_cell_values(xml: &str, strings: &[String]) -> Result<Vec<(String
     }
     let mut computed: Vec<(String, CachedValue)> = Vec::new();
     for cell in &cells {
-        if !FORMULA_ANY.is_match(cell.body) {
-            let mut inside = false;
-            for bounds in &blocks {
-                if cell_in_bounds(cell.reference, Some(bounds))? {
-                    inside = true;
-                    break;
-                }
-            }
-            if !inside {
-                continue;
-            }
+        if !FORMULA_ANY.is_match(cell.body) && !in_array_block(cell.reference, &blocks)? {
+            continue;
         }
         let Some(value) = VALUE_ELEMENT.captures(cell.body) else { continue };
         let cell_type = group_one(&TYPE_ATTRIBUTE, cell.attributes).unwrap_or_default();
@@ -544,6 +545,81 @@ fn parse_formula_cell_at(formula: &str, pos: usize) -> Option<(String, usize)> {
     Some((format!("{col}{row}"), i))
 }
 
+/// The cell or `first:second` range starting at byte `at`: the reference, whether it is a range, and the byte after it.
+fn reference_at(formula: &str, at: usize) -> Option<(String, bool, usize)> {
+    let (first, next) = parse_formula_cell_at(formula, at)?;
+    if formula.as_bytes().get(next) == Some(&b':')
+        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+    {
+        return Some((format!("{first}:{second}"), true, after));
+    }
+    Some((first, false, next))
+}
+
+/// The byte after the string literal whose opening quote is at byte `at` (a doubled quote is a quote of the text).
+pub(crate) fn skip_formula_string(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'"' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The sheet name quoted from byte `at` (its opening quote; a doubled quote is a quote of the name), whether its closing quote
+/// was found, and the byte after it.
+pub(crate) fn read_quoted_sheet(formula: &str, at: usize) -> (String, bool, usize) {
+    let bytes = formula.as_bytes();
+    let mut i = at + 1;
+    let mut sheet = String::new();
+    while i < bytes.len() {
+        let ch = formula[i..].chars().next().unwrap();
+        if ch == '\'' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'\'' {
+                sheet.push('\'');
+                i += 1;
+                continue;
+            }
+            return (sheet, true, i);
+        }
+        sheet.push(ch);
+        i += ch.len_utf8();
+    }
+    (sheet, false, i)
+}
+
+/// The byte after the error literal (`#REF!`, `#DIV/0!`, `#NAME?`) that starts at byte `at`.
+fn skip_error_literal(formula: &str, at: usize) -> usize {
+    let mut i = at + 1;
+    while let Some(ch) = formula[i..].chars().next() {
+        if !(ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?')) {
+            break;
+        }
+        i += ch.len_utf8();
+        if matches!(ch, '!' | '?') {
+            break;
+        }
+    }
+    i
+}
+
+/// The byte after the identifier that starts at byte `at`.
+fn identifier_end(formula: &str, at: usize) -> usize {
+    let mut end = at;
+    while let Some(c) = formula[end..].chars().next().filter(|c| is_formula_ident_char(*c)) {
+        end += c.len_utf8();
+    }
+    end
+}
+
 /// `formulaReferences(formula, currentSheet)`: the cells and ranges a formula names, each once (the sheet and reference
 /// compared without regard to case), in the order they appear; a reference without a sheet is on `current_sheet`.
 pub fn formula_references(formula: &str, current_sheet: &str) -> Vec<FormulaReference> {
@@ -559,112 +635,41 @@ pub fn formula_references(formula: &str, current_sheet: &str) -> Vec<FormulaRefe
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'"' {
-                            i += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-            }
+            b'"' => i = skip_formula_string(bytes, i),
             b'\'' => {
-                i += 1;
-                let mut sheet = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch == '\'' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'\'' {
-                            sheet.push('\'');
-                            i += 1;
-                            continue;
-                        }
-                        closed = true;
-                        break;
-                    }
-                    sheet.push(ch);
-                    i += ch.len_utf8();
-                }
-                if closed && i < bytes.len() && bytes[i] == b'!' {
+                let (sheet, closed, next) = read_quoted_sheet(formula, i);
+                i = next;
+                if closed && bytes.get(i) == Some(&b'!') {
                     i += 1;
-                    if let Some((first, next)) = parse_formula_cell_at(formula, i) {
-                        if bytes.get(next) == Some(&b':')
-                            && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                        {
-                            push_ref(&sheet, format!("{first}:{second}"), true);
-                            i = after;
-                        } else {
-                            push_ref(&sheet, first, false);
-                            i = next;
-                        }
+                    if let Some((reference, is_range, next)) = reference_at(formula, i) {
+                        push_ref(&sheet, reference, is_range);
+                        i = next;
                     }
                 }
             }
-            b'#' => {
-                // Skip error literals like #REF!, #DIV/0!, #NAME?.
-                i += 1;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?') {
-                        i += ch.len_utf8();
-                        if matches!(ch, '!' | '?') {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-            }
+            b'#' => i = skip_error_literal(formula, i),
             _ => {
                 let ch = formula[i..].chars().next().unwrap();
                 let prev = formula[..i].chars().next_back();
                 let starts_token = !prev.is_some_and(|p| is_formula_ident_char(p) || p == '#');
                 if starts_token && ch != '$' && is_formula_ident_char(ch) {
-                    let mut end = i;
-                    while end < bytes.len() {
-                        let c = formula[end..].chars().next().unwrap();
-                        if !is_formula_ident_char(c) {
-                            break;
-                        }
-                        end += c.len_utf8();
-                    }
+                    let end = identifier_end(formula, i);
                     if bytes.get(end) == Some(&b'!') {
                         let sheet = &formula[i..end];
                         i = end + 1;
-                        if let Some((first, next)) = parse_formula_cell_at(formula, i) {
-                            if bytes.get(next) == Some(&b':')
-                                && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                            {
-                                push_ref(sheet, format!("{first}:{second}"), true);
-                                i = after;
-                            } else {
-                                push_ref(sheet, first, false);
-                                i = next;
-                            }
+                        if let Some((reference, is_range, next)) = reference_at(formula, i) {
+                            push_ref(sheet, reference, is_range);
+                            i = next;
                         }
                         continue;
                     }
                 }
                 if starts_token
                     && (ch == '$' || ch.is_ascii_alphabetic())
-                    && let Some((first, next)) = parse_formula_cell_at(formula, i)
+                    && let Some((reference, is_range, next)) = reference_at(formula, i)
                 {
-                    if bytes.get(next) == Some(&b':')
-                        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                    {
-                        push_ref(current_sheet, format!("{first}:{second}"), true);
-                        i = after;
-                    } else {
-                        push_ref(current_sheet, first, false);
-                        i = next;
-                    }
+                    push_ref(current_sheet, reference, is_range);
+                    i = next;
                     continue;
                 }
                 i += ch.len_utf8();

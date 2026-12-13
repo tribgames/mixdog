@@ -11,8 +11,6 @@ use crate::transport::link::Surface;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::TransportKind;
@@ -232,9 +230,7 @@ async fn mark_reauth_required(file: &CredentialFile, stored: &StoredOAuth, statu
     Ok(())
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+pub use mixdog_rt::time::now_ms_u64 as now_ms;
 
 fn auth_error(message: &str, reauth_required: bool) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
@@ -585,11 +581,6 @@ impl OAuthSession {
 
     pub fn with_token_url(mut self, url: impl Into<String>) -> Self {
         self.parts.token_url = url.into();
-        self
-    }
-
-    pub fn with_cli_version(mut self, version: impl Into<String>) -> Self {
-        self.parts.cli_version = Some(Arc::new(super::ClaudeClientVersion::fixed(&version.into())));
         self
     }
 

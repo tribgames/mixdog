@@ -474,14 +474,7 @@ impl Pipeline {
                 HopOutcome::Redirect { next, status } => {
                     redirects.push(Redirect { url: current.to_string(), status: Some(status), location: next.to_string() });
                     http_hops += 1;
-                    if !session.has_cookies()
-                        && let Some(resolver) = resolver
-                        && let Some(mut resolved) = resolver.resolve(url.as_str(), &next, http_hops).await?
-                    {
-                        if let Some(mut tail) = resolved.redirects.take() {
-                            redirects.append(&mut tail);
-                        }
-                        resolved.redirects = Some(redirects);
+                    if let Some(resolved) = resolve_hop(resolver, &session, url, &next, http_hops, &mut redirects).await? {
                         return Ok(resolved);
                     }
                     current = next;
@@ -507,14 +500,7 @@ impl Pipeline {
                             }
                             meta_hops += 1;
                             redirects.push(Redirect { url: document.url.to_string(), status: None, location: target.to_string() });
-                            if !session.has_cookies()
-                                && let Some(resolver) = resolver
-                                && let Some(mut resolved) = resolver.resolve(url.as_str(), &target, 0).await?
-                            {
-                                if let Some(mut tail) = resolved.redirects.take() {
-                                    redirects.append(&mut tail);
-                                }
-                                resolved.redirects = Some(redirects);
+                            if let Some(resolved) = resolve_hop(resolver, &session, url, &target, 0, &mut redirects).await? {
                                 return Ok(resolved);
                             }
                             current = target;
@@ -542,4 +528,27 @@ impl Pipeline {
             }
         }
     }
+}
+
+/// The page `resolver` answers a cookieless hop to `target` with (from the cache or a fetch already in flight), its own
+/// redirects after `redirects`.
+async fn resolve_hop(
+    resolver: Option<&dyn HopResolver>,
+    session: &Session,
+    from: &Url,
+    target: &Url,
+    hops: usize,
+    redirects: &mut Vec<Redirect>,
+) -> Result<Option<StagePage>, FetchError> {
+    if session.has_cookies() {
+        return Ok(None);
+    }
+    let Some(resolver) = resolver else { return Ok(None) };
+    let Some(mut resolved) = resolver.resolve(from.as_str(), target, hops).await? else { return Ok(None) };
+    let mut chain = std::mem::take(redirects);
+    if let Some(mut tail) = resolved.redirects.take() {
+        chain.append(&mut tail);
+    }
+    resolved.redirects = Some(chain);
+    Ok(Some(resolved))
 }

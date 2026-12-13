@@ -206,8 +206,6 @@ pub fn acting_agent_of(session: Option<&Value>, session_id: &str) -> String {
     if agent.is_empty() { clean_any(session.and_then(|s| s.get("agent"))) } else { agent }
 }
 
-// ---- the stored delegation ------------------------------------------------------------------
-
 fn agent_owned(record: &Header) -> bool {
     clean(record.get("owner")).to_lowercase() == "agent" || clean(record.get("visibility")).to_lowercase() == "agent-only"
 }
@@ -284,24 +282,16 @@ fn backfill_of<'a>(id: &'a str, record: &'a Header, depth: usize, records: &'a d
         if parent.is_empty() || parent == id || depth >= MAX_PATH {
             return None;
         }
-        let parent_record = records.record(&parent).await;
-        let step = step_of(record);
-        match parent_record.as_ref().filter(|r| !parent_of(r).is_empty()) {
-            Some(parent_record) => {
-                let inherited = delegation_of_record(&parent, parent_record, depth + 1, records).await?;
-                extended(&inherited, step)
-            }
-            None => root_from(&parent, parent_record.as_ref(), step),
-        }
+        delegation_under(&parent, step_of(record), depth + 1, records).await
     })
 }
 
-/// `delegationUnder(parent, step)`: the delegation of a session taking `step` under `parent`.
-async fn delegation_under(parent: &str, step: Value, records: &dyn Records) -> Option<Map<String, Value>> {
+/// `delegationUnder(parent, step)`: the delegation of a session taking `step` under `parent`, `parent`'s own read at `depth`.
+async fn delegation_under(parent: &str, step: Value, depth: usize, records: &dyn Records) -> Option<Map<String, Value>> {
     let record = records.record(parent).await;
     match record.as_ref().filter(|r| !parent_of(r).is_empty()) {
         Some(record) => {
-            let inherited = delegation_of_record(parent, record, 0, records).await?;
+            let inherited = delegation_of_record(parent, record, depth, records).await?;
             extended(&inherited, step)
         }
         None => root_from(parent, record.as_ref(), step),
@@ -315,7 +305,7 @@ pub async fn delegation_for_new_session(opts: &Header, id: &str, records: &dyn R
     if parent.is_empty() || parent == clean_str(id) {
         return None;
     }
-    delegation_under(&parent, step_of(opts), records).await.map(Value::Object)
+    delegation_under(&parent, step_of(opts), 0, records).await.map(Value::Object)
 }
 
 /// What `rebindDelegation(sessionId, callerSessionId)` writes to the record, or `None` when
@@ -333,7 +323,7 @@ pub async fn rebind_patch(session: &str, caller: &str, caller_run: Option<Value>
     if !delegated && !truthy(record.get("taskOrigin")) {
         return None;
     }
-    let next = if delegated { delegation_under(&caller, step_of(&record), records).await } else { None };
+    let next = if delegated { delegation_under(&caller, step_of(&record), 0, records).await } else { None };
     let current = run_stamp_of(&id, records).await;
     let same = |a: Option<&Value>, b: Option<&Value>| a.unwrap_or(&Value::Null) == b.unwrap_or(&Value::Null);
     let recorded = valid_delegation(record.get("delegation")).map(Value::Object);
@@ -353,8 +343,6 @@ pub async fn rebind_patch(session: &str, caller: &str, caller_run: Option<Value>
     }
     Some(patch)
 }
-
-// ---- where a sub-agent's approval cards show ---------------------------------------------------
 
 /// `LEAD_NAME` (`human-gate/gate.mjs`): the chain token the desktop translates (`approvalChainLabel`).
 const LEAD_NAME: &str = "Lead";

@@ -61,6 +61,8 @@ use crate::serverdownload::ServerDownloads;
 use crate::textsearch::TextQuery;
 use crate::transfer::Owner;
 use crate::transfer::Transfers;
+use crate::transfer::UPLOAD_MAX_BYTES;
+use crate::transfer::unavailable;
 use crate::watcher::ChangeKind;
 use crate::watcher::ChangeSink;
 use crate::watcher::FolderWatcher;
@@ -485,9 +487,6 @@ type UserMarkdownView = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 fn s<'a>(params: &'a Value, key: &str) -> WsResult<&'a str> {
     params.get(key).and_then(Value::as_str).ok_or_else(|| WsError::invalid(format!("{key} is invalid.")))
 }
-
-/// Largest staged upload (`shared/server-files.ts`).
-use crate::transfer::{UPLOAD_MAX_BYTES, unavailable};
 
 /// A relay call's file as admitted (Node's `remoteFileTarget` answer): the registered project and the entry in it, or the
 /// granted file's own folder and its name.
@@ -1735,10 +1734,6 @@ impl WorkspaceService {
             "lsp/request" => self.handle_lsp_request(req).await,
             _ => Err(WsError::new(Reason::Unsupported, "This method is served by the desktop host.")),
         }
-    }
-
-    fn search_feeds(&self) -> &dyn ScopedFeeds {
-        self.feeds.as_ref()
     }
 
     /// The files of a batch save, each marked where its content held a lone surrogate.

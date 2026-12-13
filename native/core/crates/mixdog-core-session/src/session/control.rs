@@ -531,7 +531,8 @@ pub(crate) struct ControlCell {
     pub stop_latches: Arc<StopLatches>,
     /// A test's hook at a run start's fences: `read` as its input row's facts are sent to be read, `check` once the start passed its Stop check (before the start gate), `gate` once
     /// the gate registered it (before the spawn); and at a takeover's, `takeover`, once it passed its checks (before its abort).
-    /// Called on the actor's own step, so what it does lands exactly there.
+    /// Called on the actor's own step, so what it does lands exactly there. The one exception, `retry`, is called by a retry's
+    /// provenance read off the actor before it answers, while the retry is still starting: holding it there holds that state.
     #[cfg(any(test, feature = "test-support"))]
     pub start_fences: Mutex<Option<StartFence>>,
     /// No open-time recovery is pending and every accepted record is released (durable or failed), after the last step.
@@ -589,6 +590,15 @@ impl Gate {
     fn idle(&self) -> bool {
         self.latched.is_empty() && self.running.is_empty() && self.takeover.is_none()
     }
+
+    fn latches_any(&self, identities: &[String]) -> bool {
+        identities.iter().any(|identity| self.latched.contains(identity))
+    }
+
+    /// The identities run `turn` is registered as running.
+    fn running_mut(&mut self, turn: &TurnId) -> Option<&mut HashSet<String>> {
+        self.running.iter_mut().find(|(running, _, _)| running == turn).map(|(_, identities, _)| identities)
+    }
 }
 
 /// The per-thread synchronisation point between starting work and a Stop from outside the thread's actor (a room Stop's member
@@ -632,7 +642,7 @@ impl StopLatches {
     pub fn begin(&self, thread: &ThreadId, turn: &TurnId, identities: &[String], cancel: &Cancel) -> bool {
         let mut gates = lock(&self.0);
         let gate = gates.entry(thread.as_str().to_owned()).or_default();
-        if identities.iter().any(|identity| gate.latched.contains(identity)) {
+        if gate.latches_any(identities) {
             return false;
         }
         // The message of a takeover starts its turn: the reservation is met by this run.
@@ -698,7 +708,7 @@ impl StopLatches {
     pub fn can_claim(&self, thread: &ThreadId, identities: &[String]) -> bool {
         let gates = lock(&self.0);
         let Some(gate) = gates.get(thread.as_str()) else { return true };
-        !identities.iter().any(|identity| gate.latched.contains(identity))
+        !gate.latches_any(identities)
     }
 
     /// Running `turn` is about to take the entry of `identities` at a boundary: registered with the run, or refused (false) when
@@ -706,10 +716,10 @@ impl StopLatches {
     pub fn claim(&self, thread: &ThreadId, turn: &TurnId, identities: &[String]) -> bool {
         let mut gates = lock(&self.0);
         let Some(gate) = gates.get_mut(thread.as_str()) else { return true };
-        if identities.iter().any(|identity| gate.latched.contains(identity)) {
+        if gate.latches_any(identities) {
             return false;
         }
-        if let Some((_, running, _)) = gate.running.iter_mut().find(|(running, _, _)| running == turn) {
+        if let Some(running) = gate.running_mut(turn) {
             running.extend(identities.iter().cloned());
         }
         true
@@ -722,15 +732,13 @@ impl StopLatches {
         let mut gates = lock(&self.0);
         let surviving: Vec<usize> = match gates.get(thread.as_str()) {
             None => (0..entries.len()).collect(),
-            Some(gate) => entries.iter().enumerate().filter(|(_, ids)| !ids.iter().any(|id| gate.latched.contains(id))).map(|(i, _)| i).collect(),
+            Some(gate) => entries.iter().enumerate().filter(|(_, ids)| !gate.latches_any(ids)).map(|(i, _)| i).collect(),
         };
         if surviving.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let mut added = Vec::new();
-        if let Some(gate) = gates.get_mut(thread.as_str())
-            && let Some((_, running, _)) = gate.running.iter_mut().find(|(running, _, _)| running == turn)
-        {
+        if let Some(running) = gates.get_mut(thread.as_str()).and_then(|gate| gate.running_mut(turn)) {
             for &i in &surviving {
                 for id in &entries[i] {
                     if running.insert(id.clone()) {
@@ -748,9 +756,7 @@ impl StopLatches {
             return;
         }
         let mut gates = lock(&self.0);
-        if let Some(gate) = gates.get_mut(thread.as_str())
-            && let Some((_, running, _)) = gate.running.iter_mut().find(|(running, _, _)| running == turn)
-        {
+        if let Some(running) = gates.get_mut(thread.as_str()).and_then(|gate| gate.running_mut(turn)) {
             for id in identities {
                 running.remove(id);
             }
@@ -1116,11 +1122,15 @@ impl ControlCell {
         Ok(json!({ "accepted": true, "queuedId": queued }))
     }
 
+    /// Whether the actor waits on a decision for the request.
+    fn decidable(&self, decision: &Decision) -> bool {
+        mixdog_core_base::approvals::parse_id(&decision.request).is_some_and(|aid| self.approvals.load().contains(&aid.0))
+    }
+
     /// A server-request response. A request that is not decidable (unknown, resolved or
     /// resolving) is a no-op: its `serverRequest/resolved` reaches every connection anyway.
     pub fn decide(&self, decision: Decision) -> Result<(), CoreError> {
-        let decidable = mixdog_core_base::approvals::parse_id(&decision.request).is_some_and(|aid| self.approvals.load().contains(&aid.0));
-        if !decidable {
+        if !self.decidable(&decision) {
             return Ok(());
         }
         self.send(Ctl::Decide(decision, None))
@@ -1130,8 +1140,7 @@ impl ControlCell {
     /// `result.approved === true` for the one that resolved the request, `session-host-lifecycle.ts:1086-1102`): `true` once the
     /// actor resolved the request with it, `false` when the request is not decidable or another decision took it first.
     pub async fn decide_arbitrated(&self, decision: Decision) -> Result<bool, CoreError> {
-        let decidable = mixdog_core_base::approvals::parse_id(&decision.request).is_some_and(|aid| self.approvals.load().contains(&aid.0));
-        if !decidable {
+        if !self.decidable(&decision) {
             return Ok(false);
         }
         let (arbitrated, outcome) = tokio::sync::oneshot::channel();
@@ -1145,17 +1154,21 @@ impl ControlCell {
     }
 
     pub fn retain_detached_tools(&self, turn: TurnId, tools: mixdog_agent::cancel::InFlightTools) {
-        let mut detached = lock(&self.detached_tools);
-        detached.retain(|(_, existing)| !existing.is_empty());
+        let mut detached = self.live_detached_tools();
         if !tools.is_empty() {
             detached.push((turn, tools));
         }
     }
 
-    pub fn detached_tools_snapshot(&self) -> Vec<(TurnId, mixdog_agent::cancel::InFlightTools)> {
+    /// The detached trackers, those that hold no call any more dropped.
+    fn live_detached_tools(&self) -> std::sync::MutexGuard<'_, Vec<(TurnId, mixdog_agent::cancel::InFlightTools)>> {
         let mut detached = lock(&self.detached_tools);
         detached.retain(|(_, existing)| !existing.is_empty());
-        detached.clone()
+        detached
+    }
+
+    pub fn detached_tools_snapshot(&self) -> Vec<(TurnId, mixdog_agent::cancel::InFlightTools)> {
+        self.live_detached_tools().clone()
     }
 
     pub fn in_flight_tools_for_turn(&self, turn: &TurnId) -> Vec<mixdog_agent::cancel::InFlightTools> {
@@ -1165,9 +1178,7 @@ impl ControlCell {
         {
             out.push(run.cancel.in_flight_tools().clone());
         }
-        let mut detached = lock(&self.detached_tools);
-        detached.retain(|(_, existing)| !existing.is_empty());
-        for (tid, tools) in detached.iter() {
+        for (tid, tools) in self.live_detached_tools().iter() {
             if tid == turn {
                 out.push(tools.clone());
             }
@@ -1182,9 +1193,7 @@ impl ControlCell {
         {
             return true;
         }
-        let mut detached = lock(&self.detached_tools);
-        detached.retain(|(_, existing)| !existing.is_empty());
-        detached.iter().any(|(tid, _)| tid == turn)
+        self.live_detached_tools().iter().any(|(tid, _)| tid == turn)
     }
 
     pub fn all_in_flight_tools(&self) -> Vec<(TurnId, mixdog_agent::cancel::InFlightTools)> {

@@ -48,6 +48,7 @@ pub struct DecodedStream {
     fault_prefix: Option<&'static str>,
     billed: Option<Billed>,
     attempt: Option<Driven>,
+    stateful_request: bool,
 }
 
 /// The driver's attempt a stream answers: each body chunk marks transport on the send, the decoded payload and output move
@@ -65,7 +66,12 @@ struct Billed {
 
 impl DecodedStream {
     pub fn new(body: Box<dyn BodyStream>, decoder: Box<dyn WireDecoder>) -> Self {
-        Self { body, decoder, queue: VecDeque::new(), ended: false, fault_code: None, fault_prefix: None, billed: None, attempt: None }
+        Self { body, decoder, queue: VecDeque::new(), ended: false, fault_code: None, fault_prefix: None, billed: None, attempt: None, stateful_request: false }
+    }
+
+    pub(crate) fn with_stateful_request(mut self, stateful: bool) -> Self {
+        self.stateful_request = stateful;
+        self
     }
 
     /// The stream of a driven attempt ([`crate::transport::model_driver::ModelDriver::send`]) of the send `identity`.
@@ -111,6 +117,13 @@ impl DecodedStream {
 
     fn fail(&mut self, mut err: ProviderError) {
         self.ended = true;
+        err.unsafe_to_retry |= err.exposure.tool_dispatched;
+        // A response that began and never reached a terminal record may have been appended to the provider's state: a
+        // cut, a stall and an unreadable tail all leave that unknown, whereas a terminal record is the provider's own word.
+        if self.stateful_request && self.decoder.response_began() && !self.decoder.terminal_seen() {
+            err.unsafe_to_retry = true;
+            err.should_retry = Some(false);
+        }
         if err.partial_usage.is_none()
             && let Some(billed) = self.billed.as_ref()
             && let Some(usage) = billed.last_usage.as_ref()
@@ -200,6 +213,7 @@ impl ModelStream for DecodedStream {
                     let mut err = ProviderError::transport(fault, DeliveryState::Accepted);
                     err.exposure = self.decoder.exposure();
                     err.connection = self.body.connection();
+                    err.h2_end = self.body.h2_end().map(Box::new);
                     err.code = self.fault_code.map(str::to_owned);
                     // Node reads these bodies through `fetch`: a socket failure mid-body is undici's `TypeError: terminated`.
                     err.message = format!("{}{}", self.fault_prefix.unwrap_or_default(), crate::transport::link::TERMINATED);

@@ -295,15 +295,7 @@ fn fast_from_payload(payload: &Map<String, Value>) -> Option<bool> {
     }
 }
 
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as is_truthy;
 
 fn first_clean(values: &[Option<&Value>]) -> String {
     values.iter().map(|value| clean(*value)).find(|text| !text.is_empty()).unwrap_or_default()

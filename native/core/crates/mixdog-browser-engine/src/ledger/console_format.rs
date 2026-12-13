@@ -10,16 +10,7 @@ use serde_json::Value;
 /// Properties of an object preview that a line lists before it says `, …`.
 const MAX_PREVIEW_PROPERTIES: usize = 12;
 
-/// JavaScript truthiness of an optional JSON field (`undefined`, `null`, `false`, `0` and `""` are falsy).
-pub(super) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy_opt as truthy;
 
 /// A number as `String(number)` prints it.
 pub(super) fn js_number_string(number: f64) -> String {

@@ -48,10 +48,7 @@ pub(crate) fn text_or(value: Option<&Value>, fallback: &str) -> String {
     }
 }
 
-/// `Boolean(value)`.
-pub(crate) fn is_truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(truthy)
-}
+pub(crate) use mixdog_js::truthy_opt as is_truthy;
 
 /// `value === true`.
 pub(crate) fn is_true(value: Option<&Value>) -> bool {

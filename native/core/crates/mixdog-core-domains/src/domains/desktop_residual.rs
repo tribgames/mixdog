@@ -388,9 +388,7 @@ pub async fn named_attachment(host: &dyn AttachmentHost, session_id: &str, id: &
     host.session_history(session_id).await.and_then(find)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 /// The attachment of `session_id` with this id and its verified bytes. `not-linked` for an id the session's conversation does
 /// not name (another session's, a guessed hash), `not-found` when the store no longer has it, `changed` for bytes that do not

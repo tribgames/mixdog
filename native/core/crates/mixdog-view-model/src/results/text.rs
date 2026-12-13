@@ -50,7 +50,7 @@ fn first_truthy_text(values: &[Option<&Value>], fallback: &str) -> String {
     values.iter().find(|value| truthy(**value)).map_or_else(|| fallback.to_owned(), |value| text_or_empty(*value))
 }
 
-/// `toolResultText`: any tool-result content shape as the text a card shows.
+/// Any tool-result content shape as the text a card shows.
 pub fn tool_result_text(content: &Value) -> String {
     match content {
         Value::Null => return String::new(),
@@ -185,7 +185,7 @@ fn tool_result_part_text(part: &Value, depth: usize) -> String {
     compact_object_fallback(part)
 }
 
-/// `toolAggregateDetailFallback`: the aggregate's detail, else the first line of its raw result cut to the detail width.
+/// The aggregate's detail, else the first line of its raw result cut to the detail width.
 pub fn tool_aggregate_detail_fallback(detail_text: &str, raw_result: &str) -> String {
     if !js_trim(detail_text).is_empty() {
         return detail_text.to_owned();
@@ -204,7 +204,7 @@ pub fn tool_aggregate_detail_fallback(detail_text: &str, raw_result: &str) -> St
     line.to_owned()
 }
 
-/// `toolGroupedDisplayFallback`: the result, else the display text, else the raw text.
+/// The result, else the display text, else the raw text.
 pub fn tool_grouped_display_fallback(result_text: &str, text: &str, raw_text: &str) -> String {
     if !js_trim(result_text).is_empty() {
         return result_text.to_owned();

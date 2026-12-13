@@ -23,7 +23,9 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs::DirEntry;
 use std::fs::File;
+use std::fs::FileType;
 use std::io;
 use std::io::Read;
 use std::path::Path;
@@ -42,12 +44,12 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 
+use crate::blobs::blob_root;
 use crate::blobs::hex;
 use crate::fsio::IoError;
 use crate::fsio::IoOp;
 use crate::fsio::err;
 use crate::log_rewrite::REWRITE_DIR;
-use crate::schema::blob::BLOB_DIR;
 use crate::schema::bounded::Digest;
 use crate::schema::checkpoint::CheckpointState;
 use crate::schema::frame::LOG_FILE_PREFIX;
@@ -67,9 +69,6 @@ const SCAN_CHUNK: usize = 64 * 1024;
 const DIGEST_TOKEN_LEN: usize = 7 + 64; // "sha256:" + 64 lowercase hex
 const SCAN_CARRY: usize = DIGEST_TOKEN_LEN - 1;
 const MAX_WALK_DEPTH: usize = 32;
-
-// ---------------------------------------------------------------------------------------
-// Process-wide collection epoch & per-digest serialisation
 
 #[derive(Default)]
 struct Stripe {
@@ -255,9 +254,6 @@ impl Drop for ActiveCollection {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Public API
-
 /// Reason a blob collection pass did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobReapSkip {
@@ -364,11 +360,8 @@ fn collect_blobs_inner(data: &Path, ownership: &dyn Ownership, cancel: &Cancella
     if !layout_unchanged(layout_before) {
         return Ok(BlobReapReport::skipped(BlobReapSkip::ConcurrentMutation));
     }
-    if ownership.revalidate().is_err() {
-        return Ok(BlobReapReport::skipped(BlobReapSkip::OwnershipLost));
-    }
-    if cancel.is_cancelled() {
-        return Ok(BlobReapReport::skipped(BlobReapSkip::Cancelled));
+    if let Some(skip) = interrupted(ownership, cancel) {
+        return Ok(BlobReapReport::skipped(skip));
     }
 
     hooks.after_scan();
@@ -377,9 +370,6 @@ fn collect_blobs_inner(data: &Path, ownership: &dyn Ownership, cancel: &Cancella
     sweep_blobs(data, collection.epoch, &marks.live, ownership, cancel, hooks, &mut report)?;
     Ok(report)
 }
-
-// ---------------------------------------------------------------------------------------
-// Gates & root scanning
 
 fn migration_incomplete(data: &Path) -> Result<bool, IoError> {
     let manifest = data.join(MANIFEST_PATH);
@@ -414,23 +404,18 @@ struct Marks {
 /// Any symlink, junction, or non-regular entry encountered inside a scanned root aborts the pass with `Err`
 /// so no unreachable subtree can cause live blobs to look unreferenced.
 fn scan_all_roots(data: &Path, cancel: &CancellationToken, marks: &mut Marks, hooks: &mut dyn Hooks) -> Result<Option<BlobReapSkip>, IoError> {
-    // 1. Stored sessions (`<D>/sessions/<id>/log.*`).
     if let Some(skip) = scan_sessions_root(&data.join("sessions"), cancel, marks, hooks)? {
         return Ok(Some(skip));
     }
-    // 2. Mid-rewrite folders (`<D>/sessions-rewrite/<id>/{intent, old/, new/, building/}`).
     if let Some(skip) = scan_tree_optional(&data.join(REWRITE_DIR), FileFilter::LogsAndIntent, cancel, marks, hooks, 0)? {
         return Ok(Some(skip));
     }
-    // 3. Migration stage (`<D>/migration/stage/**`).
     if let Some(skip) = scan_tree_optional(&data.join(STAGE_DIR), FileFilter::LogsOnly, cancel, marks, hooks, 0)? {
         return Ok(Some(skip));
     }
-    // 4. Quarantine (`<D>/quarantine/**`, including damaged log tails and moved logs).
     if let Some(skip) = scan_tree_optional(&data.join(QUARANTINE_DIR), FileFilter::AllRegularFiles, cancel, marks, hooks, 0)? {
         return Ok(Some(skip));
     }
-    // 5. Explicit `sessions-backup*` sibling copies directly under `<D>`.
     // Check the directory name before any metadata call so non-root entries can never fail the pass.
     let entries = std::fs::read_dir(data).map_err(err(IoOp::List, data))?;
     for entry in entries {
@@ -457,6 +442,27 @@ fn unexpected_entry_err(path: &Path, reason: &'static str) -> IoError {
     err(IoOp::Read, path)(io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
+/// The listed entry's own file type (no second stat), `None` for a transient `publish_file` `.tmp-*` file that
+/// vanished between listing and inspection, which cannot fail the pass.
+fn listed_type(entry: &DirEntry, path: &Path, hooks: &mut dyn Hooks) -> Result<Option<FileType>, IoError> {
+    hooks.before_entry_type(path);
+    match entry.file_type() {
+        Ok(ft) => Ok(Some(ft)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && crate::fsio::is_tmp_name(&entry.file_name().to_string_lossy()) => Ok(None),
+        Err(e) => Err(err(IoOp::Read, path)(e)),
+    }
+}
+
+/// Scans the regular file `entry` when `filter` takes its name.
+fn scan_if_matching(entry: &DirEntry, path: &Path, filter: FileFilter, marks: &mut Marks, hooks: &mut dyn Hooks) -> Result<(), IoError> {
+    if filter.matches(&entry.file_name().to_string_lossy()) {
+        mixdog_rt::job_progress();
+        hooks.on_scan_file();
+        scan_file(path, marks)?;
+    }
+    Ok(())
+}
+
 fn scan_sessions_root(root: &Path, cancel: &CancellationToken, marks: &mut Marks, hooks: &mut dyn Hooks) -> Result<Option<BlobReapSkip>, IoError> {
     let root_meta = match std::fs::symlink_metadata(root) {
         Ok(meta) => meta,
@@ -475,48 +481,26 @@ fn scan_sessions_root(root: &Path, cancel: &CancellationToken, marks: &mut Marks
         }
         let entry = entry.map_err(err(IoOp::List, root))?;
         let path = entry.path();
-        hooks.before_entry_type(&path);
-        // Use the directory entry's own file type (no second stat) so a transient `publish_file`
-        // `.tmp-*` file vanishing between listing and inspection cannot fail the pass.
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && crate::fsio::is_tmp_name(&entry.file_name().to_string_lossy()) => continue,
-            Err(e) => return Err(err(IoOp::Read, &path)(e)),
-        };
+        let Some(ft) = listed_type(&entry, &path, hooks)? else { continue };
         if ft.is_symlink() || (!ft.is_dir() && !ft.is_file()) {
             return Err(unexpected_entry_err(&path, "unexpected symlink, junction, or special entry under sessions root"));
         }
-        if ft.is_dir() {
-            let sub = std::fs::read_dir(&path).map_err(err(IoOp::List, &path))?;
-            for item in sub {
-                if cancel.is_cancelled() {
-                    return Ok(Some(BlobReapSkip::Cancelled));
-                }
-                let item = item.map_err(err(IoOp::List, &path))?;
-                let item_path = item.path();
-                hooks.before_entry_type(&item_path);
-                let item_ft = match item.file_type() {
-                    Ok(ft) => ft,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound && crate::fsio::is_tmp_name(&item.file_name().to_string_lossy()) => continue,
-                    Err(e) => return Err(err(IoOp::Read, &item_path)(e)),
-                };
-                if item_ft.is_symlink() || !item_ft.is_file() {
-                    return Err(unexpected_entry_err(&item_path, "unexpected non-file entry inside session folder"));
-                }
-                let name = item.file_name();
-                if is_log_file_name(&name.to_string_lossy()) {
-                    mixdog_rt::job_progress();
-                    hooks.on_scan_file();
-                    scan_file(&item_path, marks)?;
-                }
+        if ft.is_file() {
+            scan_if_matching(&entry, &path, FileFilter::LogsOnly, marks, hooks)?;
+            continue;
+        }
+        let sub = std::fs::read_dir(&path).map_err(err(IoOp::List, &path))?;
+        for item in sub {
+            if cancel.is_cancelled() {
+                return Ok(Some(BlobReapSkip::Cancelled));
             }
-        } else {
-            let name = entry.file_name();
-            if is_log_file_name(&name.to_string_lossy()) {
-                mixdog_rt::job_progress();
-                hooks.on_scan_file();
-                scan_file(&path, marks)?;
+            let item = item.map_err(err(IoOp::List, &path))?;
+            let item_path = item.path();
+            let Some(item_ft) = listed_type(&item, &item_path, hooks)? else { continue };
+            if item_ft.is_symlink() || !item_ft.is_file() {
+                return Err(unexpected_entry_err(&item_path, "unexpected non-file entry inside session folder"));
             }
+            scan_if_matching(&item, &item_path, FileFilter::LogsOnly, marks, hooks)?;
         }
     }
     Ok(None)
@@ -577,26 +561,14 @@ fn scan_tree_dir(
         }
         let entry = entry.map_err(err(IoOp::List, dir))?;
         let path = entry.path();
-        hooks.before_entry_type(&path);
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && crate::fsio::is_tmp_name(&entry.file_name().to_string_lossy()) => continue,
-            Err(e) => return Err(err(IoOp::Read, &path)(e)),
-        };
+        let Some(ft) = listed_type(&entry, &path, hooks)? else { continue };
         if ft.is_symlink() || (!ft.is_dir() && !ft.is_file()) {
             return Err(unexpected_entry_err(&path, "unexpected symlink, junction, or special entry under scanned root"));
         }
-        if ft.is_dir() {
-            if let Some(skip) = scan_tree_dir(&path, filter, cancel, marks, hooks, depth + 1)? {
-                return Ok(Some(skip));
-            }
-        } else {
-            let name = entry.file_name();
-            if filter.matches(&name.to_string_lossy()) {
-                mixdog_rt::job_progress();
-                hooks.on_scan_file();
-                scan_file(&path, marks)?;
-            }
+        if ft.is_file() {
+            scan_if_matching(&entry, &path, filter, marks, hooks)?;
+        } else if let Some(skip) = scan_tree_dir(&path, filter, cancel, marks, hooks, depth + 1)? {
+            return Ok(Some(skip));
         }
     }
     Ok(None)
@@ -667,7 +639,6 @@ fn scan_segment(seg: &[u8], marks: &mut Marks, line_has_checkpoint: &mut bool, l
 /// Scans `seg` for `checkpoint` and `sha256:<64 hex>` starting at offsets `< scan_limit`.
 fn scan_segment_prefix(seg: &[u8], scan_limit: usize, marks: &mut Marks, line_has_checkpoint: &mut bool, line_digests: &mut Vec<Key>) {
     const CHECKPOINT: &[u8] = b"checkpoint";
-    const PREFIX: &[u8] = b"sha256:";
 
     if !*line_has_checkpoint && seg.len() >= CHECKPOINT.len() {
         let max_cp = scan_limit.min(seg.len() - CHECKPOINT.len() + 1);
@@ -679,35 +650,41 @@ fn scan_segment_prefix(seg: &[u8], scan_limit: usize, marks: &mut Marks, line_ha
         }
     }
 
-    if seg.len() < DIGEST_TOKEN_LEN {
-        return;
-    }
-    let max_pos = scan_limit.min(seg.len() - DIGEST_TOKEN_LEN + 1);
-    let mut i = 0usize;
-    while i < max_pos {
-        // Fast skip to next 's'.
-        let Some(rel) = seg[i..max_pos].iter().position(|&b| b == b's') else { break };
-        i += rel;
-        if seg[i..].starts_with(PREFIX)
-            && let Some(key) = parse_hex_32_bytes(&seg[i + PREFIX.len()..i + DIGEST_TOKEN_LEN])
-        {
-            marks.live.insert(key);
-            if *line_has_checkpoint {
-                marks.checkpoint_candidates.insert(key);
-            } else {
-                line_digests.push(key);
-            }
-            i += DIGEST_TOKEN_LEN;
-            continue;
+    for key in digest_tokens(seg, scan_limit) {
+        marks.live.insert(key);
+        if *line_has_checkpoint {
+            marks.checkpoint_candidates.insert(key);
+        } else {
+            line_digests.push(key);
         }
-        i += 1;
     }
+}
+
+/// The `sha256:<64 lowercase hex>` digests in `seg` that start at offsets `< scan_limit`.
+fn digest_tokens(seg: &[u8], scan_limit: usize) -> impl Iterator<Item = Key> + '_ {
+    const PREFIX: &[u8] = b"sha256:";
+    let max_pos = if seg.len() < DIGEST_TOKEN_LEN { 0 } else { scan_limit.min(seg.len() - DIGEST_TOKEN_LEN + 1) };
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        while i < max_pos {
+            let rel = seg[i..max_pos].iter().position(|&b| b == b's')?;
+            i += rel;
+            if seg[i..].starts_with(PREFIX)
+                && let Some(key) = parse_hex_32_bytes(&seg[i + PREFIX.len()..i + DIGEST_TOKEN_LEN])
+            {
+                i += DIGEST_TOKEN_LEN;
+                return Some(key);
+            }
+            i += 1;
+        }
+        None
+    })
 }
 
 /// Traces `CheckpointState::header_blobs` (and any `sha256:<64 hex>` inside out-of-line checkpoint state blobs)
 /// into `marks.live`.
 fn trace_checkpoint_header_blobs(data: &Path, cancel: &CancellationToken, marks: &mut Marks) -> Result<Option<BlobReapSkip>, IoError> {
-    let blob_root = BLOB_DIR.split('/').fold(data.to_path_buf(), |p, part| p.join(part));
+    let blob_root = blob_root(data);
     let mut visited: HashSet<Key> = marks.checkpoint_candidates.clone();
     let mut queue: Vec<Key> = marks.checkpoint_candidates.iter().copied().collect();
 
@@ -758,28 +735,8 @@ fn trace_checkpoint_header_blobs(data: &Path, cancel: &CancellationToken, marks:
 }
 
 fn scan_raw_digests(bytes: &[u8], out: &mut HashSet<Key>) {
-    const PREFIX: &[u8] = b"sha256:";
-    if bytes.len() < DIGEST_TOKEN_LEN {
-        return;
-    }
-    let max_pos = bytes.len() - DIGEST_TOKEN_LEN + 1;
-    let mut i = 0usize;
-    while i < max_pos {
-        let Some(rel) = bytes[i..max_pos].iter().position(|&b| b == b's') else { break };
-        i += rel;
-        if bytes[i..].starts_with(PREFIX)
-            && let Some(key) = parse_hex_32_bytes(&bytes[i + PREFIX.len()..i + DIGEST_TOKEN_LEN])
-        {
-            out.insert(key);
-            i += DIGEST_TOKEN_LEN;
-            continue;
-        }
-        i += 1;
-    }
+    out.extend(digest_tokens(bytes, bytes.len()));
 }
-
-// ---------------------------------------------------------------------------------------
-// Phase 1 strict JSON slot classifier & sweep
 
 /// Returns `true` iff `bytes` is provably a Phase 1 out-of-line JSON slot blob written by
 /// `encode::encode_record` (`> INLINE_MAX`, compact JSON, strict `deny_unknown_fields` store schema).
@@ -823,7 +780,7 @@ fn sweep_blobs(
     hooks: &mut dyn Hooks,
     report: &mut BlobReapReport,
 ) -> Result<(), IoError> {
-    let blob_root = BLOB_DIR.split('/').fold(data.to_path_buf(), |p, part| p.join(part));
+    let blob_root = blob_root(data);
     let shards = match std::fs::read_dir(&blob_root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -881,10 +838,7 @@ fn sweep_blobs(
                 continue;
             }
             let path = entry.path();
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
             if !meta.file_type().is_file() {
                 continue;
             }
@@ -911,23 +865,13 @@ fn sweep_blobs(
                 continue;
             }
 
-            if ownership.revalidate().is_err() {
-                report.skipped = Some(BlobReapSkip::OwnershipLost);
+            if let Some(skip) = interrupted(ownership, cancel) {
+                report.skipped = Some(skip);
                 return Ok(());
             }
-            if cancel.is_cancelled() {
-                report.skipped = Some(BlobReapSkip::Cancelled);
-                return Ok(());
-            }
-
             hooks.before_delete(&name_str);
-
-            if ownership.revalidate().is_err() {
-                report.skipped = Some(BlobReapSkip::OwnershipLost);
-                return Ok(());
-            }
-            if cancel.is_cancelled() {
-                report.skipped = Some(BlobReapSkip::Cancelled);
+            if let Some(skip) = interrupted(ownership, cancel) {
+                report.skipped = Some(skip);
                 return Ok(());
             }
 
@@ -954,6 +898,14 @@ fn sweep_blobs(
         }
     }
     Ok(())
+}
+
+/// Why a pass must stop now: the daemon lost `<D>`, or cancellation fired.
+fn interrupted(ownership: &dyn Ownership, cancel: &CancellationToken) -> Option<BlobReapSkip> {
+    if ownership.revalidate().is_err() {
+        return Some(BlobReapSkip::OwnershipLost);
+    }
+    cancel.is_cancelled().then_some(BlobReapSkip::Cancelled)
 }
 
 /// Opens `path`, verifies link count == 1 on Windows, peeks the leading byte, and classifies the blob.
@@ -993,9 +945,6 @@ fn windows_link_count(file: &File) -> Option<u64> {
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
     (ok != 0).then_some(u64::from(info.nNumberOfLinks))
 }
-
-// ---------------------------------------------------------------------------------------
-// Hex helpers
 
 fn is_lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)

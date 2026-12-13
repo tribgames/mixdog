@@ -13,7 +13,8 @@ use super::pptx_session::{
     throw_if_authoring_cancelled,
 };
 use super::{
-    AuthorCall, AuthorHost, flag_is, mark_authored_from_html, opens_with_markup, pick, render_args, replaced_edits_of, requested_path, script_of, script_source,
+    AuthorCall, AuthorHost, HTML_FAILED_NEXT_ACTION, audit_failed, audit_next_action, failed_audit_after_render, flag_is, mark_authored_from_html,
+    opens_with_markup, pick, render_args, render_images, replaced_edits_of, requested_path, script_of, script_source, session_result, target_exists, with_mode,
 };
 use crate::session::SessionHandle;
 use crate::session::mode::validate_author_mode;
@@ -196,10 +197,7 @@ fn script_failed_result(target: &str, run: &Value, html: bool) -> Value {
         ("error", run.get("error").cloned().unwrap_or(Value::Null)),
         ("logs", run.get("logs").cloned().unwrap_or(Value::Null)),
         ("elapsedMs", run.get("elapsedMs").cloned().unwrap_or(Value::Null)),
-        (
-            "nextAction",
-            json!(if html { "Fix the HTML the error names and call author again." } else { "Fix the script at the reported line and call author again." }),
-        ),
+        ("nextAction", json!(if html { HTML_FAILED_NEXT_ACTION } else { "Fix the script at the reported line and call author again." })),
     ];
     strip_undefined(result_object(entries), run)
 }
@@ -254,11 +252,7 @@ async fn land_authored_deck<H: AuthorHost>(
 /// The result of a run that landed (`authoredResult`).
 fn authored_result(handle: &SessionHandle, target: &str, run: &Value, landed: &Landed, audit: Option<&Value>) -> Map<String, Value> {
     let session = lock(handle);
-    let mut result = Map::new();
-    result.insert("ok".into(), json!(true));
-    result.insert("session".into(), json!(session.id));
-    result.insert("mode".into(), json!(session.mode.as_str()));
-    result.insert("backend".into(), json!(session.backend.as_str()));
+    let mut result = session_result(&session);
     result.insert("output".into(), json!(target));
     for key in ["bytes", "elapsedMs", "logs", "kit"] {
         if let Some(value) = run.get(key) {
@@ -282,15 +276,6 @@ fn authored_result(handle: &SessionHandle, target: &str, run: &Value, landed: &L
     result
 }
 
-/// The next step the audit gates: its own when it failed, the call's otherwise.
-fn audit_failed(audit: Option<&Value>) -> bool {
-    audit.and_then(|audit| audit.get("status")).and_then(Value::as_str) == Some("fail")
-}
-
-fn audit_next_action(audit: Option<&Value>) -> String {
-    audit.and_then(|audit| audit.get("nextAction")).map(value_to_string).unwrap_or_default()
-}
-
 /// The render of the landed deck onto the result: page images, review token and receipt, with the next step gated on the
 /// inline audit.
 async fn render_authored_deck<H: AuthorHost>(
@@ -303,19 +288,11 @@ async fn render_authored_deck<H: AuthorHost>(
 ) -> Result<(), AuthorError> {
     let rendered = host.render(handle, &render_args(args), Path::new(cwd)).await?;
     result.insert("render".into(), Value::Object(pick(&rendered, &["output", "pageCount", "visualCoverage", "images", "reviewToken", "contactSheet"])));
-    let images = match rendered.get("_images") {
-        Some(Value::Array(images)) => Value::Array(images.clone()),
-        _ => json!([]),
-    };
-    result.insert("_images".into(), images);
+    result.insert("_images".into(), render_images(&rendered));
     if let Some(receipt) = rendered.get("receipt").filter(|receipt| truthy(receipt)) {
         result.insert("receipt".into(), receipt.clone());
     }
-    let next = if audit_failed(audit) {
-        format!("{} The rendered pages are attached; the visual read starts once the audit passes.", audit_next_action(audit))
-    } else {
-        RENDERED_NEXT_ACTION.to_owned()
-    };
+    let next = if audit_failed(audit) { failed_audit_after_render(audit) } else { RENDERED_NEXT_ACTION.to_owned() };
     result.insert("nextAction".into(), Value::String(next));
     Ok(())
 }
@@ -435,7 +412,7 @@ async fn authoring_session_state<H: AuthorHost>(
     let reusable = reusable_authored_session(host, target, mode);
     let existing = host.session_for_document(target);
     if reusable.is_none() && existing.is_none() && !from_source && host.exists(Path::new(target)).await && !flag_is(args, "overwrite", true) {
-        return Err(AuthorError::Failed(format!("author target already exists: {target}; pass overwrite:true to replace it")));
+        return Err(target_exists(target));
     }
     let prior_audit = match (&reusable, &existing) {
         (None, Some(existing)) => lock(existing).caches.inline_audit.clone().filter(truthy),
@@ -495,11 +472,7 @@ async fn stage_and_land<H: AuthorHost>(
     let mut landed = land_authored_deck(host, reusable, staging, target_path, signal).await?;
     throw_if_authoring_cancelled(signal, None)?;
     if landed.session.is_none() {
-        let mut session_args = args.clone();
-        if let Value::Object(fields) = &mut session_args {
-            fields.insert("mode".into(), Value::String(mode.to_owned()));
-        }
-        landed.session = Some(host.create_authored_session(&session_args, target, signal).await?);
+        landed.session = Some(host.create_authored_session(&with_mode(args, mode), target, signal).await?);
     }
     *keep_staging = false;
     Ok(Staged::Landed { run, landed })

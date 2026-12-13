@@ -13,14 +13,13 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use sha2::Digest;
-use sha2::Sha256;
 use std::sync::OnceLock;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::WsError;
 use crate::error::WsResult;
+use crate::grants::key_of;
 use crate::lanes::Lanes;
 use crate::lanes::run_in;
 use crate::nodeerr::AtPath;
@@ -105,7 +104,7 @@ async fn mint(disk: &GrantDisk, state: &mut State, mut rows: Vec<LocalPathEntry>
     let mut tokens: Vec<(PathBuf, String)> = Vec::new();
     for (index, file) in &minted {
         let key = comparable(file);
-        let live = |token: &String| state.grants.iter().any(|(hash, _)| *hash == token_hash(token));
+        let live = |token: &String| state.grants.iter().any(|(hash, _)| *hash == key_of(token));
         let token = tokens
             .iter()
             .find(|(known, _)| *known == key)
@@ -113,7 +112,7 @@ async fn mint(disk: &GrantDisk, state: &mut State, mut rows: Vec<LocalPathEntry>
             .or_else(|| state.tokens.get(&key).filter(|token| live(token)).cloned())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // A described file becomes the most recently used grant.
-        let hash = token_hash(&token);
+        let hash = key_of(&token);
         grants.retain(|(known, _)| *known != hash);
         grants.push((hash, file.clone()));
         rows[*index].access_token = Some(token.clone());
@@ -124,7 +123,7 @@ async fn mint(disk: &GrantDisk, state: &mut State, mut rows: Vec<LocalPathEntry>
     }
     disk.persist(&grants).await?;
     state.tokens.extend(tokens);
-    state.tokens.retain(|_, token| grants.iter().any(|(hash, _)| *hash == token_hash(token)));
+    state.tokens.retain(|_, token| grants.iter().any(|(hash, _)| *hash == key_of(token)));
     state.grants = grants;
     Ok(rows)
 }
@@ -248,11 +247,6 @@ fn path_entry(absolute: &Path, dir: bool, size: u64, projects: &[PathBuf]) -> (L
     (row, true)
 }
 
-/// `selectedFileGrantKey`: the SHA-256 of the token, in hex.
-fn token_hash(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// `parseSelectedFileGrants`: the newest [`MAX_DESKTOP_GRANTS`] rows that name an absolute file. A row with a `tokenHash` is kept
 /// as it is, a legacy `{token, file}` row is converted (`migrated`: the caller writes the file again). A document that is not
 /// JSON, or not a list, holds nothing.
@@ -277,7 +271,7 @@ fn parse_grants(text: &str) -> (Grants, bool) {
                 continue;
             }
             migrated = true;
-            token_hash(legacy)
+            key_of(legacy)
         };
         // `Map.set`: a repeated key keeps its place and takes the later file.
         match grants.iter_mut().find(|(known, _)| *known == key) {
@@ -511,7 +505,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_store_written_by_1_4_5_loads_and_redeems() {
         let f = Fixture::new();
-        let row = |token: &str, file: &Path| format!(r#"{{"tokenHash":"{}","file":{}}}"#, token_hash(token), serde_json::to_string(&text(file)).unwrap());
+        let row = |token: &str, file: &Path| format!(r#"{{"tokenHash":"{}","file":{}}}"#, key_of(token), serde_json::to_string(&text(file)).unwrap());
         f.seed(&format!("[{},{}]", row("t-a", &f.files[0]), row("t-b", &f.files[1])));
         let store = f.store();
         assert!(redeem(&store, "t-a", &f.files[0]).await.is_ok());
@@ -527,7 +521,7 @@ mod tests {
         assert!(redeem(&store, "plain-token", &f.files[0]).await.is_ok());
         let written = std::fs::read_to_string(&f.store_path).unwrap();
         assert!(!written.contains("plain-token"), "{written}");
-        assert_eq!(f.persisted(), vec![(token_hash("plain-token"), f.files[0].clone())]);
+        assert_eq!(f.persisted(), vec![(key_of("plain-token"), f.files[0].clone())]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -575,7 +569,7 @@ mod tests {
         }
         /// The file as 1.4.5 wrote it for these `(token, file)` pairs.
         fn seed_grants(&self, grants: &[(&str, &Path)]) {
-            let rows: Grants = grants.iter().map(|(token, file)| (token_hash(token), file.to_path_buf())).collect();
+            let rows: Grants = grants.iter().map(|(token, file)| (key_of(token), file.to_path_buf())).collect();
             std::fs::write(&self.store_path, serialize_grants(&rows)).unwrap();
         }
         fn persisted(&self) -> Grants {
@@ -595,14 +589,14 @@ mod tests {
     fn the_file_keeps_the_newest_hundred_rows_and_a_repeated_key_keeps_its_place() {
         let dir = std::env::temp_dir();
         let rows: Vec<Value> =
-            (0..120).map(|index| serde_json::json!({ "tokenHash": token_hash(&index.to_string()), "file": text(&dir.join(format!("f{index}"))) })).collect();
+            (0..120).map(|index| serde_json::json!({ "tokenHash": key_of(&index.to_string()), "file": text(&dir.join(format!("f{index}"))) })).collect();
         let (grants, migrated) = parse_grants(&Value::Array(rows).to_string());
         assert!(!migrated);
         assert_eq!(grants.len(), 100);
-        assert_eq!(grants[0].0, token_hash("20"));
-        let doubled = serde_json::json!([{ "tokenHash": token_hash("a"), "file": text(&dir.join("one")) }, { "tokenHash": token_hash("b"), "file": text(&dir.join("two")) }, { "tokenHash": token_hash("a"), "file": text(&dir.join("three")) }]);
+        assert_eq!(grants[0].0, key_of("20"));
+        let doubled = serde_json::json!([{ "tokenHash": key_of("a"), "file": text(&dir.join("one")) }, { "tokenHash": key_of("b"), "file": text(&dir.join("two")) }, { "tokenHash": key_of("a"), "file": text(&dir.join("three")) }]);
         let (grants, _) = parse_grants(&doubled.to_string());
-        assert_eq!(grants, vec![(token_hash("a"), dir.join("three")), (token_hash("b"), dir.join("two"))]);
+        assert_eq!(grants, vec![(key_of("a"), dir.join("three")), (key_of("b"), dir.join("two"))]);
     }
 }
 
@@ -716,7 +710,7 @@ impl DesktopGrantStore {
                                 continue;
                             }
                             let result = disk.load(&mut state).await.map(|()| {
-                                let key = token_hash(&token);
+                                let key = key_of(&token);
                                 state.grants.iter().find(|(hash, _)| *hash == key).map(|(_, file)| file.clone())
                             });
                             let _ = reply.send(result);

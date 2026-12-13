@@ -24,6 +24,7 @@ use crate::worktree::housekeeping::repo_cwd;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::entry_json;
 use crate::worktree::names::managed_root;
+use crate::worktree::now_ms;
 use crate::worktree::registry::WorktreeRecord;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,9 +162,6 @@ mod tests {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
 impl Worktrees {
     pub async fn read_owner_lease(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Option<Lease>, ScmFailure> {
         let path = lease_path(self.data_dir(), record);
@@ -201,8 +199,7 @@ impl Worktrees {
         let mut current =
             self.record(cancel, entry_id).await?.filter(|r| r.state == "ready").ok_or_else(|| errors::missing(Some(entry_id.to_owned()), None, None))?;
         let lease = Lease { owner: owner.clone(), entry_id: entry_id.to_owned(), claimed_at: Some(now_ms()) };
-        if let Some(holder) = current.owner_session_id.clone().filter(|holder| *holder != owner.session_id) {
-            let _ = holder;
+        if current.owner_session_id.as_ref().is_some_and(|holder| *holder != owner.session_id) {
             let reference_added = !current.shared_session_ids.contains(&owner.session_id);
             if reference_added {
                 current.shared_session_ids.push(owner.session_id.clone());
@@ -220,17 +217,7 @@ impl Worktrees {
             let other =
                 self.all_records(cancel).await?.into_iter().find(|r| r.owner_session_id.as_deref() == Some(owner.session_id.as_str()) && r.id != entry_id);
             if let Some(other) = other {
-                return Err(ScmFailure::coded(
-                    errors::WORKTREE_REVISION_CONFLICT,
-                    mixdog_protocol::DomainErrorDetail::WorktreeRevisionConflict {
-                        entry_id: Some(other.id),
-                        remaining: None,
-                        branch: None,
-                        tx_id: None,
-                        expected_revision: None,
-                        revision: None,
-                    },
-                ));
+                return Err(errors::revision_conflict(Some(other.id)));
             }
             current.owner_session_id = Some(owner.session_id.clone());
             self.put_record(cancel, current.clone()).await?;

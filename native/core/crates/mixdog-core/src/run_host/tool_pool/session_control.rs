@@ -256,8 +256,6 @@ pub fn is_unknown_bot(action: &str, target: &str, message: &str) -> bool {
         && [format!("{target} is not available"), format!("{target} is unavailable")].iter().any(|text| message.contains(text.as_str()))
 }
 
-// --- list ----------------------------------------------------------------------------------------
-
 /// `TOP_CURSOR`: the keyset position before every catalog row.
 fn top_cursor() -> String {
     let mut top = Row::new();
@@ -462,8 +460,6 @@ fn fit_list_page(mut sessions: Vec<Value>, raw: &[ListedRow], scan_cursor: Optio
     }
 }
 
-// --- read ----------------------------------------------------------------------------------------
-
 /// `parseToolArgs(args)` (`tool-primitives.mjs`).
 fn tool_args(args: Option<&Value>) -> Value {
     match args {
@@ -660,12 +656,11 @@ pub fn read(session_id: &str, source: &[Value], has_older: bool, target: &Target
     }
 }
 
-// --- the production catalog ----------------------------------------------------------------------
-
 #[derive(Default)]
 pub struct LateListing(std::sync::OnceLock<Arc<dyn SessionListing>>);
 
-const NO_SERVICE: &str = "session: session service is unavailable";
+/// Node's answer without a session service (`getSessionService()` null).
+pub(super) const NO_SERVICE: &str = "session: session service is unavailable";
 
 impl LateListing {
     pub fn bind(&self, listing: Arc<dyn SessionListing>) -> Result<(), &'static str> {

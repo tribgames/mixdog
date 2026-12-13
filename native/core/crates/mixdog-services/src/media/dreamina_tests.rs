@@ -4095,7 +4095,7 @@ async fn price_deduplicates_concurrent_identical_quotes() {
     assert_eq!(inner.steps().iter().filter(|step| *step == "node quote").count(), 1, "only one node quote for identical concurrent prices");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
     struct HangingQuoteCli {
         inner: Arc<FakeCli>,
@@ -4156,7 +4156,7 @@ async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
     assert_eq!(save_failure.code.as_deref(), Some("MEDIA_UPSTREAM_FAILED"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
     struct HeldCanvasCli {
         inner: Arc<FakeCli>,
@@ -4223,7 +4223,7 @@ async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
     assert_eq!(inner.steps().iter().filter(|step| *step == "canvas create").count(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_discard() {
     struct HangingCreateCli {
         inner: Arc<FakeCli>,
@@ -4281,7 +4281,7 @@ async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_d
         .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_canvas_creation_does_not_overwrite_switched_account_canvas() {
     struct SwitchingCanvasCli {
         inner: Arc<FakeCli>,
@@ -5381,7 +5381,7 @@ impl DreaminaCli for SilentInspect {
 
 /// Reading a translation's languages keeps to the price budget, taking its video off the canvas when it is over;
 /// a CLI that cannot translate says so before the video is uploaded.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn translation_languages_keep_to_the_price_budget_and_an_older_cli_uploads_nothing() {
     let (_dir, cli, dreamina) = connected(7).await;
     let source = clip("video", "video/mp4", None);

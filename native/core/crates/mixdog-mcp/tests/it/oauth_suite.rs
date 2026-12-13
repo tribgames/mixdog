@@ -1659,18 +1659,20 @@ async fn a_closed_server_has_ended_the_session_of_the_connection_it_replaced() {
     let port = listener.local_addr().unwrap().port();
     let sessions: Arc<Mutex<(usize, Vec<String>)>> = Arc::default();
     let held = Arc::new(RefreshPause::default());
+    let delete_s1 = Arc::new(RefreshPause::default());
     tokio::spawn({
-        let (sessions, held) = (Arc::clone(&sessions), Arc::clone(&held));
+        let (sessions, held, delete_s1) = (Arc::clone(&sessions), Arc::clone(&held), Arc::clone(&delete_s1));
         async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let (sessions, held) = (Arc::clone(&sessions), Arc::clone(&held));
+                let (sessions, held, delete_s1) = (Arc::clone(&sessions), Arc::clone(&held), Arc::clone(&delete_s1));
                 tokio::spawn(async move {
                     let (method, _, headers, body) = read_request(&mut stream).await;
                     if method == "DELETE" {
                         let session = headers.get("mcp-session-id").cloned().unwrap_or_default();
                         if session == "s1" {
-                            mixdog_rt::time::sleep(std::time::Duration::from_millis(300)).await;
+                            delete_s1.received.notify_one();
+                            delete_s1.release.notified().await;
                         }
                         sessions.lock().unwrap().1.push(session);
                         return respond(&mut stream, "200 OK", &[], "").await;
@@ -1722,7 +1724,15 @@ async fn a_closed_server_has_ended_the_session_of_the_connection_it_replaced() {
     server.reconnect().await.unwrap();
     assert!(sessions.lock().unwrap().1.is_empty(), "the replaced connection is open for its call");
 
-    server.close().await;
+    let closing = {
+        let server = Arc::clone(&server);
+        tokio::spawn(async move { server.close().await })
+    };
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(10), delete_s1.received.notified()).await.expect("close ends the replaced session");
+    tokio::task::yield_now().await;
+    assert!(!closing.is_finished(), "close waits for the replaced session to end");
+    delete_s1.release.notify_one();
+    closing.await.unwrap();
     let mut ended = sessions.lock().unwrap().1.clone();
     ended.sort();
     assert_eq!(ended, ["s1", "s2"], "both sessions were ended before the close returned");

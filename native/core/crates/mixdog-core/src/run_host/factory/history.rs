@@ -2,8 +2,6 @@
 
 use super::*;
 
-// ---- the turn ----------------------------------------------------------------------------------------
-
 /// A message of the turn's context as the turn keeps it: its stored row, which the message shares, or the message itself
 /// when it has none.
 pub(super) enum HistoryRow {
@@ -17,6 +15,14 @@ impl HistoryRow {
         match &message.stored {
             Some(stored) => HistoryRow::Stored(stored.clone()),
             None => HistoryRow::Message(Box::new(message.clone())),
+        }
+    }
+
+    /// A message whose stored row is `row`, kept as that row.
+    pub(super) fn of_row(row: &Value, message: &AgentMessage) -> Self {
+        match row {
+            Value::Object(map) => HistoryRow::Stored(Arc::new(mixdog_agent::message::StoredRow::new(map.clone()))),
+            _ => HistoryRow::Message(Box::new(message.clone())),
         }
     }
 
@@ -150,11 +156,8 @@ impl mixdog_agent::env::StoredHistory for ReloadedHistory {
             if messages.is_empty() && is_stale_system_row(&message) {
                 continue;
             }
-            if let Some(id) = &message.message_id {
-                lock(&self.sink.iids).insert(id.clone(), iid.clone());
-            }
-            self.sink.rows.record_stored(&message);
-            base.push((iid, HistoryRow::held(&message)));
+            let row = self.sink.hold(&iid, &message);
+            base.push((iid, row));
             messages.push(message);
         }
         // The store holds every row the run queued (they landed before the read): the context restarts here.

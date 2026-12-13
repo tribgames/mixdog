@@ -22,6 +22,14 @@ fn joined_waiter(jobs: mpsc::UnboundedSender<JobDone>, req: CoreRequest, tx: Wai
     joined
 }
 
+/// The header keys a request's `unset` names (none when absent or `null`).
+fn unset_keys(params: &Value) -> Result<Vec<String>, CoreError> {
+    match params.get("unset") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| invalid("unset", "a list of header keys")),
+    }
+}
+
 /// When a plan's request is answered.
 #[derive(Clone, Copy)]
 enum Answered {
@@ -264,11 +272,7 @@ impl SessionActor {
         // `turn/takeover` is decided whole in one step, and writes on the control reserve as a Stop does.
         if req.method.as_str() == "turn/takeover" {
             if self.pending_undo_blocking() {
-                return fail(
-                    super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                    tx,
-                    &mut self.ops,
-                );
+                return fail(undo_pending(), tx, &mut self.ops);
             }
             self.take_over(req, tx);
             return Ok(());
@@ -362,11 +366,7 @@ impl SessionActor {
         // `count: 0` and the composer's own text, not an error.
         if req.method.as_str() == "thread/queue/delete" {
             if self.pending_undo_blocking() {
-                return fail(
-                    super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
-                    tx,
-                    &mut self.ops,
-                );
+                return fail(undo_pending(), tx, &mut self.ops);
             }
             if let Some(reply) = self.restore_miss(&req) {
                 self.answer_op(&req, tx, reply);
@@ -471,7 +471,7 @@ impl SessionActor {
         }
     }
 
-    fn fail_op(&mut self, req: &CoreRequest, tx: Waiter, error: CoreError) {
+    pub(super) fn fail_op(&mut self, req: &CoreRequest, tx: Waiter, error: CoreError) {
         if let Some(op) = &req.op {
             self.ops.failed(op, &error);
         }
@@ -545,7 +545,7 @@ impl SessionActor {
 
     pub(super) fn turn_start(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
         if self.pending_undo_blocking() {
-            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+            return Err(undo_pending());
         }
         let mut params: TurnStartParams = parse(&req.params, "TurnStartParams")?;
         mixdog_app_protocol::boundary::validate::normalize::turn_input(&mut params.input);
@@ -759,7 +759,7 @@ impl SessionActor {
 
     fn queue_delete(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
         if self.pending_undo_blocking() {
-            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+            return Err(undo_pending());
         }
         let params: ThreadQueueDeleteParams = parse(&req.params, "ThreadQueueDeleteParams")?;
         // A hand-back without an id takes every queued entry back, as `restoreQueued('', '')` does; a delete
@@ -831,8 +831,6 @@ impl SessionActor {
         }
     }
 
-    /// Today's `rewindToItem`: the target is a user row; it and everything after it leave the
-    /// lineage, and its text goes back to the composer (and out of the Up-arrow list).
     /// The `meta` record that makes the header's `providerState` `state` (`None` deletes the
     /// key), or `None` when it already is.
     pub(super) fn provider_state_change(&self, state: Option<Value>) -> Option<Record> {
@@ -887,10 +885,7 @@ impl SessionActor {
                 precondition: mixdog_core_api::error::Precondition::Revision { expected: "idle".into(), actual: "running".into() },
             });
         }
-        if self.after_compaction.is_some()
-            || (self.run.is_none() && !self.acked.runs.is_empty())
-            || self.outbox.records().any(|record| matches!(record, Record::Item(_) | Record::Amend(_) | Record::Rewind(_) | Record::Compacted(_)))
-        {
+        if self.has_unsaved_history() {
             return Err(history_conflict());
         }
         Ok(HistoryRevision { log_id: self.log_id.clone(), end: self.acked_end, revision: self.acked.history_rev })
@@ -904,9 +899,11 @@ impl SessionActor {
         })
     }
 
+    /// Today's `rewindToItem`: the target is a user row; it and everything after it leave the
+    /// lineage, and its text goes back to the composer (and out of the Up-arrow list).
     pub(super) fn rewind(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
         if self.pending_undo_blocking() {
-            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+            return Err(undo_pending());
         }
         self.clear_settled_pending_undo_force();
         let _: ThreadRewindParams = parse(&req.params, "ThreadRewindParams")?;
@@ -951,7 +948,7 @@ impl SessionActor {
 
     pub(super) fn clear(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
         if self.pending_undo_blocking() {
-            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+            return Err(undo_pending());
         }
         self.clear_settled_pending_undo_force();
         let _: ThreadOpParams = parse(&req.params, "ThreadOpParams")?;
@@ -966,15 +963,14 @@ impl SessionActor {
         // A cleared session starts without provider state (`session-crud.mjs:137`), and with its
         // environment reset (`resetSessionBp3Environment`), in one header change.
         let mut change = self.deps.route_change.environment_reset(&self.projected.header);
-        if self.projected.header.contains_key(PROVIDER_STATE) {
-            change.set.shift_remove(PROVIDER_STATE);
-            if !change.unset.iter().any(|key| key == PROVIDER_STATE) {
-                change.unset.push(PROVIDER_STATE.into());
-            }
-        }
         // An external agent's session still holds the cleared conversation; the cards of work it launched go with it (the
         // copy a clear keeps records them), and so do the user's invocations of skills reserved for them.
-        for key in [crate::session::turn_ops::AGENT_SESSION, crate::session::owner_opens::VISUAL_OPENS_KEY, crate::session::skill_grants::USER_INVOKED_KEY] {
+        for key in [
+            PROVIDER_STATE,
+            crate::session::turn_ops::AGENT_SESSION,
+            crate::session::owner_opens::VISUAL_OPENS_KEY,
+            crate::session::skill_grants::USER_INVOKED_KEY,
+        ] {
             if self.projected.header.contains_key(key) {
                 change.set.shift_remove(key);
                 if !change.unset.iter().any(|unset| unset == key) {
@@ -1082,10 +1078,7 @@ impl SessionActor {
             Some(Value::Object(set)) => set.clone(),
             Some(_) => return Err(invalid("set", "an object of header keys")),
         };
-        let unset: Vec<String> = match req.params.get("unset") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(value) => serde_json::from_value(value.clone()).map_err(|_| invalid("unset", "a list of header keys"))?,
-        };
+        let unset = unset_keys(&req.params)?;
         let value = json!({});
         let record = Record::Meta(MetaRecord { op: self.op_ref(req, Some(&value))?, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
         Ok(Plan { kind: PlanKind::Records(vec![(record, Class::Normal, Display::None, Vec::new())], Vec::new()), value, after: None, prompt: None })
@@ -1217,10 +1210,7 @@ impl SessionActor {
         }
         // And the keys the same save drops (an inheritance's copy-in-progress marks: the heir stops inheriting with the
         // write that gives it the rows).
-        let unset: Vec<String> = match req.params.get("unset") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(value) => serde_json::from_value(value.clone()).map_err(|_| invalid("unset", "a list of header keys"))?,
-        };
+        let unset = unset_keys(&req.params)?;
         let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
         records.push((meta, Class::Normal, Display::None, Vec::new()));
         // The room's activity as it stands with these rows rides the same plan: released behind the last of them, so the

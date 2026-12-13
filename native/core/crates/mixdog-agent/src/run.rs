@@ -1010,6 +1010,7 @@ impl Run {
         self.context_overflow_retry_used = false;
         self.model_notice_injected_this_iteration = false;
         self.iterations += 1;
+        let model = if response.model.is_empty() { self.model.clone() } else { response.model.clone() };
         if let Some(log) = &self.env.failures {
             let sent_at = self.send_started_ms;
             log.provider_send(crate::env::ProviderSend {
@@ -1019,12 +1020,10 @@ impl Run {
                 tool_resume_ms: self.last_tool_batch_ended_ms.map(|ended| sent_at - ended),
                 message_count: self.messages.len(),
             });
-        }
-        if let Some(log) = &self.env.failures {
             log.request_usage(crate::env::RequestUsage {
                 iteration: self.iterations,
                 provider: self.provider.id().to_string(),
-                model: if response.model.is_empty() { self.model.clone() } else { response.model.clone() },
+                model: model.clone(),
                 requested_model: self.model.clone(),
                 source_type: self.config.options.request_kind.clone(),
                 usage: response.usage.clone(),
@@ -1047,7 +1046,7 @@ impl Run {
         self.throw_if_aborted()?;
         let (reasoning_tokens, reasoning_tokens_complete) = reasoning_usage(&response.usage);
         let delta = UsageDelta {
-            model: if response.model.is_empty() { self.model.clone() } else { response.model.clone() },
+            model,
             requested_model: self.model.clone(),
             delta_tool_calls: response.tool_calls.len() as u64,
             request_ms: response.request_ms.unwrap_or_else(|| (self.env.clock.now_ms() - self.request_started_ms).max(0) as u64),

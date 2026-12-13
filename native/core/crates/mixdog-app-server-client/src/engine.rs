@@ -1436,21 +1436,7 @@ mod tests {
     /// A lane's task holds a reference on the shared state, so the reference count shows whether the task is alive.
     #[tokio::test(flavor = "current_thread")]
     async fn an_unsubscribed_feeds_lane_ends_after_its_queued_items() {
-        let options: Json = serde_json::from_str(
-            &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../packages/protocol-client/conformance/options.json")).unwrap(),
-        )
-        .unwrap();
-        let net = Arc::new(MockNetwork::default());
-        let mut opts = ConnectOptions::new(Target { id: "local".into() }, net.clone(), serde_json::from_value(options["clientInfo"].clone()).unwrap());
-        opts.capabilities = serde_json::from_value(options["capabilities"].clone()).unwrap();
-        let connecting = tokio::spawn(connect(opts));
-        let conn = net.accept().await;
-        let init: Json = serde_json::from_str(&conn.next_sent().await).unwrap();
-        let mut result = options["initializeResult"].clone();
-        result["serverInstanceId"] = json!("s1");
-        conn.server_send(&json!({ "id": init["id"], "result": result }));
-        conn.next_sent().await; // initialized
-        let client = Arc::new(connecting.await.unwrap().unwrap());
+        let (client, _net, conn) = ready(None).await;
 
         let resume = {
             let c = client.clone();

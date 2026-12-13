@@ -225,11 +225,11 @@ pub const REPLAY_STORES_SETTLED: &str = "replay/storesSettled";
 /// never registered (the transport's `ConnectionHub::origin_of`). Asked on every request.
 pub type OriginOf = Arc<dyn Fn(ConnectionId) -> Option<Origin> + Send + Sync>;
 
-/// The desktop window a registered connection is the socket of, `None` for any other connection (the transport's
-/// `ConnectionHub::connection_origin(id)` read as a [`WindowScope`]). Asked on every request.
 /// The sink of the connection open/close lines.
 pub type ConnectionLog = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The desktop window a registered connection is the socket of, `None` for any other connection (the transport's
+/// `ConnectionHub::connection_origin(id)` read as a [`WindowScope`]). Asked on every request.
 pub type WindowOf = Arc<dyn Fn(ConnectionId) -> Option<WindowScope> + Send + Sync>;
 
 /// The server: shared by every connection.
@@ -435,6 +435,16 @@ fn empty_result() -> Value {
     json!({})
 }
 
+/// A subscribe's `resumeFrom`, as the attach reads it.
+fn fixed_resume(position: Option<mixdog_app_protocol::v2::feed::FeedPosition>) -> Option<ResumeFrom> {
+    position.map(|position| ResumeFrom { position: FeedPosition { epoch: position.epoch, seq: position.seq }, window: Window::Fixed, positioned: None })
+}
+
+/// The device a client is shown as: its title, else its name.
+fn device_of(client: &v1::ClientInfo) -> String {
+    client.title.clone().unwrap_or_else(|| client.name.clone())
+}
+
 /// The response of a subscribing request: its `result` with subscription `sub` as `decision` attached it.
 fn subscribed_frame(id: &RequestId, mut result: serde_json::Map<String, Value>, sub: &SubscriptionId, decision: &AttachDecision) -> Bytes {
     let subscription = Subscription {
@@ -461,8 +471,6 @@ impl Shared {
     fn reject_core(&self, conn: &Connection, id: &RequestId, error: &CoreError) -> bool {
         !matches!(error, CoreError::ConnectionClosed) && self.reject(conn, id, &error_data(error))
     }
-
-    // ---- requests
 
     fn on_request(self: &Arc<Self>, conn: &Arc<Connection>, request: JsonRpcRequest) -> Inbound {
         let id = request.id.clone();
@@ -783,8 +791,6 @@ impl Shared {
         }
     }
 
-    // ---- initialize (P §4.4)
-
     fn initialize(&self, conn: &Arc<Connection>, id: &RequestId, origin: Origin, params: v1::InitializeParams) -> Inbound {
         let _poll_label = mixdog_rt::poll_label(INITIALIZE);
         if conn.session().is_some() {
@@ -819,7 +825,7 @@ impl Shared {
         let capabilities = params.capabilities.unwrap_or_default();
         let feed_ranges = capabilities.feed_ranges == Some(true);
         let client = params.client_info;
-        let device = client.title.clone().unwrap_or_else(|| client.name.clone());
+        let device = device_of(&client);
         let kind = client.kind;
         let session = Session {
             opt_out_notification_methods: capabilities.opt_out_notification_methods.unwrap_or_default().into_iter().collect(),
@@ -879,8 +885,6 @@ impl Shared {
         Inbound::Continue
     }
 
-    // ---- dispatch
-
     fn dispatch(
         self: &Arc<Self>,
         conn: &Arc<Connection>,
@@ -894,26 +898,15 @@ impl Shared {
                 result: empty_result(),
                 feed: self.core.app_feed(),
                 window: Window::Fixed,
-                resume_from: app.resume_from.map(|position| ResumeFrom {
-                    position: FeedPosition { epoch: position.epoch, seq: position.seq },
-                    window: Window::Fixed,
-                    positioned: None,
-                }),
+                resume_from: fixed_resume(app.resume_from),
             }))),
             ClientRequest::FeedSubscribe { params: sub, .. } => {
                 Dispatch::Ready(match self.core.scoped_feed(&sub.feed_id) {
                     // The feed's scope may end between this lookup and the attach; the attach
                     // then answers `connectionClosed`, as for any subscription racing a close.
-                    Some(feed) => Ok(Reply::Subscribe(Subscribe {
-                        result: empty_result(),
-                        feed,
-                        window: Window::Fixed,
-                        resume_from: sub.resume_from.map(|position| ResumeFrom {
-                            position: FeedPosition { epoch: position.epoch, seq: position.seq },
-                            window: Window::Fixed,
-                            positioned: None,
-                        }),
-                    })),
+                    Some(feed) => {
+                        Ok(Reply::Subscribe(Subscribe { result: empty_result(), feed, window: Window::Fixed, resume_from: fixed_resume(sub.resume_from) }))
+                    }
                     None => Err(CoreError::InvalidParams { path: "feedId".into(), expected: "the id of a live scoped feed".into() }),
                 })
             }
@@ -1108,8 +1101,6 @@ impl Shared {
         self.core.threads().get(thread).ok_or_else(|| CoreError::TurnNotActive { thread_id: thread.clone(), turn_id: Some(turn.clone()) })
     }
 
-    // ---- responses
-
     /// Writes the outcome of a request; whether its answer, a result or an error, entered the connection's outgoing queue.
     /// The slot of the request is already free.
     fn finish(&self, conn: &Connection, id: &RequestId, outcome: Result<Reply, CoreError>) -> bool {
@@ -1200,20 +1191,10 @@ impl Shared {
             return;
         };
         let client = &session.client;
-        let decision = Decision {
-            request,
-            connection: conn.id,
-            device: client.title.clone().unwrap_or_else(|| client.name.clone()),
-            connection_kind: client.kind,
-            origin,
-            result,
-        };
+        let decision = Decision { request, connection: conn.id, device: device_of(client), connection_kind: client.kind, origin, result };
         if let Err(error) = handle.decide(decision) {
             // A relay connection is not told what a refused decision's error carries beyond its kind.
-            let error = match crate::relay_answer::RelayAnswer::stored(Some(origin)) {
-                Some(answer) => answer.error(error),
-                None => error,
-            };
+            let error = crate::relay_answer::RelayAnswer::stored_error(Some(origin), error);
             let _ = conn.sink.send_control(error_notification_frame(&error_data(&error)));
         }
     }
@@ -1230,8 +1211,6 @@ impl Shared {
         };
         let _ = conn.complete_host_request(&response.id, Err(failed));
     }
-
-    // ---- notifications
 
     /// Client notifications take no slot and are never dropped (P §7.3, X11).
     fn on_notification(&self, conn: &Connection, notification: JsonRpcNotification) -> Inbound {

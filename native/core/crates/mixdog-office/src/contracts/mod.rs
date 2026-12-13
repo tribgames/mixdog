@@ -28,16 +28,23 @@ use crate::capabilities::{Signature, capabilities};
 /// that call once, not six times.
 static DESCRIBE_HINT: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"\s*Call office with \{"action":"describe"[^}]*\}\."#, "g"));
 
-/// `describeHint(format, backend, operation)`.
-fn describe_hint(format: &str, backend: &str, operation: &str) -> String {
+/// The describe call of a format and backend, for one operation or (without one) for the list of operations.
+fn describe_call(format: &str, backend: &str, operation: Option<&str>) -> String {
     let mut call = Map::new();
     call.insert("action".to_owned(), Value::from("describe"));
     call.insert("format".to_owned(), Value::from(format));
     if !backend.is_empty() {
         call.insert("backend".to_owned(), Value::from(backend));
     }
-    call.insert("operation".to_owned(), Value::from(operation));
-    format!("Call office with {}.", json_stringify(&Value::Object(call)))
+    if let Some(operation) = operation {
+        call.insert("operation".to_owned(), Value::from(operation));
+    }
+    json_stringify(&Value::Object(call))
+}
+
+/// `describeHint(format, backend, operation)`.
+fn describe_hint(format: &str, backend: &str, operation: &str) -> String {
+    format!("Call office with {}.", describe_call(format, backend, Some(operation)))
 }
 
 /// `operationProperties(catalog, signature, backend)`: for each property set the operation reads, the keys it takes on
@@ -100,18 +107,12 @@ fn resolve_contract_operation(batch: &Batch, operation: &mut Map<String, Value>,
         let suggestions = operation_suggestions(&name, batch.known.iter().copied());
         // Describing a name the catalogue does not hold only repeats this error: the caller is sent to the list that
         // does answer the question.
-        let mut call = Map::new();
-        call.insert("action".to_owned(), Value::from("describe"));
-        call.insert("format".to_owned(), Value::from(format));
-        if !backend.is_empty() {
-            call.insert("backend".to_owned(), Value::from(backend));
-        }
         return Err(format!(
             "Unknown {} operation \"{name}\" at operation {}.{} Call office with {} to list operations.",
             format.to_uppercase(),
             index + 1,
             did_you_mean(&suggestions),
-            json_stringify(&Value::Object(call))
+            describe_call(format, backend, None)
         ));
     }
     if !batch.available.contains(&name.as_str()) {

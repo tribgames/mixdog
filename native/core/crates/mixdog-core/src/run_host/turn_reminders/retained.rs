@@ -12,14 +12,7 @@ pub fn is_retained(body: &Value) -> bool {
     body.pointer("/meta/transcript/previousCompletions").is_some()
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 fn text_block(text: &str) -> Vec<Value> {
     if text.is_empty() { Vec::new() } else { vec![json!({ "type": "text", "text": text })] }

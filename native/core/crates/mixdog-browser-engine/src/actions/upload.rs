@@ -62,6 +62,8 @@ impl fmt::Display for UploadError {
     }
 }
 
+impl std::error::Error for UploadError {}
+
 impl From<HostCallError> for UploadError {
     fn from(error: HostCallError) -> Self {
         Self::Host(error)
@@ -190,8 +192,6 @@ fn decided_against(facts: &PageFacts) -> Precondition {
         snapshot_id: None,
     }
 }
-
-impl std::error::Error for UploadError {}
 
 async fn check_paths(disk: &dyn FilePort, paths: &[String]) -> Result<(), UploadError> {
     bind_upload_files(disk, paths).await.map(drop).map_err(|fault| {

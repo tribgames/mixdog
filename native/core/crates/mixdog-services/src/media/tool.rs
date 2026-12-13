@@ -26,9 +26,10 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{self, DREAMINA_LANE, Dreamina};
+use super::image_api::truthy;
 use super::jobs::{CHOICES, DEFAULT_VIDEO_REFERENCES, MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
 use super::lanes::MEDIA_KINDS;
-use super::store::MediaStore;
+use super::store::{MAX_PAGE_LIMIT, MediaStore, page_window};
 use crate::lane::{in_lane, io_in_lane, on_lane};
 
 pub const MEDIA_ACTIONS: [&str; 14] = [
@@ -270,16 +271,6 @@ fn clean(value: Option<&Value>) -> String {
     }
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
-
 fn text(value: &Value, key: &str) -> String {
     value.get(key).filter(|v| !v.is_null()).map(value_to_string).unwrap_or_default()
 }
@@ -500,15 +491,6 @@ fn model_controls(lane: &Value, kind: &str, model_id: &str) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-const DEFAULT_PAGE_LIMIT: usize = 60;
-const MAX_PAGE_LIMIT: usize = 200;
-
-fn page_bounds(limit: Option<f64>, offset: Option<f64>) -> (usize, usize) {
-    let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
-    let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(DEFAULT_PAGE_LIMIT, |v| v.trunc().clamp(1.0, MAX_PAGE_LIMIT as f64) as usize);
-    (start, count)
-}
-
 fn number_arg(args: &Value, key: &str) -> Option<f64> {
     args.get(key).filter(|value| !value.is_null()).map(to_number)
 }
@@ -622,11 +604,7 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
         if let Some(lane) = rows.iter().copied().find(|l| l.get("id").and_then(Value::as_str) == Some(lane_id.as_str())) {
             let model_id = if pinned_model.is_empty() { text(&lane[kind], "defaultModel") } else { pinned_model };
             entry.insert("model".into(), json!(model_id));
-            if let Some(Value::Object(mut details)) = catalog_model_controls(lane, kind, &model_id, voices) {
-                details.shift_remove("id");
-                details.shift_remove("label");
-                entry.extend(details);
-            }
+            extend_with_details(&mut entry, lane, kind, &model_id, voices);
         } else {
             entry.insert("model".into(), json!(pinned_model));
         }
@@ -645,12 +623,17 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
     entry.insert("lane".into(), json!(lane_id));
     entry.insert("model".into(), json!(model_id));
     entry.insert("laneSource".into(), json!(lane_source));
-    if let Some(Value::Object(mut details)) = catalog_model_controls(lane, kind, &model_id, voices) {
+    extend_with_details(&mut entry, lane, kind, &model_id, voices);
+    Some(Value::Object(entry))
+}
+
+/// A default entry's model details: its controls and description, without the model's own id and label.
+fn extend_with_details(entry: &mut Map<String, Value>, lane: &Value, kind: &str, model_id: &str, voices: VoicePage) {
+    if let Some(Value::Object(mut details)) = catalog_model_controls(lane, kind, model_id, voices) {
         details.shift_remove("id");
         details.shift_remove("label");
         entry.extend(details);
     }
-    Some(Value::Object(entry))
 }
 
 fn diagnostics_for(lanes: &[&Value]) -> Map<String, Value> {
@@ -1073,8 +1056,52 @@ fn build_options(kind: &str, model: &str, controls: &Value, settings: &Value, co
         }
         (None, None) => String::new(),
     };
-    // Speech reads in one voice and a video lends voices to its people; a model with no Auto takes its first voice
-    // (Studio's `studioSentVoice`).
+    let voiced = voices_option(kind, controls, settings, &mut options)?;
+    let limited = uses_reference_limits(kind, controls, &way, voiced, counts.pictures);
+    if limited
+        && let Some(resolution) = options.get("resolution").and_then(Value::as_str)
+        && let Some(limit) = controls.get("referenceLimits").and_then(|limits| allowed(limits, "resolution"))
+        && !includes_value(limit, resolution)
+    {
+        let list = limit.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
+        return Err(ToolFailure::new(format!("resolution \"{resolution}\" is not supported with references, frames or a voice; use one of {list}")));
+    }
+    check_count(model, control_count(controls, "maxCount"), settings, &mut options)?;
+    if let Some(frames) = settings.get("frames").filter(|frames| !frames.is_null()) {
+        let gif = options.get("format").and_then(Value::as_str) == Some("gif");
+        let Some(range) = controls.get("frameRange").and_then(Value::as_array).filter(|range| gif && range.len() == 2) else {
+            return Err(ToolFailure::new("frames are a gif's: pass format gif on a model that lists frameRange"));
+        };
+        let (low, high, frames) = (to_number(&range[0]), to_number(&range[1]), to_number(frames));
+        if !whole_within(frames, low, high) {
+            return Err(ToolFailure::new(format!("frames must be a whole number from {} to {}", number_to_string(low), number_to_string(high))));
+        }
+        options.insert("frames".into(), json_number(frames));
+    }
+    if kind != "image" {
+        check_duration(controls, settings, &way, limited, counts.pictures, &mut options)?;
+    }
+    if !clean(settings.get("fps")).is_empty() {
+        return Err(ToolFailure::new("fps is for Dreamina's edit:interpolate rework"));
+    }
+    if let Some(key) = ["mode", "detail", "upscaleModel"].into_iter().find(|key| !clean(settings.get(*key)).is_empty()) {
+        return Err(ToolFailure::new(format!("{key} is for Dreamina's edit:upscale rework")));
+    }
+    // What the way needs before it runs (Studio's `studioWayMissing`): a rework its video, any other way the pictures
+    // a model that starts from one asks for.
+    if reworks_video(controls, &way) {
+        if counts.videos == 0 {
+            return Err(ToolFailure::new(format!("a video {way} works on one video: pass it in clips")));
+        }
+    } else if let Some(least) = control_count(controls, "minReferences").filter(|least| counts.pictures < *least) {
+        return Err(ToolFailure::new(format!("this model starts from a picture: pass at least {least} in references")));
+    }
+    Ok((Value::Object(options), room(kind, controls, &way)))
+}
+
+/// Speech reads in one voice and a video lends voices to its people; a model with no Auto takes its first voice
+/// (Studio's `studioSentVoice`). Records the voice option and answers whether any voice is sent.
+fn voices_option(kind: &str, controls: &Value, settings: &Value, options: &mut Map<String, Value>) -> Done<bool> {
     let listed = controls.get("voices").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let lends = kind == "video";
     let (key, other, form) =
@@ -1105,79 +1132,45 @@ fn build_options(kind: &str, model: &str, controls: &Value, settings: &Value, co
     if let Some(first) = voices.first() {
         options.insert(key.into(), if lends { json!(voices) } else { json!(first) });
     }
-    let limited = uses_reference_limits(kind, controls, &way, !voices.is_empty(), counts.pictures);
-    if limited
-        && let Some(resolution) = options.get("resolution").and_then(Value::as_str)
-        && let Some(limit) = controls.get("referenceLimits").and_then(|limits| allowed(limits, "resolution"))
-        && !includes_value(limit, resolution)
+    Ok(!voices.is_empty())
+}
+
+/// Checks `options.duration` of a video or audio run against the lengths the model and the run's way take, and records it.
+fn check_duration(controls: &Value, settings: &Value, way: &str, limited: bool, pictures: usize, options: &mut Map<String, Value>) -> Done<()> {
+    let Some(duration) = settings.get("duration").filter(|d| !d.is_null()) else { return Ok(()) };
+    let seconds = to_number(duration);
+    // A lane reads a missing or zero length as its own default, so anything else would run at a length not asked for.
+    if !(seconds > 0.0 && seconds.is_finite()) {
+        return Err(ToolFailure::new("duration must be a positive number of seconds"));
+    }
+    let shown = number_to_string(seconds);
+    let reworked = reworks_video(controls, way);
+    if reworked && way != "extend" {
+        return Err(ToolFailure::new(format!("a video {way} keeps the clip's length; omit duration")));
+    }
+    // The lengths one resolution takes, else the model's own (Studio's `studioDurationsFor`); an extension has a range.
+    let resolution = options.get("resolution").and_then(Value::as_str);
+    let durations = if reworked {
+        None
+    } else {
+        resolution
+            .and_then(|resolution| controls.get("durationsByResolution").and_then(|by| by.get(resolution)))
+            .and_then(Value::as_array)
+            .filter(|listed| !listed.is_empty())
+            .or_else(|| allowed(controls, "durations"))
+    };
+    if let Some(durations) = durations {
+        if !durations.iter().any(|entry| to_number(entry) == seconds && entry.is_number()) {
+            let list = durations.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
+            return Err(ToolFailure::new(format!("duration {shown}s is not supported; use one of {list}")));
+        }
+    } else if let Some((low, high)) = duration_range(controls, way, limited, pictures)
+        && (seconds < low || seconds > high)
     {
-        let list = limit.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
-        return Err(ToolFailure::new(format!("resolution \"{resolution}\" is not supported with references, frames or a voice; use one of {list}")));
+        return Err(ToolFailure::new(format!("duration {shown}s is outside {}-{}s", number_to_string(low), number_to_string(high))));
     }
-    check_count(model, control_count(controls, "maxCount"), settings, &mut options)?;
-    if let Some(frames) = settings.get("frames").filter(|frames| !frames.is_null()) {
-        let gif = options.get("format").and_then(Value::as_str) == Some("gif");
-        let Some(range) = controls.get("frameRange").and_then(Value::as_array).filter(|range| gif && range.len() == 2) else {
-            return Err(ToolFailure::new("frames are a gif's: pass format gif on a model that lists frameRange"));
-        };
-        let (low, high, frames) = (to_number(&range[0]), to_number(&range[1]), to_number(frames));
-        if !whole_within(frames, low, high) {
-            return Err(ToolFailure::new(format!("frames must be a whole number from {} to {}", number_to_string(low), number_to_string(high))));
-        }
-        options.insert("frames".into(), json_number(frames));
-    }
-    if kind != "image"
-        && let Some(duration) = settings.get("duration").filter(|d| !d.is_null())
-    {
-        let seconds = to_number(duration);
-        // A lane reads a missing or zero length as its own default, so anything else would run at a length not asked for.
-        if !(seconds > 0.0 && seconds.is_finite()) {
-            return Err(ToolFailure::new("duration must be a positive number of seconds"));
-        }
-        let shown = number_to_string(seconds);
-        let reworked = reworks_video(controls, &way);
-        if reworked && way != "extend" {
-            return Err(ToolFailure::new(format!("a video {way} keeps the clip's length; omit duration")));
-        }
-        // The lengths one resolution takes, else the model's own (Studio's `studioDurationsFor`); an extension has a range.
-        let resolution = options.get("resolution").and_then(Value::as_str);
-        let durations = if reworked {
-            None
-        } else {
-            resolution
-                .and_then(|resolution| controls.get("durationsByResolution").and_then(|by| by.get(resolution)))
-                .and_then(Value::as_array)
-                .filter(|listed| !listed.is_empty())
-                .or_else(|| allowed(controls, "durations"))
-        };
-        if let Some(durations) = durations {
-            if !durations.iter().any(|entry| to_number(entry) == seconds && entry.is_number()) {
-                let list = durations.iter().map(value_to_string).collect::<Vec<_>>().join(", ");
-                return Err(ToolFailure::new(format!("duration {shown}s is not supported; use one of {list}")));
-            }
-        } else if let Some((low, high)) = duration_range(controls, &way, limited, counts.pictures)
-            && (seconds < low || seconds > high)
-        {
-            return Err(ToolFailure::new(format!("duration {shown}s is outside {}-{}s", number_to_string(low), number_to_string(high))));
-        }
-        options.insert("duration".into(), json_number(seconds));
-    }
-    if !clean(settings.get("fps")).is_empty() {
-        return Err(ToolFailure::new("fps is for Dreamina's edit:interpolate rework"));
-    }
-    if let Some(key) = ["mode", "detail", "upscaleModel"].into_iter().find(|key| !clean(settings.get(*key)).is_empty()) {
-        return Err(ToolFailure::new(format!("{key} is for Dreamina's edit:upscale rework")));
-    }
-    // What the way needs before it runs (Studio's `studioWayMissing`): a rework its video, any other way the pictures
-    // a model that starts from one asks for.
-    if reworks_video(controls, &way) {
-        if counts.videos == 0 {
-            return Err(ToolFailure::new(format!("a video {way} works on one video: pass it in clips")));
-        }
-    } else if let Some(least) = control_count(controls, "minReferences").filter(|least| counts.pictures < *least) {
-        return Err(ToolFailure::new(format!("this model starts from a picture: pass at least {least} in references")));
-    }
-    Ok((Value::Object(options), room(kind, controls, &way)))
+    options.insert("duration".into(), json_number(seconds));
+    Ok(())
 }
 
 /// The call's `options`: an object whose every key is a choice or a setting the tool takes.
@@ -1664,7 +1657,7 @@ impl MediaToolService {
                 let kind = clean(args.get("kind"));
                 let lane = clean(args.get("lane"));
                 let model = clean(args.get("model"));
-                let (start, count) = page_bounds(number_arg(args, "limit"), number_arg(args, "offset"));
+                let (start, count) = page_window(number_arg(args, "limit"), number_arg(args, "offset"));
                 let voices = VoicePage { include: args.get("voices") == Some(&Value::Bool(true)), start, count };
                 let wants_default = !kind.is_empty() && lane.is_empty() && model.is_empty();
                 let pin = if wants_default { self.graph.pin(&kind).await } else { None };
@@ -1953,12 +1946,7 @@ impl MediaToolService {
                 if scoped_pin.is_none() {
                     cached_unscoped = Some(pin_lanes.clone());
                 }
-                if let Some(idx) = pin_lanes.iter().position(|l| {
-                    truthy(l.get("authenticated"))
-                        && includes_kind(l, &kind)
-                        && l.get("id").and_then(Value::as_str) == Some(pin_lane.as_str())
-                        && model_controls(l, &kind, &requested_model).is_some()
-                }) {
+                if let Some(idx) = signed_in_lane_listing(&pin_lanes, &kind, &pin_lane, &requested_model) {
                     chosen = Some((pin_lanes, idx, "pinned", requested_model.clone(), scoped_pin));
                 }
             }
@@ -1981,12 +1969,7 @@ impl MediaToolService {
                     };
                     (l, None)
                 };
-                if let Some(idx) = rem_lanes.iter().position(|l| {
-                    truthy(l.get("authenticated"))
-                        && includes_kind(l, &kind)
-                        && l.get("id").and_then(Value::as_str) == Some(rem_lane.as_str())
-                        && model_controls(l, &kind, &requested_model).is_some()
-                }) {
+                if let Some(idx) = signed_in_lane_listing(&rem_lanes, &kind, &rem_lane, &requested_model) {
                     chosen = Some((rem_lanes, idx, "remembered", requested_model.clone(), scoped_rem));
                 }
             }
@@ -2395,7 +2378,7 @@ impl MediaToolService {
     fn jobs(&self, args: &Value) -> Value {
         let now = self.now();
         let all = self.graph.jobs();
-        let (start, count) = page_bounds(number_arg(args, "limit"), number_arg(args, "offset"));
+        let (start, count) = page_window(number_arg(args, "limit"), number_arg(args, "offset"));
         let jobs: Vec<Value> = all
             .iter()
             .skip(start)
@@ -2497,6 +2480,16 @@ impl MediaToolService {
         }
         Ok(Value::Object(out))
     }
+}
+
+/// The place of `lane_id` in `lanes` when it is signed in, generates `kind` and lists `model`.
+fn signed_in_lane_listing(lanes: &[Value], kind: &str, lane_id: &str, model: &str) -> Option<usize> {
+    lanes.iter().position(|l| {
+        truthy(l.get("authenticated"))
+            && includes_kind(l, kind)
+            && l.get("id").and_then(Value::as_str) == Some(lane_id)
+            && model_controls(l, kind, model).is_some()
+    })
 }
 
 fn dreamina_already_submitted(before: &Value, cancel_reply: &Value, after: &Value) -> bool {

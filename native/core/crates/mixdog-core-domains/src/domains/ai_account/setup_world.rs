@@ -18,11 +18,8 @@ use super::collaborators::OAuthProvider;
 use super::custom_admin::CustomFacts;
 use super::failure::Failure;
 use super::oauth_status::{PROVIDERS, oauth_available};
-use super::provider_setup::{KeychainStatus, SetupOptions, SetupWorld, model_proxy_provider_setup, provider_setup, with_hidden_favorites};
+use super::provider_setup::{KeychainStatus, SetupOptions, SetupWorld, api_provider_ids, model_proxy_provider_setup, provider_setup, with_hidden_favorites};
 use super::setup_cache::{KeychainLive, SetupBuilder};
-
-/// The API providers whose keys the rows read, in setup order.
-const API_IDS: [&str; 8] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"];
 
 /// `getLocalProviderStatus || localProviderStatus`: the local runtime's status, `None` when it throws.
 #[async_trait]
@@ -100,20 +97,13 @@ impl SetupWorld for PrefetchedWorld {
         });
     }
     fn vertex_env_location(&self) -> Option<String> {
-        self.vertex_env_location_value()
+        env_location(|name| self.env.key_var(name), "")
     }
     fn vertex_key_project(&self) -> Option<String> {
         self.vertex_key_project.clone()
     }
     fn local_status(&self) -> Option<Value> {
         self.local.clone()
-    }
-}
-
-impl PrefetchedWorld {
-    /// `vertexEnvLocation()`.
-    fn vertex_env_location_value(&self) -> Option<String> {
-        env_location(|name| self.env.key_var(name), "")
     }
 }
 
@@ -168,7 +158,7 @@ impl SetupGatherer {
             builder: Arc::clone(&self.builder),
             vertex_project: providers.get("vertex-ai").and_then(|p| p.get("projectId")).and_then(Value::as_str).map(str::to_owned),
         };
-        for id in API_IDS {
+        for id in api_provider_ids() {
             if let Some(name) = self.keys.env_name(id) {
                 world.resolved_env.insert(id.to_owned(), name);
             }
@@ -186,7 +176,8 @@ impl SetupGatherer {
     async fn read_api_credentials(&self, world: &mut PrefetchedWorld, providers: &serde_json::Map<String, Value>) -> Result<(), Failure> {
         world.keychain = self.keychain.status();
         let custom: Vec<&String> = providers.keys().filter(|id| id.starts_with("custom-")).collect();
-        for id in API_IDS.iter().copied().chain(custom.iter().map(|id| id.as_str())) {
+        let fixed: Vec<&str> = api_provider_ids().collect();
+        for id in fixed.into_iter().chain(custom.iter().map(|id| id.as_str())) {
             let account = api_key_account(id);
             let (stored, fallback) = self.secret(&account).await?;
             if stored {
@@ -196,7 +187,7 @@ impl SetupGatherer {
                 world.fallback.insert(account);
             }
         }
-        for id in API_IDS {
+        for id in api_provider_ids() {
             if self.keys.has(id).await.map_err(vault_failure)? {
                 world.key_present.insert(id.to_owned());
             }

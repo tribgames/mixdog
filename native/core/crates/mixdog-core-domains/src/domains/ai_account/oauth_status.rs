@@ -25,16 +25,7 @@ pub(super) fn js_number(value: Option<&Value>) -> f64 {
     }
 }
 
-/// JavaScript truthiness of a credential field.
-pub(super) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy_opt as truthy;
 
 /// The field when it is a non-empty string.
 pub(super) fn text(value: Option<&Value>) -> Option<&str> {

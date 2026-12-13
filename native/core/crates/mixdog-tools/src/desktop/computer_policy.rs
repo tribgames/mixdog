@@ -9,8 +9,6 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use super::computer_backend::HelperFailure;
 use super::computer_command::text;
@@ -59,10 +57,7 @@ const OBSERVE_ONLY_ALLOWED_ACTIONS: [&str; 31] = [
     "turn_settle",
 ];
 
-/// The wall clock the policy's expiry is read against, in milliseconds since the epoch.
-pub fn now_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-}
+pub use mixdog_rt::time::now_ms_f64 as now_ms;
 
 fn decorate_with(settings: &AuthorizationSettings, command: &mut Map<String, Value>, observe_only: bool, windows_helper: bool) {
     let hands_back = command.get("action").and_then(Value::as_str).is_some_and(|action| RETAIN_REF_ACTIONS.contains(&action));

@@ -226,11 +226,7 @@ fn complete_call(call: &Value) -> bool {
         || call.get("will_continue") == Some(&json!(true))
         || call.get("partialArgs").is_some()
         || call.get("partial_args").is_some();
-    let args_ok = match call.get("args") {
-        None => true,
-        Some(a) => a.is_object(),
-    };
-    named && !streaming && args_ok
+    named && !streaming && call.get("args").is_none_or(Value::is_object)
 }
 
 /// How a continued hop's answer was asked for.
@@ -732,17 +728,10 @@ impl GeminiDecoder {
             FinishKind::Complete => None,
             // A failed candidate's calls are never dispatched: Node's `geminiIncompleteError` runs before
             // `emitGeminiToolCalls`, so a cut-off turn that carries whole calls still fails.
-            FinishKind::OutputLimit if holds_calls => {
-                let reason = self.finish.clone().unwrap_or_default();
-                return Err(self.fail(ErrorKind::Unknown, "PROVIDER_INCOMPLETE", &reason));
-            }
             // An output cut that showed text is the truncated answer the session keeps (Node throws
             // `PROVIDER_INCOMPLETE` and `send-with-recovery.mjs` `isPromotableIncomplete` promotes it); with no text
             // there is nothing to keep, and the turn fails.
-            FinishKind::OutputLimit if !self.exposure.text_emitted => {
-                let reason = self.finish.clone().unwrap_or_default();
-                return Err(self.fail(ErrorKind::Unknown, "PROVIDER_INCOMPLETE", &reason));
-            }
+            FinishKind::OutputLimit if holds_calls || !self.exposure.text_emitted => return Err(self.incomplete()),
             FinishKind::OutputLimit => Some(StopReason::MaxTokens),
             FinishKind::Policy | FinishKind::Language | FinishKind::Recitation => {
                 let reason = self.finish.clone().unwrap_or_default();
@@ -769,8 +758,7 @@ impl GeminiDecoder {
             // only an output cut that showed text (`isPromotableIncomplete`). A malformed or unmapped finish fails the
             // turn, with or without text, on any hop.
             FinishKind::InvalidToolCall | FinishKind::Other => {
-                let reason = self.finish.clone().unwrap_or_default();
-                let mut err = self.fail(ErrorKind::Unknown, "PROVIDER_INCOMPLETE", &reason);
+                let mut err = self.incomplete();
                 // A malformed non-streaming answer relayed nothing, so it is an invalid stream whose asks the loop must
                 // not multiply (`markProviderRecoveryExhausted`).
                 err.recovery_exhausted = kind == FinishKind::InvalidToolCall && self.hop_ask == HopAsk::Reissued;
@@ -840,9 +828,8 @@ impl GeminiDecoder {
         let rest = std::mem::take(&mut self.buf);
         self.buf_scan = 0;
         let mut out = Vec::new();
-        if let Err(mut err) = self.line(&rest, &mut out) {
-            self.stamp_failure(&mut err);
-            return Err(err);
+        if let Err(err) = self.line(&rest, &mut out) {
+            return Err(self.stamped(err));
         }
         Ok((out, self.fold_hop()))
     }
@@ -931,17 +918,11 @@ impl GeminiDecoder {
     pub(super) fn unary_hop(&mut self, payload: Value) -> Result<(Vec<StreamEvent>, Option<String>), ProviderError> {
         self.hop_ask = HopAsk::Reissued;
         let mut out = Vec::new();
-        self.chunk(payload, &mut out).map_err(|mut err| {
-            self.stamp_failure(&mut err);
-            err
-        })?;
+        self.chunk(payload, &mut out).map_err(|err| self.stamped(err))?;
         if let Some(token) = self.fold_hop() {
             return Ok((out, Some(token)));
         }
-        let end = self.conclude().map_err(|mut err| {
-            self.stamp_failure(&mut err);
-            err
-        })?;
+        let end = self.conclude().map_err(|err| self.stamped(err))?;
         out.extend(end);
         Ok((out, None))
     }
@@ -954,14 +935,16 @@ impl GeminiDecoder {
         self.carry_usage(err);
     }
 
+    fn stamped(&self, mut err: ProviderError) -> ProviderError {
+        self.stamp_failure(&mut err);
+        err
+    }
+
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value")]
     pub(super) fn unary(&mut self, payload: Value) -> Result<Vec<StreamEvent>, ProviderError> {
         self.hop_ask = HopAsk::Reissued;
         let mut out = Vec::new();
-        let end = self.chunk(payload, &mut out).and_then(|()| self.conclude()).map_err(|mut err| {
-            self.stamp_failure(&mut err);
-            err
-        })?;
+        let end = self.chunk(payload, &mut out).and_then(|()| self.conclude()).map_err(|err| self.stamped(err))?;
         out.extend(end);
         Ok(out)
     }
@@ -1012,10 +995,7 @@ impl WireDecoder for GeminiDecoder {
         let rest = std::mem::take(&mut self.buf);
         self.buf_scan = 0;
         let mut out = Vec::new();
-        let end = self.line(&rest, &mut out).and_then(|()| self.conclude()).map_err(|mut err| {
-            self.stamp_failure(&mut err);
-            err
-        })?;
+        let end = self.line(&rest, &mut out).and_then(|()| self.conclude()).map_err(|err| self.stamped(err))?;
         out.extend(end);
         Ok(out)
     }

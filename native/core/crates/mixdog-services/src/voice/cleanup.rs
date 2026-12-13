@@ -208,6 +208,29 @@ fn split_sentences(text: &str) -> Vec<&str> {
     sentences
 }
 
+/// The loop starting at `i` that consumes the most items: `(pattern length, items consumed)`,
+/// `(0, 0)` when there is none. `is_loop(pattern length, repeats)` says what counts as one.
+fn best_loop(normalized: &[String], i: usize, is_loop: impl Fn(usize, usize) -> bool) -> (usize, usize) {
+    let (mut best_len, mut best_consumed) = (0, 0);
+    for pat_len in 1..=(normalized.len() - i) / 2 {
+        let pattern = &normalized[i..i + pat_len];
+        if pattern.iter().all(String::is_empty) {
+            continue;
+        }
+        let mut repeats = 1;
+        let mut pos = i + pat_len;
+        while pos + pat_len <= normalized.len() && *pattern == normalized[pos..pos + pat_len] {
+            repeats += 1;
+            pos += pat_len;
+        }
+        let consumed = pat_len * repeats;
+        if is_loop(pat_len, repeats) && consumed > best_consumed {
+            (best_len, best_consumed) = (pat_len, consumed);
+        }
+    }
+    (best_len, best_consumed)
+}
+
 /// Collapses adjacent duplicated sentence patterns using the same threshold as
 /// word loops: 3+ consecutive repeats of any length (preserving natural 2x
 /// replies like "네. 네."), or 2+ repeats of patterns spanning 4 or more words.
@@ -221,30 +244,8 @@ fn collapse_sentence_loops(text: &str) -> String {
     let mut out: Vec<&str> = Vec::with_capacity(sentences.len());
     let mut i = 0;
     while i < sentences.len() {
-        let remaining = sentences.len() - i;
-        let max_len = remaining / 2;
-        let mut best_len = 0;
-        let mut best_consumed = 0;
-
-        for pat_len in 1..=max_len {
-            if normalized[i..i + pat_len].iter().all(String::is_empty) {
-                continue;
-            }
-            let mut repeats = 1;
-            let mut pos = i + pat_len;
-            while pos + pat_len <= sentences.len() && normalized[i..i + pat_len] == normalized[pos..pos + pat_len] {
-                repeats += 1;
-                pos += pat_len;
-            }
-            let pattern_words: usize = word_counts[i..i + pat_len].iter().sum();
-            let is_loop = repeats >= 3 || (repeats >= 2 && pattern_words >= 4);
-            let consumed = pat_len * repeats;
-            if is_loop && consumed > best_consumed {
-                best_len = pat_len;
-                best_consumed = consumed;
-            }
-        }
-
+        let (best_len, best_consumed) =
+            best_loop(&normalized, i, |pat_len, repeats| repeats >= 3 || (repeats >= 2 && word_counts[i..i + pat_len].iter().sum::<usize>() >= 4));
         if best_consumed > 0 {
             out.extend_from_slice(&sentences[i..i + best_len]);
             i += best_consumed;
@@ -272,56 +273,24 @@ fn collapse_word_loops(text: &str) -> String {
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     let mut changed = false;
-
     while i < words.len() {
-        let remaining = words.len() - i;
-        let max_len = remaining / 2;
-        let mut best_len = 0;
-        let mut best_consumed = 0;
-
-        for pat_len in 1..=max_len {
-            if normalized[i..i + pat_len].iter().all(String::is_empty) {
-                continue;
-            }
-            let mut repeats = 1;
-            let mut pos = i + pat_len;
-            while pos + pat_len <= words.len() && normalized[i..i + pat_len] == normalized[pos..pos + pat_len] {
-                repeats += 1;
-                pos += pat_len;
-            }
-            let is_loop = repeats >= 3 || (repeats >= 2 && pat_len >= 4);
-            let consumed = pat_len * repeats;
-            if is_loop && consumed > best_consumed {
-                best_len = pat_len;
-                best_consumed = consumed;
-            }
-        }
-
-        if best_consumed > 0 {
-            changed = true;
-            let kept = &words[i..i + best_len];
-            let last_word = words[i + best_consumed - 1];
-            for (idx, &word) in kept.iter().enumerate() {
-                if idx + 1 == kept.len() && word.ends_with(',') && !last_word.ends_with(',') {
-                    // Carry the final repeat's closing punctuation instead of a dangling comma.
-                    let stem = word.trim_end_matches(',');
-                    let ending = last_word.chars().last().filter(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
-                    let mut fixed = stem.to_owned();
-                    if let Some(ch) = ending {
-                        fixed.push(ch);
-                    }
-                    out.push(fixed);
-                } else {
-                    out.push(word.to_owned());
-                }
-            }
-            i += best_consumed;
-        } else {
+        let (best_len, best_consumed) = best_loop(&normalized, i, |pat_len, repeats| repeats >= 3 || (repeats >= 2 && pat_len >= 4));
+        if best_consumed == 0 {
             out.push(words[i].to_owned());
             i += 1;
+            continue;
         }
+        changed = true;
+        let last_word = words[i + best_consumed - 1];
+        out.extend(words[i..i + best_len].iter().map(|word| (*word).to_owned()));
+        if let Some(kept) = out.last_mut().filter(|word| word.ends_with(',') && !last_word.ends_with(',')) {
+            // Carry the final repeat's closing punctuation instead of a dangling comma.
+            let ending = last_word.chars().last().filter(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
+            kept.truncate(kept.trim_end_matches(',').len());
+            kept.extend(ending);
+        }
+        i += best_consumed;
     }
-
     if changed { out.join(" ") } else { text.to_owned() }
 }
 

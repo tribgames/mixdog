@@ -360,7 +360,7 @@ impl TaskRegistry {
         let key = (task, class);
         let known = self.tasks.load();
         match known.get(&key) {
-            Some(stats) => Self::record(stats, elapsed, task, class, self),
+            Some(stats) => self.record(stats, task, class, elapsed),
             None => {
                 drop(known);
                 self.tasks.rcu(|current| {
@@ -369,18 +369,18 @@ impl TaskRegistry {
                     next
                 });
                 if let Some(stats) = self.tasks.load().get(&key) {
-                    Self::record(stats, elapsed, task, class, self);
+                    self.record(stats, task, class, elapsed);
                 }
             }
         }
     }
 
-    fn record(stats: &TaskStats, elapsed: Duration, task: &'static str, class: TaskClass, registry: &TaskRegistry) {
+    fn record(&self, stats: &TaskStats, task: &'static str, class: TaskClass, elapsed: Duration) {
         stats.poll.record(elapsed);
         if elapsed > class.poll_bound() {
             stats.over_bound.fetch_add(1, Relaxed);
-            registry.violation_total.fetch_add(1, Relaxed);
-            let mut log = registry.violations.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.violation_total.fetch_add(1, Relaxed);
+            let mut log = self.violations.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if log.len() < VIOLATION_LOG_CAP {
                 log.push(PollViolation { task, class, elapsed });
             }

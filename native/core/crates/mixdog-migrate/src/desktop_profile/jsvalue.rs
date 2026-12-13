@@ -1,15 +1,10 @@
 //! The JavaScript value tests the desktop's readers apply to stored JSON.
 
-use serde_json::Map;
 use serde_json::Number;
 use serde_json::Value;
 
 /// `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-
-pub(super) fn object(value: &Value) -> Option<&Map<String, Value>> {
-    value.as_object()
-}
 
 /// A JSON number that is an integer in the safe range (`Number.isSafeInteger`).
 pub(super) fn safe_integer(value: &Value) -> Option<i64> {

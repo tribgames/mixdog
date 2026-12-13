@@ -169,11 +169,7 @@ pub fn session_attempt_conflict(message: &str, entry_id: String, remaining: Opti
     )
 }
 
-pub fn project_unknown(project_path: String, reason: &str) -> ScmFailure {
-    ScmFailure::coded(WORKTREE_PROJECT_UNKNOWN, DomainErrorDetail::WorktreeProjectUnknown { project_path: Some(project_path), reason: Some(reason.to_owned()) })
-}
-
-/// `project_unknown` under the text of the Node check that refused.
+/// `WORKTREE_PROJECT_UNKNOWN` under the text of the Node check that refused.
 pub fn project_unknown_text(project_path: String, reason: &str, message: &str) -> ScmFailure {
     ScmFailure::coded_with_message(
         WORKTREE_PROJECT_UNKNOWN,
@@ -275,26 +271,7 @@ pub fn belongs_to_another(owners: Vec<String>) -> ScmFailure {
 
 /// The worktree (or project folder) has uncommitted work or an operation in progress.
 pub fn dirty(entry_id: Option<String>, operation: Option<String>, count: Option<u64>, reason: Option<&str>) -> ScmFailure {
-    ScmFailure::coded(
-        WORKTREE_DIRTY,
-        DomainErrorDetail::WorktreeDirty {
-            reason: reason.map(str::to_owned),
-            operation,
-            count,
-            files: None,
-            paths: None,
-            max_files: None,
-            max_bytes: None,
-            head: None,
-            base_commit: None,
-            recovery_ref: None,
-            restored: None,
-            cause: None,
-            restore_error: None,
-            entry_id,
-            ignored: None,
-        },
-    )
+    DirtyDetail { reason: reason.map(str::to_owned), operation, count, entry_id, ..DirtyDetail::default() }.failure()
 }
 
 /// `WORKTREE_DIRTY` raised by a branch merge whose source folder has uncommitted work or an
@@ -400,54 +377,20 @@ pub fn repo_project_mismatch(project_path: String, repo_common_dir: String) -> S
 
 /// Uncommitted work: the first fifty paths and the count.
 pub fn dirty_files(entry_id: String, files: Vec<String>) -> ScmFailure {
-    use mixdog_protocol::DirtyFiles;
-    let count = files.len() as u64;
-    ScmFailure::coded(
-        WORKTREE_DIRTY,
-        DomainErrorDetail::WorktreeDirty {
-            reason: None,
-            operation: None,
-            count: Some(count),
-            files: Some(DirtyFiles::Paths(files.into_iter().take(50).collect())),
-            paths: None,
-            max_files: None,
-            max_bytes: None,
-            head: None,
-            base_commit: None,
-            recovery_ref: None,
-            restored: None,
-            cause: None,
-            restore_error: None,
-            entry_id: Some(entry_id),
-            ignored: None,
-        },
-    )
+    DirtyDetail { entry_id: Some(entry_id), ..first_fifty(files) }.failure()
 }
 
 /// The project folder has uncommitted tracked changes (`reason: project-dirty`).
 pub fn project_dirty(files: Vec<String>) -> ScmFailure {
-    use mixdog_protocol::DirtyFiles;
-    let count = files.len() as u64;
-    ScmFailure::coded(
-        WORKTREE_DIRTY,
-        DomainErrorDetail::WorktreeDirty {
-            reason: Some("project-dirty".into()),
-            operation: None,
-            count: Some(count),
-            files: Some(DirtyFiles::Paths(files.into_iter().take(50).collect())),
-            paths: None,
-            max_files: None,
-            max_bytes: None,
-            head: None,
-            base_commit: None,
-            recovery_ref: None,
-            restored: None,
-            cause: None,
-            restore_error: None,
-            entry_id: None,
-            ignored: None,
-        },
-    )
+    DirtyDetail { reason: Some("project-dirty".into()), ..first_fifty(files) }.failure()
+}
+
+fn first_fifty(files: Vec<String>) -> DirtyDetail {
+    DirtyDetail {
+        count: Some(files.len() as u64),
+        files: Some(mixdog_protocol::DirtyFiles::Paths(files.into_iter().take(50).collect())),
+        ..DirtyDetail::default()
+    }
 }
 
 /// `WORKTREE_UNMERGED` from a removal check: the checkout holds `commits` unmerged commits.
@@ -469,13 +412,6 @@ pub fn branch_unmerged(commit: String, target: &str) -> ScmFailure {
         WORKTREE_UNMERGED,
         DomainErrorDetail::WorktreeUnmerged { commit: Some(commit), entry_id: None, branch: None, merge_target: None, commits: None },
         format!("The branch is not merged into {target}."),
-    )
-}
-
-pub fn removal_incomplete(entry_id: String, path: String, retryable: bool, remaining: Vec<RemovalRemnant>) -> ScmFailure {
-    ScmFailure::coded(
-        WORKTREE_REMOVAL_INCOMPLETE,
-        DomainErrorDetail::WorktreeRemovalIncomplete { entry_id, path, retryable, remaining, reason: None, revision: None },
     )
 }
 

@@ -379,6 +379,7 @@ impl MediaService {
         let store = &self.store;
         let owned = args.clone();
         let owned_id = id.to_owned();
+        let job_failure = |f: super::jobs::MediaFailure| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message);
         match method {
             "media/getMediaDefault" => Ok(store.run(move |s| s.get_default(owned.get("kind"))).await?),
             "media/getMediaPins" => Ok(store.run(|s| s.get_pins()).await?),
@@ -386,8 +387,8 @@ impl MediaService {
             "media/setMediaPin" => Ok(store.run(move |s| s.set_pin(&owned)).await??),
             "media/getMediaJob" => Ok(self.jobs.get(id).unwrap_or(Value::Null)),
             "media/listMediaLanes" => Ok(self.jobs.lanes_with_budget(lanes_budget(&params)).await),
-            "media/startMediaJob" => self.jobs.start(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
-            "media/getMediaPrice" => self.jobs.price(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
+            "media/startMediaJob" => self.jobs.start(&args).await.map_err(job_failure),
+            "media/getMediaPrice" => self.jobs.price(&args).await.map_err(job_failure),
             "media/cancelMediaJob" => Ok(self.jobs.cancel(id).await),
             "media/listMediaAssets" => Ok(store
                 .run(move |s| {

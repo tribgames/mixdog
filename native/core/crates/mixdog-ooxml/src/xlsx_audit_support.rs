@@ -22,16 +22,7 @@ static STRING_LITERAL: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(
 static BLACK: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:FF)?000000$", "i"));
 static WHITE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:FF)?FFFFFF$", "i"));
 
-/// JavaScript truthiness of a field that may be missing.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `String(value)` of a field that may be missing (`undefined`).
 pub fn js_text(value: Option<&Value>) -> String {

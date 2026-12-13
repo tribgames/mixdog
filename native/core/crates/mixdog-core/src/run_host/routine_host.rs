@@ -449,8 +449,6 @@ mod tests {
         assert!(host.home_thread_open("sess_home_open").await.unwrap());
     }
 
-    // ---- the real sessions ----
-
     use mixdog_core_ports::ports::run_stamps::RunStamps;
     use mixdog_core_session::session::testing::Rig;
     use mixdog_services::bots::{RoutineTrigger, TurnSettle as Settle};

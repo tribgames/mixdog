@@ -129,11 +129,14 @@ fn count_frames<'a, D: AnimationDecoder<'a>>(decoder: D, cancel: &Cancel) -> Res
         let frame = frame.map_err(rejected)?;
         frames += 1;
         pixels += u64::from(frame.buffer().width()) * u64::from(frame.buffer().height());
-        if frames > MAX_FRAMES || pixels > MAX_CUMULATIVE_PIXELS {
-            return Err(Reject::TooLarge);
-        }
+        within_caps(frames, pixels)?;
     }
     Ok(frames)
+}
+
+/// Refuses an animation past [`MAX_FRAMES`] frames or [`MAX_CUMULATIVE_PIXELS`] pixels in all.
+fn within_caps(frames: u32, pixels: u64) -> Result<(), Reject> {
+    if frames > MAX_FRAMES || pixels > MAX_CUMULATIVE_PIXELS { Err(Reject::TooLarge) } else { Ok(()) }
 }
 
 /// A PNG's animation frames and its canvas, every frame decoded into one canvas-sized buffer and discarded (a still is one
@@ -168,9 +171,7 @@ fn png_frames(bytes: &[u8], cancel: &Cancel, budget: u64) -> Result<(u32, (u32, 
         reader.next_frame(&mut buffer).map_err(refused)?;
         frames += 1;
         pixels += u64::from(width) * u64::from(height);
-        if frames > MAX_FRAMES || pixels > MAX_CUMULATIVE_PIXELS {
-            return Err(Reject::TooLarge);
-        }
+        within_caps(frames, pixels)?;
     }
     Ok((frames, (width, height)))
 }

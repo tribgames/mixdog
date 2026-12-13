@@ -36,7 +36,7 @@ use tokio::time::Instant;
 
 use super::DesktopAnswer;
 use super::SetupDesktop;
-
+use super::settings::truthy;
 /// The two ways `ui-requests.mjs` leaves a request unclaimed, with its message.
 const NO_SURFACE: &str = "setup: this change is made by a Desktop app window showing this conversation, and none shows it; open this conversation in the Desktop app and ask again. Nothing was changed";
 const NOT_CLAIMED: &str =
@@ -103,16 +103,6 @@ pub struct SetupRequests {
     claim_timeout: Duration,
     execution_timeout: Duration,
     pending: Mutex<HashMap<String, Entry>>,
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
 }
 
 /// Removes the entry when the request future is dropped (the call was cancelled).
@@ -259,7 +249,7 @@ impl SetupRequests {
             Value::Array(_) => (None, None),
             _ => return Err(PortError::Failed { capability: "setup".into(), message: "setup receipt is required".into() }),
         };
-        let outcome = match error.filter(|e| truthy(e)) {
+        let outcome = match error.filter(|e| truthy(Some(e))) {
             Some(error) => Err(PortError::Failed { capability: "setup".into(), message: mixdog_js::value_to_string(error) }),
             None => Ok(DesktopAnswer::Done(result.cloned().unwrap_or(Value::Null))),
         };

@@ -77,15 +77,7 @@ fn template_text(value: Option<&Value>) -> String {
     }
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `toolApprovalDescription(request)`: the lines of the tool approval panel (the tool and what it is about, the reason the
 /// hook gave, the arguments in one line).

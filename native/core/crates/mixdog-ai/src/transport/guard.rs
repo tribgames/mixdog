@@ -90,6 +90,10 @@ impl BodyStream for LeasedBody {
     fn connection(&self) -> Option<mixdog_core_api::domain::provider::ConnectionInfo> {
         self.inner.connection()
     }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
 }
 
 #[async_trait]
@@ -129,6 +133,10 @@ impl BodyStream for RedactedBody {
 
     fn connection(&self) -> Option<mixdog_core_api::domain::provider::ConnectionInfo> {
         self.inner.connection()
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
     }
 }
 
@@ -834,6 +842,7 @@ mod tests {
         let response = echo.send(request("https://api.x.ai/v1/chat/completions", &[]), TOKEN_EXCHANGE).await.expect("answered");
         assert_eq!(body_of(response).await, "the key [REDACTED] is over its quota");
     }
+
     /// What `send` builds on the executor thread before the request goes out: the index entries of the forms of the one new
     /// credential it carries (a 1.2 KiB JWT: 28), however many the registry holds (here 2,000 JWT-sized ones more), within
     /// a stated bound of 50 ms on a debug build; the old version rebuilt the whole automaton there (3.4 s at 512 values).

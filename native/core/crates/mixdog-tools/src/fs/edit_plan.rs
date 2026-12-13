@@ -16,17 +16,7 @@ use super::common::fail;
 use super::hints::nearest_line;
 
 pub(super) fn same_strings_error(shown: Option<&str>, content: &str, old: &str) -> ToolError {
-    let mut target = old.to_owned();
-    if find_occurrences(content, &target).is_empty() && has_eol(&target) {
-        for eol in ["\r\n", "\n", "\r"] {
-            let candidate = convert_eol(&target, eol);
-            if candidate != target && !find_occurrences(content, &candidate).is_empty() {
-                target = candidate;
-                break;
-            }
-        }
-    }
-    let positions = find_occurrences(content, &target);
+    let Plan { old: target, positions, .. } = plan_eol(content, old, old);
     let place = shown.map(|s| format!(" in {s}")).unwrap_or_default();
     let detail = match positions.len() {
         0 => format!("old_string is not present{place}"),
@@ -43,7 +33,10 @@ fn conflict(matches: u32, text: String) -> ToolError {
     fail(ToolErrorCode::Conflict { matches }, text)
 }
 
-// ---- dialect: replacement hygiene, typographic rematch, deletion absorption ----
+/// `edit failed (<message>)` with the excerpt of `content` around where `old` was looked for.
+fn edit_failed(matches: u32, message: &str, content: &str, old: &str) -> ToolError {
+    conflict(matches, format!("Error: edit failed ({message}){}", failure_excerpt(content, old, message)))
+}
 
 /// Trailing spaces and tabs of lines that end with a line break inside `text`; the final
 /// unterminated segment is kept verbatim because the replacement may end mid-line.
@@ -162,21 +155,20 @@ fn typographic_rematch(content: &str, old: &str, new: &str, replace_all: bool) -
     let mut line = 1usize;
     let mut at = 0usize;
     while at + len <= folded.len() {
-        if folded[at..at + len] == want[..] {
-            let splits = protect_crlf
+        let hit = folded[at..at + len] == want[..]
+            && !(protect_crlf
                 && ((units[at] == u16::from(b'\n') && at > 0 && units[at - 1] == u16::from(b'\r'))
-                    || (units[at + len - 1] == u16::from(b'\r') && units.get(at + len) == Some(&u16::from(b'\n'))));
-            if !splits {
-                let slice = &units[at..at + len];
-                match first {
-                    None => first = Some(slice),
-                    Some(f) if slice != f => all_same = false,
-                    _ => {}
-                }
-                count += 1;
-                if lines.len() < 8 {
-                    lines.push(line);
-                }
+                    || (units[at + len - 1] == u16::from(b'\r') && units.get(at + len) == Some(&u16::from(b'\n')))));
+        if hit {
+            let slice = &units[at..at + len];
+            match first {
+                None => first = Some(slice),
+                Some(f) if slice != f => all_same = false,
+                _ => {}
+            }
+            count += 1;
+            if lines.len() < 8 {
+                lines.push(line);
             }
         }
         if units[at] == u16::from(b'\n') {
@@ -197,7 +189,7 @@ fn typographic_rematch(content: &str, old: &str, new: &str, replace_all: bool) -
         let message = format!(
             "old_string found {count} times{hint} (matched after typographic normalization); add surrounding lines to make it unique, or set replace_all to true to change every occurrence"
         );
-        return Err(conflict(count as u32, format!("Error: edit failed ({message}){}", failure_excerpt(content, &span, &message))));
+        return Err(edit_failed(count as u32, &message, content, &span));
     }
     if first == &old_units[..] || (replace_all && !all_same) {
         return Ok(None);
@@ -361,8 +353,6 @@ fn absorb_eol(bytes: &[u8], start: usize, end: usize) -> usize {
     }
 }
 
-// ---- line-ending plan ----
-
 fn has_eol(text: &str) -> bool {
     text.contains(['\r', '\n'])
 }
@@ -483,8 +473,6 @@ fn plan_eol(content: &str, old: &str, new: &str) -> Plan {
     Plan { old: match_old, rebased, positions, replacements, uniform }
 }
 
-// ---- appliers ----
-
 /// The edit of `content`, or the model-facing failure. `utf8` is false for a UTF-16 file, which only the exact applier
 /// splices.
 /// `occupation` is a same-anchor batch member's `editOccurrence`: when `skip + expected`
@@ -515,8 +503,7 @@ pub(super) fn apply(
             return Ok(Replaced { text, count: 1, typographic: false, splices: vec![(at, at + plan.old.len(), plan.replacements[idx].len())] });
         }
         if occ.skip > 0 && plan.positions.len() <= occ.skip as usize {
-            let message = "old_string not found";
-            return Err(conflict(0, format!("Error: edit failed ({message}){}", failure_excerpt(content, &plan.old, message))));
+            return Err(edit_failed(0, "old_string not found", content, &plan.old));
         }
     }
     let absorb = occupation.is_none();
@@ -530,8 +517,7 @@ pub(super) fn apply(
 fn apply_exact(content: &str, plan: &Plan, replace_all: bool, absorb: bool) -> Result<Replaced, ToolError> {
     let n = plan.positions.len();
     if n == 0 {
-        let message = "old_string not found";
-        return Err(conflict(0, format!("Error: edit failed ({message}){}", failure_excerpt(content, &plan.old, message))));
+        return Err(edit_failed(0, "old_string not found", content, &plan.old));
     }
     if n > 1 && !replace_all {
         let message = format!("old_string found {n} times");
@@ -574,12 +560,12 @@ fn apply_tiered(content: &str, old: &str, new: &str, replace_all: bool, absorb: 
     let (spans, tier) = match locate(content, old, replace_all) {
         Ok(found) => found,
         Err(Miss::NotFound(hint)) => {
-            let message = format!("old_string not found{hint}");
-            return Err(conflict(0, format!("Error: edit failed ({message}){}", failure_excerpt(content, old, &message))));
+            return Err(edit_failed(0, &format!("old_string not found{hint}"), content, old));
         }
         Err(Miss::Many(n)) => {
-            let message = format!("old_string found {n} times; add surrounding lines to make it unique, or set replace_all to true to change every occurrence");
-            let hinted = message.replacen(&format!("found {n} times"), &format!("found {n} times{}", match_line_hint(content, old)), 1);
+            let advice = "add surrounding lines to make it unique, or set replace_all to true to change every occurrence";
+            let message = format!("old_string found {n} times; {advice}");
+            let hinted = format!("old_string found {n} times{}; {advice}", match_line_hint(content, old));
             return Err(conflict(n as u32, format!("Error: edit failed ({hinted}){}", failure_excerpt(content, old, &message))));
         }
     };
@@ -672,8 +658,6 @@ fn restore_loose(span: &str, old: &str, new: &str, tier: Tier, file: &[u8]) -> V
     out.extend_from_slice(&span.as_bytes()[span_suffix_start..]);
     out
 }
-
-// ---- tiered location ----
 
 #[derive(Clone, Copy)]
 enum Tier {
@@ -847,8 +831,6 @@ fn preserve_eol_part(new: &str, slice: &[u8], file: &[u8], keep_trailing_cr: boo
     }
     result.into_bytes()
 }
-
-// ---- failure text ----
 
 fn format_line_hint(lines: &[usize], total: usize) -> String {
     if lines.is_empty() {

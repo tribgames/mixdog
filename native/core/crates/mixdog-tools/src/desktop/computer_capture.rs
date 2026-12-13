@@ -19,10 +19,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::computer_backend::ProcessComputerBackend;
 use super::computer_backend::Reply;
+use super::computer_backend::error_text;
 use super::computer_backend::parts_of;
 use super::computer_command::text;
 use super::computer_delta::DeltaOptions;
 use super::computer_delta::capture_baseline_key_in_space;
+use super::computer_delta::truthy;
 use super::computer_desktop_host::element_line;
 use super::computer_frames::Frame;
 use super::computer_frames::InputIdle;
@@ -135,7 +137,7 @@ impl ProcessComputerBackend {
             }
         }
         if let Some(failure) = &read.failure
-            && (mode == "ax" || truthy(command, "continuation"))
+            && (mode == "ax" || truthy(command.get("continuation")))
         {
             // Paging depends on the accessibility read: swallowing its error would answer a stale token with page one. The cache
             // still learns that the provider stalls.
@@ -149,10 +151,10 @@ impl ProcessComputerBackend {
         let geometry = pixels.as_ref().and_then(|pixels| geometry_of(&pixels.result));
         let mut view = View::of(&read, geometry);
         // A fresh first answer of chrome alone earns one more read of the content (`shouldRereadContent`).
-        let filtered = truthy(command, "query") || truthy(command, "role");
+        let filtered = truthy(command.get("query")) || truthy(command.get("role"));
         if !resolved.hit
             && !replacement
-            && !truthy(command, "continuation")
+            && !truthy(command.get("continuation"))
             && should_reread(mode, view.semantic, &read.error, view.total, command.get("include_ocr") == Some(&Value::Bool(true)), filtered)
         {
             read = self.read_accessibility(command, &window_id, budget, &Resolved::default(), cancel).await?;
@@ -256,23 +258,24 @@ impl ProcessComputerBackend {
         if covered {
             // A parked page keeps an old tree: none of its elements is handed out, and it is no baseline.
             self.shared.delta.forget_delta(&self.config.session_id);
-            if let Some(ToolPart::Text(shown)) = parts.first_mut() {
-                let refs: HashSet<&str> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).collect();
-                *shown = shown.split('\n').filter(|line| !line_ref(line).is_some_and(|reference| refs.contains(reference))).collect::<Vec<_>>().join("\n");
+            if let Some(ToolPart::Text(shown)) = parts.first_mut()
+                && let Some(stripped) = replace_element_lines(shown, rows, Vec::new)
+            {
+                *shown = stripped;
             }
             return;
         }
         let session = &self.config.session_id;
         let key = capture_baseline_key_in_space(command, mode, budget.max(0) as u64, space);
         let changes = self.shared.delta.record_baseline(session, window_id, &key, rows);
-        let paged = truthy(command, "continuation") || snapshot.get("continuation").is_some_and(|token| !token.is_null());
+        let paged = truthy(command.get("continuation")) || snapshot.get("continuation").is_some_and(|token| !token.is_null());
         let options = DeltaOptions {
             observation_delta: command.get("observation_delta") == Some(&Value::Bool(true)) && mode != "som" && !ocr_content && !paged,
             recordable: !ocr_content,
             baseline_key: key,
             related_window_ids: related.to_vec(),
         };
-        let outcome = self.shared.delta.observe(session, window_id, snapshot, None, &options);
+        let outcome = self.shared.delta.observe(session, window_id, snapshot, &options);
         let Some(ToolPart::Text(shown)) = parts.first_mut() else { return };
         if let Some(delta) = &outcome.delta {
             if let Some(replaced) = with_delta(shown, rows, delta, frame, space) {
@@ -328,8 +331,7 @@ impl ProcessComputerBackend {
         match self.call_with(snapshot_command(command, window_id, budget), ACCESSIBILITY_TIMEOUT, cancel).await {
             Ok(result) => Ok(Accessibility { ran: true, result: Some(result), ..Accessibility::default() }),
             Err(failure @ ComputerError::Failed { .. }) => {
-                let error = if let ComputerError::Failed { message, .. } = &failure { message.clone() } else { String::new() };
-                Ok(Accessibility { ran: true, error, failure: Some(failure), ..Accessibility::default() })
+                Ok(Accessibility { ran: true, error: error_text(&failure), failure: Some(failure), ..Accessibility::default() })
             }
             Err(other) => Err(other),
         }
@@ -529,45 +531,39 @@ fn format_element_line(row: &Value, frame: Option<&Frame>, space: CoordinateSpac
 /// Rewrites the helper's element lines into the documented `#mark [ref] Role "name" ... @x,y,width,height actions` shape,
 /// using `space` coordinates whenever a frame is present. `None` when the text holds no element lines to replace.
 fn format_snapshot_lines(shown: &str, rows: &[Value], frame: Option<&Frame>, space: CoordinateSpace) -> Option<String> {
-    let refs: HashSet<&str> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).collect();
-    let is_element = |line: &str| line_ref(line).is_some_and(|reference| refs.contains(reference));
-    let lines: Vec<&str> = shown.split('\n').collect();
-    let first = lines.iter().position(|line| is_element(line))?;
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    for (index, line) in lines.iter().enumerate() {
-        if index == first {
-            out.extend(rows.iter().filter_map(|row| format_element_line(row, frame, space)));
-        }
-        if !is_element(line) {
-            out.push((*line).to_owned());
-        }
-    }
-    Some(out.join("\n"))
+    replace_element_lines(shown, rows, || rows.iter().filter_map(|row| format_element_line(row, frame, space)).collect())
 }
 
 /// The text of a capture with the delta in place of its element lines: unchanged/removed refs appear as compact ranges on the
 /// `Elements delta:` line, and each added row is emitted on its own formatted element line instead of raw JSON.
 fn with_delta(shown: &str, rows: &[Value], delta: &Value, frame: Option<&Frame>, space: CoordinateSpace) -> Option<String> {
+    replace_element_lines(shown, rows, || {
+        let ranges = |key: &str| -> Option<String> {
+            let items: Vec<&str> = delta.get(key).and_then(Value::as_array)?.iter().filter_map(Value::as_str).collect();
+            (!items.is_empty()).then(|| format!("{key}={}", items.join(", ")))
+        };
+        let mut header_parts: Vec<String> = [ranges("unchanged"), ranges("removed")].into_iter().flatten().collect();
+        if header_parts.is_empty() {
+            header_parts.push("unchanged=none".to_owned());
+        }
+        let mut lines = vec![format!("Elements delta: {}", header_parts.join(" "))];
+        lines.extend(delta.get("added").and_then(Value::as_array).into_iter().flatten().filter_map(|row| format_element_line(row, frame, space)));
+        lines
+    })
+}
+
+/// `shown` without its element lines (those naming a ref of `rows`), with `insert`'s lines where the first of them stood; `None`
+/// when it holds no element line.
+fn replace_element_lines(shown: &str, rows: &[Value], insert: impl FnOnce() -> Vec<String>) -> Option<String> {
     let refs: HashSet<&str> = rows.iter().filter_map(|row| row.get("ref").and_then(Value::as_str)).collect();
     let is_element = |line: &str| line_ref(line).is_some_and(|reference| refs.contains(reference));
     let lines: Vec<&str> = shown.split('\n').collect();
     let first = lines.iter().position(|line| is_element(line))?;
-    let ranges = |key: &str| -> Option<String> {
-        let items: Vec<&str> = delta.get(key).and_then(Value::as_array)?.iter().filter_map(Value::as_str).collect();
-        (!items.is_empty()).then(|| format!("{key}={}", items.join(", ")))
-    };
-    let mut header_parts: Vec<String> = [ranges("unchanged"), ranges("removed")].into_iter().flatten().collect();
-    if header_parts.is_empty() {
-        header_parts.push("unchanged=none".to_owned());
-    }
-    let header = format!("Elements delta: {}", header_parts.join(" "));
-    let added: Vec<String> =
-        delta.get("added").and_then(Value::as_array).into_iter().flatten().filter_map(|row| format_element_line(row, frame, space)).collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut inserted = insert();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + inserted.len());
     for (index, line) in lines.iter().enumerate() {
         if index == first {
-            out.push(header.clone());
-            out.extend(added.iter().cloned());
+            out.append(&mut inserted);
         }
         if !is_element(line) {
             out.push((*line).to_owned());
@@ -635,13 +631,7 @@ fn word_marks(words: &[(i64, [i64; 4])], frame: &Frame) -> Vec<Mark> {
     words
         .iter()
         .filter_map(|(number, [x, y, width, height])| {
-            let (x, y, width, height) = (*x as f64, *y as f64, (*width).max(1) as f64, (*height).max(1) as f64);
-            let (frame_width, frame_height) = (frame.capture_width as f64, frame.capture_height as f64);
-            if x + width <= 0.0 || y + height <= 0.0 || x >= frame_width || y >= frame_height {
-                return None;
-            }
-            let (left, top) = (x.max(0.0), y.max(0.0));
-            let bounds = [left, top, (frame_width - left).min(width - (left - x)).max(1.0), (frame_height - top).min(height - (top - y)).max(1.0)];
+            let bounds = clip_to_frame(*x as f64, *y as f64, (*width).max(1) as f64, (*height).max(1) as f64, frame)?;
             Some(Mark { mark: u32::try_from(*number).ok()?, bounds, source: MarkSource::Ocr })
         })
         .collect()
@@ -659,16 +649,7 @@ fn som_marks(snapshot: &Map<String, Value>, frame: &Frame) -> Vec<Mark> {
             let y = scale(number("y"), frame.origin_y, frame.capture_height, frame.physical_height);
             let width = scale(number("width"), 0, frame.capture_width, frame.physical_width).max(1.0);
             let height = scale(number("height"), 0, frame.capture_height, frame.physical_height).max(1.0);
-            if x + width <= 0.0 || y + height <= 0.0 || x >= frame.capture_width as f64 || y >= frame.capture_height as f64 {
-                return None;
-            }
-            let (left, top) = (x.max(0.0), y.max(0.0));
-            let bounds = [
-                left,
-                top,
-                (frame.capture_width as f64 - left).min(width - (left - x)).max(1.0),
-                (frame.capture_height as f64 - top).min(height - (top - y)).max(1.0),
-            ];
+            let bounds = clip_to_frame(x, y, width, height, frame)?;
             Some(Mark {
                 mark: u32::try_from(row.get("mark").and_then(Value::as_i64)?).ok()?,
                 bounds,
@@ -676,6 +657,16 @@ fn som_marks(snapshot: &Map<String, Value>, frame: &Frame) -> Vec<Mark> {
             })
         })
         .collect()
+}
+
+/// A box in the frame's pixels clipped to them, at least a pixel each way; `None` when it lies entirely outside.
+fn clip_to_frame(x: f64, y: f64, width: f64, height: f64, frame: &Frame) -> Option<[f64; 4]> {
+    let (frame_width, frame_height) = (frame.capture_width as f64, frame.capture_height as f64);
+    if x + width <= 0.0 || y + height <= 0.0 || x >= frame_width || y >= frame_height {
+        return None;
+    }
+    let (left, top) = (x.max(0.0), y.max(0.0));
+    Some([left, top, (frame_width - left).min(width - (left - x)).max(1.0), (frame_height - top).min(height - (top - y)).max(1.0)])
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -692,17 +683,6 @@ fn observation_unavailable() -> ComputerError {
 
 fn cleanup_failed() -> ComputerError {
     ComputerError::Failed { code: "capture_cleanup_failed".into(), message: CLEANUP_FAILED_MESSAGE.into() }
-}
-
-/// A field a capture's input carries as JS truthiness reads it (`command.query`, `command.continuation`).
-fn truthy(command: &Map<String, Value>, key: &str) -> bool {
-    match command.get(key) {
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-        _ => false,
-    }
 }
 
 /// `screenshotInteger`: an absent value is the fallback; a present one must be an integer inside the bounds.
@@ -909,9 +889,9 @@ fn visual_only_eligible(command: &Map<String, Value>, mode: &str, window_id: &st
     let flag = |key: &str| command.get(key) == Some(&Value::Bool(true));
     !window_id.is_empty()
         && (matches!(mode, "state" | "som") || (mode == "ax" && flag("observation_after")))
-        && !truthy(command, "query")
-        && !truthy(command, "role")
-        && !truthy(command, "continuation")
+        && !truthy(command.get("query"))
+        && !truthy(command.get("role"))
+        && !truthy(command.get("continuation"))
         && !flag("include_noninteractive")
         && !flag("include_structure")
 }

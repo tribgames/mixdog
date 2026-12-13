@@ -34,6 +34,11 @@ use super::Pool;
 use super::is_custom_key_provider;
 use super::policy;
 use crate::oauth::Pace;
+use session_binding::Binding;
+
+mod session_binding;
+#[cfg(test)]
+mod session_binding_tests;
 
 pub(crate) fn uses_bound_plan_evidence(provider: &str) -> bool {
     matches!(provider, "anthropic-oauth" | "antigravity-oauth" | "cursor-oauth" | "opencode-go-oauth")
@@ -48,7 +53,6 @@ const PROBE_INTERVAL_MS: i64 = 5 * 60_000;
 /// How old a reading may be when the pool picks an account other than the one the send prefers. An older one is
 /// measured again before the choice (see `measure_fallback_candidates`).
 const FALLBACK_READING_MAX_AGE_MS: i64 = 5 * 60_000;
-const SESSION_ACCOUNT_LIMIT: usize = 1000;
 
 /// A provider's roster cooldowns (`accountCooldownPolicy`).
 #[derive(Clone, Debug, Default)]
@@ -463,60 +467,6 @@ impl AccountRotation {
     #[cfg(any(test, feature = "test-support"))]
     pub fn probe_paced(&self, provider: &str, account_id: &str) -> bool {
         self.state().last_probe.contains_key(&format!("{provider}:{account_id}"))
-    }
-
-    /// Forgets every in-memory session binding, as a restart does.
-    pub fn reset_session_bindings(&self) {
-        let mut state = self.state();
-        state.sessions.clear();
-        state.session_order.clear();
-    }
-
-    fn session_binding(&self, key: &str) -> Option<String> {
-        self.state().sessions.get(key).cloned()
-    }
-
-    fn remember_session(&self, key: &str, id: &str) {
-        let mut state = self.state();
-        state.session_order.retain(|k| k != key);
-        state.session_order.push(key.to_owned());
-        state.sessions.insert(key.to_owned(), id.to_owned());
-        if state.session_order.len() > SESSION_ACCOUNT_LIMIT {
-            let oldest = state.session_order.remove(0);
-            state.sessions.remove(&oldest);
-        }
-    }
-
-    fn session_key(provider: &str, ctx: &SendContext) -> Option<String> {
-        ctx.session_id.as_ref().map(|s| format!("{provider}:{s}"))
-    }
-
-    fn bound_id(&self, key: Option<&str>, ctx: &SendContext) -> Option<String> {
-        key.and_then(|k| self.session_binding(k)).or_else(|| ctx.bound_hint.clone())
-    }
-
-    /// The account a send of `ctx.model` would try first right now, or `None`
-    /// when the provider has no roster account or none is eligible.
-    pub async fn planned_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<String>, AccountError> {
-        let pool = self.pool_for_send(provider, ctx).await?;
-        Ok(self.planned_in(provider, &pool, ctx))
-    }
-
-    /// [`Self::planned_account_id`] over the roster as it is on disk, touching nothing: `Ok(None)` when the roster is damaged
-    /// and a send would recover it first.
-    pub async fn peeked_planned_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<Option<String>>, AccountError> {
-        let Some(pool) = self.store.peek_pool(provider).await? else { return Ok(None) };
-        let pool = ctx.pinned(self.scoped_pool(provider, pool, ctx.plan_meters_apply).await);
-        Ok(Some(self.planned_in(provider, &pool, ctx)))
-    }
-
-    fn planned_in(&self, provider: &str, pool: &Pool, ctx: &SendContext) -> Option<String> {
-        if pool.accounts.is_empty() {
-            return None;
-        }
-        let key = Self::session_key(provider, ctx);
-        let bound = self.bound_id(key.as_deref(), ctx);
-        policy::choose_account(pool, &HashSet::new(), self.now(), &ctx.model, bound.as_deref()).map(|r| r.id.clone())
     }
 
     // refusal judgement
@@ -1040,50 +990,9 @@ impl AccountRotation {
         None
     }
 
-    /// Commit only a successful fallback, without overwriting a newer
-    /// selection (compared under the write's lock). A fallback forced by a
-    /// model-scoped limit serves this request only.
-    async fn commit_fallback(&self, provider: &str, pool: &Pool, row: &Account, model: &str, binding: &Binding<'_>) -> Result<bool, AccountError> {
-        if pool.selected_id.as_deref() == Some(row.id.as_str()) || binding.refusal_scoped {
-            return Ok(false);
-        }
-        if self.exhausted_for_model_only(provider, pool.selected_id.as_deref(), model, binding.plan_meters_apply).await? {
-            return Ok(false);
-        }
-        Ok(self.store.select_if(provider, pool.selected_id.as_deref(), &row.id, Some(binding.policy)).await?.is_some())
-    }
-
     async fn exhausted_for_model_only(&self, provider: &str, id: Option<&str>, model: &str, plan_meters_apply: bool) -> Result<bool, AccountError> {
         let pool = self.pool_for_service(provider, plan_meters_apply).await?;
         Ok(id.and_then(|id| pool.account(id)).is_some_and(|row| policy::account_exhausted_for_model_only(row, self.now(), model, pool.uses_credits())))
-    }
-
-    /// Headroom policy: a session's first pick, or its move off its account
-    /// on a limit, becomes the selection; continuing on its account does not.
-    /// Returns `(scoped, commit)`.
-    async fn bind_served(
-        &self,
-        provider: &str,
-        sender_stamp: impl FnOnce(&str),
-        row_id: &str,
-        model: &str,
-        b: &Binding<'_>,
-    ) -> Result<(bool, bool), AccountError> {
-        let left_bound = b.bound_id.is_some_and(|bound| row_id != bound);
-        let scoped = if b.switched {
-            b.refusal_scoped
-        } else {
-            b.policy == Policy::Headroom && left_bound && self.exhausted_for_model_only(provider, b.bound_id, model, b.plan_meters_apply).await?
-        };
-        let binding = if scoped { b.bound_id.unwrap_or(row_id) } else { row_id };
-        sender_stamp(binding);
-        if let Some(key) = b.session_key
-            && b.policy == Policy::Headroom
-            && !scoped
-        {
-            self.remember_session(key, row_id);
-        }
-        Ok((scoped, b.policy != Policy::Headroom || b.bound_id.is_none() || left_bound))
     }
 
     /// Walks the eligible accounts until one answers.
@@ -1237,13 +1146,4 @@ async fn unless_cancelled<T>(ctx: &SendContext, read: impl Future<Output = T>) -
         () = ctx.cancel.cancelled() => Err(Cancelled),
         read = read => Ok(read),
     }
-}
-
-struct Binding<'a> {
-    policy: Policy,
-    bound_id: Option<&'a str>,
-    session_key: Option<&'a str>,
-    switched: bool,
-    refusal_scoped: bool,
-    plan_meters_apply: bool,
 }

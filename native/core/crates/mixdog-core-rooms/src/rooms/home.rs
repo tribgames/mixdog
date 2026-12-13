@@ -63,8 +63,8 @@ pub struct Reset {
     pub archived_session_id: Option<String>,
 }
 
-/// The definition's route when the thread runs on another one; `None` when they agree. Effort
-/// counts only when the definition names one; the account pin counts on the same model too.
+/// Whether the thread runs on another route than its definition's. Effort counts only when the
+/// definition names one; the account pin counts on the same model too.
 fn route_change(definition: &Value, current: &Value) -> bool {
     let field = |value: &'_ Value, key: &str| value.get(key).filter(|v| !v.is_null()).cloned();
     if field(definition, "provider").is_none() {

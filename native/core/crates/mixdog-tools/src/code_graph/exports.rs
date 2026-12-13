@@ -77,6 +77,22 @@ fn split_top_level_commas(inner: &str) -> Vec<&str> {
     parts
 }
 
+/// `path as alias` split into its path and alias.
+fn split_alias(item: &str) -> (&str, Option<&str>) {
+    match item.split_once(" as ") {
+        Some((path, alias)) => (path.trim(), Some(alias.trim())),
+        None => (item, None),
+    }
+}
+
+/// The re-export of the last segment of `path` from `spec`, under `alias` when there is one.
+fn push_named(out: &mut Vec<ReExport>, spec: String, path: &str, alias: Option<&str>) {
+    if let Some(last) = path.rsplit("::").next().filter(|s| !s.is_empty()) {
+        let exported = alias.unwrap_or(last);
+        out.push(ReExport { spec, passes: Passes::Named(vec![(last.to_owned(), exported.to_owned())]) });
+    }
+}
+
 fn expand_rust_reexport(spec: &str, out: &mut Vec<ReExport>) {
     let spec = spec.trim();
     if spec.is_empty() {
@@ -97,38 +113,21 @@ fn expand_rust_reexport(spec: &str, out: &mut Vec<ReExport>) {
                 expand_rust_reexport(&format!("{prefix}{item}"), out);
                 continue;
             }
-            let (raw_item, alias) = match item.split_once(" as ") {
-                Some((a, b)) => (a.trim(), Some(b.trim())),
-                None => (item, None),
-            };
+            let (raw_item, alias) = split_alias(item);
             if raw_item.is_empty() || alias == Some("_") {
                 continue;
             }
-            if raw_item == "*" {
-                let target = prefix.trim_end_matches(':').trim();
-                if !target.is_empty() {
-                    out.push(ReExport { spec: target.to_owned(), passes: Passes::All });
-                }
-            } else if raw_item == "self" {
-                let target = prefix.trim_end_matches(':').trim();
-                if let Some(last) = target.rsplit("::").next().filter(|s| !s.is_empty()) {
-                    let exported = alias.unwrap_or(last);
-                    out.push(ReExport { spec: target.to_owned(), passes: Passes::Named(vec![(last.to_owned(), exported.to_owned())]) });
-                }
-            } else {
-                let full = format!("{prefix}{raw_item}");
-                if let Some(last) = raw_item.rsplit("::").next().filter(|s| !s.is_empty()) {
-                    let exported = alias.unwrap_or(last);
-                    out.push(ReExport { spec: full, passes: Passes::Named(vec![(last.to_owned(), exported.to_owned())]) });
-                }
+            let target = prefix.trim_end_matches(':').trim();
+            match raw_item {
+                "*" if !target.is_empty() => out.push(ReExport { spec: target.to_owned(), passes: Passes::All }),
+                "*" => {}
+                "self" => push_named(out, target.to_owned(), target, alias),
+                _ => push_named(out, format!("{prefix}{raw_item}"), raw_item, alias),
             }
         }
         return;
     }
-    let (raw_path, alias) = match spec.split_once(" as ") {
-        Some((a, b)) => (a.trim(), Some(b.trim())),
-        None => (spec, None),
-    };
+    let (raw_path, alias) = split_alias(spec);
     if raw_path.is_empty() || alias == Some("_") {
         return;
     }
@@ -139,9 +138,8 @@ fn expand_rust_reexport(spec: &str, out: &mut Vec<ReExport>) {
         }
         return;
     }
-    if let Some(last) = raw_path.rsplit("::").next().filter(|s| !s.is_empty() && *s != "*") {
-        let exported = alias.unwrap_or(last);
-        out.push(ReExport { spec: raw_path.to_owned(), passes: Passes::Named(vec![(last.to_owned(), exported.to_owned())]) });
+    if raw_path.rsplit("::").next() != Some("*") {
+        push_named(out, raw_path.to_owned(), raw_path, alias);
     }
 }
 

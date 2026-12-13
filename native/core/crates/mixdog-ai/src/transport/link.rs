@@ -69,6 +69,11 @@ pub trait BodyStream: Send {
         None
     }
 
+    /// Frame-level facts of the HTTP/2 GOAWAY or RST_STREAM that ended this body, when one did.
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        None
+    }
+
     /// The failure of the phase deadline that ended this body, when its fault was the model-exchange driver's expiry
     /// ([`super::model_driver::DrivenBody`]) and not the wire's. The default: none.
     fn expired(&self, _exposure: Exposure) -> Option<ProviderError> {
@@ -120,7 +125,14 @@ async fn drain(stream: &mut Box<dyn BodyStream>) -> Result<Vec<u8>, ProviderErro
                 match chunk {
                     Ok(bytes) => body.extend_from_slice(&bytes),
                     Err(fault) => {
-                        return Err(stream.expired(Exposure::default()).unwrap_or_else(|| ProviderError::transport(fault, DeliveryState::Accepted)));
+                        let mut err = stream.expired(Exposure::default()).unwrap_or_else(|| ProviderError::transport(fault, DeliveryState::Accepted));
+                        if err.connection.is_none() {
+                            err.connection = stream.connection();
+                        }
+                        if err.h2_end.is_none() {
+                            err.h2_end = stream.h2_end().map(Box::new);
+                        }
+                        return Err(err);
                     }
                 }
             }
@@ -397,22 +409,36 @@ fn proxy_error(error: ClientError) -> ProviderError {
     failure
 }
 
-struct ReqwestBody(reqwest::Response);
+struct ReqwestBody {
+    response: reqwest::Response,
+    h2_end: Option<mixdog_core_api::domain::provider::H2EndDetail>,
+}
 
 #[async_trait]
 impl BodyStream for ReqwestBody {
     async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-        match self.0.chunk().await {
+        match self.response.chunk().await {
             Ok(Some(bytes)) => Some(Ok(bytes)),
             Ok(None) => None,
-            Err(err) => Some(Err(fault_from_reqwest(&err).0)),
+            Err(err) => {
+                self.h2_end = super::fault::h2_end_detail_from_chain(&err, Some(true));
+                Some(Err(fault_from_reqwest(&err).0))
+            }
         }
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.h2_end.clone()
     }
 }
 
 fn response_of(response: reqwest::Response) -> HttpResponse {
     let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned()))).collect();
-    HttpResponse { status: response.status().as_u16(), headers, body: replay_counted(&response.url().clone(), Box::new(ReqwestBody(response))) }
+    HttpResponse {
+        status: response.status().as_u16(),
+        headers,
+        body: replay_counted(&response.url().clone(), Box::new(ReqwestBody { response, h2_end: None })),
+    }
 }
 
 /// A response body as the transport hands it on: counted, under the origin of `url`, for a replay's barrier on the model's bytes
@@ -700,6 +726,119 @@ impl WsDial for Bare<'_, KeepaliveDialer> {
         Ok((Box::new(connection), response))
     }
 }
+
+impl Surface {
+    /// Node's text for a connection failure, `None` where the link has none to give.
+    pub const fn connection_text(self) -> Option<&'static str> {
+        match self {
+            Self::Fetch | Self::FetchSignal | Self::FetchAborted | Self::FetchLabeled(_) => Some(FETCH_FAILED),
+            Self::Sdk => Some(CONNECTION_ERROR),
+            Self::Socket | Self::SocketLabeled(_) | Self::SocketConnect => None,
+        }
+    }
+
+    /// Node's text for an exchange that outlived its `after`, `None` where the link has none to give.
+    pub fn timeout_text(self, after: std::time::Duration) -> Option<String> {
+        match self {
+            Self::Fetch => Some(FETCH_FAILED.to_owned()),
+            Self::FetchSignal => Some(SIGNAL_TIMED_OUT.to_owned()),
+            Self::FetchAborted => Some(ABORTED.to_owned()),
+            Self::FetchLabeled(label) | Self::SocketLabeled(label) => Some(format!("{label} timed out after {}ms", after.as_millis())),
+            Self::Sdk => Some(REQUEST_TIMED_OUT.to_owned()),
+            Self::SocketConnect => Some("Cursor stream was aborted".to_owned()),
+            Self::Socket => None,
+        }
+    }
+
+    /// The text of a failure: Node's, else the link's own `fallback`.
+    pub fn text(self, fallback: impl FnOnce() -> String) -> String {
+        self.connection_text().map_or_else(fallback, str::to_owned)
+    }
+}
+
+/// A `Unary` body ends at the exchange deadline; the stream below it keeps no timer.
+struct DeadlineBody {
+    inner: Box<dyn BodyStream>,
+    until: tokio::time::Instant,
+}
+
+#[async_trait]
+impl BodyStream for DeadlineBody {
+    fn hold_connection(&mut self) {
+        self.inner.hold_connection();
+    }
+
+    fn drain_on_drop(&mut self) {
+        self.inner.drain_on_drop();
+    }
+
+    fn connection(&self) -> Option<ConnectionInfo> {
+        self.inner.connection()
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
+
+    async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+        match mixdog_rt::time::timeout_at(self.until, self.inner.next()).await {
+            Ok(item) => item,
+            Err(_) => Some(Err(TransportFault::Io { os_code: None })),
+        }
+    }
+}
+
+/// The one place a request meets its [`Exchange`]: the head is bounded for both liveness
+/// classes, and a `Unary` body shares the same total.
+#[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+async fn settle(exchange: Exchange, answer: impl std::future::Future<Output = Result<HttpResponse, ProviderError>>) -> Result<HttpResponse, ProviderError> {
+    let liveness = exchange.liveness;
+    let started = tokio::time::Instant::now();
+    let mut response = liveness.bound_head(answer).await.map_err(|expired| deadline_error(expired, DeliveryState::Ambiguous, exchange.surface))??;
+    if let Some(total) = liveness.total_deadline() {
+        response.body = Box::new(DeadlineBody { inner: response.body, until: started + total });
+    }
+    Ok(response)
+}
+
+#[async_trait]
+impl HttpSend for Bare<'_, ReqwestLink> {
+    async fn send(&self, request: WireRequest, exchange: Exchange) -> Result<HttpResponse, ProviderError> {
+        let answered = settle(exchange, self.0.hops(request, exchange));
+        // A turn waiting on the model's answer waits on a replay's input (feature `replay-bytes`).
+        #[cfg(feature = "replay-bytes")]
+        let answered = super::replay_bytes::parked(answered);
+        answered.await
+    }
+}
+
+#[async_trait]
+impl BidiOpen for Bare<'_, ReqwestLink> {
+    async fn open(&self, request: WireRequest, first: Vec<u8>, exchange: Exchange) -> Result<(HttpResponse, Arc<dyn FrameSink>), ProviderError> {
+        // A streaming request body cannot be replayed, so a redirect is never followed.
+        let redirect = exchange.redirect;
+        if redirect == Redirect::Follow {
+            let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+            error.message = "a streaming request body cannot follow a redirect".to_owned();
+            return Err(error);
+        }
+        let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+        let _ = tx.send(Bytes::from(first));
+        let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|bytes| (Ok::<_, std::io::Error>(bytes), rx)) });
+        let surface = exchange.surface;
+        let builder = self.0.builder(&request, surface).await?.body(reqwest::Body::wrap_stream(stream));
+        let answer = async {
+            let raw = builder.send().await.map_err(|err| provider_error_from_reqwest(&err, surface))?;
+            if redirect == Redirect::Error && is_redirect(raw.status()) {
+                return Err(redirect_refused(raw.status(), surface));
+            }
+            Ok(response_of(raw))
+        };
+        let response = settle(exchange, answer).await?;
+        Ok((response, Arc::new(ChannelSink(std::sync::Mutex::new(Some(tx))))))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -787,107 +926,99 @@ mod tests {
             assert!(restricted_port(url, Surface::Fetch).is_none(), "{url}");
         }
     }
-}
 
-impl Surface {
-    /// Node's text for a connection failure, `None` where the link has none to give.
-    pub const fn connection_text(self) -> Option<&'static str> {
-        match self {
-            Self::Fetch | Self::FetchSignal | Self::FetchAborted | Self::FetchLabeled(_) => Some(FETCH_FAILED),
-            Self::Sdk => Some(CONNECTION_ERROR),
-            Self::Socket | Self::SocketLabeled(_) | Self::SocketConnect => None,
-        }
-    }
+    #[tokio::test]
+    async fn reqwest_http2_bidi_route_records_h2_sender_and_code_without_guessing_unknown_fields() {
+        use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
+        use mixdog_core_api::domain::provider::{H2EndDetail, H2FrameSender};
 
-    /// Node's text for an exchange that outlived its `after`, `None` where the link has none to give.
-    pub fn timeout_text(self, after: std::time::Duration) -> Option<String> {
-        match self {
-            Self::Fetch => Some(FETCH_FAILED.to_owned()),
-            Self::FetchSignal => Some(SIGNAL_TIMED_OUT.to_owned()),
-            Self::FetchAborted => Some(ABORTED.to_owned()),
-            Self::FetchLabeled(label) | Self::SocketLabeled(label) => Some(format!("{label} timed out after {}ms", after.as_millis())),
-            Self::Sdk => Some(REQUEST_TIMED_OUT.to_owned()),
-            Self::SocketConnect => Some("Cursor stream was aborted".to_owned()),
-            Self::Socket => None,
-        }
-    }
+        let exchange = Exchange::new(Liveness::stream(Duration::from_secs(10)), Redirect::Manual, Surface::SocketConnect);
 
-    /// The text of a failure: Node's, else the link's own `fallback`.
-    pub fn text(self, fallback: impl FnOnce() -> String) -> String {
-        self.connection_text().map_or_else(fallback, str::to_owned)
-    }
-}
-/// A `Unary` body ends at the exchange deadline; the stream below it keeps no timer.
-struct DeadlineBody {
-    inner: Box<dyn BodyStream>,
-    until: tokio::time::Instant,
-}
-#[async_trait]
-impl BodyStream for DeadlineBody {
-    fn hold_connection(&mut self) {
-        self.inner.hold_connection();
-    }
-
-    fn drain_on_drop(&mut self) {
-        self.inner.drain_on_drop();
-    }
-
-    fn connection(&self) -> Option<ConnectionInfo> {
-        self.inner.connection()
-    }
-
-    async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-        match mixdog_rt::time::timeout_at(self.until, self.inner.next()).await {
-            Ok(item) => item,
-            Err(_) => Some(Err(TransportFault::Io { os_code: None })),
-        }
-    }
-}
-/// The one place a request meets its [`Exchange`]: the head is bounded for both liveness
-/// classes, and a `Unary` body shares the same total.
-#[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-async fn settle(exchange: Exchange, answer: impl std::future::Future<Output = Result<HttpResponse, ProviderError>>) -> Result<HttpResponse, ProviderError> {
-    let liveness = exchange.liveness;
-    let started = tokio::time::Instant::now();
-    let mut response = liveness.bound_head(answer).await.map_err(|expired| deadline_error(expired, DeliveryState::Ambiguous, exchange.surface))??;
-    if let Some(total) = liveness.total_deadline() {
-        response.body = Box::new(DeadlineBody { inner: response.body, until: started + total });
-    }
-    Ok(response)
-}
-#[async_trait]
-impl HttpSend for Bare<'_, ReqwestLink> {
-    async fn send(&self, request: WireRequest, exchange: Exchange) -> Result<HttpResponse, ProviderError> {
-        let answered = settle(exchange, self.0.hops(request, exchange));
-        // A turn waiting on the model's answer waits on a replay's input (feature `replay-bytes`).
-        #[cfg(feature = "replay-bytes")]
-        let answered = super::replay_bytes::parked(answered);
-        answered.await
-    }
-}
-#[async_trait]
-impl BidiOpen for Bare<'_, ReqwestLink> {
-    async fn open(&self, request: WireRequest, first: Vec<u8>, exchange: Exchange) -> Result<(HttpResponse, Arc<dyn FrameSink>), ProviderError> {
-        // A streaming request body cannot be replayed, so a redirect is never followed.
-        let redirect = exchange.redirect;
-        if redirect == Redirect::Follow {
-            let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-            error.message = "a streaming request body cannot follow a redirect".to_owned();
-            return Err(error);
-        }
-        let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
-        let _ = tx.send(Bytes::from(first));
-        let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|bytes| (Ok::<_, std::io::Error>(bytes), rx)) });
-        let surface = exchange.surface;
-        let builder = self.0.builder(&request, surface).await?.body(reqwest::Body::wrap_stream(stream));
-        let answer = async {
-            let raw = builder.send().await.map_err(|err| provider_error_from_reqwest(&err, surface))?;
-            if redirect == Redirect::Error && is_redirect(raw.status()) {
-                return Err(redirect_refused(raw.status(), surface));
+        // 1. Mid-body peer RST_STREAM on the HTTP/2-only reqwest bidi link (Cursor's production route).
+        // Drive the h2 connection until the client receives the 200 HEADERS before sending RST_STREAM.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let headers_delivered = Arc::new(tokio::sync::Notify::new());
+        let server_wait = Arc::clone(&headers_delivered);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut conn = h2::server::handshake(socket).await.unwrap();
+            if let Some(Ok((_req, mut respond))) = conn.accept().await {
+                let response = hyper::http::Response::builder().status(200).body(()).unwrap();
+                let mut send = respond.send_response(response, false).unwrap();
+                tokio::select! {
+                    _ = async { while let Some(Ok(_)) = conn.accept().await {} } => {}
+                    _ = server_wait.notified() => {}
+                }
+                send.send_reset(h2::Reason::ENHANCE_YOUR_CALM);
+                while let Some(Ok(_)) = conn.accept().await {}
             }
-            Ok(response_of(raw))
+        });
+
+        let link = ReqwestLink::with_builder(&KeepaliveSchedule::SPEC, true, |b| b.no_proxy()).unwrap();
+        let wire =
+            WireRequest { transport: TransportKind::Http2, method: "POST".into(), url: format!("http://{addr}/run"), headers: Vec::new(), body: Vec::new() };
+        let (mut response, _sink) = link.open(wire, b"hello".to_vec(), exchange).await.unwrap();
+        headers_delivered.notify_one();
+        let fault = response.body.next().await.expect("stream ends").expect_err("peer reset");
+        assert_eq!(fault, TransportFault::H2RstStream { code: 11 });
+        assert_eq!(
+            response.body.h2_end(),
+            Some(H2EndDetail {
+                sender: Some(H2FrameSender::Peer),
+                code: 11,
+                local_reason: None,
+                connection_id: None,
+                open_streams: None,
+                headers_received: Some(true),
+            })
+        );
+        server.abort();
+
+        // 2. Peer GOAWAY before response headers: sender + code recorded, unknown fields stay absent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Written by hand: a GOAWAY ends a stream only when it names an earlier one as the last it processed, and the
+        // library's server names the request it has just accepted.
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut preface = [0u8; 24];
+            socket.read_exact(&mut preface).await.unwrap();
+            socket.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
+            loop {
+                let mut head = [0u8; 9];
+                socket.read_exact(&mut head).await.unwrap();
+                let mut payload = vec![0u8; usize::from(head[1]) << 8 | usize::from(head[2]) | usize::from(head[0]) << 16];
+                socket.read_exact(&mut payload).await.unwrap();
+                if head[3] == 1 {
+                    break;
+                }
+            }
+            socket.write_all(&[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]).await.unwrap();
+            let mut rest = Vec::new();
+            let _ = socket.read_to_end(&mut rest).await;
+        });
+
+        let link = ReqwestLink::with_builder(&KeepaliveSchedule::SPEC, true, |b| b.no_proxy()).unwrap();
+        let wire =
+            WireRequest { transport: TransportKind::Http2, method: "POST".into(), url: format!("http://{addr}/run"), headers: Vec::new(), body: Vec::new() };
+        let err = match link.open(wire, b"hello".to_vec(), exchange).await {
+            Ok(_) => panic!("open must fail on abrupt peer GOAWAY"),
+            Err(err) => err,
         };
-        let response = settle(exchange, answer).await?;
-        Ok((response, Arc::new(ChannelSink(std::sync::Mutex::new(Some(tx))))))
+        assert_eq!(err.transport, Some(TransportFault::H2GoAway { code: 11 }));
+        assert_eq!(
+            err.h2_end.as_deref(),
+            Some(&H2EndDetail {
+                sender: Some(H2FrameSender::Peer),
+                code: 11,
+                local_reason: None,
+                connection_id: None,
+                open_streams: None,
+                headers_received: None,
+            })
+        );
+        server.abort();
     }
 }

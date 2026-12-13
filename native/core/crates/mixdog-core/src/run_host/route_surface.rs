@@ -1,4 +1,3 @@
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
 type HiddenAgentLookup = dyn Fn(Option<&str>) -> bool + Send + Sync;
 
 use std::sync::Arc;
@@ -51,7 +50,7 @@ pub struct PreparedTools {
 }
 
 pub(super) fn is_agent_owner(session: &Value) -> bool {
-    session.get("owner").map(|o| clean(Some(o)).to_lowercase()).as_deref() == Some("agent")
+    session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner)
 }
 
 pub(super) fn load_tool_def(host: &dyn SurfaceHost) -> LoadToolDef {
@@ -723,13 +722,10 @@ mod tests {
             "deferredLateToolCatalog": [{"name": "Skill"}],
             "deferredCallableTools": ["Skill", "read"]
         });
-        let mut header = saved.as_object().unwrap().clone();
+        let header = saved.as_object().unwrap().clone();
         let prepared = PreparedTools { tools: json!([{"name": "read"}]), tool_spec: json!("full") };
         let change = resumed_surface_change_with_skills_gate(&surface, &Fixed, &header, prepared, false, true);
-        for key in change.unset {
-            header.shift_remove(&key);
-        }
-        header.extend(change.set);
+        let header = with_change(header, change);
         assert_eq!(header["tools"], json!([{"name": "read"}, {"name": "retired"}]));
         assert_eq!(header["deferredLateToolCatalog"], json!([]));
         assert_eq!(header["deferredCallableTools"], json!(["read"]));
@@ -749,12 +745,7 @@ mod tests {
         let header = session.as_object().unwrap().clone();
         let previous = Route::from_iter([("provider".into(), json!("anthropic-oauth")), ("model".into(), json!("claude"))]);
         let change = route_surface_change(&surface, &Fixed, &header, &previous, Some(PreparedTools { tools: json!(catalog), tool_spec: json!("full") }), false);
-        let mut after = header;
-        for key in change.unset {
-            after.shift_remove(&key);
-        }
-        after.extend(change.set);
-        let after = Value::Object(after);
+        let after = Value::Object(with_change(header, change));
         let eager: Vec<_> = after["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(eager, ["read", "load_tool"]);
         assert_eq!(after["deferredDiscoveredTools"], json!(["computer"]));
@@ -774,13 +765,6 @@ mod tests {
         let host = Host(vec![tool("load_tool"), call_tool]);
         let surface = ToolSurface { host: &host, clock: &Fixed };
         let catalog = vec![tool("read"), tool("task"), tool("shell"), tool("load_tool"), tool("computer")];
-        let applied = |mut header: Header, change: HeaderChange| {
-            for key in change.unset {
-                header.shift_remove(&key);
-            }
-            header.extend(change.set);
-            header
-        };
         let route = |provider: &str| Route::from_iter([("provider".into(), json!(provider)), ("model".into(), json!("m"))]);
         let prepared = || Some(PreparedTools { tools: json!(catalog), tool_spec: json!("full") });
         for provider in ["cursor-oauth", "gemini", "grok-oauth", "opencode-go-oauth"] {
@@ -799,7 +783,7 @@ mod tests {
 
             header.insert("provider".into(), json!(provider));
             let change = route_surface_change(&surface, &Fixed, &header, &route("openai-oauth"), prepared(), false);
-            let bridged = applied(header, change);
+            let bridged = with_change(header, change);
             let defined: Vec<(&str, bool)> =
                 bridged["tools"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap(), t["inputSchema"].is_object())).collect();
             assert_eq!(defined, [("read", true), ("load_tool", true), ("call_tool", true)], "{provider}: defined on the wire, each with its schema");
@@ -821,7 +805,7 @@ mod tests {
             let mut back = bridged.clone();
             back.insert("provider".into(), json!("openai-oauth"));
             let change = route_surface_change(&surface, &Fixed, &back, &route(provider), prepared(), false);
-            let returned = applied(back, change);
+            let returned = with_change(back, change);
             assert_eq!(returned["promptStable"].as_str(), Some(native.as_str()), "{provider}: back on the native route");
             assert!(!returned.contains_key(PROMPT_BEFORE_BRIDGE));
 
@@ -830,7 +814,7 @@ mod tests {
             refolded.insert("promptStable".into(), json!(format!("new skills\n\n---\n\n{TOOL_BRIDGE_GUIDANCE}")));
             refolded.insert("provider".into(), json!("openai-oauth"));
             let change = route_surface_change(&surface, &Fixed, &refolded, &route(provider), prepared(), false);
-            assert_eq!(applied(refolded, change)["promptStable"], "new skills", "{provider}: a rebuilt prompt loses the bridge text");
+            assert_eq!(with_change(refolded, change)["promptStable"], "new skills", "{provider}: a rebuilt prompt loses the bridge text");
         }
     }
 

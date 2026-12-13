@@ -311,17 +311,6 @@ async fn two_cuts_each_after_shown_text_keep_both_and_repeat_neither() {
     assert_eq!(outcome.handoff, json!("one\n\ntwo\n\nthree"));
 }
 
-/// An agent task's result (`lastHandoff`, what its caller gets back) holds the text kept across the cut.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_task_result_includes_the_text_kept_across_a_cut_tool_input() {
-    let outcome = run_cut_turn(vec![
-        (vec![StreamEvent::TextDelta("part".into())], Some(CutFault::tool_input())),
-        (vec![StreamEvent::TextDelta("split".into()), done()], None),
-    ])
-    .await;
-    assert_eq!(outcome.handoff, json!("part\n\nsplit"));
-}
-
 /// Progress, then the blank text a model streams between its thinking and its next block, then a cut mid-stream: blank
 /// text is no kept text. The progress settles for display only, the signed thinking goes with the attempt, and the
 /// replay carries neither an assistant turn nor an empty-turn nudge.

@@ -2,12 +2,10 @@
 //! client is a plain value; its session never waits on another client's (DS-REM-5).
 
 use std::collections::HashMap;
-
-use serde_json::{Map, Value, json};
-
 use std::sync::Arc;
 
 use mixdog_rt::time::Instant;
+use serde_json::{Map, Value, json};
 
 use crate::e2ee::{
     Challenge, Channel, E2eeError, PairingMaterial, ResumeKey, ResumeSide, Sealed, ServerIdentity, Wire, accept_client_hello, approval_digest, device_key_id,
@@ -95,22 +93,6 @@ enum Link {
     Transport(Arc<TransportSession>),
 }
 
-impl Client {
-    fn end(self, reason: EndReason) {
-        if let Link::Transport(session) = &self.link {
-            session.close(reason);
-        }
-    }
-}
-
-impl Drop for Client {
-    /// Whatever way the open leaves the table (closed, replaced, taken up by a resume, the whole table dropped), what waits on its
-    /// behalf ends with it.
-    fn drop(&mut self) {
-        self.gone.cancel();
-    }
-}
-
 /// A wait for room in the relay leg's queue made apart from the leg's events on a client's behalf: at most one of each kind is
 /// outstanding per open ([`ClientTable::begin_wait`]).
 #[derive(Clone, Copy)]
@@ -157,6 +139,22 @@ struct Client {
     gone: tokio_util::sync::CancellationToken,
     /// The waits outstanding for it, by [`Wait`].
     waiting: [bool; 2],
+}
+
+impl Client {
+    fn end(self, reason: EndReason) {
+        if let Link::Transport(session) = &self.link {
+            session.close(reason);
+        }
+    }
+}
+
+impl Drop for Client {
+    /// Whatever way the open leaves the table (closed, replaced, taken up by a resume, the whole table dropped), what waits on its
+    /// behalf ends with it.
+    fn drop(&mut self) {
+        self.gone.cancel();
+    }
 }
 
 /// What one frame from a phone amounts to.

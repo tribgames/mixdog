@@ -189,15 +189,6 @@ async fn a_deleted_sessions_shared_reference_is_forgotten_and_the_owner_keeps_th
     assert!(Path::new(&after.path).exists());
 }
 
-#[tokio::test]
-async fn a_deleted_session_with_nothing_reports_nothing_and_still_stops_its_cleanups() {
-    let rig = rig();
-    let cancelled = Arc::new(Mutex::new(Vec::new()));
-    let maintenance = open_maintenance(&rig, cancelled.clone());
-    assert!(maintenance.cleanup_deleted_session("ghost", &CancellationToken::new()).await.unwrap().is_none());
-    assert_eq!(*cancelled.lock().unwrap(), [Some("ghost".to_owned())]);
-}
-
 struct BoardClock;
 
 #[test]

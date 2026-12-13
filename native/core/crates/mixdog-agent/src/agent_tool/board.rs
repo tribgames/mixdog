@@ -35,6 +35,13 @@ use super::host::Tasks;
 use super::scope::Scope;
 use crate::env::Clock;
 
+mod render;
+
+use render::body_of;
+use render::has_cancel_output;
+use render::notification_of;
+pub use render::render_agent_completion;
+
 /// A job's report renderer.
 type RenderFn = Arc<dyn Fn(&Value) -> String + Send + Sync>;
 /// The text appended to a job's report once the session its meta names is known.
@@ -304,99 +311,6 @@ fn matches_scope(task: &Record, scope: &Scope, include_unattributed: bool) -> bo
 /// A running job `session_id` started (its caller, else its owner).
 fn runs_for(task: &Record, session_id: &str) -> bool {
     task.status == "running" && task.notify_session.as_deref() == Some(session_id)
-}
-
-fn escape_field(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-fn field(name: &str, value: &str) -> String {
-    format!("<{name}>{}</{name}>", escape_field(value))
-}
-
-/// `renderAgentCompletionEnvelope`.
-pub fn render_agent_completion(task_id: &str, tag: &str, status: &str, result: &str, error: &str, detail: &str) -> String {
-    let who = if tag.is_empty() { task_id } else { tag };
-    render_completion(task_id, tag, status, &format!("Agent \"{who}\""), result, error, detail)
-}
-
-/// The `<task-notification>` of a finished row whose summary names it as `subject`.
-fn render_completion(task_id: &str, tag: &str, status: &str, subject: &str, result: &str, error: &str, detail: &str) -> String {
-    let outcome = if matches!(status, "cancelled" | "canceled") {
-        "was cancelled"
-    } else if status.is_empty() {
-        "completed"
-    } else {
-        status
-    };
-    let detail = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
-    let mut lines = vec!["<task-notification>".to_owned(), field("task-id", task_id)];
-    if !tag.is_empty() {
-        lines.push(field("tag", tag));
-    }
-    lines.push(field("status", status));
-    lines.push(field("summary", &format!("{subject} {outcome}{detail}")));
-    if !result.is_empty() {
-        lines.push(format!("<result>\n{result}\n</result>"));
-    }
-    if status == "failed" && !error.is_empty() {
-        lines.push(field("error", error));
-    }
-    lines.push("</task-notification>".to_owned());
-    lines.join("\n")
-}
-
-/// `resultTextForTask`.
-fn body_of(task: &Record) -> String {
-    if let Some(text) = task.result_text.as_deref().filter(|t| !t.is_empty()) {
-        return text.to_owned();
-    }
-    match &task.result {
-        Some(TaskResult::Content(content)) => content.clone(),
-        Some(TaskResult::Json(value)) => task
-            .render
-            .as_ref()
-            .map(|render| render(value))
-            .filter(|rendered| !rendered.is_empty())
-            .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default()),
-        None => String::new(),
-    }
-}
-
-/// The authored body of an agent task (`content` on a JSON result, else `body_of`).
-fn authored_agent_body(task: &Record) -> String {
-    let authored = task.result.as_ref().filter(|result| matches!(result, TaskResult::Json(_))).and_then(TaskResult::content).map(str::to_owned);
-    authored.unwrap_or_else(|| body_of(task))
-}
-
-fn has_cancel_output(kind: JobKind, task: &Record) -> bool {
-    match kind {
-        JobKind::ToolCall => !body_of(task).is_empty(),
-        JobKind::Agent => !authored_agent_body(task).is_empty(),
-    }
-}
-
-/// `renderBackgroundTaskNotification` for the board's surface. A tool call's reads as that tool's call, with its result.
-fn notification_of(kind: JobKind, task: &Record) -> String {
-    if kind == JobKind::ToolCall {
-        let error = task.error.as_deref().unwrap_or_default();
-        let detail = if task.status == "cancelled" { error } else { "" };
-        return render_completion(&task.task_id, "", &task.status, &format!("Tool call \"{}\"", task.operation), &body_of(task), error, detail);
-    }
-    // An agent's authored `content` is the notification's body; the renderer serves views only.
-    let body = authored_agent_body(task);
-    let appendix = task.appendix.as_ref().map(|f| f(task.meta.session_id.as_deref())).unwrap_or_default();
-    let result = if appendix.is_empty() { body } else { [body, appendix].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
-    let tag = task.meta.tag.clone().filter(|t| !t.is_empty()).or_else(|| task.label.clone()).unwrap_or_default();
-    let error = task.error.as_deref().unwrap_or_default();
-    let detail = if task.status == "cancelled" {
-        error.to_owned()
-    } else if let Some(prior) = task.meta.continues_task_id.as_deref().filter(|s| !s.is_empty()) {
-        format!("auto-resumed after failed task {prior}")
-    } else {
-        String::new()
-    };
-    render_agent_completion(&task.task_id, &tag, &task.status, &result, error, &detail)
 }
 
 struct Outgoing {
@@ -770,19 +684,14 @@ impl JobBoard {
                 ((!was_delivered && is_record_delivered(task)) || (was_undeliverable != is_record_undeliverable(task)))
                     .then(|| task.session_id.clone().unwrap_or_default())
             } else if delivered {
-                if let Some(worker_session) = out.worker_session.as_deref().filter(|s| !s.is_empty()) {
-                    let has_active = state.tasks.iter().any(|t| t.meta.session_id.as_deref() == Some(worker_session));
-                    if !has_active {
-                        state.evicted_delivered.insert(worker_session.to_owned());
-                        state.lost.sessions.retain(|(_, lost)| lost != worker_session);
-                        state.lost.tags.retain(|_, lost| lost != worker_session);
-                        Some(out.owner_session.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+                let worker_session = out.worker_session.as_deref().filter(|s| !s.is_empty());
+                let finished = worker_session.filter(|w| !state.tasks.iter().any(|t| t.meta.session_id.as_deref() == Some(*w)));
+                finished.map(|worker_session| {
+                    state.evicted_delivered.insert(worker_session.to_owned());
+                    state.lost.sessions.retain(|(_, lost)| lost != worker_session);
+                    state.lost.tags.retain(|_, lost| lost != worker_session);
+                    out.owner_session.clone()
+                })
             } else {
                 let worker_active = out
                     .worker_session
@@ -1234,11 +1143,7 @@ impl JobBoard {
             return None;
         }
         let state = self.lock();
-        let latest = state
-            .tasks
-            .iter()
-            .filter(|t| t.meta.session_id.as_deref() == Some(id))
-            .fold(None::<&Record>, |best, task| if best.is_none_or(|b| task.started_ms >= b.started_ms) { Some(task) } else { best })?;
+        let latest = Self::latest_for_session(&state.tasks, id, None)?;
         (latest.status == "failed").then(|| latest.task_id.clone())
     }
 
@@ -1423,6 +1328,12 @@ impl JobBoard {
         true
     }
 
+    /// Silences a settled row's pending cancel report; true when that made the row read delivered.
+    fn silence_settled(task: &mut Record) -> bool {
+        let was_delivered = is_record_delivered(task);
+        Self::resolve_pending(task, CancelState::Silent) && !was_delivered && is_record_delivered(task)
+    }
+
     fn deliver_cancelled(&self, task_id: &str) -> bool {
         let mut effects = Effects::default();
         let sent = {
@@ -1489,11 +1400,8 @@ impl JobBoard {
                     continue;
                 }
                 if is_terminal(&task.status) {
-                    if options.notice == CancelNotice::Never {
-                        let was_delivered = is_record_delivered(task);
-                        if Self::resolve_pending(task, CancelState::Silent) && !was_delivered && is_record_delivered(task) {
-                            silenced.push(task.session_id.clone().unwrap_or_default());
-                        }
+                    if options.notice == CancelNotice::Never && Self::silence_settled(task) {
+                        silenced.push(task.session_id.clone().unwrap_or_default());
                     }
                     continue;
                 }
@@ -1528,11 +1436,8 @@ impl JobBoard {
             let mut state = self.lock();
             let task = state.tasks.iter_mut().find(selected)?;
             if is_terminal(&task.status) {
-                if notice == CancelNotice::Never {
-                    let was_delivered = is_record_delivered(task);
-                    if Self::resolve_pending(task, CancelState::Silent) && !was_delivered && is_record_delivered(task) {
-                        effects.changed.push(task.session_id.clone().unwrap_or_default());
-                    }
+                if notice == CancelNotice::Never && Self::silence_settled(task) {
+                    effects.changed.push(task.session_id.clone().unwrap_or_default());
                 }
                 already_settled = Some(AgentTaskCancellation::AlreadySettled { status: task.status.clone() });
                 (None, String::new())

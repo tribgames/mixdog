@@ -12,10 +12,6 @@ use mixdog_js::time::date_parse;
 use mixdog_js::{is_js_space, js_trim, locale_compare, to_number, value_to_string};
 use serde_json::{Value, json};
 
-fn text(v: Option<&Value>) -> String {
-    clean(v)
-}
-
 // version parsing
 
 fn digit_run(b: &[u8], i: usize) -> usize {
@@ -111,7 +107,7 @@ fn generic_version(b: &[u8]) -> Option<Vec<f64>> {
 }
 
 fn parsed_version(id: Option<&Value>) -> Vec<f64> {
-    let lower = text(id).to_lowercase();
+    let lower = clean(id).to_lowercase();
     let b = lower.as_bytes();
     claude_version(b).or_else(|| compact_version(b)).or_else(|| generic_version(b)).unwrap_or_default()
 }
@@ -154,7 +150,7 @@ fn release_time(model: &Value) -> f64 {
             return if created < 1_000_000_000_000.0 { created * 1000.0 } else { created };
         }
     }
-    dated_id_time(&text(model.get("id")))
+    dated_id_time(&clean(model.get("id")))
 }
 
 /// `/(?:^|-)(\d{4})(\d{2})(\d{2})(?:$|-)/` over the id, as `Date.parse(...) || 0`.
@@ -179,9 +175,9 @@ fn dated_id_time(id: &str) -> f64 {
 }
 
 fn is_claude_model(model: &Value) -> bool {
-    let id = text(model.get("id")).to_lowercase();
+    let id = clean(model.get("id")).to_lowercase();
     let b = id.as_bytes();
-    text(model.get("provider")).to_lowercase().contains("anthropic")
+    clean(model.get("provider")).to_lowercase().contains("anthropic")
         && b.strip_prefix(b"claude-").is_some_and(|rest| {
             let letters = rest.iter().take_while(|c| c.is_ascii_lowercase()).count();
             letters > 0 && rest.get(letters) == Some(&b'-')
@@ -189,7 +185,7 @@ fn is_claude_model(model: &Value) -> bool {
 }
 
 fn label(row: &Value) -> String {
-    text(if truthy(row.get("display")) { row.get("display") } else { row.get("id") })
+    clean(if truthy(row.get("display")) { row.get("display") } else { row.get("id") })
 }
 
 fn ordering(delta: f64) -> Ordering {
@@ -246,7 +242,7 @@ pub fn sort_provider_models(models: &mut [Value], primary: &str) {
     mixdog_js::js_sort_by(&mut sorted, |a, b| {
         let rank = |m: &Value| usize::from(m.get("provider").and_then(Value::as_str) != Some(primary));
         let order = rank(a).cmp(&rank(b)).then_with(|| {
-            let (pa, pb) = (text(a.get("provider")), text(b.get("provider")));
+            let (pa, pb) = (clean(a.get("provider")), clean(b.get("provider")));
             if a.get("provider") != b.get("provider") { locale_compare(&pa, &pb) } else { compare_recency(a, b) }
         });
         match order {
@@ -260,9 +256,9 @@ pub fn sort_provider_models(models: &mut [Value], primary: &str) {
 
 /// `isSelectableLlmModel(model)`.
 pub fn is_selectable_llm_model(model: &Value) -> bool {
-    let id = text(model.get("id")).to_lowercase();
-    let display = text(first_truthy(model, &["display", "name"])).to_lowercase();
-    let mode = text(model.get("mode")).to_lowercase();
+    let id = clean(model.get("id")).to_lowercase();
+    let display = clean(first_truthy(model, &["display", "name"])).to_lowercase();
+    let mode = clean(model.get("mode")).to_lowercase();
     if id.is_empty() {
         return false;
     }
@@ -322,21 +318,10 @@ pub fn provider_model_cache_row(name: &str, m: &Value, web_search_capable: bool)
         },
     );
     put("releaseDate", or_null(m.get("releaseDate")));
-    let mut contexts: Vec<(&str, Option<Value>)> = Vec::new();
-    contexts.push(("contextWindow", if default_window != 0.0 { Some(jnum(default_window)) } else { m.get("contextWindow").cloned() }));
-    contexts.push((
-        "maxContextWindow",
-        if max_window > default_window {
-            Some(jnum(max_window))
-        } else {
-            Some(if truthy(m.get("maxContextWindow")) { m["maxContextWindow"].clone() } else { Value::Null })
-        },
-    ));
-    for (k, v) in contexts {
-        if let Some(v) = v {
-            put(k, v);
-        }
+    if let Some(v) = if default_window != 0.0 { Some(jnum(default_window)) } else { m.get("contextWindow").cloned() } {
+        put("contextWindow", v);
     }
+    put("maxContextWindow", if max_window > default_window { jnum(max_window) } else { or_null(m.get("maxContextWindow")) });
     put("outputTokens", or_null(m.get("outputTokens")));
     put("family", or_null(m.get("family")));
     put("tier", or_null(m.get("tier")));
@@ -651,7 +636,7 @@ pub fn hydrate_web_search_model_row(cfg: &Obj, row: &Value, facts: &dyn Hydratio
 }
 
 fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn HydrationFacts, include_saved_effort: bool) -> Value {
-    let provider = text(row.get("provider"));
+    let provider = clean(row.get("provider"));
     let provider_raw = row.get("provider").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| provider.clone());
     let id = row.get("id").map(value_to_string).unwrap_or_default();
     let saved = model_settings_for(cfg, &provider_raw, &id);
@@ -691,14 +676,12 @@ fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn H
     out.insert("effortOptions".into(), effort_items);
     out.insert("fastCapable".into(), Value::Bool(fast_capable));
     let has_fast = saved.contains_key("fast");
-    out.insert(
-        "fastPreferred".into(),
-        Value::Bool(if has_fast {
-            saved.get("fast") == Some(&Value::Bool(true))
-        } else {
-            row.get("defaultFast") == Some(&Value::Bool(true)) || fast_preference_for(cfg, &provider_raw, &id)
-        }),
-    );
+    let fast_preferred = if has_fast {
+        saved.get("fast") == Some(&Value::Bool(true))
+    } else {
+        row.get("defaultFast") == Some(&Value::Bool(true)) || fast_preference_for(cfg, &provider_raw, &id)
+    };
+    out.insert("fastPreferred".into(), Value::Bool(fast_preferred));
     let auto = auto_effort_capable(cfg, &provider_raw, &id, row, saved.get("modelParameters"), Some(&effort_options), facts);
     out.insert("autoEffortCapable".into(), Value::Bool(auto));
     out.insert("savedEffort".into(), if include_saved_effort { or_null(saved.get("effort")) } else { Value::Null });
@@ -708,7 +691,6 @@ fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn H
     }
     let provider_effort = crate::effort::configured_provider_effort(cfg, &provider_raw);
     let rejected = facts.effort_rejection(&provider_raw, &id);
-    let wants_fast = if has_fast { saved.get("fast") == Some(&Value::Bool(true)) } else { out.get("fastPreferred") == Some(&Value::Bool(true)) };
     // What a route on this model sends when it names no effort; `savedEffort` beside it is the user's choice, which
     // only a Main route reads.
     let resolved_effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
@@ -717,12 +699,12 @@ fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn H
         provider_effort: provider_effort.as_deref(),
         model_meta: Some(effort_meta.as_ref().unwrap_or(row)),
         rejected: rejected.as_ref(),
-        fast: wants_fast,
+        fast: fast_preferred,
         ..crate::effort::EffortResolveInput::default()
     });
     out.insert("resolvedEffort".into(), resolved_effort.map_or(Value::Null, Value::String));
     if has_fast {
-        out.insert("savedFast".into(), Value::Bool(saved.get("fast") == Some(&Value::Bool(true))));
+        out.insert("savedFast".into(), Value::Bool(fast_preferred));
     }
     if !saved.is_empty() {
         let mode = crate::effort::EffortAuto::resolve(&saved, crate::service::admin_route::config_default_auto_effort(cfg));

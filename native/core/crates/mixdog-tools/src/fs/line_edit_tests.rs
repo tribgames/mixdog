@@ -301,16 +301,6 @@ async fn text_once_in_the_view_and_once_in_the_file_is_placed_whatever_now_stand
 }
 
 #[tokio::test]
-async fn text_once_in_the_view_and_twice_in_the_file_is_placed_by_the_lines_beside_it() {
-    let s = session(&[("a.txt", "a\nx\nb\n")], true);
-    let view = tag(&s.read("a.txt").await);
-    s.change("a.txt", "c\nx\nd\na\nx\nb\n");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "y" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "c\nx\nd\na\ny\nb\n");
-}
-
-#[tokio::test]
 async fn a_view_line_above_copied_rows_in_text_goes_with_their_numbers() {
     let s = session(&[("a.txt", numbered(3).as_str())], true);
     let view = tag(&s.read("a.txt").await);

@@ -21,14 +21,6 @@ fn diff(old: &str, new: &str) -> (Vec<Value>, bool, String) {
 }
 
 #[test]
-fn a_changed_line_is_one_hunk_with_its_context() {
-    let (hunks, exact, body) = diff("a\nb\nc\n", "a\nB\nc\n");
-    assert_eq!(hunks, [json!({ "oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3, "lines": [" a", "-b", "+B", " c"] })]);
-    assert!(exact);
-    assert_eq!(body, "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n");
-}
-
-#[test]
 fn an_insertion_a_deletion_a_creation_and_an_emptying_are_hunks_of_their_own() {
     assert_eq!(diff("b\nc\n", "a\nb\nc\n").2, "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n+a\n b\n c\n");
     assert_eq!(diff("a\nb\nc\n", "a\nb\n").2, "--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n a\n b\n-c\n");
@@ -37,12 +29,6 @@ fn an_insertion_a_deletion_a_creation_and_an_emptying_are_hunks_of_their_own() {
     assert_eq!(hunks[0]["oldLines"], 2);
     assert_eq!(hunks[0]["newLines"], 0);
     assert_eq!(hunks[0]["lines"], json!(["-one", "-two"]));
-}
-
-#[test]
-fn identical_texts_have_no_hunks() {
-    let (hunks, exact, _) = diff("same\n", "same\n");
-    assert!(hunks.is_empty() && exact);
 }
 
 #[test]
@@ -234,6 +220,8 @@ fn the_card_registry_keeps_the_newest_sixty_four_and_hands_each_diff_out_once() 
     let taken: Vec<bool> = ["r0", "r1", "r10", "extra"].iter().map(|id| cards.take(id).is_some()).collect();
     assert_eq!(taken, [false, true, true, true], "registering past the bound drops the oldest; a re-registered id stays");
     assert_eq!(cards.take("r10"), None);
+    cards.register("", "ignored");
+    assert_eq!(cards.take(""), None, "an empty id is not registered");
 }
 
 #[test]

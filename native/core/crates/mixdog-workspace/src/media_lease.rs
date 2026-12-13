@@ -261,7 +261,6 @@ pub async fn open_within(lanes: Lanes, path: PathBuf, within: PathBuf, mime: Str
     .ok()??;
     let id = opened.1;
     let valid: Valid = Arc::new(move || open_authorized_ro(&check_path, &check_within).is_ok_and(|now| now.id == id));
-    // A gallery file is leased to no one: its deliveries are permitted by the requesting credential alone.
     Some(LeasedFile { file: Arc::new(opened.0), lanes, size: opened.2, mime, version: opened.3, valid, authorize: None, lease: None })
 }
 

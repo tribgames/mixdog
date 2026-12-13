@@ -93,7 +93,7 @@ impl AgentRoutes {
     /// preset's route. The agent editor reads Mixy's id `lead` this way, since her own route is
     /// in her folder under another id.
     pub fn config_route(&self, id: &str) -> Option<Value> {
-        let id = crate::config::agent_routes::agent_editor_id(id);
+        let id = agent_editor_id(id);
         if id.is_empty() {
             return None;
         }

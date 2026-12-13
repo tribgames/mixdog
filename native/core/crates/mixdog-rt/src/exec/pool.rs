@@ -339,17 +339,17 @@ impl LaneExec {
     /// Queues `job` (FIFO); it waits there for a thread. Refused only when the queue holds its far
     /// bound, the lane has no healthy worker, or it shut down.
     pub(crate) fn submit(&self, job: QueuedJob) -> Result<(), LaneFull> {
-        match self.admit(job, Mode::Queue) {
-            Entered::Admitted | Entered::Waiting(_) => Ok(()),
-            Entered::Refused(full) => Err(full),
-            Entered::Wedged | Entered::ShutDown => Err(LaneFull { lane: self.kind }),
-        }
+        self.submit_as(job, Mode::Queue)
     }
 
     /// [`Self::submit`] only when a thread takes the job now (an idle one, or one the lane may
     /// still start): never queues behind other work.
     pub(crate) fn try_submit(&self, job: QueuedJob) -> Result<(), LaneFull> {
-        match self.admit(job, Mode::Now) {
+        self.submit_as(job, Mode::Now)
+    }
+
+    fn submit_as(&self, job: QueuedJob, mode: Mode) -> Result<(), LaneFull> {
+        match self.admit(job, mode) {
             Entered::Admitted | Entered::Waiting(_) => Ok(()),
             Entered::Refused(full) => Err(full),
             Entered::Wedged | Entered::ShutDown => Err(LaneFull { lane: self.kind }),

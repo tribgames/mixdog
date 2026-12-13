@@ -66,6 +66,7 @@ struct Host {
     memory: Arc<LocalMemory>,
     callers: Arc<dyn MemoryCallers>,
 }
+
 /// `requestJson`'s text for a call past its cap (`rpc.mjs`).
 const TOOL_CALL_TIMED_OUT: &str = "memory proxy request timed out: POST /api/tool";
 
@@ -130,6 +131,63 @@ pub fn tools(memory: Arc<LocalMemory>, callers: Arc<dyn MemoryCallers>) -> Vec<A
     let host = Arc::new(Host { memory, callers });
     vec![Arc::new(ServiceTool::memory(Arc::new(MemoryToolService(host.clone())))), Arc::new(ServiceTool::recall(Arc::new(RecallToolService(host))))]
 }
+
+impl Host {
+    /// The call's arguments; the calling session's runtime (its owner's, for a delegated worker) has loaded the module (`knowledge-tools.mjs:45`, `getMemoryModule()`).
+    async fn args(&self, call: &ServiceCall<'_>) -> Value {
+        self.memory.note_session_use(&self.callers.runtime_owner(call.thread).await);
+        args_for_caller(call.args, call.cwd.as_path(), self.callers.memory_caller(call.thread).await)
+    }
+
+    /// What Node's proxy puts around a tool call: the wait for the runtime ([`RUNTIME_READY_WAIT`] from the call's arrival), refused with the
+    /// opening's step and running time while it still runs or with its cause when it failed, then `work` under the call's own cap
+    /// (`calls.mjs:94`). An interrupted delete whose commit won still settles.
+    ///
+    /// [`RUNTIME_READY_WAIT`]: crate::memory::service::RUNTIME_READY_WAIT
+    async fn within_proxy<T>(
+        &self,
+        call: &ServiceCall<'_>,
+        capability: &str,
+        settlement: Option<&DeleteSettlement>,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, PortError> {
+        let failed = |message: &str| PortError::Failed { capability: capability.into(), message: message.into() };
+        tokio::select! {
+            biased;
+            () = call.cancel.cancelled() => return Err(PortError::Cancelled),
+            ready = self.memory.ready() => if let Err(refused) = ready { return Err(failed(&refused.message)) },
+        }
+        wait_for_reply(
+            settlement,
+            async {
+                tokio::select! {
+                    biased;
+                    () = call.cancel.cancelled() => PortError::Cancelled,
+                    () = mixdog_rt::time::sleep(TOOL_CALL_TIMEOUT) => failed(TOOL_CALL_TIMED_OUT),
+                }
+            },
+            work,
+        )
+        .await
+    }
+}
+
+async fn wait_for_reply<T>(
+    settlement: Option<&DeleteSettlement>,
+    interrupted: impl std::future::Future<Output = PortError>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, PortError> {
+    tokio::pin!(work);
+    let error = tokio::select! {
+        biased;
+        error = interrupted => error,
+        result = &mut work => return Ok(result),
+    };
+    if settlement.is_none_or(DeleteSettlement::interrupt) { Err(error) } else { Ok(work.await) }
+}
+
+/// The proxy's cap on one tool call (`calls.mjs:94`, `MIXDOG_MEMORY_TOOL_TIMEOUT_MS` unset).
+pub(crate) const TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The `memory` and `recall` services under their tools (tests call them without a tool context).
 #[cfg(test)]
@@ -253,59 +311,3 @@ mod tests {
         assert_eq!(recall_parts(outcome), Ok(vec![ToolPart::Text("(no results)".into())]));
     }
 }
-
-impl Host {
-    /// The call's arguments; the calling session's runtime (its owner's, for a delegated worker) has loaded the module (`knowledge-tools.mjs:45`, `getMemoryModule()`).
-    async fn args(&self, call: &ServiceCall<'_>) -> Value {
-        self.memory.note_session_use(&self.callers.runtime_owner(call.thread).await);
-        args_for_caller(call.args, call.cwd.as_path(), self.callers.memory_caller(call.thread).await)
-    }
-
-    /// What Node's proxy puts around a tool call: the wait for the runtime ([`RUNTIME_READY_WAIT`] from the call's arrival), refused with the
-    /// opening's step and running time while it still runs or with its cause when it failed, then `work` under the call's own cap
-    /// (`calls.mjs:94`). An interrupted delete whose commit won still settles.
-    ///
-    /// [`RUNTIME_READY_WAIT`]: crate::memory::service::RUNTIME_READY_WAIT
-    async fn within_proxy<T>(
-        &self,
-        call: &ServiceCall<'_>,
-        capability: &str,
-        settlement: Option<&DeleteSettlement>,
-        work: impl std::future::Future<Output = T>,
-    ) -> Result<T, PortError> {
-        let failed = |message: &str| PortError::Failed { capability: capability.into(), message: message.into() };
-        tokio::select! {
-            biased;
-            () = call.cancel.cancelled() => return Err(PortError::Cancelled),
-            ready = self.memory.ready() => if let Err(refused) = ready { return Err(failed(&refused.message)) },
-        }
-        wait_for_reply(
-            settlement,
-            async {
-                tokio::select! {
-                    biased;
-                    () = call.cancel.cancelled() => PortError::Cancelled,
-                    () = mixdog_rt::time::sleep(TOOL_CALL_TIMEOUT) => failed(TOOL_CALL_TIMED_OUT),
-                }
-            },
-            work,
-        )
-        .await
-    }
-}
-
-async fn wait_for_reply<T>(
-    settlement: Option<&DeleteSettlement>,
-    interrupted: impl std::future::Future<Output = PortError>,
-    work: impl std::future::Future<Output = T>,
-) -> Result<T, PortError> {
-    tokio::pin!(work);
-    let error = tokio::select! {
-        biased;
-        error = interrupted => error,
-        result = &mut work => return Ok(result),
-    };
-    if settlement.is_none_or(DeleteSettlement::interrupt) { Err(error) } else { Ok(work.await) }
-}
-/// The proxy's cap on one tool call (`calls.mjs:94`, `MIXDOG_MEMORY_TOOL_TIMEOUT_MS` unset).
-pub(crate) const TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);

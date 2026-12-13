@@ -1,5 +1,6 @@
 //! The composed approval gate through the daemon's own pieces: the real policy gate (`PolicyGate` over `ToolPolicy`, the file grant store),
-//! the real `SessionGate` over the process's unattended-run registry, the production `ProcessHeldHome`, `HeldRequests` behind the`n//! `HeldGates` the turn path gets, and the heartbeat's `FactSources`. Only the surface's approval card (the thread's own gate) and the
+//! the real `SessionGate` over the process's unattended-run registry, the production `ProcessHeldHome`, `HeldRequests` behind the
+//! `HeldGates` the turn path gets, and the heartbeat's `FactSources`. Only the surface's approval card (the thread's own gate) and the
 //! home-thread delivery are stand-ins. A run nobody can show a card for is held; a turn whose clients leave keeps its card.
 
 use std::sync::Arc;
@@ -233,23 +234,12 @@ impl ApprovalSurfaces for Surfaces {
 }
 
 /// The production `ProcessHeldHome` for everything but the two seams the test replaces: the id (a counter) and
-/// the delivery into the owner's home thread (recorded for the test to read).
+/// the delivery into the owner's home thread (counted for the test to wait on).
 struct RecordingHome {
     inner: Arc<ProcessHeldHome>,
-    rows: Mutex<Vec<Value>>,
     ids: AtomicU64,
-    /// How the scenario's home thread is slow: `all` and `pending` never persist the rows they name,
-    /// `pending-until-release` persists a pending row once the script releases it.
-    stall: Mutex<String>,
-    /// One permit per delivery recorded: the test waits on the delivery.
+    /// One permit per delivery: the test waits on the delivery.
     delivered: tokio::sync::Semaphore,
-    /// The rows persisted, in the order their deliveries completed.
-    persisted: Mutex<Vec<Value>>,
-    /// Deliveries waiting for the script's `release`, and the permits that release them.
-    waiting_release: std::sync::atomic::AtomicUsize,
-    release: tokio::sync::Semaphore,
-    /// One permit per released delivery that completed.
-    completed: tokio::sync::Semaphore,
 }
 
 #[async_trait]
@@ -260,26 +250,8 @@ impl HeldHome for RecordingHome {
     fn ui_attached(&self, thread: &ThreadId) -> bool {
         self.inner.ui_attached(thread)
     }
-    async fn deliver(&self, agent_id: &str, held: &HeldRequest) -> Result<(), String> {
-        self.rows.lock().unwrap().push(json!({ "agentId": agent_id, "held": serde_json::to_value(held).map_err(|e| e.to_string())? }));
+    async fn deliver(&self, _: &str, _: &HeldRequest) -> Result<(), String> {
         self.delivered.add_permits(1);
-        let stall = self.stall.lock().unwrap().clone();
-        let pending = held.status == mixdog_protocol::HeldRequestStatus::Pending;
-        let released = stall == "pending-until-release" && pending;
-        if stall == "all" || (pending && stall == "pending") {
-            std::future::pending::<()>().await;
-        }
-        if released {
-            self.waiting_release.fetch_add(1, Ordering::SeqCst);
-            self.release.acquire().await.unwrap().forget();
-        }
-        self.persisted
-            .lock()
-            .unwrap()
-            .push(json!({ "agentId": agent_id, "id": held.id, "status": serde_json::to_value(held.status).map_err(|e| e.to_string())? }));
-        if released {
-            self.completed.add_permits(1);
-        }
         Ok(())
     }
     fn push(&self, event: &HeldPush) {
@@ -380,17 +352,7 @@ impl Scene {
             })
         };
         let inner = ProcessHeldHome::new(runs.clone(), surfaces, tokens.interactive_io, dir.path().to_owned(), notifier, grants.clone());
-        let home = Arc::new(RecordingHome {
-            inner,
-            rows: Mutex::new(Vec::new()),
-            ids: AtomicU64::new(0),
-            stall: Mutex::default(),
-            delivered: tokio::sync::Semaphore::new(0),
-            persisted: Mutex::default(),
-            waiting_release: Default::default(),
-            release: tokio::sync::Semaphore::new(0),
-            completed: tokio::sync::Semaphore::new(0),
-        });
+        let home = Arc::new(RecordingHome { inner, ids: AtomicU64::new(0), delivered: tokio::sync::Semaphore::new(0) });
         let held = HeldRequests::new(home.clone(), clock);
         let hook = Arc::new(Mutex::new(None));
         let policy = Arc::new(ToolPolicy::new(grants.clone(), Arc::new(Connectors)).with_hook(Arc::new(Hook(hook.clone()))));
@@ -461,24 +423,6 @@ impl Client {
         Self { handle, wire, seen: Mutex::default() }
     }
 
-    /// The `item/tool/requestApproval` frame this connection is sent, once it is.
-    #[allow(dead_code, reason = "Shared wire fixture helper retained for approval scenarios; this test subset does not ask for that frame.")]
-    async fn approval_request(&self) -> Value {
-        // Picks the one wire frame the test waits for out of the connection's frames.
-        let find = |texts: &[String]| {
-            texts.iter().find_map(|text| {
-                text.find('{').and_then(|at| serde_json::from_str::<Value>(&text[at..]).ok()).filter(|frame| frame["method"] == "item/tool/requestApproval")
-            })
-        };
-        if let Some(frame) = find(&self.seen.lock().unwrap()) {
-            return frame;
-        }
-        let frames = self.wire.drain_text_until(|all| find(all).is_some()).await;
-        let frame = find(&frames).expect("the approval request frame");
-        self.seen.lock().unwrap().extend(frames);
-        frame
-    }
-
     /// The approval request among the frames seen so far, if one has arrived.
     fn approval_request_seen(&self) -> Option<Value> {
         let seen = self.seen.lock().unwrap();
@@ -511,7 +455,7 @@ const ROOM_MEMBER: &str = "sess_rmem_abcdef_ann";
 /// Asks one `shell` call of the room member `session` whose hook says ask, with no card attached: the ask is held and pushed, and the
 /// call waits. Returns the waiting call and the held request's id.
 async fn hold(scene: &mut Scene, session: &str) -> (tokio::task::JoinHandle<Value>, String) {
-    *scene.hook.lock().unwrap() = Some(HookDecision { action: HookAction::Ask, reason: Some("needs approval".into()), name: None, args: None });
+    *scene.hook.lock().unwrap() = needs_approval();
     scene.ui_attached.store(false, Ordering::SeqCst);
     let gate = scene.gate(session);
     let call = GateCall::new("shell".to_owned(), json!({ "command": "echo hi" }));
@@ -522,6 +466,11 @@ async fn hold(scene: &mut Scene, session: &str) -> (tokio::task::JoinHandle<Valu
     };
     scene.home.delivered.acquire().await.unwrap().forget();
     (task, request_id)
+}
+
+/// The PreToolUse hook's answer that the call needs a person's approval.
+fn needs_approval() -> Option<HookDecision> {
+    Some(HookDecision { action: HookAction::Ask, reason: Some("needs approval".into()), name: None, args: None })
 }
 
 fn answer(approved: bool, reason: Option<&str>) -> HeldAnswer {
@@ -581,23 +530,9 @@ async fn a_held_ask_that_is_denied_ends_its_call_with_the_denial() {
 #[tokio::test(start_paused = true)]
 async fn a_run_with_an_attached_card_asks_the_card_and_is_not_held() {
     let scene = Scene::new(1_800_000_000_000);
-    *scene.hook.lock().unwrap() = Some(HookDecision { action: HookAction::Ask, reason: Some("needs approval".into()), name: None, args: None });
+    *scene.hook.lock().unwrap() = needs_approval();
     scene.ui_attached.store(true, Ordering::SeqCst);
-    *scene.card.answer.lock().unwrap() = Some(ApprovalResolution::Decided {
-        decision: ToolApprovalDecision {
-            approved: true,
-            reason: None,
-            answers: None,
-            reply: None,
-            response: Some(HumanGateResponse::Approve),
-            edited_args: None,
-            remember: None,
-            scope: None,
-        },
-        device: "Pixel".into(),
-        connection_kind: ConnectionKind::Desktop,
-        at: 0,
-    });
+    *scene.card.answer.lock().unwrap() = Some(decided(true, None));
     let gate = scene.gate(ROOM_MEMBER);
     let call = GateCall::new("shell".to_owned(), json!({ "command": "echo hi" }));
     let outcome = present(&call, gate.check_call("call_1", &call).await);
@@ -627,7 +562,7 @@ fn decided(approved: bool, reason: Option<&str>) -> ApprovalResolution {
 fn waiting_turn(session: &str) -> (Scene, Arc<PolicyGate>) {
     let scene = Scene::new(1_800_000_000_000);
     scene.card.waits.store(true, Ordering::SeqCst);
-    *scene.hook.lock().unwrap() = Some(HookDecision { action: HookAction::Ask, reason: Some("needs approval".into()), name: None, args: None });
+    *scene.hook.lock().unwrap() = needs_approval();
     scene.ui_attached.store(true, Ordering::SeqCst);
     let gate = scene.gate(session);
     (scene, gate)
@@ -740,6 +675,17 @@ struct Published {
     resolved_arrived: tokio::sync::Semaphore,
 }
 
+impl Published {
+    /// Waits for the actor to publish a resolution.
+    async fn resolution_published(&self) {
+        mixdog_rt::time::timeout(Duration::from_secs(1), self.resolved_arrived.acquire())
+            .await
+            .expect("the actor published the resolution")
+            .expect("the sink")
+            .forget();
+    }
+}
+
 impl mixdog_core_api::ServerRequestSink for Published {
     fn publish(&self, req: mixdog_core_api::server_request::PendingServerRequest) {
         self.frames.lock().unwrap().push(serde_json::from_slice(&req.frame).expect("a frame"));
@@ -800,11 +746,7 @@ async fn a_card_pending_on_the_real_thread_gate_survives_its_clients() {
     );
     let outcome = turn.results.recv().await.expect("the call settles");
     assert_eq!(outcome["allowed"], true, "{outcome}");
-    mixdog_rt::time::timeout(Duration::from_secs(1), turn.published.resolved_arrived.acquire())
-        .await
-        .expect("the actor published the resolution")
-        .expect("the sink")
-        .forget();
+    turn.published.resolution_published().await;
     let resolution = turn.published.resolved_frames.lock().unwrap().last().cloned().expect("a resolved frame")["params"]["resolution"].clone();
     assert_eq!(resolution["kind"], "decided");
     assert_eq!(resolution["decision"]["approved"], true);
@@ -871,7 +813,7 @@ async fn real_turn_over(now: i64, registry: Arc<mixdog_remote::registry::DeviceR
     .expect("the default limits are valid");
     let surfaces = Arc::new(ThreadApprovalSurfaces::new(directory.clone(), outgoing));
     let scene = Scene::over(now, Arc::new(AtomicBool::new(false)), surfaces);
-    *scene.hook.lock().unwrap() = Some(HookDecision { action: HookAction::Ask, reason: Some("needs approval".into()), name: None, args: None });
+    *scene.hook.lock().unwrap() = needs_approval();
     let kit = scene.kit();
     let (calls, wanted) = mpsc::unbounded_channel::<(String, GateCall)>();
     let (settled, results) = mpsc::unbounded_channel::<Value>();
@@ -946,11 +888,7 @@ async fn with_the_opt_in_limit_a_card_nobody_answers_expires_at_the_limit_and_th
     let outcome = turn.results.recv().await.expect("the call settles at the limit");
     let told = outcome["denial"].as_str().unwrap_or_else(|| panic!("the call is denied: {outcome}"));
     assert!(told.contains("tool \"shell\" was not approved: approval timed out"), "{told}");
-    mixdog_rt::time::timeout(Duration::from_secs(1), turn.published.resolved_arrived.acquire())
-        .await
-        .expect("the actor published the resolution")
-        .expect("the sink")
-        .forget();
+    turn.published.resolution_published().await;
     let resolution = turn.published.resolved_frames.lock().unwrap().last().cloned().unwrap()["params"]["resolution"].clone();
     assert_eq!(resolution["kind"], "timedOut", "clients are told the card timed out, not that someone denied it");
     assert_eq!(resolution["at"].as_i64(), Some(now + 600_000), "at the moment of the limit");
@@ -967,11 +905,7 @@ async fn with_the_opt_in_limit_an_answer_before_it_settles_the_call_and_the_limi
     );
     let outcome = turn.results.recv().await.expect("the call settles");
     assert_eq!(outcome["allowed"], true, "{outcome}");
-    mixdog_rt::time::timeout(Duration::from_secs(1), turn.published.resolved_arrived.acquire())
-        .await
-        .expect("the actor published the resolution")
-        .expect("the sink")
-        .forget();
+    turn.published.resolution_published().await;
     turn.pass(10).await;
     let frames = turn.published.resolved_frames.lock().unwrap().clone();
     assert_eq!(frames.len(), 1, "no second resolution at the limit: {frames:?}");

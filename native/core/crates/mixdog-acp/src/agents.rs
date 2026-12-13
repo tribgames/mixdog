@@ -338,76 +338,67 @@ pub struct QuotaCheck<'a> {
 fn quota_notice_reset_at(message: &str, now_ms: i64) -> Option<u64> {
     let tail = message.trim().split_once("Your limit will reset ")?.1.strip_suffix('.')?.trim();
     if let Some(duration) = tail.strip_prefix("in ") {
-        let mut total_secs: i64 = 0;
-        let mut count = 0usize;
-        for part in duration.split(',') {
-            let mut words = part.split_whitespace();
-            let amount: i64 = words.next()?.parse().ok()?;
-            let unit = words.next()?;
-            if amount <= 0 || words.next().is_some() {
-                return None;
-            }
-            let unit_secs = match unit {
-                "day" | "days" => 86_400,
-                "hour" | "hours" => 3_600,
-                "minute" | "minutes" => 60,
-                "second" | "seconds" => 1,
-                _ => return None,
-            };
-            total_secs = total_secs.checked_add(amount.checked_mul(unit_secs)?)?;
-            count += 1;
-        }
-        if count == 0 {
+        return reset_after(duration, now_ms);
+    }
+    reset_on(tail.strip_prefix("on ")?)
+}
+
+fn reset_after(duration: &str, now_ms: i64) -> Option<u64> {
+    let mut total_secs: i64 = 0;
+    let mut count = 0usize;
+    for part in duration.split(',') {
+        let mut words = part.split_whitespace();
+        let amount: i64 = words.next()?.parse().ok()?;
+        let unit = words.next()?;
+        if amount <= 0 || words.next().is_some() {
             return None;
         }
-        return now_ms.checked_add(total_secs.checked_mul(1_000)?).and_then(|at| u64::try_from(at).ok());
-    }
-    if let Some(moment) = tail.strip_prefix("on ") {
-        let moment = moment.strip_suffix(" UTC")?;
-        let mut parts = moment.split_whitespace();
-        let month = match parts.next()? {
-            "Jan" => 1u32,
-            "Feb" => 2,
-            "Mar" => 3,
-            "Apr" => 4,
-            "May" => 5,
-            "Jun" => 6,
-            "Jul" => 7,
-            "Aug" => 8,
-            "Sep" => 9,
-            "Oct" => 10,
-            "Nov" => 11,
-            "Dec" => 12,
+        let unit_secs = match unit {
+            "day" | "days" => 86_400,
+            "hour" | "hours" => 3_600,
+            "minute" | "minutes" => 60,
+            "second" | "seconds" => 1,
             _ => return None,
         };
-        let day: u32 = parts.next()?.strip_suffix(',')?.parse().ok()?;
-        let year: i64 = parts.next()?.parse().ok()?;
-        let (hh, mm) = parts.next()?.split_once(':')?;
-        if parts.next().is_some() || year < 1970 || year > 9999 {
-            return None;
-        }
-        let hour: i64 = hh.parse().ok()?;
-        let minute: i64 = mm.parse().ok()?;
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-        let max_day = match month {
-            2 if leap => 29,
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        };
-        if day == 0 || day > max_day || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
-            return None;
-        }
-        let y = if month <= 2 { year - 1 } else { year };
-        let era = y.div_euclid(400);
-        let yoe = y.rem_euclid(400) as u64;
-        let doy = (153 * u64::from(if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + u64::from(day) - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        let days = era * 146_097 + doe as i64 - 719_468;
-        let secs = days.checked_mul(86_400)?.checked_add(hour * 3_600 + minute * 60)?;
-        return secs.checked_mul(1_000).and_then(|at| u64::try_from(at).ok());
+        total_secs = total_secs.checked_add(amount.checked_mul(unit_secs)?)?;
+        count += 1;
     }
-    None
+    if count == 0 {
+        return None;
+    }
+    now_ms.checked_add(total_secs.checked_mul(1_000)?).and_then(|at| u64::try_from(at).ok())
+}
+
+fn reset_on(moment: &str) -> Option<u64> {
+    let moment = moment.strip_suffix(" UTC")?;
+    let mut parts = moment.split_whitespace();
+    let month = crate::quota::month_number(parts.next()?)?;
+    let day: u32 = parts.next()?.strip_suffix(',')?.parse().ok()?;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let (hh, mm) = parts.next()?.split_once(':')?;
+    if parts.next().is_some() || year < 1970 || year > 9999 {
+        return None;
+    }
+    let hour: i64 = hh.parse().ok()?;
+    let minute: i64 = mm.parse().ok()?;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day == 0 || day > max_day || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let doy = (153 * u64::from(if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let secs = days.checked_mul(86_400)?.checked_add(hour * 3_600 + minute * 60)?;
+    secs.checked_mul(1_000).and_then(|at| u64::try_from(at).ok())
 }
 
 impl Agents {
@@ -742,6 +733,8 @@ pub struct Agents {
     /// The sessions' tools, handed to every agent started once they are bound; unbound, an agent is handed none.
     tools: OnceLock<Arc<dyn crate::mcp::SessionTools>>,
     cancel_close_grace_ms: AtomicU64,
+    /// A test's own grace for the servers' close in place of [`crate::shared::grace`]; never set in production.
+    server_grace: OnceLock<Duration>,
     /// Monotonic counter incremented before any agent session begins opening, so startup reconcile can detect
     /// concurrent session starts without arbitrary sleeps.
     pub(crate) session_open_seq: AtomicU64,
@@ -864,6 +857,7 @@ impl Agents {
             provider_effort: OnceLock::new(),
             tools: OnceLock::new(),
             cancel_close_grace_ms: AtomicU64::new(CANCEL_CLOSE_GRACE.as_millis() as u64),
+            server_grace: OnceLock::new(),
             session_open_seq: AtomicU64::new(0),
             in_flight_opens: AtomicUsize::new(0),
             live_ephemeral: Mutex::default(),
@@ -996,6 +990,17 @@ impl Agents {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_cancel_close_grace(&self, grace: Duration) {
         self.cancel_close_grace_ms.store(grace.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How long a server is given to end after its input ended ([`crate::shared::grace`]).
+    pub(crate) fn server_grace(&self, harnesses: usize) -> Duration {
+        self.server_grace.get().copied().unwrap_or_else(|| crate::shared::grace(harnesses))
+    }
+
+    /// Sets the grace of every own server, sign-in and probe started from here on.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_server_grace(&self, grace: Duration) {
+        let _ = self.server_grace.set(grace);
     }
 
     /// Binds the sessions' tools: every agent started from here on is handed its session's tool surface.
@@ -1253,9 +1258,7 @@ impl Agents {
         for preset in &self.parts.presets {
             let found = lock(&self.slots).get(&preset.id).and_then(|slot| slot.readiness.clone());
             let Some(Readiness::Ready { models, .. }) = found.map(|found| self.as_refused(preset, found)) else { continue };
-            rows.extend(
-                crate::tiers::offered(&models, &preset.quirks).iter().map(|listed| self.with_window(preset, &listed.id, Self::listed_row(preset, listed))),
-            );
+            rows.extend(self.offered_rows(preset, &models));
         }
         rows
     }
@@ -1269,11 +1272,13 @@ impl Agents {
         let mut rows = Vec::new();
         for preset in &self.parts.presets {
             let Some(Readiness::Ready { models, .. }) = self.known(preset) else { continue };
-            rows.extend(
-                crate::tiers::offered(&models, &preset.quirks).iter().map(|listed| self.with_window(preset, &listed.id, Self::listed_row(preset, listed))),
-            );
+            rows.extend(self.offered_rows(preset, &models));
         }
         rows
+    }
+
+    fn offered_rows(&self, preset: &AgentPreset, models: &Models) -> Vec<Value> {
+        crate::tiers::offered(models, &preset.quirks).iter().map(|listed| self.with_window(preset, &listed.id, Self::listed_row(preset, listed))).collect()
     }
 
     /// The row of a model the agent lists: its own name and its agent's apart (a list that groups the rows under the
@@ -1355,40 +1360,30 @@ impl Agents {
 
     /// Whether `preset_id` is currently enabled, not stopping, unrefused, `Ready`, and not installing or updating.
     pub(crate) fn standby_preset_ready(&self, preset_id: &str) -> bool {
-        if !self.enabled() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-            return false;
-        }
-        if lock(&self.refused).as_ref().is_some_and(|refused| refused.contains_key(preset_id)) {
-            return false;
-        }
-        let slots = lock(&self.slots);
-        let Some(slot) = slots.get(preset_id) else {
-            return false;
-        };
-        matches!(slot.readiness, Some(Readiness::Ready { .. }))
-            && !matches!(slot.running_step(), Some(crate::upkeep::Step::Installing | crate::upkeep::Step::Updating))
+        self.standby_allowed(preset_id) && lock(&self.slots).get(preset_id).is_some_and(ready_for_standby)
     }
 
     /// The preset's program as the last check found it, held against a concurrent CLI update while a standby reserves
     /// its slot. Returns `None` if the preset is not currently ready, was refused, or is installing/updating.
     pub(crate) fn standby_program(self: &Arc<Self>, preset: &AgentPreset) -> Option<(crate::session::Program, crate::upkeep::Starting)> {
-        if !self.enabled() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-            return None;
-        }
-        if lock(&self.refused).as_ref().is_some_and(|refused| refused.contains_key(&preset.id)) {
+        if !self.standby_allowed(&preset.id) {
             return None;
         }
         let mut slots = lock(&self.slots);
         let slot = slots.get_mut(&preset.id)?;
-        if !matches!(slot.readiness, Some(Readiness::Ready { .. })) {
-            return None;
-        }
-        if matches!(slot.running_step(), Some(crate::upkeep::Step::Installing | crate::upkeep::Step::Updating)) {
+        if !ready_for_standby(slot) {
             return None;
         }
         slot.starting += 1;
         let program = slot.program.clone().unwrap_or_else(|| crate::session::Program::at(preset.command.clone()));
         Some((program, crate::upkeep::Starting::new(self.clone(), preset.id.clone())))
+    }
+
+    /// The feature is on, the app is not stopping, and `preset_id`'s agent has not refused the account.
+    fn standby_allowed(&self, preset_id: &str) -> bool {
+        self.enabled()
+            && !self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+            && !lock(&self.refused).as_ref().is_some_and(|refused| refused.contains_key(preset_id))
     }
 
     /// The preset's program as the last check found it.
@@ -1651,21 +1646,21 @@ impl Agents {
         let held = held.flatten();
         self.ensure_shared_storage_lock(preset).await;
         let _open_guard = self.begin_session_open();
+        let make_open = || Open {
+            preset,
+            program: &program,
+            cwd: cwd.clone(),
+            definitions: &self.parts.definitions,
+            stored: stored.clone(),
+            rules: rules.clone(),
+            held: held.clone(),
+            grants: grants.clone(),
+            handed: make_handed(),
+            temp: None,
+        };
         let opened = match preset.scope {
             ProcessScope::PerSession => {
-                let open = Open {
-                    preset,
-                    program: &program,
-                    cwd,
-                    definitions: &self.parts.definitions,
-                    stored,
-                    rules,
-                    held,
-                    grants,
-                    handed: make_handed(),
-                    temp: None,
-                };
-                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit()).await.map(|session| {
+                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), make_open(), wake, make_on_exit()).await.map(|session| {
                     let use_guard = session.try_enter_use().ok().flatten();
                     (session, use_guard)
                 })
@@ -1680,18 +1675,6 @@ impl Agents {
                 if !opening.current() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(Refusal::Closed);
                 }
-                let make_open = || Open {
-                    preset,
-                    program: &program,
-                    cwd: cwd.clone(),
-                    definitions: &self.parts.definitions,
-                    stored: stored.clone(),
-                    rules: rules.clone(),
-                    held: held.clone(),
-                    grants: grants.clone(),
-                    handed: make_handed(),
-                    temp: None,
-                };
                 self.open_thread_own_server(preset, &program, thread, opening.token(), self.parts.files.clone(), make_open, wake, make_on_exit)
                     .await
                     .map(crate::session::OwnedSession::into_parts)
@@ -1712,19 +1695,7 @@ impl Agents {
                         if !opening.current() {
                             return Err(Refusal::Closed);
                         }
-                        let open = Open {
-                            preset,
-                            program: &program,
-                            cwd,
-                            definitions: &self.parts.definitions,
-                            stored,
-                            rules,
-                            held,
-                            grants,
-                            handed: make_handed(),
-                            temp: None,
-                        };
-                        AgentSession::open_on_shared_owned(lease, open, wake, make_on_exit()).await.map(crate::session::OwnedSession::into_parts)
+                        AgentSession::open_on_shared_owned(lease, make_open(), wake, make_on_exit()).await.map(crate::session::OwnedSession::into_parts)
                     }
                     Err(fault) => Err(fault),
                 }
@@ -1896,7 +1867,7 @@ impl Agents {
             match sessions.get(thread) {
                 Some(running) if running.try_claim_idle() => {
                     lock(&self.carried).insert(thread.clone(), (running.session_id.clone(), running.carried()));
-                    self.keep_exit(thread, running);
+                    self.keep_exit(thread, running.tree_exited());
                     (sessions.remove(thread), None, true)
                 }
                 Some(running) => {
@@ -1934,17 +1905,17 @@ impl Agents {
                     return;
                 }
                 lock(&agents.carried).insert(thread.clone(), (session.session_id.clone(), session.carried()));
-                agents.keep_exit(&thread, &session);
+                agents.keep_exit(&thread, session.tree_exited());
                 sessions.remove(&thread);
             }
             session.end();
         })
     }
 
-    /// Keeps the exit of `session`'s own process tree for [`Self::released_exit`]. Called under the sessions' lock,
-    /// before the session leaves it: whoever finds the session gone finds its exit to wait for.
-    fn keep_exit(&self, thread: &ThreadId, session: &AgentSession) {
-        if let Some(exited) = session.tree_exited()
+    /// Keeps `exited`, the exit of a session's own process, for [`Self::released_exit`]. Called under the sessions'
+    /// lock, before the session leaves it: whoever finds the session gone finds its exit to wait for.
+    fn keep_exit(&self, thread: &ThreadId, exited: Option<CancellationToken>) {
+        if let Some(exited) = exited
             && !exited.is_cancelled()
         {
             let mut exiting = lock(&self.exiting_own);
@@ -2095,13 +2066,7 @@ impl Agents {
             sessions.remove(thread)
         };
         if let Some(session) = session {
-            if let Some(exited) = session.own_connection_exited()
-                && !exited.is_cancelled()
-            {
-                let mut exiting = lock(&self.exiting_own);
-                exiting.retain(|_, token| !token.is_cancelled());
-                exiting.insert(thread.clone(), exited);
-            }
+            self.keep_exit(thread, session.own_connection_exited());
             session.end();
         }
         self.close_thread_own_servers(thread);
@@ -2163,6 +2128,12 @@ impl Agents {
     pub fn running(&self, thread: &ThreadId) -> Option<Arc<AgentSession>> {
         lock(&self.sessions).get(thread).cloned()
     }
+}
+
+/// `slot` is `Ready` and not installing or updating.
+fn ready_for_standby(slot: &Slot) -> bool {
+    matches!(slot.readiness, Some(Readiness::Ready { .. }))
+        && !matches!(slot.running_step(), Some(crate::upkeep::Step::Installing | crate::upkeep::Step::Updating))
 }
 
 /// A thread's hold on a shared server it had started ahead.

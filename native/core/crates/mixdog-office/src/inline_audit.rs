@@ -78,15 +78,11 @@ pub fn touched_locations(format: &str, operations: &[Value]) -> Vec<String> {
         }
         match format {
             "pptx" => {
-                let number = |value: Option<&Value>| value.map_or(f64::NAN, to_number);
-                if number(operation.get("slide")) > 0.0 {
-                    add(format!("/slide[{}]", number_to_string(number(operation.get("slide")))));
-                }
-                if let Some(Value::Array(slides)) = operation.get("slides") {
-                    for slide in slides {
-                        if to_number(slide) > 0.0 {
-                            add(format!("/slide[{}]", number_to_string(to_number(slide))));
-                        }
+                let listed = operation.get("slides").and_then(Value::as_array).into_iter().flatten();
+                for slide in operation.get("slide").into_iter().chain(listed) {
+                    let number = to_number(slide);
+                    if number > 0.0 {
+                        add(format!("/slide[{}]", number_to_string(number)));
                     }
                 }
             }
@@ -240,8 +236,17 @@ fn count_of(audit: &Value, key: &str) -> u64 {
     audit.pointer(&format!("/counts/{key}")).and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// The next step of a Word, Excel or PDF audit that found something: the findings are read where they are, not counted in rounds.
+fn inspect_findings_action(count: u64) -> String {
+    format!(
+        "Inspect the {count} reported finding{} at their document locations. Fix material defects with targeted edits, then inspect the changed result. Keep automated diagnostics separate from visual judgement; neither a fixed round count nor a diagnostic pass decides design acceptance.",
+        plural(count)
+    )
+}
+
 fn next_action_for(audit: &Value, format: &str) -> String {
     let status = audit.get("status").and_then(Value::as_str);
+    let document = ["docx", "xlsx", "pdf"].contains(&format);
     if status == Some("pass") {
         if let Some(outside) = audit.get("outsideEdit").and_then(Value::as_u64).filter(|outside| *outside > 0) {
             return format!(
@@ -253,11 +258,8 @@ fn next_action_for(audit: &Value, format: &str) -> String {
     }
     if status == Some("warn") {
         let warnings = count_of(audit, "warning");
-        if ["docx", "xlsx", "pdf"].contains(&format) {
-            return format!(
-                "Inspect the {warnings} reported finding{} at their document locations. Fix material defects with targeted edits, then inspect the changed result. Keep automated diagnostics separate from visual judgement; neither a fixed round count nor a diagnostic pass decides design acceptance.",
-                plural(warnings)
-            );
+        if document {
+            return inspect_findings_action(warnings);
         }
         return format!(
             "Audit passed with {warnings} warning{} (no errors). Review the warning{} and fix any material issue before continuing to the render and the visual read.",
@@ -266,11 +268,8 @@ fn next_action_for(audit: &Value, format: &str) -> String {
         );
     }
     let count = count_of(audit, "error") + count_of(audit, "warning");
-    if ["docx", "xlsx", "pdf"].contains(&format) {
-        return format!(
-            "Inspect the {count} reported finding{} at their document locations. Fix material defects with targeted edits, then inspect the changed result. Keep automated diagnostics separate from visual judgement; neither a fixed round count nor a diagnostic pass decides design acceptance.",
-            if count == 1 { "" } else { "s" }
-        );
+    if document {
+        return inspect_findings_action(count);
     }
     let round = audit.get("round").and_then(Value::as_u64).unwrap_or(0);
     if round > INLINE_AUDIT_MAX_ROUNDS {

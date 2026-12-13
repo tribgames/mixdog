@@ -41,11 +41,6 @@ const GEMINI_GROUP: &str = "Gemini";
 const THIRD_PARTY_MODELS: [&str; 2] = ["claude", "gpt"];
 const ARGON_MODELS: [&str; 1] = ["argon"];
 
-/// `antigravityHeaders()`' `User-Agent`: the hub client identity, whatever the host.
-pub fn user_agent(version: &str) -> String {
-    crate::providers::google::auth::antigravity::user_agent(version)
-}
-
 enum Scope {
     Models(Vec<&'static str>),
     ModelsExcept(Vec<&'static str>, Vec<&'static str>),

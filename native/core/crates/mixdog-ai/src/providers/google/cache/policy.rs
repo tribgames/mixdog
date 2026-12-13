@@ -87,9 +87,19 @@ pub fn stream_watchdog_enabled(get: &impl Fn(&str) -> Option<String>) -> bool {
 /// `None` when [`stream_watchdog_enabled`] is off.
 pub fn semantic_idle_ms(get: impl Fn(&str) -> Option<String>) -> Option<f64> {
     stream_watchdog_enabled(&get).then(|| {
-        let max = (stall_abort_s(&get) * 1000.0 - 15_000.0).max(10_000.0);
-        resolve_timeout_ms(&get, &["MIXDOG_PROVIDER_SEMANTIC_IDLE_TIMEOUT_MS", "MIXDOG_PROVIDER_SSE_IDLE_TIMEOUT_MS"], 300_000.0, 10_000.0, max)
+        resolve_timeout_ms(
+            &get,
+            &["MIXDOG_PROVIDER_SEMANTIC_IDLE_TIMEOUT_MS", "MIXDOG_PROVIDER_SSE_IDLE_TIMEOUT_MS"],
+            300_000.0,
+            10_000.0,
+            idle_ceiling_ms(&get),
+        )
     })
+}
+
+/// The longest semantic idle window: 15 s short of the stall abort, at least 10 s.
+fn idle_ceiling_ms(get: &impl Fn(&str) -> Option<String>) -> f64 {
+    (stall_abort_s(get) * 1000.0 - 15_000.0).max(10_000.0)
 }
 
 /// `PROVIDER_SSE_IDLE_TIMEOUT_MS` (`stall-policy.mjs:121`): the transport-idle window of an Anthropic SSE stream, in ms
@@ -102,8 +112,13 @@ pub fn sse_idle_ms(get: impl Fn(&str) -> Option<String>) -> Option<f64> {
 /// in ms; `None` when [`stream_watchdog_enabled`] is off.
 pub fn ws_semantic_idle_ms(get: impl Fn(&str) -> Option<String>) -> Option<f64> {
     stream_watchdog_enabled(&get).then(|| {
-        let max = (stall_abort_s(&get) * 1000.0 - 15_000.0).max(10_000.0);
-        resolve_timeout_ms(&get, &["MIXDOG_PROVIDER_WS_SEMANTIC_IDLE_TIMEOUT_MS", "MIXDOG_PROVIDER_WS_OUTPUT_IDLE_TIMEOUT_MS"], 300_000.0, 10_000.0, max)
+        resolve_timeout_ms(
+            &get,
+            &["MIXDOG_PROVIDER_WS_SEMANTIC_IDLE_TIMEOUT_MS", "MIXDOG_PROVIDER_WS_OUTPUT_IDLE_TIMEOUT_MS"],
+            300_000.0,
+            10_000.0,
+            idle_ceiling_ms(&get),
+        )
     })
 }
 

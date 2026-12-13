@@ -163,13 +163,10 @@ impl TurnSnapshot {
     /// matching `getTurnChanges` ordering (inside files, then outside) and flags.
     pub async fn sealed_changes(&self) -> Option<mixdog_protocol::TurnEndChanges> {
         let checkpoint_id = self.checkpoint()?;
-        let reply = self
-            .inner
-            .review
-            .turn_changes(&self.inner.session, mixdog_core_api::turn_review::ChangesRead { checkpoint_id, patch: false, file: None })
-            .await
-            .ok()?;
-        turn_end_changes_from_reply(&reply)
+        match read_turn_changes_outcome(&self.inner.review, &self.inner.session, &checkpoint_id).await {
+            TurnChangesOutcome::Ready(changes) => changes,
+            TurnChangesOutcome::Missing | TurnChangesOutcome::Unchanged => None,
+        }
     }
 }
 
@@ -420,7 +417,7 @@ mod tests {
         assert_eq!(*review.sealed.lock().unwrap(), vec![Some(1)]);
     }
 
-    /// Regression (Item 4): a summary read (`turn_changes`) that stalls after sealing is bounded by
+    /// A summary read (`turn_changes`) that stalls after sealing is bounded by
     /// the same `TURN_CLEANUP_SETTLE` deadline and omits `changes` instead of hanging turn end.
     #[tokio::test(start_paused = true)]
     async fn a_stalled_changes_read_is_bounded_by_the_same_settle_limit() {
@@ -434,7 +431,7 @@ mod tests {
         assert_eq!(*review.sealed.lock().unwrap(), vec![Some(1)]);
     }
 
-    /// Regression (Item 4): cancelling during the post-seal summary read ends `finish` immediately
+    /// Cancelling during the post-seal summary read ends `finish` immediately
     /// and omits `changes`.
     #[tokio::test(start_paused = true)]
     async fn a_cancel_during_changes_read_ends_finish_at_once() {
@@ -486,7 +483,7 @@ mod tests {
         assert_eq!(snapshot.checkpoint().as_deref(), Some("cp-2"));
     }
 
-    /// Regression (Round 4c): when a seal misses `TURN_CLEANUP_SETTLE`, `finish_with_late` returns
+    /// When a seal misses `TURN_CLEANUP_SETTLE`, `finish_with_late` returns
     /// `None` at the settle limit and delivers the late `TurnEndChanges` via `on_late` once the
     /// detached seal finishes and `turn_changes` is ready.
     #[tokio::test(start_paused = true)]
@@ -525,7 +522,7 @@ mod tests {
         assert_eq!(late.files[0].path, "a.txt");
     }
 
-    /// Regression (Round 4b): a failed or `"pending"` `turn_changes` read yields `Unchanged` so
+    /// A failed or `"pending"` `turn_changes` read yields `Unchanged` so
     /// cached `TurnEnd.changes` is never stripped on read failure.
     #[tokio::test]
     async fn turn_changes_outcome_leaves_cache_unchanged_on_error_or_pending() {

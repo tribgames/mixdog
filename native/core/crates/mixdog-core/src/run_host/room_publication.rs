@@ -121,8 +121,6 @@ mod tests {
     use mixdog_core_rooms::rooms::catalog_rows::MemberNames;
     use mixdog_core_rooms::rooms::home::Presence;
     use mixdog_core_rooms::rooms::ready::RoomsReady;
-    use mixdog_core_rooms::rooms::records::RoomDoc;
-    use mixdog_core_rooms::rooms::records::RoomStore;
     use mixdog_core_rooms::rooms::records::Rooms;
     use mixdog_core_rooms::rooms::service::RoomService;
     use mixdog_core_rooms::rooms::sessions::SessionHomePorts;
@@ -141,40 +139,38 @@ mod tests {
     use crate::run_host::directory_sessions::DirectorySessions;
     use crate::run_host::room_list::RoomListRows;
 
+    type Stop = Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>;
+
+    /// Arms `slot`: the opener and the arrival signal of the next pass through it.
+    fn arm(slot: &std::sync::Mutex<Stop>) -> (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>) {
+        let (open, held) = tokio::sync::oneshot::channel();
+        let (reached, arrived) = tokio::sync::oneshot::channel();
+        *slot.lock().unwrap() = Some((reached, held));
+        (open, arrived)
+    }
+
+    /// Where `slot` is armed: says it arrived, and goes on once opened.
+    async fn pass(slot: &std::sync::Mutex<Stop>) {
+        let armed = slot.lock().unwrap().take();
+        if let Some((reached, held)) = armed {
+            let _ = reached.send(());
+            let _ = held.await;
+        }
+    }
+
     /// The agents the rooms name, and the folder tasks run in; the listing's task workspace lookup fails once `lookup_fails` is set.
     struct Agents {
         lookup_fails: std::sync::atomic::AtomicBool,
         /// Each agent's id and name.
         roster: Vec<(String, String)>,
-        /// The agents whose definitions were deleted (proven gone); every other is present.
-        deleted: std::sync::Mutex<Vec<String>>,
-        /// The ids of each presence check, in order (only the rooms' first load checks presence here).
-        checked: std::sync::Mutex<Vec<Vec<String>>>,
         /// A stop in front of the index writes' next lookup (the edges look the workspace up here, the listings through `Gate`).
-        edge_stop: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
-        /// A stop in front of the next presence check (the rooms' first load's member check).
-        presence_stop: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+        edge_stop: std::sync::Mutex<Stop>,
         /// The next post into a room log finds the log released on close (`SessionClose::detach`) after it was admitted.
         detach_next_post: std::sync::atomic::AtomicBool,
     }
     impl Agents {
         fn new(roster: Vec<(String, String)>) -> Self {
-            Self {
-                detach_next_post: false.into(),
-                lookup_fails: false.into(),
-                roster,
-                deleted: std::sync::Mutex::default(),
-                checked: std::sync::Mutex::default(),
-                edge_stop: std::sync::Mutex::default(),
-                presence_stop: std::sync::Mutex::default(),
-            }
-        }
-        /// The opener and the arrival signal of the edges' next lookup.
-        fn arm_edges(&self) -> (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>) {
-            let (open, held) = tokio::sync::oneshot::channel();
-            let (reached, arrived) = tokio::sync::oneshot::channel();
-            *self.edge_stop.lock().unwrap() = Some((reached, held));
-            (open, arrived)
+            Self { detach_next_post: false.into(), lookup_fails: false.into(), roster, edge_stop: std::sync::Mutex::default() }
         }
         fn lookup(&self) -> Result<String, String> {
             if self.lookup_fails.load(std::sync::atomic::Ordering::SeqCst) {
@@ -191,11 +187,7 @@ mod tests {
     #[async_trait]
     impl TaskWorkspace for Agents {
         async fn path(&self) -> Result<String, String> {
-            let stop = self.edge_stop.lock().unwrap().take();
-            if let Some((reached, held)) = stop {
-                let _ = reached.send(());
-                let _ = held.await;
-            }
+            pass(&self.edge_stop).await;
             self.lookup()
         }
     }
@@ -212,14 +204,7 @@ mod tests {
             Ok(false)
         }
         async fn presence(&self, ids: &[String]) -> Result<HashMap<String, Presence>, RoomError> {
-            self.checked.lock().unwrap().push(ids.to_vec());
-            let stop = self.presence_stop.lock().unwrap().take();
-            if let Some((reached, held)) = stop {
-                let _ = reached.send(());
-                let _ = held.await;
-            }
-            let deleted = self.deleted.lock().unwrap();
-            Ok(ids.iter().map(|id| (id.clone(), if deleted.contains(id) { Presence::Deleted } else { Presence::Present })).collect())
+            Ok(ids.iter().map(|id| (id.clone(), Presence::Present)).collect())
         }
         async fn archived_name(&self, _: &str) -> String {
             String::new()
@@ -252,7 +237,6 @@ mod tests {
     struct HeldLabels {
         armed: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     }
-    impl HeldLabels {}
 
     /// No user message is sent in these tests.
     struct NoSends;
@@ -308,26 +292,13 @@ mod tests {
     /// it up through `Agents` itself), with a gate in front of it where a test arms one: the next lookup stops there, says it
     /// arrived, and answers when the test opens it.
     struct Gate {
-        armed: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+        armed: std::sync::Mutex<Stop>,
         agents: Arc<Agents>,
-    }
-    impl Gate {
-        /// The opener and the arrival signal of the next lookup.
-        fn arm(&self) -> (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>) {
-            let (open, held) = tokio::sync::oneshot::channel();
-            let (reached, arrived) = tokio::sync::oneshot::channel();
-            *self.armed.lock().unwrap() = Some((reached, held));
-            (open, arrived)
-        }
     }
     #[async_trait]
     impl TaskWorkspace for Gate {
         async fn path(&self) -> Result<String, String> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some((reached, held)) = armed {
-                let _ = reached.send(());
-                let _ = held.await;
-            }
+            pass(&self.armed).await;
             self.agents.lookup()
         }
     }
@@ -336,16 +307,7 @@ mod tests {
     /// arrived, and goes on when the test opens it.
     struct Deletes {
         inner: Arc<dyn SessionOps>,
-        armed: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
-    }
-    impl Deletes {
-        /// The opener and the arrival signal of the next deletion.
-        fn arm(&self) -> (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>) {
-            let (open, held) = tokio::sync::oneshot::channel();
-            let (reached, arrived) = tokio::sync::oneshot::channel();
-            *self.armed.lock().unwrap() = Some((reached, held));
-            (open, arrived)
-        }
+        armed: std::sync::Mutex<Stop>,
     }
     #[async_trait]
     impl SessionOps for Deletes {
@@ -377,61 +339,15 @@ mod tests {
             self.inner.clear(session_id, archive_as).await
         }
         async fn delete(&self, session_id: &str) -> Result<(), RoomError> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some((reached, held)) = armed {
-                let _ = reached.send(());
-                let _ = held.await;
-            }
+            pass(&self.armed).await;
             self.inner.delete(session_id).await
-        }
-    }
-
-    /// The room records' store, with a stop in front of a save where a test arms one: the next save says it arrived, then fails
-    /// with the given text or waits until the test opens it; and a stop in front of the next load, which waits until opened.
-    struct Saves {
-        inner: StateRoomStore,
-        armed: Arc<std::sync::Mutex<Option<SaveStop>>>,
-        load: Arc<std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>>,
-    }
-    struct SaveStop {
-        reached: tokio::sync::oneshot::Sender<()>,
-        fails: Option<String>,
-        held: tokio::sync::oneshot::Receiver<()>,
-    }
-    /// The arming end of [`Saves`].
-    #[derive(Clone, Default)]
-    struct SaveGate(
-        Arc<std::sync::Mutex<Option<SaveStop>>>,
-        Arc<std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>>,
-    );
-    impl SaveGate {}
-    #[async_trait]
-    impl RoomStore for Saves {
-        async fn load(&self) -> Result<RoomDoc, RoomError> {
-            let armed = self.load.lock().unwrap().take();
-            if let Some((reached, held)) = armed {
-                let _ = reached.send(());
-                let _ = held.await;
-            }
-            self.inner.load().await
-        }
-        async fn save(&self, doc: &RoomDoc) -> Result<(), RoomError> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some(stop) = armed {
-                let _ = stop.reached.send(());
-                if let Some(text) = stop.fails {
-                    return Err(RoomError::Port(text));
-                }
-                let _ = stop.held.await;
-            }
-            self.inner.save(doc).await
         }
     }
 
     /// How long a step may take before the test calls it hung (a failure bound, not a wait the test relies on).
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
-    type Service = RoomService<Saves, SessionRoomHost, Runner>;
+    type Service = RoomService<StateRoomStore, SessionRoomHost, Runner>;
 
     /// The room service over the production wiring (`wire`, as `compose_flip.rs` composes it), the real index, store and room
     /// records; the list's fence is the test's gate.
@@ -455,7 +371,7 @@ mod tests {
     /// deleted. Each preparation that starts is counted in `prepares`.
     #[allow(clippy::too_many_arguments)]
     async fn rooms_over(
-        rooms: &Arc<Rooms<Saves>>,
+        rooms: &Arc<Rooms<StateRoomStore>>,
         host: &Arc<SessionRoomHost>,
         sessions: &Arc<dyn SessionOps>,
         agents: &Arc<Agents>,
@@ -463,7 +379,7 @@ mod tests {
         logged: &Arc<std::sync::Mutex<Vec<String>>>,
         live: &Arc<mixdog_core_rooms::rooms::live::LiveRooms>,
         runner: &Arc<Runner>,
-    ) -> (Arc<Service>, Arc<SessionHomePorts<Saves>>, Arc<RoomsReady>, tokio::sync::watch::Receiver<u32>) {
+    ) -> (Arc<Service>, Arc<SessionHomePorts<StateRoomStore>>, Arc<RoomsReady>, tokio::sync::watch::Receiver<u32>) {
         let ready = RoomsReady::new();
         let homes = Arc::new(SessionHomePorts::new(agents.clone(), sessions.clone(), rooms.clone(), host.clone(), runner.clone(), ready.clone()));
         let (started, prepares) = tokio::sync::watch::channel(0u32);
@@ -570,7 +486,7 @@ mod tests {
     async fn with_the_catalog_loaded_a_room_create_answers_after_its_publish() {
         let world = composed().await;
         world.load_catalog().await;
-        let (open, arrived) = world.gate.arm();
+        let (open, arrived) = arm(&world.gate.armed);
         let creating = world.create().await;
         mixdog_rt::time::timeout(DEADLINE, arrived).await.expect("the room create never published the catalog").expect("gate");
         assert!(!creating.is_finished(), "the room create answered while its publish was held");
@@ -579,11 +495,8 @@ mod tests {
             mixdog_rt::time::timeout(DEADLINE, creating).await.expect("room/create answered within the deadline").expect("task").expect("room/create");
         let room = log_of(&created);
         // The row reached the feed once, by the log's write or by the publish: a catalog the feed already holds is not handed again.
-        let sent: Vec<String> = world
-            .app
-            .drain_text()
+        let sent: Vec<String> = frames(&world.app)
             .into_iter()
-            .map(|text| serde_json::from_str::<Value>(&text[text.find('{').expect("json body")..]).expect("frame"))
             .filter(|frame| frame["method"] == "thread/started" || frame["method"] == "thread/summary/updated")
             .filter_map(|frame| frame["params"]["thread"]["id"].as_str().map(str::to_owned))
             .collect();
@@ -601,7 +514,7 @@ mod tests {
         drop(world.app.drain_text());
         let mut waits = world.edges.waits();
         let before = *waits.borrow_and_update();
-        let (open, arrived) = world.agents.arm_edges();
+        let (open, arrived) = arm(&world.agents.edge_stop);
         let creating = world.create().await;
         mixdog_rt::time::timeout(DEADLINE, arrived).await.expect("the room create's writes were never announced").expect("stop");
         mixdog_rt::time::timeout(DEADLINE, waits.wait_for(|waits| *waits > before))
@@ -613,11 +526,8 @@ mod tests {
             mixdog_rt::time::timeout(DEADLINE, creating).await.expect("room/create answered within the deadline").expect("task").expect("room/create");
         world.settled("the room create").await;
         let room = log_of(&created);
-        let frames: Vec<String> = world
-            .app
-            .drain_text()
+        let frames: Vec<String> = frames(&world.app)
             .into_iter()
-            .map(|text| serde_json::from_str::<Value>(&text[text.find('{').expect("json body")..]).expect("frame"))
             .filter(|frame| frame["params"]["thread"]["id"] == room.as_str())
             .map(|frame| frame["method"].as_str().expect("method").to_owned())
             .collect();
@@ -648,7 +558,7 @@ mod tests {
         let roster = [("gh", "GH"), ("rel", "Rel"), ("qa", "QA")].map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
         let world = composed_with(Agents::new(roster)).await;
         let created = world.unloaded_room().await;
-        let (open, arrived) = world.deletes.arm();
+        let (open, arrived) = arm(&world.deletes.armed);
         let (mut updating, replied) = world.spawn_held("room/update", json!({ "roomId": created["roomId"], "members": ["gh", "rel"] }), 2);
         mixdog_rt::time::timeout(DEADLINE, async {
             tokio::select! {
@@ -724,7 +634,7 @@ mod tests {
     }
 
     async fn composed_with(agents: Agents) -> Composed {
-        composed_over(Arc::new(agents), mixdog_core_session::session::testing::DataDir::default(), SaveGate::default(), Arc::default()).await
+        composed_over(Arc::new(agents), mixdog_core_session::session::testing::DataDir::default(), Arc::default()).await
     }
 
     struct NoShells;
@@ -748,12 +658,7 @@ mod tests {
         }
     }
 
-    async fn composed_over(
-        agents: Arc<Agents>,
-        data: mixdog_core_session::session::testing::DataDir,
-        saves: SaveGate,
-        logged: Arc<std::sync::Mutex<Vec<String>>>,
-    ) -> Composed {
+    async fn composed_over(agents: Arc<Agents>, data: mixdog_core_session::session::testing::DataDir, logged: Arc<std::sync::Mutex<Vec<String>>>) -> Composed {
         let tokens = mixdog_rt::testing::tokens();
         let root = data.path().to_path_buf();
         let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), move |lane| {
@@ -784,7 +689,7 @@ mod tests {
         let (state, _) =
             mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &data.path().join("state").join("core.sqlite"))
                 .expect("core state");
-        let rooms = Arc::new(Rooms::new(Saves { inner: StateRoomStore::new(data.state(state)), armed: saves.0.clone(), load: saves.1.clone() }));
+        let rooms = Arc::new(Rooms::new(StateRoomStore::new(data.state(state))));
         let deletes = Arc::new(Deletes {
             inner: Arc::new(DirectorySessions::new(directory.clone(), Arc::new(SessionThreads::new(directory.clone())))),
             armed: std::sync::Mutex::new(None),

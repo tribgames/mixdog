@@ -15,6 +15,7 @@ use mixdog_office_base::a1::{
 use mixdog_office_base::xlsx_validation::normalize_xlsx_validation;
 use serde_json::{Map, Value};
 
+use crate::cells::{read_quoted_sheet, skip_formula_string};
 use crate::sheet_xml::{quote_sheet_name, sheet_qualified_areas};
 use crate::xlsx_audit_support::{escape_reg_exp, js_text, map_outside_string_literals, text_or_empty, text_or_empty_nullish, truthy};
 
@@ -206,6 +207,19 @@ pub fn quote_unquoted_sheet_references(formula: &str) -> String {
     })
 }
 
+/// The token written straight before the `!` at `bang`: back to the nearest operator, separator, space or quote.
+fn token_before_bang(formula: &str, bang: usize) -> &str {
+    let mut start = bang;
+    while let Some(prev_char) = formula[..start].chars().next_back() {
+        if matches!(prev_char, '=' | '+' | '-' | '*' | '/' | '^' | '&' | '(' | ')' | ',' | ';' | '{' | '}' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | '"' | '\'')
+        {
+            break;
+        }
+        start -= prev_char.len_utf8();
+    }
+    &formula[start..bang]
+}
+
 /// Extracts every local worksheet name referenced before `!` outside string literals (splitting 3D `A:B!` ranges when
 /// needed). Error literals (`#REF!`, `#DIV/0!`, …) and explicit external workbook links (`[Book.xlsx]Sheet!`) are skipped.
 fn formula_referenced_sheets(formula: &str) -> Vec<String> {
@@ -214,41 +228,11 @@ fn formula_referenced_sheets(formula: &str) -> Vec<String> {
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'"' {
-                            i += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-            }
+            b'"' => i = skip_formula_string(bytes, i),
             b'\'' => {
-                let start = i + 1;
-                i = start;
-                let mut raw = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch == '\'' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'\'' {
-                            raw.push('\'');
-                            i += 1;
-                            continue;
-                        }
-                        closed = true;
-                        break;
-                    }
-                    raw.push(ch);
-                    i += ch.len_utf8();
-                }
-                if closed && i < bytes.len() && bytes[i] == b'!' {
+                let (raw, closed, next) = read_quoted_sheet(formula, i);
+                i = next;
+                if closed && bytes.get(i) == Some(&b'!') {
                     i += 1;
                     if !raw.is_empty() && !raw.contains('[') && !raw.contains(']') {
                         sheets.push(raw);
@@ -256,18 +240,7 @@ fn formula_referenced_sheets(formula: &str) -> Vec<String> {
                 }
             }
             b'!' => {
-                let mut start = i;
-                while start > 0 {
-                    let prev_char = formula[..start].chars().next_back().unwrap();
-                    if matches!(
-                        prev_char,
-                        '=' | '+' | '-' | '*' | '/' | '^' | '&' | '(' | ')' | ',' | ';' | '{' | '}' | '<' | '>' | ' ' | '\t' | '\r' | '\n' | '"' | '\''
-                    ) {
-                        break;
-                    }
-                    start -= prev_char.len_utf8();
-                }
-                let token = &formula[start..i];
+                let token = token_before_bang(formula, i);
                 if !token.is_empty() && !token.starts_with('#') && !token.contains('[') && !token.contains(']') {
                     sheets.push(token.to_owned());
                 }

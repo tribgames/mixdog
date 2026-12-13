@@ -50,6 +50,10 @@ fn unset(change: &mut HeaderChange, key: &str) {
     }
 }
 
+fn no_change() -> HeaderChange {
+    HeaderChange { set: serde_json::Map::new(), unset: Vec::new(), patch: Default::default() }
+}
+
 fn compaction_todo_lead(header: &Header, todo: &mixdog_tools::state::todo::TodoList, now: i64) -> String {
     let mut age_parts = Vec::new();
     if todo.updated_at_ms > 0 {
@@ -77,7 +81,7 @@ fn compaction_todo_lead(header: &Header, todo: &mixdog_tools::state::todo::TodoL
 /// the Goal the runtime shows and the session's todo list: the reminder this turn carries and
 /// the header change the read makes (`None` change fields when it touched nothing).
 pub fn snapshot(header: &Header, goal: Option<Goal>, todo: &mixdog_tools::state::todo::TodoList, now: i64) -> (Option<GoalReminder>, HeaderChange) {
-    let mut change = HeaderChange { set: serde_json::Map::new(), unset: Vec::new(), patch: Default::default() };
+    let mut change = no_change();
     let mut revision = pending_revision(header);
     let mut goal = goal.filter(|goal| goal.get("status").and_then(Value::as_str) != Some("complete"));
     let marked = text(header.get("pendingGoalReminder").and_then(|pending| pending.get("reason")));
@@ -119,12 +123,7 @@ pub fn snapshot(header: &Header, goal: Option<Goal>, todo: &mixdog_tools::state:
             return (None, change);
         }
         set(&mut change, "goalStalledNotice", json!(stall));
-        // `markPendingGoalReminder(session, goal.status)`.
-        revision = pending_revision(header).max(count(header.get("goalReminderRevision"))) + 1.0;
-        let mark = if status.is_empty() { "compaction".to_owned() } else { status };
-        set(&mut change, "goalReminderRevision", json_number(revision));
-        set(&mut change, "pendingGoalReminder", json!({ "version": 1, "type": "goal_state", "revision": json_number(revision), "reason": mark }));
-        set(&mut change, "updatedAt", json!(now));
+        revision = mark_into(&mut change, header, &status, now);
     }
     finish(header, change, revision, goal, todo_block, now)
 }
@@ -150,16 +149,22 @@ fn finish(header: &Header, mut change: HeaderChange, revision: f64, goal: Option
 /// `markPendingGoalReminder(session, reason)`: one more revision of the pending reminder, which
 /// the next request carries.
 pub fn mark(header: &Header, reason: &str, now: i64) -> HeaderChange {
-    let mut change = HeaderChange { set: serde_json::Map::new(), unset: Vec::new(), patch: Default::default() };
-    let revision = json_number(pending_revision(header).max(count(header.get("goalReminderRevision"))) + 1.0);
+    let mut change = no_change();
+    mark_into(&mut change, header, reason, now);
+    change
+}
+
+/// [`mark`] into `change`; the revision it marks.
+fn mark_into(change: &mut HeaderChange, header: &Header, reason: &str, now: i64) -> f64 {
+    let revision = pending_revision(header).max(count(header.get("goalReminderRevision"))) + 1.0;
     let reason = match js_trim(reason) {
         "" => "compaction",
         reason => reason,
     };
-    set(&mut change, "goalReminderRevision", revision.clone());
-    set(&mut change, "pendingGoalReminder", json!({ "version": 1, "type": "goal_state", "revision": revision, "reason": reason }));
-    set(&mut change, "updatedAt", json!(now));
-    change
+    set(change, "goalReminderRevision", json_number(revision));
+    set(change, "pendingGoalReminder", json!({ "version": 1, "type": "goal_state", "revision": json_number(revision), "reason": reason }));
+    set(change, "updatedAt", json!(now));
+    revision
 }
 
 /// The pre-send compaction's reminder (`pre-send-compact.mjs`: `markPendingGoalReminder(session,
@@ -187,7 +192,7 @@ pub fn acknowledge(header: &Header, revision: u64, now: i64) -> Option<HeaderCha
     if current == 0.0 || current != revision as f64 {
         return None;
     }
-    let mut change = HeaderChange { set: serde_json::Map::new(), unset: Vec::new(), patch: Default::default() };
+    let mut change = no_change();
     unset(&mut change, "pendingGoalReminder");
     set(&mut change, "updatedAt", json!(now));
     Some(change)

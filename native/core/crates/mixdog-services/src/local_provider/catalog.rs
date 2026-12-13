@@ -14,7 +14,7 @@ use mixdog_rt::DurabilityIo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::assets::{AssetError, RUNTIME_RECEIPT, probe};
+use super::assets::{AssetError, RUNTIME_RECEIPT, part_path, probe};
 use super::context::{ContextLimits, local_context_settings};
 use super::hardware::{Hardware, HardwareProbe, host_platform_key};
 use super::model_state::ModelState;
@@ -23,7 +23,6 @@ use super::registered_models::RegisteredModels;
 const MANIFEST: &str = include_str!("../../data/local-provider-manifest.json");
 const DISK_HEADROOM_BYTES: i64 = 1024 * 1024 * 1024;
 pub const LOCAL_PROVIDER_ID: &str = "mixdog-local";
-pub const LOCAL_PROVIDER_BUILTIN_ID: &str = "localProvider";
 pub const RUNTIME_STATE_FILE: &str = "state.json";
 pub const RUNTIME_PENDING_DOWNLOAD_FILE: &str = "pending.json";
 static NEXT_STATE_TMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -176,6 +175,33 @@ fn dir_has_usable_runtime(dir: &Path, platform_key: &str, version: &str) -> bool
     false
 }
 
+/// Writes `bytes` to a synced temp file beside `path` in `dir` and renames it over `path`; the temp file is removed when
+/// that fails.
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
+fn replace_durably(dir: &Path, path: &Path, file_name: &str, bytes: &[u8], sync_dir: bool) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let seq = NEXT_STATE_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        if sync_dir
+            && cfg!(unix)
+            && let Ok(dir) = fs::File::open(dir)
+        {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// An install check for a downloaded binary or model: false when `path` is absent or its first
 /// bytes hold no data (empty, or NUL-filled by a crash that committed the size but not the
 /// bytes). A file that exists but cannot be read right now still counts as present.
@@ -243,9 +269,7 @@ pub fn ensure_disk_space(path: &Path, required: i64) -> Result<(), String> {
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 pub fn partial_asset_bytes(destination: &Path, size: i64) -> i64 {
-    let mut name = destination.as_os_str().to_owned();
-    name.push(".part");
-    fs::metadata(PathBuf::from(name)).ok().filter(|m| m.is_file() && m.len() as i64 <= size).map_or(0, |m| m.len() as i64)
+    fs::metadata(part_path(destination)).ok().filter(|m| m.is_file() && m.len() as i64 <= size).map_or(0, |m| m.len() as i64)
 }
 
 pub struct Catalog {
@@ -255,10 +279,6 @@ pub struct Catalog {
     pub hardware: Arc<HardwareProbe>,
     pub state: Arc<ModelState>,
     lane: DurabilityIo,
-}
-
-fn local_local_context(entry: &Value, data_dir: &Path) -> Result<Value, super::context::ContextError> {
-    local_context_settings(&Catalog::context_limits(entry), data_dir)
 }
 
 #[cfg(test)]
@@ -384,26 +404,9 @@ impl Catalog {
         Some(pending)
     }
 
-    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
     pub fn write_pending_runtime_download_blocking(&self, pending: &PendingRuntimeDownload) -> std::io::Result<()> {
-        let dir = self.runtime_root().join(".downloads");
-        fs::create_dir_all(&dir)?;
-        let path = self.runtime_pending_download_path();
         let bytes = serde_json::to_vec_pretty(pending).map_err(std::io::Error::other)?;
-        let seq = NEXT_STATE_TMP_ID.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{RUNTIME_PENDING_DOWNLOAD_FILE}.tmp.{}.{seq}", std::process::id()));
-        let res = (|| -> std::io::Result<()> {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &path)?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        res
+        replace_durably(&self.runtime_root().join(".downloads"), &self.runtime_pending_download_path(), RUNTIME_PENDING_DOWNLOAD_FILE, &bytes, false)
     }
 
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
@@ -438,17 +441,11 @@ impl Catalog {
     /// detecting an already-installed pinned or legacy runtime directory on disk.
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     pub fn read_runtime_state_blocking(&self, platform_key: &str) -> RuntimeInstallState {
-        let mut state: RuntimeInstallState =
-            self.read_raw_runtime_state_blocking().unwrap_or(RuntimeInstallState { schema: 1, active: None, previous: None, applied_pin: None });
+        let mut state = self.read_raw_runtime_state_blocking().unwrap_or_default();
         if state.active.as_ref().is_some_and(|s| !self.slot_present(s)) {
             state.active = None;
         }
         if state.previous.as_ref().is_some_and(|s| !self.slot_present(s)) {
-            state.previous = None;
-        }
-        if let (Some(active), Some(previous)) = (&state.active, &state.previous)
-            && active.version == previous.version
-        {
             state.previous = None;
         }
         if state.active.is_none() && !platform_key.is_empty() {
@@ -489,40 +486,20 @@ impl Catalog {
                 candidates.sort_by(|a, b| build_number_key(&a.version).cmp(&build_number_key(&b.version)));
                 state.active = candidates.pop();
             }
-            if let (Some(active), Some(previous)) = (&state.active, &state.previous)
-                && active.version == previous.version
-            {
-                state.previous = None;
-            }
+        }
+        if let (Some(active), Some(previous)) = (&state.active, &state.previous)
+            && active.version == previous.version
+        {
+            state.previous = None;
         }
         state.schema = 1;
         state
     }
 
     /// Writes `runtime/state.json` durably: write temp file, `sync_all`, atomic rename.
-    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
     pub fn write_runtime_state_blocking(&self, state: &RuntimeInstallState) -> std::io::Result<()> {
-        let root = self.runtime_root();
-        fs::create_dir_all(&root)?;
-        let path = self.runtime_state_path();
-        let tmp = root.join(format!(".{RUNTIME_STATE_FILE}.tmp.{}.{}", std::process::id(), NEXT_STATE_TMP_ID.fetch_add(1, Ordering::Relaxed)));
         let body = serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?;
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(&body)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &path)?;
-            #[cfg(unix)]
-            if let Ok(dir) = fs::File::open(&root) {
-                let _ = dir.sync_all();
-            }
-            Ok(())
-        })();
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        write_result
+        replace_durably(&self.runtime_root(), &self.runtime_state_path(), RUNTIME_STATE_FILE, &body, true)
     }
 
     /// Recovers or removes leftovers from an interrupted runtime install/update on startup:
@@ -530,10 +507,29 @@ impl Catalog {
     /// and temp state files, clears leftover update archives, and prunes orphaned version dirs.
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     pub fn recover_runtime_dir_blocking(&self, platform_key: &str) {
-        let root = self.runtime_root();
-        let Ok(entries) = fs::read_dir(&root) else {
+        let Ok(entries) = fs::read_dir(self.runtime_root()) else {
             return;
         };
+        self.settle_interrupted_switches(entries, platform_key);
+        let raw_state = self.read_raw_runtime_state_blocking();
+        let state = self.read_runtime_state_blocking(platform_key);
+        if self.raw_state_allows_pruning(raw_state.as_ref())
+            && let Some(raw) = raw_state.as_ref()
+        {
+            let keep: HashSet<&str> = [raw.active.as_ref(), raw.previous.as_ref(), state.active.as_ref(), state.previous.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|s| s.version.as_str())
+                .collect();
+            self.prune_runtimes_except(&keep);
+        }
+        self.clean_downloads(platform_key, &state);
+    }
+
+    /// Restores each `.replacing-*` backup whose target version is not usable and removes the
+    /// rest, with every `.staging-*` directory and temp state file.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    fn settle_interrupted_switches(&self, entries: fs::ReadDir, platform_key: &str) {
         let mut replacing = Vec::new();
         let mut staging = Vec::new();
         let mut temp_files = Vec::new();
@@ -550,8 +546,6 @@ impl Catalog {
                 temp_files.push(path);
             }
         }
-        // 1. Restore `.replacing-*` backups when the target version directory is missing or broken;
-        //    otherwise remove the redundant backup.
         for (name, backup) in replacing {
             if let Some(version) = parse_replacing_version(&name, &backup) {
                 let target = self.runtime_dir_for(&version);
@@ -568,107 +562,96 @@ impl Catalog {
             }
             let _ = fs::remove_dir_all(&backup);
         }
-        // 2. Remove interrupted staging directories and temp state files.
         for dir in staging {
             let _ = fs::remove_dir_all(&dir);
         }
         for file in temp_files {
             let _ = fs::remove_file(&file);
         }
-        // 3. Clean stale/orphaned update archives while preserving wanted resumable partial downloads,
-        //    and prune orphaned version directories only when `state.json` and every slot it names
-        //    are readable and valid.
-        let raw_state = self.read_raw_runtime_state_blocking();
-        let state = self.read_runtime_state_blocking(platform_key);
-        let downloads = root.join(".downloads");
-        if self.raw_state_allows_pruning(raw_state.as_ref())
-            && let Some(raw) = raw_state.as_ref()
-        {
-            let keep: HashSet<&str> = raw
-                .active
-                .as_ref()
-                .into_iter()
-                .chain(raw.previous.as_ref())
-                .chain(state.active.as_ref())
-                .chain(state.previous.as_ref())
-                .map(|s| s.version.as_str())
-                .collect();
-            if let Ok(dirs) = fs::read_dir(&root) {
-                for entry in dirs.flatten() {
-                    if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                        continue;
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    fn prune_runtimes_except(&self, keep: &HashSet<&str>) {
+        let Ok(dirs) = fs::read_dir(self.runtime_root()) else {
+            return;
+        };
+        for entry in dirs.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if let Ok(name) = entry.file_name().into_string()
+                && is_safe_runtime_version(&name)
+                && !keep.contains(name.as_str())
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    /// Keeps only the archives (and the pending-download record) a resumable install, update or
+    /// pin migration still needs; `runtime/.downloads` goes when nothing of it is kept.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    fn clean_downloads(&self, platform_key: &str, state: &RuntimeInstallState) {
+        let downloads = self.runtime_root().join(".downloads");
+        if !downloads.is_dir() {
+            return;
+        }
+        let manifest_pin = self.runtime_version();
+        let pinned_names: HashSet<String> = self
+            .runtime_platform_entry(platform_key)
+            .and_then(|e| e["assets"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|a| a["name"].as_str().map(str::to_owned))
+            .flat_map(|name| [format!("{name}.part"), name])
+            .collect();
+        let pending = self.read_pending_runtime_download_blocking();
+        let (wanted_files, keep_pending): (Option<HashSet<String>>, bool) = match state.active.as_ref() {
+            None => {
+                let keep_meta = pending.as_ref().is_some_and(|p| p.kind == "pinned_install" && p.candidate.version == manifest_pin);
+                (Some(pinned_names), keep_meta)
+            }
+            Some(active) => {
+                let pin_migration_needed =
+                    !manifest_pin.is_empty() && state.applied_pin.as_deref() != Some(manifest_pin) && is_newer_runtime_version(manifest_pin, &active.version);
+                if let Some(p) = pending.as_ref()
+                    && p.candidate.version != active.version
+                    && ((p.kind == "pin_migration" && pin_migration_needed && p.candidate.version == manifest_pin)
+                        || (p.kind == "user_update" && is_newer_runtime_version(&p.candidate.version, &active.version)))
+                {
+                    let names = p.candidate.assets.iter().flat_map(|a| [format!("{}.part", a.name), a.name.clone()]).collect();
+                    (Some(names), true)
+                } else if pin_migration_needed {
+                    (Some(pinned_names), false)
+                } else {
+                    (None, false)
+                }
+            }
+        };
+        let Some(wanted) = wanted_files else {
+            let _ = fs::remove_dir_all(&downloads);
+            return;
+        };
+        let mut kept_asset_file = false;
+        if let Ok(files) = fs::read_dir(&downloads) {
+            for entry in files.flatten() {
+                let name = entry.file_name().into_string().ok();
+                let keep = match name.as_deref() {
+                    Some(RUNTIME_PENDING_DOWNLOAD_FILE) if keep_pending => true,
+                    Some(n) if wanted.contains(n) => {
+                        kept_asset_file = true;
+                        true
                     }
-                    if let Ok(name) = entry.file_name().into_string()
-                        && is_safe_runtime_version(&name)
-                        && !keep.contains(name.as_str())
-                    {
-                        let _ = fs::remove_dir_all(entry.path());
-                    }
+                    _ => false,
+                };
+                if !keep {
+                    let p = entry.path();
+                    let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
                 }
             }
         }
-        if downloads.is_dir() {
-            let manifest_pin = self.runtime_version();
-            let pinned_names: HashSet<String> = self
-                .runtime_platform_entry(platform_key)
-                .and_then(|e| e["assets"].as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|a| a["name"].as_str().map(str::to_owned))
-                .flat_map(|name| [format!("{name}.part"), name])
-                .collect();
-            let pending = self.read_pending_runtime_download_blocking();
-            let (wanted_files, keep_pending): (Option<HashSet<String>>, bool) = match state.active.as_ref() {
-                None => {
-                    let keep_meta = pending.as_ref().is_some_and(|p| p.kind == "pinned_install" && p.candidate.version == manifest_pin);
-                    (Some(pinned_names), keep_meta)
-                }
-                Some(active) => {
-                    let pin_migration_needed = !manifest_pin.is_empty()
-                        && state.applied_pin.as_deref() != Some(manifest_pin)
-                        && is_newer_runtime_version(manifest_pin, &active.version);
-                    if let Some(p) = pending.as_ref()
-                        && p.candidate.version != active.version
-                        && ((p.kind == "pin_migration" && pin_migration_needed && p.candidate.version == manifest_pin)
-                            || (p.kind == "user_update" && is_newer_runtime_version(&p.candidate.version, &active.version)))
-                    {
-                        let names = p.candidate.assets.iter().flat_map(|a| [format!("{}.part", a.name), a.name.clone()]).collect();
-                        (Some(names), true)
-                    } else if pin_migration_needed {
-                        (Some(pinned_names), false)
-                    } else {
-                        (None, false)
-                    }
-                }
-            };
-            match wanted_files {
-                None => {
-                    let _ = fs::remove_dir_all(&downloads);
-                }
-                Some(wanted) => {
-                    let mut kept_asset_file = false;
-                    if let Ok(files) = fs::read_dir(&downloads) {
-                        for entry in files.flatten() {
-                            let name = entry.file_name().into_string().ok();
-                            let keep = match name.as_deref() {
-                                Some(RUNTIME_PENDING_DOWNLOAD_FILE) if keep_pending => true,
-                                Some(n) if wanted.contains(n) => {
-                                    kept_asset_file = true;
-                                    true
-                                }
-                                _ => false,
-                            };
-                            if !keep {
-                                let p = entry.path();
-                                let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
-                            }
-                        }
-                    }
-                    if !kept_asset_file {
-                        let _ = fs::remove_dir_all(&downloads);
-                    }
-                }
-            }
+        if !kept_asset_file {
+            let _ = fs::remove_dir_all(&downloads);
         }
     }
 
@@ -743,7 +726,7 @@ impl Catalog {
         put("remainingDownloadBytes", json!(size - partial_asset_bytes(&weights, size)));
         put("estimatedVramBytes", entry["estimatedVramBytes"].clone());
         put("minimumVramBytes", entry["minimumVramBytes"].clone());
-        if let Ok(Value::Object(ctx)) = local_local_context(entry, &self.data_dir) {
+        if let Ok(Value::Object(ctx)) = local_context_settings(&Self::context_limits(entry), &self.data_dir) {
             ctx.into_iter().for_each(|(k, v)| put(&k, v));
         }
         let tools = state.pointer("/capabilities/tools").filter(|v| !v.is_null()).cloned();

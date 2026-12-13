@@ -28,16 +28,12 @@ const FRAME_OUTCOME_KEYS: [&str; 6] = ["ok", "action", "actions", "status", "err
 /// Replacing smaller IO results with a superseded notice + archive reference would not save tokens.
 const MIN_IO_SUPERSEDE_CHARS: usize = 240;
 
-fn re(pattern: &str, flags: &str) -> JsRegex {
-    JsRegex::new_static(pattern, flags)
-}
-
-static SNAPSHOT_LINE: LazyLock<JsRegex> = LazyLock::new(|| re(r"(?:^|\n)Snapshot:\s+((p\d+)-s\d+)\b", ""));
-static TERMINAL_LINE: LazyLock<JsRegex> = LazyLock::new(|| re(r"(?:^|\n)Terminal:\s+(session-terminal:\S+)", ""));
+static SNAPSHOT_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"(?:^|\n)Snapshot:\s+((p\d+)-s\d+)\b", ""));
+static TERMINAL_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"(?:^|\n)Terminal:\s+(session-terminal:\S+)", ""));
 static TERMINAL_NOTICE: LazyLock<JsRegex> =
-    LazyLock::new(|| re(r"^\[(?:gap: older output was not retained|\d+ older lines dropped to fit the output limit)\]$", ""));
-static VISUALIZE_SUPERSEDED: LazyLock<JsRegex> = LazyLock::new(|| re(r"^\[Visualize \w+ of tab \S+ superseded:", ""));
-static IMAGE_FILE: LazyLock<JsRegex> = LazyLock::new(|| re(r"\.(?:png|jpe?g|gif|webp)$", "i"));
+    LazyLock::new(|| JsRegex::new_static(r"^\[(?:gap: older output was not retained|\d+ older lines dropped to fit the output limit)\]$", ""));
+static VISUALIZE_SUPERSEDED: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[Visualize \w+ of tab \S+ superseded:", ""));
+static IMAGE_FILE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\.(?:png|jpe?g|gif|webp)$", "i"));
 
 fn is_image_part(part: &ContentPart) -> bool {
     match part {
@@ -414,12 +410,9 @@ pub fn stale_observations(messages: &[AgentMessage]) -> HashMap<usize, Found> {
                 }
             }
             _ => {
-                if newest.contains(&found.key) {
-                    if replaceable {
-                        stale.insert(index, found);
-                    }
-                } else {
-                    newest.insert(found.key.clone());
+                let replaced = !newest.insert(found.key.clone());
+                if replaced && replaceable {
+                    stale.insert(index, found);
                 }
             }
         }
@@ -435,8 +428,9 @@ pub fn supersede_observation(message: &AgentMessage, found: &Found, origin: &str
     let mut out = message.clone();
     let content = &message.message.content;
     if let Kind::Image { path } = &found.kind {
-        let text = format!("[Image read of {path} superseded: a newer read of this file follows. Read the file again to view it. {origin}]");
-        let without_archive = format!("[Image read of {path} superseded: a newer read of this file follows. Read the file again to view it.]");
+        let base = format!("Image read of {path} superseded: a newer read of this file follows. Read the file again to view it.");
+        let text = format!("[{base} {origin}]");
+        let without_archive = format!("[{base}]");
         out.message.content = with_parts(content, vec![ContentPart::Text(text, None)]);
         out.compact_stub = Some(CompactStub::SupersededObservation { without_archive });
         return out;

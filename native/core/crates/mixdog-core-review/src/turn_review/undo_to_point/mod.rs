@@ -351,6 +351,121 @@ fn file_entry_is_excluded(entry: &Obj, excluded_keys: &HashSet<String>) -> bool 
     false
 }
 
+fn entry_old_path(entry: &Obj) -> Option<String> {
+    Some(obj_str(entry, "oldPath")).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn exclude_path(
+    path_by_key: &mut IndexMap<String, String>,
+    excluded_by_key: &mut IndexMap<String, UndoToPointRefusal>,
+    excluded_refusals: &mut Vec<UndoToPointRefusal>,
+    path: &str,
+    r: UndoToPointRefusal,
+) -> String {
+    let key = record_path_key(path_by_key, path);
+    excluded_by_key.entry(key.clone()).or_insert_with(|| r.clone());
+    excluded_refusals.push(r);
+    key
+}
+
+/// The checkpoint's workspace root and kind; a recovery-only record falls back to the root its
+/// snapshot recovery captured.
+fn record_root_and_kind(record: &Obj, files_empty: bool, has_recovery: bool, turn_recovery: Option<&TurnRecoveryRecord>) -> (String, String) {
+    let r = clean(obj_str(record, "root"));
+    let root = if !r.is_empty() {
+        r.to_owned()
+    } else if files_empty && has_recovery {
+        turn_recovery.map(|tr| clean(&tr.root).to_owned()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let kind = match clean(obj_str(record, "kind")) {
+        "" => turn_recovery.map(|tr| tr.kind.clone()).filter(|k| !k.is_empty()).unwrap_or_else(|| "git".to_owned()),
+        other => other.to_owned(),
+    };
+    (root, kind)
+}
+
+enum FileEntryVerdict {
+    Reverted,
+    Refused { reason: UndoToPointRefusalReason, detail: String },
+    Revertable,
+}
+
+/// Whether one recorded tool-file change can be reversed. A `ReviewStateUnknown` refusal refuses
+/// the whole operation; any other refusal excludes only the file's path component.
+fn classify_file_entry(
+    entry: &Obj,
+    path: &str,
+    old_path: Option<&str>,
+    components: &mut PathComponents,
+    path_by_key: &mut IndexMap<String, String>,
+) -> FileEntryVerdict {
+    let refused = |reason: UndoToPointRefusalReason, detail: &str| FileEntryVerdict::Refused { reason, detail: detail.to_owned() };
+    if change_reason_code(entry) == Some(ChangeReasonCode::StateUnknown) {
+        let detail = obj_str(entry, "reason");
+        return refused(UndoToPointRefusalReason::ReviewStateUnknown, if detail.is_empty() { CHANGE_STATE_UNKNOWN_REASON } else { detail });
+    }
+    if file_state(entry) == "reverted" {
+        return FileEntryVerdict::Reverted;
+    }
+    let extra_paths = entry_extra_paths(entry);
+    register_file_component(components, path_by_key, path, old_path, &extra_paths, None);
+    if is_outside_change_file(entry) || safe_change_path(path).is_none() || old_path.is_some_and(|p| safe_change_path(p).is_none()) {
+        let detail = obj_str(entry, "reason");
+        return refused(UndoToPointRefusalReason::OutsideRoot, if detail.is_empty() { OUTSIDE_ROOT_REASON } else { detail });
+    }
+    let unknown_rename = || entry_has_unknown_rename_endpoint(entry, path, old_path, &extra_paths);
+    if obj_true(entry, "patchOmitted") || !obj_true(entry, "revertable") {
+        if unknown_rename() {
+            return refused(UndoToPointRefusalReason::ReviewStateUnknown, "omitted rename patch is missing its source path");
+        }
+        let reason = match change_reason_code(entry) {
+            Some(ChangeReasonCode::StateUnknown) => UndoToPointRefusalReason::ReviewStateUnknown,
+            Some(ChangeReasonCode::OutsideRoot) => UndoToPointRefusalReason::OutsideRoot,
+            _ => UndoToPointRefusalReason::ContentOmitted,
+        };
+        let reason_text = obj_str(entry, "reason");
+        return refused(reason, if reason_text.is_empty() { "binary/oversized or unrevertable content was omitted" } else { reason_text });
+    }
+    let Some(patch_buf) = change_patch_buffer(entry).filter(|b| !b.is_empty()) else {
+        if unknown_rename() {
+            return refused(UndoToPointRefusalReason::ReviewStateUnknown, "omitted rename patch is missing its source path");
+        }
+        return refused(UndoToPointRefusalReason::ContentOmitted, "no replayable patch was recorded");
+    };
+    let sections = match assert_patch_matches_file(entry, &patch_buf) {
+        Ok(s) => s,
+        Err(e) => return FileEntryVerdict::Refused { reason: UndoToPointRefusalReason::PatchMismatch, detail: e.message },
+    };
+    register_file_component(components, path_by_key, path, old_path, &extra_paths, Some(&sections));
+    if section_fingerprints(entry, sections.len()).is_none() {
+        return refused(UndoToPointRefusalReason::MissingEndFingerprint, "sealed end-image fingerprint is absent; cannot prove file was not edited elsewhere");
+    }
+    FileEntryVerdict::Revertable
+}
+
+fn not_revertable_file(path: String, old_path: Option<String>, reason: UndoToPointRefusalReason, detail: String) -> UndoPreviewFile {
+    UndoPreviewFile { path, old_path, state: UndoPreviewFileState::NotRevertable, reason: Some(reason), detail: Some(detail), force_restorable: false }
+}
+
+fn file_in_state(path: String, old_path: Option<String>, state: UndoPreviewFileState) -> UndoPreviewFile {
+    UndoPreviewFile { path, old_path, state, reason: None, detail: None, force_restorable: false }
+}
+
+fn file_less_checkpoint(checkpoint_id: String, revision: u64, status: &str, turn: Option<(UndoToPointRefusalReason, String)>) -> UndoPreviewCheckpoint {
+    let (turn_reason, turn_detail) = turn.map_or((None, None), |(reason, detail)| (Some(reason), Some(detail)));
+    UndoPreviewCheckpoint {
+        checkpoint_id,
+        disposition: UndoCheckpointDisposition::NoEdits,
+        revision,
+        status: status.into(),
+        turn_reason,
+        turn_detail,
+        files: Vec::new(),
+    }
+}
+
 struct ResolvedRecoveryEntry {
     rel_path: String,
     before: SimState,
@@ -379,8 +494,7 @@ fn reverse_cp_files_and_recovery_interleaved(
     cp_id: &str,
     file_entries: &[(usize, usize, &Obj)],
     recovery_entries: &[&ResolvedRecoveryEntry],
-    unsafe_reasons: &IndexMap<String, (UndoToPointRefusalReason, String)>,
-    unsafe_key_set: &HashSet<String>,
+    excluded_keys: &HashSet<String>,
     simulated: &mut IndexMap<String, (String, SimState)>,
     mut reapply_blobs: Option<&mut IndexMap<String, Vec<u8>>>,
 ) -> InterleavedReverseOutcome {
@@ -408,7 +522,7 @@ fn reverse_cp_files_and_recovery_interleaved(
     let mut rp_queues: IndexMap<String, std::collections::VecDeque<&ResolvedRecoveryEntry>> = IndexMap::new();
     for &rf in recovery_entries {
         let key = exact_path_key(&rf.rel_path);
-        if !unsafe_key_set.contains(&key) {
+        if !excluded_keys.contains(&key) {
             rp_queues.entry(key).or_default().push_back(rf);
         }
     }
@@ -424,10 +538,7 @@ fn reverse_cp_files_and_recovery_interleaved(
                 let (start_fp, end_fp) = &task.fps[idx];
                 let after_rel = section.new_path.as_deref().or(section.old_path.as_deref()).unwrap_or(&task.path);
                 let after_key = exact_path_key(after_rel);
-                if unsafe_key_set.contains(&after_key) {
-                    if let Some((reason, detail)) = unsafe_reasons.get(&after_key) {
-                        task.file_refusal.get_or_insert((reason.clone(), detail.clone()));
-                    }
+                if excluded_keys.contains(&after_key) {
                     task.next_rev -= 1;
                     continue;
                 }
@@ -435,10 +546,7 @@ fn reverse_cp_files_and_recovery_interleaved(
                     && exact_path_key(old_rel) != exact_path_key(new_rel)
                 {
                     let old_key = exact_path_key(old_rel);
-                    if unsafe_key_set.contains(&old_key) {
-                        if let Some((reason, detail)) = unsafe_reasons.get(&old_key) {
-                            task.file_refusal.get_or_insert((reason.clone(), detail.clone()));
-                        }
+                    if excluded_keys.contains(&old_key) {
                         task.next_rev -= 1;
                         continue;
                     }
@@ -503,20 +611,14 @@ fn reverse_cp_files_and_recovery_interleaved(
             let (start_fp, end_fp) = &task.fps[idx];
             let after_rel = section.new_path.as_deref().or(section.old_path.as_deref()).unwrap_or(&task.path);
             let after_key = exact_path_key(after_rel);
-            if unsafe_key_set.contains(&after_key) {
-                if let Some((reason, detail)) = unsafe_reasons.get(&after_key) {
-                    task.file_refusal.get_or_insert((reason.clone(), detail.clone()));
-                }
+            if excluded_keys.contains(&after_key) {
                 continue;
             }
             if let (Some(old_rel), Some(new_rel)) = (section.old_path.as_deref(), section.new_path.as_deref())
                 && exact_path_key(old_rel) != exact_path_key(new_rel)
             {
                 let old_key = exact_path_key(old_rel);
-                if unsafe_key_set.contains(&old_key) {
-                    if let Some((reason, detail)) = unsafe_reasons.get(&old_key) {
-                        task.file_refusal.get_or_insert((reason.clone(), detail.clone()));
-                    }
+                if excluded_keys.contains(&old_key) {
                     continue;
                 }
                 let dest_state = simulated.get(&old_key).map_or(&SimState::Absent, |(_, s)| s);
@@ -575,6 +677,21 @@ struct PreparedCheckpointRaw {
     forced_recovery: Vec<ForcedRecoveryUpdate>,
 }
 
+impl PreparedCheckpointRaw {
+    fn no_edits(checkpoint_id: String, initial_revision: u64) -> Self {
+        Self {
+            checkpoint_id,
+            disposition: UndoCheckpointDisposition::NoEdits,
+            initial_revision,
+            file_transitions: Vec::new(),
+            applied_files: Vec::new(),
+            recovery_paths: Vec::new(),
+            resolved_recovery_entries: Vec::new(),
+            forced_recovery: Vec::new(),
+        }
+    }
+}
+
 enum ForcedStartResolved {
     Absent,
     Full { bytes: Vec<u8>, mode: u32 },
@@ -621,7 +738,6 @@ impl Inner {
         if want_sha.is_empty() {
             return None;
         }
-        // 1. Check recovery-blobs directly (content-addressed).
         let blob_path = recovery_blob_path(self.store.root(), want_sha);
         if let Ok(Some(bytes)) = self.disk.read(&blob_path).await
             && bytes.len() as u64 == want_size
@@ -629,7 +745,7 @@ impl Inner {
         {
             return Some(bytes);
         }
-        // 2. Lazily load session baselines (covers non-git tool-only workspaces).
+        // Session baselines cover non-git tool-only workspaces.
         if baselines_cache.is_none() {
             *baselines_cache = Some(self.baselines.load(owner).await);
         }
@@ -663,8 +779,8 @@ impl Inner {
         if want_sha.is_empty() {
             return None;
         }
-        // 3. Reconstruct from retained session change records (kept earlier turns whose result is
-        //    this turn's start state), verifying every step cryptographically against sealed SHA-256.
+        // Retained change records of earlier turns can rebuild this turn's start state; every step is
+        // verified against its sealed SHA-256.
         if records_cache.is_none() {
             *records_cache = Some(self.store.load_turn_change_records(owner).await);
         }
@@ -1164,7 +1280,6 @@ impl Inner {
                 return Err(format!("turn-end digest of {} is missing; cannot publish reapply version", entry.rel_path));
             }
             let blob_ref = RecoveryBlobRef { sha256: sha256.clone(), size, mode: mode.unwrap_or(0o644) };
-            // 1. Reuse if the exact content-addressed blob is already in recovery-blobs.
             let dst_path = recovery_blob_path(self.store.root(), sha256);
             if let Ok(Some(existing)) = self.disk.read(&dst_path).await
                 && existing.len() as u64 == size
@@ -1175,8 +1290,8 @@ impl Inner {
                 continue;
             }
 
-            // 2. Look up matching bytes in `<op_dir>/blobs/` (direct content-addressed lookup covers
-            //    manifest initial/desired AND intermediate turn-end blobs reconstructed during prepare).
+            // The direct content-addressed lookup covers manifest initial/desired images and the
+            // intermediate turn-end blobs reconstructed during prepare.
             let mut found_bytes: Option<Vec<u8>> = None;
             let direct_src = blobs_dir(op_dir).join(sha256);
             if let Ok(Some(b)) = self.disk.read(&direct_src).await
@@ -1208,7 +1323,6 @@ impl Inner {
                 }
             }
 
-            // 3. Fallback: read from shadow `end_tree` (raw or filtered) if it matches exact end hash.
             if found_bytes.is_none() && !turn_rec.end_tree.is_empty() {
                 if let Some(raw) = self.worktrees.read_shadow_blob_raw(&turn_rec.root, &turn_rec.end_tree, &entry.rel_path, size.max(1)).await
                     && raw.len() as u64 == size
@@ -1295,7 +1409,11 @@ impl Inner {
         Ok(())
     }
 
-    // ── Phase 0: preview (read-only) ───────────────────────────────────────
+    fn running_unsealed_checkpoint(&self, owner: &str) -> Option<String> {
+        let reg = self.reg();
+        let tracker = reg.trackers.get(owner)?;
+        (tracker.meta.owner_generation > 0 && (!tracker.sealed() || tracker.freezing().is_some())).then(|| clean(&tracker.meta.checkpoint_id).to_owned())
+    }
 
     pub(super) async fn preview_undo_to_point(self: &Arc<Self>, request: UndoToPointPreviewRequest) -> Result<UndoToPointPreview, UndoToPointError> {
         let owner = clean(&request.session_id).to_owned();
@@ -1315,17 +1433,7 @@ impl Inner {
         put_str(&mut fp_buf, &owner);
         put_u64(&mut fp_buf, request.checkpoints.len() as u64);
 
-        let running_unsealed_cp: Option<String> = {
-            let reg = self.reg();
-            if let Some(tracker) = reg.trackers.get(&owner)
-                && tracker.meta.owner_generation > 0
-                && (!tracker.sealed() || tracker.freezing().is_some())
-            {
-                Some(clean(&tracker.meta.checkpoint_id).to_owned())
-            } else {
-                None
-            }
-        };
+        let running_unsealed_cp = self.running_unsealed_checkpoint(&owner);
 
         struct PreviewCandidate {
             cp_idx: usize,
@@ -1368,30 +1476,14 @@ impl Inner {
             if cp_id.is_empty() {
                 put_str(&mut fp_buf, "invalid");
                 let r = refusal("", None, UndoToPointRefusalReason::InvalidOperation, "checkpoint_id is empty");
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: 0,
-                    status: "invalid".into(),
-                    turn_reason: Some(r.reason.clone()),
-                    turn_detail: Some(r.detail.clone()),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, 0, "invalid", Some((r.reason.clone(), r.detail.clone()))));
                 whole_op_refusals.push(r);
                 continue;
             }
             if !seen_cps.insert(cp_id.clone()) {
                 put_str(&mut fp_buf, "duplicate");
                 let r = refusal(&cp_id, None, UndoToPointRefusalReason::InvalidOperation, "duplicate checkpoint_id in request");
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: 0,
-                    status: "duplicate".into(),
-                    turn_reason: Some(r.reason.clone()),
-                    turn_detail: Some(r.detail.clone()),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, 0, "duplicate", Some((r.reason.clone(), r.detail.clone()))));
                 whole_op_refusals.push(r);
                 continue;
             }
@@ -1402,30 +1494,14 @@ impl Inner {
                 put_str(&mut fp_buf, cp_owner);
                 let detail = format!("checkpoint is owned by another thread ({cp_owner})");
                 whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::InheritedCheckpoint, detail.clone()));
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: 0,
-                    status: "inherited".into(),
-                    turn_reason: Some(UndoToPointRefusalReason::InheritedCheckpoint),
-                    turn_detail: Some(detail),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, 0, "inherited", Some((UndoToPointRefusalReason::InheritedCheckpoint, detail))));
                 continue;
             }
             if self.turn_changes_pending(&owner, &cp_id) {
                 put_str(&mut fp_buf, "pending");
                 let detail = "turn review is still running or sealing".to_owned();
                 whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::ReviewUnsealed, detail.clone()));
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: 0,
-                    status: "pending".into(),
-                    turn_reason: Some(UndoToPointRefusalReason::ReviewUnsealed),
-                    turn_detail: Some(detail),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, 0, "pending", Some((UndoToPointRefusalReason::ReviewUnsealed, detail))));
                 continue;
             }
 
@@ -1435,43 +1511,19 @@ impl Inner {
                     put_str(&mut fp_buf, "unknown");
                     let detail = "turn change record could not be saved; file changes are unknown".to_owned();
                     whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::ReviewStateUnknown, detail.clone()));
-                    out_cps.push(UndoPreviewCheckpoint {
-                        checkpoint_id: cp_id,
-                        disposition: UndoCheckpointDisposition::NoEdits,
-                        revision: 0,
-                        status: "unknown".into(),
-                        turn_reason: Some(UndoToPointRefusalReason::ReviewStateUnknown),
-                        turn_detail: Some(detail),
-                        files: Vec::new(),
-                    });
+                    out_cps.push(file_less_checkpoint(cp_id, 0, "unknown", Some((UndoToPointRefusalReason::ReviewStateUnknown, detail))));
                     continue;
                 }
                 if self.store.is_evicted_no_edit_checkpoint(&owner, &cp_id).await {
                     put_str(&mut fp_buf, "none");
                     put_u64(&mut fp_buf, 0);
-                    out_cps.push(UndoPreviewCheckpoint {
-                        checkpoint_id: cp_id,
-                        disposition: UndoCheckpointDisposition::NoEdits,
-                        revision: 0,
-                        status: "none".into(),
-                        turn_reason: None,
-                        turn_detail: None,
-                        files: Vec::new(),
-                    });
+                    out_cps.push(file_less_checkpoint(cp_id, 0, "none", None));
                     continue;
                 }
                 put_str(&mut fp_buf, "missing");
                 let detail = "turn change record is missing or was evicted".to_owned();
                 whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::RecordMissingOrEvicted, detail.clone()));
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: 0,
-                    status: "missing".into(),
-                    turn_reason: Some(UndoToPointRefusalReason::RecordMissingOrEvicted),
-                    turn_detail: Some(detail),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, 0, "missing", Some((UndoToPointRefusalReason::RecordMissingOrEvicted, detail))));
                 continue;
             };
             if let Some(other_owner) = record_owner_mismatch(&record, &owner) {
@@ -1479,15 +1531,7 @@ impl Inner {
                 put_str(&mut fp_buf, &other_owner);
                 let detail = format!("record belongs to another thread ({other_owner})");
                 whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::InheritedCheckpoint, detail.clone()));
-                out_cps.push(UndoPreviewCheckpoint {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    revision: revision_u64(&record),
-                    status: "inherited".into(),
-                    turn_reason: Some(UndoToPointRefusalReason::InheritedCheckpoint),
-                    turn_detail: Some(detail),
-                    files: Vec::new(),
-                });
+                out_cps.push(file_less_checkpoint(cp_id, revision_u64(&record), "inherited", Some((UndoToPointRefusalReason::InheritedCheckpoint, detail))));
                 continue;
             }
 
@@ -1508,20 +1552,7 @@ impl Inner {
                 expected_root_identities.push((cp_id.clone(), id.clone()));
             }
             let files: Vec<Obj> = record_files(&record).into_iter().filter(|e| !obj_true(e, "handledByRecovery")).collect();
-            let rec_root = {
-                let r = clean(obj_str(&record, "root"));
-                if !r.is_empty() {
-                    r.to_owned()
-                } else if files.is_empty() && has_recovery {
-                    turn_recovery.as_ref().map(|tr| clean(&tr.root).to_owned()).unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            };
-            let rec_kind = match clean(obj_str(&record, "kind")) {
-                "" => turn_recovery.as_ref().map(|tr| tr.kind.clone()).filter(|k| !k.is_empty()).unwrap_or_else(|| "git".to_owned()),
-                other => other.to_owned(),
-            };
+            let (rec_root, rec_kind) = record_root_and_kind(&record, files.is_empty(), has_recovery, turn_recovery.as_ref());
             let status = if files.is_empty() && outside_list.is_empty() && !has_recovery { "none" } else { "ready" };
 
             put_str(&mut fp_buf, status);
@@ -1569,25 +1600,13 @@ impl Inner {
             let mut preview_files: Vec<UndoPreviewFile> = Vec::with_capacity(files.len() + outside_list.len());
             for entry in &outside_list {
                 let p = obj_str(entry, "path").to_owned();
-                let old_path = {
-                    let s = obj_str(entry, "oldPath");
-                    if s.is_empty() { None } else { Some(s.to_owned()) }
-                };
+                let old_path = entry_old_path(entry);
                 let extra_paths = entry_extra_paths(entry);
                 register_file_component(&mut components, &mut path_by_key, &p, old_path.as_deref(), &extra_paths, None);
                 let detail = "edit lies outside the recorded workspace root".to_owned();
                 let r = refusal(&cp_id, Some(p.clone()), UndoToPointRefusalReason::OutsideRoot, detail.clone());
-                let key = record_path_key(&mut path_by_key, &p);
-                excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                excluded_refusals.push(r);
-                preview_files.push(UndoPreviewFile {
-                    path: p,
-                    old_path,
-                    state: UndoPreviewFileState::NotRevertable,
-                    reason: Some(UndoToPointRefusalReason::OutsideRoot),
-                    detail: Some(detail),
-                    force_restorable: false,
-                });
+                exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &p, r);
+                preview_files.push(not_revertable_file(p, old_path, UndoToPointRefusalReason::OutsideRoot, detail));
             }
 
             let cp_idx = out_cps.len();
@@ -1597,168 +1616,28 @@ impl Inner {
             let mut preview_path_keys: HashSet<String> = HashSet::new();
             for entry in &files {
                 let path = obj_str(entry, "path").to_owned();
-                let old_path = {
-                    let s = obj_str(entry, "oldPath");
-                    if s.is_empty() { None } else { Some(s.to_owned()) }
-                };
-                let state = file_state(entry);
-                if change_reason_code(entry) == Some(ChangeReasonCode::StateUnknown) {
-                    let detail = obj_str(entry, "reason");
-                    let detail = if detail.is_empty() { CHANGE_STATE_UNKNOWN_REASON.to_owned() } else { detail.to_owned() };
-                    whole_op_refusals.push(refusal(&cp_id, Some(path.clone()), UndoToPointRefusalReason::ReviewStateUnknown, detail.clone()));
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::NotRevertable,
-                        reason: Some(UndoToPointRefusalReason::ReviewStateUnknown),
-                        detail: Some(detail),
-                        force_restorable: false,
-                    });
-                    continue;
-                }
-                if state == "reverted" {
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::AlreadyReverted,
-                        reason: None,
-                        detail: None,
-                        force_restorable: false,
-                    });
-                    continue;
-                }
-                let extra_paths = entry_extra_paths(entry);
-                register_file_component(&mut components, &mut path_by_key, &path, old_path.as_deref(), &extra_paths, None);
-                if is_outside_change_file(entry) || safe_change_path(&path).is_none() || old_path.as_deref().is_some_and(|p| safe_change_path(p).is_none()) {
-                    let detail = obj_str(entry, "reason");
-                    let detail = if detail.is_empty() { OUTSIDE_ROOT_REASON.to_owned() } else { detail.to_owned() };
-                    let r = refusal(&cp_id, Some(path.clone()), UndoToPointRefusalReason::OutsideRoot, detail.clone());
-                    let key = record_path_key(&mut path_by_key, &path);
-                    excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                    excluded_refusals.push(r);
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::NotRevertable,
-                        reason: Some(UndoToPointRefusalReason::OutsideRoot),
-                        detail: Some(detail),
-                        force_restorable: false,
-                    });
-                    continue;
-                }
-                if obj_true(entry, "patchOmitted") || !obj_true(entry, "revertable") {
-                    let reason_text = obj_str(entry, "reason");
-                    let unknown_rename = entry_has_unknown_rename_endpoint(entry, &path, old_path.as_deref(), &extra_paths);
-                    let reason_kind = if unknown_rename {
-                        UndoToPointRefusalReason::ReviewStateUnknown
-                    } else {
-                        match change_reason_code(entry) {
-                            Some(ChangeReasonCode::StateUnknown) => UndoToPointRefusalReason::ReviewStateUnknown,
-                            Some(ChangeReasonCode::OutsideRoot) => UndoToPointRefusalReason::OutsideRoot,
-                            _ => UndoToPointRefusalReason::ContentOmitted,
+                let old_path = entry_old_path(entry);
+                match classify_file_entry(entry, &path, old_path.as_deref(), &mut components, &mut path_by_key) {
+                    FileEntryVerdict::Reverted => preview_files.push(file_in_state(path, old_path, UndoPreviewFileState::AlreadyReverted)),
+                    FileEntryVerdict::Refused { reason, detail } => {
+                        let r = refusal(&cp_id, Some(path.clone()), reason.clone(), detail.clone());
+                        if reason == UndoToPointRefusalReason::ReviewStateUnknown {
+                            whole_op_refusals.push(r);
+                        } else {
+                            exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &path, r);
                         }
-                    };
-                    let detail = if unknown_rename {
-                        "omitted rename patch is missing its source path".to_owned()
-                    } else if reason_text.is_empty() {
-                        "binary/oversized or unrevertable content was omitted".to_owned()
-                    } else {
-                        reason_text.to_owned()
-                    };
-                    let r = refusal(&cp_id, Some(path.clone()), reason_kind.clone(), detail.clone());
-                    if reason_kind == UndoToPointRefusalReason::ReviewStateUnknown {
-                        whole_op_refusals.push(r);
-                    } else {
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
+                        preview_files.push(not_revertable_file(path, old_path, reason, detail));
                     }
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::NotRevertable,
-                        reason: Some(reason_kind),
-                        detail: Some(detail),
-                        force_restorable: false,
-                    });
-                    continue;
+                    FileEntryVerdict::Revertable => {
+                        has_applied = true;
+                        let file_idx = preview_files.len();
+                        preview_path_keys.insert(exact_path_key(&path));
+                        preview_files.push(file_in_state(path, old_path, UndoPreviewFileState::Revertable));
+                        cp_candidates.push(PreviewCandidate { cp_idx, file_idx, entry: entry.clone() });
+                    }
                 }
-                let Some(patch_buf) = change_patch_buffer(entry).filter(|b| !b.is_empty()) else {
-                    let unknown_rename = entry_has_unknown_rename_endpoint(entry, &path, old_path.as_deref(), &extra_paths);
-                    let (reason_kind, detail) = if unknown_rename {
-                        (UndoToPointRefusalReason::ReviewStateUnknown, "omitted rename patch is missing its source path".to_owned())
-                    } else {
-                        (UndoToPointRefusalReason::ContentOmitted, "no replayable patch was recorded".to_owned())
-                    };
-                    let r = refusal(&cp_id, Some(path.clone()), reason_kind.clone(), detail.clone());
-                    if reason_kind == UndoToPointRefusalReason::ReviewStateUnknown {
-                        whole_op_refusals.push(r);
-                    } else {
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
-                    }
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::NotRevertable,
-                        reason: Some(reason_kind),
-                        detail: Some(detail),
-                        force_restorable: false,
-                    });
-                    continue;
-                };
-                let sections = match assert_patch_matches_file(entry, &patch_buf) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let r = refusal(&cp_id, Some(path.clone()), UndoToPointRefusalReason::PatchMismatch, e.message.clone());
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
-                        preview_files.push(UndoPreviewFile {
-                            path,
-                            old_path,
-                            state: UndoPreviewFileState::NotRevertable,
-                            reason: Some(UndoToPointRefusalReason::PatchMismatch),
-                            detail: Some(e.message),
-                            force_restorable: false,
-                        });
-                        continue;
-                    }
-                };
-                register_file_component(&mut components, &mut path_by_key, &path, old_path.as_deref(), &extra_paths, Some(&sections));
-                if section_fingerprints(entry, sections.len()).is_none() {
-                    let detail = "sealed end-image fingerprint is absent; cannot prove file was not edited elsewhere".to_owned();
-                    let r = refusal(&cp_id, Some(path.clone()), UndoToPointRefusalReason::MissingEndFingerprint, detail.clone());
-                    let key = record_path_key(&mut path_by_key, &path);
-                    excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                    excluded_refusals.push(r);
-                    preview_files.push(UndoPreviewFile {
-                        path,
-                        old_path,
-                        state: UndoPreviewFileState::NotRevertable,
-                        reason: Some(UndoToPointRefusalReason::MissingEndFingerprint),
-                        detail: Some(detail),
-                        force_restorable: false,
-                    });
-                    continue;
-                }
-
-                has_applied = true;
-                let file_idx = preview_files.len();
-                preview_path_keys.insert(exact_path_key(&path));
-                preview_files.push(UndoPreviewFile {
-                    path,
-                    old_path,
-                    state: UndoPreviewFileState::Revertable,
-                    reason: None,
-                    detail: None,
-                    force_restorable: false,
-                });
-                cp_candidates.push(PreviewCandidate { cp_idx, file_idx, entry: entry.clone() });
             }
 
-            // Resolve snapshot-diff recovery entries attached to this checkpoint.
             if let Some(ref tr) = turn_recovery {
                 if let Some(cap_err) = tr.capture_error {
                     let detail = cap_err.label().to_owned();
@@ -1771,14 +1650,7 @@ impl Inner {
                 for entry in &tr.paths {
                     if entry.state == "reverted" {
                         if preview_path_keys.insert(exact_path_key(&entry.rel_path)) {
-                            preview_files.push(UndoPreviewFile {
-                                path: entry.rel_path.clone(),
-                                old_path: None,
-                                state: UndoPreviewFileState::AlreadyReverted,
-                                reason: None,
-                                detail: None,
-                                force_restorable: false,
-                            });
+                            preview_files.push(file_in_state(entry.rel_path.clone(), None, UndoPreviewFileState::AlreadyReverted));
                         }
                         continue;
                     }
@@ -1792,14 +1664,7 @@ impl Inner {
                         let key = record_path_key(&mut path_by_key, &resolved.rel_path);
                         if preview_path_keys.insert(key.clone()) {
                             let file_idx = preview_files.len();
-                            preview_files.push(UndoPreviewFile {
-                                path: resolved.rel_path.clone(),
-                                old_path: None,
-                                state: UndoPreviewFileState::Revertable,
-                                reason: None,
-                                detail: None,
-                                force_restorable: false,
-                            });
+                            preview_files.push(file_in_state(resolved.rel_path.clone(), None, UndoPreviewFileState::Revertable));
                             recovery_preview_files.push(PreviewRecoveryFile { cp_idx, file_idx });
                         }
                         has_applied = true;
@@ -1807,19 +1672,11 @@ impl Inner {
                     } else {
                         for r in entry_refusals {
                             let p = r.path.clone().unwrap_or_else(|| entry.rel_path.clone());
-                            let key = record_path_key(&mut path_by_key, &p);
-                            excluded_by_key.entry(key.clone()).or_insert_with(|| r.clone());
+                            let preview = not_revertable_file(p.clone(), None, r.reason.clone(), r.detail.clone());
+                            let key = exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &p, r);
                             if preview_path_keys.insert(key) {
-                                preview_files.push(UndoPreviewFile {
-                                    path: p,
-                                    old_path: None,
-                                    state: UndoPreviewFileState::NotRevertable,
-                                    reason: Some(r.reason.clone()),
-                                    detail: Some(r.detail.clone()),
-                                    force_restorable: false,
-                                });
+                                preview_files.push(preview);
                             }
-                            excluded_refusals.push(r);
                         }
                     }
                 }
@@ -1982,13 +1839,7 @@ impl Inner {
                             Ok(WorkspaceInspect::RegularFile { bytes, mode, .. }) => {
                                 initial_map.insert(key, (rel, SimState::File { bytes, mode }));
                             }
-                            Ok(WorkspaceInspect::Unsafe(detail)) => {
-                                let cp_ref = path_first_cp.get(&key).cloned().unwrap_or_default();
-                                let r = refusal(cp_ref, Some(rel), UndoToPointRefusalReason::UnsafeReplacement, detail);
-                                excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                                excluded_refusals.push(r);
-                            }
-                            Err(FsCheckError::UnsafePath(detail)) => {
+                            Ok(WorkspaceInspect::Unsafe(detail)) | Err(FsCheckError::UnsafePath(detail)) => {
                                 let cp_ref = path_first_cp.get(&key).cloned().unwrap_or_default();
                                 let r = refusal(cp_ref, Some(rel), UndoToPointRefusalReason::UnsafeReplacement, detail);
                                 excluded_by_key.entry(key).or_insert_with(|| r.clone());
@@ -2005,7 +1856,6 @@ impl Inner {
                     }
 
                     components.expand_excluded(&mut excluded_by_key, &path_by_key);
-                    let empty_unsafe_reasons: IndexMap<String, (UndoToPointRefusalReason, String)> = IndexMap::new();
 
                     // Re-run in-memory simulation after any component fails so coupled multi-turn or
                     // rename paths are excluded whole rather than left in an intermediate state.
@@ -2023,15 +1873,8 @@ impl Inner {
                                 .collect();
                             let recovery_entries: Vec<&ResolvedRecoveryEntry> =
                                 sim_cp.resolved_recovery.iter().filter(|rf| !excluded_key_set.contains(&exact_path_key(&rf.rel_path))).collect();
-                            let (local_refusals, updates, rp_refusals) = reverse_cp_files_and_recovery_interleaved(
-                                &cp_id,
-                                &file_entries,
-                                &recovery_entries,
-                                &empty_unsafe_reasons,
-                                &excluded_key_set,
-                                &mut simulated,
-                                None,
-                            );
+                            let (local_refusals, updates, rp_refusals) =
+                                reverse_cp_files_and_recovery_interleaved(&cp_id, &file_entries, &recovery_entries, &excluded_key_set, &mut simulated, None);
                             for r in local_refusals {
                                 if let Some(ref p) = r.path {
                                     newly_excluded.push((exact_path_key(p), r));
@@ -2172,8 +2015,6 @@ impl Inner {
         })
     }
 
-    // ── Phase 1: prepare ───────────────────────────────────────────────────
-
     pub(super) async fn prepare_undo_to_point(self: &Arc<Self>, request: UndoToPointPrepareRequest) -> Result<UndoPrepared, UndoToPointError> {
         let op_id = clean(&request.operation_id).to_owned();
         let owner = clean(&request.session_id).to_owned();
@@ -2220,18 +2061,7 @@ impl Inner {
         let mut path_first_cp: IndexMap<String, String> = IndexMap::new();
         let mut not_covered_scopes: Vec<mixdog_core_api::turn_review::NotCoveredScope> = Vec::new();
 
-        // Check whether a live unsealed turn is still running on this session.
-        let running_unsealed_cp: Option<String> = {
-            let reg = self.reg();
-            if let Some(tracker) = reg.trackers.get(&owner)
-                && tracker.meta.owner_generation > 0
-                && (!tracker.sealed() || tracker.freezing().is_some())
-            {
-                Some(clean(&tracker.meta.checkpoint_id).to_owned())
-            } else {
-                None
-            }
-        };
+        let running_unsealed_cp = self.running_unsealed_checkpoint(&owner);
 
         for cp in &request.checkpoints {
             let cp_id = clean(&cp.checkpoint_id).to_owned();
@@ -2270,16 +2100,7 @@ impl Inner {
                     continue;
                 }
                 if self.store.is_evicted_no_edit_checkpoint(&owner, &cp_id).await {
-                    parsed_cps.push(PreparedCheckpointRaw {
-                        checkpoint_id: cp_id,
-                        disposition: UndoCheckpointDisposition::NoEdits,
-                        initial_revision: 0,
-                        file_transitions: Vec::new(),
-                        applied_files: Vec::new(),
-                        recovery_paths: Vec::new(),
-                        resolved_recovery_entries: Vec::new(),
-                        forced_recovery: Vec::new(),
-                    });
+                    parsed_cps.push(PreparedCheckpointRaw::no_edits(cp_id, 0));
                     continue;
                 }
                 whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::RecordMissingOrEvicted, "turn change record is missing or was evicted"));
@@ -2295,21 +2116,15 @@ impl Inner {
                 continue;
             }
 
-            // Outside-root edits cannot be reversed safely; exclude individually.
             let outside_list: Vec<Obj> =
                 record.get("outside").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_object().cloned()).collect()).unwrap_or_default();
             for entry in &outside_list {
                 let p = obj_str(entry, "path").to_owned();
-                let old_path = {
-                    let s = obj_str(entry, "oldPath");
-                    if s.is_empty() { None } else { Some(s.to_owned()) }
-                };
+                let old_path = entry_old_path(entry);
                 let extra_paths = entry_extra_paths(entry);
                 register_file_component(&mut components, &mut path_by_key, &p, old_path.as_deref(), &extra_paths, None);
                 let r = refusal(&cp_id, Some(p.clone()), UndoToPointRefusalReason::OutsideRoot, "edit lies outside the recorded workspace root");
-                let key = record_path_key(&mut path_by_key, &p);
-                excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                excluded_refusals.push(r);
+                exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &p, r);
             }
 
             let turn_recovery: Option<TurnRecoveryRecord> = record_turn_recovery(&record);
@@ -2325,20 +2140,7 @@ impl Inner {
                 expected_root_identities.push((cp_id.clone(), id.clone()));
             }
             let files: Vec<Obj> = record_files(&record).into_iter().filter(|e| !obj_true(e, "handledByRecovery")).collect();
-            let rec_root = {
-                let r = clean(obj_str(&record, "root"));
-                if !r.is_empty() {
-                    r.to_owned()
-                } else if files.is_empty() && has_recovery {
-                    turn_recovery.as_ref().map(|tr| clean(&tr.root).to_owned()).unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            };
-            let rec_kind = match clean(obj_str(&record, "kind")) {
-                "" => turn_recovery.as_ref().map(|tr| tr.kind.clone()).filter(|k| !k.is_empty()).unwrap_or_else(|| "git".to_owned()),
-                other => other.to_owned(),
-            };
+            let (rec_root, rec_kind) = record_root_and_kind(&record, files.is_empty(), has_recovery, turn_recovery.as_ref());
             if !rec_root.is_empty() {
                 if let Some((ref existing_root, ref mut existing_kind)) = common_root {
                     if change_path_key(&nodepath::resolve_host(&[existing_root])) != change_path_key(&nodepath::resolve_host(&[&rec_root])) {
@@ -2357,16 +2159,7 @@ impl Inner {
             }
 
             if files.is_empty() && outside_list.is_empty() && !has_recovery {
-                parsed_cps.push(PreparedCheckpointRaw {
-                    checkpoint_id: cp_id,
-                    disposition: UndoCheckpointDisposition::NoEdits,
-                    initial_revision: revision_u64(&record),
-                    file_transitions: Vec::new(),
-                    applied_files: Vec::new(),
-                    recovery_paths: Vec::new(),
-                    resolved_recovery_entries: Vec::new(),
-                    forced_recovery: Vec::new(),
-                });
+                parsed_cps.push(PreparedCheckpointRaw::no_edits(cp_id, revision_u64(&record)));
                 continue;
             }
 
@@ -2374,115 +2167,24 @@ impl Inner {
             let mut applied_files = Vec::new();
             for entry in &files {
                 let path = obj_str(entry, "path").to_owned();
-                let old_path = {
-                    let s = obj_str(entry, "oldPath");
-                    if s.is_empty() { None } else { Some(s.to_owned()) }
-                };
-                let state = file_state(entry);
-                if change_reason_code(entry) == Some(ChangeReasonCode::StateUnknown) {
-                    let detail = obj_str(entry, "reason");
-                    whole_op_refusals.push(refusal(
-                        &cp_id,
-                        Some(path.clone()),
-                        UndoToPointRefusalReason::ReviewStateUnknown,
-                        if detail.is_empty() { CHANGE_STATE_UNKNOWN_REASON } else { detail },
-                    ));
-                    continue;
-                }
-                if state == "reverted" {
-                    file_transitions.push(FileStateTransition { path, old_path, initial_state: "reverted".into(), desired_state: "reverted".into() });
-                    continue;
-                }
-
-                let extra_paths = entry_extra_paths(entry);
-                register_file_component(&mut components, &mut path_by_key, &path, old_path.as_deref(), &extra_paths, None);
-
-                // Applied file: exclude individually when outside root, omitted/unrevertable, or missing fingerprints.
-                if is_outside_change_file(entry) || safe_change_path(&path).is_none() || old_path.as_deref().is_some_and(|p| safe_change_path(p).is_none()) {
-                    let detail = obj_str(entry, "reason");
-                    let r = refusal(
-                        &cp_id,
-                        Some(path.clone()),
-                        UndoToPointRefusalReason::OutsideRoot,
-                        if detail.is_empty() { OUTSIDE_ROOT_REASON } else { detail },
-                    );
-                    let key = record_path_key(&mut path_by_key, &path);
-                    excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                    excluded_refusals.push(r);
-                    continue;
-                }
-                if obj_true(entry, "patchOmitted") || !obj_true(entry, "revertable") {
-                    let reason_text = obj_str(entry, "reason");
-                    let unknown_rename = entry_has_unknown_rename_endpoint(entry, &path, old_path.as_deref(), &extra_paths);
-                    let reason_kind = if unknown_rename {
-                        UndoToPointRefusalReason::ReviewStateUnknown
-                    } else {
-                        match change_reason_code(entry) {
-                            Some(ChangeReasonCode::StateUnknown) => UndoToPointRefusalReason::ReviewStateUnknown,
-                            Some(ChangeReasonCode::OutsideRoot) => UndoToPointRefusalReason::OutsideRoot,
-                            _ => UndoToPointRefusalReason::ContentOmitted,
+                let old_path = entry_old_path(entry);
+                match classify_file_entry(entry, &path, old_path.as_deref(), &mut components, &mut path_by_key) {
+                    FileEntryVerdict::Reverted => {
+                        file_transitions.push(FileStateTransition { path, old_path, initial_state: "reverted".into(), desired_state: "reverted".into() });
+                    }
+                    FileEntryVerdict::Refused { reason, detail } => {
+                        let r = refusal(&cp_id, Some(path.clone()), reason.clone(), detail);
+                        if reason == UndoToPointRefusalReason::ReviewStateUnknown {
+                            whole_op_refusals.push(r);
+                        } else {
+                            exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &path, r);
                         }
-                    };
-                    let detail = if unknown_rename {
-                        "omitted rename patch is missing its source path"
-                    } else if reason_text.is_empty() {
-                        "binary/oversized or unrevertable content was omitted"
-                    } else {
-                        reason_text
-                    };
-                    let r = refusal(&cp_id, Some(path.clone()), reason_kind.clone(), detail);
-                    if reason_kind == UndoToPointRefusalReason::ReviewStateUnknown {
-                        whole_op_refusals.push(r);
-                    } else {
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
                     }
-                    continue;
+                    FileEntryVerdict::Revertable => {
+                        file_transitions.push(FileStateTransition { path, old_path, initial_state: "applied".into(), desired_state: "reverted".into() });
+                        applied_files.push(entry.clone());
+                    }
                 }
-                let Some(patch_buf) = change_patch_buffer(entry).filter(|b| !b.is_empty()) else {
-                    let unknown_rename = entry_has_unknown_rename_endpoint(entry, &path, old_path.as_deref(), &extra_paths);
-                    let (reason_kind, detail) = if unknown_rename {
-                        (UndoToPointRefusalReason::ReviewStateUnknown, "omitted rename patch is missing its source path")
-                    } else {
-                        (UndoToPointRefusalReason::ContentOmitted, "no replayable patch was recorded")
-                    };
-                    let r = refusal(&cp_id, Some(path.clone()), reason_kind.clone(), detail);
-                    if reason_kind == UndoToPointRefusalReason::ReviewStateUnknown {
-                        whole_op_refusals.push(r);
-                    } else {
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
-                    }
-                    continue;
-                };
-                let sections = match assert_patch_matches_file(entry, &patch_buf) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let r = refusal(&cp_id, Some(path.clone()), UndoToPointRefusalReason::PatchMismatch, e.message);
-                        let key = record_path_key(&mut path_by_key, &path);
-                        excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                        excluded_refusals.push(r);
-                        continue;
-                    }
-                };
-                register_file_component(&mut components, &mut path_by_key, &path, old_path.as_deref(), &extra_paths, Some(&sections));
-                if section_fingerprints(entry, sections.len()).is_none() {
-                    let r = refusal(
-                        &cp_id,
-                        Some(path.clone()),
-                        UndoToPointRefusalReason::MissingEndFingerprint,
-                        "sealed end-image fingerprint is absent; cannot prove file was not edited elsewhere",
-                    );
-                    let key = record_path_key(&mut path_by_key, &path);
-                    excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                    excluded_refusals.push(r);
-                    continue;
-                }
-
-                file_transitions.push(FileStateTransition { path, old_path, initial_state: "applied".into(), desired_state: "reverted".into() });
-                applied_files.push(entry.clone());
             }
 
             let mut recovery_paths = Vec::new();
@@ -2507,9 +2209,7 @@ impl Inner {
                     } else {
                         for r in entry_refusals {
                             let p = r.path.clone().unwrap_or_else(|| entry.rel_path.clone());
-                            let key = record_path_key(&mut path_by_key, &p);
-                            excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                            excluded_refusals.push(r);
+                            exclude_path(&mut path_by_key, &mut excluded_by_key, &mut excluded_refusals, &p, r);
                         }
                     }
                 }
@@ -2664,7 +2364,6 @@ impl Inner {
         // Serialize against concurrent card Undo/Reapply on the same paths while snapshotting workspace files.
         let _path_guards = self.acquire_rel_path_locks(&root_identity.canonical_path, &candidate_rel_paths).await;
 
-        // Deduplicate all candidate workspace paths and inspect them read-only in one lane job.
         let mut unique_paths: IndexMap<String, String> = IndexMap::new();
         for rel in &candidate_rel_paths {
             let key = exact_path_key(rel);
@@ -2693,13 +2392,7 @@ impl Inner {
                 Ok(WorkspaceInspect::RegularFile { bytes, mode, .. }) => {
                     initial_map.insert(key, (rel, SimState::File { bytes, mode }));
                 }
-                Ok(WorkspaceInspect::Unsafe(detail)) => {
-                    let cp_ref = path_first_cp.get(&key).cloned().unwrap_or_default();
-                    let r = refusal(cp_ref, Some(rel), UndoToPointRefusalReason::UnsafeReplacement, detail);
-                    excluded_by_key.entry(key).or_insert_with(|| r.clone());
-                    excluded_refusals.push(r);
-                }
-                Err(FsCheckError::UnsafePath(detail)) => {
+                Ok(WorkspaceInspect::Unsafe(detail)) | Err(FsCheckError::UnsafePath(detail)) => {
                     let cp_ref = path_first_cp.get(&key).cloned().unwrap_or_default();
                     let r = refusal(cp_ref, Some(rel), UndoToPointRefusalReason::UnsafeReplacement, detail);
                     excluded_by_key.entry(key).or_insert_with(|| r.clone());
@@ -2721,7 +2414,6 @@ impl Inner {
 
         // Simulate every reverse patch and recovery entry in private memory (newest turn first; newest section first),
         // re-running from `initial_map` if any path fails so coupled multi-turn/rename components stay untouched.
-        let empty_unsafe_reasons: IndexMap<String, (UndoToPointRefusalReason, String)> = IndexMap::new();
         let mut simulated: IndexMap<String, (String, SimState)>;
         let mut final_reapply_blobs: IndexMap<String, Vec<u8>>;
         loop {
@@ -2741,7 +2433,6 @@ impl Inner {
                     &cp.checkpoint_id,
                     &file_entries,
                     &recovery_entries,
-                    &empty_unsafe_reasons,
                     &excluded_key_set,
                     &mut simulated,
                     Some(&mut final_reapply_blobs),
@@ -3092,8 +2783,6 @@ impl Inner {
         })
     }
 
-    // ── Phase 4a: classify (read-only) ─────────────────────────────────────
-
     pub(super) async fn classify_undo_to_point(&self, session_id: &str, operation_id: &str) -> Result<UndoClassification, UndoToPointError> {
         let (manifest, _checksum, op_dir) = self.load_verified_manifest(session_id, operation_id).await?;
         let root_check_manifest = manifest.clone();
@@ -3180,8 +2869,6 @@ impl Inner {
             _ => UndoReviewStateClass::Partial,
         }
     }
-
-    // ── Phase 2 & 4b: install / resume ─────────────────────────────────────
 
     pub(super) async fn install_undo_to_point(self: &Arc<Self>, session_id: &str, operation_id: &str) -> Result<UndoInstallOutcome, UndoToPointError> {
         let (manifest, _checksum, op_dir) = self.load_verified_manifest(session_id, operation_id).await?;
@@ -3344,7 +3031,6 @@ impl Inner {
         // Failpoint after the last workspace file and before the first review update.
         hooks.trigger_before_first_review_update()?;
 
-        // Reconcile checkpoint review states idempotently.
         let mut reconciled_checkpoints = Vec::new();
         let mut evicted_checkpoints = Vec::new();
         for cp in &manifest.checkpoints {
@@ -3438,8 +3124,6 @@ impl Inner {
 
         Ok(UndoInstallOutcome { operation_id: manifest.operation_id, installed_paths, already_desired_paths, reconciled_checkpoints, evicted_checkpoints })
     }
-
-    // ── Phase 3: rollback ──────────────────────────────────────────────────
 
     pub(super) async fn rollback_undo_to_point(self: &Arc<Self>, session_id: &str, operation_id: &str) -> Result<UndoRollbackOutcome, UndoToPointError> {
         let (manifest, _checksum, op_dir) = self.load_verified_manifest(session_id, operation_id).await?;
@@ -3622,8 +3306,6 @@ impl Inner {
         Ok(UndoRollbackOutcome { operation_id: manifest.operation_id, paths: outcomes, restored_checkpoints, evicted_checkpoints, skipped_checkpoints, clean })
     }
 
-    // ── Phase 5: reclaim ───────────────────────────────────────────────────
-
     pub(super) async fn reclaim_undo_to_point(
         self: &Arc<Self>,
         session_id: &str,
@@ -3724,8 +3406,6 @@ impl Inner {
             preserved_artifacts: preserved,
         })
     }
-
-    // ── Lane job helpers ───────────────────────────────────────────────────
 
     async fn run_read_job<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Result<R, UndoToPointError> {
         let slot: Arc<Mutex<Option<R>>> = Arc::new(Mutex::new(None));

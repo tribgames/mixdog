@@ -58,13 +58,12 @@ impl IsolatedWorkers {
             let mut file_mode = cfg!(unix);
             let mut symlinks = cfg!(unix);
             for record in out.stdout_text().split('\0') {
-                if let Some((key, val)) = record.split_once('\n') {
-                    let enabled = val.trim().eq_ignore_ascii_case("true");
-                    if key.eq_ignore_ascii_case("core.filemode") {
-                        file_mode = enabled;
-                    } else if key.eq_ignore_ascii_case("core.symlinks") {
-                        symlinks = enabled;
-                    }
+                let Some((key, val)) = record.split_once('\n') else { continue };
+                let enabled = val.trim().eq_ignore_ascii_case("true");
+                if key.eq_ignore_ascii_case("core.filemode") {
+                    file_mode = enabled;
+                } else if key.eq_ignore_ascii_case("core.symlinks") {
+                    symlinks = enabled;
                 }
             }
             return Ok((file_mode, symlinks));
@@ -636,43 +635,39 @@ fn read_entry_snapshot(dest_root: &Path, rel_path: &str, expected_git_mode: &str
             return SnapshotRead::Captured { content: IntegratedContent::Symlink(bytes), mode: Some(SYMLINK_MODE) };
         }
         if meta.is_file() && !include::is_junction(&meta) {
-            let len = meta.len();
-            if len > cap as u64 {
-                return SnapshotRead::OverBudget { len, mtime: meta.modified().ok(), is_symlink: false };
-            }
-            let Ok(file) = std::fs::File::open(&path) else {
-                return SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() };
+            return match read_file_capped(&path, &meta, cap) {
+                Ok(bytes) => SnapshotRead::Captured { content: IntegratedContent::Symlink(bytes), mode: Some(SYMLINK_MODE) },
+                Err(read) => read,
             };
-            let mut bytes = Vec::with_capacity(len as usize);
-            if std::io::Read::read_to_end(&mut std::io::Read::take(file, (cap as u64).saturating_add(1)), &mut bytes).is_err() {
-                return SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() };
-            }
-            if bytes.len() > cap {
-                return SnapshotRead::OverBudget { len: bytes.len() as u64, mtime: meta.modified().ok(), is_symlink: false };
-            }
-            return SnapshotRead::Captured { content: IntegratedContent::Symlink(bytes), mode: Some(SYMLINK_MODE) };
         }
         return SnapshotRead::Unreadable { size: meta.len(), reason: "special-file".to_owned() };
     }
     if meta.file_type().is_symlink() || include::is_junction(&meta) || !meta.is_file() {
         return SnapshotRead::Unreadable { size: meta.len(), reason: "special-file".to_owned() };
     }
+    match read_file_capped(&path, &meta, cap) {
+        Ok(bytes) => SnapshotRead::Captured { content: IntegratedContent::Bytes(bytes), mode: file_mode_from_permissions(&meta.permissions()) },
+        Err(read) => read,
+    }
+}
+
+/// The bytes of the regular file at `path` when they fit in `cap`, else the read that says why not.
+fn read_file_capped(path: &Path, meta: &std::fs::Metadata, cap: usize) -> Result<Vec<u8>, SnapshotRead> {
     let len = meta.len();
     if len > cap as u64 {
-        return SnapshotRead::OverBudget { len, mtime: meta.modified().ok(), is_symlink: false };
+        return Err(SnapshotRead::OverBudget { len, mtime: meta.modified().ok(), is_symlink: false });
     }
-    let Ok(file) = std::fs::File::open(&path) else {
-        return SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() };
+    let Ok(file) = std::fs::File::open(path) else {
+        return Err(SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() });
     };
     let mut bytes = Vec::with_capacity(len as usize);
     if std::io::Read::read_to_end(&mut std::io::Read::take(file, (cap as u64).saturating_add(1)), &mut bytes).is_err() {
-        return SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() };
+        return Err(SnapshotRead::Unreadable { size: len, reason: "unreadable".to_owned() });
     }
     if bytes.len() > cap {
-        return SnapshotRead::OverBudget { len: bytes.len() as u64, mtime: meta.modified().ok(), is_symlink: false };
+        return Err(SnapshotRead::OverBudget { len: bytes.len() as u64, mtime: meta.modified().ok(), is_symlink: false });
     }
-    let mode = file_mode_from_permissions(&meta.permissions());
-    SnapshotRead::Captured { content: IntegratedContent::Bytes(bytes), mode }
+    Ok(bytes)
 }
 
 fn missing_ancestor_dirs(root: &Path, file_path: &Path) -> Vec<PathBuf> {
@@ -703,6 +698,35 @@ fn op_order(status: char) -> u8 {
     }
 }
 
+/// The change of a file that is gone after the apply.
+fn deleted(path: PathBuf, before: IntegratedContent, before_mode: Option<u32>) -> IntegratedFileChange {
+    IntegratedFileChange { path, new_path: None, before, after: IntegratedContent::Absent, before_mode, after_mode: None, created_dirs: Vec::new() }
+}
+
+/// Whether `read` finds the entry as it was captured before the apply.
+fn unchanged_since(read: &SnapshotRead, before: &IntegratedContent, before_mode: Option<u32>) -> bool {
+    match read {
+        SnapshotRead::Captured { content, mode } => content == before && *mode == before_mode,
+        SnapshotRead::Unreadable { .. } => matches!(before, IntegratedContent::Omitted { .. }),
+        _ => false,
+    }
+}
+
+/// The pre-apply state of `op`'s old path, charged to `remaining`; `None` when it is missing.
+fn before_state(dest_root: &Path, op: &DiffOp, remaining: &mut usize) -> Option<BeforeCaptureState> {
+    Some(match read_entry_snapshot(dest_root, &op.old_path, &op.old_mode, *remaining) {
+        SnapshotRead::Captured { content, mode } => {
+            *remaining -= content.byte_len();
+            BeforeCaptureState::Captured { content, mode }
+        }
+        SnapshotRead::OverBudget { len, mtime, is_symlink } => BeforeCaptureState::OverBudget { pre_len: len, pre_mtime: mtime, pre_is_symlink: is_symlink },
+        SnapshotRead::Unreadable { size, reason } => {
+            BeforeCaptureState::Captured { content: IntegratedContent::Omitted { size, reason }, mode: (op.old_mode == "120000").then_some(SYMLINK_MODE) }
+        }
+        SnapshotRead::Missing => return None,
+    })
+}
+
 fn capture_before_ops(dest_root: &Path, ops: &[DiffOp], max_bytes: usize) -> (Vec<BeforeOpCapture>, usize) {
     let mut remaining = max_bytes.min(MAX_TRACKED_CONTENT_BYTES);
     let mut ordered: Vec<&DiffOp> = ops.iter().collect();
@@ -712,86 +736,38 @@ fn capture_before_ops(dest_root: &Path, ops: &[DiffOp], max_bytes: usize) -> (Ve
         if op.old_mode == "160000" || op.new_mode == "160000" {
             continue;
         }
-        let old_abs = join_repo_rel(dest_root, &op.old_path);
         let new_abs = join_repo_rel(dest_root, &op.new_path);
-        match op.status {
+        let (before, created_dirs) = match op.status {
             'A' | 'C' => {
                 if first_link_ancestor(dest_root, &op.new_path).is_some() {
                     continue;
                 }
-                let created_dirs = missing_ancestor_dirs(dest_root, &new_abs);
-                captured.push(BeforeOpCapture {
-                    status: op.status,
-                    old_rel: op.old_path.clone(),
-                    old_abs,
-                    old_mode: op.old_mode.clone(),
-                    new_rel: op.new_path.clone(),
-                    new_abs,
-                    new_mode: op.new_mode.clone(),
-                    before: BeforeCaptureState::Captured { content: IntegratedContent::Absent, mode: None },
-                    created_dirs,
-                });
+                (BeforeCaptureState::Captured { content: IntegratedContent::Absent, mode: None }, missing_ancestor_dirs(dest_root, &new_abs))
             }
             'M' | 'D' | 'T' => {
-                let before = match read_entry_snapshot(dest_root, &op.old_path, &op.old_mode, remaining) {
-                    SnapshotRead::Captured { content, mode } => {
-                        remaining -= content.byte_len();
-                        BeforeCaptureState::Captured { content, mode }
-                    }
-                    SnapshotRead::OverBudget { len, mtime, is_symlink } => {
-                        BeforeCaptureState::OverBudget { pre_len: len, pre_mtime: mtime, pre_is_symlink: is_symlink }
-                    }
-                    SnapshotRead::Unreadable { size, reason } => BeforeCaptureState::Captured {
-                        content: IntegratedContent::Omitted { size, reason },
-                        mode: (op.old_mode == "120000").then_some(SYMLINK_MODE),
-                    },
-                    SnapshotRead::Missing => continue,
-                };
-                captured.push(BeforeOpCapture {
-                    status: op.status,
-                    old_rel: op.old_path.clone(),
-                    old_abs,
-                    old_mode: op.old_mode.clone(),
-                    new_rel: op.new_path.clone(),
-                    new_abs,
-                    new_mode: op.new_mode.clone(),
-                    before,
-                    created_dirs: Vec::new(),
-                });
+                let Some(before) = before_state(dest_root, op, &mut remaining) else { continue };
+                (before, Vec::new())
             }
             'R' => {
                 if first_link_ancestor(dest_root, &op.new_path).is_some() {
                     continue;
                 }
-                let before = match read_entry_snapshot(dest_root, &op.old_path, &op.old_mode, remaining) {
-                    SnapshotRead::Captured { content, mode } => {
-                        remaining -= content.byte_len();
-                        BeforeCaptureState::Captured { content, mode }
-                    }
-                    SnapshotRead::OverBudget { len, mtime, is_symlink } => {
-                        BeforeCaptureState::OverBudget { pre_len: len, pre_mtime: mtime, pre_is_symlink: is_symlink }
-                    }
-                    SnapshotRead::Unreadable { size, reason } => BeforeCaptureState::Captured {
-                        content: IntegratedContent::Omitted { size, reason },
-                        mode: (op.old_mode == "120000").then_some(SYMLINK_MODE),
-                    },
-                    SnapshotRead::Missing => continue,
-                };
-                let created_dirs = missing_ancestor_dirs(dest_root, &new_abs);
-                captured.push(BeforeOpCapture {
-                    status: op.status,
-                    old_rel: op.old_path.clone(),
-                    old_abs,
-                    old_mode: op.old_mode.clone(),
-                    new_rel: op.new_path.clone(),
-                    new_abs,
-                    new_mode: op.new_mode.clone(),
-                    before,
-                    created_dirs,
-                });
+                let Some(before) = before_state(dest_root, op, &mut remaining) else { continue };
+                (before, missing_ancestor_dirs(dest_root, &new_abs))
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        captured.push(BeforeOpCapture {
+            status: op.status,
+            old_rel: op.old_path.clone(),
+            old_abs: join_repo_rel(dest_root, &op.old_path),
+            old_mode: op.old_mode.clone(),
+            new_rel: op.new_path.clone(),
+            new_abs,
+            new_mode: op.new_mode.clone(),
+            before,
+            created_dirs,
+        });
     }
     (captured, remaining)
 }
@@ -852,15 +828,7 @@ fn capture_after_ops(dest_root: &Path, before_ops: Vec<BeforeOpCapture>, mut rem
             continue;
         };
         match op.status {
-            'D' => changes.push(IntegratedFileChange {
-                path: op.old_abs,
-                new_path: None,
-                before,
-                after: IntegratedContent::Absent,
-                before_mode,
-                after_mode: None,
-                created_dirs: Vec::new(),
-            }),
+            'D' => changes.push(deleted(op.old_abs, before, before_mode)),
             'A' | 'C' | 'M' | 'T' => {
                 let after_read = read_entry_snapshot(dest_root, &op.new_rel, &op.new_mode, remaining);
                 if let Some(change) = finish_after_entry((op.new_abs, None), before, before_mode, after_read, &op.new_mode, op.created_dirs, &mut remaining) {
@@ -944,15 +912,7 @@ fn capture_partial_after_ops(
                         let (is_missing, is_dir) = path_missing_or_dir(&op.old_abs);
                         if is_missing || is_dir {
                             abs_paths.push(op.old_abs.clone());
-                            changes.push(IntegratedFileChange {
-                                path: op.old_abs,
-                                new_path: None,
-                                before,
-                                after: IntegratedContent::Absent,
-                                before_mode,
-                                after_mode: None,
-                                created_dirs: Vec::new(),
-                            });
+                            changes.push(deleted(op.old_abs, before, before_mode));
                             continue;
                         }
                         let cur_read = read_entry_snapshot(dest_root, &op.old_rel, &op.old_mode, remaining);
@@ -962,15 +922,7 @@ fn capture_partial_after_ops(
                             }
                             SnapshotRead::Missing => {
                                 abs_paths.push(op.old_abs.clone());
-                                changes.push(IntegratedFileChange {
-                                    path: op.old_abs,
-                                    new_path: None,
-                                    before,
-                                    after: IntegratedContent::Absent,
-                                    before_mode,
-                                    after_mode: None,
-                                    created_dirs: Vec::new(),
-                                });
+                                changes.push(deleted(op.old_abs, before, before_mode));
                             }
                             other => {
                                 abs_paths.push(op.old_abs.clone());
@@ -986,15 +938,7 @@ fn capture_partial_after_ops(
                         let (is_missing, is_dir) = path_missing_or_dir(&op.new_abs);
                         if is_missing {
                             abs_paths.push(op.new_abs.clone());
-                            changes.push(IntegratedFileChange {
-                                path: op.new_abs,
-                                new_path: None,
-                                before,
-                                after: IntegratedContent::Absent,
-                                before_mode,
-                                after_mode: None,
-                                created_dirs: Vec::new(),
-                            });
+                            changes.push(deleted(op.new_abs, before, before_mode));
                             continue;
                         }
                         if is_dir {
@@ -1019,15 +963,10 @@ fn capture_partial_after_ops(
                         };
                         let after_read = read_entry_snapshot(dest_root, &op.new_rel, probe_mode, remaining);
                         let unchanged = match &after_read {
-                            SnapshotRead::Captured { content, mode } => {
-                                if op.status == 'T' && !symlinks_enabled {
-                                    content.as_bytes().is_some() && content.as_bytes() == before.as_bytes()
-                                } else {
-                                    content == &before && *mode == before_mode
-                                }
+                            SnapshotRead::Captured { content, .. } if op.status == 'T' && !symlinks_enabled => {
+                                content.as_bytes().is_some() && content.as_bytes() == before.as_bytes()
                             }
-                            SnapshotRead::Unreadable { .. } => matches!(before, IntegratedContent::Omitted { .. }),
-                            _ => false,
+                            read => unchanged_since(read, &before, before_mode),
                         };
                         if unchanged {
                             remaining = remaining.saturating_add(before_len);
@@ -1046,12 +985,7 @@ fn capture_partial_after_ops(
                             (false, true) => {
                                 // Rename did not occur; check if old was modified in place.
                                 let cur_old = read_entry_snapshot(dest_root, &op.old_rel, &op.old_mode, remaining);
-                                let unchanged = match &cur_old {
-                                    SnapshotRead::Captured { content, mode } => content == &before && *mode == before_mode,
-                                    SnapshotRead::Unreadable { .. } => matches!(before, IntegratedContent::Omitted { .. }),
-                                    _ => false,
-                                };
-                                if unchanged {
+                                if unchanged_since(&cur_old, &before, before_mode) {
                                     remaining = remaining.saturating_add(before_len);
                                 } else {
                                     abs_paths.push(op.old_abs.clone());
@@ -1065,15 +999,7 @@ fn capture_partial_after_ops(
                             (true, true) => {
                                 // Source removed before destination could be written.
                                 abs_paths.push(op.old_abs.clone());
-                                changes.push(IntegratedFileChange {
-                                    path: op.old_abs,
-                                    new_path: None,
-                                    before,
-                                    after: IntegratedContent::Absent,
-                                    before_mode,
-                                    after_mode: None,
-                                    created_dirs: Vec::new(),
-                                });
+                                changes.push(deleted(op.old_abs, before, before_mode));
                             }
                             (true, false) => {
                                 // Full rename occurred before later files failed.
@@ -1090,12 +1016,7 @@ fn capture_partial_after_ops(
                             (false, false) => {
                                 // Destination created while source still exists.
                                 let cur_old = read_entry_snapshot(dest_root, &op.old_rel, &op.old_mode, remaining);
-                                let old_unchanged = match &cur_old {
-                                    SnapshotRead::Captured { content, mode } => content == &before && *mode == before_mode,
-                                    SnapshotRead::Unreadable { .. } => matches!(before, IntegratedContent::Omitted { .. }),
-                                    _ => false,
-                                };
-                                if old_unchanged {
+                                if unchanged_since(&cur_old, &before, before_mode) {
                                     remaining = remaining.saturating_add(before_len);
                                 } else {
                                     abs_paths.push(op.old_abs.clone());

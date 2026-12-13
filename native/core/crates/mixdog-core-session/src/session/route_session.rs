@@ -21,6 +21,7 @@ use serde_json::json;
 
 use super::Clock;
 use super::SessionDirectory;
+use super::agent_registry::rows::truthy;
 use mixdog_core_ports::ports::domain_sessions::Obj;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route::RouteSession;
@@ -66,7 +67,7 @@ pub trait RouteChange: Send + Sync {
     /// model rows, so a provider or model row edited since the route was seated (a custom provider's `contextWindow` override)
     /// reaches the running session. Nothing by default.
     fn turn_window(&self, _header: &Header) -> HeaderChange {
-        HeaderChange { set: Default::default(), unset: Vec::new(), patch: Default::default() }
+        HeaderChange::default()
     }
 }
 
@@ -132,13 +133,9 @@ pub fn route_changed(route: &Route, previous: &Route) -> bool {
     changed_field("provider") || changed_field("model")
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
+/// The route (`provider`, `model`) `header` is seated on.
+fn seated_route(header: &Header) -> Route {
+    ["provider", "model"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect()
 }
 
 /// `UUID_V7_RE` of `session-id.mjs`.
@@ -167,6 +164,15 @@ fn unset(change: &mut HeaderChange, key: &str) {
     change.set.shift_remove(key);
     if !change.unset.iter().any(|k| k == key) {
         change.unset.push(key.to_owned());
+    }
+}
+
+/// A change that gives `key` of `current` back its value `old`, absent when `None`; nothing when it already has it.
+fn restore(change: &mut HeaderChange, current: &Header, key: &str, old: Option<Value>) {
+    match old {
+        Some(value) if current.get(key) != Some(&value) => set(change, key, value),
+        None if current.contains_key(key) => unset(change, key),
+        _ => {}
     }
 }
 
@@ -949,7 +955,7 @@ mod tests {
 
 /// `applyRouteFields(session, route)`: the route's own fields onto the session.
 fn route_fields(header: &Header, route: &Route) -> HeaderChange {
-    let mut change = HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() };
+    let mut change = HeaderChange::default();
     for key in ["provider", "model"] {
         if truthy(route.get(key)) {
             set(&mut change, key, route[key].clone());
@@ -993,7 +999,7 @@ fn route_fields(header: &Header, route: &Route) -> HeaderChange {
     }
     // The account pin is the seated primary's: a route stating one seats or clears it, and a move to another model
     // that states none leaves it behind.
-    let previous: Route = ["provider", "model"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
+    let previous = seated_route(header);
     match route.get("account") {
         Some(account) if truthy(Some(account)) => set(&mut change, "account", account.clone()),
         Some(_) if header.contains_key("account") => unset(&mut change, "account"),
@@ -1142,39 +1148,17 @@ impl SessionRouteAdapter {
         let update: super::actor::AwaitingHeaderUpdate = Box::new(move |current| {
             Box::pin(async move {
                 let recorded = rollback_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                let mut change = HeaderChange::default();
                 if current.get("closed") == Some(&Value::Bool(true)) {
-                    return HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() };
+                    return change;
                 }
-                let mut change = HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() };
                 if let Some(entries) = recorded {
                     for (key, old_value) in entries {
-                        match old_value {
-                            Some(value) => {
-                                if current.get(&key) != Some(&value) {
-                                    set(&mut change, &key, value);
-                                }
-                            }
-                            None => {
-                                if current.contains_key(&key) {
-                                    unset(&mut change, &key);
-                                }
-                            }
-                        }
+                        restore(&mut change, &current, &key, old_value);
                     }
                 } else if token.is_none() {
                     for &key in Self::HOP_OWNED_KEYS {
-                        match previous.get(key) {
-                            Some(value) => {
-                                if current.get(key) != Some(value) {
-                                    set(&mut change, key, value.clone());
-                                }
-                            }
-                            None => {
-                                if current.contains_key(key) {
-                                    unset(&mut change, key);
-                                }
-                            }
-                        }
+                        restore(&mut change, &current, key, previous.get(key).cloned());
                     }
                 }
                 change
@@ -1208,10 +1192,10 @@ impl SessionRouteAdapter {
         let update: super::actor::AwaitingHeaderUpdate = Box::new(move |header| {
             Box::pin(async move {
                 if header.get("closed") == Some(&Value::Bool(true)) {
-                    return HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() };
+                    return HeaderChange::default();
                 }
                 let lookups = change.lookups(&header, &route).await;
-                let previous: Route = ["provider", "model"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
+                let previous = seated_route(&header);
                 // A request kept for the old seat names the old account: a new pin ends it as a new model does.
                 let pin = |account: Option<&Value>| account.and_then(Value::as_str).map(str::trim).filter(|account| !account.is_empty()).map(str::to_owned);
                 let repinned = route.contains_key("account") && pin(route.get("account")) != pin(header.get("account"));
@@ -1232,6 +1216,7 @@ impl SessionRouteAdapter {
             Err(error) => Err(mixdog_core_ports::ports::threads::port_error(error)),
         }
     }
+
     #[allow(clippy::too_many_arguments)]
     fn route_write(
         change: &dyn RouteChange,
@@ -1243,33 +1228,26 @@ impl SessionRouteAdapter {
         extra: impl FnOnce(&Header, &mut HeaderChange),
         seen: &std::sync::atomic::AtomicBool,
     ) -> HeaderChange {
-        {
-            let mut previous = Route::new();
-            for key in ["provider", "model"] {
-                if let Some(value) = header.get(key) {
-                    previous.insert(key.to_owned(), value.clone());
-                }
+        let previous = seated_route(header);
+        let mut next = route_fields(header, route);
+        let routed = applied(header, &next);
+        let derived = change.route_change(&routed, route, &previous, cross_provider, lookups);
+        // The prompt half: a staged workspace change applies on a new route, and the
+        // `# Session` block is rebuilt for the session's cwd.
+        let changed = route_changed(route, &previous);
+        let prompt = super::worktree::route_prompt_refresh(&super::worktree::PromptView { header: &routed, tier3: None, env: None }, changed);
+        for part in [derived, prompt.change] {
+            for key in part.unset {
+                unset(&mut next, &key);
             }
-            let mut next = route_fields(header, route);
-            let routed = applied(header, &next);
-            let derived = change.route_change(&routed, route, &previous, cross_provider, lookups);
-            // The prompt half: a staged workspace change applies on a new route, and the
-            // `# Session` block is rebuilt for the session's cwd.
-            let changed = route_changed(route, &previous);
-            let prompt = super::worktree::route_prompt_refresh(&super::worktree::PromptView { header: &routed, tier3: None, env: None }, changed);
-            for part in [derived, prompt.change] {
-                for key in part.unset {
-                    unset(&mut next, &key);
-                }
-                for (key, value) in part.set {
-                    set(&mut next, &key, value);
-                }
+            for (key, value) in part.set {
+                set(&mut next, &key, value);
             }
-            set(&mut next, "updatedAt", json!(clock.now_ms()));
-            extra(header, &mut next);
-            seen.store(true, std::sync::atomic::Ordering::SeqCst);
-            next
         }
+        set(&mut next, "updatedAt", json!(clock.now_ms()));
+        extra(header, &mut next);
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        next
     }
 }
 

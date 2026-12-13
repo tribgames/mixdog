@@ -525,6 +525,12 @@ pub fn ledger_of(record: &WorktreeRecord) -> Vec<IncludeItem> {
     record.extra.get("resources").and_then(|r| r.get("includes")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
+fn set_ledger(record: &mut WorktreeRecord, ledger: &[IncludeItem]) {
+    let mut resources = record.extra.get("resources").cloned().unwrap_or_else(|| serde_json::json!({}));
+    resources["includes"] = serde_json::to_value(ledger).unwrap_or(serde_json::Value::Null);
+    record.extra.insert("resources".into(), resources);
+}
+
 /// Whether `path` (forward-slash, relative) is one of the include items or inside one.
 pub fn covered_by_includes(roots: &[String], path: &str) -> bool {
     let target = key(path.replace('\\', "/").trim_end_matches('/'));
@@ -720,9 +726,7 @@ impl Worktrees {
                     Some(known) => *known = item.clone(),
                     None => ledger.push(item.clone()),
                 }
-                let mut resources = working.extra.get("resources").cloned().unwrap_or_else(|| serde_json::json!({}));
-                resources["includes"] = serde_json::to_value(&ledger).unwrap_or(serde_json::Value::Null);
-                working.extra.insert("resources".into(), resources);
+                set_ledger(&mut working, &ledger);
                 registry.put(working.clone())
             });
             match outcome {
@@ -731,9 +735,7 @@ impl Worktrees {
             }
         })
         .await?;
-        let mut resources = record.extra.get("resources").cloned().unwrap_or_else(|| serde_json::json!({}));
-        resources["includes"] = serde_json::to_value(&ledger).unwrap_or(serde_json::Value::Null);
-        record.extra.insert("resources".into(), resources);
+        set_ledger(record, &ledger);
         outcome?;
         Ok(warnings)
     }

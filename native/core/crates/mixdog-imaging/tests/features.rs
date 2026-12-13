@@ -1180,6 +1180,7 @@ fn webp_declaring(width: u32, height: u32) -> Vec<u8> {
     [&b"RIFF"[..], &18u32.to_le_bytes(), b"WEBPVP8L", &5u32.to_le_bytes(), &[0x2f], &bits.to_le_bytes(), &[0]].concat()
 }
 
+/// Harness control: proves `CountingHeap` counts allocations so `grown <= budget` checks cannot pass on a silent meter.
 #[test]
 fn an_unbounded_decode_allocates_the_canvas_a_few_bytes_declare() {
     // The decode the thumbnail call used before it was bounded: its buffer is sized from the header, 4 bytes a pixel.
@@ -1978,6 +1979,7 @@ fn a_thumbnail_counts_the_input_bytes_against_the_budget_as_import_does() {
     assert_eq!(import(&bytes).err(), Some(mixdog_imaging::validate::Reject::TooLarge));
 }
 
+/// Harness control: proves `CountingHeap::realloc` counts the new block before releasing the old one; single-shot decode allocations do not exercise `realloc`.
 #[test]
 fn the_counting_heap_sees_a_block_that_moves_beside_the_block_it_replaces() {
     let mut block: Vec<u8> = Vec::with_capacity(1 << 20);

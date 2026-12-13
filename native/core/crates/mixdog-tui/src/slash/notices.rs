@@ -5,16 +5,7 @@
 use mixdog_js::{js_trim, value_to_string};
 use serde_json::Value;
 
-/// JavaScript truthiness of a parsed JSON value (`undefined` is `Null`).
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub use mixdog_js::truthy;
 
 /// `a || b || ...` over the members `keys` of `value`, as the text of the first truthy one.
 pub fn first_truthy_text(value: &Value, keys: &[&str]) -> Option<String> {

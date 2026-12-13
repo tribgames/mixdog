@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use bytes::Bytes;
 use mixdog_core_api::feed::FeedFrame;
@@ -22,9 +20,7 @@ use mixdog_rt::InLane;
 use serde_json::Value;
 use serde_json::json;
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// The read model of one scoped feed, replaced by the producer on every publish.
 struct Model {

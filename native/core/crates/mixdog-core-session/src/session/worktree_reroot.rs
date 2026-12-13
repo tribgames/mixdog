@@ -57,14 +57,7 @@ pub struct PromptRewrite {
     pub env: Option<String>,
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `session.workspaceReroot`, or `None` when no change is staged.
 pub fn pending_workspace_reroot(header: &Header) -> Option<PendingReroot> {

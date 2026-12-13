@@ -6,7 +6,7 @@ use mixdog_core_prompt::prompt::source_files::PromptFiles;
 use mixdog_js::{JsRegex, js_trim, locale_compare_en_base};
 use serde_json::Value;
 
-use super::rules::{file_names, read_optional, split_lines, strip_frontmatter};
+use super::rules::{KEY_VALUE, QUOTE_EDGES, file_names, read_optional, split_lines, strip_frontmatter};
 use mixdog_core_config::config::PROFILE_EXPERIENCE_LEVELS;
 use mixdog_core_config::config::PROFILE_LANGUAGES;
 use mixdog_core_config::config::normalize_profile;
@@ -29,11 +29,8 @@ const EXPERIENCE_PROMPTS: [(&str, &str); 4] = [
 ];
 
 static STYLE_FRONTMATTER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^---\r?\n([\s\S]*?)\r?\n---", ""));
-static KEY_VALUE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^([A-Za-z0-9_-]+):\s*(.*?)\s*$", ""));
-static QUOTE_EDGES: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^['"]|['"]$"#, "g"));
 static LOCALE_SPLIT: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"[-_]", ""));
 static SEPARATORS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"[_.-]+", "g"));
-static TITLE_SPLIT: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"[_.-]+", "g"));
 static MD_SUFFIX: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\.md$", "i"));
 static FLAG_TRUE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:true|1|yes|on)$", ""));
 static FLAG_FALSE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:false|0|no|off)$", ""));
@@ -97,8 +94,6 @@ fn agent_config(paths: &LeadPaths) -> Value {
     }
 }
 
-// ---- output-style-meta.cjs -------------------------------------------------------------------------
-
 /// `outputStyleCompactKey`.
 fn compact_key(value: &str) -> String {
     SEPARATORS.replace_all_with(&style_slug(value), |_| String::new())
@@ -107,7 +102,7 @@ fn compact_key(value: &str) -> String {
 fn title_case(id: &str) -> String {
     let mut parts = Vec::new();
     let mut from = 0;
-    for range in TITLE_SPLIT.find_iter(id) {
+    for range in SEPARATORS.find_iter(id) {
         parts.push(&id[from..range.start]);
         from = range.end;
     }
@@ -192,8 +187,6 @@ fn match_style<'a>(value: &str, styles: &'a [StyleEntry]) -> Option<&'a StyleEnt
         s.id == id || compact_key(&s.id) == compact || compact_key(&s.label) == compact || s.aliases.iter().any(|a| *a == id || compact_key(a) == compact)
     })
 }
-
-// ---- the style catalog -----------------------------------------------------------------------------
 
 /// The style folders, shipped first.
 fn style_dirs(paths: &LeadPaths) -> [PathBuf; 2] {
@@ -285,8 +278,6 @@ fn load_output_style(paths: &LeadPaths) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
-
-// ---- profile ---------------------------------------------------------------------------------------
 
 fn language_prompt_of(id: &str) -> Option<&'static str> {
     let key = if id.is_empty() { "system" } else { id };

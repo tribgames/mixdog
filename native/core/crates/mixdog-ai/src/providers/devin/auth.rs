@@ -34,6 +34,8 @@ pub struct Identity {
 
 pub const REAUTH_GUIDANCE: &str = "Sign in again in Providers.";
 
+use mixdog_rt::time::now_ms_u64 as now_ms;
+
 fn reauth(message: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
     error.reauth_required = true;
@@ -101,8 +103,7 @@ mod tests {
 #[async_trait]
 impl SessionToken for StaticSessionToken {
     async fn session_token(&self) -> Result<String, ProviderError> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        self.credentials.usable_token(now).map(str::to_owned)
+        self.credentials.usable_token(now_ms()).map(str::to_owned)
     }
 
     /// The identity the sign-in returned; a token that came with none is the one this provider instance holds.
@@ -120,8 +121,7 @@ impl SessionToken for FileSessionToken {
         match self.0.credential::<StoredCredentials>().await {
             Ok(Some(credentials)) => {
                 self.0.keep(&[&credentials.access_token, credentials.refresh_token.as_deref().unwrap_or_default()]);
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-                credentials.usable_token(now).map(str::to_owned)
+                credentials.usable_token(now_ms()).map(str::to_owned)
             }
             Ok(None) => Err(reauth("Devin is not signed in.")),
             Err(why) => Err(why.provider_error("The Devin credential file cannot be read")),

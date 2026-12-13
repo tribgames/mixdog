@@ -63,9 +63,7 @@ fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 impl Loopback {
     pub async fn start(hosts: &[&str]) -> Self {

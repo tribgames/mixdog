@@ -1,5 +1,3 @@
-//! DRAFT (harness only, never filed): `HostRuntime` for `SessionWorkspaceHost`. The rows of flip-ce-misc (compose-seams.md) are written in; what is
-//! left is named `compile_error!`s (`workspace_context`'s prewarm inputs).
 use std::sync::Arc;
 
 use async_trait::async_trait;

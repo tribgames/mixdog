@@ -105,6 +105,8 @@ impl std::fmt::Display for ConvertError {
     }
 }
 
+impl std::error::Error for ConvertError {}
+
 /// How a scratch folder is removed and what is said of one that stays; the driver's own when none is given.
 #[derive(Default)]
 pub struct ScratchHooks<'a> {
@@ -324,10 +326,6 @@ fn produced_file_size<P: WriteProof>(proof: &P, path: &Path) -> u64 {
     mixdog_fsio::metadata(proof, path).ok().filter(|details| details.is_file() && details.len() > 0).map_or(0, |details| details.len())
 }
 
-fn seconds(timeout: Duration) -> u64 {
-    timeout.as_secs()
-}
-
 /// A caller's cancel, seen while the search for LibreOffice waited its turn.
 struct Cancelled;
 
@@ -539,7 +537,7 @@ impl Soffice {
             out_dir: &output_dir,
             cancel,
             timeout: CONVERT_TIMEOUT,
-            timeout_message: format!("Portable XLSX recalculation timed out after {} seconds", seconds(CONVERT_TIMEOUT)),
+            timeout_message: format!("Portable XLSX recalculation timed out after {} seconds", CONVERT_TIMEOUT.as_secs()),
             cancelled_message: "Portable XLSX recalculation was cancelled",
         };
         if let RunResult::Failed(reason) = self.convert(proof, program, &input, &job)? {
@@ -644,7 +642,7 @@ impl Soffice {
                 out_dir: &output_dir,
                 cancel,
                 timeout: CONVERT_TIMEOUT,
-                timeout_message: format!("LibreOffice reopen timed out after {} seconds", seconds(CONVERT_TIMEOUT)),
+                timeout_message: format!("LibreOffice reopen timed out after {} seconds", CONVERT_TIMEOUT.as_secs()),
                 cancelled_message: "LibreOffice reopen was cancelled",
             };
             if let RunResult::Failed(error) = self.convert(proof, &program, path, &job)? {
@@ -712,7 +710,7 @@ impl Soffice {
             out_dir: output_dir,
             cancel,
             timeout: CONVERT_TIMEOUT,
-            timeout_message: format!("LibreOffice conversion timed out after {} seconds", seconds(CONVERT_TIMEOUT)),
+            timeout_message: format!("LibreOffice conversion timed out after {} seconds", CONVERT_TIMEOUT.as_secs()),
             cancelled_message: "LibreOffice conversion was cancelled",
         };
         let result = self.convert(proof, program, path, &job).map_err(&hidden)?;
@@ -751,7 +749,7 @@ impl Soffice {
             out_dir: output_dir,
             cancel,
             timeout: RENDER_TIMEOUT,
-            timeout_message: format!("LibreOffice rendering timed out after {} seconds", seconds(RENDER_TIMEOUT)),
+            timeout_message: format!("LibreOffice rendering timed out after {} seconds", RENDER_TIMEOUT.as_secs()),
             cancelled_message: "Office rendering was cancelled",
         };
         if let RunResult::Failed(error) = self.convert(proof, &program, path, &job)? {
@@ -942,5 +940,3 @@ mod tests {
         assert_eq!(path, temp.path().join(MACHINE_TURN));
     }
 }
-
-impl std::error::Error for ConvertError {}

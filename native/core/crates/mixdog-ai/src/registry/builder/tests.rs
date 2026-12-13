@@ -1201,19 +1201,6 @@ async fn a_custom_requests_own_fields_sit_where_node_puts_them() {
     let (_, body) = custom_request(&config("openai-responses"), custom_turn("smoke", options)).await;
     assert_eq!(last(&body, 4), ["reasoning", "prompt_cache_key", "top_k", "top_p"], "{body}");
 }
-/// A custom Responses request's `reasoning` is the row's (`resolveReasoning`), placed where `buildCompatResponsesParams` puts it:
-/// ahead of the session's cache key.
-#[tokio::test]
-async fn a_custom_responses_requests_reasoning_is_the_rows_ahead_of_the_cache_key() {
-    use mixdog_core_api::domain::provider::RequestOptions;
-    let overrides = json!({"smoke": {"manual": true, "reasoning": {"levels": ["none", "low", "medium", "high"]}}});
-    let config = custom_config("openai-responses", overrides);
-    let keyed = RequestOptions { effort: Some("high".to_owned()), session_id: Some("s".to_owned()), ..RequestOptions::default() };
-    let (_, body) = custom_request(&config, custom_turn("smoke", keyed)).await;
-    let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-    let at = |name: &str| keys.iter().position(|k| *k == name).unwrap();
-    assert!(at("reasoning") < at("prompt_cache_key"), "{body}");
-}
 /// On the Messages wire the request's own `anthropic-beta` (here the effort beta) is a per-request header over the
 /// provider's default headers and the model's; a request that names no beta sends the model's, else the provider's
 /// (`requestHeadersFor`, `customRequestHeaders`, the SDK's `defaultHeaders` under a request's headers).

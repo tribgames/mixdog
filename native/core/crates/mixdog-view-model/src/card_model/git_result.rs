@@ -1,8 +1,8 @@
 //! The git tool's result headers (`shared/tool-card-model/git-result.mjs`). The exit and error readers live with the other
 //! result shapes in `results::git_media`; this module adds the call's terminal status.
 
-pub use crate::results::git_media::git_result_error;
-pub use crate::results::git_media::git_result_exit_code;
+use crate::results::git_media::git_result_error;
+use crate::results::git_media::git_result_exit_code;
 pub use crate::results::git_media::is_git_result_tool;
 use crate::results::git_media::worktree_refusal;
 use crate::tool_status::has_benign_exit_outcome;

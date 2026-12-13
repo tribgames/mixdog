@@ -2,8 +2,6 @@
 
 use super::*;
 
-// ---- the commit sink ---------------------------------------------------------------------------------
-
 /// Where a row stands among the run's shown reports ([`Shown::Row`]): answered by the forwarder once every report before the
 /// row has reached the port, with the sender it waits on until the row is handed over. Dropped unanswered when the forwarder
 /// stops (the run cancelled, its task ended or panicked, its channel gone).

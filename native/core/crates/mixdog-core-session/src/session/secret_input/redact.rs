@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
@@ -149,9 +148,7 @@ impl SessionSecrets {
     /// `forget`: the session ended; its secrets and focus leave memory.
     pub fn forget(&self, session: &str) {
         let mut sessions = self.held();
-        if let Entry::Occupied(entry) = sessions.secrets.entry(session.to_owned()) {
-            entry.remove();
-        }
+        sessions.secrets.remove(session);
         sessions.focused.take(session);
     }
 

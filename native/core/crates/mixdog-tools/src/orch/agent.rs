@@ -409,17 +409,13 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
     if let Some(status) = v.status.as_deref().filter(|s| !s.js_trim().is_empty()) {
         lines.push(format!("status: {status}"));
     }
-    if let Some(kind) = v.kind.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("type: {kind}"));
-    }
+    put(&mut lines, "type", &v.kind);
     for (flag, label) in [(v.reused, "reused: true"), (v.respawned, "respawned: true"), (v.resumed, "resumed: true")] {
         if flag {
             lines.push(label.to_owned());
         }
     }
-    if let Some(note) = v.note.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("note: {note}"));
-    }
+    put(&mut lines, "note", &v.note);
     if v.tag.as_deref().is_some_and(|s| !s.is_empty()) || v.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
         lines.push(
             format!("target: {} {}", v.tag.as_deref().filter(|s| !s.is_empty()).unwrap_or("-"), v.session_id.as_deref().unwrap_or_default())
@@ -462,31 +458,22 @@ pub fn render_queued(v: &QueuedView) -> String {
     lines.push(
         format!("target: {} {}", v.tag.as_deref().filter(|s| !s.is_empty()).unwrap_or("-"), v.session_id.as_deref().unwrap_or_default()).js_trim().to_owned(),
     );
-    if let Some(agent) = v.agent.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("agent: {agent}"));
-    }
+    put(&mut lines, "agent", &v.agent);
     lines.push(format!("queueDepth: {}", v.queue_depth.unwrap_or(1)));
-    if let Some(note) = v.note.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("note: {note}"));
-    }
+    put(&mut lines, "note", &v.note);
     lines.join("\n")
 }
 
 pub fn render_closed(v: &ClosedView) -> String {
     let mut lines = vec![format!("agent close: {}", if v.closed { "ok" } else { "not closed" })];
     for (label, value) in [("tag", &v.tag), ("sessionId", &v.session_id), ("task_id", &v.task_id)] {
-        if let Some(value) = value.as_deref().filter(|s| !s.is_empty()) {
-            lines.push(format!("{label}: {value}"));
-        }
+        put(&mut lines, label, value);
     }
     if v.forgotten {
         lines.push("forgotten: true".to_owned());
     }
-    for (label, value) in [("reason", &v.reason), ("note", &v.note)] {
-        if let Some(value) = value.as_deref().filter(|s| !s.is_empty()) {
-            lines.push(format!("{label}: {value}"));
-        }
-    }
+    put(&mut lines, "reason", &v.reason);
+    put(&mut lines, "note", &v.note);
     for failed in &v.hide_failed {
         lines.push(format!("not hidden: {} ({})", failed.session_id, failed.reason));
     }
@@ -519,12 +506,8 @@ pub fn render_integrated(v: &IntegrateView) -> String {
         "agent integrate: applied unstaged (copy kept)"
     };
     let mut lines = vec![header.to_owned()];
-    if let Some(tag) = v.tag.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("tag: {tag}"));
-    }
-    if let Some(sid) = v.session_id.as_deref().filter(|s| !s.is_empty()) {
-        lines.push(format!("sessionId: {sid}"));
-    }
+    put(&mut lines, "tag", &v.tag);
+    put(&mut lines, "sessionId", &v.session_id);
     if v.touched_paths.is_empty() {
         lines.push("touchedPaths: (none)".to_owned());
     } else {

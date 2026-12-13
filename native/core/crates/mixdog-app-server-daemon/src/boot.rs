@@ -280,13 +280,43 @@ fn resolve_quarantined_path(
     }
 }
 
+impl QuarantineSummary {
+    /// Counts the quarantined item in `item_dir` by its reason file; an item without a readable one, or a ledger import left
+    /// to finish, is not counted.
+    fn add_item(&mut self, data: &Path, manifest: Option<&mixdog_store::schema::migration::Manifest>, item_dir: &Path) {
+        use mixdog_store::schema::migration::QuarantineCode;
+        use mixdog_store::schema::migration::QuarantineReason;
+        use mixdog_store::schema::migration::REASON_FILE;
+
+        let Ok(entries) = mixdog_migrate::durable::list_dir(item_dir) else { return };
+        let Ok(Some(bytes)) = mixdog_statefile::read_content(&item_dir.join(REASON_FILE)) else { return };
+        let Ok(reason) = serde_json::from_slice::<QuarantineReason>(&bytes) else { return };
+        if reason.code == QuarantineCode::LedgerImportIncomplete {
+            return;
+        }
+        self.total_reasons += 1;
+        let has_copied_file = entries.iter().any(|(name, _)| name != REASON_FILE && !mixdog_store::fsio::is_tmp_name(name));
+        if has_copied_file {
+            return;
+        }
+        self.in_place_items += 1;
+        let non_bak: Vec<_> = reason.sources.iter().filter(|s| !s.path.ends_with(".bak")).collect();
+        if non_bak.len() > 1
+            && let Some((named, _)) = reason.detail.split_once(" is damaged and was left in place")
+        {
+            self.in_place_files.push(named.to_owned());
+        } else {
+            for source in non_bak {
+                self.in_place_files.push(resolve_quarantined_path(data, manifest, source.root, &source.path));
+            }
+        }
+    }
+}
+
 pub(crate) fn quarantine_summary(data: &Path) -> QuarantineSummary {
     use mixdog_store::schema::migration::MANIFEST_PATH;
     use mixdog_store::schema::migration::Manifest;
     use mixdog_store::schema::migration::QUARANTINE_DIR;
-    use mixdog_store::schema::migration::QuarantineCode;
-    use mixdog_store::schema::migration::QuarantineReason;
-    use mixdog_store::schema::migration::REASON_FILE;
 
     let manifest = mixdog_statefile::read_content(&data.join(MANIFEST_PATH)).ok().flatten().and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
     let root = data.join(QUARANTINE_DIR);
@@ -294,45 +324,12 @@ pub(crate) fn quarantine_summary(data: &Path) -> QuarantineSummary {
     let Ok(code_dirs) = mixdog_migrate::durable::list_dir(&root) else {
         return summary;
     };
-    for (code_dir, is_dir) in code_dirs {
-        if !is_dir {
-            continue;
-        }
+    for (code_dir, _) in code_dirs.into_iter().filter(|(_, is_dir)| *is_dir) {
         let Ok(item_dirs) = mixdog_migrate::durable::list_dir(&root.join(&code_dir)) else {
             continue;
         };
-        for (item_name, is_dir) in item_dirs {
-            if !is_dir {
-                continue;
-            }
-            let item_dir = root.join(&code_dir).join(&item_name);
-            let Ok(entries) = mixdog_migrate::durable::list_dir(&item_dir) else {
-                continue;
-            };
-            let Ok(Some(bytes)) = mixdog_statefile::read_content(&item_dir.join(REASON_FILE)) else {
-                continue;
-            };
-            let Ok(reason) = serde_json::from_slice::<QuarantineReason>(&bytes) else {
-                continue;
-            };
-            if reason.code == QuarantineCode::LedgerImportIncomplete {
-                continue;
-            }
-            summary.total_reasons += 1;
-            let has_copied_file = entries.iter().any(|(name, _)| name != REASON_FILE && !mixdog_store::fsio::is_tmp_name(name));
-            if !has_copied_file {
-                summary.in_place_items += 1;
-                let non_bak: Vec<_> = reason.sources.iter().filter(|s| !s.path.ends_with(".bak")).collect();
-                if non_bak.len() > 1
-                    && let Some((named, _)) = reason.detail.split_once(" is damaged and was left in place")
-                {
-                    summary.in_place_files.push(named.to_owned());
-                } else {
-                    for source in non_bak {
-                        summary.in_place_files.push(resolve_quarantined_path(data, manifest.as_ref(), source.root, &source.path));
-                    }
-                }
-            }
+        for (item_name, _) in item_dirs.into_iter().filter(|(_, is_dir)| *is_dir) {
+            summary.add_item(data, manifest.as_ref(), &root.join(&code_dir).join(&item_name));
         }
     }
     summary.in_place_files.sort();

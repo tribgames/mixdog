@@ -229,6 +229,10 @@ impl StepResult {
     fn completed() -> Self {
         Self { outcome: StepKind::Completed, text: String::new() }
     }
+
+    fn blocked(kind: &str) -> Self {
+        Self { outcome: StepKind::Blocked, text: format!("A {kind} dialog is blocking the sequence.") }
+    }
 }
 
 /// The two ways a wait ends early: the command's cancellation, and `until` (the caller's own postcondition holding: an early exit,
@@ -266,11 +270,6 @@ async fn wait_for_load_settle(page: &Page<'_>, timeout: Duration, stop: Stop<'_>
         }
     };
     race(race(loaded, time::sleep(timeout)), stop.wait()).await;
-}
-
-/// `waitForLoadSettle`, for a caller that only waits for a load (a navigation).
-pub async fn wait_for_load(page: &Page<'_>, timeout: Duration, cancel: &CancelView) {
-    wait_for_load_settle(page, timeout, Stop { cancel, until: None }).await;
 }
 
 /// The page's DOM stays unchanged for the quiet window, or the DOM timeout ends. The host runs the observer; ending the wait early
@@ -375,7 +374,7 @@ async fn step_settle(page: &Page<'_>, cancel: &CancelView) -> Result<Step, Settl
     }
     throw_if_cancelled(cancel)?;
     let result = match page.probe.state().dialog {
-        Some(kind) => StepResult { outcome: StepKind::Blocked, text: format!("A {kind} dialog is blocking the sequence.") },
+        Some(kind) => StepResult::blocked(&kind),
         None => StepResult::completed(),
     };
     Ok(Step { result, unconfirmed })
@@ -391,8 +390,7 @@ fn checkpoint_failure(page: &Page<'_>, cancel: &CancelView, error: &HostCallErro
         return Err(SettleError::ConnectionLost);
     }
     if let HostCallError::DialogBlocking { dialog } = error {
-        let text = format!("A {} dialog is blocking the sequence.", dialog.kind);
-        return Ok(Some(Step { result: StepResult { outcome: StepKind::Blocked, text }, unconfirmed: false }));
+        return Ok(Some(Step { result: StepResult::blocked(&dialog.kind), unconfirmed: false }));
     }
     let state = page.probe.state();
     if state.dialog.is_some() {

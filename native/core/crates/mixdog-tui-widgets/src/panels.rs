@@ -24,16 +24,7 @@ pub(crate) fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value
     value.and_then(|value| value.get(key))
 }
 
-/// JavaScript truthiness of an optional value (an absent one is falsy).
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// `String(value || '')`.
 pub(crate) fn text_or_empty(value: Option<&Value>) -> String {

@@ -14,6 +14,8 @@ use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use serde_json::Value;
 
+use crate::retry::classify::kind_from_status;
+
 const MESSAGE_LIMIT: usize = 200;
 
 pub(super) const CONNECTION_LIMIT: &str = "websocket_connection_limit_reached";
@@ -106,23 +108,6 @@ pub(super) fn kind_from_code(code: &str) -> Option<ErrorKind> {
     })
 }
 
-fn kind_from_status(status: u16) -> Option<ErrorKind> {
-    Some(match status {
-        401 => ErrorKind::Auth,
-        402 => ErrorKind::Billing,
-        403 => ErrorKind::Permission,
-        413 => ErrorKind::RequestTooLarge,
-        429 => ErrorKind::RateLimited,
-        529 => ErrorKind::Overloaded,
-        408 | 409 | 425 => ErrorKind::Transient,
-        // Edge-proxy statuses carry no verdict.
-        525 | 526 => return None,
-        400..=499 => ErrorKind::InvalidRequest,
-        500..=599 => ErrorKind::Transient,
-        _ => return None,
-    })
-}
-
 fn lowered(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_ascii_lowercase())
@@ -206,10 +191,8 @@ pub(super) fn classify(failure: &Failure<'_>) -> ProviderError {
         .or_else(|| lowered(failure.envelope.and_then(|e| e.get("error"))));
     let kind_type = lowered(failure.error.and_then(|e| e.get("type")));
     let by_code = [code.as_deref(), kind_type.as_deref()].into_iter().flatten().filter_map(kind_from_code).min_by_key(|kind| rank(*kind));
-    let status = failure.status.or_else(|| {
-        let sources: Vec<&Value> = failure.error.into_iter().chain(failure.envelope).collect();
-        typed_status(&sources)
-    });
+    let sources: Vec<&Value> = failure.error.into_iter().chain(failure.envelope).collect();
+    let status = failure.status.or_else(|| typed_status(&sources));
     let kind = by_code.or_else(|| status.and_then(kind_from_status)).unwrap_or(if failure.wire_event && status.is_none() {
         ErrorKind::Transient
     } else {
@@ -229,7 +212,6 @@ pub(super) fn classify(failure: &Failure<'_>) -> ProviderError {
         "false" => Some(false),
         _ => None,
     });
-    let sources: Vec<&Value> = failure.error.into_iter().chain(failure.envelope).collect();
     err.reset_at = reset_at(&sources, failure.now_ms);
     err.message = failure
         .error

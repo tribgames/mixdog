@@ -97,6 +97,21 @@ fn invalid<T>(message: &str) -> Result<T, AccountError> {
     Err(AccountError::Invalid(message.into()))
 }
 
+fn not_connected<T>() -> Result<T, AccountError> {
+    Err(AccountError::Rejected("Account is no longer connected.".into()))
+}
+
+/// Unix ms on `clock`.
+fn clock_ms(clock: &dyn Pace) -> i64 {
+    i64::try_from(clock.now_ms()).unwrap_or(i64::MAX)
+}
+
+/// A quota refusal the account's usable credits now cover: credit use lifts it, unless the refusal came while credits
+/// were already in use.
+fn lifted_by_credits(usage: &Option<Usage>, block: &Block) -> bool {
+    block.blocked_quota == Some(true) && block.blocked_with_credits != Some(true) && policy::block_covered_by_credits(usage, block)
+}
+
 /// A custom provider (`custom-<id>`) pools its API keys in the same roster.
 pub fn is_custom_key_provider(provider: &str) -> bool {
     provider.strip_prefix("custom-").is_some_and(|rest| !rest.is_empty())
@@ -218,6 +233,28 @@ pub struct BlockOptions {
 
 fn model_tokens(tokens: Option<Vec<String>>) -> Option<Vec<String>> {
     tokens.map(|t| t.into_iter().take(12).map(|x| slice_utf16(&js_trim(&x).to_lowercase(), 80)).filter(|x| !x.is_empty()).collect())
+}
+
+/// A reading's window as the roster stores it, its fields bounded.
+fn stored_window(w: QuotaWindowInput) -> Window {
+    let mut extra = serde_json::Map::new();
+    if let Some(n) = w.remaining.and_then(serde_json::Number::from_f64) {
+        extra.insert(model::REMAINING.to_owned(), Value::Number(n));
+    }
+    if let Some(stamp) = w.credential.filter(|s| !s.is_empty()) {
+        extra.insert(model::CREDENTIAL.to_owned(), Value::String(stamp));
+    }
+    Window {
+        label: slice_utf16(&w.label, 40),
+        used_pct: w.used_pct.filter(|p| p.is_finite()),
+        reset_at: w.reset_at,
+        models: model_tokens(w.models),
+        // `except` carves a separately metered subset out of `models`, so it is kept beside them.
+        except: model_tokens(w.except).filter(|e| !e.is_empty()),
+        limit: w.limit.map(|l| slice_utf16(js_trim(&l), 80)).filter(|l| !l.is_empty()),
+        binding: w.binding,
+        extra,
+    }
 }
 
 type SelectionHook = Arc<dyn Fn() + Send + Sync>;
@@ -370,7 +407,7 @@ impl AccountStore {
 
     /// Unix ms on the service clock.
     pub(crate) fn now_ms(&self) -> i64 {
-        i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX)
+        clock_ms(&*self.clock)
     }
 
     /// Called after a write moved a provider's selected account: the selection
@@ -572,20 +609,20 @@ impl AccountStore {
                     return invalid("Invalid account name.");
                 }
                 let Some(row) = pool.accounts.iter_mut().find(|r| &r.id == id) else {
-                    return Err(AccountError::Rejected("Account is no longer connected.".into()));
+                    return not_connected();
                 };
                 row.label = Some(js_trim(label).to_owned());
             }
             if let Some((id, cap)) = &change.usage_cap {
                 let Some(row) = pool.accounts.iter_mut().find(|r| &r.id == id) else {
-                    return Err(AccountError::Rejected("Account is no longer connected.".into()));
+                    return not_connected();
                 };
                 row.usage_cap = *cap;
             }
             if let Some(id) = &change.selected_id {
                 require_id(id)?;
                 if pool.account(id).is_none() {
-                    return Err(AccountError::Rejected("Account is no longer connected.".into()));
+                    return not_connected();
                 }
                 pool.selected_id = Some(id.clone());
             }
@@ -617,15 +654,7 @@ impl AccountStore {
                 if enabled {
                     for row in &mut pool.accounts {
                         let usage = row.usage.clone();
-                        let kept = row
-                            .blocks()
-                            .into_iter()
-                            .filter(|block| {
-                                !(block.blocked_quota == Some(true)
-                                    && block.blocked_with_credits != Some(true)
-                                    && policy::block_covered_by_credits(&usage, block))
-                            })
-                            .collect();
+                        let kept = row.blocks().into_iter().filter(|block| !lifted_by_credits(&usage, block)).collect();
                         row.set_blocks(kept);
                     }
                 }
@@ -703,45 +732,15 @@ impl AccountStore {
             return Ok(());
         }
         let id = id.to_owned();
-        let windows: Vec<Window> = windows
-            .into_iter()
-            .take(12)
-            .map(|w| {
-                // `except` carves a separately metered subset out of `models`, so it is kept beside them.
-                let models = model_tokens(w.models);
-                let except = model_tokens(w.except).filter(|e| !e.is_empty());
-                Window {
-                    label: slice_utf16(&w.label, 40),
-                    used_pct: w.used_pct.filter(|p| p.is_finite()),
-                    reset_at: w.reset_at,
-                    models,
-                    except,
-                    limit: w.limit.map(|l| slice_utf16(js_trim(&l), 80)).filter(|l| !l.is_empty()),
-                    binding: w.binding,
-                    extra: {
-                        let mut extra = serde_json::Map::new();
-                        if let Some(n) = w.remaining.and_then(serde_json::Number::from_f64) {
-                            extra.insert(model::REMAINING.to_owned(), Value::Number(n));
-                        }
-                        if let Some(stamp) = w.credential.filter(|s| !s.is_empty()) {
-                            extra.insert(model::CREDENTIAL.to_owned(), Value::String(stamp));
-                        }
-                        extra
-                    },
-                }
-            })
-            .collect();
+        let windows: Vec<Window> = windows.into_iter().take(12).map(stored_window).collect();
         let clock = self.clock.clone();
         self.update(provider, move |pool| {
-            let usage = Usage { windows, checked_at: i64::try_from(clock.now_ms()).unwrap_or(i64::MAX) };
-            if !pool.accounts.iter().any(|r| r.id == id) {
+            let usage = Usage { windows, checked_at: clock_ms(&*clock) };
+            let credits_open = pool.uses_credits() && has_credits == Some(true);
+            let Some(row) = pool.accounts.iter_mut().find(|r| r.id == id) else {
                 if let Some(implicit) = pool.usage_mut(&id) {
                     *implicit = Some(usage);
                 }
-                return Ok(());
-            }
-            let credits_open = pool.uses_credits() && has_credits == Some(true);
-            let Some(row) = pool.accounts.iter_mut().find(|r| r.id == id) else {
                 return Ok(());
             };
             row.usage = Some(usage);
@@ -751,11 +750,7 @@ impl AccountStore {
                 .blocks()
                 .into_iter()
                 .filter(|block| {
-                    if credits_open
-                        && block.blocked_quota == Some(true)
-                        && block.blocked_with_credits != Some(true)
-                        && policy::block_covered_by_credits(&usage, block)
-                    {
+                    if credits_open && lifted_by_credits(&usage, block) {
                         return false;
                     }
                     let measured: Vec<&Window> = policy::block_evidence_windows(&usage, block).into_iter().filter(|w| w.used_pct.is_some()).collect();
@@ -785,7 +780,7 @@ impl AccountStore {
             };
             let ours = usage.as_ref().is_some_and(|u| !u.windows.is_empty() && measured_by(u, Some(stamp.as_str())));
             if ours {
-                *usage = Some(Usage { windows: Vec::new(), checked_at: i64::try_from(clock.now_ms()).unwrap_or(i64::MAX) });
+                *usage = Some(Usage { windows: Vec::new(), checked_at: clock_ms(&*clock) });
                 if let Some(row) = pool.accounts.iter_mut().find(|r| r.id == id) {
                     row.has_credits = None;
                 }
@@ -808,7 +803,7 @@ impl AccountStore {
             let Some(row) = pool.accounts.iter_mut().find(|r| r.id == id) else {
                 return Ok(());
             };
-            let now = i64::try_from(clock.now_ms()).unwrap_or(i64::MAX);
+            let now = clock_ms(&*clock);
             let limit = js_trim(&options.limit).to_owned();
             let with_credits = options.quota && options.credit_measured && uses_credits && row.has_credits == Some(true);
             let block = Block {

@@ -19,15 +19,7 @@ pub struct SettingsPromptFields {
     pub prompt_label: &'static str,
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `${prompt[key]}` of a template literal: an absent field is the word `undefined`.
 fn template(prompt: &Value, key: &str) -> String {

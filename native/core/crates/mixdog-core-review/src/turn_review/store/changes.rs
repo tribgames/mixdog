@@ -193,6 +193,9 @@ pub(super) struct ChangeCache {
     entries: HashMap<String, (FileIdentity, usize, Arc<ChangeIndex>)>,
     #[cfg(test)]
     race_hooks: ScanRaceHooks,
+    /// A test's own session budget in place of [`MAX_CHANGE_BYTES_PER_SESSION`].
+    #[cfg(test)]
+    change_budget: Option<usize>,
 }
 
 impl ChangeCache {
@@ -260,11 +263,19 @@ struct Ctx {
 
 /// How long a writer waits for a session's `changes/<hash>.lock` (`timeoutMs: 30_000` of `changesExclusive`,
 /// `turn-snapshot-store.mjs`); a write that cannot take it in that time fails and stores nothing.
-pub(crate) const CHANGES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(30_000);
+const CHANGES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(30_000);
 
 impl Ctx {
     fn cache(&self) -> std::sync::MutexGuard<'_, ChangeCache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn change_budget(&self) -> usize {
+        #[cfg(test)]
+        if let Some(bytes) = self.cache().change_budget {
+            return bytes;
+        }
+        MAX_CHANGE_BYTES_PER_SESSION
     }
 
     #[cfg(test)]
@@ -496,6 +507,67 @@ fn try_read_index(ctx: &Ctx, force_rescan: bool) -> ReadPass<Option<Arc<ChangeIn
     }
 }
 
+/// A read pass over `file` that read nothing: `empty`, unless a cached index no longer names the
+/// file (then forgotten, and the pass `Raced`).
+fn settle_empty<T>(ctx: &Ctx, path: &Path, identity: &FileIdentity, from_cache: bool, empty: T) -> ReadPass<T> {
+    if from_cache && identity_of_path(path).as_ref() != Some(identity) {
+        ctx.cache().forget(&ctx.id);
+        return ReadPass::Raced;
+    }
+    ReadPass::Done(empty)
+}
+
+/// A finished read pass over `file`: what it `read` while the file (by handle and by path) is still
+/// the generation the index was built from, `unread()` when a freshly scanned index could not be
+/// read whole; otherwise the index is forgotten and the pass `Raced`.
+fn settle_read<T>(
+    ctx: &Ctx,
+    path: &Path,
+    identity: &FileIdentity,
+    file: &std::fs::File,
+    from_cache: bool,
+    read: Option<T>,
+    unread: impl FnOnce() -> T,
+) -> ReadPass<T> {
+    let unchanged = FileIdentity::from_file(path, file).as_ref() == Some(identity) && identity_of_path(path).as_ref() == Some(identity);
+    match read {
+        Some(value) if unchanged => ReadPass::Done(value),
+        None if unchanged && !from_cache => ReadPass::Done(unread()),
+        _ => {
+            ctx.cache().forget(&ctx.id);
+            ReadPass::Raced
+        }
+    }
+}
+
+/// Reads the records `metas` name, in that order, handing each to `each` with its slot; `false` at
+/// the first that cannot be read whole or is not the record its index names.
+fn read_records_in_order(file: &mut std::fs::File, metas: Vec<(usize, &str, RecordMeta)>, mut each: impl FnMut(usize, Obj)) -> bool {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut cur_pos: u64 = u64::MAX;
+    for (slot, expected_id, meta) in metas {
+        if meta.offset != cur_pos {
+            if file.seek(SeekFrom::Start(meta.offset)).is_err() {
+                return false;
+            }
+            cur_pos = meta.offset;
+        }
+        buf.resize(meta.bytes, 0);
+        if file.read_exact(&mut buf).is_err() {
+            return false;
+        }
+        cur_pos += meta.bytes as u64;
+        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(&buf) else {
+            return false;
+        };
+        if record.get("checkpointId").and_then(Value::as_str) != Some(expected_id) {
+            return false;
+        }
+        each(slot, record);
+    }
+    true
+}
+
 fn try_read_one_record(ctx: &Ctx, checkpoint_id: &str, force_rescan: bool) -> ReadPass<Option<Record>> {
     let (path, identity, mut file, index, from_cache) = match try_load_coherent_scan(ctx, force_rescan) {
         ScanAttempt::Ready { path, identity, file, index, from_cache } => (path, identity, file, index, from_cache),
@@ -503,29 +575,12 @@ fn try_read_one_record(ctx: &Ctx, checkpoint_id: &str, force_rescan: bool) -> Re
         ScanAttempt::Raced => return ReadPass::Raced,
     };
     let Some(&meta) = index.records.get(checkpoint_id) else {
-        if from_cache && identity_of_path(&path).as_ref() != Some(&identity) {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(None);
+        return settle_empty(ctx, &path, &identity, from_cache, None);
     };
     #[cfg(test)]
     ctx.fire_before_record_read();
     let record = read_record_at(&mut file, &meta, checkpoint_id);
-    let handle_ok = FileIdentity::from_file(&path, &file).as_ref() == Some(&identity);
-    let path_ok = identity_of_path(&path).as_ref() == Some(&identity);
-    if handle_ok && path_ok {
-        if let Some(record) = record {
-            return ReadPass::Done(Some(record));
-        }
-        if from_cache {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(None);
-    }
-    ctx.cache().forget(&ctx.id);
-    ReadPass::Raced
+    settle_read(ctx, &path, &identity, &file, from_cache, record.map(Some), || None)
 }
 
 fn try_read_all_records_file_order(ctx: &Ctx, force_rescan: bool) -> ReadPass<Option<(Vec<SharedRecord>, IndexSet<String>)>> {
@@ -535,56 +590,14 @@ fn try_read_all_records_file_order(ctx: &Ctx, force_rescan: bool) -> ReadPass<Op
         ScanAttempt::Raced => return ReadPass::Raced,
     };
     if index.records.is_empty() {
-        if from_cache && identity_of_path(&path).as_ref() != Some(&identity) {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(Some((Vec::new(), index.evicted_no_edits.clone())));
+        return settle_empty(ctx, &path, &identity, from_cache, Some((Vec::new(), index.evicted_no_edits.clone())));
     }
     let mut order: Vec<(usize, &str, RecordMeta)> = index.records.iter().enumerate().map(|(i, (id, meta))| (i, id.as_str(), *meta)).collect();
     order.sort_by_key(|(_, _, meta)| meta.offset);
     let mut slots: Vec<Option<SharedRecord>> = vec![None; order.len()];
-    let mut buf: Vec<u8> = Vec::new();
-    let mut cur_pos: u64 = u64::MAX;
-    let mut ok = true;
-    for (slot, expected_id, meta) in order {
-        if meta.offset != cur_pos {
-            if file.seek(SeekFrom::Start(meta.offset)).is_err() {
-                ok = false;
-                break;
-            }
-            cur_pos = meta.offset;
-        }
-        buf.resize(meta.bytes, 0);
-        if file.read_exact(&mut buf).is_err() {
-            ok = false;
-            break;
-        }
-        cur_pos += meta.bytes as u64;
-        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(&buf) else {
-            ok = false;
-            break;
-        };
-        if record.get("checkpointId").and_then(Value::as_str) != Some(expected_id) {
-            ok = false;
-            break;
-        }
-        slots[slot] = Some(Arc::new(record));
-    }
-    let handle_ok = FileIdentity::from_file(&path, &file).as_ref() == Some(&identity);
-    let path_ok = identity_of_path(&path).as_ref() == Some(&identity);
-    if handle_ok && path_ok {
-        if ok {
-            return ReadPass::Done(Some((slots.into_iter().flatten().collect(), index.evicted_no_edits.clone())));
-        }
-        if from_cache {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(None);
-    }
-    ctx.cache().forget(&ctx.id);
-    ReadPass::Raced
+    let ok = read_records_in_order(&mut file, order, |slot, record| slots[slot] = Some(Arc::new(record)));
+    let read = ok.then(|| Some((slots.into_iter().flatten().collect(), index.evicted_no_edits.clone())));
+    settle_read(ctx, &path, &identity, &file, from_cache, read, || None)
 }
 
 fn try_stream_records_matching<S, R, P, V>(ctx: &Ctx, force_rescan: bool, init: &R, predicate: &P, visit: &V) -> ReadPass<S>
@@ -601,55 +614,12 @@ where
     let mut matched: Vec<(usize, &str, RecordMeta)> =
         index.records.iter().enumerate().filter_map(|(i, (id, meta))| predicate(&meta.index_meta()).then_some((i, id.as_str(), *meta))).collect();
     if matched.is_empty() {
-        if from_cache && identity_of_path(&path).as_ref() != Some(&identity) {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(init());
+        return settle_empty(ctx, &path, &identity, from_cache, init());
     }
     matched.sort_by(|l, r| l.2.created_at.partial_cmp(&r.2.created_at).unwrap_or(std::cmp::Ordering::Equal).then_with(|| l.0.cmp(&r.0)));
     let mut acc = init();
-    let mut buf: Vec<u8> = Vec::new();
-    let mut cur_pos: u64 = u64::MAX;
-    let mut ok = true;
-    for (_, expected_id, meta) in matched {
-        if meta.offset != cur_pos {
-            if file.seek(SeekFrom::Start(meta.offset)).is_err() {
-                ok = false;
-                break;
-            }
-            cur_pos = meta.offset;
-        }
-        buf.resize(meta.bytes, 0);
-        if file.read_exact(&mut buf).is_err() {
-            ok = false;
-            break;
-        }
-        cur_pos += meta.bytes as u64;
-        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(&buf) else {
-            ok = false;
-            break;
-        };
-        if record.get("checkpointId").and_then(Value::as_str) != Some(expected_id) {
-            ok = false;
-            break;
-        }
-        visit(&mut acc, &record);
-    }
-    let handle_ok = FileIdentity::from_file(&path, &file).as_ref() == Some(&identity);
-    let path_ok = identity_of_path(&path).as_ref() == Some(&identity);
-    if handle_ok && path_ok {
-        if ok {
-            return ReadPass::Done(acc);
-        }
-        if from_cache {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(init());
-    }
-    ctx.cache().forget(&ctx.id);
-    ReadPass::Raced
+    let ok = read_records_in_order(&mut file, matched, |_, record| visit(&mut acc, &record));
+    settle_read(ctx, &path, &identity, &file, from_cache, ok.then_some(acc), init)
 }
 
 fn accumulate_recovery_blobs(seen: &mut HashMap<String, u64>, tr: &crate::turn_review::recovery::TurnRecoveryRecord) {
@@ -679,12 +649,11 @@ fn try_read_session_recovery_blob_bytes(ctx: &Ctx, force_rescan: bool) -> ReadPa
     let mut with_blobs: Vec<(usize, &str, RecordMeta)> =
         index.records.iter().enumerate().filter_map(|(i, (id, meta))| meta.has_recovery_blobs.then_some((i, id.as_str(), *meta))).collect();
     if with_blobs.is_empty() {
-        if from_cache && identity_of_path(&path).as_ref() != Some(&identity) {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
+        let pass = settle_empty(ctx, &path, &identity, from_cache, 0);
+        if let ReadPass::Done(total) = &pass {
+            let _ = index.cached_recovery_bytes.set(*total);
         }
-        let _ = index.cached_recovery_bytes.set(0);
-        return ReadPass::Done(0);
+        return pass;
     }
     with_blobs.sort_by(|l, r| l.2.created_at.partial_cmp(&r.2.created_at).unwrap_or(std::cmp::Ordering::Equal).then_with(|| l.0.cmp(&r.0)));
     let mut seen: HashMap<String, u64> = HashMap::new();
@@ -715,22 +684,15 @@ fn try_read_session_recovery_blob_bytes(ctx: &Ctx, force_rescan: bool) -> ReadPa
             accumulate_recovery_blobs(&mut seen, &tr);
         }
     }
-    let handle_ok = FileIdentity::from_file(&path, &file).as_ref() == Some(&identity);
-    let path_ok = identity_of_path(&path).as_ref() == Some(&identity);
-    if handle_ok && path_ok {
-        if ok {
-            let total = seen.values().copied().fold(0u64, u64::saturating_add);
-            let _ = index.cached_recovery_bytes.set(total);
-            return ReadPass::Done(total);
+    let total = ok.then(|| seen.values().copied().fold(0u64, u64::saturating_add));
+    if let Some(total) = total {
+        let pass = settle_read(ctx, &path, &identity, &file, from_cache, Some(total), || 0);
+        if let ReadPass::Done(total) = &pass {
+            let _ = index.cached_recovery_bytes.set(*total);
         }
-        if from_cache {
-            ctx.cache().forget(&ctx.id);
-            return ReadPass::Raced;
-        }
-        return ReadPass::Done(0);
+        return pass;
     }
-    ctx.cache().forget(&ctx.id);
-    ReadPass::Raced
+    settle_read(ctx, &path, &identity, &file, from_cache, None, || 0)
 }
 
 fn latest_checkpoint_id_from_metas<'a>(iter: impl Iterator<Item = (&'a str, f64)>) -> Option<String> {
@@ -812,9 +774,9 @@ fn is_no_edit_record(record: &Obj, session_id: &str) -> bool {
     }
 }
 
-fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usize) -> usize {
+fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usize, budget: usize) -> usize {
     let mut total = (state_live + record_bytes(record)).saturating_sub(prior_bytes);
-    if total <= MAX_CHANGE_BYTES_PER_SESSION {
+    if total <= budget {
         return total;
     }
     let mut targets: Vec<(&'static str, usize, usize)> = Vec::new();
@@ -834,7 +796,7 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
     targets.sort_by_key(|t| std::cmp::Reverse(t.2));
     let mut stripped = false;
     for (list, i, w) in targets {
-        if total <= MAX_CHANGE_BYTES_PER_SESSION {
+        if total <= budget {
             break;
         }
         total = total.saturating_sub(w);
@@ -852,15 +814,15 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
 /// dropped first so view-only data never costs an earlier turn its undo record; then view-only
 /// older turns and finally oldest undoable turns are evicted; a turn that alone exceeds the budget
 /// drops its largest replay patches instead of the whole record.
-fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize) -> (Obj, Vec<(String, usize)>) {
+fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize, budget: usize) -> (Obj, Vec<(String, usize)>) {
     let keep = obj_str(&record, "checkpointId").to_owned();
-    let mut total = drop_view_only_patches(&mut record, state.live, prior_bytes);
+    let mut total = drop_view_only_patches(&mut record, state.live, prior_bytes, budget);
     let mut evict = Vec::new();
-    if total > MAX_CHANGE_BYTES_PER_SESSION {
+    if total > budget {
         // Evict view-only older turns before any turn that still holds a replayable undo record.
         for only_view_turns in [true, false] {
             for (id, entry) in &state.records {
-                if total <= MAX_CHANGE_BYTES_PER_SESSION {
+                if total <= budget {
                     break;
                 }
                 if *id == keep || evict.iter().any(|(gone, _)| gone == id) {
@@ -874,7 +836,7 @@ fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize)
             }
         }
     }
-    if total <= MAX_CHANGE_BYTES_PER_SESSION {
+    if total <= budget {
         return (record, evict);
     }
     // Replay patches and display patches share one budget, measured in UTF-8 bytes.
@@ -893,7 +855,7 @@ fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize)
     }
     targets.sort_by_key(|t| std::cmp::Reverse(t.2));
     for (list, i, w) in targets {
-        if total <= MAX_CHANGE_BYTES_PER_SESSION {
+        if total <= budget {
             break;
         }
         total = total.saturating_sub(w);
@@ -1278,7 +1240,7 @@ fn upsert_sync(fs: &dyn BlockingFs, ctx: &Ctx, checkpoint_id: &str, next: &Obj, 
     record.insert("createdAt".into(), mixdog_js::json_number(if created != 0.0 { created } else { now }));
     record.insert("updatedAt".into(), mixdog_js::json_number(now));
     let prior_bytes = prior_meta.map_or(0, |e| e.bytes);
-    let (record, evict) = bound_change_record(&state, record, prior_bytes);
+    let (record, evict) = bound_change_record(&state, record, prior_bytes, ctx.change_budget());
     let evicted_records: Vec<Record> = if evict.is_empty() {
         Vec::new()
     } else if let Some(path) = existing_path
@@ -1721,6 +1683,12 @@ impl Store {
     #[cfg(test)]
     pub(in crate::turn_review) fn set_scan_race_hooks(&self, hooks: ScanRaceHooks) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).race_hooks = hooks;
+    }
+
+    /// Bounds each session's change records by `bytes` in place of [`MAX_CHANGE_BYTES_PER_SESSION`].
+    #[cfg(test)]
+    pub(in crate::turn_review) fn set_change_budget(&self, bytes: usize) {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).change_budget = Some(bytes);
     }
 
     /// Reference full-parse of a changes file (matching HEAD's `parse_changes` plus `evictedNoEdits`

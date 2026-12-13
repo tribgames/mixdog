@@ -137,7 +137,7 @@ fn clear_offloaded(lane: &InLane<MaintenanceIo>, dir: &Path) {
 }
 
 /// `purgeSessionTranscripts`: `<id>.jsonl` and its rotated `.1` under each known cwd's project.
-fn remove_transcripts(_lane: &InLane<MaintenanceIo>, paths: &[PathBuf]) {
+fn remove_transcripts(paths: &[PathBuf]) {
     for path in paths {
         let mut rotated = path.clone().into_os_string();
         rotated.push(".1");
@@ -214,10 +214,8 @@ impl FileHooks {
                 return done();
             }
             let projects = mixdog_home.join("projects");
-            let mut cwd_paths: Vec<PathBuf> = Vec::new();
-            for cwd in cwds.iter().filter(|cwd| !cwd.is_empty()) {
-                cwd_paths.push(projects.join(project_slug(cwd)).join(format!("{id}.jsonl")));
-            }
+            let cwd_paths: Vec<PathBuf> =
+                cwds.iter().filter(|cwd| !cwd.is_empty()).map(|cwd| projects.join(project_slug(cwd)).join(format!("{id}.jsonl"))).collect();
             let (writers, offsets, id) = (writers.clone(), ingest_offsets.clone(), id.to_owned());
             Box::pin(async move {
                 // The writers' own paths first, then the known cwds' (`knownPaths` and `cwds`): the
@@ -234,7 +232,7 @@ impl FileHooks {
                 let offsets = offsets.filter(|_| !paths.is_empty());
                 on_lane(lane, {
                     let paths = paths.clone();
-                    move |lane| remove_transcripts(lane, &paths)
+                    move |_| remove_transcripts(&paths)
                 })
                 .await;
                 // Not awaited: the position blob is a best-effort request to the memory service.

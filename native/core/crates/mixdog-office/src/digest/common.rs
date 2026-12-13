@@ -3,7 +3,6 @@
 //! that keeps the other keys in place (`delete`).
 
 use mixdog_js::{js_object_keys, json_number, json_stringify, math, to_number_of, utf16_len};
-use mixdog_office_base::values::truthy;
 use serde_json::{Map, Value};
 
 pub type Object = Map<String, Value>;
@@ -21,10 +20,7 @@ pub fn remove(map: &mut Object, key: &str) {
     map.shift_remove(key);
 }
 
-/// `Boolean(value)` of a value that may be absent.
-pub fn is_truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(truthy)
-}
+pub use mixdog_js::truthy_opt as is_truthy;
 
 /// `value === text`.
 pub fn is_str(value: Option<&Value>, text: &str) -> bool {

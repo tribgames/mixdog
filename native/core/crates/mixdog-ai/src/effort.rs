@@ -221,17 +221,6 @@ impl EffortAuto {
         Self::from_legacy(None, legacy_switch_on)
     }
 
-    /// Read `effortAuto` on an already-converted route without consulting legacy `autoEffort`
-    /// or the legacy switch; fails closed to `Manual` if absent.
-    pub fn read_converted(map: &serde_json::Map<String, Value>) -> Self {
-        Self::read_explicit(map).unwrap_or(Self::Manual)
-    }
-
-    /// Read `effortAuto` on an already-converted JSON value; fails closed to `Manual` if absent.
-    pub fn read_converted_value(value: &Value) -> Self {
-        Self::read_explicit_value(value).unwrap_or(Self::Manual)
-    }
-
     /// Write `"effortAuto": true|false` and strip legacy `"autoEffort"`.
     pub fn write_to(self, map: &mut serde_json::Map<String, Value>) {
         map.shift_remove(Self::LEGACY_KEY);
@@ -306,14 +295,6 @@ impl EffortAuto {
             return Some(Self::from_legacy(Some(legacy), legacy_switch_on));
         }
         Self::implied_auto_only(map.get("effort"))
-    }
-
-    /// Resolve from a `ModelSelection`'s explicit `effort_auto` or legacy `auto_effort`.
-    pub fn from_selection(effort_auto: Option<bool>, legacy_auto_effort: Option<bool>, legacy_switch_on: bool) -> Option<Self> {
-        if let Some(flag) = effort_auto {
-            return Some(Self::from_bool(flag));
-        }
-        legacy_auto_effort.map(|legacy| Self::from_legacy(Some(&Value::Bool(legacy)), legacy_switch_on))
     }
 }
 
@@ -715,13 +696,10 @@ pub fn resolve_route_effort(input: &EffortResolveInput<'_>) -> Option<String> {
     if let Some(route_effort) = clean_opt(input.route_effort) {
         return coerce_or_keep(route_effort);
     }
-    let param_thinking_level =
-        input.model_parameters.and_then(|params| params.get("thinkingLevel")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty());
-    if let Some(level) = param_thinking_level {
+    if let Some(level) = clean_opt(input.model_parameters.and_then(|params| params.get("thinkingLevel")).and_then(Value::as_str)) {
         return coerce_or_keep(level);
     }
-    let saved_tier = clean_opt(input.saved_tier)
-        .or_else(|| input.model_meta.and_then(|meta| meta.get("savedTier")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty()));
+    let saved_tier = clean_opt(input.saved_tier).or_else(|| clean_opt(input.model_meta.and_then(|meta| meta.get("savedTier")).and_then(Value::as_str)));
     if let Some(tier) = saved_tier {
         return coerce_or_keep(tier);
     }

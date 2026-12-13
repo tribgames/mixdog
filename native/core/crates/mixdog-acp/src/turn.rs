@@ -162,6 +162,60 @@ impl PromptSteerHandoff {
     }
 }
 
+/// Shared call-id allocator and monotonic synthetic counters across all segments of one logical ACP turn.
+#[derive(Clone, Default)]
+pub struct TurnCallIds {
+    inner: Arc<std::sync::Mutex<TurnCallIdState>>,
+}
+
+#[derive(Default)]
+struct TurnCallIdState {
+    issued: HashSet<String>,
+    handed: u64,
+    plans: u64,
+    pictures: u64,
+}
+
+impl TurnCallIds {
+    pub(crate) fn issue(&self, session: &AgentSession, agent_id: &str, turn: &str, epoch: u64) -> String {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = session.call_id_avoiding(agent_id, turn, epoch, |id| state.issued.contains(id));
+        state.issued.insert(id.clone());
+        id
+    }
+
+    pub(crate) fn issue_handed(&self, session: &AgentSession, turn: &str, epoch: u64) -> String {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.handed += 1;
+        let agent_id = format!("mixdog-{}", state.handed);
+        let id = session.call_id_avoiding(&agent_id, turn, epoch, |id| state.issued.contains(id));
+        state.issued.insert(id.clone());
+        id
+    }
+
+    pub(crate) fn issue_plan(&self, session: &AgentSession, turn: &str, epoch: u64) -> String {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.plans += 1;
+        let agent_id = format!("plan-{}", state.plans);
+        let id = session.call_id_avoiding(&agent_id, turn, epoch, |id| state.issued.contains(id));
+        state.issued.insert(id.clone());
+        id
+    }
+
+    pub(crate) fn next_picture(&self) -> u64 {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pictures += 1;
+        state.pictures
+    }
+
+    pub(crate) fn issue_update(&self, session: &AgentSession, earlier: &str, start: u64) -> String {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = session.claim_call_id_avoiding(|n| format!("{earlier}.update-{}", start.saturating_add(n - 1)), |id| state.issued.contains(id));
+        state.issued.insert(id.clone());
+        id
+    }
+}
+
 /// What a turn is told besides its prompt.
 pub struct TurnContext {
     pub turn: TurnId,
@@ -202,6 +256,8 @@ pub struct TurnContext {
     pub mid_turn_compaction: Option<MidTurnCompaction>,
     /// Shared logical-turn compaction guard across segments and outer continuation rounds.
     pub compaction_guard: mixdog_agent::limits::CompactionGuard,
+    /// Shared call-id allocator across segments and rollovers of one logical turn.
+    pub call_ids: TurnCallIds,
     /// Slot for an outer turn loop that may continue after this round (steers, completion reminder, Stop hook):
     /// a normal completion hands its trailing assistant commit here instead of committing before the outer loop decides.
     pub defer_final: Option<Arc<std::sync::Mutex<Option<ItemCommit>>>>,
@@ -226,14 +282,7 @@ pub struct Pictures {
 /// The largest picture file of the agent's that is kept: the attachment intake's encoded image limit.
 pub const PICTURE_MAX_BYTES: u64 = 48 * 1024 * 1024;
 
-fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
+use mixdog_js::hex_digit as hex_val;
 
 pub(crate) fn local_file_path(raw: &str) -> String {
     let Some(rest) = raw.strip_prefix("file://").or_else(|| raw.strip_prefix("FILE://")) else {
@@ -421,6 +470,9 @@ async fn until(due: Option<tokio::time::Instant>) {
 /// goes on from the turn is told it may have taken effect.
 const INTERRUPTED_CALL: &str =
     "Interrupted: the agent's turn failed before this call ended, so whether it took effect is unknown. Check its effect before running it again.";
+
+/// What a call of a Mixdog tool is refused with once the turn rolls over to a fresh session.
+const COMPACTED: &str = "Context compacted; continuing in a fresh session.";
 
 /// A call of a Mixdog tool the agent made, as far as it got.
 type Running = std::pin::Pin<Box<dyn std::future::Future<Output = Handed> + Send>>;
@@ -762,7 +814,6 @@ struct Reply<'a> {
     /// The step the spinner was last told of.
     marked: Option<CallMark>,
     model_time: ModelTime,
-    plans: u64,
     /// Calls of Mixdog tools the agent made through the session's server.
     handed: u64,
     /// How many of those run now, and their tasks.
@@ -776,8 +827,6 @@ struct Reply<'a> {
     stop: CancellationToken,
     /// Lets the calls of Mixdog tools still running go on as background tasks: the turn ends without them.
     release: CancellationToken,
-    /// Pictures the agent's messages showed.
-    pictures: u64,
     /// The cards of the pictures the turn showed.
     shown: HashSet<String>,
     /// The agent's ids of its own reports of those calls: Mixdog shows each as its tool's call, once.
@@ -844,7 +893,7 @@ pub fn chosen_option(resolution: &ApprovalResolution, options: &[(String, String
 }
 
 /// The agent's option that refuses a call: for this one call where it offers that, else the only refusal it offers.
-fn rejection(options: &[(String, String)]) -> Option<String> {
+pub(crate) fn rejection(options: &[(String, String)]) -> Option<String> {
     let of = |kind: &str| options.iter().find(|(_, k)| k == kind).map(|(id, _)| id.clone());
     of("reject_once").or_else(|| of("reject_always"))
 }
@@ -860,7 +909,7 @@ fn options_of(params: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn outcome(option: Option<String>) -> Value {
+pub(crate) fn outcome(option: Option<String>) -> Value {
     match option {
         Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
@@ -875,7 +924,7 @@ fn answer_tokens(answer: &Value, chars_per_token: Option<f64>) -> u64 {
 }
 
 /// The cost reported by a `usage_update` when given in USD.
-fn cost_of(update: &Value) -> Option<UsdTicks> {
+pub(crate) fn cost_of(update: &Value) -> Option<UsdTicks> {
     let cost = update.get("cost")?.as_object()?;
     if let Some(currency) = cost.get("currency").and_then(Value::as_str)
         && !currency.eq_ignore_ascii_case("usd")
@@ -1298,7 +1347,7 @@ impl Reply<'_> {
         self.end_reasoning().await?;
         let surface = self.surface.clone();
         self.end_text(surface.as_ref()).await?;
-        let id = self.session.call_id(agent_id, self.context.turn.as_str(), self.epoch);
+        let id = self.context.call_ids.issue(self.session, agent_id, self.context.turn.as_str(), self.epoch);
         self.late += 1;
         let (name, arguments) = earlier.tool.late_card(self.cards(), &earlier.id);
         let opened_as_media = name == "media";
@@ -1309,22 +1358,8 @@ impl Reply<'_> {
             earlier.tool.drop_pictures();
         }
         self.commit_assistant(surface.as_ref(), new_item_id(), "", vec![(id.clone(), name, arguments)]).await?;
-        let mut extra = Vec::new();
-        let result_text = if embed && !pictures.is_empty() {
-            let (prompt, aspect) = prompt_aspect;
-            let mut iter = pictures.into_iter().enumerate();
-            let first_kept = match iter.next() {
-                Some((n, pic)) => self.keep_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await,
-                None => None,
-            };
-            extra.extend(iter.map(|(n, pic)| (n, pic, prompt.clone(), aspect.clone())));
-            match first_kept {
-                Some(kept) => rows::picture_result(&kept, &prompt, (&self.session.preset.provider, &self.context.model)),
-                None => earlier.tool.result_text(),
-            }
-        } else {
-            earlier.tool.result_text()
-        };
+        let (prompt, aspect) = prompt_aspect;
+        let (result_text, rest) = self.picture_result_or(agent_id, pictures, &prompt, aspect.as_deref(), earlier.tool.result_text()).await;
         let diff = earlier.tool.diff(&self.differ);
         let is_edit = earlier.tool.status != "failed"
             && !mixdog_agent::limits::is_dry_run_args(&earlier.tool.input)
@@ -1333,9 +1368,7 @@ impl Reply<'_> {
             self.context.compaction_guard.record_progress();
         }
         self.commit_result(rows::tool_result(new_item_id(), &id, result_text, earlier.tool.status == "failed", diff)).await?;
-        for (n, pic, prompt, aspect) in extra {
-            let _ = self.show_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await?;
-        }
+        self.show_late_pictures(agent_id, rest, &prompt, aspect.as_deref()).await?;
         if !embed {
             self.show_pictures_of(agent_id, &earlier.tool).await?;
         }
@@ -1397,7 +1430,7 @@ impl Reply<'_> {
             let mut tool = AgentTool { id: agent_id.clone(), ..AgentTool::default() };
             tool.merge(update);
             let (item, text) = self.text_before_call().await?;
-            let id = self.session.call_id(&agent_id, self.context.turn.as_str(), self.epoch);
+            let id = self.context.call_ids.issue(self.session, &agent_id, self.context.turn.as_str(), self.epoch);
             let (name, arguments) = tool.card(self.cards());
             let opened_as_media = name == "media";
             self.context.mark(|progress, now| progress.tool_call(Some(&name), now));
@@ -1436,7 +1469,7 @@ impl Reply<'_> {
         let surface = self.surface.clone();
         self.end_text(surface.as_ref()).await?;
         let cards = self.cards().to_owned();
-        let (earlier, tool, name, arguments, embed, pictures, prompt_aspect, diff, newly_credited_diff) = {
+        let (earlier, tool, name, arguments, pictures, prompt_aspect, diff, newly_credited_diff) = {
             let Some(call) = self.calls.get_mut(agent_id) else { return Ok(()) };
             let (name, arguments) = call.tool.late_card(&cards, &call.id);
             let embed = name == "media" && call.tool.status != "failed";
@@ -1453,35 +1486,50 @@ impl Reply<'_> {
             if newly_credited_diff {
                 call.edit_credited = true;
             }
-            (call.id.clone(), call.tool.clone(), name, arguments, embed, pictures, prompt_aspect, diff, newly_credited_diff)
+            (call.id.clone(), call.tool.clone(), name, arguments, pictures, prompt_aspect, diff, newly_credited_diff)
         };
         if newly_credited_diff {
             self.context.compaction_guard.record_progress();
         }
         self.late += 1;
-        let id = format!("{earlier}.update-{}", self.late);
+        let id = self.context.call_ids.issue_update(self.session, &earlier, self.late);
         self.commit_assistant(surface.as_ref(), new_item_id(), "", vec![(id.clone(), name, arguments)]).await?;
-        let mut extra = Vec::new();
-        let result_text = if embed && !pictures.is_empty() {
-            let (prompt, aspect) = prompt_aspect;
-            let mut iter = pictures.into_iter().enumerate();
-            let first_kept = match iter.next() {
-                Some((n, pic)) => self.keep_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await,
-                None => None,
-            };
-            extra.extend(iter.map(|(n, pic)| (n, pic, prompt.clone(), aspect.clone())));
-            match first_kept {
-                Some(kept) => rows::picture_result(&kept, &prompt, (&self.session.preset.provider, &self.context.model)),
-                None => tool.result_text(),
-            }
-        } else {
-            tool.result_text()
-        };
+        let (prompt, aspect) = prompt_aspect;
+        let (result_text, rest) = self.picture_result_or(agent_id, pictures, &prompt, aspect.as_deref(), tool.result_text()).await;
         self.commit_result(rows::tool_result(new_item_id(), &id, result_text, tool.status == "failed", diff)).await?;
-        for (n, pic, prompt, aspect) in extra {
-            let _ = self.show_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await?;
-        }
+        self.show_late_pictures(agent_id, rest, &prompt, aspect.as_deref()).await?;
         self.show_pictures(agent_id).await
+    }
+
+    /// The result a `media` card of the agent's call `agent_id` shows: the first of its `pictures` kept, the rest
+    /// returned to be shown after it as cards of their own; `fallback` where it has none or none is kept.
+    async fn picture_result_or(
+        &mut self,
+        agent_id: &str,
+        pictures: Vec<Picture>,
+        prompt: &str,
+        aspect: Option<&str>,
+        fallback: String,
+    ) -> (String, Vec<(usize, Picture)>) {
+        let mut iter = pictures.into_iter().enumerate();
+        let first_kept = match iter.next() {
+            Some((n, pic)) => self.keep_picture(pic, prompt, aspect, &format!("{agent_id}-picture-{}", n + 1)).await,
+            None => None,
+        };
+        let rest = iter.collect();
+        let text = match first_kept {
+            Some(kept) => rows::picture_result(&kept, prompt, (&self.session.preset.provider, &self.context.model)),
+            None => fallback,
+        };
+        (text, rest)
+    }
+
+    /// Shows each of `rest`, the pictures of the call `agent_id` after the one its `media` card holds, as a card of its own.
+    async fn show_late_pictures(&mut self, agent_id: &str, rest: Vec<(usize, Picture)>, prompt: &str, aspect: Option<&str>) -> Result<(), RunError> {
+        for (n, pic) in rest {
+            let _ = self.show_picture(pic, prompt, aspect, &format!("{agent_id}-picture-{}", n + 1)).await?;
+        }
+        Ok(())
     }
 
     /// Keeps the pictures the result of the call `agent_id` shows, each shown as a picture's card; their bytes leave the
@@ -1526,7 +1574,7 @@ impl Reply<'_> {
         self.end_reasoning().await?;
         let surface = self.surface.clone();
         self.end_text(surface.as_ref()).await?;
-        let id = self.session.call_id(card, self.context.turn.as_str(), self.epoch);
+        let id = self.context.call_ids.issue(self.session, card, self.context.turn.as_str(), self.epoch);
         let (lane, model) = (self.session.preset.provider.clone(), self.context.model.clone());
         let (name, arguments, result) = rows::picture_card(&kept, prompt, aspect, (&lane, &model));
         self.commit_assistant(surface.as_ref(), new_item_id(), "", vec![(id.clone(), name, arguments)]).await?;
@@ -1601,7 +1649,7 @@ impl Reply<'_> {
     async fn open_handed(&mut self, name: &str, arguments: &Value) -> Result<String, RunError> {
         let (item, text) = self.text_before_call().await?;
         self.handed += 1;
-        let id = self.session.call_id(&format!("mixdog-{}", self.handed), self.context.turn.as_str(), self.epoch);
+        let id = self.context.call_ids.issue_handed(self.session, self.context.turn.as_str(), self.epoch);
         self.context.mark(|progress, now| progress.tool_call(Some(name), now));
         let surface = self.surface.clone();
         self.commit_assistant(surface.as_ref(), item, &text, vec![(id.clone(), name.to_owned(), arguments.clone())]).await?;
@@ -1823,9 +1871,7 @@ impl Reply<'_> {
             // shrinking it against zero remaining headroom.
             self.next_request_due(0);
             if matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
-                let content = answer.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-                let is_error = answer.get("isError").and_then(Value::as_bool).unwrap_or(false);
-                self.withheld_tool_results.push(WithheldToolResult { tool_name: reply.ask.name.clone(), is_error, content });
+                self.withhold(&reply.ask.name, &answer);
                 return Ok(Some(reply.ask));
             }
         }
@@ -1834,9 +1880,7 @@ impl Reply<'_> {
         let handing = self.answer_tokens(&answer);
         self.next_request_due(handing);
         if self.is_quiet() && matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
-            let content = answer.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-            let is_error = answer.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            self.withheld_tool_results.push(WithheldToolResult { tool_name: reply.ask.name.clone(), is_error, content });
+            self.withhold(&reply.ask.name, &answer);
             return Ok(Some(reply.ask));
         }
         let inline_chars = self.answer_batch_inline_chars(budget_name, &answer);
@@ -1848,6 +1892,13 @@ impl Reply<'_> {
         }
         self.settle_observing_if_quiet();
         Ok(None)
+    }
+
+    /// Keeps `answer`, the result of a call of the Mixdog tool `tool_name`, from the agent for the rollover's continuation.
+    fn withhold(&mut self, tool_name: &str, answer: &Value) {
+        let content = answer.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+        let is_error = answer.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        self.withheld_tool_results.push(WithheldToolResult { tool_name: tool_name.to_owned(), is_error, content });
     }
 
     fn pending_appended(&self) -> u64 {
@@ -1926,6 +1977,12 @@ impl Reply<'_> {
         }
     }
 
+    /// Sends the rollover's `session/cancel` at a quiet point: what the agent sends from here answers the cancel.
+    fn cancel_for_rollover(&mut self, due: crate::runs::Due, effective_window: u64) {
+        self.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
+        self.session.tell("session/cancel", json!({ "sessionId": self.session.session_id }));
+    }
+
     fn has_open_agent_calls(&self) -> bool {
         self.calls.values().any(|call| !call.closed) || self.session.has_open_background_calls()
     }
@@ -1980,7 +2037,7 @@ impl Reply<'_> {
 
     /// Commits the call's tool row: its own result, or `instead` for a call the turn ends before the agent did.
     async fn close_call(&mut self, surface: &dyn TurnSurface, agent_id: &str, instead: Option<(&str, bool)>) -> Result<(), RunError> {
-        let (call_id, embed_media, failed, pictures, prompt_aspect, fallback_text, diff, is_edit) = {
+        let (call_id, failed, pictures, prompt_aspect, fallback_text, diff, is_edit) = {
             let Some(call) = self.calls.get_mut(agent_id) else { return Ok(()) };
             call.closed = true;
             // Embed `picture_result` directly on this call only when its assistant card was opened as `media`;
@@ -2003,41 +2060,24 @@ impl Reply<'_> {
             if is_edit {
                 call.edit_credited = true;
             }
-            (call.id.clone(), embed_media, failed, pictures, prompt_aspect, text, diff, is_edit)
+            (call.id.clone(), failed, pictures, prompt_aspect, text, diff, is_edit)
         };
         if is_edit {
             self.context.compaction_guard.record_progress();
         }
-        if embed_media && !pictures.is_empty() {
-            let (prompt, aspect) = prompt_aspect;
-            let mut iter = pictures.into_iter().enumerate();
-            let first_kept = match iter.next() {
-                Some((n, pic)) => self.keep_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await,
-                None => None,
-            };
-            let result = match first_kept {
-                Some(kept) => rows::picture_result(&kept, &prompt, (&self.session.preset.provider, &self.context.model)),
-                None => fallback_text,
-            };
-            let row = rows::tool_result(new_item_id(), &call_id, result, failed, diff.clone());
-            self.result_told(diff);
-            surface.commit(row).await?;
-            for (n, pic) in iter {
-                let _ = self.show_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await?;
-            }
-            return Ok(());
-        }
-        let row = rows::tool_result(new_item_id(), &call_id, fallback_text, failed, diff.clone());
+        let (prompt, aspect) = prompt_aspect;
+        let (result, rest) = self.picture_result_or(agent_id, pictures, &prompt, aspect.as_deref(), fallback_text).await;
+        let row = rows::tool_result(new_item_id(), &call_id, result, failed, diff.clone());
         self.result_told(diff);
-        surface.commit(row).await
+        surface.commit(row).await?;
+        self.show_late_pictures(agent_id, rest, &prompt, aspect.as_deref()).await
     }
 
     async fn plan(&mut self, update: &Value) -> Result<(), RunError> {
         self.end_reasoning().await?;
         let surface = self.surface.clone();
         self.end_text(surface.as_ref()).await?;
-        self.plans += 1;
-        let id = self.session.call_id(&format!("plan-{}", self.plans), self.context.turn.as_str(), self.epoch);
+        let id = self.context.call_ids.issue_plan(self.session, self.context.turn.as_str(), self.epoch);
         let (raw_arguments, _) = rows::plan(update);
         let (arguments, text, is_empty) = sanitize_plan(raw_arguments);
         let name = crate::mcp::STEP_LIST_TOOL;
@@ -2108,8 +2148,7 @@ impl Reply<'_> {
     async fn content_chunk(&mut self, content: Option<&Value>) -> Result<(), RunError> {
         let Some(content) = content.filter(|content| content.get("type").and_then(Value::as_str) != Some("text")) else { return Ok(()) };
         if let Some(picture) = rows::picture(content) {
-            self.pictures += 1;
-            let card = format!("picture-{}", self.pictures);
+            let card = format!("picture-{}", self.context.call_ids.next_picture());
             if self.show_picture(picture, "", None, &card).await? {
                 return Ok(());
             }
@@ -2746,7 +2785,6 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         text_attached_to_call: false,
         marked: None,
         model_time: ModelTime::starting(started_at_ms),
-        plans: 0,
         handed: 0,
         running: 0,
         planning: 0,
@@ -2754,7 +2792,6 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         launched,
         stop: stop.clone(),
         release: release.clone(),
-        pictures: 0,
         shown: HashSet::new(),
         reports: HashSet::new(),
         listed: None,
@@ -2929,10 +2966,9 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
             match Box::pin(reply.launch_ended(row)).await {
                 Ok(Some(ask)) => {
                     if let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact {
-                        reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                        session.tell("session/cancel", json!({ "sessionId": session.session_id }));
+                        reply.cancel_for_rollover(due, effective_window);
                     }
-                    ask.refuse("Context compacted; continuing in a fresh session.");
+                    ask.refuse(COMPACTED);
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -2948,8 +2984,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
             && send_now_cancelling.is_none()
             && let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact
         {
-            reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-            session.tell("session/cancel", json!({ "sessionId": session.session_id }));
+            reply.cancel_for_rollover(due, effective_window);
         }
         if backlog && queued.is_empty() {
             backlog = false;
@@ -3134,10 +3169,9 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                             match Box::pin(reply.launch_ended(row)).await {
                                 Ok(Some(ask)) => {
                                     if let Some(MidTurnCompact::Trigger { due, effective_window }) = reply.mid_turn_compact {
-                                        reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                                        session.tell("session/cancel", json!({ "sessionId": session.session_id }));
+                                        reply.cancel_for_rollover(due, effective_window);
                                     }
-                                    ask.refuse("Context compacted; continuing in a fresh session.");
+                                    ask.refuse(COMPACTED);
                                 }
                                 Ok(None) => {}
                                 Err(err) => break Ended::Surface(err),
@@ -3237,7 +3271,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                     match reply.mid_turn_compact {
                         Some(MidTurnCompact::Cancelling { .. } | MidTurnCompact::Withdrawn) => {
                             reply.note_call_started_without_card();
-                            ask.refuse("Context compacted; continuing in a fresh session.");
+                            ask.refuse(COMPACTED);
                             Ok(())
                         }
                         Some(
@@ -3246,9 +3280,8 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                             | MidTurnCompact::Observing { due, effective_window, settled: true },
                         ) if reply.is_quiet() => {
                             reply.note_call_started_without_card();
-                            reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
-                            session.tell("session/cancel", json!({ "sessionId": session.session_id }));
-                            ask.refuse("Context compacted; continuing in a fresh session.");
+                            reply.cancel_for_rollover(due, effective_window);
+                            ask.refuse(COMPACTED);
                             Ok(())
                         }
                         _ => {
@@ -3284,8 +3317,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
     // The agent's time ends as its answer to the prompt arrives, or the turn stops: what the turn settles after it is not
     // the agent's.
     let answered_at = (context.now_ms)();
-    let refuse_reason =
-        if matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..)) { "Context compacted; continuing in a fresh session." } else { "Cancelled" };
+    let refuse_reason = if matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..)) { COMPACTED } else { "Cancelled" };
     let left_behind = matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. } | MidTurnCompact::Withdrawn))
         && !matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..));
     if left_behind && let Some(compaction) = &context.mid_turn_compaction {
@@ -3329,6 +3361,23 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
     end
 }
 
+/// Reports the turn's usage on `on`: what the agent's `answer` and the reading the turn told say, over the turn's timing
+/// from `started_at_ms`, the agent's time ending `answered_at`.
+async fn report_usage(
+    on: &dyn TurnSurface,
+    reply: &Reply<'_>,
+    context: &TurnContext,
+    answer: &Value,
+    reported: Option<ContextUse>,
+    (started_at_ms, answered_at): (i64, i64),
+    tool_calls: u64,
+) {
+    let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
+    if let Some(usage) = usage_of(answer, reported, reply.cost, context, timing, tool_calls) {
+        let _ = on.usage(usage).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments, reason = "turn teardown extracted from run_inner to keep its poll frame small")]
 async fn finish_turn(
     reply: &mut Reply<'_>,
@@ -3354,10 +3403,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let saved = reply.close(surface.as_ref(), (INTERRUPTED_CALL, true), TextClose::Plain).await.is_ok();
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, context, timing, tool_calls) {
-                let _ = surface.usage(usage).await;
-            }
+            report_usage(surface.as_ref(), reply, context, &Value::Null, reported, (started_at_ms, answered_at), tool_calls).await;
             let detail = error.data_text();
             // The handoff is written from the stored rows: one that could not be stored is not rolled over.
             if saved && !reply.replying && is_context_overflow_error(&error.message, Some(&error.data), detail.as_deref()) {
@@ -3421,10 +3467,7 @@ async fn finish_turn(
             };
             session.detach(stream, background).await;
             let answer = answer.unwrap_or(Value::Null);
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&answer, reported, reply.cost, context, timing, tool_calls) {
-                let _ = surface.usage(usage).await;
-            }
+            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
             // A reply, or a notice, that is the agent's word that the account may not use it is no answer to the
             // prompt: the turn is refused, in the agent's own words. A notice of another failure fails the turn.
             match (notice, close_err) {
@@ -3460,10 +3503,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let close_err = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::FinalOrDefer).await.err();
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&answer, reported, reply.cost, context, timing, tool_calls) {
-                let _ = surface.usage(usage).await;
-            }
+            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
             match close_err {
                 Some(RunError::Cancelled) => TurnEnd::Interrupted,
                 Some(err) => crate::runs::save_failed_end("The turn's reply", &err),
@@ -3480,10 +3520,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let close_err = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await.err();
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&answer, reported, reply.cost, context, timing, tool_calls) {
-                let _ = surface.usage(usage).await;
-            }
+            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
             // The handoff is written from the stored rows: one that could not be stored is not rolled over, and the
             // session cancelled for it is left behind.
             if close_err.is_some()
@@ -3502,10 +3539,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let _ = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&answer, reported, reply.cost, context, timing, tool_calls) {
-                let _ = surface.usage(usage).await;
-            }
+            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
             TurnEnd::CompactionWithdrawn { tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) }
         }
         Ended::Gone => {
@@ -3530,15 +3564,13 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&answer, reported, reply.cost, context, timing, tool_calls) {
-                let _ = closing.usage(usage).await;
-            }
+            report_usage(closing.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
             TurnEnd::Interrupted
         }
-        // The user stopped the turn: the agent is told to stop, and what the turn showed is closed on a surface whose
-        // waits outlive the turn's token.
-        Ended::Stopped => {
+        // The user stopped the turn, or the surface failed mid-stream: the agent is told to stop, and what the turn showed
+        // is closed on a surface whose waits outlive the turn's token. A stopped or cancelled turn stays Interrupted,
+        // while a storage or session failure surfaces `acp-save-failed` instead of ending silently as Interrupted.
+        ended @ (Ended::Stopped | Ended::Surface(_)) => {
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
@@ -3546,29 +3578,10 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, context, timing, tool_calls) {
-                let _ = closing.usage(usage).await;
-            }
-            TurnEnd::Interrupted
-        }
-        // The surface failed mid-stream: cancelled turns stay Interrupted, while storage/session failures surface
-        // `acp-save-failed` instead of ending silently as Interrupted.
-        Ended::Surface(err) => {
-            session.cancel(prompt);
-            let closing = surface.closing();
-            reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
-            reply.surface = closing.clone();
-            let _ = reply.show_held().await;
-            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
-            session.detach(stream, Vec::new()).await;
-            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-            if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, context, timing, tool_calls) {
-                let _ = closing.usage(usage).await;
-            }
-            match err {
-                RunError::Cancelled => TurnEnd::Interrupted,
-                err => crate::runs::save_failed_end("The turn's reply", &err),
+            report_usage(closing.as_ref(), reply, context, &Value::Null, reported, (started_at_ms, answered_at), tool_calls).await;
+            match ended {
+                Ended::Surface(err) if !matches!(err, RunError::Cancelled) => crate::runs::save_failed_end("The turn's reply", &err),
+                _ => TurnEnd::Interrupted,
             }
         }
     }
@@ -3723,7 +3736,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -3731,7 +3743,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -4028,6 +4039,7 @@ mod tests {
             output_produced: None,
             mid_turn_compaction: None,
             compaction_guard: mixdog_agent::limits::CompactionGuard::default(),
+            call_ids: TurnCallIds::default(),
             defer_final: None,
             defer_cut_short_notice: false,
             tail_reminder: None,
@@ -5243,7 +5255,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -5251,7 +5262,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -5322,7 +5332,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -5330,7 +5339,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -5404,7 +5412,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -5412,7 +5419,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -5684,7 +5690,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -5692,7 +5697,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -5817,7 +5821,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -5825,7 +5828,6 @@ mod tests {
             launched: launched.clone(),
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -6055,7 +6057,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -6063,7 +6064,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -6141,7 +6141,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -6149,7 +6148,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -6277,7 +6275,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -6285,7 +6282,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -6309,8 +6305,6 @@ mod tests {
             turn_end: CancellationToken::new(),
         };
 
-        // `fit_answer` no longer applies a runtime context-headroom cut, so `read` stays inline even when reported
-        // usage is near the compaction ceiling.
         let read_24k = "token ".repeat(4_000);
         let mut oversized = crate::mcp::result_text(read_24k.clone(), false);
         assert!(reply.answer_tokens(&oversized) > 2_000);
@@ -6401,7 +6395,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -6409,7 +6402,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -6644,7 +6636,6 @@ mod tests {
                         text_attached_to_call: false,
                         marked: None,
                         model_time: ModelTime::starting(0),
-                        plans: 0,
                         handed: 0,
                         running: 1,
                         planning: 0,
@@ -6652,7 +6643,6 @@ mod tests {
                         launched,
                         stop: CancellationToken::new(),
                         release: CancellationToken::new(),
-                        pictures: 0,
                         shown: HashSet::new(),
                         reports: HashSet::new(),
                         listed: None,
@@ -7673,7 +7663,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 0,
             planning: 0,
@@ -7681,7 +7670,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -7752,7 +7740,6 @@ mod tests {
             text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
-            plans: 0,
             handed: 0,
             running: 1,
             planning: 0,
@@ -7760,7 +7747,6 @@ mod tests {
             launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
-            pictures: 0,
             shown: HashSet::new(),
             reports: HashSet::new(),
             listed: None,
@@ -7939,5 +7925,189 @@ mod tests {
                 assert!(matches!(&end, TurnEnd::Interrupted), "expected Interrupted for Cancelled, got {end:?}");
             }
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct CommitCaptureSurface {
+        commits: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TurnSurface for CommitCaptureSurface {
+        async fn item_started(&self, _: ThreadItem) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn text_settled(&self, _: ItemId) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_delta(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn reasoning_completed(&self, _: ItemId, _: String) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn commit(&self, item: mixdog_core_session::session::ItemCommit) -> Result<(), RunError> {
+            self.commits.lock().unwrap().push(item.body);
+            Ok(())
+        }
+        async fn notice(&self, _: String, _: bool) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn usage(&self, _: TurnUsage) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn draft(&self, _: Value) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn save_header(&self, _: HeaderChange) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn approve(&self, _: ApprovalAsk) -> ApprovalResolution {
+            ApprovalResolution::Unavailable { at: 0 }
+        }
+        async fn stage(&self, _: &str) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn compact_event(&self, _: crate::surface::CompactEvent) -> Result<(), RunError> {
+            Ok(())
+        }
+        async fn call_mark(&self, _: CallMark) -> Result<(), RunError> {
+            Ok(())
+        }
+        fn call_epoch(&self) -> u64 {
+            0
+        }
+        fn closing(&self) -> Arc<dyn TurnSurface> {
+            Arc::new(self.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_call_ids_stay_unique_across_same_session_and_rollover_segments() {
+        let session_a = gated_session().await;
+        let session_b = gated_session().await;
+        let shared = TurnCallIds::default();
+        let surface = CommitCaptureSurface::default();
+
+        let segment_updates = |prompt_id: u64| {
+            vec![
+                agent_says(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Work", "status": "in_progress" }] })),
+                agent_says(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-1",
+                    "title": "Run",
+                    "kind": "execute",
+                    "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "ok" } }],
+                })),
+                prompt_ends(prompt_id, "end_turn"),
+            ]
+        };
+
+        // Segment 1 on session_a, Segment 2 on session_a (after finish_detach wiped Routing::issued),
+        // and Segment 3 on fresh session_b (simulating mid-turn rollover).
+        for (gated, prompt_id) in [(&session_a, 1), (&session_a, 2), (&session_b, 1)] {
+            let feeder = gated.reply_to_next_prompt(segment_updates(prompt_id));
+            let mut ctx = test_context(CancellationToken::new());
+            ctx.call_ids = shared.clone();
+            let end = run(&gated.session, Arc::new(surface.clone()), hi(), ctx).await;
+            feeder.await.expect("feeder");
+            assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+        }
+
+        let commits = surface.commits.lock().unwrap().clone();
+        let call_ids: Vec<String> =
+            commits.iter().filter_map(|body| body["toolCalls"].as_array()).flatten().filter_map(|call| call["id"].as_str().map(str::to_owned)).collect();
+        let result_ids: Vec<String> = commits.iter().filter_map(|body| body["toolCallId"].as_str().map(str::to_owned)).collect();
+
+        assert_eq!(call_ids.len(), 6, "expected 3 plans + 3 native calls across 3 segments: {call_ids:?}");
+        assert_eq!(result_ids.len(), 6, "expected 6 tool results across 3 segments: {result_ids:?}");
+        assert_eq!(call_ids.iter().collect::<HashSet<_>>().len(), call_ids.len(), "every assistant tool call id must be unique: {call_ids:?}");
+        assert_eq!(result_ids.iter().collect::<HashSet<_>>().len(), result_ids.len(), "every tool result id must be unique: {result_ids:?}");
+        assert_eq!(call_ids.iter().collect::<HashSet<_>>(), result_ids.iter().collect::<HashSet<_>>());
+
+        // Handed synthetic ids also advance monotonically across segments and rollovers.
+        let h1 = shared.issue_handed(&session_a.session, "t-1", 0);
+        let h2 = shared.issue_handed(&session_b.session, "t-1", 0);
+        assert_ne!(h1, h2, "handed call ids must not collide across rollover sessions");
+        assert_eq!(h1, "t-1.mixdog-1");
+        assert_eq!(h2, "t-1.mixdog-2");
+    }
+
+    #[tokio::test]
+    async fn result_updated_avoids_collision_with_earlier_segment_call_id() {
+        let gated = gated_session().await;
+        let shared = TurnCallIds::default();
+        let surface = CommitCaptureSurface::default();
+
+        // Segment 1 (epoch 0): native call `read.update-1` emits `t-1.read.update-1`.
+        let feeder1 = gated.reply_to_next_prompt(vec![
+            agent_says(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "read.update-1",
+                "title": "Read",
+                "kind": "read",
+                "status": "completed",
+                "content": [{ "type": "content", "content": { "type": "text", "text": "first" } }],
+            })),
+            prompt_ends(1, "end_turn"),
+        ]);
+        let mut ctx1 = test_context(CancellationToken::new());
+        ctx1.call_ids = shared.clone();
+        let end1 = run(&gated.session, Arc::new(surface.clone()), hi(), ctx1).await;
+        feeder1.await.expect("feeder1");
+        assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+
+        // Segment 2 (epoch 0, after finish_detach cleared Routing::issued): native call `read` completes and then
+        // receives a changed result (`result_updated`), which must not reuse `t-1.read.update-1`; a subsequent native
+        // call `read.update-2` must also avoid the claimed update id.
+        let feeder2 = gated.reply_to_next_prompt(vec![
+            agent_says(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "read",
+                "title": "Read",
+                "kind": "read",
+                "status": "completed",
+                "content": [{ "type": "content", "content": { "type": "text", "text": "v1" } }],
+            })),
+            agent_says(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "read",
+                "status": "completed",
+                "content": [{ "type": "content", "content": { "type": "text", "text": "v2" } }],
+            })),
+            agent_says(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "read.update-2",
+                "title": "Read",
+                "kind": "read",
+                "status": "completed",
+                "content": [{ "type": "content", "content": { "type": "text", "text": "third" } }],
+            })),
+            prompt_ends(2, "end_turn"),
+        ]);
+        let mut ctx2 = test_context(CancellationToken::new());
+        ctx2.call_ids = shared.clone();
+        let end2 = run(&gated.session, Arc::new(surface.clone()), hi(), ctx2).await;
+        feeder2.await.expect("feeder2");
+        assert!(matches!(end2, TurnEnd::Completed { .. }), "{end2:?}");
+
+        let commits = surface.commits.lock().unwrap().clone();
+        let call_ids: Vec<String> =
+            commits.iter().filter_map(|body| body["toolCalls"].as_array()).flatten().filter_map(|call| call["id"].as_str().map(str::to_owned)).collect();
+        let result_ids: Vec<String> = commits.iter().filter_map(|body| body["toolCallId"].as_str().map(str::to_owned)).collect();
+
+        assert_eq!(call_ids.len(), 4, "expected 4 assistant tool calls: {call_ids:?}");
+        assert_eq!(result_ids.len(), 4, "expected 4 tool results: {result_ids:?}");
+        assert_eq!(call_ids[0], "t-1.read.update-1");
+        assert_eq!(call_ids[1], "t-1.read");
+        assert_eq!(call_ids[2], "t-1.read.update-2", "result_updated must advance past already-issued t-1.read.update-1: {call_ids:?}");
+        assert_ne!(call_ids[3], call_ids[2], "subsequent call must avoid claimed update id: {call_ids:?}");
+        assert_eq!(call_ids.iter().collect::<HashSet<_>>().len(), call_ids.len(), "all assistant call ids must be unique: {call_ids:?}");
+        assert_eq!(result_ids.iter().collect::<HashSet<_>>().len(), result_ids.len(), "all tool result ids must be unique: {result_ids:?}");
+        assert_eq!(call_ids.iter().collect::<HashSet<_>>(), result_ids.iter().collect::<HashSet<_>>());
     }
 }

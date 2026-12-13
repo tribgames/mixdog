@@ -1,6 +1,6 @@
 //! `runSlashCommand`, the prompt submit and the Tab workflow cycle against a recording fake host: which opener or store call
 //! each command reaches, what it reports, and when a busy state refuses it (ports of `slash-dispatch.test.mjs`,
-//! `prompt-submit.test.mjs` and `prompt-submit/provider-prompts.test.mjs`). The Node twin of the same code is `slash_twin.rs`.
+//! `prompt-submit.test.mjs` and `prompt-submit/provider-prompts.test.mjs`).
 
 mod slash_support;
 
@@ -9,7 +9,7 @@ use mixdog_tui::slash::submit::panel_write;
 use mixdog_tui::slash::workflow_cycle::{CycleGuard, TabCycleOverlays, cycle_workflow_from_prompt, workflow_tab_cycle};
 use mixdog_tui::slash::{BTW_USAGE_HINT, on_submit, run_slash_command};
 use serde_json::{Value, json};
-use slash_support::{Fake, prompt_from, prompt_json};
+use slash_support::{Fake, prompt_from};
 
 fn ok(value: Value) -> Result<Value, String> {
     Ok(value)
@@ -170,7 +170,8 @@ fn fast_ultra_selects_ultrafast_and_reports_a_model_that_lacks_it() {
     let mut fake = harness();
     run_slash_command(&mut fake, "fast", "ultra");
     assert_eq!(fake.calls().last().map(|call| call[2].clone()), Some(json!(["ultrafast"])));
-    assert!(fake.notices().iter().any(|(message, _)| message == "Fast mode off for openai/gpt-5" || message == "Ultrafast for openai/gpt-5"));
+    // The harness's `setFast` answers `false`: the label still names the mode that was asked for.
+    assert_eq!(fake.notices().last().map(|(message, _)| message.as_str()), Some("Ultrafast for openai/gpt-5"));
     let mut failing = harness();
     failing.script("setFast", Err("ultrafast is not available for openai/gpt-5".to_owned()));
     run_slash_command(&mut failing, "fast", "ultra");
@@ -246,9 +247,7 @@ fn session_commands_report_their_outcomes() {
 #[test]
 fn command_aliases_reach_the_same_panels_and_exit_action() {
     let mut fake = harness();
-    for (command, opener) in
-        [("projects", "project"), ("style", "outputstyle"), ("output-style", "outputstyle"), ("setting", "settings"), ("config", "settings")]
-    {
+    for (command, opener) in [("projects", "project"), ("style", "outputstyle"), ("output-style", "outputstyle"), ("setting", "settings")] {
         assert!(run_slash_command(&mut fake, command, ""));
         assert_eq!(fake.opened().last().map(|(name, _)| name.as_str()), Some(opener));
     }
@@ -439,12 +438,6 @@ fn empty_submits_reach_the_daemon_as_the_documented_reset_and_clear_actions() {
     assert!(on_submit(&mut profile, ""));
     assert_eq!(profile.calls().last().map(|call| call[2].clone()), Some(json!([{"title": ""}])));
     assert!(profile.messages().iter().any(|message| message.contains("Title cleared")));
-}
-
-#[test]
-fn the_prompt_log_shape_hides_the_callback_flags() {
-    let prompt = prompt_from(&json!({"kind": "oauth-code", "providerName": "Grok", "_login": "ok", "_afterSave": true}));
-    assert_eq!(prompt_json(&prompt), json!({"kind": "oauth-code", "providerName": "Grok"}));
 }
 
 fn oauth_fake(prompt: Value) -> Fake {

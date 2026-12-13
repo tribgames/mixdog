@@ -81,6 +81,7 @@ use mixdog_core_api::ids::ThreadId;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use self::restart::is_unnotified_restart_failure;
 pub use self::rows::Row;
 use self::rows::*;
 use self::views::Maps;
@@ -1438,8 +1439,6 @@ impl AgentRegistry {
         described(&self.cancelled.lock().unwrap_or_else(|p| p.into_inner()), st, row)
     }
 
-    // ---- writes ------------------------------------------------------------------------
-
     /// `upsertWorkerRow`: the row joins the tag maps and replaces the session's row. A scan's row is stored only when it
     /// changes a field other than the ones a scan's own reading moves ([`SCAN_TOUCHED`]), carries a later activity of the
     /// session than the row ([`scanned_activity`]), or the session's last write was refused: a row a scan finds as it is
@@ -1703,8 +1702,6 @@ impl AgentRegistry {
             st.unbind_if_owned(&clean(row.get("tag")), &session);
         }
     }
-
-    // ---- refresh -----------------------------------------------------------------------
 
     /// `resolveTombstoneOwners`.
     fn resolve_owners(&self, st: &mut State) {

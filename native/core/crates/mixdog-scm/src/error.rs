@@ -202,6 +202,7 @@ pub enum ScmFailure {
     #[error("object {0:?} is missing")]
     ObjectMissing(ObjectId),
 }
+
 impl ScmFailure {
     pub fn invalid(path: impl Into<String>, expected: impl Into<String>) -> Self {
         Self::Invalid { path: path.into(), expected: expected.into() }
@@ -250,11 +251,13 @@ impl ScmFailure {
         }
     }
 }
+
 impl From<std::io::Error> for ScmFailure {
     fn from(error: std::io::Error) -> Self {
         Self::Io { os_code: error.raw_os_error(), message: error.to_string() }
     }
 }
+
 impl From<ScmFailure> for CoreError {
     fn from(failure: ScmFailure) -> Self {
         match failure {
@@ -277,16 +280,13 @@ impl From<ScmFailure> for CoreError {
                 message: Some(crate::exec::spawn_message(&program, code, os_code).into()),
                 detail: None,
             },
-            ScmFailure::TimedOut { command, millis } => CoreError::DomainError {
-                domain: GIT_DOMAIN.into(),
-                code: Some(CODE_TIMED_OUT.into()),
-                message: Some(format!("{command} timed out after {millis}ms").into()),
-                detail: None,
-            },
-            ScmFailure::OutputTooLarge { command, limit } => CoreError::DomainError {
+            failure @ ScmFailure::TimedOut { .. } => {
+                CoreError::DomainError { domain: GIT_DOMAIN.into(), code: Some(CODE_TIMED_OUT.into()), message: Some(failure.to_string().into()), detail: None }
+            }
+            failure @ ScmFailure::OutputTooLarge { .. } => CoreError::DomainError {
                 domain: GIT_DOMAIN.into(),
                 code: Some(CODE_OUTPUT_TOO_LARGE.into()),
-                message: Some(format!("{command} exceeded {limit} output bytes").into()),
+                message: Some(failure.to_string().into()),
                 detail: None,
             },
             ScmFailure::Cancelled => CoreError::Cancelled { by: "caller".into() },
@@ -318,6 +318,7 @@ impl From<ScmFailure> for CoreError {
         }
     }
 }
+
 impl From<ScmFailure> for ScmError {
     fn from(failure: ScmFailure) -> Self {
         match failure {

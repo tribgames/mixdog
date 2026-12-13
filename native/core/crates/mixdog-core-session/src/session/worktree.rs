@@ -156,8 +156,6 @@ use self::worktree_state::same_path;
 
 const CARRY_CHOICES: [&str; 2] = ["leave", "carry"];
 
-// ---- inputs -----------------------------------------------------------------------------------
-
 /// `requestWorktree`: re-enter the retained worktree now, or arm the lazy creation for the
 /// next message; `provision` creates and enters right away.
 #[derive(Clone, Debug, Default)]
@@ -198,8 +196,6 @@ pub struct TurnStart {
     pub prompt: String,
     pub confirm_large: bool,
 }
-
-// ---- journal ---------------------------------------------------------------------------------
 
 fn undo(step: impl Future<Output = Result<(), ScmFailure>> + Send + 'static) -> Undo {
     Box::new(move || Box::pin(step))
@@ -278,10 +274,16 @@ struct Intent {
     tx_id: Option<String>,
 }
 
-// ---- helpers ---------------------------------------------------------------------------------
-
 fn new_tx_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+/// The transaction id `given` names once trimmed, else a fresh one.
+fn tx_or_new(given: &str) -> String {
+    match mixdog_js::js_trim(given) {
+        "" => new_tx_id(),
+        given => given.to_owned(),
+    }
 }
 
 fn valid_name(name: Option<&str>) -> Result<Option<String>, ScmFailure> {
@@ -363,7 +365,15 @@ fn text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-// ---- the runtime ------------------------------------------------------------------------------
+/// A project-folder session's view with the folder's repository and branch; a detached checkout shows branch null with the
+/// commit in `baseCommit`.
+fn show_checkout(view: &mut Workspace, project: RepoFacts) {
+    view.repo_common_dir = Some(text(&project.common_dir));
+    if project.current_branch.is_none() {
+        view.base_commit = Some(project.head.clone());
+    }
+    view.branch = project.current_branch;
+}
 
 struct Inner {
     ops: Ops,
@@ -717,11 +727,7 @@ impl Inner {
         }
         match self.ops.inspect(&view.cwd, &cancel).await {
             Ok(project) => {
-                view.repo_common_dir = Some(text(&project.common_dir));
-                if project.current_branch.is_none() {
-                    view.base_commit = Some(project.head.clone());
-                }
-                view.branch = project.current_branch;
+                show_checkout(&mut view, project);
                 Some(view.to_value())
             }
             Err(_) => stored.filter(|stored| !stored.is_null()),
@@ -737,14 +743,7 @@ impl Inner {
             return Ok(view);
         }
         match self.ops.inspect(&view.cwd, cancel).await {
-            Ok(project) => {
-                view.repo_common_dir = Some(text(&project.common_dir));
-                // A detached checkout shows branch null with the commit in baseCommit.
-                if project.current_branch.is_none() {
-                    view.base_commit = Some(project.head.clone());
-                }
-                view.branch = project.current_branch;
-            }
+            Ok(project) => show_checkout(&mut view, project),
             Err(failure) if failure.code() == Some(errors::WORKTREE_UNSUPPORTED_REPO) => {
                 view.repo_common_dir = None;
                 view.branch = None;

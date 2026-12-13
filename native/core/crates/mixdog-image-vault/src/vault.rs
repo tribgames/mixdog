@@ -285,8 +285,12 @@ impl ImageVault {
 
     #[cfg(test)]
     fn cache_stats(&self) -> (usize, usize) {
-        let cache = self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let cache = self.byte_cache();
         (cache.entries.len(), cache.total_bytes)
+    }
+
+    fn byte_cache(&self) -> std::sync::MutexGuard<'_, ByteCache> {
+        self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn manifest_path(&self, original: &str, version: u32) -> PathBuf {
@@ -328,18 +332,24 @@ impl ImageVault {
         }
     }
 
+    /// The current manifest of `original` when it is intact and its blobs are present.
+    fn intact<L: IoLane>(&self, lane: &InLane<L>, original: &str) -> Option<Manifest> {
+        match self.lookup(lane, original) {
+            Lookup::Found(manifest) if self.blobs_present(lane, &manifest) => Some(manifest),
+            _ => None,
+        }
+    }
+
     /// Whether `reference` (64 hex) already holds a current manifest and its blobs on disk.
     pub fn has_verdict<L: IoLane>(&self, lane: &InLane<L>, reference: &str) -> bool {
-        digest_of_reference(reference).is_some() && matches!(self.lookup(lane, reference), Lookup::Found(manifest) if self.blobs_present(lane, &manifest))
+        digest_of_reference(reference).is_some() && self.intact(lane, reference).is_some()
     }
 
     /// Import `bytes` as `name`. The existing verdict is returned without decoding when it is intact and its blobs are present;
     /// a missing blob is republished (repair). Equal concurrent imports share one validation.
     pub fn import<L: IoLane>(&self, lane: &InLane<L>, bytes: &[u8], name: &str, cancel: &Cancel) -> Result<Manifest, ImportError> {
         let original = hex(&digest_of(bytes)).to_owned();
-        if let Lookup::Found(manifest) = self.lookup(lane, &original)
-            && self.blobs_present(lane, &manifest)
-        {
+        if let Some(manifest) = self.intact(lane, &original) {
             return Ok(manifest);
         }
         let key = (original.clone(), VALIDATOR_VERSION);
@@ -352,15 +362,13 @@ impl ImageVault {
 
     fn validate_and_store<L: IoLane>(&self, lane: &InLane<L>, original: &str, bytes: &[u8], name: &str, cancel: &Cancel) -> Flight {
         // A flight that finished while this caller queued has already stored the verdict.
-        if let Lookup::Found(manifest) = self.lookup(lane, original)
-            && self.blobs_present(lane, &manifest)
-        {
+        if let Some(manifest) = self.intact(lane, original) {
             return Ok(manifest);
         }
         self.finish(lane, original, bytes, name, validate_with(bytes, global(), cancel, self.codec.as_ref()))
     }
 
-    /// Record the verdict alidated for ytes: blobs first, the manifest last. A transient rejection stores nothing.
+    /// Record the verdict `validated` for `bytes`: blobs first, the manifest last. A transient rejection stores nothing.
     fn finish<L: IoLane>(&self, lane: &InLane<L>, original: &str, bytes: &[u8], name: &str, validated: Result<Validated, Reject>) -> Flight {
         let encoded_len = bytes.len() as u64;
         let outcome = match validated {
@@ -368,7 +376,7 @@ impl ImageVault {
             // The original is kept beside its refusal: a later validator, codec or replacement decision starts from the bytes.
             Err(reject) if reject.is_permanent() => {
                 let published = self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(hex(&published));
+                self.byte_cache().remove_reference(hex(&published));
                 Outcome::Refused { text: refusal_text(reject).to_owned() }
             }
             Err(Reject::Cancelled) => return Err(ImportError::Transient(AdmitError::Cancelled)),
@@ -388,9 +396,7 @@ impl ImageVault {
     pub fn import_base64<L: IoLane>(&self, lane: &InLane<L>, base64: &str, name: &str, cancel: &Cancel) -> Result<Manifest, ImportError> {
         let held = with_base64(base64, global(), cancel, |bytes, held| {
             let original = hex(&digest_of(&bytes)).to_owned();
-            if let Lookup::Found(manifest) = self.lookup(lane, &original)
-                && self.blobs_present(lane, &manifest)
-            {
+            if let Some(manifest) = self.intact(lane, &original) {
                 return Ok(Ok(manifest));
             }
             Ok(self.finish(lane, &original, &bytes, name, validate_held(&bytes, held, global(), cancel, self.codec.as_ref())))
@@ -407,9 +413,7 @@ impl ImageVault {
     /// worker slot; an unreadable or oversize one is a named failure, never a guess.
     pub fn import_blob_ref<L: IoLane>(&self, lane: &InLane<L>, reference: &str, name: &str, cancel: &Cancel) -> Result<Manifest, ImportError> {
         let digest = digest_of_reference(reference).ok_or_else(|| ImportError::Invalid("not an attachment reference".into()))?;
-        if let Lookup::Found(manifest) = self.lookup(lane, reference)
-            && self.blobs_present(lane, &manifest)
-        {
+        if let Some(manifest) = self.intact(lane, reference) {
             return Ok(manifest);
         }
         let _permit = global().acquire(WORKER_BYTES, cancel).map_err(ImportError::Transient)?;
@@ -426,12 +430,12 @@ impl ImageVault {
     /// Publish the original and the rendition; the manifest is written after both.
     fn store_blobs<L: IoLane>(&self, lane: &InLane<L>, bytes: &[u8], validated: Validated) -> Result<Outcome, ImportError> {
         let original = self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
-        self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(hex(&original));
+        self.byte_cache().remove_reference(hex(&original));
         let rendition = match validated.rendition {
             Some((kind, png)) => {
                 let digest = self.blobs.put_with(lane, &png, Access::Inherit).map_err(|e| storage("rendition blob", e))?;
                 let rendition_ref = hex(&digest).to_owned();
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(&rendition_ref);
+                self.byte_cache().remove_reference(&rendition_ref);
                 let (width, height) = rendition_size(&png);
                 Some(Rendition { kind, digest: rendition_ref, width, height, encoded_len: png.len() as u64 })
             }
@@ -454,25 +458,25 @@ impl ImageVault {
         let stamp = match mixdog_statefile::metadata(lane, &blob_path) {
             Ok(meta) => BlobStamp::from_metadata(&meta),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                self.byte_cache().remove(&key);
                 return Err(ReadError::Missing);
             }
             Err(_) => {
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                self.byte_cache().remove(&key);
                 return Err(ReadError::Corrupt);
             }
         };
-        if let Some(cached) = self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).get_if_matching(&key, stamp) {
+        if let Some(cached) = self.byte_cache().get_if_matching(&key, stamp) {
             return Ok(cached);
         }
         let bytes: Arc<[u8]> = match self.blobs.read(lane, &digest) {
             Ok(bytes) => Arc::from(bytes),
             Err(mixdog_store::blobs::BlobError::Missing { .. }) => {
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                self.byte_cache().remove(&key);
                 return Err(ReadError::Missing);
             }
             Err(_) => {
-                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                self.byte_cache().remove(&key);
                 return Err(ReadError::Corrupt);
             }
         };
@@ -480,7 +484,7 @@ impl ImageVault {
             && stamp == Some(after)
             && bytes.len() as u64 == after.len
         {
-            self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(key, after, Arc::clone(&bytes));
+            self.byte_cache().insert(key, after, Arc::clone(&bytes));
         }
         Ok(bytes)
     }

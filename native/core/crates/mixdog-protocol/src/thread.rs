@@ -249,6 +249,7 @@ pub struct ModelSelection {
 fn paste_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?.as_u64().filter(|id| *id > 0))
 }
+
 /// One part of a prompt (today's `DesktopPromptContent` array form).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

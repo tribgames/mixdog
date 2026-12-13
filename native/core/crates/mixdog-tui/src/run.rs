@@ -266,9 +266,7 @@ impl StoreDispose {
 
     /// Ensures disposal has started and waits for it to finish within `wait_timeout`.
     fn finish(&mut self, rx: &Receiver<LoopEvent>, wait_timeout: Duration) {
-        if self.state == DisposeState::Idle {
-            self.start();
-        }
+        self.start();
         if self.state == DisposeState::Done {
             return;
         }

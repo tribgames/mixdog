@@ -171,130 +171,103 @@ async fn path_exists_on_disk(disk: &dyn ReviewDisk, root: &str, target: &str, cu
     disk.lstat(std::path::Path::new(&abs)).await.ok().flatten().is_some()
 }
 
+/// A record entry that moved the file from its recorded old path to another one.
+fn is_rename(file: &Obj) -> bool {
+    let old_path = obj_str(file, "oldPath");
+    obj_str(file, "status") == "R" && !old_path.is_empty() && change_path_key(old_path) != change_path_key(obj_str(file, "path"))
+}
+
+/// The path keys the replay removes in its direction: what it frees for another entry to take.
+fn replay_removed_keys(prepared: &[PreparedReplay<'_>], reverse: bool) -> Vec<String> {
+    let mut removed_keys = Vec::new();
+    for entry in prepared {
+        let file = entry.file;
+        let status = obj_str(file, "status");
+        let rename = is_rename(file);
+        if reverse {
+            if status == "A" || rename {
+                removed_keys.push(change_path_key(obj_str(file, "path")));
+            }
+        } else if status == "D" {
+            removed_keys.push(change_path_key(obj_str(file, "path")));
+        } else if rename {
+            removed_keys.push(change_path_key(obj_str(file, "oldPath")));
+        }
+    }
+    removed_keys
+}
+
+/// The refusal of a replay before git ran: `{verb} failed; the worktree was not changed: {path} {why}`.
+fn refused(code: TurnReviewErrorCode, path: &str, verb: &str, why: &str) -> ReviewError {
+    ReviewError::coded_path(code, path, format!("{verb} failed; the worktree was not changed: {path} {why}"))
+}
+
 /// Reads each file's state against its recorded fingerprints before `git apply`: a file that is missing, or
 /// already there where the patch creates one, is refused here by what the record says, not by git's wording.
 /// A file whose content differs from the record is left to git, which applies a hunk only where its own lines
 /// still stand (a later turn, or the user, may have changed the file elsewhere); the paths are returned so a
 /// failure there is named for what it is.
 async fn verify_replay_fingerprints(disk: &dyn ReviewDisk, root: &str, prepared: &[PreparedReplay<'_>], reverse: bool) -> Result<Vec<String>, ReviewError> {
-    let mut removed_keys = Vec::new();
-    for entry in prepared {
-        let file = entry.file;
-        let path = obj_str(file, "path");
-        let old_path = obj_str(file, "oldPath");
-        let status = obj_str(file, "status");
-        let is_rename = status == "R" && !old_path.is_empty() && change_path_key(old_path) != change_path_key(path);
-        if reverse {
-            if status == "A" || is_rename {
-                removed_keys.push(change_path_key(path));
-            }
-        } else if status == "D" {
-            removed_keys.push(change_path_key(path));
-        } else if is_rename {
-            removed_keys.push(change_path_key(old_path));
-        }
-    }
-
+    let removed_keys = replay_removed_keys(prepared, reverse);
     let mut changed = Vec::new();
     let verb = if reverse { "undo" } else { "reapply" };
     for entry in prepared {
         let file = entry.file;
         let path = obj_str(file, "path");
         let old_path = obj_str(file, "oldPath");
-        let is_rename = obj_str(file, "status") == "R" && !old_path.is_empty() && change_path_key(old_path) != change_path_key(path);
+        let rename = is_rename(file);
         let (check_path, dest_path, state_key, sha_key, size_key) = if reverse {
-            (path, is_rename.then_some(old_path), "endState", "endSha256", "endSize")
+            (path, rename.then_some(old_path), "endState", "endSha256", "endSize")
         } else {
-            let src = if is_rename { old_path } else { path };
-            (src, is_rename.then_some(path), "startState", "startSha256", "startSize")
+            let src = if rename { old_path } else { path };
+            (src, rename.then_some(path), "startState", "startSha256", "startSize")
         };
 
         if let Some(dest) = dest_path {
             let cur = disk.current_file(root, dest).await;
             if path_exists_on_disk(disk, root, dest, &cur).await && !cleared_by_replay(disk, root, dest, &cur, &removed_keys).await {
-                return Err(ReviewError::coded_path(
-                    TurnReviewErrorCode::FileAlreadyExists,
-                    dest,
-                    format!("{verb} failed; the worktree was not changed: {dest} already exists"),
-                ));
+                return Err(refused(TurnReviewErrorCode::FileAlreadyExists, dest, verb, "already exists"));
             }
         }
 
         let Some(expected_state) = file.get(state_key).and_then(Value::as_str) else {
             continue;
         };
-        match expected_state {
+        let expected_size = file.get(size_key).and_then(Value::as_u64);
+        let expected_sha = file.get(sha_key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let matches = match expected_state {
             "absent" => {
                 let cur = disk.current_file(root, check_path).await;
                 if path_exists_on_disk(disk, root, check_path, &cur).await && !cleared_by_replay(disk, root, check_path, &cur, &removed_keys).await {
-                    return Err(ReviewError::coded_path(
-                        TurnReviewErrorCode::FileAlreadyExists,
-                        check_path,
-                        format!("{verb} failed; the worktree was not changed: {check_path} already exists"),
-                    ));
+                    return Err(refused(TurnReviewErrorCode::FileAlreadyExists, check_path, verb, "already exists"));
                 }
+                true
             }
             "symlink" => match disk.current_symlink(root, check_path).await {
-                super::ports::CurrentSymlink::Absent => {
-                    return Err(ReviewError::coded_path(
-                        TurnReviewErrorCode::FileMissing,
-                        check_path,
-                        format!("{verb} failed; the worktree was not changed: {check_path} does not exist"),
-                    ));
-                }
-                super::ports::CurrentSymlink::Unsafe => {
-                    return Err(ReviewError::coded_path(
-                        TurnReviewErrorCode::Conflict,
-                        check_path,
-                        format!("{verb} failed; the worktree was not changed: {check_path} is not a safe symlink"),
-                    ));
-                }
+                super::ports::CurrentSymlink::Absent => return Err(refused(TurnReviewErrorCode::FileMissing, check_path, verb, "does not exist")),
+                super::ports::CurrentSymlink::Unsafe => return Err(refused(TurnReviewErrorCode::Conflict, check_path, verb, "is not a safe symlink")),
                 super::ports::CurrentSymlink::Present { target } => {
-                    let expected_size = file.get(size_key).and_then(Value::as_u64);
-                    let expected_sha = file.get(sha_key).and_then(Value::as_str).filter(|s| !s.is_empty());
-                    let size_ok = expected_size.is_none_or(|exp| target.len() as u64 == exp);
-                    let sha_ok = expected_sha.is_none_or(|exp| super::patch::content_sha256_hex(&target) == exp);
-                    if size_ok && sha_ok {
-                        continue;
-                    }
-                    changed.push(check_path.to_owned());
+                    expected_size.is_none_or(|exp| target.len() as u64 == exp)
+                        && expected_sha.is_none_or(|exp| super::patch::content_sha256_hex(&target) == exp)
                 }
             },
             "present" => match disk.current_file(root, check_path).await {
-                super::ports::CurrentFile::Absent => {
-                    return Err(ReviewError::coded_path(
-                        TurnReviewErrorCode::FileMissing,
-                        check_path,
-                        format!("{verb} failed; the worktree was not changed: {check_path} does not exist"),
-                    ));
-                }
-                super::ports::CurrentFile::Unsafe => {
-                    return Err(ReviewError::coded_path(
-                        TurnReviewErrorCode::Conflict,
-                        check_path,
-                        format!("{verb} failed; the worktree was not changed: {check_path} is not a safe regular file"),
-                    ));
-                }
+                super::ports::CurrentFile::Absent => return Err(refused(TurnReviewErrorCode::FileMissing, check_path, verb, "does not exist")),
+                super::ports::CurrentFile::Unsafe => return Err(refused(TurnReviewErrorCode::Conflict, check_path, verb, "is not a safe regular file")),
                 super::ports::CurrentFile::Present { file: abs, size, .. } => {
-                    let expected_size = file.get(size_key).and_then(Value::as_u64);
-                    let expected_sha = file.get(sha_key).and_then(Value::as_str).filter(|s| !s.is_empty());
-                    let direct_matches = {
-                        let size_ok = expected_size.is_none_or(|exp| size == exp);
-                        if !size_ok {
-                            false
-                        } else if let Some(exp_sha) = expected_sha {
-                            disk.file_digest(&abs, size.max(1)).await.as_deref() == Some(exp_sha)
-                        } else {
-                            true
-                        }
-                    };
-                    if direct_matches {
-                        continue;
+                    if !expected_size.is_none_or(|exp| size == exp) {
+                        false
+                    } else if let Some(exp_sha) = expected_sha {
+                        disk.file_digest(&abs, size.max(1)).await.as_deref() == Some(exp_sha)
+                    } else {
+                        true
                     }
-                    changed.push(check_path.to_owned());
                 }
             },
-            _ => {}
+            _ => true,
+        };
+        if !matches {
+            changed.push(check_path.to_owned());
         }
     }
     Ok(changed)

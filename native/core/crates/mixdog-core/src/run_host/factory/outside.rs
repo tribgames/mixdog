@@ -46,6 +46,18 @@ fn final_reply_save_failed(err: &RunError) -> RunOutcome {
     failed(message, data)
 }
 
+/// How a turn ends when one of its writes failed: a cancelled write stops it, any other fails it as `failure` says.
+fn write_failed(error: RunError, failure: impl FnOnce(&RunError) -> RunOutcome) -> RunOutcome {
+    match error {
+        RunError::Cancelled => RunOutcome::Interrupted,
+        error => failure(&error),
+    }
+}
+
+fn unstored(what: &'static str) -> impl FnOnce(&RunError) -> RunOutcome {
+    move |_| failed(what, Value::Null)
+}
+
 /// Available skill names extracted from the session header's `<available_skills>` prompt block and optional
 /// `availableSkills` list, allowing `ExplicitSkillSelector` to resolve `$name` / `Skill: "name"` without extra seams.
 struct HeaderSkillNames {
@@ -1519,18 +1531,12 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         if !applied.is_empty()
             && let Err(error) = port.applied_skills(applied).await
         {
-            return Err(OutsideOutcome::Done(match error {
-                RunError::Cancelled => RunOutcome::Interrupted,
-                RunError::Closed | RunError::NotApplied => failed("the applied skills could not be stored", Value::Null),
-            }));
+            return Err(OutsideOutcome::Done(write_failed(error, unstored("the applied skills could not be stored"))));
         }
         for notice_msg in &update_notices {
             match commit_hidden_message(&port, &stored_rows, notice_msg).await {
                 Ok(committed) => committed_after_input.push(committed),
-                Err(RunError::Cancelled) => return Err(OutsideOutcome::Done(RunOutcome::Interrupted)),
-                Err(RunError::Closed | RunError::NotApplied) => {
-                    return Err(OutsideOutcome::Done(failed("the skill update notice could not be stored", Value::Null)));
-                }
+                Err(error) => return Err(OutsideOutcome::Done(write_failed(error, unstored("the skill update notice could not be stored")))),
             }
         }
         for skill_msg in &selected_rows {
@@ -1540,10 +1546,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             }
             match commit_hidden_message(&port, &stored_rows, skill_msg).await {
                 Ok(committed) => committed_after_input.push(committed),
-                Err(RunError::Cancelled) => return Err(OutsideOutcome::Done(RunOutcome::Interrupted)),
-                Err(RunError::Closed | RunError::NotApplied) => {
-                    return Err(OutsideOutcome::Done(failed("the skill context could not be stored", Value::Null)));
-                }
+                Err(error) => return Err(OutsideOutcome::Done(write_failed(error, unstored("the skill context could not be stored")))),
             }
         }
         for extra in extras {
@@ -1567,7 +1570,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         fallback: fallback_vision,
     });
     let thread_mcp: Arc<dyn mixdog_agent::env::McpCatalog> = Arc::new(ThreadMcp { parts: parts.clone(), thread: thread.clone(), surface });
-    let header_model = header.get("model").and_then(Value::as_str).unwrap_or_default();
+    let model = header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
     let calls = Arc::new(
         HandedCalls::new(HandedParts {
             tools,
@@ -1592,11 +1595,10 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             vision: Some(vision),
             reactions: Some(reactions),
         })
-        .with_computer_coordinate_space(mixdog_core_api::domain::computer::CoordinateSpace::for_model(header_model)),
+        .with_computer_coordinate_space(mixdog_core_api::domain::computer::CoordinateSpace::for_model(&model)),
     );
     let held = Arc::new(std::sync::atomic::AtomicUsize::new(stored_ids.len()));
     let (stopped_item, ended_input) = (input_item.clone(), input_body.clone());
-    let model = header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
     let tail_reminder = tail.unwrap_or_else(|| super::super::tail::session_tail_reminder(super::super::tail::tail_context(&header, || None)));
     let system = system_messages(&header);
     let asked_at = clock.now_ms();
@@ -1714,7 +1716,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
             Ok(refreshed) => state.round_header = refreshed,
             Err(outcome) => {
                 drop(state.pending_terminal.take());
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
+                state.save_pending_reply().await;
                 return Err(outcome);
             }
         }
@@ -1767,7 +1769,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
     };
     if state.cancel.is_cancelled() || state.signal.is_aborted() {
         drop(state.pending_terminal.take());
-        let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
+        state.save_pending_reply().await;
         return Err(RunOutcome::Interrupted);
     }
     let prompt_permit = state.pending_terminal.take().map(|pending| {
@@ -1842,7 +1844,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
             state.took_model_notice_this_round = false;
         }
         drop(begun);
-        let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
+        state.save_pending_reply().await;
         return Err(RunOutcome::Interrupted);
     }
     Ok((begun, pre_progress))
@@ -1853,7 +1855,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
         return OutsideRoundStep::Finish(state, round_outcome);
     }
     match round_outcome {
-        RunOutcome::Completed(mut result) => {
+        RunOutcome::Completed(result) => {
             state.completed_rounds += 1;
             state.total_tool_calls += result.tool_calls_total;
             state.total_iterations += result.iterations.max(1);
@@ -1861,37 +1863,28 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 state.compaction_guard.record_progress();
             }
             if state.cancel.is_cancelled() {
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                result.tool_calls_total = state.total_tool_calls;
-                result.iterations = state.total_iterations;
-                return OutsideRoundStep::Finish(state, RunOutcome::Completed(result));
+                state.save_pending_reply().await;
+                return state.finish_completed(result);
             }
             let send_now_qid = state.report.take_send_now();
             if send_now_qid.is_none() && result.termination.is_some() {
-                match flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
-                    Ok(()) => {}
-                    Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                    Err(err) => {
-                        return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
-                    }
+                if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
+                    return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
                 }
-                result.tool_calls_total = state.total_tool_calls;
-                result.iterations = state.total_iterations;
-                return OutsideRoundStep::Finish(state, RunOutcome::Completed(result));
+                return state.finish_completed(result);
             }
             // 1. Reserve queued Terminal steering input in one actor transition before completion checks
             // and Stop hooks. When ACP send-now (`turn/steer` -> prioritize) cancelled the round, reserve
             // ONLY that single entry alone so it goes out alone as the next `session/prompt`.
             let prefix = state.report.pending_final.as_ref().and_then(|slot| lock(slot).clone());
+            let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
             let reserved = if let Some(qid) = send_now_qid {
-                let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
                 tokio::select! {
                     biased;
                     () = state.cancel.cancelled() => Err(RunError::Cancelled),
                     res = state.port.reserve_steer_by_id(qid, drain_req, state.clock.now_ms(), prefix, state.cancel.clone()) => res,
                 }
             } else {
-                let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
                 tokio::select! {
                     biased;
                     () = state.cancel.cancelled() => Err(RunError::Cancelled),
@@ -1899,8 +1892,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 }
             };
             if matches!(reserved, Err(RunError::Cancelled)) {
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
+                return state.stopped().await;
             }
             if let Ok(Some(permit)) = reserved
                 && !permit.inputs().is_empty()
@@ -1928,8 +1920,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 return OutsideRoundStep::Continue(state);
             }
             if state.cancel.is_cancelled() {
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
+                return state.stopped().await;
             }
             // 2. Turn-completion Todo and Goal reminder audit.
             if !state.hidden_agent {
@@ -1939,28 +1930,19 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed()) => reminder,
                 };
                 if let Some(reminder) = completion {
-                    match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                        Ok(()) => {}
-                        Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                        Err(RunError::Closed | RunError::NotApplied) => {
-                            return OutsideRoundStep::Finish(state, failed("the assistant reply could not be stored", Value::Null));
-                        }
+                    if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
+                        return OutsideRoundStep::Finish(state, write_failed(error, unstored("the assistant reply could not be stored")));
                     }
                     let msg = AgentMessage::user(reminder.clone());
-                    match commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
-                        Ok(_) => {}
-                        Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                        Err(RunError::Closed | RunError::NotApplied) => {
-                            return OutsideRoundStep::Finish(state, failed("the completion reminder could not be stored", Value::Null));
-                        }
+                    if let Err(error) = commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
+                        return OutsideRoundStep::Finish(state, write_failed(error, unstored("the completion reminder could not be stored")));
                     }
                     state.current_input = json!({ "role": "user", "content": reminder });
                     return OutsideRoundStep::Continue(state);
                 }
             }
             if state.cancel.is_cancelled() {
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
+                return state.stopped().await;
             }
             // 3. Stop / SubagentStop hook enforcement.
             if let Some(hooks) = &state.hooks {
@@ -1971,30 +1953,21 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     verdict = hooks.on_stop(active) => Some(verdict),
                 };
                 let Some(verdict) = verdict else {
-                    let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                    return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
+                    return state.stopped().await;
                 };
                 let continued = matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
                 hooks.stop_settled(continued);
                 match verdict {
                     StopVerdict::Proceed => {}
                     StopVerdict::Ignored { message, notice } => {
-                        match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            Ok(()) => {}
-                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                            Err(err) => {
-                                return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
-                            }
+                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
+                            return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
                         }
                         let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
                     }
                     StopVerdict::Continue(_) if state.stop_continuations >= STOP_CONTINUATION_LIMIT => {
-                        match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            Ok(()) => {}
-                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                            Err(err) => {
-                                return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
-                            }
+                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
+                            return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
                         }
                         let _ = state
                             .port
@@ -2007,21 +1980,13 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     }
                     StopVerdict::Continue(reason) => {
                         state.stop_continuations += 1;
-                        match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            Ok(()) => {}
-                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                            Err(RunError::Closed | RunError::NotApplied) => {
-                                return OutsideRoundStep::Finish(state, failed("the assistant reply could not be stored", Value::Null));
-                            }
+                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
+                            return OutsideRoundStep::Finish(state, write_failed(error, unstored("the assistant reply could not be stored")));
                         }
                         let text = format!("<system-reminder>\nStop hook: {reason}\n</system-reminder>");
                         let msg = AgentMessage::sourced(Source::Hook, text.clone());
-                        match commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
-                            Ok(_) => {}
-                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                            Err(RunError::Closed | RunError::NotApplied) => {
-                                return OutsideRoundStep::Finish(state, failed("the stop hook continuation could not be stored", Value::Null));
-                            }
+                        if let Err(error) = commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
+                            return OutsideRoundStep::Finish(state, write_failed(error, unstored("the stop hook continuation could not be stored")));
                         }
                         state.current_input = json!({ "role": "user", "content": text });
                         return OutsideRoundStep::Continue(state);
@@ -2029,117 +1994,22 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 }
             }
             if state.cancel.is_cancelled() {
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-                return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
+                return state.stopped().await;
             }
-            match flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
-                Ok(()) => {}
-                Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                Err(err) => {
-                    return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
-                }
+            if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
+                return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
             }
-            result.tool_calls_total = state.total_tool_calls;
-            result.iterations = state.total_iterations;
-            OutsideRoundStep::Finish(state, RunOutcome::Completed(result))
+            state.finish_completed(result)
         }
-        RunOutcome::Failed(mut error) => {
+        RunOutcome::Failed(error) => {
             if state.report.pending_final.as_ref().is_some_and(|slot| lock(slot).is_some()) {
                 state.report.mark_output();
-                let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
+                state.save_pending_reply().await;
             }
-            if !state.cancel.is_cancelled()
-                && !state.signal.is_aborted()
-                && let Some(route_hop) = state.route.clone()
-                && let Some(provider_error) = acp_failover_error(&error, state.agents.as_ref(), &state.round_header)
-                // A spent quota ends nothing the turn did: the stored conversation, the calls and results of this turn with
-                // it, goes on with the next model, so the turn moves whatever it already produced. Any other failure moves
-                // only a turn that produced nothing yet, as its request is sent again.
-                && (provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted
-                    || (state.completed_rounds == 0 && !state.loop_produced))
-            {
-                let goes_on = provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted;
-                let after_progress = state.progress.borrow().snapshot(state.clock.now_ms());
-                let streamed_output = match (&pre_progress, &after_progress) {
-                    (Some(before), Some(after)) => {
-                        after.last_visible_text_at != before.last_visible_text_at
-                            || after.tool_started_at != before.tool_started_at
-                            || (after.has_first_semantic && (!before.has_first_semantic || after.last_stream_delta_at != before.last_stream_delta_at))
-                    }
-                    (None, Some(after)) => after.last_visible_text_at > 0 || after.tool_started_at > 0 || after.has_first_semantic,
-                    _ => false,
-                };
-                let visible_output = state.report.output_produced() || streamed_output;
-                let after_rows = if goes_on || !visible_output { conversation_after(&state.redactor).await.ok() } else { None };
-                let produced = after_rows.as_ref().is_none_or(|rows| {
-                    let at = state.held.load(Ordering::SeqCst).min(rows.len());
-                    rows[at..].iter().any(|(iid, _)| !state.preloaded_ids.contains(iid))
-                });
-                if (goes_on || (!visible_output && !produced))
-                    && let Some(after_rows) = after_rows
-                {
-                    let produced = produced || state.loop_produced || state.completed_rounds > 0;
-                    let leave_header = state.parts.live_header(&state.thread).unwrap_or_else(|| state.round_header.clone());
-                    if state.cancel.is_cancelled() || state.signal.is_aborted() {
-                        super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
-                        return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
-                    }
-                    let decision = tokio::select! {
-                        biased;
-                        () = state.cancel.cancelled() => {
-                            if state.parts.live_header(&state.thread).is_some_and(|live| route_moved(&leave_header, &live)) {
-                                let _ = super::drive::leave_agent(state.agents.as_ref(), &state.thread, &leave_header, &state.end_port, &state.handover).await;
-                            }
-                            super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
-                            return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
-                        }
-                        decision = route_hop.decide(provider_error, None) => decision,
-                    };
-                    if state.cancel.is_cancelled() || state.signal.is_aborted() {
-                        let switched = matches!(decision, mixdog_agent::env::RouteDecision::Switch(_) | mixdog_agent::env::RouteDecision::Outside(_));
-                        if switched || state.parts.live_header(&state.thread).is_some_and(|live| route_moved(&leave_header, &live)) {
-                            let _ = super::drive::leave_agent(state.agents.as_ref(), &state.thread, &leave_header, &state.end_port, &state.handover).await;
-                        }
-                        super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
-                        return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
-                    }
-                    match decision {
-                        mixdog_agent::env::RouteDecision::Switch(mut switch) => {
-                            let (handed, switch_bus) =
-                                state.hand_over(after_rows, produced, &switch.notice, leave_header, &mut switch.request.header, false).await;
-                            return OutsideRoundStep::Switch(OutsideOutcome::SwitchLoop {
-                                preflight: Box::new(PreflightLoop {
-                                    header: switch.request.header,
-                                    provider: switch.provider,
-                                    route: route_hop,
-                                    switch_bus: switch_bus.unwrap_or_default(),
-                                    landed: true,
-                                    leave_old_agent: true,
-                                }),
-                                notice: (!switch.notice.is_empty()).then_some((switch.notice, switch.notice_payload)),
-                                state: Box::new(handed),
-                            });
-                        }
-                        mixdog_agent::env::RouteDecision::Outside(mut moved) => {
-                            let (handed, switch_bus) = state.hand_over(after_rows, produced, &moved.notice, leave_header, &mut moved.header, true).await;
-                            return OutsideRoundStep::Switch(OutsideOutcome::SwitchOutside {
-                                header: moved.header,
-                                notice: (!moved.notice.is_empty()).then_some((moved.notice, moved.notice_payload)),
-                                switch_bus,
-                                state: Box::new(handed),
-                            });
-                        }
-                        mixdog_agent::env::RouteDecision::Surface(surface) => {
-                            if !surface.error.message.is_empty() {
-                                error.message.clone_from(&surface.error.message);
-                            }
-                        }
-                        mixdog_agent::env::RouteDecision::Fail(message) => {
-                            error = TurnError { message, data: Value::Null, provider_error: None };
-                        }
-                    }
-                }
-            }
+            let (state, error) = match fail_over(state, pre_progress, error).await {
+                Ok(step) => return step,
+                Err(stays) => stays,
+            };
             if let Some(hooks) = &state.hooks
                 && !state.cancel.is_cancelled()
                 && !state.signal.is_aborted()
@@ -2165,14 +2035,129 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
             }
             OutsideRoundStep::Finish(state, RunOutcome::Failed(error))
         }
-        RunOutcome::Interrupted => {
-            let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
-            OutsideRoundStep::Finish(state, RunOutcome::Interrupted)
-        }
+        RunOutcome::Interrupted => state.stopped().await,
     }
 }
 
+/// Moves a turn whose round failed onto the route its route hop decides, where the failure lets it move: `Ok` with the
+/// step that ends this route's part of the turn, `Err` with the turn and its failure where it stays.
+async fn fail_over(
+    state: Box<PreparedOutside>,
+    pre_progress: Option<Snapshot>,
+    mut error: TurnError,
+) -> Result<OutsideRoundStep, (Box<PreparedOutside>, TurnError)> {
+    if !state.cancel.is_cancelled()
+        && !state.signal.is_aborted()
+        && let Some(route_hop) = state.route.clone()
+        && let Some(provider_error) = acp_failover_error(&error, state.agents.as_ref(), &state.round_header)
+        // A spent quota ends nothing the turn did: the stored conversation, the calls and results of this turn with
+        // it, goes on with the next model, so the turn moves whatever it already produced. Any other failure moves
+        // only a turn that produced nothing yet, as its request is sent again.
+        && (provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted
+            || (state.completed_rounds == 0 && !state.loop_produced))
+    {
+        let goes_on = provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted;
+        let after_progress = state.progress.borrow().snapshot(state.clock.now_ms());
+        let streamed_output = match (&pre_progress, &after_progress) {
+            (Some(before), Some(after)) => {
+                after.last_visible_text_at != before.last_visible_text_at
+                    || after.tool_started_at != before.tool_started_at
+                    || (after.has_first_semantic && (!before.has_first_semantic || after.last_stream_delta_at != before.last_stream_delta_at))
+            }
+            (None, Some(after)) => after.last_visible_text_at > 0 || after.tool_started_at > 0 || after.has_first_semantic,
+            _ => false,
+        };
+        let visible_output = state.report.output_produced() || streamed_output;
+        let after_rows = if goes_on || !visible_output { conversation_after(&state.redactor).await.ok() } else { None };
+        let produced = after_rows.as_ref().is_none_or(|rows| {
+            let at = state.held.load(Ordering::SeqCst).min(rows.len());
+            rows[at..].iter().any(|(iid, _)| !state.preloaded_ids.contains(iid))
+        });
+        if (goes_on || (!visible_output && !produced))
+            && let Some(after_rows) = after_rows
+        {
+            let produced = produced || state.loop_produced || state.completed_rounds > 0;
+            let leave_header = state.parts.live_header(&state.thread).unwrap_or_else(|| state.round_header.clone());
+            if state.cancel.is_cancelled() || state.signal.is_aborted() {
+                super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
+                return Ok(OutsideRoundStep::Finish(state, RunOutcome::Interrupted));
+            }
+            let decision = tokio::select! {
+                biased;
+                () = state.cancel.cancelled() => {
+                    if state.parts.live_header(&state.thread).is_some_and(|live| route_moved(&leave_header, &live)) {
+                        let _ = super::drive::leave_agent(state.agents.as_ref(), &state.thread, &leave_header, &state.end_port, &state.handover).await;
+                    }
+                    super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
+                    return Ok(OutsideRoundStep::Finish(state, RunOutcome::Interrupted));
+                }
+                decision = route_hop.decide(provider_error, None) => decision,
+            };
+            if state.cancel.is_cancelled() || state.signal.is_aborted() {
+                let switched = matches!(decision, mixdog_agent::env::RouteDecision::Switch(_) | mixdog_agent::env::RouteDecision::Outside(_));
+                if switched || state.parts.live_header(&state.thread).is_some_and(|live| route_moved(&leave_header, &live)) {
+                    let _ = super::drive::leave_agent(state.agents.as_ref(), &state.thread, &leave_header, &state.end_port, &state.handover).await;
+                }
+                super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
+                return Ok(OutsideRoundStep::Finish(state, RunOutcome::Interrupted));
+            }
+            match decision {
+                mixdog_agent::env::RouteDecision::Switch(mut switch) => {
+                    let (handed, switch_bus) = state.hand_over(after_rows, produced, &switch.notice, leave_header, &mut switch.request.header, false).await;
+                    return Ok(OutsideRoundStep::Switch(OutsideOutcome::SwitchLoop {
+                        preflight: Box::new(PreflightLoop {
+                            header: switch.request.header,
+                            provider: switch.provider,
+                            route: route_hop,
+                            switch_bus: switch_bus.unwrap_or_default(),
+                            landed: true,
+                            leave_old_agent: true,
+                        }),
+                        notice: (!switch.notice.is_empty()).then_some((switch.notice, switch.notice_payload)),
+                        state: Box::new(handed),
+                    }));
+                }
+                mixdog_agent::env::RouteDecision::Outside(mut moved) => {
+                    let (handed, switch_bus) = state.hand_over(after_rows, produced, &moved.notice, leave_header, &mut moved.header, true).await;
+                    return Ok(OutsideRoundStep::Switch(OutsideOutcome::SwitchOutside {
+                        header: moved.header,
+                        notice: (!moved.notice.is_empty()).then_some((moved.notice, moved.notice_payload)),
+                        switch_bus,
+                        state: Box::new(handed),
+                    }));
+                }
+                mixdog_agent::env::RouteDecision::Surface(surface) => {
+                    if !surface.error.message.is_empty() {
+                        error.message.clone_from(&surface.error.message);
+                    }
+                }
+                mixdog_agent::env::RouteDecision::Fail(message) => {
+                    error = TurnError { message, data: Value::Null, provider_error: None };
+                }
+            }
+        }
+    }
+    Err((state, error))
+}
+
 impl PreparedOutside {
+    /// Saves the reply a round deferred on the closing port, as a row the turn does not end on.
+    async fn save_pending_reply(&self) {
+        let _ = flush_pending_final(&self.end_port, &self.end_port, &self.report, false).await;
+    }
+
+    async fn stopped(self: Box<Self>) -> OutsideRoundStep {
+        self.save_pending_reply().await;
+        OutsideRoundStep::Finish(self, RunOutcome::Interrupted)
+    }
+
+    /// Ends the turn on `result`, counting the calls and iterations of every round it ran.
+    fn finish_completed(self: Box<Self>, mut result: Box<mixdog_agent::agent_tool::flow::seams::TurnResult>) -> OutsideRoundStep {
+        result.tool_calls_total = self.total_tool_calls;
+        result.iterations = self.total_iterations;
+        OutsideRoundStep::Finish(self, RunOutcome::Completed(result))
+    }
+
     /// The turn as it leaves its agent for the route of `next`, a header `to_agent` or the loop's, from the model context
     /// `after_rows` the agent left: the [`OutsideHandover`] invariant. The guard state the session record keeps is written
     /// now, so a process that dies before the next route saves its own reads it, and set on `next` and on `leave_header`,
@@ -2316,12 +2301,12 @@ async fn finish_outside_turn(completion: OutsideCompletion, outcome: RunOutcome)
     };
     hints.finish().await;
     // The guard state that outlives one turn lives on the session record, as the loop leaves it, and so does the turn's
-    // result as its owner gets it: the last text the turn committed. A turn that did not finish, or committed no text,
-    // leaves none, so the stored readers fall back to the rows.
+    // result as its owner gets it: the last text the turn committed, empty when it committed none, so an earlier turn's
+    // rows are not read in its place. A turn that did not finish leaves none, so the stored readers fall back to the rows.
     let mut set = outliving(&calls, guards.as_ref());
     let mut unset = Vec::new();
     match &outcome {
-        RunOutcome::Completed(result) if !mixdog_js::js_trim(result.report_content.as_deref().unwrap_or(&result.content)).is_empty() => {
+        RunOutcome::Completed(result) => {
             let said = result.report_content.as_deref().unwrap_or(&result.content);
             set.insert("lastHandoff".to_owned(), Value::String(redactor.redact_text(said)));
             set.insert("lastHandoffTurn".to_owned(), Value::String(turn_id.as_str().to_owned()));

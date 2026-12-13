@@ -35,8 +35,7 @@ use crate::limits::COMMAND_TIMEOUT;
 use crate::port::BrowserHost;
 use crate::runner::timing_rows::CommandTimer;
 
-/// The page-world editability check (`assets/page/editability.js`), spliced into the functions that write to an element.
-pub(super) const EDITABILITY_CHECK: &str = include_str!("../../assets/page/editability.js");
+pub(super) use super::access::EDITABILITY_CHECK;
 /// Where the editability check goes in a page-world function written here.
 pub(super) const EDITABILITY_PLACEHOLDER: &str = "__MIXDOG_EDITABILITY__";
 

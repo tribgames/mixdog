@@ -9,16 +9,7 @@ pub fn plain_object(value: &Value) -> bool {
     value.is_object()
 }
 
-/// JavaScript truthiness of a parsed JSON value (`Boolean(value)`).
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub use mixdog_js::truthy;
 
 /// `clone`: `JSON.parse(JSON.stringify(value))`, so a number comes back as V8 prints it, and an object lists its
 /// integer-like keys first. Null stays null.

@@ -155,11 +155,11 @@ impl MaintainerModel for HeartbeatMaintainer {
 
     async fn send(&self, route: &MaintainerRoute, system: &str, user: &str, max_output_tokens: u32) -> Result<String, String> {
         let deps = &self.deps;
+        let effort = mixdog_js::js_trim(&route.effort);
+        let effort = if effort.is_empty() { "low" } else { effort };
         let provider = match deps.facts.sender(Some(&serde_json::Map::new()), &route.provider).await? {
             Some(RouteSender::Provider(provider)) => provider,
             Some(RouteSender::Agent(agent)) => {
-                let effort = mixdog_js::js_trim(&route.effort);
-                let effort = if effort.is_empty() { "low" } else { effort };
                 let started_at = deps.clock.now_ms();
                 let answer = agent.ask(&route.model, Some(effort), system, user).await?;
                 deps.record_acp_completion(
@@ -195,18 +195,12 @@ impl MaintainerModel for HeartbeatMaintainer {
             CancellationToken::new(),
         )
         .with_options(mixdog_core_api::domain::provider::RequestOptions { account_pin: route.account.clone(), ..Default::default() });
-        let effort = mixdog_js::js_trim(&route.effort);
         let call = OneShotCall {
             model: route.model.clone(),
             max_output_tokens: Some(max_output_tokens),
             max_output_tokens_at_most: None,
             fast: route.fast,
-            shape: CallShape {
-                request_kind: None,
-                effort: if effort.is_empty() { "low".into() } else { effort.to_owned() },
-                retry_529: false,
-                prompt_cache: PromptCache::Off,
-            },
+            shape: CallShape { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off },
         };
         one_shot.call_prompt(&call, system, user).await.map(|out| out.text).map_err(|error| error.to_string())
     }
@@ -230,6 +224,76 @@ impl TaskWatches for DeliveryTaskWatches {
         let watches = self.delivery.task_watches().await?;
         Ok(watches.iter().filter_map(|watch| watch.get("taskSessionId").and_then(Value::as_str)).map(str::to_owned).collect())
     }
+}
+
+/// `getConfigSnapshot().heartbeat`, `heartbeatIntervalMinutes` and the representative bot's
+/// presence, read live at every tick.
+pub struct ConfigHeartbeatSettings {
+    settings: Settings,
+    agents: Arc<dyn RoutineAgents>,
+}
+impl ConfigHeartbeatSettings {
+    pub fn new(settings: Settings, agents: Arc<dyn RoutineAgents>) -> Arc<Self> {
+        Arc::new(Self { settings, agents })
+    }
+}
+#[async_trait]
+impl HeartbeatSettings for ConfigHeartbeatSettings {
+    async fn is_enabled(&self) -> Result<bool, String> {
+        Ok(self.settings.heartbeat()["heartbeat"] == Value::Bool(true))
+    }
+
+    async fn mixy_exists(&self) -> Result<bool, String> {
+        self.agents.mixy_exists(false).await
+    }
+
+    /// `normalizeHeartbeatIntervalMinutes(...) * 60_000`.
+    async fn interval_ms(&self) -> Result<i64, String> {
+        Ok(self.settings.heartbeat()["intervalMinutes"].as_i64().unwrap_or(60) * 60_000)
+    }
+}
+/// What the daemon holds that Mixy's heartbeat is built from.
+pub struct HeartbeatHolds {
+    /// The one clock the daemon's schedules and routines read.
+    pub clock: Arc<dyn SchedulerClock>,
+    /// The heartbeat state file, shared with the user-activity probe and the `session` tool's suggestions.
+    pub store: Arc<HeartbeatStore>,
+    pub activity: Arc<UserActivity>,
+    /// The live config (`heartbeat`, `intervalMinutes`).
+    pub settings: Settings,
+    /// The routine agents' presence rule (the representative bot exists).
+    pub agents: Arc<dyn RoutineAgents>,
+    pub directory: Arc<SessionDirectory>,
+    /// The Maintainer's providers.
+    pub summaries: Arc<SummaryServices>,
+    /// The home delivery whose watches mark a task session as still reporting.
+    pub delivery: Arc<AgentHomeDelivery>,
+    /// The session catalog `listSessionCatalog` reads.
+    pub catalog: Arc<dyn SessionCatalog>,
+    /// `pendingHeldRequests`.
+    pub held: Arc<dyn HeldRequests>,
+    /// The automation store (schedules and webhooks).
+    pub records: Arc<dyn RoutineRecords>,
+    pub routines: Arc<RoutineRuntime>,
+    /// The session side of a wake (the hidden session, the Lead route, the home-chat delivery).
+    pub wake_host: Arc<dyn WakeHost>,
+    /// The process's one `HeartbeatSessions`.
+    pub marks: Arc<HeartbeatSessions>,
+}
+/// Mixy's heartbeat over what the daemon holds. [`mixdog_services::bots::beat::start_mixy_heartbeat`]
+/// puts it on its timers (`FIRST_TICK`, then `TICK`).
+pub fn production_heartbeat(holds: HeartbeatHolds) -> Arc<Heartbeat> {
+    Heartbeat::new(HeartbeatParts {
+        clock: holds.clock,
+        store: holds.store.clone(),
+        activity: holds.activity,
+        settings: ConfigHeartbeatSettings::new(holds.settings, holds.agents),
+        facts: FactSources { catalog: holds.catalog, watches: DeliveryTaskWatches::new(holds.delivery), held: holds.held, routines: holds.records },
+        tails: DirectorySessionReader::new(holds.directory.clone()),
+        maintainer: Maintainer::new(holds.summaries.heartbeat_maintainer()),
+        wake: Arc::new(MixyWake::new(holds.routines, holds.wake_host, holds.marks, holds.store)),
+        live: DirectoryLiveSurface::new(holds.directory),
+    })
 }
 
 #[cfg(test)]
@@ -446,74 +510,4 @@ mod tests {
         assert_eq!(rows[0].source_type, "");
         assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (250.0, 50.0, 100.0, 50.0));
     }
-}
-
-/// `getConfigSnapshot().heartbeat`, `heartbeatIntervalMinutes` and the representative bot's
-/// presence, read live at every tick.
-pub struct ConfigHeartbeatSettings {
-    settings: Settings,
-    agents: Arc<dyn RoutineAgents>,
-}
-impl ConfigHeartbeatSettings {
-    pub fn new(settings: Settings, agents: Arc<dyn RoutineAgents>) -> Arc<Self> {
-        Arc::new(Self { settings, agents })
-    }
-}
-#[async_trait]
-impl HeartbeatSettings for ConfigHeartbeatSettings {
-    async fn is_enabled(&self) -> Result<bool, String> {
-        Ok(self.settings.heartbeat()["heartbeat"] == Value::Bool(true))
-    }
-
-    async fn mixy_exists(&self) -> Result<bool, String> {
-        self.agents.mixy_exists(false).await
-    }
-
-    /// `normalizeHeartbeatIntervalMinutes(...) * 60_000`.
-    async fn interval_ms(&self) -> Result<i64, String> {
-        Ok(self.settings.heartbeat()["intervalMinutes"].as_i64().unwrap_or(60) * 60_000)
-    }
-}
-/// What the daemon holds that Mixy's heartbeat is built from.
-pub struct HeartbeatHolds {
-    /// The one clock the daemon's schedules and routines read.
-    pub clock: Arc<dyn SchedulerClock>,
-    /// The heartbeat state file, shared with the user-activity probe and the `session` tool's suggestions.
-    pub store: Arc<HeartbeatStore>,
-    pub activity: Arc<UserActivity>,
-    /// The live config (`heartbeat`, `intervalMinutes`).
-    pub settings: Settings,
-    /// The routine agents' presence rule (the representative bot exists).
-    pub agents: Arc<dyn RoutineAgents>,
-    pub directory: Arc<SessionDirectory>,
-    /// The Maintainer's providers.
-    pub summaries: Arc<SummaryServices>,
-    /// The home delivery whose watches mark a task session as still reporting.
-    pub delivery: Arc<AgentHomeDelivery>,
-    /// The session catalog `listSessionCatalog` reads.
-    pub catalog: Arc<dyn SessionCatalog>,
-    /// `pendingHeldRequests`.
-    pub held: Arc<dyn HeldRequests>,
-    /// The automation store (schedules and webhooks).
-    pub records: Arc<dyn RoutineRecords>,
-    pub routines: Arc<RoutineRuntime>,
-    /// The session side of a wake (the hidden session, the Lead route, the home-chat delivery).
-    pub wake_host: Arc<dyn WakeHost>,
-    /// The process's one `HeartbeatSessions`.
-    pub marks: Arc<HeartbeatSessions>,
-}
-/// Mixy's heartbeat over what the daemon holds. [`mixdog_services::bots::beat::start_mixy_heartbeat`]
-/// puts it on its timers (`FIRST_TICK`, then `TICK`).
-pub fn production_heartbeat(holds: HeartbeatHolds) -> Arc<Heartbeat> {
-    Heartbeat::new(HeartbeatParts {
-        clock: holds.clock,
-        store: holds.store.clone(),
-        activity: holds.activity,
-        settings: ConfigHeartbeatSettings::new(holds.settings, holds.agents),
-        facts: FactSources { catalog: holds.catalog, watches: DeliveryTaskWatches::new(holds.delivery), held: holds.held, routines: holds.records },
-        tails: DirectorySessionReader::new(holds.directory.clone()),
-        maintainer: Maintainer::new(holds.summaries.heartbeat_maintainer()),
-        wake: Arc::new(MixyWake::new(holds.routines, holds.wake_host, holds.marks, holds.store)),
-        live: DirectoryLiveSurface::new(holds.directory),
-    })
 }

@@ -476,33 +476,34 @@ mod imp {
 
         pub(crate) fn kill(&self) {
             let job = self.handle();
-            if !job.is_null() {
-                // Freeze new process creation inside the job (ActiveProcessLimit = 1 rejects any spawn while >= 1
-                // member is active) before snapshotting members so no descendant can enter between snapshot and kill.
-                let mut freeze = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                freeze.BasicLimitInformation.LimitFlags = job_limit_flags(false, true);
-                freeze.BasicLimitInformation.ActiveProcessLimit = 1;
-                let frozen = unsafe {
-                    SetInformationJobObject(
-                        *job,
-                        JobObjectExtendedLimitInformation,
-                        std::ptr::addr_of!(freeze).cast(),
-                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                    )
-                } != 0;
-                let (live, complete) = crate::console_hosts::snapshot_members(*job);
-                if !frozen || !complete {
-                    self.unverified_kill.store(true, Ordering::Release);
-                }
-                if !live.is_empty() {
-                    let mut terminating = self.terminating.lock().unwrap_or_else(|e| e.into_inner());
-                    terminating.retain(|member| !member.exited());
-                    terminating.extend(live.into_iter().filter(|member| !member.exited()).map(Arc::new));
-                }
-                unsafe { TerminateJobObject(*job, KILL_EXIT_CODE) };
-                if let Some((_, notify)) = &self.watch {
-                    notify.notify_waiters();
-                }
+            if job.is_null() {
+                return;
+            }
+            // Freeze new process creation inside the job (ActiveProcessLimit = 1 rejects any spawn while >= 1
+            // member is active) before snapshotting members so no descendant can enter between snapshot and kill.
+            let mut freeze = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            freeze.BasicLimitInformation.LimitFlags = job_limit_flags(false, true);
+            freeze.BasicLimitInformation.ActiveProcessLimit = 1;
+            let frozen = unsafe {
+                SetInformationJobObject(
+                    *job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::addr_of!(freeze).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            } != 0;
+            let (live, complete) = crate::console_hosts::snapshot_members(*job);
+            if !frozen || !complete {
+                self.unverified_kill.store(true, Ordering::Release);
+            }
+            if !live.is_empty() {
+                let mut terminating = self.terminating.lock().unwrap_or_else(|e| e.into_inner());
+                terminating.retain(|member| !member.exited());
+                terminating.extend(live.into_iter().filter(|member| !member.exited()).map(Arc::new));
+            }
+            unsafe { TerminateJobObject(*job, KILL_EXIT_CODE) };
+            if let Some((_, notify)) = &self.watch {
+                notify.notify_waiters();
             }
         }
 

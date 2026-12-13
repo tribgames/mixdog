@@ -167,16 +167,16 @@ impl TurnRunner {
         let stages = TurnStages::new(&plan.session_id, on_stage.clone(), cancel.clone());
         // A send and the worker's wake, or two sends, each run their own turn: the later once the earlier ended.
         let turn = self.turn_of(&plan.session_id);
-        let waited = match turn.clone().try_lock_owned() {
-            Ok(held) => Ok(held),
-            Err(_) => stages.pass(TurnStage::Waiting, turn.lock_owned()).await,
+        let admitted = async {
+            let held = match turn.clone().try_lock_owned() {
+                Ok(held) => held,
+                Err(_) => stages.pass(TurnStage::Waiting, turn.lock_owned()).await?,
+            };
+            let start = stages.pass(TurnStage::CountingBeforeOpen, self.sessions.message_count(&plan.session_id)).await?;
+            Ok::<_, String>((held, start))
         };
-        let counted = match waited {
-            Ok(held) => stages.pass(TurnStage::CountingBeforeOpen, self.sessions.message_count(&plan.session_id)).await.map(|start| (held, start)),
-            Err(reason) => Err(reason),
-        };
-        let (_turn, start) = match counted {
-            Ok(counted) => counted,
+        let (_turn, start) = match admitted.await {
+            Ok(admitted) => admitted,
             Err(reason) => {
                 // Nothing of the turn reached the session: there is no output of it to hand over.
                 if let Some(job) = job {
@@ -310,13 +310,9 @@ impl TurnRunner {
         let context = context.unwrap_or_default();
         // The sessions the turn's report and handoffs reach (the review's owners) and whose text its prompt carries:
         // each one's sensitive values follow the text both ways, and the prompt leaves its owners with theirs as the marker.
-        let owners: Vec<String> =
-            [context.caller_session_id.as_deref(), plan.parent_session_id.as_deref(), context.owner_session_id.as_deref(), plan.session_owner_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(str::to_owned)
-                .collect();
-        for owner in &owners {
+        let owners =
+            [context.caller_session_id.as_deref(), plan.parent_session_id.as_deref(), context.owner_session_id.as_deref(), plan.session_owner_id.as_deref()];
+        for owner in owners.into_iter().flatten() {
             self.sessions.carry_marks(&plan.session_id, owner);
             self.sessions.carry_marks(owner, &plan.session_id);
             plan.prompt = self.sessions.redact_text(owner, &plan.prompt);
@@ -327,20 +323,7 @@ impl TurnRunner {
         let spawn = plan.kind == TurnKind::Spawn;
         // A send's follow-up is reviewed like a spawn's: its edits join the owner's turn review,
         // except for isolated workers whose disposable-worktree edits land on Lead only on integrate.
-        let review = (!plan.isolated).then(|| {
-            Arc::new(TurnReview::begin(
-                &*self.reviews,
-                [
-                    context.caller_session_id.as_deref(),
-                    plan.parent_session_id.as_deref(),
-                    context.owner_session_id.as_deref(),
-                    plan.session_owner_id.as_deref(),
-                ],
-                &plan.session_id,
-                &plan.tag,
-                &plan.agent,
-            ))
-        });
+        let review = (!plan.isolated).then(|| Arc::new(TurnReview::begin(&*self.reviews, owners, &plan.session_id, &plan.tag, &plan.agent)));
         // SubagentStart: a worker session is about to run its first turn.
         if spawn {
             self.events.start(&plan.agent, &plan.session_id, &plan.tag);

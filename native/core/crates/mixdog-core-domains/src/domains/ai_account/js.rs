@@ -83,16 +83,7 @@ pub fn clean(value: Option<&Value>) -> String {
     }
 }
 
-/// JS truthiness.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 #[cfg(test)]
 mod tests {

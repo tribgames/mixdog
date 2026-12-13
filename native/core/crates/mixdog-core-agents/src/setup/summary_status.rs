@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::domain_settings::DomainCalls;
 use super::features_status::FeatureStatus;
+use super::settings::or;
 use super::settings::truthy;
 use super::status::StatusReader;
 use super::workflow_status::WorkflowFacts;
@@ -106,14 +107,6 @@ fn refused(error: CoreError) -> PortError {
     PortError::Failed { capability: "setup".into(), message: format!("{error:?}") }
 }
 
-/// `value || fallback`.
-fn or(route: &Value, key: &str, fallback: Value) -> Value {
-    match route.get(key) {
-        Some(value) if truthy(Some(value)) => value.clone(),
-        _ => fallback,
-    }
-}
-
 /// `value ?? null`.
 fn or_null(route: &Value, key: &str) -> Value {
     route.get(key).cloned().unwrap_or(Value::Null)
@@ -173,10 +166,7 @@ impl StatusReader for SummaryStatus {
         let workflows = self.facts.workflows().await?;
         let workflow = workflows.as_array().and_then(|rows| rows.iter().find(|row| truthy(row.get("active")))).cloned().unwrap_or(Value::Null);
         let style = self.domains.call("config/getOutputStyle", json!({})).await.map_err(refused)?;
-        let output_style = match style.get("configured") {
-            Some(value) if truthy(Some(value)) => value.clone(),
-            _ => Value::Null,
-        };
+        let output_style = or(&style, "configured", Value::Null);
         let profile = self.domains.call("config/getProfile", json!({})).await.map_err(refused)?;
         let mut shown = Map::new();
         for key in ["title", "language", "experienceLevel"] {

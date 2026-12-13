@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::args::Mode;
-use super::args::ModelLogin;
 use super::args::ProgramArgs;
 use super::error::EnsureError;
 use super::host::CoreAccess;
@@ -167,45 +166,48 @@ fn ensure(args: &ProgramArgs, host: &dyn EnsureHost, access: &dyn CoreAccess, ow
         replaced = Some(Replaced { pid: core.pid, version: core.version, graceful });
     }
 
+    let core = launch_core(args, access, &paths, &installed.exe)?;
+    let state = record_current(&paths, &args.install_id)?;
+    let report = report.with_core(&core, args);
+    Ok(Report { started: true, replaced, gc_removed: collect_garbage(&paths, host, state), ..report })
+}
+
+/// Starts the installed `exe` detached and waits until discovery names it; a core that exits first fails with its log's tail.
+fn launch_core(args: &ProgramArgs, access: &dyn CoreAccess, paths: &RemotePaths, exe: &Path) -> Result<ServerCore, EnsureError> {
     for dir in [&paths.runtime_root, &paths.user_data, &paths.mixdog_home, &paths.data_dir] {
         private_dir(dir)?;
     }
     rotate_log(&paths.log);
     let log_from = fs::metadata(&paths.log).map_or(0, |m| m.len());
+    let model_proxy = args.wants_model_proxy();
     access.launch(&Launch {
-        exe: installed.exe.clone(),
+        exe: exe.to_owned(),
         args: vec!["serve".to_owned()],
-        env: launch_env(&paths, args.model_login, args.grace_ms),
+        env: launch_env(paths, model_proxy, args.grace_ms),
         // The launcher's OS-proxy decision is Node's `delete env[HANDOFF_VAR]` (`system-proxy.mjs:461`):
         // the core it starts never inherits it.
         env_remove: {
             let mut names = vec!["MIXDOG_SYSTEM_PROXY_HANDOFF".to_owned()];
-            if !args.wants_model_proxy() {
+            if !model_proxy {
                 names.push("MIXDOG_MODEL_PROXY".to_owned());
             }
             names
         },
         log: paths.log.clone(),
     })?;
-    let core = match access.await_core()? {
-        CoreReport::Reached(core) => core,
-        CoreReport::Exited { status } => {
-            return Err(EnsureError::CoreExited {
-                status: status.map_or_else(|| "unknown".to_owned(), |s| s.to_string()),
-                log: paths.log.display().to_string(),
-                tail: log_tail(&paths.log, log_from),
-            });
-        }
-    };
-
-    let state = record_current(&paths, &args.install_id)?;
-    let report = report.with_core(&core, args);
-    Ok(Report { started: true, replaced, gc_removed: collect_garbage(&paths, host, state), ..report })
+    match access.await_core()? {
+        CoreReport::Reached(core) => Ok(core),
+        CoreReport::Exited { status } => Err(EnsureError::CoreExited {
+            status: status.map_or_else(|| "unknown".to_owned(), |s| s.to_string()),
+            log: paths.log.display().to_string(),
+            tail: log_tail(&paths.log, log_from),
+        }),
+    }
 }
 
 /// The desktop-managed core is kept apart from a core of the user's own install: its own runtime
 /// root and Mixdog home live inside the version independent `user-data`.
-fn launch_env(paths: &RemotePaths, model_login: Option<ModelLogin>, grace_ms: Option<u64>) -> Vec<(String, String)> {
+fn launch_env(paths: &RemotePaths, model_proxy: bool, grace_ms: Option<u64>) -> Vec<(String, String)> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut env = vec![
         ("MIXDOG_RUNTIME_ROOT".to_owned(), text(&paths.runtime_root)),
@@ -213,7 +215,7 @@ fn launch_env(paths: &RemotePaths, model_login: Option<ModelLogin>, grace_ms: Op
         ("MIXDOG_CONFIG_DIR".to_owned(), text(&paths.mixdog_home)),
         ("MIXDOG_DATA_DIR".to_owned(), text(&paths.data_dir)),
     ];
-    if model_login != Some(ModelLogin::Server) {
+    if model_proxy {
         env.push(("MIXDOG_MODEL_PROXY".to_owned(), "client".to_owned()));
     }
     // The host's grace after its last client leaves; the core reads it when it arms the grace (`ClientGrace::after`), and a

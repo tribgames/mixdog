@@ -12,6 +12,7 @@
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::workflow::ids::truthy;
 use crate::workflow::presets::normalize_preset;
 use crate::workflow::presets::stored_web_search_route;
 
@@ -246,7 +247,7 @@ pub fn stored_form(config: &Doc) -> Doc {
     next.insert("presets".into(), Value::Array(presets));
     // Node stores the normalised route, `null` when it has none (`normalizeWebSearchRoute`).
     next.insert("webSearchRoute".into(), stored_web_search_route(config.get("webSearchRoute").unwrap_or(&Value::Null)));
-    let default = routes.get("default").filter(|v| is_truthy(v)).cloned().unwrap_or(Value::Null);
+    let default = routes.get("default").filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
     next.insert("default".into(), default);
     for key in ["maintenance", "agents"] {
         next.insert(key.into(), routes.get(key).cloned().unwrap_or_else(|| Value::Object(Doc::new())));
@@ -279,7 +280,7 @@ pub fn stored_form(config: &Doc) -> Doc {
             }
         } else if let Some(value) = source.get(key) {
             // Node stores `config.update || {}`, `onboarding || {}` and `recap || {}`.
-            if is_truthy(value) {
+            if truthy(Some(value)) {
                 next.insert(key.into(), value.clone());
             } else if matches!(key, "update" | "onboarding" | "recap") {
                 next.insert(key.into(), Value::Object(Doc::new()));
@@ -337,17 +338,6 @@ pub fn stored_form(config: &Doc) -> Doc {
     next
 }
 
-/// JS truthiness of a stored value (`config.default || null`, `config.worktree ? … : {}`).
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
 /// Providers keep `enabled`, `baseURL` and any unknown subkey; the key and the per-load probe
 /// observation are never stored, and neither is an `enabled: false` the probe produced.
 fn slim_providers(providers: Option<&Value>) -> Doc {
@@ -361,7 +351,7 @@ fn slim_providers(providers: Option<&Value>) -> Doc {
         {
             slim.insert("enabled".into(), enabled.clone());
         }
-        if let Some(base) = provider.get("baseURL").filter(|v| is_truthy(v)) {
+        if let Some(base) = provider.get("baseURL").filter(|v| truthy(Some(v))) {
             slim.insert("baseURL".into(), base.clone());
         }
         for (key, value) in provider {

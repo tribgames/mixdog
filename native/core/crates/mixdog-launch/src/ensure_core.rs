@@ -252,6 +252,117 @@ pub fn client_error_line(error: &ClientError) -> String {
     }
 }
 
+impl std::error::Error for EnsureError {}
+/// What a launcher decides.
+#[derive(Clone)]
+pub struct EnsureOptions {
+    /// The core binary; [`core_binary`] when not named.
+    pub bin: Option<PathBuf>,
+    pub ready_timeout: Duration,
+    /// `false` for a launcher that owns its core (the desktop app): the core is an ordinary child and ends with it.
+    pub detached: bool,
+    pub log: Log,
+    /// The discovery file; the process's runtime root when not named.
+    pub discovery_path: Option<PathBuf>,
+    /// The data folder whose `daemon-crash` keeps the capture; the process's when not named.
+    pub data_dir: Option<PathBuf>,
+    /// Variables the core starts with beyond the launcher's own environment.
+    pub env: Vec<(OsString, OsString)>,
+}
+impl Default for EnsureOptions {
+    fn default() -> Self {
+        Self {
+            bin: None,
+            ready_timeout: ready_timeout_of_process(),
+            detached: true,
+            log: std::sync::Arc::new(|_| {}),
+            discovery_path: None,
+            data_dir: None,
+            env: Vec::new(),
+        }
+    }
+}
+/// `Number(process.env.MIXDOG_DAEMON_READY_TIMEOUT_MS) || 15000`.
+fn ready_timeout_of_process() -> Duration {
+    let configured =
+        std::env::var("MIXDOG_DAEMON_READY_TIMEOUT_MS").ok().and_then(|text| text.trim().parse::<f64>().ok()).filter(|ms| ms.is_finite() && *ms != 0.0);
+    // A negative number is a wait of the least length (`Math.max(1, ...)`).
+    configured.map_or(DEFAULT_READY_TIMEOUT, |ms| Duration::from_millis(if ms < 0.0 { 1 } else { ms as u64 }))
+}
+/// `mixdogd`: `MIXDOGD_BIN` when set (development), else the one beside the running executable, else under `core/` beside it
+/// (the packaged desktop's layout), else the name itself for the system's search path.
+pub fn core_binary() -> PathBuf {
+    if let Some(bin) = std::env::var_os("MIXDOGD_BIN").filter(|bin| !bin.is_empty()) {
+        return PathBuf::from(bin);
+    }
+    let name = if cfg!(windows) { "mixdogd.exe" } else { "mixdogd" };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
+        for candidate in [dir.join(name), dir.join("core").join(name)] {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+impl SystemHost {
+    pub fn new(options: &EnsureOptions) -> Self {
+        Self {
+            bin: options.bin.clone().unwrap_or_else(core_binary),
+            discovery_path: options.discovery_path.clone().unwrap_or_else(discovery_path),
+            data_dir: options.data_dir.clone().or_else(data_dir),
+            detached: options.detached,
+            log: options.log.clone(),
+            env: options.env.clone(),
+        }
+    }
+}
+/// The serving core's discovery. A `blocked` core is the user's decision, so it fails at once instead of waiting; `booting`,
+/// `migrating` and `draining` end by themselves, so they are waited out. A core this call started that ends abnormally before
+/// serving fails at once too, with its exit and what it last said.
+///
+/// A discovery file outlives a process that was killed: one that names a process no longer running names no core, so a core
+/// is started as when there is no file. Waiting for it never ends. When another launcher wins the race to start the core, this
+/// one attaches to the winner: its own contender exits cleanly having lost the claim, and discovery then names the winner.
+pub async fn wait_for_core(host: &dyn CoreHost, ready_timeout: Duration, poll: Duration) -> Result<CoreView, EnsureError> {
+    let deadline = Instant::now() + ready_timeout.max(Duration::from_millis(1));
+    let mut launched = false;
+    let mut capture: Option<SpawnCapture> = None;
+    let mut last: Option<CoreView> = None;
+    while Instant::now() < deadline {
+        last = host.read_discovery()?;
+        if last.as_ref().is_some_and(|view| !host.runs(view.discovery.pid)) {
+            last = None;
+        }
+        if let Some(view) = last.as_ref().filter(|view| view.discovery.core.state == "serving" && view.discovery.core.rpc.is_some()) {
+            if let Some(capture) = &capture
+                && capture.snapshot().pid == Some(view.discovery.pid)
+            {
+                capture.note_ready();
+            }
+            return Ok(view.clone());
+        }
+        if last.as_ref().is_some_and(|view| view.discovery.core.state == "blocked") {
+            return Err(not_ready(last.as_ref()));
+        }
+        if let Some(ended) = ended_before_serving(capture.as_ref(), last.as_ref()) {
+            return Err(ended);
+        }
+        if last.is_none() && !launched {
+            launched = true;
+            capture = Some(host.launch()?);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        mixdog_rt::time::sleep(poll.min(left.max(Duration::from_millis(1)))).await;
+    }
+    Err(not_ready(last.as_ref()))
+}
+/// Attach to the serving core, starting one when none runs.
+pub async fn ensure_core(options: EnsureOptions) -> Result<Discovery, EnsureError> {
+    let host = SystemHost::new(&options);
+    wait_for_core(&host, options.ready_timeout, POLL).await.map(|view| view.discovery)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -465,115 +576,4 @@ mod tests {
         capture.note_exit(Some(0), None);
         assert!(record_path.exists(), "a served core keeps its capture on exit");
     }
-}
-
-impl std::error::Error for EnsureError {}
-/// What a launcher decides.
-#[derive(Clone)]
-pub struct EnsureOptions {
-    /// The core binary; [`core_binary`] when not named.
-    pub bin: Option<PathBuf>,
-    pub ready_timeout: Duration,
-    /// `false` for a launcher that owns its core (the desktop app): the core is an ordinary child and ends with it.
-    pub detached: bool,
-    pub log: Log,
-    /// The discovery file; the process's runtime root when not named.
-    pub discovery_path: Option<PathBuf>,
-    /// The data folder whose `daemon-crash` keeps the capture; the process's when not named.
-    pub data_dir: Option<PathBuf>,
-    /// Variables the core starts with beyond the launcher's own environment.
-    pub env: Vec<(OsString, OsString)>,
-}
-impl Default for EnsureOptions {
-    fn default() -> Self {
-        Self {
-            bin: None,
-            ready_timeout: ready_timeout_of_process(),
-            detached: true,
-            log: std::sync::Arc::new(|_| {}),
-            discovery_path: None,
-            data_dir: None,
-            env: Vec::new(),
-        }
-    }
-}
-/// `Number(process.env.MIXDOG_DAEMON_READY_TIMEOUT_MS) || 15000`.
-fn ready_timeout_of_process() -> Duration {
-    let configured =
-        std::env::var("MIXDOG_DAEMON_READY_TIMEOUT_MS").ok().and_then(|text| text.trim().parse::<f64>().ok()).filter(|ms| ms.is_finite() && *ms != 0.0);
-    // A negative number is a wait of the least length (`Math.max(1, ...)`).
-    configured.map_or(DEFAULT_READY_TIMEOUT, |ms| Duration::from_millis(if ms < 0.0 { 1 } else { ms as u64 }))
-}
-/// `mixdogd`: `MIXDOGD_BIN` when set (development), else the one beside the running executable, else under `core/` beside it
-/// (the packaged desktop's layout), else the name itself for the system's search path.
-pub fn core_binary() -> PathBuf {
-    if let Some(bin) = std::env::var_os("MIXDOGD_BIN").filter(|bin| !bin.is_empty()) {
-        return PathBuf::from(bin);
-    }
-    let name = if cfg!(windows) { "mixdogd.exe" } else { "mixdogd" };
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
-        for candidate in [dir.join(name), dir.join("core").join(name)] {
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from(name)
-}
-impl SystemHost {
-    pub fn new(options: &EnsureOptions) -> Self {
-        Self {
-            bin: options.bin.clone().unwrap_or_else(core_binary),
-            discovery_path: options.discovery_path.clone().unwrap_or_else(discovery_path),
-            data_dir: options.data_dir.clone().or_else(data_dir),
-            detached: options.detached,
-            log: options.log.clone(),
-            env: options.env.clone(),
-        }
-    }
-}
-/// The serving core's discovery. A `blocked` core is the user's decision, so it fails at once instead of waiting; `booting`,
-/// `migrating` and `draining` end by themselves, so they are waited out. A core this call started that ends abnormally before
-/// serving fails at once too, with its exit and what it last said.
-///
-/// A discovery file outlives a process that was killed: one that names a process no longer running names no core, so a core
-/// is started as when there is no file. Waiting for it never ends. When another launcher wins the race to start the core, this
-/// one attaches to the winner: its own contender exits cleanly having lost the claim, and discovery then names the winner.
-pub async fn wait_for_core(host: &dyn CoreHost, ready_timeout: Duration, poll: Duration) -> Result<CoreView, EnsureError> {
-    let deadline = Instant::now() + ready_timeout.max(Duration::from_millis(1));
-    let mut launched = false;
-    let mut capture: Option<SpawnCapture> = None;
-    let mut last: Option<CoreView> = None;
-    while Instant::now() < deadline {
-        last = host.read_discovery()?;
-        if last.as_ref().is_some_and(|view| !host.runs(view.discovery.pid)) {
-            last = None;
-        }
-        if let Some(view) = last.as_ref().filter(|view| view.discovery.core.state == "serving" && view.discovery.core.rpc.is_some()) {
-            if let Some(capture) = &capture
-                && capture.snapshot().pid == Some(view.discovery.pid)
-            {
-                capture.note_ready();
-            }
-            return Ok(view.clone());
-        }
-        if last.as_ref().is_some_and(|view| view.discovery.core.state == "blocked") {
-            return Err(not_ready(last.as_ref()));
-        }
-        if let Some(ended) = ended_before_serving(capture.as_ref(), last.as_ref()) {
-            return Err(ended);
-        }
-        if last.is_none() && !launched {
-            launched = true;
-            capture = Some(host.launch()?);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        mixdog_rt::time::sleep(poll.min(left.max(Duration::from_millis(1)))).await;
-    }
-    Err(not_ready(last.as_ref()))
-}
-/// Attach to the serving core, starting one when none runs.
-pub async fn ensure_core(options: EnsureOptions) -> Result<Discovery, EnsureError> {
-    let host = SystemHost::new(&options);
-    wait_for_core(&host, options.ready_timeout, POLL).await.map(|view| view.discovery)
 }

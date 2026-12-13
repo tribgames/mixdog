@@ -227,6 +227,35 @@ async fn pump(response: reqwest::Response, origin: Url, tx: IncomingTx, endpoint
     let _ = tx.send(Incoming::Closed(CloseCause { reason, stderr_tail: String::new() }));
 }
 
+/// Sends a request with the stored token and, when the server refuses it, once more after a renewal. The response, and the
+/// token that request carried.
+async fn send_authorized<F, Fut>(auth: Option<&crate::transport::OpenedAs>, send: F) -> Result<(reqwest::Response, Option<String>), TransportError>
+where
+    F: Fn(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response, TransportError>>,
+{
+    let attempted = match auth {
+        Some(auth) => auth.token().await?,
+        None => None,
+    };
+    let mut sent = attempted.clone();
+    let mut response = send(attempted.clone()).await?;
+    if let Some(auth) = auth
+        && crate::transport::refused(response.status().as_u16(), crate::transport::challenge_of(&response).as_deref())
+    {
+        auth.renew(attempted.clone(), crate::transport::challenge_of(&response)).await?;
+        let fresh = auth.token().await?;
+        response = send(fresh.clone()).await?;
+        let challenge = crate::transport::challenge_of(&response);
+        if crate::transport::refused(response.status().as_u16(), challenge.as_deref()) {
+            auth.refused_after_renewal(attempted.as_deref(), challenge.as_deref());
+            return Err(TransportError::AuthRequired);
+        }
+        sent = fresh;
+    }
+    Ok((response, sent))
+}
+
 impl SseTransport {
     pub async fn connect(url: Url, headers: &BTreeMap<String, String>, auth: Option<Arc<dyn Authorizer>>) -> Result<(Self, IncomingRx), TransportError> {
         let headers = header_map(headers)?;
@@ -239,25 +268,11 @@ impl SseTransport {
             }
             request
         };
-        let attempted = match &auth {
-            Some(auth) => auth.token().await?,
-            None => None,
-        };
-        let mut sent = attempted.clone();
-        let mut response = STARTUP.bound_head(get(attempted.clone()).send()).await.map_err(expired)?.map_err(request_error)?;
-        if let Some(auth) = &auth
-            && crate::transport::refused(response.status().as_u16(), crate::transport::challenge_of(&response).as_deref())
-        {
-            auth.renew(attempted.clone(), crate::transport::challenge_of(&response)).await?;
-            let fresh = auth.token().await?;
-            response = STARTUP.bound_head(get(fresh.clone()).send()).await.map_err(expired)?.map_err(request_error)?;
-            let challenge = crate::transport::challenge_of(&response);
-            if crate::transport::refused(response.status().as_u16(), challenge.as_deref()) {
-                auth.refused_after_renewal(attempted.as_deref(), challenge.as_deref());
-                return Err(TransportError::AuthRequired);
-            }
-            sent = fresh;
-        }
+        let (response, sent) = send_authorized(auth.as_deref(), |token| {
+            let request = get(token);
+            async move { STARTUP.bound_head(request.send()).await.map_err(expired)?.map_err(request_error) }
+        })
+        .await?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -314,25 +329,11 @@ impl SseTransport {
             }
             request
         };
-        let attempted = match &self.auth {
-            Some(auth) => auth.token().await?,
-            None => None,
-        };
-        let mut sent = attempted.clone();
-        let mut response = post(attempted.clone()).send().await.map_err(request_error)?;
-        if let Some(auth) = &self.auth
-            && crate::transport::refused(response.status().as_u16(), crate::transport::challenge_of(&response).as_deref())
-        {
-            auth.renew(attempted.clone(), crate::transport::challenge_of(&response)).await?;
-            let fresh = auth.token().await?;
-            response = post(fresh.clone()).send().await.map_err(request_error)?;
-            let challenge = crate::transport::challenge_of(&response);
-            if crate::transport::refused(response.status().as_u16(), challenge.as_deref()) {
-                auth.refused_after_renewal(attempted.as_deref(), challenge.as_deref());
-                return Err(TransportError::AuthRequired);
-            }
-            sent = fresh;
-        }
+        let (response, sent) = send_authorized(self.auth.as_deref(), |token| {
+            let request = post(token);
+            async move { request.send().await.map_err(request_error) }
+        })
+        .await?;
         let status = response.status();
         if status.is_success() {
             if let Some(auth) = &self.auth {

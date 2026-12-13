@@ -9,7 +9,7 @@ pub use mixdog_tui_style::time_format::DurationOptions;
 pub use mixdog_tui_style::time_format::format_duration;
 pub use mixdog_tui_style::time_format::format_elapsed;
 
-/// `toISOString()` of a valid time value; empty for an invalid one (`formatUtcTimestamp`).
+/// `toISOString()` of a valid time value; empty for an invalid one.
 pub fn format_utc_timestamp(ms: f64) -> String {
     let Some(fields) = local_fields_in(Tz::UTC, ms) else { return String::new() };
     let year = if (0..=9999).contains(&fields.year) {
@@ -71,7 +71,7 @@ pub fn local_timestamp_parts(ms: f64, time_zone: Option<&str>) -> Option<LocalTi
     })
 }
 
-/// `formatLocalAndUtcTimestamp(value, options)`: two lines, `Local: <date> <time> <zone> (<offset>)` and `UTC: <ISO>`.
+/// Two lines, `Local: <date> <time> <zone> (<offset>)` and `UTC: <ISO>`.
 pub fn format_local_and_utc_timestamp(ms: f64, time_zone: Option<&str>) -> String {
     match local_timestamp_parts(ms, time_zone) {
         Some(parts) => format!("Local: {} {} {} ({})\nUTC: {}", parts.date, parts.time, parts.time_zone, parts.offset, parts.utc),
@@ -79,7 +79,7 @@ pub fn format_local_and_utc_timestamp(ms: f64, time_zone: Option<&str>) -> Strin
     }
 }
 
-/// `formatRecallTimestamp(value, options)`: the local minute plus the offset (`2026-11-15 09:30 +09:00`), unambiguous
+/// The local minute plus the offset (`2026-11-15 09:30 +09:00`), unambiguous
 /// across zones without restating the instant three ways.
 pub fn format_recall_timestamp(ms: f64, time_zone: Option<&str>) -> String {
     match local_timestamp_parts(ms, time_zone) {

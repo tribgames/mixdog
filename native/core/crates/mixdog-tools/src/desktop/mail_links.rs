@@ -84,10 +84,7 @@ fn https_href(raw: &str) -> Option<String> {
     (url.scheme() == "https" && url.username().is_empty() && url.password().is_none()).then(|| url.into())
 }
 
-/// Milliseconds since the epoch on the wall clock: the clock the desktop judges `read_at` by.
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
-}
+pub use mixdog_rt::time::now_ms;
 
 fn table() -> std::sync::MutexGuard<'static, HashMap<String, Vec<MailLink>>> {
     LINKS.lock().unwrap_or_else(PoisonError::into_inner)

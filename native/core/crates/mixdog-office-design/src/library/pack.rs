@@ -168,10 +168,7 @@ fn number_or_zero(value: Option<&Value>) -> f64 {
     }
 }
 
-/// A truthy number (`sourceSlide && ...`).
-fn truthy_number(number: f64) -> bool {
-    number != 0.0 && !number.is_nan()
-}
+use mixdog_js::truthy_number;
 
 /// `normalizeLayouts(value, { templatePath })`.
 pub fn normalize_layouts(value: Option<&Value>, template_path: &str) -> Result<Value, String> {

@@ -52,13 +52,11 @@ impl RegisteredRouteTraits {
     }
 }
 
-/// The route's provider as the compaction reads it from the session header.
 /// `isAgentOwner(session)`: the owner, trimmed and lower-cased, is `agent`. The one predicate of the
 /// run host's agent-owner gates (compaction facts, side-question capture and rebuild).
-pub(crate) fn is_agent_owner(header: &Header) -> bool {
-    header.get("owner").is_some_and(|owner| mixdog_js::js_trim(&mixdog_js::value_to_string(owner)).to_lowercase() == "agent")
-}
+pub(crate) use mixdog_store::agent_mode::is_agent_owner;
 
+/// The route's provider as the compaction reads it from the session header.
 fn route_provider(header: &Header) -> &str {
     header.get("provider").and_then(Value::as_str).map_or("", mixdog_js::js_trim)
 }

@@ -172,9 +172,8 @@ pub fn head(request: &WireRequest, url: &url::Url, writer: Writer) -> (Vec<u8>, 
         bytes.extend(value.chars().map(|c| c as u8));
         bytes.extend_from_slice(b"\r\n");
     }
-    let expects_payload = matches!(request.method.as_str(), "POST" | "PUT" | "PATCH");
-    if !request.body.is_empty() || expects_payload {
-        bytes.extend_from_slice(format!("content-length: {}\r\n", request.body.len()).as_bytes());
+    if let Some(length) = content_length(request) {
+        bytes.extend_from_slice(format!("content-length: {length}\r\n").as_bytes());
     }
     bytes.extend_from_slice(b"\r\n");
     (bytes, close)
@@ -320,12 +319,16 @@ fn dns_error(definite: bool, surface: Surface) -> ProviderError {
     error
 }
 
-fn io_error(err: &io::Error, connecting: bool, delivery: DeliveryState, surface: Surface) -> ProviderError {
-    let fault = fault_from_io(err, connecting);
+/// A transport failure worded by the call site, else by its fault.
+fn faulted(fault: TransportFault, delivery: DeliveryState, surface: Surface) -> ProviderError {
     let message = surface.text(|| fault.to_string());
     let mut error = ProviderError::transport(fault, delivery);
     error.message = message;
     error
+}
+
+fn io_error(err: &io::Error, connecting: bool, delivery: DeliveryState, surface: Surface) -> ProviderError {
+    faulted(fault_from_io(err, connecting), delivery, surface)
 }
 
 /// undici's own timeouts (`UND_ERR_CONNECT_TIMEOUT`, `UND_ERR_HEADERS_TIMEOUT`): they carry a code and no fault.
@@ -352,6 +355,12 @@ fn header_pairs(map: &hyper::header::HeaderMap) -> Vec<(String, String)> {
     map.iter().map(|(name, value)| (name.as_str().to_owned(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect()
 }
 
+/// The `content-length` Node writes: the body's length when there is a body or the method expects one.
+fn content_length(request: &WireRequest) -> Option<usize> {
+    let expects_payload = matches!(request.method.as_str(), "POST" | "PUT" | "PATCH");
+    (!request.body.is_empty() || expects_payload).then_some(request.body.len())
+}
+
 fn h2_request(request: &WireRequest, url: &url::Url, writer: Writer) -> Result<hyper::http::Request<()>, hyper::http::Error> {
     let (headers, _) = match writer {
         Writer::Fetch => fetch_headers(&request.headers, true),
@@ -364,9 +373,8 @@ fn h2_request(request: &WireRequest, url: &url::Url, writer: Writer) -> Result<h
         }
         builder = builder.header(name.as_str(), value.as_str());
     }
-    let expects_payload = matches!(request.method.as_str(), "POST" | "PUT" | "PATCH");
-    if !request.body.is_empty() || expects_payload {
-        builder = builder.header("content-length", request.body.len().to_string());
+    if let Some(length) = content_length(request) {
+        builder = builder.header("content-length", length.to_string());
     }
     builder.body(())
 }
@@ -441,6 +449,8 @@ struct H2Body {
     reading: bool,
     /// The connection's number, as its end is logged under.
     id: u64,
+    /// Frame-level facts when a GOAWAY or RST_STREAM ended the body read.
+    h2_end: Option<mixdog_core_api::domain::provider::H2EndDetail>,
 }
 
 /// A response's stream, with the guard that keeps its connection in use while the stream is.
@@ -451,8 +461,15 @@ struct H2Wire {
 
 impl H2Body {
     fn new(stream: h2::RecvStream, decoder: Option<Decoder>, id: u64, guard: pool::H2Guard) -> Self {
-        Self { wire: Some(H2Wire { stream, guard }), decoder, ended: false, done: false, failed: false, reading: false, id }
+        Self { wire: Some(H2Wire { stream, guard }), decoder, ended: false, done: false, failed: false, reading: false, id, h2_end: None }
     }
+}
+
+fn h2_detail(e: &h2::Error, conn: Option<&goaway::ConnState>, id: u64, headers_received: bool) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+    let fact = if e.is_go_away() { conn.and_then(|conn| conn.goaway_fact(e.is_remote())) } else { None };
+    let open_streams = fact.as_ref().map(|f| f.open_streams).or_else(|| conn.map(goaway::ConnState::open_streams));
+    let local_reason = fact.and_then(|f| f.local_reason);
+    super::fault::h2_end_detail(e, Some(id), open_streams, local_reason, Some(headers_received))
 }
 
 impl H2Wire {
@@ -512,6 +529,103 @@ mod tests {
         let told = |error| tunnel_error(TunnelError::Tls(TlsFailure { error }), Surface::Fetch).user_can_act();
         assert!(told(refused), "an expired certificate is told");
         assert!(!told(closed), "a socket closed mid-handshake is not");
+    }
+
+    /// Regression: `h2` notifies active streams of a local library GOAWAY before writing the frame to the socket.
+    /// When `ConnState` has no `local_goaway` snapshot yet, `h2_detail` must still recover sender, code, and local reason
+    /// from the failing stream's own error, while never keeping peer debug bytes on a remote GOAWAY.
+    #[tokio::test]
+    async fn local_library_goaway_without_tapped_snapshot_keeps_sender_code_and_reason() {
+        use mixdog_core_api::domain::provider::H2FrameSender;
+
+        fn raw_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+            let len = payload.len() as u32;
+            let mut out = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, kind, flags];
+            out.extend_from_slice(&stream.to_be_bytes());
+            out.extend_from_slice(payload);
+            out
+        }
+
+        // 1. Trigger a real h2 library GOAWAY (`too_many_continuations`, ENHANCE_YOUR_CALM=11) with no tapped snapshot.
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let request_sent = Arc::new(tokio::sync::Notify::new());
+        let server_wait = Arc::clone(&request_sent);
+        let server = tokio::spawn(async move {
+            let mut preface = [0u8; 24];
+            let _ = server_io.read_exact(&mut preface).await;
+            let _ = server_io.write_all(&raw_frame(0x4, 0, 0, &[])).await;
+            let _ = server_io.flush().await;
+            server_wait.notified().await;
+            // Send SETTINGS ACK, then HEADERS without END_HEADERS on stream 1 followed by 1,285 empty CONTINUATION
+            // frames (exceeds h2 0.4.21's default limit of 1,280) to trigger a real local library GOAWAY.
+            let mut burst = raw_frame(0x4, 0x1, 0, &[]);
+            burst.extend_from_slice(&raw_frame(0x1, 0x0, 1, &[0x88]));
+            for _ in 0..1_285 {
+                burst.extend_from_slice(&raw_frame(0x9, 0x0, 1, &[]));
+            }
+            let _ = server_io.write_all(&burst).await;
+            let _ = server_io.flush().await;
+            let mut sink = [0u8; 512];
+            while matches!(server_io.read(&mut sink).await, Ok(n) if n > 0) {}
+        });
+
+        let (send, conn) = h2::client::handshake(client_io).await.expect("h2 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = hyper::http::Request::builder().method("GET").uri("http://example.test/").body(()).unwrap();
+        let (resp, _) = send.ready().await.expect("h2 ready").send_request(req, true).expect("send request");
+        request_sent.notify_one();
+        let err = resp.await.expect_err("stream must fail with local library GOAWAY");
+        assert!(err.is_library() && err.is_go_away(), "expected local library GOAWAY, got {err:?}");
+        server.abort();
+
+        let empty_conn = goaway::ConnState::new(42);
+        assert!(empty_conn.goaway_fact(false).is_none(), "no tapped snapshot exists yet");
+        let detail = h2_detail(&err, Some(&empty_conn), 42, false).expect("h2 detail");
+        assert_eq!(detail.sender, Some(H2FrameSender::Local));
+        assert_eq!(detail.code, u32::from(h2::Reason::ENHANCE_YOUR_CALM));
+        assert_eq!(detail.local_reason.as_deref(), Some("too_many_continuations"));
+        assert_eq!(detail.connection_id, Some(42));
+        assert_eq!(detail.headers_received, Some(false));
+
+        // 2. Peer GOAWAY with peer-chosen debug bytes must record Peer + code and drop debug bytes.
+        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
+        let request_sent = Arc::new(tokio::sync::Notify::new());
+        let server_wait = Arc::clone(&request_sent);
+        let server = tokio::spawn(async move {
+            let mut preface = [0u8; 24];
+            let _ = server_io.read_exact(&mut preface).await;
+            let _ = server_io.write_all(&raw_frame(0x4, 0, 0, &[])).await;
+            let _ = server_io.flush().await;
+            server_wait.notified().await;
+            let mut burst = raw_frame(0x4, 0x1, 0, &[]);
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&0u32.to_be_bytes());
+            payload.extend_from_slice(&11u32.to_be_bytes());
+            payload.extend_from_slice(b"peer-secret-debug");
+            burst.extend_from_slice(&raw_frame(0x7, 0, 0, &payload));
+            let _ = server_io.write_all(&burst).await;
+            let _ = server_io.flush().await;
+            let mut sink = [0u8; 512];
+            while matches!(server_io.read(&mut sink).await, Ok(n) if n > 0) {}
+        });
+
+        let (send, conn) = h2::client::handshake(client_io).await.expect("h2 handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = hyper::http::Request::builder().method("GET").uri("http://example.test/").body(()).unwrap();
+        let (resp, _) = send.ready().await.expect("h2 ready").send_request(req, true).expect("send request");
+        request_sent.notify_one();
+        let peer_err = resp.await.expect_err("stream must fail with peer GOAWAY");
+        assert!(peer_err.is_remote() && peer_err.is_go_away(), "expected peer GOAWAY, got {peer_err:?}");
+        server.abort();
+
+        let peer_detail = h2_detail(&peer_err, Some(&empty_conn), 43, false).expect("peer h2 detail");
+        assert_eq!(peer_detail.sender, Some(H2FrameSender::Peer));
+        assert_eq!(peer_detail.code, 11);
+        assert_eq!(peer_detail.local_reason, None, "peer debug bytes must never be kept");
     }
 
     /// A proxy on a local port that reads the tunnel request and answers `reply`, once.
@@ -1331,13 +1445,11 @@ fn pin_from_env() -> Option<Pinned> {
     .as_ref()
     .map(|(addr, tls)| Pinned { addr: *addr, tls: tls.clone() })
 }
+
 fn chain_error(err: &(dyn std::error::Error + 'static), delivery: DeliveryState, surface: Surface) -> ProviderError {
-    let fault = super::fault::fault_from_chain(err, false);
-    let message = surface.text(|| fault.to_string());
-    let mut error = ProviderError::transport(fault, delivery);
-    error.message = message;
-    error
+    faulted(super::fault::fault_from_chain(err, false), delivery, surface)
 }
+
 impl NodeClient {
     pub fn new(tcp: TcpKeepalive, policy: Option<Arc<NetworkProxy>>) -> Self {
         let pool = Arc::new(Pool::default());
@@ -1409,6 +1521,7 @@ impl NodeClient {
     fn pinned_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
         None
     }
+
     /// The proxy the request goes through, decided before any pooled connection is looked at.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn route(&self, url: &url::Url) -> Result<Option<String>, ProviderError> {
@@ -1712,6 +1825,7 @@ impl NodeClient {
             let mut error = ProviderError::transport(fault, delivery);
             error.message = surface.text(|| e.to_string());
             error.connection = Some(ConnectionInfo { id, protocol: "h2" });
+            error.h2_end = h2_detail(e, conn.as_deref(), id, answered).map(Box::new);
             mixdog_rt::node_stderr!(
                 "[http] connection={id} stream={} protocol=h2 failed: {} headers_received={answered} not_processed={proven} {}",
                 stream.map_or_else(|| "none".to_owned(), |s| s.to_string()),
@@ -1768,10 +1882,15 @@ impl NodeClient {
         Ok(HttpResponse { status, headers: list, body: super::link::replay_counted(url, Box::new(H2Body::new(response.into_body(), decoder, id, guard))) })
     }
 }
+
 #[async_trait]
 impl BodyStream for H2Body {
     fn connection(&self) -> Option<ConnectionInfo> {
         Some(ConnectionInfo { id: self.id, protocol: "h2" })
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.h2_end.clone()
     }
 
     fn drain_on_drop(&mut self) {
@@ -1824,6 +1943,7 @@ impl BodyStream for H2Body {
             let raw = match data {
                 Ok(raw) => raw,
                 Err(e) => {
+                    let detail = h2_detail(&e, wire.guard.conn_state(), self.id, true);
                     // h2 gives every stream of a connection that ended (an I/O error, a GOAWAY, a protocol error) that
                     // connection's own error; only a RST_STREAM is this stream's alone. The connection leaves the pool
                     // here, before the fault reaches the caller and its retry dials, and does not wait for its task.
@@ -1839,6 +1959,7 @@ impl BodyStream for H2Body {
                         super::fault::describe_h2_end(&e),
                         wire.guard.counts()
                     );
+                    self.h2_end = detail;
                     self.failed = true;
                     return Some(Err(super::fault::fault_from_chain(&e, false)));
                 }

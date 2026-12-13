@@ -85,12 +85,13 @@ const UNDO_AMEND_JOIN: &str = "LEFT JOIN amends am ON am.session = h.session AND
          AND x.ordinal < ?5 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?5)
      )";
 
-fn bound(value: u64) -> i64 {
-    value.min(i64::MAX as u64) as i64
-}
-
 fn target(level: usize) -> impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<RewindTarget> {
     move |row| Ok(RewindTarget { level, ordinal: row.get::<_, i64>(0)? as u64, iid: row.get(1)?, text: row.get(2)? })
+}
+
+/// The lookups a client's id makes, in turn: `by_alias` for `alias` (when it names one), then `by_iid` for each of `ids`.
+fn lookups<'a>(by_alias: &'a str, alias: &'a str, by_iid: &'a str, ids: &'a [String]) -> Vec<(&'a str, &'a str)> {
+    Some((by_alias, alias)).filter(|(_, alias)| !alias.is_empty()).into_iter().chain(ids.iter().map(|id| (by_iid, id.as_str()))).collect()
 }
 
 fn history_state_on(c: &Connection, lineage: &[LineageLevel]) -> rusqlite::Result<(u64, u64)> {
@@ -133,17 +134,12 @@ fn undo_target_on(
            AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
          ORDER BY h.ordinal ASC LIMIT 1"
     );
-    let names: Vec<(&str, &str)> = Some((by_alias.as_str(), alias))
-        .filter(|(_, alias)| !alias.is_empty())
-        .into_iter()
-        .chain(ids.iter().map(|id| (by_iid.as_str(), id.as_str())))
-        .collect();
-    for (sql, name) in names {
+    for (sql, name) in lookups(&by_alias, alias, &by_iid, ids) {
         for level in (0..lineage.len()).rev() {
             let (below, floor) = level_bounds(lineage, cut, level, u64::MAX);
             let amend_cap = amend_bound(lineage, cut, level);
             let mut stmt = c.prepare_cached(sql)?;
-            let mut rows = stmt.query(params![lineage[level].session, bound(below), floor, name, amend_cap])?;
+            let mut rows = stmt.query(params![lineage[level].session, clamp_i64(below), floor, name, amend_cap])?;
             if let Some(r) = rows.next()? {
                 let (frame, _) = row_frame(r)?;
                 let visible = r.get::<_, i64>(14)? != 0;
@@ -168,7 +164,7 @@ fn has_earlier_turn_message_on(c: &Connection, lineage: &[LineageLevel], cut: Op
         let (level_below, floor) = level_bounds(lineage, cut, level, u64::MAX);
         let below = if level == target.level { level_below.min(target.row.ordinal) } else { level_below };
         let exists =
-            c.prepare_cached(EARLIER_SQL)?.query_row(params![lineage[level].session, turn, bound(below), floor], |_| Ok(true)).optional()?.unwrap_or(false);
+            c.prepare_cached(EARLIER_SQL)?.query_row(params![lineage[level].session, turn, clamp_i64(below), floor], |_| Ok(true)).optional()?.unwrap_or(false);
         if exists {
             return Ok(true);
         }
@@ -202,7 +198,7 @@ fn undo_suffix_on(
         }
         let amend_cap = amend_bound(lineage, cut, level);
         let mut stmt = c.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params![lineage[level].session, clamp_i64(from), bound(below), floor, amend_cap])?;
+        let mut rows = stmt.query(params![lineage[level].session, clamp_i64(from), clamp_i64(below), floor, amend_cap])?;
         while let Some(r) = rows.next()? {
             let (frame, _) = row_frame(r)?;
             let visible = r.get::<_, i64>(14)? != 0;
@@ -228,7 +224,7 @@ fn targets_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, before
         }
         let (below, floor) = level_bounds(lineage, cut, level, before.unwrap_or(u64::MAX));
         let mut rows = c.prepare_cached(&sql)?;
-        let rows = rows.query_map(params![lineage[level].session, bound(below), floor, (limit - found.len()) as i64], target(level))?;
+        let rows = rows.query_map(params![lineage[level].session, clamp_i64(below), floor, (limit - found.len()) as i64], target(level))?;
         for row in rows {
             found.push(row?);
         }
@@ -249,16 +245,11 @@ fn target_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, ids: &[
          CROSS JOIN prompt_occurrences p ON p.session = h.session AND p.ordinal = h.ordinal
          WHERE h.session = ?1 AND h.iid = ?4 AND {LIVE} ORDER BY h.ordinal LIMIT 1"
     );
-    let names: Vec<(&str, &str)> = Some((by_alias.as_str(), alias))
-        .filter(|(_, alias)| !alias.is_empty())
-        .into_iter()
-        .chain(ids.iter().map(|id| (by_iid.as_str(), id.as_str())))
-        .collect();
-    for (sql, name) in names {
+    for (sql, name) in lookups(&by_alias, alias, &by_iid, ids) {
         // The deepest level is the oldest.
         for level in (0..lineage.len()).rev() {
             let (below, floor) = level_bounds(lineage, cut, level, u64::MAX);
-            let found = c.prepare_cached(sql)?.query_row(params![lineage[level].session, bound(below), floor, name], target(level)).optional()?;
+            let found = c.prepare_cached(sql)?.query_row(params![lineage[level].session, clamp_i64(below), floor, name], target(level)).optional()?;
             if found.is_some() {
                 return Ok(found);
             }
@@ -280,7 +271,9 @@ fn cut_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, ordinal: u
                 "SELECT coalesce(sum(visible), 0), coalesce(sum(model), 0) FROM history
                  WHERE session = ?1 AND ordinal >= ?2 AND ordinal < ?3 AND (superseded_rev IS NULL OR superseded_rev >= ?4)",
             )?
-            .query_row(params![lineage[level].session, bound(ordinal), bound(below), floor], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+            .query_row(params![lineage[level].session, clamp_i64(ordinal), clamp_i64(below), floor], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
         total.removed += removed as u64;
         total.messages += messages as u64;
     }

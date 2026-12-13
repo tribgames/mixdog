@@ -53,15 +53,7 @@ impl LiveRoute for LateLiveRoute {
     }
 }
 
-impl Bound for LateLiveRoute {
-    fn cell(&self) -> &'static str {
-        "live route"
-    }
-
-    fn is_bound(&self) -> bool {
-        self.0.get().is_some()
-    }
-}
+crate::late_seams::late_bound!(LateLiveRoute, "live route");
 
 #[cfg(test)]
 mod tests {

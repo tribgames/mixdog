@@ -14,7 +14,7 @@ use crate::session::registry::{Registry, lock};
 use crate::snapshot::ComHost;
 
 /// What a call to the Office host failed with: its `error`, else the fallback.
-fn failure(answer: &Value, fallback: &str) -> String {
+pub(in crate::actions) fn failure(answer: &Value, fallback: &str) -> String {
     answer.get("error").filter(|error| truthy(error)).map_or_else(|| fallback.to_owned(), value_to_string)
 }
 

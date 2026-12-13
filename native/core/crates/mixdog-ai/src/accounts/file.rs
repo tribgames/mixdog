@@ -21,6 +21,8 @@ use super::is_account_provider;
 use super::valid_account_id;
 use crate::oauth::CredentialIo;
 
+const NEWER_BUILD: &str = "Provider account settings are newer than this build.";
+
 pub(crate) fn empty_roster() -> Value {
     json!({ "version": 1, "providers": {} })
 }
@@ -32,7 +34,7 @@ fn validate(value: &Value) -> Result<(), Invalid> {
     if let Some(v) = version.and_then(Value::as_u64)
         && v > 1
     {
-        return Err(Invalid::Unsupported("Provider account settings are newer than this build.".to_owned()));
+        return Err(Invalid::Unsupported(NEWER_BUILD.to_owned()));
     }
     if version.and_then(Value::as_u64) != Some(1) {
         return Err(damaged("Provider account settings are unreadable."));
@@ -96,7 +98,7 @@ pub(crate) async fn peek_roster(io: &CredentialIo, path: PathBuf) -> Result<Opti
     match io.read_job(move |lane| mixdog_statefile::peek(lane, &path, Some(&validate))).await? {
         Peek::Value(value) => Ok(Some(value)),
         Peek::Absent => Ok(Some(empty_roster())),
-        Peek::Unsupported => Err(AccountError::Unsupported("Provider account settings are newer than this build.".to_owned())),
+        Peek::Unsupported => Err(AccountError::Unsupported(NEWER_BUILD.to_owned())),
         Peek::Damaged(_) => Ok(None),
     }
 }
@@ -119,7 +121,7 @@ pub(crate) fn update_roster(
             let mut roster = current.unwrap_or_else(empty_roster);
             match validate(&roster) {
                 Err(Invalid::Unsupported(_)) => {
-                    return Err(AccountError::Unsupported("Provider account settings are newer than this build.".into()));
+                    return Err(AccountError::Unsupported(NEWER_BUILD.into()));
                 }
                 Err(Invalid::Damaged(why)) => return Err(AccountError::Rejected(why)),
                 Ok(()) => {}

@@ -235,20 +235,18 @@ pub fn format_fan_out_output(sections: &[(String, String)], total_received: usiz
         let text = if raw.is_empty() { "(no results)" } else { raw.as_str() };
         let mut lines = Vec::new();
         for line in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
-            if let Some(id) = trailing_entry_id(line) {
-                if let Some(first_query) = seen.get(id) {
-                    if first_query != query {
-                        lines.push(format!("#{id} (see [{first_query}])"));
-                    } else {
-                        lines.push(line.to_owned());
+            let shown = match trailing_entry_id(line) {
+                Some(id) => match seen.get(id) {
+                    Some(first_query) if first_query != query => format!("#{id} (see [{first_query}])"),
+                    Some(_) => line.to_owned(),
+                    None => {
+                        seen.insert(id.to_owned(), query.clone());
+                        line.to_owned()
                     }
-                } else {
-                    seen.insert(id.to_owned(), query.clone());
-                    lines.push(line.to_owned());
-                }
-            } else {
-                lines.push(line.to_owned());
-            }
+                },
+                None => line.to_owned(),
+            };
+            lines.push(shown);
         }
         prepared.push((format!("[{query}]"), lines));
     }
@@ -321,10 +319,7 @@ pub fn cap_recall_text(text: &str, max_bytes: usize) -> String {
     let footer = |kept: usize| cap_marker(max_bytes, &format!("{kept} of {} lines shown", lines.len()));
     let (mut lo, mut hi) = (0usize, lines.len());
     let mut best = String::new();
-    loop {
-        if lo > hi {
-            break;
-        }
+    while lo <= hi {
         let mid = (lo + hi) / 2;
         let kept = &lines[..mid];
         let candidate = format!("{}{}{}", kept.join("\n"), if kept.is_empty() { "" } else { "\n" }, footer(mid));
@@ -758,12 +753,10 @@ impl Recall {
             new_raw.retain(|r| terms.iter().any(|t| search_haystack(r).contains(t.as_str())));
         }
         let mut filtered = filtered;
-        if plan.sort == "date" {
-            filtered.extend(new_raw);
-            filtered.sort_by(compare_newest_first);
-            return filtered;
-        }
         filtered.extend(new_raw);
+        if plan.sort == "date" {
+            filtered.sort_by(compare_newest_first);
+        }
         filtered
     }
 

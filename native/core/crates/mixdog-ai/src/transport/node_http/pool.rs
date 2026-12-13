@@ -173,6 +173,11 @@ pub struct H2Guard {
 }
 
 impl H2Guard {
+    /// The connection's frame facts, when tracked.
+    pub fn conn_state(&self) -> Option<&ConnState> {
+        self.conn.as_ref().map(|(conn, _)| conn.as_ref())
+    }
+
     /// The connection's open streams and the exchanges holding a handle, as a log fragment; empty when not tracked.
     pub fn counts(&self) -> String {
         self.conn.as_ref().map_or_else(String::new, |(conn, _)| conn.counts())

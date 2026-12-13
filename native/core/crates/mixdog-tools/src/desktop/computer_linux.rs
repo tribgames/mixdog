@@ -295,8 +295,6 @@ pub async fn check_readiness(env: &Env, probes: &dyn Probes) -> Readiness {
     }
 }
 
-// --- which capability each host command needs (`linux-action-capabilities.mjs`) ---
-
 const WINDOW_ACTIONS: [&str; 14] = [
     "list_windows",
     "window_snapshot",
@@ -319,16 +317,7 @@ const POINTER_ACTIONS: [&str; 10] =
     ["click", "double_click", "right_click", "middle_click", "triple_click", "mouse_down", "mouse_up", "mouse_move", "drag", "scroll"];
 const KEYBOARD_ACTIONS: [&str; 4] = ["type", "key", "key_down", "key_up"];
 
-/// JavaScript truthiness of a command field.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn text_of<'a>(command: &'a Map<String, Value>, key: &str) -> &'a str {
     command.get(key).and_then(Value::as_str).unwrap_or("")
@@ -433,8 +422,6 @@ pub fn required_capabilities(command: &Map<String, Value>) -> Vec<&'static str> 
     need.0
 }
 
-// --- the refusal ---
-
 fn capability_issue(name: &str, readiness: &Readiness) -> (String, String) {
     let caps = &readiness.capabilities;
     if caps.capture.state == State::Unsupported {
@@ -450,7 +437,7 @@ fn capability_issue(name: &str, readiness: &Readiness) -> (String, String) {
         name
     };
     let capability = caps.get(target);
-    let (code, message) = match target {
+    match target {
         "windows" => {
             let fix = capability.and_then(|cap| cap.fix.as_deref());
             let message = match fix {
@@ -470,8 +457,7 @@ fn capability_issue(name: &str, readiness: &Readiness) -> (String, String) {
         "clipboard" => ("clipboard_unavailable".to_owned(), CLIPBOARD_HINT.to_owned()),
         "ocr" => ("ocr_unavailable".to_owned(), TESSERACT_HINT.to_owned()),
         other => (format!("{other}_unavailable"), format!("{other}_unavailable: {other} is not available on this session")),
-    };
-    (code, message)
+    }
 }
 
 /// The required capabilities that are not usable, with their stable codes (`missingCapabilities`).
@@ -635,8 +621,6 @@ pub fn capture_fallback_on(command: &Map<String, Value>, readiness: &Readiness) 
     }
     Some(Fallback { command: rewritten, note: CAPTURE_FALLBACK_NOTE })
 }
-
-// --- the real probes ---
 
 /// One short read-only process: whether it exited with code 0 and what it wrote to stdout; `None` when it could not be started
 /// or did not end within `limit` (then it is killed).

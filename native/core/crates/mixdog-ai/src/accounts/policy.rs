@@ -271,14 +271,17 @@ pub(super) fn quota_block_expired(row: &Account, now: i64, model: &str) -> bool 
     row.blocks().iter().any(|block| block.blocked_quota == Some(true) && block.blocked_until <= now && block_applies_to_model(&row.usage, block, model))
 }
 
+/// A full or capped reading of `window` still holds: its reset is ahead, or with no reset time it was read within
+/// [`FULL_WINDOW_FRESH_MS`].
+fn reading_holds(row: &Account, window: &Window, now: i64) -> bool {
+    match window.reset_at.filter(|r| *r != 0) {
+        Some(reset) => reset > now,
+        None => now - row.usage.as_ref().map_or(0, |u| u.checked_at) < FULL_WINDOW_FRESH_MS,
+    }
+}
+
 fn window_full(row: &Account, window: &Window, now: i64) -> bool {
-    window.used_pct.is_some_and(|p| p >= 100.0)
-        && !states_remaining(window)
-        && window.binding != Some(false)
-        && match window.reset_at.filter(|r| *r != 0) {
-            Some(reset) => reset > now,
-            None => now - row.usage.as_ref().map_or(0, |u| u.checked_at) < FULL_WINDOW_FRESH_MS,
-        }
+    window.used_pct.is_some_and(|p| p >= 100.0) && !states_remaining(window) && window.binding != Some(false) && reading_holds(row, window, now)
 }
 
 /// Whether the reading of `window` reached the cap the user set on `row`. Only a live percentage reading counts: a
@@ -286,13 +289,7 @@ fn window_full(row: &Account, window: &Window, now: i64) -> bool {
 /// lift a cap: the cap is the user's own ceiling, not the plan's.
 fn window_at_cap(row: &Account, window: &Window, now: i64) -> bool {
     let Some(cap) = row.usage_cap else { return false };
-    window.used_pct.is_some_and(|p| p >= f64::from(cap))
-        && !display_only(window)
-        && window.binding != Some(false)
-        && match window.reset_at.filter(|r| *r != 0) {
-            Some(reset) => reset > now,
-            None => now - row.usage.as_ref().map_or(0, |u| u.checked_at) < FULL_WINDOW_FRESH_MS,
-        }
+    window.used_pct.is_some_and(|p| p >= f64::from(cap)) && !display_only(window) && window.binding != Some(false) && reading_holds(row, window, now)
 }
 
 /// Whether `window` holds the account: full and not covered by credits, or at the account's cap.

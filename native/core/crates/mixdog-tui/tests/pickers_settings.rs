@@ -1,7 +1,6 @@
 //! The settings pickers (Settings, Update, Auto-clear, Profile, Developer) against a recording fake host: what each row shows,
 //! which writes the arrows and Enter perform, where Enter navigates and Esc returns (the ports of `settings-picker.test.mjs`
-//! and `maintenance-pickers.test.mjs`), and the same pickers against what the Node code does (tests/goldens/pickers-settings.json,
-//! recorded by tests/recorders/record-pickers-settings.mjs).
+//! and `maintenance-pickers.test.mjs`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};

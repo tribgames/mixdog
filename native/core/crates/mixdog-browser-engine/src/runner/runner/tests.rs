@@ -190,7 +190,7 @@ async fn an_attached_download_is_returned_inline_and_is_refused_when_it_is_no_re
     assert_eq!(error.message_for_model, "no completed download is available to attach");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn downloads_with_wait_polls_until_the_newest_download_completes_then_lists_it() {
     let saved = "/dl/report.pdf";
     let host = Arc::new(FakeHost::scripted(vec![

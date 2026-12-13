@@ -115,6 +115,10 @@ fn resident(seat: &Seat) -> Result<&Arc<dyn Resident>, JudgeError> {
     seat.model.as_ref().ok_or_else(|| JudgeError::Worker("no model on the effort judge thread".to_owned()))
 }
 
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A load that tests run on the judge's thread instead of the ONNX model's.
 #[cfg(test)]
 pub(crate) type Script = Arc<dyn Fn() -> Result<Arc<dyn Resident>, JudgeError> + Send + Sync>;
@@ -485,12 +489,12 @@ impl EffortJudgeModel {
 
     /// `effortJudgeLastError()`: empty when the model loaded or never failed.
     pub fn last_error(&self) -> String {
-        self.last_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        locked(&self.last_error).clone()
     }
 
     fn set_load_state(&self, error: String) {
-        *self.failed_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (!error.is_empty()).then(std::time::Instant::now);
-        *self.last_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = error;
+        *locked(&self.failed_at) = (!error.is_empty()).then(std::time::Instant::now);
+        *locked(&self.last_error) = error;
         self.tick.bump();
     }
 
@@ -536,7 +540,7 @@ impl EffortJudgeModel {
     }
 
     fn model_state(&self) -> std::sync::MutexGuard<'_, Loaded> {
-        self.model.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        locked(&self.model)
     }
 
     /// The thread taking jobs is let go and the model with it. Nothing waits for the thread: its
@@ -818,7 +822,7 @@ impl EffortJudgeModel {
     /// worker (and turns do not wait on one) inside this back-off.
     fn recent_load_failure(&self, retry: Duration) -> Option<String> {
         let why = self.last_error();
-        let failed = *self.failed_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let failed = *locked(&self.failed_at);
         (!self.is_ready() && !why.is_empty() && failed.is_some_and(|at| at.elapsed() < retry)).then(|| raw_load_message(&why).to_owned())
     }
 
@@ -831,7 +835,7 @@ impl EffortJudgeModel {
             .run(cancel, async {
                 // The repair of a failed load is decided here, with the load.
                 let Some(decided) = self.files.unowned() else { return Err(JudgeError::Installing) };
-                let failed = *self.failed_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let failed = *locked(&self.failed_at);
                 {
                     let mut state = self.model_state();
                     if matches!(*state, Some(Err(_))) && failed.is_none_or(|at| at.elapsed() >= retry) {
@@ -960,7 +964,7 @@ impl EffortJudgeModel {
         let outcome = work.await;
         if outcome.is_ok() {
             // The files were replaced: an earlier load failure no longer describes them.
-            self.last_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            locked(&self.last_error).clear();
         }
         drop(claim);
         #[cfg(test)]

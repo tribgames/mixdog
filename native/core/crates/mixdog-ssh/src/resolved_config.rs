@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use mixdog_fsio::Unlaned;
 
@@ -168,9 +168,7 @@ fn port_args(target: &SshTarget) -> Vec<String> {
     target.port.map(|port| vec!["-p".to_owned(), port.to_string()]).unwrap_or_default()
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// `ssh` with `args` to the end, written to the attempt's diagnostics ring; None when it could not run.
 async fn run_ssh(env: &SshEnv, ctx: &AttemptContext, args: &[String]) -> Option<ToolOutput> {

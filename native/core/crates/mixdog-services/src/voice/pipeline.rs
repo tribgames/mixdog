@@ -667,11 +667,11 @@ impl VoicePipeline {
     /// cold model load. Never fails: warm-up is advisory.
     pub async fn prepare_transcription(&self) -> Value {
         let settings = self.settings();
-        let contract = match self.contract(&settings).await {
-            Ok((_, contract)) => contract,
-            Err(err) => return json!({"ready": false, "code": err.code.as_str(), "reason": err.detail}),
+        let ready = async {
+            let (_, contract) = self.contract(&settings).await?;
+            self.engine.ensure_ready(&contract).await
         };
-        match self.engine.ensure_ready(&contract).await {
+        match ready.await {
             Ok(()) => json!({"ready": true}),
             Err(err) => json!({"ready": false, "code": err.code.as_str(), "reason": err.detail}),
         }
@@ -699,21 +699,25 @@ pub(crate) mod tests {
         pub duration: Option<f64>,
     }
 
+    /// A 16-bit mono WAV of one sample at `rate`, as a conversion leaves it.
+    fn write_fake_wav(wav: &Path, rate: u32) {
+        let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        w.extend(16u32.to_le_bytes());
+        w.extend([1, 0, 1, 0]);
+        w.extend(rate.to_le_bytes());
+        w.extend((rate * 2).to_le_bytes());
+        w.extend([2, 0, 16, 0]);
+        w.extend(b"data");
+        w.extend(2u32.to_le_bytes());
+        w.extend([9, 0]);
+        std::fs::write(wav, w).unwrap();
+    }
+
     #[async_trait]
     impl AudioTools for FakeTools {
         async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
-            let rate = spec.sample_rate;
             self.converts.fetch_add(1, Ordering::SeqCst);
-            let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
-            w.extend(16u32.to_le_bytes());
-            w.extend([1, 0, 1, 0]);
-            w.extend(rate.to_le_bytes());
-            w.extend((rate * 2).to_le_bytes());
-            w.extend([2, 0, 16, 0]);
-            w.extend(b"data");
-            w.extend(2u32.to_le_bytes());
-            w.extend([9, 0]);
-            std::fs::write(wav, w).unwrap();
+            write_fake_wav(wav, spec.sample_rate);
             Ok(())
         }
         async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {
@@ -894,7 +898,6 @@ pub(crate) mod tests {
         #[async_trait]
         impl AudioTools for CancellableTools {
             async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
-                let rate = spec.sample_rate;
                 // The shared run ends its tool by dropping it: what the test observes is the conversion ending unfinished.
                 struct Left(Arc<AtomicBool>, Arc<tokio::sync::Notify>, bool);
                 impl Drop for Left {
@@ -910,16 +913,7 @@ pub(crate) mod tests {
                 self.entered.notify_one();
                 self.release.notified().await;
                 left.2 = true;
-                let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
-                w.extend(16u32.to_le_bytes());
-                w.extend([1, 0, 1, 0]);
-                w.extend(rate.to_le_bytes());
-                w.extend((rate * 2).to_le_bytes());
-                w.extend([2, 0, 16, 0]);
-                w.extend(b"data");
-                w.extend(2u32.to_le_bytes());
-                w.extend([9, 0]);
-                std::fs::write(wav, w).unwrap();
+                write_fake_wav(wav, spec.sample_rate);
                 Ok(())
             }
 
@@ -1105,21 +1099,11 @@ pub(crate) mod tests {
         #[async_trait]
         impl AudioTools for GatedTools {
             async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
-                let rate = spec.sample_rate;
                 if self.gate_convert {
                     self.entered.notify_one();
                     self.release.notified().await;
                 }
-                let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
-                w.extend(16u32.to_le_bytes());
-                w.extend([1, 0, 1, 0]);
-                w.extend(rate.to_le_bytes());
-                w.extend((rate * 2).to_le_bytes());
-                w.extend([2, 0, 16, 0]);
-                w.extend(b"data");
-                w.extend(2u32.to_le_bytes());
-                w.extend([9, 0]);
-                std::fs::write(wav, w).unwrap();
+                write_fake_wav(wav, spec.sample_rate);
                 Ok(())
             }
             async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {

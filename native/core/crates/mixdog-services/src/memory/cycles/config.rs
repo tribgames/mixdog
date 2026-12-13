@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use mixdog_js::js_trim;
 use serde_json::{Map, Value};
 
 use super::CycleConfig;
@@ -20,16 +19,7 @@ pub type Doc = Map<String, Value>;
 /// How the environment is read: by name, at each use (`process.env` is polled).
 pub type EnvReader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// `envFlag(name, fallback)`: unset or empty keeps `fallback`; only the documented on and off
-/// spellings flip it, and a typo keeps the default too.
-pub fn env_flag(raw: Option<&str>, fallback: bool) -> bool {
-    let Some(raw) = raw else { return fallback };
-    match js_trim(raw).to_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => true,
-        "0" | "false" | "off" | "no" => false,
-        _ => fallback,
-    }
-}
+pub use mixdog_js::env_flag;
 
 /// `readSection(name)`: the section without its generated marker, `{}` when the file has none
 /// (a section of another type is returned as it is).

@@ -154,24 +154,20 @@ impl ImageGate {
     /// Returns once the history has been read for its images: a history with none has opened the gate, one with images is
     /// checking them with a total. A send waits for this answer instead of being refused while it is not known yet.
     pub async fn scanned(&self) {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if !matches!(self.state(), GateState::Checking { total: 0, .. }) {
-                return;
-            }
-            changed.await;
-        }
+        self.wait_until(|state| !matches!(state, GateState::Checking { total: 0, .. })).await;
     }
 
     /// Returns once the restore check has settled (`Ready` or `Repair`).
     pub async fn settled(&self) {
+        self.wait_until(|state| !matches!(state, GateState::Checking { .. })).await;
+    }
+
+    async fn wait_until(&self, reached: impl Fn(&GateState) -> bool) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if !matches!(self.state(), GateState::Checking { .. }) {
+            if reached(&self.state()) {
                 return;
             }
             changed.await;

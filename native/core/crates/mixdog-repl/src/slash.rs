@@ -62,16 +62,7 @@ impl SlashContext<'_> {
     }
 }
 
-/// JavaScript truthiness of a value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `a || b || ...` over text fields: the first that is truthy, as text.
 fn first_text(values: &[&Value]) -> Option<String> {

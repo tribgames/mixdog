@@ -6,6 +6,7 @@ use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageDialogAnswerPar
 use mixdog_rt::CancelView;
 use serde_json::Value;
 
+use super::target::truthy;
 use crate::error::HostCallError;
 use crate::refs::access::RefError;
 use crate::refs::control_state::SelectOptions;
@@ -71,17 +72,6 @@ fn js_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Null => "null".to_string(),
         other => other.to_string(),
-    }
-}
-
-/// JavaScript truthiness of an optional command field (`Boolean(command.submit)`).
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
     }
 }
 

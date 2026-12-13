@@ -13,16 +13,7 @@ use crate::repair::route_kind;
 use crate::time::MAX_SAFE_INTEGER;
 use crate::time::day_key;
 
-/// JavaScript truthiness of a parsed value.
-pub(super) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy;
 
 /// `a || b || c`: the first truthy operand, else the last one.
 fn first<'a>(operands: &[Option<&'a Value>]) -> Option<&'a Value> {

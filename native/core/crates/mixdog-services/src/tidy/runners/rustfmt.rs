@@ -24,6 +24,8 @@ use crate::lane::on_lane;
 /// A manifest by directory: `None` where there is none, the reason where it cannot be used.
 type Manifests = HashMap<PathBuf, Result<Option<toml::Table>, String>>;
 
+const MANIFESTS_UNREAD: &str = "rustfmt could not run: its lane did not read the package manifests";
+
 fn manifest(cache: &mut Manifests, dir: &Path) -> Result<Option<toml::Table>, String> {
     cache.entry(dir.to_owned()).or_insert_with(|| read_manifest(&dir.join("Cargo.toml"))).clone()
 }
@@ -132,7 +134,7 @@ async fn check(req: &RunRequest) -> RunnerResult {
     if !alone.is_empty() {
         let (cwd, files, given) = (req.cwd.clone(), alone.clone(), configured(req, "--edition"));
         let Ok(places) = on_lane(req.lane, move || places_of(&cwd, &files, (given, true))).await else {
-            return engine_stopped("rustfmt could not run: its lane did not read the package manifests".to_owned());
+            return engine_stopped(MANIFESTS_UNREAD.to_owned());
         };
         let mut runnable = Vec::new();
         for (file, place) in alone.into_iter().zip(places) {
@@ -169,7 +171,7 @@ async fn format_files(req: &RunRequest, write: bool) -> RunnerResult {
     let (cwd, files) = (req.cwd.clone(), req.files.clone());
     let given = (configured(req, "--edition"), configured(req, "--config-path"));
     let Ok(places) = on_lane(req.lane, move || places_of(&cwd, &files, given)).await else {
-        return engine_stopped("rustfmt could not run: its lane did not read the package manifests".to_owned());
+        return engine_stopped(MANIFESTS_UNREAD.to_owned());
     };
     let plan = |index: usize| -> Result<Vec<String>, String> {
         let place = places[index].clone()?;

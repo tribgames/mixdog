@@ -1,4 +1,3 @@
-//!
 //! A listing is one fetch with no retry and no fallback list, except the one
 //! Node itself shows (MiMo's seed roster). The metadata tables are the
 //! catalog service's, read through the adapter's [`ListingLookup`]; the rows a
@@ -512,15 +511,7 @@ fn set_costs(record: &mut ModelRecord, cost: Option<&Value>) {
     record.cache_write_cost_per_m = finite(cache.and_then(|c| c.get("write")));
 }
 
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as js_truthy;
 
 /// A models.dev row in the console config's model shape (`configModelFromModelsDev`).
 fn config_model_from_models_dev(row: &Value) -> Value {
@@ -572,19 +563,11 @@ fn merge_console_model(base: &mut Map<String, Value>, overlay: &Map<String, Valu
     }
     for (key, value) in overlay {
         match (key.as_str(), base.get_mut(key), value) {
-            ("limit", Some(Value::Object(base_obj)), Value::Object(over_obj)) => {
-                for (k, v) in over_obj {
-                    base_obj.insert(k.clone(), v.clone());
-                }
-            }
+            ("limit", Some(Value::Object(base_obj)), Value::Object(over_obj)) => base_obj.extend(over_obj.clone()),
             ("capabilities", Some(Value::Object(base_obj)), Value::Object(over_obj)) => {
                 for (k, v) in over_obj {
                     match (base_obj.get_mut(k), v) {
-                        (Some(Value::Object(base_cap)), Value::Object(over_cap)) => {
-                            for (ck, cv) in over_cap {
-                                base_cap.insert(ck.clone(), cv.clone());
-                            }
-                        }
+                        (Some(Value::Object(base_cap)), Value::Object(over_cap)) => base_cap.extend(over_cap.clone()),
                         _ => {
                             base_obj.insert(k.clone(), v.clone());
                         }

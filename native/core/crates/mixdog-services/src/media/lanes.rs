@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_js::js_trim;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::catalog::CATALOG_CODES;
 use super::catalog::CatalogFailure;
 use super::catalog::Model;
 use super::catalog::catalog_diagnostic;
@@ -225,8 +227,7 @@ fn lanes() -> Vec<LaneDef> {
 
 /// `LANE_BY_ID.get(String(laneId || '').trim())?.auth.provider`.
 pub fn lane_auth_provider(lane_id: &str) -> Option<&'static str> {
-    let id = js_trim(lane_id);
-    lanes().into_iter().find(|lane| lane.id == id).map(|lane| lane.auth_provider)
+    lane_auth(lane_id).map(|(_, provider)| provider)
 }
 
 /// `LANE_BY_ID.get(id)?.auth`: `(type, provider)`.
@@ -432,14 +433,7 @@ impl MediaLanes {
     }
 }
 
-fn js_trim(text: &str) -> &str {
-    mixdog_js::js_trim(text)
-}
-
 /// The catalog diagnostics' codes are the six `catalog_diagnostic` can answer.
 fn static_code(code: &str) -> &'static str {
-    ["MEDIA_BILLING_BLOCKED", "MEDIA_AUTH_REJECTED", "MEDIA_ACCESS_DENIED", "MEDIA_RATE_LIMITED", "MEDIA_CATALOG_TIMEOUT", "MEDIA_CATALOG_UNAVAILABLE"]
-        .into_iter()
-        .find(|known| *known == code)
-        .unwrap_or("MEDIA_CATALOG_UNAVAILABLE")
+    CATALOG_CODES.into_iter().find(|known| *known == code).unwrap_or("MEDIA_CATALOG_UNAVAILABLE")
 }

@@ -1,6 +1,5 @@
 //! [`SessionSeams`] over the parts the composition root builds: each method delegates to the owner's
-//! built part, and what no crate implements yet is one owner trait, [`ConfigSeams`], taken as a
-//! parameter, so the root cannot be built without its real provider and nothing here stubs it.
+//! built part, and the configuration is one owner trait, [`ConfigSeams`], taken as a parameter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +23,7 @@ use mixdog_core_run::ports::todo_view::TodoViews;
 use mixdog_core_run::run_host::hop_host::HopFactory;
 use mixdog_core_run::run_host::route_fallback::HopHost;
 
-/// What the turn reads of the configuration and the agent store. Owner: WP-CONFIG; nothing in the
-/// tree implements it yet.
+/// What the turn reads of the configuration and the agent store.
 #[async_trait::async_trait]
 pub trait ConfigSeams: Send + Sync + 'static {
     /// `getHiddenAgent(agent)`: `agent` is a row of `src/defaults/agents.json`.

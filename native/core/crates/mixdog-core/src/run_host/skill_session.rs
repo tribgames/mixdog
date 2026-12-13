@@ -33,7 +33,6 @@ use serde_json::Map;
 use serde_json::Value;
 
 use super::deferred_select::insert;
-use super::deferred_select::names_value;
 use super::deferred_select::select;
 use super::deferred_select::tool_search_native_payload;
 use super::session_catalog::announce_mcp_servers;
@@ -43,6 +42,7 @@ use super::tool_exposure::is_tool_bridge_enabled;
 use super::tool_surface::SurfaceHost;
 use super::tool_surface::ToolSurface;
 use super::tool_surface::clean;
+use super::tool_surface::names_value;
 use super::tool_surface::truthy;
 
 /// The header keys a skill load can change: `selectDeferredTools` (`session.tools`,

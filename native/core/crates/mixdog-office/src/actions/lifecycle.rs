@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::finalize::StepMetrics;
 use super::finalize::holds::{HoldContext, finalize_hold, review_hold};
 use super::finalize::review_stage::briefed_document;
-use super::finalize::session_save::{close_session, save_session};
+use super::finalize::session_save::{close_session, failure, save_session};
 use super::{Host, Machine};
 use crate::batch::BatchHost;
 use crate::render::{RenderEngine, recalculate_for_review};
@@ -37,11 +37,7 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             let request = json!({ "action": "save_copy", "session": id, "format": format, "mode": mode, "path": target, "output": output });
             let answer = self.host().call(&request, signal, Some(std::time::Duration::from_millis(120_000))).await;
             if !answer.get("ok").is_some_and(truthy) {
-                let reason = answer
-                    .get("error")
-                    .filter(|error| truthy(error))
-                    .map_or_else(|| "Microsoft Office save-copy failed".to_owned(), mixdog_js::value_to_string);
-                return Err(reason.into());
+                return Err(failure(&answer, "Microsoft Office save-copy failed").into());
             }
         } else {
             mixdog_fsio::copy(self.design().lane, &target, output).map_err(|error| error.to_string())?;

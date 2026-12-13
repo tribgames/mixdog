@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::time::SystemTime;
 
 /// A Retry-After under this bound is short enough that waiting keeps fast mode worthwhile.
 pub const SHORT_RETRY_THRESHOLD_MS: f64 = 20_000.0;
@@ -85,10 +84,7 @@ pub fn process() -> &'static Arc<FastMode> {
     &PROCESS
 }
 
-/// `Date.now()`.
-pub fn now_ms() -> f64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
-}
+pub use mixdog_rt::time::now_ms_f64 as now_ms;
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     super::errors::header(headers, name)

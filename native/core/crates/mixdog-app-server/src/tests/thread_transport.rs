@@ -298,10 +298,13 @@ async fn every_attached_client_folds_the_same_items_whichever_of_them_submitted(
     release.notify_one();
     terminal.until("both runs' ends", |frames| ran(frames, 2)).await;
     desktop.until("both runs' ends", |frames| ran(frames, 2)).await;
-    let want = [user("from terminal"), agent("re: from terminal"), user("from desktop"), agent("re: from desktop")];
+    // The queued prompt held the first turn's loop and its turn joined it; neither turn stores an end, so a row closes the loop.
+    let loop_done = ("statusRow".to_owned(), String::new());
+    let want = [user("from terminal"), agent("re: from terminal"), user("from desktop"), agent("re: from desktop"), loop_done];
     for client in [&mut terminal, &mut desktop] {
         let read = world.call(client, 9, "thread/read", json!({})).await;
         assert_eq!(rows(&read["result"]["items"]), want);
+        assert_eq!(read["result"]["items"][4]["kind"], "loopdone");
     }
 }
 

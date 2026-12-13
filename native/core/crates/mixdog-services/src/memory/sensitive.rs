@@ -359,15 +359,7 @@ fn is_attachment_reference(part: &Map<String, Value>) -> bool {
     spelled.len() == 64 && spelled.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// JS truthiness of a JSON value (absent is falsy).
-fn is_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as is_truthy;
 
 fn map_part_text(store: &SensitiveStore, session: &str, part: &Value) -> Value {
     match part {

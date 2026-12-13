@@ -116,15 +116,7 @@ fn advice_ms(value: Option<&Value>) -> Option<f64> {
     value.and_then(duration_ms).filter(|ms| *ms > 0.0)
 }
 
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as js_truthy;
 
 /// `String(value || '')`.
 fn js_string_or_empty(value: Option<&Value>) -> String {
@@ -361,9 +353,7 @@ fn rest_error(response: &ErrorResponse, text: &str, label: &str, now: SystemTime
     let status = response.status.map_or_else(|| "undefined".to_owned(), |s| s.to_string());
     let message = format!("{label} {status}: {}", mixdog_js::slice_utf16(text, 300));
     let contract = contract_of(detail, now);
-    let mut err = typed_error(message, response.status, contract.code.clone(), detail, &contract);
-    err.retry_after = err.retry_after.or_else(|| header_advice(&response.headers));
-    err
+    typed_error(message, response.status, contract.code.clone(), detail, &contract)
 }
 
 /// `antigravityError(res, text, endpoint)`: a non-success response of the Antigravity gateway.
@@ -469,13 +459,10 @@ fn error_object(body: &Value) -> Option<Value> {
 pub fn classify(response: &ErrorResponse, dialect: &ErrorDialect, now: SystemTime) -> ProviderError {
     let text = String::from_utf8_lossy(&response.body);
     let mut err = match &dialect.antigravity_endpoint {
-        Some(endpoint) => {
-            let mut err = antigravity_error(response, &text, endpoint, now);
-            err.retry_after = err.retry_after.or_else(|| header_advice(&response.headers));
-            err
-        }
+        Some(endpoint) => antigravity_error(response, &text, endpoint, now),
         None => rest_error(response, &text, dialect.label, now),
     };
+    err.retry_after = err.retry_after.or_else(|| header_advice(&response.headers));
     // Only a rate limit is re-read here: the wording of an overflow is not this codec's to read.
     if err.kind == ErrorKind::RateLimited {
         err.kind = crate::retry::classify::wording_kind_scoped(err.kind, &err.message, err.quota_scope, err.retry_after);

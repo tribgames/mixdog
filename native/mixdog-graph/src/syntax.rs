@@ -206,19 +206,9 @@ fn collect_innermost_errors(root: Node<'_>) -> Vec<(usize, usize, bool)> {
         if !visited {
             stack.push((node, true, false));
             let mut cursor = node.walk();
-            if cursor.goto_first_child() {
-                let start_len = stack.len();
-                loop {
-                    let child = cursor.node();
-                    if child.has_error() || child.is_missing() {
-                        stack.push((child, false, false));
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-                stack[start_len..].reverse();
-            }
+            let start_len = stack.len();
+            stack.extend(node.children(&mut cursor).filter(|child| child.has_error() || child.is_missing()).map(|child| (child, false, false)));
+            stack[start_len..].reverse();
         } else {
             let self_specific = child_specific || node.is_error();
             if node.is_error() && !child_specific {

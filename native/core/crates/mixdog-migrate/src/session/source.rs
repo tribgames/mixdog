@@ -196,14 +196,9 @@ fn decode_record(v: &Value) -> Option<&Map<String, Value>> {
     ok.then_some(r)
 }
 
-/// `holdsNoData`: only NUL and white space.
-fn holds_no_data(bytes: &[u8]) -> bool {
-    bytes.iter().all(|&b| matches!(b, 0 | b' ' | b'\t' | b'\n' | b'\r'))
-}
-
 /// `legacyStanding` (`dev:session-log-reader.mjs:341-370`): does the log win?
 pub fn log_wins(legacy: Option<&Legacy>, json: Option<&[u8]>) -> bool {
-    let Some(json) = json.filter(|j| !holds_no_data(j)) else {
+    let Some(json) = json.filter(|j| !mixdog_statefile::holds_no_data(j)) else {
         return true;
     };
     let sha1 = hex(&Sha1::digest(json));
@@ -351,17 +346,6 @@ fn segment_rows(line: &[u8], what: &str, range: Option<(f64, f64)>, replaced: &m
     Ok((seq, rows))
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-fn js_truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
 /// A job's `at`: a number as it is; a value that is not one reads as the segment line wrote it,
 /// `Math.max(0, Math.floor(Number(at) || 0))`; absent or null stays absent.
 fn job_at(v: Option<&Value>) -> Option<Number> {
@@ -418,7 +402,7 @@ fn pending_job_rows(id: &str, job: &Value, range: Option<(f64, f64)>) -> R<(u64,
         at: job_at(job.get("at")),
         origin: ArchiveOrigin::Pending {
             // `if (!divider) return items`: any truthy value adds the divider.
-            divider: job.get("divider").is_some_and(js_truthy),
+            divider: json::js_truthy(job.get("divider")),
             // Counts that are not counts are left out, as a field that was never set.
             cleared_through: count_of(job.get("clearedThrough")),
             max_bytes: count_of(job.get("maxBytes")),

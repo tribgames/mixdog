@@ -30,6 +30,11 @@ use crate::types::BrowserApprovalKind;
 use crate::types::BrowserApprovalPrompt;
 use crate::types::InspectedFormField;
 use crate::types::SubmitRisk;
+use page_header::FAVICON_DATA_URL_MAX_CHARS;
+pub use page_header::clean_page_title;
+pub use page_header::safe_data_image_url;
+
+mod page_header;
 
 /// Accessible names of non-native controls that send or publish (word match, any case; `\b` is ASCII-only as in V8).
 /// Conservative: includes `reply` and `comment`; nothing about the control exempts a send word.
@@ -108,6 +113,8 @@ impl fmt::Display for ApprovalError {
         }
     }
 }
+
+impl std::error::Error for ApprovalError {}
 
 /// The operator's policy (`MIXDOG_BROWSER_CONFIRM_ACTIONS`, `MIXDOG_BROWSER_DENY_ACTIONS`, `MIXDOG_BROWSER_CONFIRM_SUBMIT`).
 /// The two action lists are checked when a step is planned, not when the policy is made: a bad name refuses dispatch then.
@@ -277,6 +284,10 @@ pub fn is_right_click(step: &StepFacts) -> bool {
     normalized_action(&step.action) == "click" && (button.eq_ignore_ascii_case("right") || button.eq_ignore_ascii_case("middle"))
 }
 
+fn any_named(candidates: &[&str], name: &JsRegex) -> bool {
+    candidates.iter().any(|text| !text.trim().is_empty() && name.is_match(text))
+}
+
 /// Classification of one step into its remember kind, if any.
 /// - Any `submit: true`, any Enter chord, or `type` text containing a newline always asks (`Submit`).
 /// - Clicks on a native submit control ask (`Submit`); clicks on a send-word control ask (`Post`).
@@ -298,15 +309,12 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         let dom = step.dom.as_ref()?;
         let candidates = [dom.text.as_str(), dom.label.as_str()];
         if dom.resolved && dom.is_submit_control {
-            if candidates.iter().any(|text| !text.trim().is_empty() && SUBMIT_POST_CONTROL_NAME.is_match(text)) {
+            if any_named(&candidates, &SUBMIT_POST_CONTROL_NAME) {
                 return Some(Remember::Post);
             }
             return Some(Remember::Submit);
         }
-        if dom.resolved
-            && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button"))
-            && candidates.iter().any(|text| !text.trim().is_empty() && POST_CONTROL_NAME.is_match(text))
-        {
+        if dom.resolved && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button")) && any_named(&candidates, &POST_CONTROL_NAME) {
             return Some(Remember::Post);
         }
         return None;
@@ -318,12 +326,12 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         let candidates =
             [step.target_name.as_str(), step.dom.as_ref().map_or("", |dom| dom.text.as_str()), step.dom.as_ref().map_or("", |dom| dom.label.as_str())];
         if step.dom.as_ref().is_some_and(|dom| dom.resolved && dom.is_submit_control) {
-            if candidates.iter().any(|text| !text.trim().is_empty() && SUBMIT_POST_CONTROL_NAME.is_match(text)) {
+            if any_named(&candidates, &SUBMIT_POST_CONTROL_NAME) {
                 return Some(Remember::Post);
             }
             return Some(Remember::Submit);
         }
-        if candidates.iter().any(|text| !text.trim().is_empty() && POST_CONTROL_NAME.is_match(text)) {
+        if any_named(&candidates, &POST_CONTROL_NAME) {
             return Some(Remember::Post);
         }
     }
@@ -336,23 +344,18 @@ pub fn step_probes_payment(step: &StepFacts) -> bool {
     if step_kind(step).is_some() {
         return true;
     }
+    let activates = |dom: &StepDomFacts| dom.is_button_like || dom.role.eq_ignore_ascii_case("button") || dom.unresolved || dom.in_iframe;
     let action = normalized_action(&step.action);
     if action == "click" {
         if is_right_click(step) {
             return false;
         }
         if let Some(dom) = step.dom.as_ref() {
-            return dom.is_button_like || dom.role.eq_ignore_ascii_case("button") || dom.unresolved || dom.in_iframe;
+            return activates(dom);
         }
         return step.target_role.eq_ignore_ascii_case("button");
     }
-    if action == "press"
-        && is_space_key(&step.key)
-        && let Some(dom) = step.dom.as_ref()
-    {
-        return dom.is_button_like || dom.role.eq_ignore_ascii_case("button") || dom.unresolved || dom.in_iframe;
-    }
-    false
+    action == "press" && is_space_key(&step.key) && step.dom.as_ref().is_some_and(activates)
 }
 
 /// Every kind of gated step the command holds, first seen first.
@@ -691,26 +694,25 @@ fn summarize_step(step: &StepFacts) -> ApprovalStepSummary {
     }
 }
 
+/// A batch `fill` field as a step: a fill unless it names an action, and secret when the command is.
+fn fill_field(command: &ApprovalCommand, field: &StepFacts) -> StepFacts {
+    let mut step = field.clone();
+    if normalized_action(&step.action).is_empty() {
+        step.action = "fill".to_owned();
+    }
+    if command.step.sensitive {
+        step.sensitive = true;
+    }
+    step
+}
+
 /// Structured step summaries localized by the UI (no English sentences built in the classifier; no raw selectors).
 pub fn build_approval_steps(command: &ApprovalCommand) -> Vec<ApprovalStepSummary> {
     let top_action = normalized_action(&command.step.action);
     let mut steps = if top_action == "sequence" && !command.steps.is_empty() {
         command.steps.iter().map(summarize_step).collect()
     } else if top_action == "fill" && !command.fields.is_empty() {
-        command
-            .fields
-            .iter()
-            .map(|field| {
-                let mut f = field.clone();
-                if normalized_action(&f.action).is_empty() {
-                    f.action = "fill".to_owned();
-                }
-                if command.step.sensitive {
-                    f.sensitive = true;
-                }
-                summarize_step(&f)
-            })
-            .collect()
+        command.fields.iter().map(|field| summarize_step(&fill_field(command, field))).collect()
     } else {
         vec![summarize_step(&command.step)]
     };
@@ -739,14 +741,15 @@ fn fallback_target_word(kind: ApprovalFallbackKind) -> &'static str {
 
 /// Compact non-sentence primary target token for legacy/protocol `target` field (never a raw selector or English sentence).
 pub fn describe_targets(command: &ApprovalCommand) -> String {
-    let steps = build_approval_steps(command);
-    if let Some(first) = steps.first() {
-        if !first.label.is_empty() {
-            return first.label.clone();
-        }
-        return first.fallback.map(fallback_target_word).unwrap_or("").to_owned();
+    target_token(&build_approval_steps(command))
+}
+
+fn target_token(steps: &[ApprovalStepSummary]) -> String {
+    let Some(first) = steps.first() else { return String::new() };
+    if !first.label.is_empty() {
+        return first.label.clone();
     }
-    String::new()
+    first.fallback.map(fallback_target_word).unwrap_or("").to_owned()
 }
 
 fn format_detail_step(step: &StepFacts) -> String {
@@ -788,20 +791,18 @@ pub fn describe_details(command: &ApprovalCommand) -> String {
             .fields
             .iter()
             .enumerate()
-            .map(|(index, field)| {
-                let mut f = field.clone();
-                if normalized_action(&f.action).is_empty() {
-                    f.action = "fill".to_owned();
-                }
-                if command.step.sensitive {
-                    f.sensitive = true;
-                }
-                format!("{}. {}", index + 1, format_detail_step(&f))
-            })
+            .map(|(index, field)| format!("{}. {}", index + 1, format_detail_step(&fill_field(command, field))))
             .collect::<Vec<_>>()
             .join("\n");
     }
     format_detail_step(&command.step)
+}
+
+/// The exact and registrable origin of a receiving URL; `None` when either is empty.
+fn receiver_origins(url: &str) -> Option<(String, String)> {
+    let exact = origin_of_url(url);
+    let reg = registrable_origin(url);
+    (!exact.is_empty() && !reg.is_empty()).then_some((exact, reg))
 }
 
 fn resolve_receiver_origin(plan: &AskPlan, command: &ApprovalCommand, facts: &TargetFacts) -> (String, bool) {
@@ -818,12 +819,9 @@ fn resolve_receiver_origin(plan: &AskPlan, command: &ApprovalCommand, facts: &Ta
                 return;
             }
             if !dom.receiver_url.trim().is_empty() {
-                let exact = origin_of_url(&dom.receiver_url);
-                let reg = registrable_origin(&dom.receiver_url);
-                if exact.is_empty() || reg.is_empty() {
-                    saw_unresolved_or_opaque = true;
-                } else {
-                    observed.push((exact, reg));
+                match receiver_origins(&dom.receiver_url) {
+                    Some(pair) => observed.push(pair),
+                    None => saw_unresolved_or_opaque = true,
                 }
             }
         }
@@ -852,12 +850,9 @@ fn resolve_receiver_origin(plan: &AskPlan, command: &ApprovalCommand, facts: &Ta
         collect(&command.step);
     }
     if !facts.receiver_url.trim().is_empty() {
-        let exact = origin_of_url(&facts.receiver_url);
-        let reg = registrable_origin(&facts.receiver_url);
-        if exact.is_empty() || reg.is_empty() {
-            saw_unresolved_or_opaque = true;
-        } else {
-            observed.push((exact, reg));
+        match receiver_origins(&facts.receiver_url) {
+            Some(pair) => observed.push(pair),
+            None => saw_unresolved_or_opaque = true,
         }
     }
     if saw_unresolved_or_opaque {
@@ -874,226 +869,6 @@ fn resolve_receiver_origin(plan: &AskPlan, command: &ApprovalCommand, facts: &Ta
     }
     let fallback = origin_of_url(&facts.url);
     (fallback, false)
-}
-
-const PAGE_TITLE_MAX_CHARS: usize = 200;
-const FAVICON_DATA_URL_MAX_CHARS: usize = 16 * 1024;
-
-fn percent_decode_lossy(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn canonical_host_port(raw_host: &str) -> String {
-    let trimmed = raw_host.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let worth_url_parse = trimmed.contains(['.', ':', '[', ']']) || !trimmed.is_ascii() || trimmed.eq_ignore_ascii_case("localhost");
-    if worth_url_parse
-        && let Ok(parsed) = url::Url::parse(&format!("http://{trimmed}"))
-        && let Some(host) = parsed.host_str()
-    {
-        let host_lower = host.to_ascii_lowercase();
-        let port = match parsed.port() {
-            Some(p) if p != 80 && p != 443 => format!(":{p}"),
-            _ => String::new(),
-        };
-        return format!("{host_lower}{port}");
-    }
-    let host_lower = trimmed.to_ascii_lowercase();
-    host_lower.strip_suffix(":80").or_else(|| host_lower.strip_suffix(":443")).unwrap_or(&host_lower).to_owned()
-}
-
-fn strip_scheme_and_auth(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    let without_scheme = match trimmed.find("://") {
-        Some(idx) if idx > 0 && trimmed[..idx].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) => &trimmed[idx + 3..],
-        _ => trimmed,
-    };
-    let auth_end = without_scheme.find(['/', '?', '#']).unwrap_or(without_scheme.len());
-    match without_scheme[..auth_end].find('@') {
-        Some(at) => &without_scheme[at + 1..],
-        None => without_scheme,
-    }
-}
-
-struct NormalizedUrlParts {
-    host: String,
-    head: String,
-    full: String,
-}
-
-fn normalize_url_parts(raw: &str) -> NormalizedUrlParts {
-    let without_scheme = strip_scheme_and_auth(raw);
-    let (head_part, rest_part) = match without_scheme.find(['?', '#']) {
-        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
-        None => (without_scheme, ""),
-    };
-    let (raw_host, raw_path) = match head_part.find('/') {
-        Some(slash) => (&head_part[..slash], &head_part[slash..]),
-        None => (head_part, ""),
-    };
-    let host = canonical_host_port(raw_host);
-    let decoded_path = percent_decode_lossy(raw_path);
-    let trimmed_path = decoded_path.trim_end_matches('/');
-    let head = format!("{host}{trimmed_path}");
-    let full = if rest_part.is_empty() { head.clone() } else { format!("{host}{decoded_path}{}", percent_decode_lossy(rest_part)) };
-    NormalizedUrlParts { host, head, full }
-}
-
-fn split_truncation(raw: &str) -> Option<(&str, &str)> {
-    if let Some(idx) = raw.find('…') {
-        return Some((&raw[..idx], &raw[idx + '…'.len_utf8()..]));
-    }
-    if let Some(idx) = raw.find("...") {
-        return Some((&raw[..idx], &raw[idx + 3..]));
-    }
-    None
-}
-
-fn strip_incomplete_percent(value: &str) -> &str {
-    let bytes = value.as_bytes();
-    if bytes.last() == Some(&b'%') {
-        return &value[..value.len() - 1];
-    }
-    if bytes.len() >= 2 && bytes[bytes.len() - 2] == b'%' && bytes[bytes.len() - 1].is_ascii_hexdigit() {
-        return &value[..value.len() - 2];
-    }
-    value
-}
-
-fn looks_like_truncated_url(trimmed: &str, left: &str, right: &str) -> bool {
-    if trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if let Some(idx) = left.find("://")
-        && idx > 0
-        && left[..idx].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        && !left[idx + 3..].is_empty()
-    {
-        return true;
-    }
-    let no_auth = strip_scheme_and_auth(left);
-    let Some(sep) = no_auth.find(['/', '?', '#']) else {
-        return false;
-    };
-    if sep == 0 {
-        return false;
-    }
-    let raw_host = &no_auth[..sep];
-    let host_looks_real = raw_host.contains('.') || raw_host.contains(':') || raw_host.eq_ignore_ascii_case("localhost") || raw_host.starts_with('[');
-    if !host_looks_real {
-        return false;
-    }
-    left.contains(['?', '&', '#', '=']) || right.contains(['?', '&', '#', '=']) || trimmed.chars().count() >= 64
-}
-
-fn title_is_page_url(title: &str, page_url: &str) -> bool {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    fn strip_www(s: &str) -> &str {
-        s.strip_prefix("www.").unwrap_or(s)
-    }
-    let url_parts = (!page_url.trim().is_empty()).then(|| normalize_url_parts(page_url));
-    if let Some(ref url_parts) = url_parts
-        && !url_parts.head.is_empty()
-    {
-        let title_parts = normalize_url_parts(trimmed);
-        if !title_parts.head.is_empty() && (title_parts.head == url_parts.head || strip_www(&title_parts.head) == strip_www(&url_parts.head)) {
-            return true;
-        }
-    }
-    if let Some((left, right)) = split_truncation(trimmed) {
-        let left_clean = strip_incomplete_percent(left);
-        if !left_clean.is_empty()
-            && let Some(ref url_parts) = url_parts
-            && !url_parts.head.is_empty()
-        {
-            let left_parts = normalize_url_parts(left_clean);
-            let has_query_or_hash = left_clean.contains(['?', '#']);
-            let long_enough = left_parts.full.len() >= 8 || (!left_parts.host.is_empty() && strip_www(&left_parts.host) == strip_www(&url_parts.host));
-            let prefix_matches = long_enough
-                && (url_parts.full.starts_with(&left_parts.full)
-                    || strip_www(&url_parts.full).starts_with(strip_www(&left_parts.full))
-                    || (!has_query_or_hash
-                        && (url_parts.head.starts_with(&left_parts.head) || strip_www(&url_parts.head).starts_with(strip_www(&left_parts.head)))));
-            if prefix_matches {
-                if right.is_empty() || !trimmed.chars().any(char::is_whitespace) {
-                    return true;
-                }
-                if url_parts.full.ends_with(&percent_decode_lossy(right)) {
-                    return true;
-                }
-            }
-        }
-        if looks_like_truncated_url(trimmed, left, right) {
-            return true;
-        }
-    }
-    false
-}
-
-pub fn clean_page_title(raw: &str, page_url: &str) -> Option<String> {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() || title_is_page_url(&collapsed, page_url) {
-        return None;
-    }
-    let redacted = redact_browser_text(&collapsed);
-    let trimmed = redacted.trim();
-    if trimmed.is_empty() || title_is_page_url(trimmed, page_url) {
-        return None;
-    }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= PAGE_TITLE_MAX_CHARS {
-        Some(trimmed.to_owned())
-    } else {
-        let mut s: String = chars[..PAGE_TITLE_MAX_CHARS - 1].iter().collect();
-        s.push('…');
-        Some(s)
-    }
-}
-
-pub fn safe_data_image_url(raw: &str, max_chars: usize) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > max_chars {
-        return None;
-    }
-    let rest = trimmed.strip_prefix("data:image/")?;
-    let (mime, payload) = rest.split_once(";base64,")?;
-    let mime_lower = mime.to_ascii_lowercase();
-    if !matches!(mime_lower.as_str(), "png" | "jpeg" | "jpg" | "webp" | "gif" | "svg+xml" | "x-icon" | "vnd.microsoft.icon") {
-        return None;
-    }
-    if payload.is_empty() || !payload.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\n' | b'\r' | b' ')) {
-        return None;
-    }
-    Some(trimmed.to_owned())
 }
 
 /// For a submit/post made only of clicks, extracts the form's visible field/value rows with password/secret
@@ -1250,11 +1025,7 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
     let steps = build_approval_steps(command);
     let form_fields = collect_click_only_form_fields(command);
     let target_box = primary_target_box(command);
-    let target = if let Some(first) = steps.first() {
-        if !first.label.is_empty() { first.label.clone() } else { first.fallback.map(fallback_target_word).unwrap_or("").to_owned() }
-    } else {
-        String::new()
-    };
+    let target = target_token(&steps);
     let prompt = BrowserApprovalPrompt {
         thread_id: command.thread_id.clone(),
         action: normalized_action(&command.step.action),
@@ -2206,5 +1977,3 @@ mod tests {
         assert!(ask.prompt.receiver_unconfirmed);
     }
 }
-
-impl std::error::Error for ApprovalError {}

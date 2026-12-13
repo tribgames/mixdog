@@ -169,6 +169,7 @@ fn parse_ts_to_ms(value: Option<&Value>, fallback_ms: i64) -> i64 {
         None => fallback_ms,
     }
 }
+
 impl SessionIngest {
     /// `flush` is the database's one flusher (`MemoryStack::embed_flush`): Node shares its
     /// embedding cache state and prune clock per db handle.

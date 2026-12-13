@@ -35,30 +35,24 @@ pub(crate) fn steered(qid: QueuedId, entry: &Value) -> SteerInput {
 pub(crate) fn groups(entries: &[(QueuedId, Value)]) -> Vec<SteerInput> {
     let mut out = Vec::new();
     for (id, entry) in entries {
-        let Some(merged) = normalize(entry).and_then(|n| merge(&[n])) else {
+        let Some(merged) = normalize(entry).and_then(without_trailing_newlines) else {
             continue;
         };
-        if completions::is_notification(entry) {
-            out.push(input(
-                delivery_ids_of(id.clone(), entry),
-                merged,
-                SteerMode::TaskNotification,
-                completions::execution(entry),
-                0,
-                completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry)),
-                false,
-            ));
+        let queued_ids = delivery_ids_of(id.clone(), entry);
+        out.push(if completions::is_notification(entry) {
+            let meta = completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry));
+            input(queued_ids, merged, SteerMode::TaskNotification, completions::execution(entry), 0, meta, false)
         } else {
-            out.push(input(
-                delivery_ids_of(id.clone(), entry),
+            input(
+                queued_ids,
                 merged,
                 SteerMode::Prompt,
                 None,
                 super::staged_originals::lost_in_entry(entry),
                 row_meta(entry),
                 super::control::is_delivery_uncertain(entry),
-            ));
-        }
+            )
+        });
     }
     out
 }
@@ -126,7 +120,7 @@ fn submission_of(qid: QueuedId, entry: &Value) -> QueuedId {
 /// The `transcriptMeta` a steered prompt's row is stored with: the entry's own, plus the client submission it was sent with
 /// as `clientSubmissionId` (as a turn-start row has it), so the row shows under the id the client holds. A notification, or
 /// an entry that names no submission, keeps its own meta.
-fn prompt_meta(entry: &Value) -> Option<Value> {
+pub(crate) fn steered_meta(entry: &Value) -> Option<Value> {
     let mut meta = meta_of(entry).cloned();
     if let Some(submission) = client_submission(entry).filter(|_| super::control::is_user_prompt_entry(entry)) {
         let fields = meta.get_or_insert_with(|| Value::Object(Default::default())).as_object_mut().expect("an object");
@@ -144,10 +138,10 @@ fn prompt_meta(entry: &Value) -> Option<Value> {
     meta
 }
 
-/// The `transcriptMeta` a steered prompt's row is stored with ([`prompt_meta`]) and the stored attachments its prompt
+/// The `transcriptMeta` a steered prompt's row is stored with ([`steered_meta`]) and the stored attachments its prompt
 /// names, which the row of a turn it starts records too: a later call forwards them by the names the model was shown.
 fn row_meta(entry: &Value) -> Option<Value> {
-    let mut meta = prompt_meta(entry);
+    let mut meta = steered_meta(entry);
     let attachments = super::transcript::entry_attachments(entry);
     if !attachments.is_empty() {
         meta.get_or_insert_with(|| Value::Object(Default::default()))["attachments"] = Value::Array(attachments);
@@ -174,12 +168,7 @@ fn client_submission(entry: &Value) -> Option<&str> {
 /// The `transcriptMeta` of the steering inputs [`groups`] makes of `entries`, in the same order:
 /// each entry's as its row is stored with, whether a person typed it included. An entry without one is absent.
 pub(crate) fn group_metas(entries: &[(QueuedId, Value)]) -> Vec<Value> {
-    entries.iter().filter(|(_, entry)| normalize(entry).is_some()).filter_map(|(_, entry)| prompt_meta(entry)).collect()
-}
-
-/// A steered entry's `transcriptMeta` as its row is stored with.
-pub(crate) fn steered_meta(entry: &Value) -> Option<Value> {
-    prompt_meta(entry)
+    entries.iter().filter(|(_, entry)| normalize(entry).is_some()).filter_map(|(_, entry)| steered_meta(entry)).collect()
 }
 
 fn input(
@@ -278,9 +267,6 @@ pub(crate) fn recognised_slash_token(text: &str) -> Option<String> {
     (!token.is_empty() && SLASH_TOKENS.contains(&token.as_str())).then_some(token)
 }
 
-#[cfg(test)]
-mod slash_tests {}
-
 /// `promptContentText`.
 pub(crate) fn content_text(content: &Value) -> String {
     match content {
@@ -339,48 +325,30 @@ pub(crate) fn normalize(entry: &Value) -> Option<Normalized> {
     }
 }
 
-/// `mergeNormalizedContentEntries(normalized, promptContentText)`: all-string content joins
-/// with newlines, anything structured becomes one parts array with a newline part between
-/// entries; the display text is the non-blank texts joined with newlines.
-fn merge(normalized: &[Normalized]) -> Option<Normalized> {
-    if normalized.is_empty() {
-        return None;
-    }
-    let display = normalized
-        .iter()
-        .map(|entry| if entry.text.is_empty() { content_text(&entry.content) } else { entry.text.clone() })
-        .filter(|text| !mixdog_js::js_trim(text).is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if normalized.iter().all(|entry| entry.content.is_string()) {
-        let content = normalized.iter().filter_map(|entry| entry.content.as_str().filter(|text| !text.is_empty())).collect::<Vec<_>>().join("\n");
-        // `merged?.content`: an empty join carries nothing.
-        return (!content.is_empty()).then(|| Normalized { content: Value::String(content), text: display });
-    }
-    let newline = || serde_json::json!({ "type": "text", "text": "\n" });
-    let mut parts: Vec<Value> = Vec::new();
-    for entry in normalized {
-        match &entry.content {
-            Value::String(text) => {
-                if !mixdog_js::js_trim(text).is_empty() {
-                    parts.push(serde_json::json!({ "type": "text", "text": text }));
-                }
+/// `mergeNormalizedContentEntries(normalized, promptContentText)` over the one entry a drained input holds: string
+/// content is delivered as it is, empty content not at all, its display text falling back to the content and blank
+/// when only whitespace; a parts array goes without its trailing newline parts, a blank display text falling back to
+/// the content's text.
+fn without_trailing_newlines(normalized: Normalized) -> Option<Normalized> {
+    let mut parts = match normalized.content {
+        Value::Array(parts) => parts,
+        Value::String(content) => {
+            if content.is_empty() {
+                return None;
             }
-            Value::Array(items) => parts.extend(items.iter().cloned()),
-            other => {
-                let text = content_text(other);
-                if !mixdog_js::js_trim(&text).is_empty() {
-                    parts.push(serde_json::json!({ "type": "text", "text": text }));
-                }
-            }
+            let shown = if normalized.text.is_empty() { content.clone() } else { normalized.text };
+            let text = if mixdog_js::js_trim(&shown).is_empty() { String::new() } else { shown };
+            return Some(Normalized { content: Value::String(content), text });
         }
-        parts.push(newline());
-    }
-    while parts.last() == Some(&newline()) {
+        content => return Some(Normalized { content, text: normalized.text }),
+    };
+    let shown = if normalized.text.is_empty() { content_text(&Value::Array(parts.clone())) } else { normalized.text };
+    let newline = serde_json::json!({ "type": "text", "text": "\n" });
+    while parts.last() == Some(&newline) {
         parts.pop();
     }
     let content = Value::Array(parts);
-    let text = if display.is_empty() { content_text(&content) } else { display };
+    let text = if mixdog_js::js_trim(&shown).is_empty() { content_text(&content) } else { shown };
     Some(Normalized { content, text })
 }
 
@@ -439,6 +407,22 @@ mod tests {
         assert_eq!(second.text.as_deref(), Some("at this\n[Image]"));
         assert_eq!(second.queued_ids, [id("u2")]);
         assert!(groups(&[(id("u4"), json!({ "message": " \n" }))]).is_empty());
+    }
+
+    /// `mergeNormalizedContentEntries` drops an entry whose string content is empty.
+    #[test]
+    fn an_empty_string_content_is_no_input() {
+        assert!(without_trailing_newlines(Normalized { content: json!(""), text: "shown".into() }).is_none());
+    }
+
+    /// `mergeNormalizedContentEntries` over string content: an empty display text is the content's, one only of whitespace
+    /// is blank.
+    #[test]
+    fn a_string_contents_display_text_falls_back_to_it_and_blanks_whitespace() {
+        let text = |shown: &str| without_trailing_newlines(Normalized { content: json!("hi"), text: shown.into() }).map(|merged| merged.text);
+        assert_eq!(text("").as_deref(), Some("hi"));
+        assert_eq!(text(" \n ").as_deref(), Some(""));
+        assert_eq!(text("kept").as_deref(), Some("kept"));
     }
 
     /// `isStaleUserInjection` and `lateDeliveryText` (`pending-message-entry.mjs`): only a user entry queued before

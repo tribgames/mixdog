@@ -122,10 +122,6 @@ fn text(value: Option<&Value>) -> String {
     }
 }
 
-fn failed(message: String) -> PortError {
-    PortError::Failed { capability: "setup".into(), message }
-}
-
 fn error(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "setup".into(), message: message.into() }
 }
@@ -223,7 +219,7 @@ impl AutomationSetup {
 
     /// `automationRow`: the listed row of the named automation.
     async fn row(&self, kind: &str, name: &str) -> Result<Option<Value>, PortError> {
-        let setup = self.admin.get_channel_setup().await.map_err(failed)?;
+        let setup = self.admin.get_channel_setup().await.map_err(error)?;
         let rows = setup[if kind == "schedule" { "schedules" } else { "webhooks" }].as_array().cloned().unwrap_or_default();
         Ok(rows.into_iter().find(|row| row["name"] == name))
     }
@@ -231,7 +227,7 @@ impl AutomationSetup {
     /// `authorizeAutomation`.
     async fn authorize(&self, scope: &AccessScope, kind: &str, action: &str, current: Option<&Value>, owner: &str) -> Result<(), PortError> {
         let transfer = mixdog_js::js_trim(owner);
-        let agents = if !transfer.is_empty() && *scope == AccessScope::Human { self.agents.agent_ids().await.map_err(failed)? } else { Vec::new() };
+        let agents = if !transfer.is_empty() && *scope == AccessScope::Human { self.agents.agent_ids().await.map_err(error)? } else { Vec::new() };
         assert_access(scope, kind, action, current, transfer, &agents)
     }
 
@@ -243,7 +239,7 @@ impl AutomationSetup {
 
     /// `automationStatus` with `detail`: `schedules` omits full `instructions` unless `detail` is true.
     pub async fn status_with_detail(&self, domain: &str, detail: bool) -> Result<Value, PortError> {
-        let setup = self.admin.get_channel_setup().await.map_err(failed)?;
+        let setup = self.admin.get_channel_setup().await.map_err(error)?;
         let entries = match setup.get(domain) {
             Some(Value::Array(rows)) => rows
                 .iter()
@@ -285,8 +281,8 @@ impl AutomationSetup {
             "set_automation_enabled" => self.set_enabled(scope, &kind, &name, args.get("enabled")).await,
             "run_automation" => self.run_now(scope, &kind, &name, args).await,
             "set_webhook_config" => {
-                self.admin.set_webhook_config(args.get("webhook")).await.map_err(failed)?;
-                let status = self.admin.get_channel_setup().await.map_err(failed)?;
+                self.admin.set_webhook_config(args.get("webhook")).await.map_err(error)?;
+                let status = self.admin.get_channel_setup().await.map_err(error)?;
                 Ok(json!({"webhook": Value::Object(pick(&status["webhook"], &["enabled", "port", "domain"]))}))
             }
             other => {
@@ -304,7 +300,7 @@ impl AutomationSetup {
     async fn delete(&self, scope: &AccessScope, kind: &str, name: &str) -> Result<Value, PortError> {
         self.authorized_row(scope, kind, name, "delete").await?;
         let result = if kind == "schedule" { self.admin.delete_schedule(name).await } else { self.admin.delete_webhook(name).await };
-        let mut out = result.map_err(failed)?.as_object().cloned().unwrap_or_default();
+        let mut out = result.map_err(error)?.as_object().cloned().unwrap_or_default();
         out.insert("recovery".into(), "The automation record is deleted; recreating it requires its definition.".into());
         Ok(Value::Object(out))
     }
@@ -314,7 +310,7 @@ impl AutomationSetup {
         self.authorized_row(scope, kind, name, verb).await?;
         let result =
             if kind == "schedule" { self.admin.set_schedule_enabled(name, enabled).await } else { self.admin.set_webhook_enabled(name, enabled).await };
-        result.map_err(failed)
+        result.map_err(error)
     }
 
     async fn run_now(&self, scope: &AccessScope, kind: &str, name: &str, args: &Value) -> Result<Value, PortError> {
@@ -357,7 +353,7 @@ impl AutomationSetup {
         let next = merged_entry(thread, kind, input, &previous, overwrite)?;
         let result = if kind == "schedule" { self.admin.save_schedule(&next).await } else { self.admin.save_webhook(&next).await };
         let saved = result.map_err(|msg| {
-            if !overwrite && msg.contains("already exists") { failed(format!("{msg} Pass entry.overwrite: true to update it.")) } else { failed(msg) }
+            if !overwrite && msg.contains("already exists") { error(format!("{msg} Pass entry.overwrite: true to update it.")) } else { error(msg) }
         })?;
         let mut out = public_automation(&saved);
         compact_instructions(&mut out);

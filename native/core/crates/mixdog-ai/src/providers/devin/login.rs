@@ -50,9 +50,7 @@ impl DevinLogin {
     }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// `DEVIN_OAUTH_<CODE>: <text>`: the message the desktop words in the user's language.
 fn coded(code: &str, text: impl AsRef<str>) -> LoginFailure {

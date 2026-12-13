@@ -23,15 +23,7 @@ use serde_json::{Map, Value};
 
 use super::agent_dispatch::{DispatchWorld, HostWorld};
 use super::run_seams::EnvReader;
-
-/// `String(value ?? '').trim()`.
-fn clean(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => mixdog_js::js_trim(text).to_owned(),
-        Some(other) => mixdog_js::js_trim(&mixdog_js::value_to_string(other)).to_owned(),
-    }
-}
+use super::tool_surface::clean;
 
 /// `resolveRuntimeSpec(preset, { lane: 'agent', agentId })`: effort and fast changes share a
 /// session; role, provider or model changes do not. (Node throws `agent lane requires agentId` for an

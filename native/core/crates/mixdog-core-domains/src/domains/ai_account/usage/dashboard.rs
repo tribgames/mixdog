@@ -78,17 +78,16 @@ fn amount(entry: &Value, keys: &[&str], cents: &str) -> Option<f64> {
     }
 }
 
-fn js_string(value: &Value) -> String {
-    mixdog_js::value_to_string(value)
-}
-
 fn window_entries(value: Option<&Value>) -> Vec<(String, &Value)> {
     match value {
         Some(Value::Array(items)) => items
             .iter()
             .enumerate()
             .map(|(i, entry)| {
-                let label = ["label", "name"].iter().find_map(|k| entry.get(*k).filter(|v| truthy(Some(v)))).map_or_else(|| format!("W{}", i + 1), js_string);
+                let label = ["label", "name"]
+                    .iter()
+                    .find_map(|k| entry.get(*k).filter(|v| truthy(Some(v))))
+                    .map_or_else(|| format!("W{}", i + 1), mixdog_js::value_to_string);
                 (label, entry)
             })
             .collect(),
@@ -304,7 +303,7 @@ pub fn snapshot_token_usage(snapshot: Option<&Value>) -> Option<TokenUsage> {
 
 pub fn display_window(w: &Value) -> String {
     let label = match w.get("label") {
-        Some(v) if truthy(Some(v)) => js_string(v),
+        Some(v) if truthy(Some(v)) => mixdog_js::value_to_string(v),
         _ => "USE".into(),
     }
     .to_uppercase();
@@ -695,7 +694,7 @@ pub fn usage_dashboard_snapshot(rows: &[Row], checked_at: i64, refresh: bool, ch
 }
 
 fn label_text(row: &Row) -> String {
-    row.get("label").map_or(String::new(), js_string)
+    row.get("label").map_or(String::new(), mixdog_js::value_to_string)
 }
 
 /// The provider quota snapshots a dashboard reads (`oauth-usage.mjs`, `api-usage.mjs`).
@@ -774,51 +773,34 @@ fn set_credential_stamp(row: &mut Row, snapshot: Option<&Value>) {
 }
 
 async fn apply_api_snapshot(row: &mut Row, id: &str, provider_cfg: &Value, refresh: bool, sources: &dyn UsageSources) {
-    let mut has_quota = false;
     let snapshot = api_snapshot(sources, id, refresh).await;
     let snapshot = snapshot.as_ref();
-    let known = snapshot_remaining(snapshot);
-    let usage = snapshot_usage(snapshot);
-    let token_usage = snapshot_token_usage(snapshot);
     let source = snapshot_source(snapshot, None);
     let windows = snapshot.and_then(|s| s.get("quotaWindows")).filter(|w| !w.is_null());
     let normalised = normalise_windows(windows, &source);
     let quota_allowed = snapshot.and_then(|s| s.get("quotaAllowed")).and_then(Value::as_bool);
-    let estimated = local_budget(provider_cfg);
     set(row, "updatedAt", num_or(snapshot.and_then(|s| s.get("cachedAt")), None).map_or(Value::Null, n));
     set_credential_stamp(row, snapshot);
     if let Some(allowed) = quota_allowed {
         set(row, "quotaAllowed", allowed);
     }
-    if let Some(known) = &known {
-        apply_known_remaining(row, known, false);
+    if let Some(known) = snapshot_remaining(snapshot) {
+        apply_known_remaining(row, &known, false);
         set(row, "sourceLabel", "API");
-        has_quota = true;
     } else if !normalised.is_empty() {
         let detail = match quota_allowed {
             Some(false) => "Quota exhausted",
             Some(true) if normalised.iter().any(|w| num_or(w.get("usedPct"), None).is_some_and(|p| p >= 100.0)) => "Requests allowed",
             _ => "provider quota",
         };
-        has_quota = apply_window_quota(row, windows.unwrap_or(&Value::Null), &source, detail);
-    } else if let Some(estimated) = &estimated {
-        apply_known_remaining(row, estimated, true);
-        has_quota = true;
-    } else if let Some(usage) = &usage {
-        apply_known_usage(row, usage);
-        has_quota = true;
-    } else if let Some(tokens) = &token_usage {
-        apply_token_usage(row, tokens);
-        has_quota = true;
-    }
-    if row["includeInTotal"] != Value::Bool(true)
-        && !has_quota
-        && let Some(estimated) = local_budget(provider_cfg)
-    {
+        apply_window_quota(row, windows.unwrap_or(&Value::Null), &source, detail);
+    } else if let Some(estimated) = local_budget(provider_cfg) {
         apply_known_remaining(row, &estimated, true);
-        has_quota = true;
-    }
-    if row["includeInTotal"] != Value::Bool(true) && !has_quota {
+    } else if let Some(usage) = snapshot_usage(snapshot) {
+        apply_known_usage(row, &usage);
+    } else if let Some(tokens) = snapshot_token_usage(snapshot) {
+        apply_token_usage(row, &tokens);
+    } else {
         apply_api_unavailable(row, id, snapshot);
     }
 }
@@ -836,7 +818,7 @@ async fn oauth_provider_row(item: &Value, providers: &Value, preview: bool, refr
         "Checking provider usage".to_owned()
     } else {
         match item.get("detail") {
-            Some(v) if truthy(Some(v)) => js_string(v),
+            Some(v) if truthy(Some(v)) => mixdog_js::value_to_string(v),
             _ => "OAuth credentials missing".to_owned(),
         }
     };

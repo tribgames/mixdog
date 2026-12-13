@@ -168,10 +168,7 @@ pub(crate) fn slice_utf16(text: &str, max: usize) -> String {
     kept
 }
 
-/// The current time as `Date.now()`.
-pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
+pub(crate) use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// A `Number.isFinite` field of a stored row, kept as the number the file holds.
 pub(crate) fn finite_number(value: Option<&Value>) -> Option<serde_json::Number> {

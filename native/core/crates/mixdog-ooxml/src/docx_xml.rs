@@ -518,7 +518,7 @@ fn number_list(value: Option<&Value>) -> Vec<f64> {
 }
 
 fn truthy_number(value: Option<f64>) -> Option<f64> {
-    value.filter(|number| *number != 0.0 && !number.is_nan())
+    value.filter(|number| mixdog_js::truthy_number(*number))
 }
 
 /// A page break never strands a table's edge: the header travels with the first two rows and the last two rows travel together;

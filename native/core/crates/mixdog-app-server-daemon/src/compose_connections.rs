@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::connections::{HostClaimResources, WindowFocusEntry, WindowFocusValue};
@@ -88,9 +88,7 @@ const SERVER_CORES_ENV: &str = "MIXDOG_SERVER_CORES_DIR";
 const ASKPASS_ENV: &str = "MIXDOG_ASKPASS_HELPER";
 const RELAY_ENV: &str = "MIXDOG_RELAY_URL";
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 // ---------------------------------------------------------------------------------------------
 // This PC's ssh environment

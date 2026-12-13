@@ -458,7 +458,7 @@ impl HandedCalls {
     /// [`Self::call`] for an agent that must have the answer by `answer_by`: a tool that holds its answer for work to end
     /// ends the hold by then ([`mixdog_core_api::domain::tool::CallOptions::answer_by`]).
     pub async fn call_by(&self, call: ToolCall, answer_by: Option<std::time::Instant>) -> Handed {
-        self.calls_by(std::slice::from_ref(&call), answer_by, self.computer_coordinate_space).await.pop().expect("an outcome for every call")
+        self.call_by_in_space(call, answer_by, self.computer_coordinate_space).await
     }
 
     /// [`Self::call_by`] with an explicit pointer coordinate convention resolved for the active agent session/model.
@@ -513,16 +513,16 @@ impl HandedCalls {
                 outcomes.extend(batch.iter().map(|call| cancelled(&call.id)));
                 continue;
             }
-            let (allowed, reserved) = {
+            let reserved = {
                 let mut state = lock(&self.limit_state);
                 let remaining = crate::limits::calls_allowed(self.limits.as_ref(), state.turn_limit_noticed, state.tool_calls_total, self.clock.now_ms());
                 let reserve = (batch.len() as u64).min(remaining);
                 state.tool_calls_total = state.tool_calls_total.saturating_add(reserve);
-                (reserve, reserve)
+                reserve
             };
             // The batch reads its calls in the transcript they belong to, as the loop's batch reads its response's.
             run.messages.push(AgentMessage::assistant("", batch.to_vec()));
-            let ended = run.process_tool_batch(batch, allowed).await;
+            let ended = run.process_tool_batch(batch, reserved).await;
             stopped = ended.is_err();
             let mut told = std::mem::take(&mut *lock(&lane.kept.0));
             let results: Vec<Option<AgentMessage>> =
@@ -541,15 +541,11 @@ impl HandedCalls {
                     if reserved > 0 {
                         state.tool_rounds = state.tool_rounds.saturating_add(1);
                     }
-                    if !state.turn_limit_noticed {
-                        let notice = crate::limits::notice_if_reached(self.limits.as_ref(), state.tool_calls_total, state.tool_rounds, self.clock.now_ms());
-                        if notice.is_some() {
-                            state.turn_limit_noticed = true;
-                        }
-                        notice
-                    } else {
-                        None
-                    }
+                    let notice = (!state.turn_limit_noticed)
+                        .then(|| crate::limits::notice_if_reached(self.limits.as_ref(), state.tool_calls_total, state.tool_rounds, self.clock.now_ms()))
+                        .flatten();
+                    state.turn_limit_noticed |= notice.is_some();
+                    notice
                 };
                 if let Some(notice) = limit_notice {
                     follow_ups.push(notice.text());
@@ -603,48 +599,17 @@ impl HandedCalls {
     /// before it runs, once for each of `arguments` (a call that touches several files is judged on every one). The
     /// first that is refused, would be asked about or would run changed decides the call. Nobody is asked here.
     pub async fn judge(&self, id: &str, name: &str, arguments: &[serde_json::Value]) -> Judged {
-        let env = &self.env;
-        let cwd = env.cwd_now();
-        self.asks.judging().insert(id.to_owned(), false);
-        let judging = Judging(&self.asks, id);
-        for arguments in arguments {
-            // Hard deferred/readonly denials take precedence over hook asks or rewrites so a card cannot bypass them.
-            let initial = crate::env::GateCall::new(name, arguments.clone()).at(cwd.as_path());
-            if let Some(refusal) = env.gate.deferred_call_denial(&initial) {
-                return Judged::Refused(refusal);
-            }
-            let judged = crate::tools::authorize(
-                (id, name),
-                arguments,
-                cwd.as_path(),
-                env.gate.as_ref(),
-                env.tool_env.approvals.as_ref(),
-                env.observer.as_ref(),
-                env.guards.as_ref(),
-            );
-            let judged = crate::env::or_cancelled(&env.cancel, judged).await;
-            if judging.asked() {
-                return Judged::Asks;
-            }
-            match judged {
-                None => return Judged::Cancelled,
-                Some(Err(refusal)) => return Judged::Refused(refusal),
-                Some(Ok(target)) => {
-                    if let Some(refusal) = env.gate.deferred_call_denial(&target) {
-                        return Judged::Refused(refusal);
-                    }
-                    if target.name != name || target.args != *arguments {
-                        return Judged::Changed;
-                    }
-                }
-            }
-        }
-        Judged::Allowed
+        self.judge_with(id, name, arguments, false).await
     }
 
     /// Like [`Self::judge`], for an unclassified call of an outside agent's own tool. Returns [`Judged::Asks`] when
     /// the session's gate requires explicit user approval on the agent's card (such as bot sessions).
     pub async fn judge_outside(&self, id: &str, name: &str, arguments: &[serde_json::Value]) -> Judged {
+        self.judge_with(id, name, arguments, true).await
+    }
+
+    /// [`Self::judge`] of a call of the session's tool, or (`outside`) of [`Self::judge_outside`].
+    async fn judge_with(&self, id: &str, name: &str, arguments: &[serde_json::Value], outside: bool) -> Judged {
         let env = &self.env;
         let cwd = env.cwd_now();
         self.asks.judging().insert(id.to_owned(), false);
@@ -655,16 +620,15 @@ impl HandedCalls {
             if let Some(refusal) = env.gate.deferred_call_denial(&initial) {
                 return Judged::Refused(refusal);
             }
-            let judged = crate::tools::authorize_outside(
-                (id, name),
-                arguments,
-                cwd.as_path(),
-                env.gate.as_ref(),
-                env.tool_env.approvals.as_ref(),
-                env.observer.as_ref(),
-                env.guards.as_ref(),
-            );
-            let judged = crate::env::or_cancelled(&env.cancel, judged).await;
+            let (gate, approvals, observer, guards) = (env.gate.as_ref(), env.tool_env.approvals.as_ref(), env.observer.as_ref(), env.guards.as_ref());
+            let judged = if outside {
+                crate::env::or_cancelled(&env.cancel, crate::tools::authorize_outside((id, name), arguments, cwd.as_path(), gate, approvals, observer, guards))
+                    .await
+            } else {
+                crate::env::or_cancelled(&env.cancel, crate::tools::authorize((id, name), arguments, cwd.as_path(), gate, approvals, observer, guards))
+                    .await
+                    .map(Some)
+            };
             if judging.asked() {
                 return Judged::Asks;
             }

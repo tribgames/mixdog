@@ -239,6 +239,7 @@ pub enum Exchange {
     /// The request was out and the answer failed or never came whole.
     Unanswered(hyper::Error),
 }
+
 pub struct Reuse {
     pub pool: Arc<Pool>,
     pub key: String,

@@ -373,7 +373,7 @@ struct LaneOutput {
 
 impl LaneOutput {
     /// A delivery of bytes: committed in one step with the permit (the send is synchronous, nothing is awaited under it), or, when
-    /// the permit refuses, the stream ends: no more bytes are sent, and a `media-error` is offered to the queue without waiting.
+    /// the permit refuses, the stream ends.
     fn deliver(&mut self, frame: Value) {
         if self.pump.cancel.is_cancelled() {
             return;
@@ -385,9 +385,15 @@ impl LaneOutput {
             })
         });
         if !permitted {
-            self.pump.cancel.cancel();
-            (self.send)(json!({ "type": "media-error", "id": self.id }));
+            self.end_refused();
         }
+    }
+
+    /// The authority refused or ended: no more bytes are committed, and a terminal `media-error` is only offered to the queue
+    /// (`try_send`, no waiting for room), so it may be dropped.
+    fn end_refused(&self) {
+        self.pump.cancel.cancel();
+        (self.send)(json!({ "type": "media-error", "id": self.id }));
     }
 }
 
@@ -431,10 +437,7 @@ impl MediaOutput for LaneOutput {
                 () = self.room.room() => return,
             }
         }
-        // The authority ended while waiting: the stream is over and no more bytes are committed. A terminal `media-error` is only
-        // offered to the queue (`try_send`, no waiting for room), so it may be dropped; nothing waits in order to send it.
-        self.pump.cancel.cancel();
-        (self.send)(json!({ "type": "media-error", "id": self.id }));
+        self.end_refused();
     }
 
     fn permit(&mut self, permit: Permit) {

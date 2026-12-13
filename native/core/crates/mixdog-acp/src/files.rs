@@ -49,6 +49,14 @@ pub(crate) fn path_is_link_or_reparse(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// The lock file at `path`, its folder made; `None` where `path` has no folder.
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "called inside lane jobs")]
+fn open_lock_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let Some(parent) = path.parent() else { return Ok(None) };
+    std::fs::create_dir_all(parent)?;
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map(Some)
+}
+
 #[async_trait]
 pub trait TextFiles: Send + Sync {
     async fn read(&self, path: AbsPath) -> Result<String, String>;
@@ -125,12 +133,32 @@ pub trait TextFiles: Send + Sync {
 }
 
 impl ServiceFiles {
-    /// Runs `job` on the files' lane; `what` names what it does, for its failure.
-    async fn on_lane<R: Send + 'static>(&self, what: &str, job: impl FnOnce() -> std::io::Result<R> + Send + 'static) -> Result<R, String> {
+    /// Runs `job` on the files' lane; `failed` is its failure when the lane does not run it.
+    async fn on_lane<R: Send + 'static>(&self, failed: &str, job: impl FnOnce() -> std::io::Result<R> + Send + 'static) -> Result<R, String> {
         match self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| job()) {
-            Ok(job) => job.await.map_err(|_| format!("{what} failed"))?.map_err(|error| error.to_string()),
-            Err(_) => Err(format!("{what} failed")),
+            Ok(job) => job.await.map_err(|_| failed.to_owned())?.map_err(|error| error.to_string()),
+            Err(_) => Err(failed.to_owned()),
         }
+    }
+
+    /// The names of the entries directly in `path` whose type `keep` takes; none where `path` is not there.
+    async fn names(&self, path: AbsPath, keep: fn(&std::fs::FileType) -> bool) -> Result<Vec<String>, String> {
+        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
+        let job = move || {
+            let entries = match std::fs::read_dir(path.as_path()) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                entries => entries?,
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                if keep(&entry.file_type()?) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok(names)
+        };
+        self.on_lane("the folder could not be listed", job).await
     }
 }
 
@@ -154,17 +182,14 @@ impl TextFiles for ServiceFiles {
 
     async fn is_file(&self, path: AbsPath) -> bool {
         #[allow(clippy::disallowed_methods, reason = "a lane job")]
-        self.on_lane("checking file", move || Ok(std::fs::metadata(path.as_path()).is_ok_and(|meta| meta.is_file()))).await.unwrap_or(false)
+        self.on_lane("checking file failed", move || Ok(std::fs::metadata(path.as_path()).is_ok_and(|meta| meta.is_file()))).await.unwrap_or(false)
     }
 
     async fn resolved(&self, path: AbsPath) -> Result<AbsPath, String> {
         #[allow(clippy::disallowed_methods, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| std::fs::canonicalize(path.as_path()));
-        let resolved = match job {
-            Ok(job) => job.await.map_err(|_| "the file could not be looked at".to_owned())?,
-            Err(_) => return Err("the file could not be looked at".to_owned()),
-        };
-        resolved.map_err(|error| error.to_string()).and_then(|path| AbsPath::new(path).ok_or_else(|| "the file has no absolute place".to_owned()))
+        let job = move || std::fs::canonicalize(path.as_path());
+        let resolved = self.on_lane("the file could not be looked at", job).await?;
+        AbsPath::new(resolved).ok_or_else(|| "the file has no absolute place".to_owned())
     }
 
     async fn create(&self, path: AbsPath, text: String) -> Result<(), String> {
@@ -173,7 +198,7 @@ impl TextFiles for ServiceFiles {
 
     async fn create_bytes(&self, path: AbsPath, bytes: Vec<u8>) -> Result<(), String> {
         #[allow(clippy::disallowed_methods, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| {
+        let job = move || {
             let folder = path.as_path().parent().ok_or_else(|| std::io::Error::other("the file has no folder"))?;
             std::fs::create_dir_all(folder)?;
             // Written whole beside its place, then linked into it: a CLI starting meanwhile reads all of it or nothing.
@@ -185,107 +210,58 @@ impl TextFiles for ServiceFiles {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
                 linked => linked,
             }
-        });
-        match job {
-            Ok(job) => job.await.map_err(|_| "the file could not be written".to_owned())?.map_err(|error| error.to_string()),
-            Err(_) => Err("the file could not be written".to_owned()),
-        }
+        };
+        self.on_lane("the file could not be written", job).await
     }
 
     async fn make_folder(&self, path: AbsPath) -> Result<(), String> {
         #[allow(clippy::disallowed_methods, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| std::fs::create_dir_all(path.as_path()));
-        match job {
-            Ok(job) => job.await.map_err(|_| "the folder could not be made".to_owned())?.map_err(|error| error.to_string()),
-            Err(_) => Err("the folder could not be made".to_owned()),
-        }
+        let job = move || std::fs::create_dir_all(path.as_path());
+        self.on_lane("the folder could not be made", job).await
     }
 
     async fn remove_folder(&self, path: AbsPath) -> Result<(), String> {
         #[allow(clippy::disallowed_methods, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| match std::fs::remove_dir_all(path.as_path()) {
+        let job = move || match std::fs::remove_dir_all(path.as_path()) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             removed => removed,
-        });
-        match job {
-            Ok(job) => job.await.map_err(|_| "the folder could not be removed".to_owned())?.map_err(|error| error.to_string()),
-            Err(_) => Err("the folder could not be removed".to_owned()),
-        }
+        };
+        self.on_lane("the folder could not be removed", job).await
     }
 
     async fn folders(&self, path: AbsPath) -> Result<Vec<String>, String> {
-        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| {
-            let entries = match std::fs::read_dir(path.as_path()) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                entries => entries?,
-            };
-            let mut folders = Vec::new();
-            for entry in entries {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    folders.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            Ok::<_, std::io::Error>(folders)
-        });
-        match job {
-            Ok(job) => job.await.map_err(|_| "the folder could not be listed".to_owned())?.map_err(|error| error.to_string()),
-            Err(_) => Err("the folder could not be listed".to_owned()),
-        }
+        self.names(path, std::fs::FileType::is_dir).await
     }
 
     async fn files(&self, path: AbsPath) -> Result<Vec<String>, String> {
-        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
-        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| {
-            let entries = match std::fs::read_dir(path.as_path()) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                entries => entries?,
-            };
-            let mut files = Vec::new();
-            for entry in entries {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    files.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            Ok::<_, std::io::Error>(files)
-        });
-        match job {
-            Ok(job) => job.await.map_err(|_| "the folder could not be listed".to_owned())?.map_err(|error| error.to_string()),
-            Err(_) => Err("the folder could not be listed".to_owned()),
-        }
+        self.names(path, std::fs::FileType::is_file).await
     }
 
     async fn try_lock_exclusive(&self, path: AbsPath) -> Result<Option<FileLock>, String> {
         #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
         let job = move || {
-            let Some(parent) = path.as_path().parent() else { return Ok(None) };
-            std::fs::create_dir_all(parent)?;
-            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())?;
+            let Some(file) = open_lock_file(path.as_path())? else { return Ok(None) };
             match file.try_lock() {
                 Ok(()) => Ok(Some(FileLock::from_file(file))),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
                 Err(std::fs::TryLockError::Error(error)) => Err(error),
             }
         };
-        self.on_lane("locking the session storage", job).await
+        self.on_lane("locking the session storage failed", job).await
     }
 
     async fn lock_shared(&self, path: AbsPath) -> Result<Option<FileLock>, String> {
         #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
         let job = move || {
-            let Some(parent) = path.as_path().parent() else { return Ok(None) };
-            std::fs::create_dir_all(parent)?;
-            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())?;
+            let Some(file) = open_lock_file(path.as_path())? else { return Ok(None) };
             file.lock_shared()?;
             Ok(Some(FileLock::from_file(file)))
         };
-        self.on_lane("locking the session storage", job).await
+        self.on_lane("locking the session storage failed", job).await
     }
 
     async fn is_link_or_reparse(&self, path: AbsPath) -> Result<bool, String> {
-        self.on_lane("checking link metadata", move || path_is_link_or_reparse(path.as_path())).await
+        self.on_lane("checking link metadata failed", move || path_is_link_or_reparse(path.as_path())).await
     }
 
     async fn replace(&self, path: AbsPath, text: String) -> Result<(), String> {
@@ -302,7 +278,7 @@ impl TextFiles for ServiceFiles {
             }
             renamed
         };
-        self.on_lane("writing the file", job).await
+        self.on_lane("writing the file failed", job).await
     }
 
     async fn rename(&self, from: AbsPath, to: AbsPath) -> Result<(), String> {
@@ -313,7 +289,7 @@ impl TextFiles for ServiceFiles {
             }
             std::fs::rename(from.as_path(), to.as_path())
         };
-        self.on_lane("moving the file", job).await
+        self.on_lane("moving the file failed", job).await
     }
 
     async fn remove_file(&self, path: AbsPath) -> Result<(), String> {
@@ -322,7 +298,7 @@ impl TextFiles for ServiceFiles {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             removed => removed,
         };
-        self.on_lane("removing the file", job).await
+        self.on_lane("removing the file failed", job).await
     }
 }
 
@@ -369,19 +345,14 @@ async fn inside(files: &dyn TextFiles, roots: &[AbsPath], allowed_files: &[AbsPa
     for root in roots {
         folders.extend(files.resolved(root.clone()).await);
     }
-    let in_root = folders.iter().any(|folder| place.starts_with(folder.as_path()));
-    let mut in_attached = false;
-    if !in_root {
-        for allowed in allowed_files {
-            if let Some((allowed_place, _)) = resolved(files, allowed.clone()).await
-                && place == allowed_place
-            {
-                in_attached = true;
-                break;
-            }
+    let mut allowed = folders.iter().any(|folder| place.starts_with(folder.as_path()));
+    for file in allowed_files {
+        if allowed {
+            break;
         }
+        allowed = resolved(files, file.clone()).await.is_some_and(|(allowed_place, _)| allowed_place == place);
     }
-    if !in_root && !in_attached {
+    if !allowed {
         return None;
     }
     Some(if missing { Place::Missing } else { Place::File(AbsPath::new(place)?) })

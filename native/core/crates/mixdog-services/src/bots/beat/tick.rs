@@ -226,7 +226,6 @@ impl Heartbeat {
         let text = format!(
             "Heartbeat: the Maintainer model gave {count} {why} in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile."
         );
-        let raw_detail = detail.trim().to_owned();
         let mut payload = json!({
             "text": text,
             "tone": "warn",
@@ -236,8 +235,9 @@ impl Heartbeat {
                 "count": count.to_string(),
             },
         });
-        if !raw_detail.is_empty() {
-            payload["detail"] = json!(raw_detail);
+        let detail = detail.trim();
+        if !detail.is_empty() {
+            payload["detail"] = json!(detail);
         }
         let this = Arc::clone(self);
         mixdog_rt::spawn("services.heartbeat.breaker-notice", TaskClass::Work, async move {
@@ -491,13 +491,7 @@ enum Verdict {
     },
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
+use mixdog_js::hex_encode as hex;
 
 /// The heartbeat on its timers; [`stop`](Self::stop) ends them.
 pub struct RunningHeartbeat {

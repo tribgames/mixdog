@@ -39,22 +39,12 @@ fn unreadable(message: impl Into<String>) -> ProviderError {
     err
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// A count a row states; `None` for anything that is not a positive number.
 fn count(value: &Value) -> Option<u64> {
     value.as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| n.floor() as u64)
 }
-
-// Gemini API
 
 /// One page of `GET /v1beta/models` (`fetchGeminiModelPages`); the key rides
 /// in the credential header the adapter adds.
@@ -191,8 +181,6 @@ pub fn gemini_records(models: &[Value]) -> Vec<ModelRecord> {
     }
     rows.iter().map(GeminiRow::record).collect()
 }
-
-// Vertex AI
 
 /// `VERTEX_MODELS` (`vertex-ai-models.mjs`): id, name, context window, Claude
 /// family. The open models are the ids with a `publisher/` prefix; their
@@ -382,8 +370,6 @@ fn vertex_record(id: &str, name: &str, context_window: Option<u64>, family: Opti
     }
     record
 }
-
-// Antigravity
 
 /// `fetchAvailableModels`: the daily host's catalog of the account's project.
 pub fn antigravity_request(origin: &str, project: &str, client_version: &str) -> WireRequest {

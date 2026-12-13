@@ -1155,21 +1155,18 @@ mod tests {
             stop.clone(),
         ));
 
+        let deliver = |batch: &StripPublish| {
+            strips_tx.send_if_modified(|all| {
+                let mut changed = false;
+                for (thread, state) in &batch.threads {
+                    changed |= all.apply(thread, state, batch.generation);
+                }
+                changed
+            });
+        };
         // 4. Out-of-order delivery: final empty generation (gen 2) arrives BEFORE delayed non-empty (gen 1).
-        strips_tx.send_if_modified(|all| {
-            let mut changed = false;
-            for (thread, state) in &batch2.threads {
-                changed |= all.apply(thread, state, batch2.generation);
-            }
-            changed
-        });
-        strips_tx.send_if_modified(|all| {
-            let mut changed = false;
-            for (thread, state) in &batch1.threads {
-                changed |= all.apply(thread, state, batch1.generation);
-            }
-            changed
-        });
+        deliver(batch2);
+        deliver(batch1);
 
         // 5. The seeded session view must receive the authoritative empty strip, then the watch entry is pruned.
         let cleared = mixdog_rt::time::timeout(Duration::from_secs(5), updates_rx.recv()).await.expect("seeded view must receive empty update").unwrap();
@@ -1183,13 +1180,7 @@ mod tests {
         assert!(strips_tx.borrow().is_empty(), "empty watch entry must be pruned once published");
 
         // 6. Another late arrival of gen 1 after prune must not resurrect the non-empty strip.
-        strips_tx.send_if_modified(|all| {
-            let mut changed = false;
-            for (thread, state) in &batch1.threads {
-                changed |= all.apply(thread, state, batch1.generation);
-            }
-            changed
-        });
+        deliver(batch1);
         assert!(strips_tx.borrow().is_empty(), "stale generation must not resurrect pruned strip");
         assert!(updates_rx.try_recv().is_err(), "stale generation must not publish to view");
 

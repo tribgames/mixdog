@@ -382,7 +382,7 @@ fn set_aside_project_rows(tx: &Transaction<'_>) -> Result<usize, DbError> {
     use rusqlite::types::Value as Cell;
     let mut unreadable: Vec<Vec<Cell>> = Vec::new();
     {
-        let mut stmt = tx.prepare("SELECT path, alias, hidden, hidden_rank, last_used_at, name FROM projects")?;
+        let mut stmt = tx.prepare(PROJECT_SELECT)?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             if project_row(row).is_err() {
@@ -390,13 +390,14 @@ fn set_aside_project_rows(tx: &Transaction<'_>) -> Result<usize, DbError> {
             }
         }
     }
+    let state = StateTx { tx };
     for cells in &unreadable {
         let key = match &cells[0] {
             Cell::Text(path) => format!("corrupt:projects:{path}"),
             other => format!("corrupt:projects:{other:?}"),
         };
         let text = serde_json::Value::Array(cells.iter().map(cell_json).collect()).to_string();
-        tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, text])?;
+        state.put_meta(&key, &text)?;
         tx.execute("DELETE FROM projects WHERE path IS ?1", params![&cells[0]])?;
     }
     Ok(unreadable.len())
@@ -678,7 +679,7 @@ impl CoreState {
     pub async fn reserve_ids(&self, name: &str, count: u64) -> Result<std::ops::Range<u64>, DbError> {
         let key = format!("seq:{name}");
         self.write(move |tx| {
-            let next: Option<String> = tx.tx.prepare_cached("SELECT value FROM meta WHERE key = ?1")?.query_row([&key], |r| r.get(0)).optional()?;
+            let next = tx.meta(&key)?;
             let start = match next {
                 Some(text) => text.parse::<u64>().map_err(|e| DbError::Write(format!("{key}: {e}")))?,
                 None => 1,

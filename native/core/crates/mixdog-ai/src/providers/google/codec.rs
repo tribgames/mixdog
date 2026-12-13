@@ -139,16 +139,20 @@ fn session_id(contents: &[Value]) -> String {
 }
 
 impl GoogleCodec {
-    pub fn gemini(origin: impl Into<String>, traits: Arc<dyn ModelTraits>) -> Self {
+    fn for_target(target: Target, provider: &str, traits: Arc<dyn ModelTraits>) -> Self {
         Self {
-            target: Target::Gemini { origin: origin.into() },
+            target,
             traits,
-            provider: ProviderId::from("gemini"),
+            provider: ProviderId::from(provider),
             claude_caps: Arc::new(|_| None),
             env: None,
             error_label: None,
             function_calling_mode: "VALIDATED",
         }
+    }
+
+    pub fn gemini(origin: impl Into<String>, traits: Arc<dyn ModelTraits>) -> Self {
+        Self::for_target(Target::Gemini { origin: origin.into() }, "gemini", traits)
     }
 
     /// The Gemini wire of a gateway: its refusals and stream errors name the gateway's route
@@ -159,15 +163,7 @@ impl GoogleCodec {
     }
 
     pub fn vertex(place: VertexPlace, traits: Arc<dyn ModelTraits>) -> Self {
-        Self {
-            target: Target::Vertex { place },
-            traits,
-            provider: ProviderId::from("vertex-ai"),
-            claude_caps: Arc::new(|_| None),
-            env: None,
-            error_label: None,
-            function_calling_mode: "VALIDATED",
-        }
+        Self::for_target(Target::Vertex { place }, "vertex-ai", traits)
     }
 
     pub fn antigravity(
@@ -176,15 +172,8 @@ impl GoogleCodec {
         client_version: impl Into<crate::client_versions::Live>,
         traits: Arc<dyn ModelTraits>,
     ) -> Self {
-        Self {
-            target: Target::Antigravity { origin: origin.into(), project: project.into(), client_version: client_version.into() },
-            traits,
-            provider: ProviderId::from("antigravity-oauth"),
-            claude_caps: Arc::new(|_| None),
-            env: None,
-            error_label: None,
-            function_calling_mode: "VALIDATED",
-        }
+        let target = Target::Antigravity { origin: origin.into(), project: project.into(), client_version: client_version.into() };
+        Self::for_target(target, "antigravity-oauth", traits)
     }
 
     /// The Anthropic catalog's capabilities, which a Claude request on Vertex AI is built from
@@ -308,10 +297,14 @@ impl GoogleCodec {
 
     /// The open model `model` names on Vertex AI, when it names one (`vertexRoute(model).wire === 'maas'`).
     pub fn maas_model(&self, model: &str) -> Option<VertexModel> {
+        self.vertex_model_on(model, Wire::Maas)
+    }
+
+    fn vertex_model_on(&self, model: &str, wire: Wire) -> Option<VertexModel> {
         if !matches!(self.target, Target::Vertex { .. }) {
             return None;
         }
-        vertex_model(model).ok().filter(|m| m.wire == Wire::Maas)
+        vertex_model(model).ok().filter(|m| m.wire == wire)
     }
 
     /// Whether a send of `model` at the standard tier would be accepted before it leaves: its route and the location
@@ -325,10 +318,7 @@ impl GoogleCodec {
 
     /// The Claude model `model` names on Vertex AI, when it names one (`vertexRoute(model).wire === 'claude'`).
     pub fn claude_model(&self, model: &str) -> Option<VertexModel> {
-        if !matches!(self.target, Target::Vertex { .. }) {
-            return None;
-        }
-        vertex_model(model).ok().filter(|m| m.wire == Wire::Claude)
+        self.vertex_model_on(model, Wire::Claude)
     }
 
     /// The location a send of a model that is not Google's Gemini goes to: an express key serves Gemini models only.
@@ -505,8 +495,7 @@ impl GoogleCodec {
             }
             None => inner.clone(),
         };
-        let content_type = "Content-Type";
-        let mut headers = vec![(content_type.to_owned(), "application/json".to_owned())];
+        let mut headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
         let (url, body) = match &self.target {
             Target::Gemini { origin } => (format!("{origin}/v1beta/models/{}:streamGenerateContent?alt=sse", path_segment(id)), inner),
             Target::Vertex { place } => {
@@ -566,6 +555,3 @@ impl GoogleCodec {
         .for_model(&request.model)
     }
 }
-
-#[cfg(test)]
-mod tests {}

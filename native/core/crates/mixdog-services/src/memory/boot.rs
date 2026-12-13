@@ -153,11 +153,11 @@ const REFUSED_AFTER_STOP: &str = "[supervisor-pg] process is shutting down; PG s
 /// `memory-service-lifecycle.mjs:23,69`).
 const STOPPING: &str = "memory service stopping";
 
-/// Where the PostgreSQL runtime comes from: an unpacked directory, or an install that runs when the database is first needed
-/// (Node's `ensureRuntime`, `supervisor.mjs:484`, runs inside the memory start, never at daemon boot).
 /// What runs to bring the PostgreSQL runtime when the database is first opened.
 pub type PgInstall = Arc<dyn Fn(CancellationToken) -> BoxFuture<'static, Result<PathBuf>> + Send + Sync>;
 
+/// Where the PostgreSQL runtime comes from: an unpacked directory, or an install that runs when the database is first needed
+/// (Node's `ensureRuntime`, `supervisor.mjs:484`, runs inside the memory start, never at daemon boot).
 pub enum PgRuntimeSource {
     Dir(PathBuf),
     Install(PgInstall),
@@ -974,6 +974,7 @@ impl MemoryStack {
         let marker = matches!(fsio::exists(self.lane, &crate::memory::trace::trace_marker_path(&self.data_dir)).await, Ok(true));
         crate::memory::trace::trace_enabled(std::env::var("MIXDOG_TRACE").ok().as_deref(), marker)
     }
+
     /// After the daemon is ready (`startPostgresInBackground`, `daemon.mjs:881`): a data directory that already holds a
     /// cluster opens it off the request path; one with none starts nothing, so a fresh profile downloads and initialises nothing at boot.
     /// The returned handle ends when that decision and the opening it led to are over; a failed opening has written its cause to the memory log.
@@ -1242,7 +1243,7 @@ impl MemoryStack {
         // A test's fence right before the delivery (it suspends the postmaster's main thread there, so the shutdown cannot proceed).
         #[cfg(test)]
         crate::memory::lifecycle::fences::pass("dispatching").await;
-        let dispatch = self.dispatch().await;
+        let dispatch = self.record.dispatch().await;
         // Local revocation acknowledged: every owned future and driver was destroyed and published done.
         self.scope.revoked().await;
         // Every transition of the stop record is made by the opening, the owner's work: after the acknowledgement none can follow. A cluster reached
@@ -1268,13 +1269,6 @@ impl MemoryStack {
             opened.memory_db.close();
             opened.search_db.close();
         }
-    }
-
-    /// The stop's dispatch to PostgreSQL, recorded as its outcome, from the one stop-target record ([`StopTarget`]): a cluster attached or started is
-    /// signalled for a fast shutdown (its recorded pid, else its pid file) and the call returns without waiting for the postmaster; a start handed
-    /// to the OS that has no pid file yet is reported unresolved. The whole step is bounded and always ends in an outcome.
-    async fn dispatch(&self) -> StopDispatch {
-        self.record.dispatch().await
     }
 
     /// The trace store's close: its admission is sealed and its accepted work finished, then its queue drained (`closeTraceDatabase`).

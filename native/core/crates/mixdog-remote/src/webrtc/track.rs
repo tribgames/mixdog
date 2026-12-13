@@ -336,9 +336,7 @@ impl Pipeline {
         };
         if let Err(error) = self.picture.fill(frame) {
             tracing::warn!(?error, "webrtc live view: frame refused");
-            lock(&self.shared.stats).frames_failed += 1;
-            #[cfg(test)]
-            self.shared.stats_changed.notify_waiters();
+            self.count_failed();
             return None;
         }
         Some(frame.captured_at)
@@ -363,11 +361,15 @@ impl Pipeline {
 
     fn encoder_failed(&mut self, error: MediaError) {
         tracing::warn!(?error, "webrtc live view: encoder failed");
+        self.count_failed();
+        // The next picture builds a fresh encoder and starts with a keyframe.
+        self.encoder = None;
+    }
+
+    fn count_failed(&self) {
         lock(&self.shared.stats).frames_failed += 1;
         #[cfg(test)]
         self.shared.stats_changed.notify_waiters();
-        // The next picture builds a fresh encoder and starts with a keyframe.
-        self.encoder = None;
     }
 
     fn reset_for_new_source(&mut self) {

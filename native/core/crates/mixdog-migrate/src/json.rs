@@ -8,15 +8,7 @@ use sha2::Digest as _;
 use sha2::Sha256;
 use std::borrow::Cow;
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(DIGITS[usize::from(b >> 4)] as char);
-        out.push(DIGITS[usize::from(b & 15)] as char);
-    }
-    out
-}
+pub use mixdog_js::hex_encode as hex;
 
 /// JSON text with every lone surrogate escape replaced by `\ufffd`, and the number replaced.
 pub fn replace_lone_surrogates(text: &[u8]) -> (Cow<'_, [u8]>, u64) {

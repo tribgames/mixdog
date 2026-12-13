@@ -201,6 +201,30 @@ pub fn which(name: &str, env: Option<&HashMap<String, String>>, index: Option<&P
     None
 }
 
+/// A POSIX shell single-quoted word yielding `value`: each `'` closes the quote, is escaped, and reopens it.
+pub fn posix_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A `cmd.exe` double-quoted word yielding `value` in a batch file: each `%` doubled.
+pub fn batch_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('%', "%%"))
+}
+
+/// A PowerShell single-quoted literal yielding `value`: each `'` doubled, and each typographic single quote, which
+/// PowerShell also reads as a quote character.
+pub fn ps_quote(value: &str) -> String {
+    let mut out = String::from("'");
+    for c in value.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +283,35 @@ mod tests {
         assert!(encode_windows_batch_command("C:/x/dir/", &[]).is_err());
         assert!(encode_windows_batch_command("C:\\x\\a.cmd", &["x".repeat(WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16)]).is_err());
         assert_eq!(spawn_form("C:/x/yarn.cmd", &args), ("C:/x/yarn.cmd".to_owned(), args));
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::{batch_quote, posix_quote, ps_quote};
+
+    #[test]
+    fn each_shell_reads_its_quoted_word_back_as_the_value() {
+        let cases = [
+            ("", "''", "\"\"", "''"),
+            (" ", "' '", "\" \"", "' '"),
+            ("plain", "'plain'", "\"plain\"", "'plain'"),
+            ("it's", "'it'\\''s'", "\"it's\"", "'it''s'"),
+            ("''", "''\\'''\\'''", "\"''\"", "''''''"),
+            ("100% \"x\"", "'100% \"x\"'", "\"100%% \"x\"\"", "'100% \"x\"'"),
+            ("$HOME `id` \\n", "'$HOME `id` \\n'", "\"$HOME `id` \\n\"", "'$HOME `id` \\n'"),
+            (
+                "\u{2018}a\u{2019}\u{201a}\u{201b}",
+                "'\u{2018}a\u{2019}\u{201a}\u{201b}'",
+                "\"\u{2018}a\u{2019}\u{201a}\u{201b}\"",
+                "'\u{2018}\u{2018}a\u{2019}\u{2019}\u{201a}\u{201a}\u{201b}\u{201b}'",
+            ),
+            ("é\n", "'é\n'", "\"é\n\"", "'é\n'"),
+        ];
+        for (value, posix, batch, powershell) in cases {
+            assert_eq!(posix_quote(value), posix, "{value:?}");
+            assert_eq!(batch_quote(value), batch, "{value:?}");
+            assert_eq!(ps_quote(value), powershell, "{value:?}");
+        }
     }
 }

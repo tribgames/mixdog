@@ -2,9 +2,6 @@
 //! responses, errors, `error` notifications and `host/*` requests. Feed frames are encoded
 //! by their producers.
 
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
-
 use bytes::Bytes;
 use mixdog_app_protocol::ErrorData;
 use mixdog_app_protocol::JsonRpcError;
@@ -67,6 +64,4 @@ pub(crate) fn abandoned_request_frame(id: &RequestId) -> Bytes {
     )
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;

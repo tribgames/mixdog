@@ -6,17 +6,9 @@
 use mixdog_js::{json_number, to_number_of, value_to_string};
 use serde_json::{Map, Value, json};
 
-const TICKS_PER_USD: f64 = 1e10;
+use super::image_api::truthy;
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+const TICKS_PER_USD: f64 = 1e10;
 
 /// `count(value)`: a positive finite number, truncated; else 0.
 fn count(value: Option<&Value>) -> f64 {

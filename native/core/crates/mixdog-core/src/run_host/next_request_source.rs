@@ -240,6 +240,3 @@ impl NextMainRequest for NextRequestSource {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {}

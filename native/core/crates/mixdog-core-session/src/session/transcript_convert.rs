@@ -1,6 +1,3 @@
-// Transparent names for existing callback/record shapes; no ownership or ordering change.
-type StoredDetails = (Vec<String>, Vec<Option<String>>, Option<u32>, Vec<String>, Option<String>);
-
 use mixdog_protocol::HeldRequest;
 use mixdog_protocol::ImageRef;
 use mixdog_protocol::ImportedToolRun;
@@ -122,6 +119,8 @@ fn id_of(row: &mut Row) -> String {
     take_str(row, "id").unwrap_or_default()
 }
 
+type StoredDetails = (Vec<String>, Vec<Option<String>>, Option<u32>, Vec<String>, Option<String>);
+
 /// A stored message's own facts for the user row's details (`persistedUserTranscriptMetadata`).
 fn stored_details(message: &Value) -> StoredDetails {
     let stored = message.pointer("/meta/transcript").unwrap_or(&Value::Null);
@@ -230,12 +229,11 @@ fn blob_text(row: &mut Row, key: &str) -> Option<MaybeBlob<String>> {
 }
 
 fn tool_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
-    let row_id = id_of(&mut row);
+    let id = id_of(&mut row);
     let name = take_str(&mut row, "name").unwrap_or_default();
     let input = row.shift_remove("args").unwrap_or(Value::Null);
-    let call_id = take_str(&mut row, "callId");
     // The item id is opaque; the provider's call id rides `run.callId`, which a result's update finds the card by.
-    let id = row_id;
+    let call_id = take_str(&mut row, "callId");
     let shared = |text: Option<MaybeBlob<String>>| match text? {
         MaybeBlob::Inline(text) => Some(MaybeBlob::Inline(mixdog_protocol::SharedText::from(text))),
         MaybeBlob::Blob(blob) => Some(MaybeBlob::Blob(blob)),
@@ -365,10 +363,10 @@ fn status_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
     let label = take_str(&mut row, "label");
     let detail = take_str(&mut row, "detail");
     let mut meta = meta_of(&mut row, ctx);
+    meta.label = label;
+    meta.detail = detail;
     if kind == "statusdone" && text_field_of(&row, "status") == "compacted" {
         row.shift_remove("status");
-        meta.label = label;
-        meta.detail = detail;
         return ThreadItem::ContextCompaction {
             id: item_id(&id),
             summary: None,
@@ -376,8 +374,6 @@ fn status_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
             meta: finish(meta, row),
         };
     }
-    meta.label = label;
-    meta.detail = detail;
     ThreadItem::StatusRow { id: item_id(&id), kind, meta: finish(meta, row) }
 }
 
@@ -512,8 +508,8 @@ pub fn live_end(row: serde_json::Map<String, Value>, turn: &str) -> ThreadItem {
 /// ([`super::transcript_rows::restore_as`]).
 pub fn message_shown_as(record: &ItemRecord, message: &Value, end: Option<TurnEndForm>) -> Vec<(Shown, Option<usize>)> {
     let mut shown = Vec::new();
+    let turn = record.turn.as_ref().map(|t| t.as_str());
     for restored in super::transcript_rows::restore_as(record, message, end) {
-        let turn = record.turn.as_ref().map(|t| t.as_str());
         match restored {
             Restored::Row { row, source } => {
                 let ctx = Ctx {
@@ -555,25 +551,26 @@ fn row_bytes(row: &Row) -> usize {
     serde_json::to_vec(row).expect("a row is JSON").len()
 }
 
-/// The byte length of the row an imported display record shows (its body, with the id the
-/// item carries).
-pub fn display_bytes(record: &ItemRecord, body: &Value) -> Option<usize> {
+/// The row an imported display record shows: its body, or the completion its card stores, with the id the item carries.
+fn display_row(record: &ItemRecord, body: &Value) -> Option<Row> {
     let stored = super::transcript_response::stored_row(record.iid.as_str(), body);
     let mut row = stored.as_ref().unwrap_or(body).as_object()?.clone();
     if !row.get("id").is_some_and(Value::is_string) {
         row.insert("id".into(), json!(record.iid.as_str()));
     }
-    Some(row_bytes(&row))
+    Some(row)
 }
+
+/// The byte length of the row an imported display record shows.
+pub fn display_bytes(record: &ItemRecord, body: &Value) -> Option<usize> {
+    Some(row_bytes(&display_row(record, body)?))
+}
+
 /// The item of a display record: its body is the row shown, verbatim, or a completion's card stored as the completion it
 /// shows ([`super::transcript_response::stored_row`]). A turn's end stored as a display item ([`TurnEndForm::Display`]) is
 /// one: the end row the transcript holds when the turn closes ([`live_end`]), under the record's turn.
 pub fn display_item(record: &ItemRecord, body: &Value) -> Option<ThreadItem> {
-    let stored = super::transcript_response::stored_row(record.iid.as_str(), body);
-    let mut row = stored.as_ref().unwrap_or(body).as_object()?.clone();
-    if !row.get("id").is_some_and(Value::is_string) {
-        row.insert("id".into(), json!(record.iid.as_str()));
-    }
+    let row = display_row(record, body)?;
     let ctx = Ctx { turn: record.turn.as_ref().map(|t| t.as_str()), message: None, counts_prompt: record.prompt.is_some(), source: None };
     let mut item = item_of(row, &ctx);
     super::super::reads::mark_history_position(&mut item, record.iid.as_str(), 0);

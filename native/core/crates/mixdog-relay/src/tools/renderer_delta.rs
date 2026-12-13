@@ -4,7 +4,6 @@
 //! `String.prototype.localeCompare` sorts the full paths, and a tree hash over path, size and sha256 with NUL separators.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -148,12 +147,7 @@ fn tree_hash(files: &[FileEntry]) -> String {
     hex(&hash.finalize())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
+use mixdog_js::hex_encode as hex;
 
 /// `safeRelativePath`: a slash-separated path with no empty, `.` or `..` part, not absolute and with no backslash.
 fn is_safe_relative(value: &str) -> bool {

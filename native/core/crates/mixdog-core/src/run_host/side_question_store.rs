@@ -521,6 +521,13 @@ impl SideQuestionService {
     fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, CancellationToken)>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Registers a new run of `thread` in `runs` as its one cancel source.
+    fn start(&self, runs: &mut HashMap<String, (u64, CancellationToken)>, thread: &ThreadId) -> SideRun {
+        let (id, cancel) = (self.seq.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
+        runs.insert(thread.as_str().to_owned(), (id, cancel.clone()));
+        SideRun { cancel, end: Box::new(RunEnd { runs: self.runs.clone(), thread: thread.as_str().to_owned(), id }) }
+    }
 }
 
 #[async_trait]
@@ -549,9 +556,7 @@ impl SideQuestions for SideQuestionService {
         if runs.contains_key(thread.as_str()) {
             return None;
         }
-        let (id, cancel) = (self.seq.fetch_add(1, Ordering::Relaxed), CancellationToken::new());
-        runs.insert(thread.as_str().to_owned(), (id, cancel.clone()));
-        Some(SideRun { cancel, end: Box::new(RunEnd { runs: self.runs.clone(), thread: thread.as_str().to_owned(), id }) })
+        Some(self.start(&mut runs, thread))
     }
 
     fn cancel(&self, thread: &ThreadId) -> bool {

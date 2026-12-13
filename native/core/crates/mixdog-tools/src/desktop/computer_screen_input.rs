@@ -1131,9 +1131,8 @@ impl ScreenInput {
         let _ = inner.manager.write_stdin(&handle, b"q\n".to_vec()).await;
         let _ = inner.manager.close_stdin(&handle);
         let ended = mixdog_rt::time::timeout(STOP_TIMEOUT, async { gone.wait_for(|gone| *gone).await.is_ok() }).await.is_ok();
-        let mut forced = false;
-        if !ended {
-            forced = true;
+        let forced = !ended;
+        if forced {
             let run_id = inner.state().run.as_ref().map(|run| run.id);
             if let Some(run_id) = run_id {
                 inner.retire(run_id);

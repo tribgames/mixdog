@@ -280,13 +280,17 @@ fn settle<'a>(
     })
 }
 
-/// What rustfmt says over the roots of each job (a group index, an edition, roots), gathered by
-/// group: `count` groups. Runs of one edition take many roots, as cargo fmt's do; rustfmt formats
-/// on one thread, so a job's roots are shared out over as many runs at once as the machine has
-/// threads, each within the command-line bound.
-async fn walk(req: &RunRequest, jobs: Vec<(usize, Option<String>, Vec<PathBuf>)>, count: usize) -> Result<Vec<Walked>, String> {
+/// Roots of one edition run together: a group index, the edition (`None`: the one rustfmt's
+/// configuration gives), the roots.
+type Job = (usize, Option<String>, Vec<PathBuf>);
+
+/// What rustfmt says over the roots of each job, gathered by group: `count` groups. Runs of one
+/// edition take many roots, as cargo fmt's do; rustfmt formats on one thread, so a job's roots are
+/// shared out over as many runs at once as the machine has threads, each within the command-line
+/// bound.
+async fn walk(req: &RunRequest, jobs: Vec<Job>, count: usize) -> Result<Vec<Walked>, String> {
     let at_once = std::thread::available_parallelism().map_or(1, usize::from);
-    let batches: Vec<(usize, Option<String>, Vec<PathBuf>)> = jobs
+    let batches: Vec<Job> = jobs
         .into_iter()
         .flat_map(|(index, edition, roots)| {
             let share = roots.len().div_ceil(at_once).clamp(1, FILES_PER_SPAWN);
@@ -301,13 +305,13 @@ async fn walk(req: &RunRequest, jobs: Vec<(usize, Option<String>, Vec<PathBuf>)>
     Ok(walked)
 }
 
-/// One job per edition among `roots`.
-fn by_edition<'a>(index: usize, roots: impl Iterator<Item = &'a Root>) -> Vec<(usize, Option<String>, Vec<PathBuf>)> {
-    let mut jobs: Vec<(usize, Option<String>, Vec<PathBuf>)> = Vec::new();
-    for root in roots {
-        match jobs.iter_mut().find(|(_, edition, _)| edition.as_deref() == Some(root.edition.as_str())) {
-            Some((_, _, paths)) => paths.push(root.path.clone()),
-            None => jobs.push((index, Some(root.edition.clone()), vec![root.path.clone()])),
+/// One job of group `index` per edition among `roots` (`(path, edition)`).
+fn by_edition(index: usize, roots: impl IntoIterator<Item = (PathBuf, Option<String>)>) -> Vec<Job> {
+    let mut jobs: Vec<Job> = Vec::new();
+    for (path, edition) in roots {
+        match jobs.iter_mut().find(|(_, e, _)| *e == edition) {
+            Some((_, _, paths)) => paths.push(path),
+            None => jobs.push((index, edition, vec![path])),
         }
     }
     jobs
@@ -320,13 +324,7 @@ pub async fn check_alone(req: &RunRequest, files: &[(String, Option<String>)]) -
     let paths: Vec<PathBuf> = on_lane(req.lane, move || names.iter().map(|f| std::fs::canonicalize(cwd.join(f)).unwrap_or_else(|_| cwd.join(f))).collect())
         .await
         .map_err(|_| lane_lost())?;
-    let mut jobs: Vec<(usize, Option<String>, Vec<PathBuf>)> = Vec::new();
-    for (path, (_, edition)) in paths.iter().zip(files) {
-        match jobs.iter_mut().find(|(_, e, _)| e == edition) {
-            Some((_, _, roots)) => roots.push(path.clone()),
-            None => jobs.push((0, edition.clone(), vec![path.clone()])),
-        }
-    }
+    let jobs = by_edition(0, paths.iter().cloned().zip(files.iter().map(|(_, edition)| edition.clone())));
     let walked = walk(req, jobs, 1).await?.pop().unwrap_or_default();
     Ok((paths, walked))
 }
@@ -345,10 +343,11 @@ pub async fn select(req: &RunRequest) -> Result<Selection, String> {
         Load::Workspace(w) => w.roots.as_slice(),
         _ => &[],
     };
+    let job_root = |root: &Root| (root.path.clone(), Some(root.edition.clone()));
     // The roots of the packages that hold a requested file.
     let owns = |index: usize, root: &Root| held.iter().any(|(at, found)| *at == index && found.manifest == root.manifest);
     let used: Vec<usize> = (0..workspaces.len()).filter(|index| held.iter().any(|(at, _)| at == index)).collect();
-    let first = used.iter().flat_map(|&index| by_edition(index, roots(index).iter().filter(|root| owns(index, root)))).collect();
+    let first = used.iter().flat_map(|&index| by_edition(index, roots(index).iter().filter(|root| owns(index, root)).map(job_root))).collect();
     let mut walked = walk(req, first, workspaces.len()).await?;
     // The workspace's other roots, for a requested file the first walk did not reach.
     let unreached = |index: usize, walked: &[Walked]| {
@@ -357,7 +356,7 @@ pub async fn select(req: &RunRequest) -> Result<Selection, String> {
     let rest: Vec<_> = used
         .iter()
         .filter(|&&index| unreached(index, &walked))
-        .flat_map(|&index| by_edition(index, roots(index).iter().filter(|root| !owns(index, root))))
+        .flat_map(|&index| by_edition(index, roots(index).iter().filter(|root| !owns(index, root)).map(job_root)))
         .collect();
     if !rest.is_empty() {
         for (at, more) in walk(req, rest, workspaces.len()).await?.into_iter().enumerate() {

@@ -270,42 +270,42 @@ pub(crate) fn clean_for_string(value: Option<&Value>) -> String {
     if truthy(value) { value.map(mixdog_js::value_to_string).unwrap_or_default() } else { String::new() }
 }
 
+/// The start of an active Goal's open clock segment; `None` when no segment is open.
+fn open_segment_start(goal: &Goal) -> Option<f64> {
+    let started = number(goal, "lastStartedAt");
+    (string(goal, "status") == "active" && started > 0.0).then_some(started)
+}
+
 /// `discardUnobservedTime`: the part of an active Goal's open segment no live runtime ran.
 pub fn discard_unobserved_time(goal: &mut Goal, at: f64, tolerance_ms: f64) -> bool {
-    if string(goal, "status") != "active" || number(goal, "lastStartedAt").partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return false;
-    }
-    let seen_at = number(goal, "lastStartedAt").max(or(number(goal, "liveAt"), 0.0));
+    let Some(started) = open_segment_start(goal) else { return false };
+    let seen_at = started.max(or(number(goal, "liveAt"), 0.0));
     let gap = at - seen_at;
     if gap <= tolerance_ms {
         return false;
     }
-    put_num(goal, "lastStartedAt", number(goal, "lastStartedAt") + gap);
+    put_num(goal, "lastStartedAt", started + gap);
     put_num(goal, "liveAt", at);
     true
 }
 
 /// `discardSuspendedTime`: time a live runtime provably did not run (the OS was suspended).
 pub fn discard_suspended_time(goal: &mut Goal, at: f64, suspended_ms: f64) -> bool {
-    if string(goal, "status") != "active" || number(goal, "lastStartedAt").partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return false;
-    }
-    let seen_at = number(goal, "lastStartedAt").max(or(number(goal, "liveAt"), 0.0));
+    let Some(started) = open_segment_start(goal) else { return false };
+    let seen_at = started.max(or(number(goal, "liveAt"), 0.0));
     let dropped = or(suspended_ms, 0.0).floor().min((at - seen_at).max(0.0));
     if dropped.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return false;
     }
-    put_num(goal, "lastStartedAt", number(goal, "lastStartedAt") + dropped);
+    put_num(goal, "lastStartedAt", started + dropped);
     put_num(goal, "liveAt", at);
     true
 }
 
 /// `freezeUnobservedSegment`: the Goal as a reader without a runtime sees it.
 pub fn freeze_unobserved_segment(goal: &mut Goal) {
-    if string(goal, "status") != "active" || number(goal, "lastStartedAt").partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return;
-    }
-    let observed = (or(number(goal, "liveAt"), 0.0) - number(goal, "lastStartedAt")).max(0.0);
+    let Some(started) = open_segment_start(goal) else { return };
+    let observed = (or(number(goal, "liveAt"), 0.0) - started).max(0.0);
     let used = or(number(goal, "timeUsedMs"), 0.0).max(0.0) + observed;
     put_num(goal, "timeUsedMs", used);
     put(goal, "lastStartedAt", Value::Null);
@@ -313,10 +313,10 @@ pub fn freeze_unobserved_segment(goal: &mut Goal) {
 
 pub fn active_elapsed_ms(goal: &Goal, now: f64) -> f64 {
     let committed = or(number(goal, "timeUsedMs"), 0.0).max(0.0);
-    if string(goal, "status") != "active" || number(goal, "lastStartedAt").partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return committed;
+    match open_segment_start(goal) {
+        Some(started) => committed + (now - started).max(0.0),
+        None => committed,
     }
-    committed + (now - number(goal, "lastStartedAt")).max(0.0)
 }
 
 fn copy(out: &mut Map<String, Value>, goal: &Goal, key: &str) {

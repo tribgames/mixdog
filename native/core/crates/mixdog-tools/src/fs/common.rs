@@ -136,19 +136,26 @@ pub(crate) fn fs_failure_worded(err: &FsError, shown: &str, text: String) -> Too
     ToolError { message_for_model: text, ..fs_failure(err, shown) }
 }
 
+/// Sleeps until `at`; never resolves without one.
+pub(super) async fn sleep_until_opt(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => mixdog_rt::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves when the call's deadline passes; never when it has none.
+async fn deadline_passed(ctx: &ToolContext) {
+    sleep_until_opt(ctx.deadline.map(tokio::time::Instant::from_std)).await;
+}
+
 /// Runs `fut` until it ends, the call is cancelled, or the deadline passes.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(crate) async fn guarded<F: Future>(ctx: &ToolContext, name: &str, fut: F) -> Result<F::Output, ToolError> {
-    let deadline = async {
-        match ctx.deadline {
-            Some(at) => mixdog_rt::time::sleep_until(tokio::time::Instant::from_std(at)).await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         out = fut => Ok(out),
         () = ctx.cancel.cancelled() => Err(cancelled()),
-        () = deadline => Err(deadline_exceeded(name, false)),
+        () = deadline_passed(ctx) => Err(deadline_exceeded(name, false)),
     }
 }
 
@@ -160,15 +167,9 @@ pub(crate) async fn publish_guarded<F: Future>(ctx: &ToolContext, name: &str, fu
     if ctx.cancel.is_cancelled() {
         return Err(cancelled());
     }
-    let deadline = async {
-        match ctx.deadline {
-            Some(at) => mixdog_rt::time::sleep_until(tokio::time::Instant::from_std(at)).await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         out = fut => Ok(out),
-        () = deadline => {
+        () = deadline_passed(ctx) => {
             let mut e = fail(
                 ToolErrorCode::OutcomeUnknown,
                 format!("Error: \"{name}\" exceeded its deadline while writing; the write may still complete; re-read before retrying"),
@@ -590,12 +591,7 @@ pub(crate) async fn pull_until<T: Send>(
     let mut timer = std::pin::pin!(timer);
     // One wait for the cancel and one for the deadline serve every item, as [`guarded`] would for each.
     let mut cancelled = std::pin::pin!(ctx.cancel.cancelled());
-    let mut deadline = std::pin::pin!(async {
-        match ctx.deadline {
-            Some(at) => mixdog_rt::time::sleep_until(tokio::time::Instant::from_std(at)).await,
-            None => std::future::pending().await,
-        }
-    });
+    let mut deadline = std::pin::pin!(deadline_passed(ctx));
     let end = loop {
         let next = tokio::select! {
             biased;
@@ -636,8 +632,6 @@ pub(crate) async fn pull_all<T: Send>(ctx: &ToolContext, source: &mut dyn EventS
     pull_until(ctx, source, std::future::pending(), sink).await
 }
 
-// ---- paths ----
-
 /// Resolves a model-supplied path against the root `cwd`, lexically, and refuses what it adds to that root as a share or
 /// a device ([`admit`] is the entry of a path that is then opened: it also reads the links on the way).
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
@@ -675,10 +669,7 @@ pub(crate) fn fwd(path: &Path) -> String {
 
 /// Path shown to the model: relative to the cwd when inside it.
 pub(crate) fn display_path(path: &Path, cwd: &AbsPath) -> String {
-    match path.strip_prefix(cwd.as_path()) {
-        Ok(rel) if !rel.as_os_str().is_empty() => fwd(rel),
-        _ => fwd(path),
-    }
+    display_under(path, cwd.as_path())
 }
 
 /// Path relative to `root`; the absolute form when it escapes `root`.
@@ -712,8 +703,6 @@ pub(crate) fn extract_glob_base_directory(pattern: &str) -> (Option<String>, Str
 pub(crate) fn compare_names(a: &str, b: &str) -> Ordering {
     a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(a))
 }
-
-// ---- text ----
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Encoding {
@@ -801,8 +790,6 @@ pub(crate) fn byte_prefix(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-// ---- markers ----
-
 pub(crate) fn format_cap_size(bytes: usize) -> String {
     if bytes < 1024 {
         return format!("{bytes} bytes");
@@ -855,7 +842,15 @@ pub(crate) fn cap_lines(text: &str, max: usize) -> (String, usize) {
     (text.split('\n').take(kept).collect::<Vec<_>>().join("\n"), total - kept)
 }
 
-// ---- args ----
+/// The regex of a fixed `pattern`, compiled once into `cell`.
+pub(super) fn fixed_regex(cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(pattern).expect("a fixed pattern"))
+}
+
+/// The keys a call gave, in the order Node lists them, for a refusal of its shape.
+pub(super) fn given_keys(args: &JsonValue) -> String {
+    args.as_object().map(|m| mixdog_js::js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
 
 pub(crate) fn arg_str<'a>(args: &'a JsonValue, key: &str) -> Option<&'a str> {
     args.get(key).and_then(JsonValue::as_str)

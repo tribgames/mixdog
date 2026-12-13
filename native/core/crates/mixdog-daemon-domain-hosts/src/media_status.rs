@@ -55,7 +55,3 @@ impl StatusReader for MediaStatus {
         Ok(Value::Object(out))
     }
 }
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "the test lays out its fixture files with blocking calls on the test thread")]
-mod tests {}

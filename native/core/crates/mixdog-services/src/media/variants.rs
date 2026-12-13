@@ -24,16 +24,7 @@ fn str_of<'a>(entry: &'a Value, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `{ generate = true }`: only an absent option defaults.
 fn flag(options: &Value, key: &str, default: bool) -> bool {

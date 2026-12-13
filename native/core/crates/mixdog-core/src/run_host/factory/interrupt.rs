@@ -112,11 +112,7 @@ pub(super) async fn close_cancelled(
                 None => new_item_id(),
             };
             rows.record(message, body.clone());
-            let role = match message.role() {
-                Role::Assistant => "assistant",
-                Role::Tool => "tool",
-                _ => "user",
-            };
+            let role = finalized_role(message);
             let item = ItemCommit {
                 iid: iid.clone(),
                 role: Some(role.to_owned()),
@@ -136,6 +132,15 @@ pub(super) async fn close_cancelled(
     }
     if let Err(error) = port.context_rewound(replacement).await {
         tracing::warn!("[session] interrupted turn context save failed: {error:?}");
+    }
+}
+
+/// The role a row the finalized transcript adds is committed under: a partial reply, a closed call's result, or a line of the turn's end.
+fn finalized_role(message: &AgentMessage) -> &'static str {
+    match message.role() {
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+        _ => "user",
     }
 }
 
@@ -256,11 +261,7 @@ pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mix
             Some((iid, _)) => (iid.clone(), run.context[index].1.clone()),
             None => {
                 let (iid, mut body) = (new_item_id(), row_of(message));
-                let role = match message.role() {
-                    Role::Assistant => "assistant",
-                    Role::Tool => "tool",
-                    _ => "user",
-                };
+                let role = finalized_role(message);
                 // The restart line is classified as a live commit's is (a cancel line shows as the turn's end); it names
                 // no attachment, so no attachment is read.
                 let facts = row_facts(&mut body, &mut UserText::new(&NoAttachments)).unwrap_or(RowFacts { visible: true, prompt: None });

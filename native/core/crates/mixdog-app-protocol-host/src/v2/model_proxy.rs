@@ -414,6 +414,7 @@ pub struct ProxyPicker {
     pub default_fast: bool,
     pub supports_max_mode: bool,
 }
+
 /// The ids a picker model is sent under, in Node's `wire` shape: a bare id
 /// string, or an object of effort level to id (the provider's order is the
 /// object's key order).
@@ -471,6 +472,7 @@ enum ProxyWireShape {
     One(String),
     Tiers(BTreeMap<String, String>),
 }
+
 /// A model the PC's provider lists, with the first-response budget of its catalog entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

@@ -13,7 +13,6 @@ use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::account::identity_from_token_response;
 use async_trait::async_trait;
 use mixdog_core_api::domain::login::LoginError;
 use mixdog_core_api::domain::login::LoginFailure;
@@ -33,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::account::AccountMode;
 use super::account::Identity;
+use super::account::identity_from_token_response;
 use super::callback::Callback;
 use super::callback::Pasted;
 use super::callback::parse_pasted;
@@ -774,8 +774,6 @@ impl Authorizer for McpOAuth {
     }
 }
 
-// the explicit login
-
 struct Pending {
     redirect_url: String,
     state: String,
@@ -824,7 +822,7 @@ impl McpLoginFlow {
 
 struct Session {
     control: Arc<Control>,
-    delivered_terminal: std::sync::atomic::AtomicBool,
+    delivered_terminal: AtomicBool,
 }
 
 fn failure_of(error: OAuthError) -> LoginFailure {
@@ -882,7 +880,6 @@ impl LoginSession for Session {
     }
 
     async fn next(&self) -> Option<LoginState> {
-        use std::sync::atomic::Ordering;
         if self.delivered_terminal.load(Ordering::SeqCst) {
             return None;
         }

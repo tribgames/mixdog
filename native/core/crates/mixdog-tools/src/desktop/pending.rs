@@ -109,12 +109,7 @@ impl PendingWaits {
     }
 
     fn end(&self, key: &WaitKey, generation: u64) {
-        let mut state = locked(&self.state);
-        if state.waiting.get(key).is_some_and(|w| w.generation == generation)
-            && let Some(waiter) = state.waiting.remove(key)
-        {
-            settle(waiter, None);
-        }
+        expire(&self.state, key, generation);
     }
 
     /// Starts waiting for the page of the tab that open `request_id` asked `session`'s pane for.

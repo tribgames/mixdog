@@ -273,13 +273,7 @@ fn parse_base_line_slice(line: &[u8], line_start: u64, session_id: &str, stored:
         }
     }
     let mut evicted_no_edits = IndexSet::new();
-    if let Some(evicted) = base.get("evictedNoEdits").and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok()) {
-        for gone in evicted.iter().filter_map(Value::as_str) {
-            if !gone.is_empty() && !records.contains_key(gone) {
-                evicted_no_edits.insert(gone.to_owned());
-            }
-        }
-    }
+    note_evicted_no_edits(base.get("evictedNoEdits"), |id| records.contains_key(id), &mut evicted_no_edits);
     let live = records.values().map(|e| e.bytes).fold(0usize, usize::saturating_add);
     BaseLineParsed::Valid(ChangeIndex {
         records,
@@ -313,13 +307,7 @@ fn parse_delta_line_slice(line: &[u8], line_start: u64, session_id: &str, index:
             }
         }
     }
-    if let Some(vals) = item.get("evictNoEdits").and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok()) {
-        for gone in vals.iter().filter_map(Value::as_str) {
-            if !gone.is_empty() && !index.records.contains_key(gone) {
-                index.evicted_no_edits.insert(gone.to_owned());
-            }
-        }
-    }
+    note_evicted_no_edits(item.get("evictNoEdits"), |id| index.records.contains_key(id), &mut index.evicted_no_edits);
     if let Some(old) = index.records.get(&id) {
         index.live = index.live.saturating_sub(old.bytes);
         index.dead = index.dead.saturating_add(old.bytes);
@@ -327,6 +315,17 @@ fn parse_delta_line_slice(line: &[u8], line_start: u64, session_id: &str, index:
     index.live = index.live.saturating_add(meta.bytes);
     index.evicted_no_edits.shift_remove(&id);
     index.records.insert(id, meta);
+}
+
+/// Adds the ids a raw `evictedNoEdits`/`evictNoEdits` list names to `evicted`, except empty ids and
+/// the ones still live.
+fn note_evicted_no_edits(raw: Option<&&RawValue>, is_live: impl Fn(&str) -> bool, evicted: &mut IndexSet<String>) {
+    let Some(vals) = raw.and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok()) else { return };
+    for gone in vals.iter().filter_map(Value::as_str) {
+        if !gone.is_empty() && !is_live(gone) {
+            evicted.insert(gone.to_owned());
+        }
+    }
 }
 
 fn read_physical_line(reader: &mut BufReader<&mut std::fs::File>, line_buf: &mut Vec<u8>) -> io::Result<Option<(usize, bool)>> {
@@ -352,15 +351,17 @@ pub(super) fn scan_changes_file(file: &mut std::fs::File, session_id: &str, stor
     let mut bytes_read: u64 = 0;
     let mut max_record_bytes: usize = 0;
 
+    let outcome = |state: ScanState, bytes_read: u64, _line_buf: &Vec<u8>, _max_record_bytes: usize| ScanOutcome {
+        state,
+        bytes_read,
+        #[cfg(test)]
+        peak_line_buf_bytes: _line_buf.capacity(),
+        #[cfg(test)]
+        max_record_bytes: _max_record_bytes,
+    };
+
     let Some((n, had_nl)) = read_physical_line(&mut reader, &mut line_buf)? else {
-        return Ok(ScanOutcome {
-            state: ScanState::Uninterpretable(UninterpretableReason::Damaged),
-            bytes_read: 0,
-            #[cfg(test)]
-            peak_line_buf_bytes: 0,
-            #[cfg(test)]
-            max_record_bytes: 0,
-        });
+        return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::Damaged), 0, &Vec::new(), 0));
     };
     bytes_read += n as u64;
     let base_slice = if had_nl { &line_buf[..line_buf.len() - 1] } else { &line_buf[..] };
@@ -369,38 +370,15 @@ pub(super) fn scan_changes_file(file: &mut std::fs::File, session_id: &str, stor
     let (mut index, damaged_base) = match base_parsed {
         BaseLineParsed::Valid(idx) => (idx, false),
         BaseLineParsed::UnsupportedVersion(v) => {
-            return Ok(ScanOutcome {
-                state: ScanState::Uninterpretable(UninterpretableReason::UnsupportedVersion(v)),
-                bytes_read,
-                #[cfg(test)]
-                peak_line_buf_bytes: line_buf.capacity(),
-                #[cfg(test)]
-                max_record_bytes,
-            });
+            return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::UnsupportedVersion(v)), bytes_read, &line_buf, max_record_bytes));
         }
         BaseLineParsed::SessionMismatch => {
-            return Ok(ScanOutcome {
-                state: ScanState::Uninterpretable(UninterpretableReason::SessionMismatch),
-                bytes_read,
-                #[cfg(test)]
-                peak_line_buf_bytes: line_buf.capacity(),
-                #[cfg(test)]
-                max_record_bytes,
-            });
+            return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::SessionMismatch), bytes_read, &line_buf, max_record_bytes));
         }
-        BaseLineParsed::Damaged => {
-            if !had_nl {
-                return Ok(ScanOutcome {
-                    state: ScanState::Uninterpretable(UninterpretableReason::Damaged),
-                    bytes_read,
-                    #[cfg(test)]
-                    peak_line_buf_bytes: line_buf.capacity(),
-                    #[cfg(test)]
-                    max_record_bytes,
-                });
-            }
-            (ChangeIndex { stored: false, damaged_base: true, ..ChangeIndex::default() }, true)
+        BaseLineParsed::Damaged if !had_nl => {
+            return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::Damaged), bytes_read, &line_buf, max_record_bytes));
         }
+        BaseLineParsed::Damaged => (ChangeIndex { stored: false, damaged_base: true, ..ChangeIndex::default() }, true),
     };
 
     if had_nl {
@@ -413,24 +391,10 @@ pub(super) fn scan_changes_file(file: &mut std::fs::File, session_id: &str, stor
     }
 
     if damaged_base && index.records.is_empty() && index.evicted_no_edits.is_empty() {
-        return Ok(ScanOutcome {
-            state: ScanState::Uninterpretable(UninterpretableReason::Damaged),
-            bytes_read,
-            #[cfg(test)]
-            peak_line_buf_bytes: line_buf.capacity(),
-            #[cfg(test)]
-            max_record_bytes,
-        });
+        return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::Damaged), bytes_read, &line_buf, max_record_bytes));
     }
     index.file_size = bytes_read;
-    Ok(ScanOutcome {
-        state: ScanState::Valid(index),
-        bytes_read,
-        #[cfg(test)]
-        peak_line_buf_bytes: line_buf.capacity(),
-        #[cfg(test)]
-        max_record_bytes,
-    })
+    Ok(outcome(ScanState::Valid(index), bytes_read, &line_buf, max_record_bytes))
 }
 
 /// Single-pass full parse of an open file handle under identical physical-line framing and
@@ -478,13 +442,7 @@ pub(super) fn parse_changes_full_from_file(file: &mut std::fs::File, session_id:
                         records.insert(id, (rec, meta));
                     }
                 }
-                if let Some(evicted) = base.get("evictedNoEdits").and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok()) {
-                    for gone in evicted.iter().filter_map(Value::as_str) {
-                        if !gone.is_empty() && !records.contains_key(gone) {
-                            evicted_no_edits.insert(gone.to_owned());
-                        }
-                    }
-                }
+                note_evicted_no_edits(base.get("evictedNoEdits"), |id| records.contains_key(id), &mut evicted_no_edits);
             } else {
                 damaged_base = true;
             }
@@ -518,13 +476,7 @@ pub(super) fn parse_changes_full_from_file(file: &mut std::fs::File, session_id:
                     evicted_no_edits.insert(gone.to_owned());
                 }
             }
-            if let Some(vals) = item.get("evictNoEdits").and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok()) {
-                for gone in vals.iter().filter_map(Value::as_str) {
-                    if !gone.is_empty() && !records.contains_key(gone) {
-                        evicted_no_edits.insert(gone.to_owned());
-                    }
-                }
-            }
+            note_evicted_no_edits(item.get("evictNoEdits"), |id| records.contains_key(id), &mut evicted_no_edits);
             evicted_no_edits.shift_remove(&id);
             records.insert(id, (rec, meta));
         }

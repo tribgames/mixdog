@@ -562,6 +562,8 @@ fn a_finished_ask_adds_its_usage_once_a_call_by_call_ask_has_already_counted_its
     assert_eq!(whole["lastContextTokens"], 30);
     let counted = applied(&base, Some(terminal_usage(&base, &ask(true))));
     assert_eq!(counted["totalInputTokens"], 100, "the calls already added their own");
+    assert_eq!(counted["totalOutputTokens"], 10);
+    assert_eq!(counted["lastInputTokens"], 30);
     assert_eq!(counted["lastContextTokens"], 30, "the last reading is still taken");
 }
 

@@ -11,7 +11,6 @@
 type GatewayEngines = (Vec<(Wire, Arc<dyn ProviderAdapter>)>, WirePick, bool);
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1553,7 +1552,7 @@ impl DefaultProviderBuilder {
                         (custom::responses_codec(name, &base_url), Protocol::OpenaiResponses)
                     };
                     let rewriter = CustomRewriter { config: request.clone(), wire: wire_protocol, reasoning: reasoning.clone() };
-                    let engine = HttpAdapter::new(
+                    let engine = HttpAdapter::from_rewrite(
                         ProviderId::from(name),
                         Arc::new(RewriteCodec::new(family, rewriter)),
                         Arc::new(GatewayHttp::new(self.env.http.clone()).through_sdk(Sdk::OpenAi, &request.headers)),
@@ -1925,34 +1924,6 @@ fn xai_server_tool_search(cfg: &Value) -> bool {
 
 #[cfg(test)]
 mod tests;
-
-/// Names the default builder can construct (the rest are unknown providers).
-pub fn buildable_names() -> HashSet<&'static str> {
-    [
-        "anthropic",
-        "anthropic-oauth",
-        "openai",
-        "openai-oauth",
-        "gemini",
-        "vertex-ai",
-        "antigravity-oauth",
-        "xai",
-        "deepseek",
-        "openrouter",
-        "stepfun",
-        "mimo-oauth",
-        "command-code-oauth",
-        "muse-code-oauth",
-        "opencode-go-oauth",
-        "grok-oauth",
-        "cursor-oauth",
-        "cursor-api",
-        "devin-oauth",
-    ]
-    .into_iter()
-    .collect()
-}
-
 #[cfg(test)]
 mod credential_probe_tests {
     #![allow(clippy::disallowed_methods, reason = "the credential fixtures are written directly")]

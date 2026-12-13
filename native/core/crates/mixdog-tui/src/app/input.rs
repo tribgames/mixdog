@@ -1,17 +1,12 @@
 //! The input of the running application: where a decoded key, mouse report or paste goes (`App.jsx`'s `useInput` handlers in
 //! their order: the global key handler, the picker on screen, the tool approval, the prompt), and the application's side of the
-//! prompt handlers ([`PromptHost`], [`GlobalKeyHost`], [`PasteIo`]) and of the mouse ([`MouseHost`]).
+//! prompt handlers ([`prompt_host`]: `PromptHost`, `PasteIo`; [`global_key_host`]: `GlobalKeyHost`) and of the mouse
+//! ([`mouse_host`]: `MouseHost`).
 //!
 //! The editor and the mouse state are taken out of [`AppState`] for the length of a call into them, because their callbacks
 //! reach back into the application; the draft the editor holds is copied back at the end of every key, so the frame paints it.
 
-use std::collections::BTreeMap;
-
-use mixdog_term::os::{Platform, SystemRunner};
-use mixdog_term::paste::{
-    ImageAttachment, PastedImage, ResizeRequest, ResizedImage, read_clipboard_image_attachment, read_clipboard_text, read_image_attachment_from_path,
-};
-use mixdog_term::selection::{CellSpan, SelectionRect as TermRect, line_rect_at, read_selection, word_rect_at};
+use mixdog_term::selection::{CellSpan, SelectionRect as TermRect, line_rect_at, word_rect_at};
 use mixdog_term::{KeyFlags, MouseReport};
 use mixdog_tui_style::{Key, theme_color};
 use mixdog_tui_widgets::question::{QuestionAction, QuestionState, questions_of};
@@ -19,31 +14,27 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::store::AppStore;
-use crate::editor::draft::Draft;
 use crate::editor::helpers::HintTone as EditorHint;
 use crate::editor::prompt::{EscapePhase, HistoryDirection, PaletteNav, PaletteReply, PasteReply, PasteSource, PromptCallbacks, PromptProps, RestoreRequest};
 use crate::handlers::draft_flow::{accept_slash_palette, apply_prompt_draft_change, cancel_slash_palette, complete_slash_palette};
 use crate::handlers::escape::handle_prompt_escape;
-use crate::handlers::global_keys::{ApprovalDecision, GlobalKeyOutcome, SelectionMove, ToolApproval, handle_global_key};
+use crate::handlers::global_keys::{GlobalKeyOutcome, handle_global_key};
 use crate::handlers::history_nav::handle_prompt_history_navigate;
-use crate::handlers::host::{GlobalKeyHost, PromptHost, Reply};
-use crate::handlers::interrupt::{InterruptOutcome, handle_prompt_interrupt, on_busy_changed};
-use crate::handlers::paste::{PasteIo, handle_prompt_paste};
-use crate::handlers::queue_restore::{RestoreOptions, RestoredQueue, restore_queued_to_prompt};
-use crate::handlers::state::PromptState;
-use crate::mouse::follow::{DrawnItem, RowText};
-use crate::mouse::host::{PromptSelection, RenderStore, SelectionIo};
-use crate::mouse::{FocusMove, HintTone as MouseHint, Mouse, MouseHost, SlashPalette as MousePalette};
+use crate::handlers::interrupt::{handle_prompt_interrupt, on_busy_changed};
+use crate::handlers::paste::handle_prompt_paste;
+use crate::handlers::queue_restore::{RestoreOptions, restore_queued_to_prompt};
+use crate::mouse::host::{PromptSelection, RenderStore};
+use crate::mouse::{HintTone as MouseHint, Mouse};
 use crate::slash::commands::OverlayOwner;
-use crate::slash::host::TextPrompt;
-use crate::slash::palette::{
-    PaletteInputs, PaletteItem, PaletteKind, SlashPalette, clamp_slash_index, derive_slash_palette, fetch_mention_skills, mention_active,
-};
+use crate::slash::palette::{PaletteInputs, PaletteKind, SlashPalette, clamp_slash_index, derive_slash_palette, fetch_mention_skills, mention_active};
 use crate::slash::workflow_cycle::{TabCycleOverlays, workflow_tab_cycle};
-use crate::surface::latch::EnterLatch;
 use crate::transcript::scroll::engine::ScrollHost;
-use crate::transcript::window::selection_shift::SelectionRect;
 use crate::view::{PaletteMove, step_palette_index};
+pub(super) use prompt_host::text_of;
+
+mod global_key_host;
+mod mouse_host;
+mod prompt_host;
 
 /// What the editor reports to the application while a key is handled.
 pub(crate) struct Bridge<'a>(pub(crate) &'a mut AppState);
@@ -213,10 +204,11 @@ impl AppState {
     /// `useSkillMentionSkills`: the skill list is fetched each time a `$name` mention starts.
     fn refresh_mention_skills(&mut self) {
         let active = mention_active(&self.prompt.draft, self.prompt.caret);
-        if active && !self.mention_was_active {
-            if let Some(skills) = fetch_mention_skills(self, true) {
-                self.mention_skills = skills;
-            }
+        if active
+            && !self.mention_was_active
+            && let Some(skills) = fetch_mention_skills(self, true)
+        {
+            self.mention_skills = skills;
         }
         self.mention_was_active = active;
     }
@@ -406,24 +398,34 @@ impl AppState {
         self.approval_for = None;
     }
 
+    /// Runs `f` with the mouse taken out of the state for its length; none when the mouse is in use further up the stack.
+    pub(super) fn with_mouse<R>(&mut self, f: impl FnOnce(&mut Self, &mut Mouse) -> R) -> Option<R> {
+        let mut mouse = self.mouse.take()?;
+        let out = f(self, &mut mouse);
+        self.mouse = Some(mouse);
+        Some(out)
+    }
+
     /// One mouse report.
     pub fn on_mouse(&mut self, report: &MouseReport) {
         let now = self.clock.now();
-        let Some(mut mouse) = self.mouse.take() else { return };
-        mouse.handle_report(report, self, now);
-        self.mouse = Some(mouse);
-        self.sync_editor_after_mouse();
+        if self.with_mouse(|app, mouse| mouse.handle_report(report, app, now)).is_some() {
+            self.sync_editor_after_mouse();
+        }
     }
 
     /// The timers of the mouse (the throttled selection paint, the edge autoscroll, the copy retry) and of the wheel coalescer.
     pub(crate) fn on_mouse_timers(&mut self) {
         let now = self.clock.now();
-        let Some(mut mouse) = self.mouse.take() else { return };
-        if let Some(rows) = self.scroll_coalescer.tick(now) {
-            self.scroll_rows_with(&mut mouse, rows);
+        let ticked = self.with_mouse(|app, mouse| {
+            if let Some(rows) = app.scroll_coalescer.tick(now) {
+                app.scroll_rows_with(mouse, rows);
+            }
+            mouse.tick(app, now);
+        });
+        if ticked.is_none() {
+            return;
         }
-        mouse.tick(self, now);
-        self.mouse = Some(mouse);
         self.sync_editor_after_mouse();
         if let Some(mut editor) = self.editor.take() {
             editor.flush_mouse_due(&mut Silent);
@@ -556,229 +558,7 @@ impl RenderStore for Render<'_> {
     }
 }
 
-// ---- the prompt handlers' host ----------------------------------------------------------------------------------------
-
-fn text_of(value: &Value, key: &str) -> String {
-    match value.get(key) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => mixdog_js::value_to_string(other),
-    }
-}
-
-fn pasted_images_of(value: Option<&Value>) -> Option<BTreeMap<u64, PastedImage>> {
-    let map = value?.as_object()?;
-    Some(
-        map.iter()
-            .filter_map(|(id, image)| {
-                let id: u64 = id.parse().ok()?;
-                Some((
-                    id,
-                    PastedImage {
-                        id,
-                        content: text_of(image, "content"),
-                        media_type: image.get("mediaType").and_then(Value::as_str).map(str::to_owned),
-                        metadata_text: image.get("metadataText").and_then(Value::as_str).map(str::to_owned),
-                    },
-                ))
-            })
-            .collect(),
-    )
-}
-
-fn pasted_texts_of(value: Option<&Value>) -> Option<BTreeMap<u64, String>> {
-    let map = value?.as_object()?;
-    Some(map.iter().filter_map(|(id, text)| Some((id.parse().ok()?, text.as_str()?.to_owned()))).collect())
-}
-
-impl PromptHost for AppState {
-    fn prompt(&mut self) -> &mut PromptState {
-        &mut self.prompt
-    }
-
-    fn sync_prompt_layout_rows(&mut self, text: &str) {
-        self.prompt_layout_value = text.to_owned();
-    }
-
-    fn dismiss_welcome_prompt_hint(&mut self) {
-        self.dismiss_welcome_hint();
-    }
-
-    fn usage_panel_open(&self) -> bool {
-        self.surface.usage().is_some()
-    }
-
-    fn context_panel_open(&self) -> bool {
-        self.surface.context().is_some()
-    }
-
-    fn btw_panel_open(&self) -> bool {
-        self.btw.panel().is_some()
-    }
-
-    fn close_btw_panel(&mut self) {
-        let mut btw = std::mem::take(&mut self.btw);
-        btw.close(self);
-        self.btw = btw;
-    }
-
-    fn open_message_selector(&mut self) -> bool {
-        self.with_extensions(|_, host| crate::pickers::extensions::message_selector::open_message_selector(host)).unwrap_or(false)
-    }
-
-    fn store_busy(&self) -> bool {
-        self.store.state().get("busy") == Some(&Value::Bool(true))
-    }
-
-    fn remember_prompt_history(&mut self, text: &str) -> Result<(), String> {
-        if !self.store.has_method("rememberPromptHistory") {
-            return Ok(());
-        }
-        self.call_store("rememberPromptHistory", json!([text])).map(|_| ())
-    }
-
-    fn abort(&mut self, _generation: u64) -> Reply<Option<InterruptOutcome>> {
-        let answer = self.store.abort(&json!({ "restorePrompt": false }));
-        Reply::Ready(answer.map(|answer| interrupt_outcome(&answer)))
-    }
-
-    fn restore_queued(&mut self) -> Reply<Option<RestoredQueue>> {
-        let answer = self.store.restore_queued("");
-        Reply::Ready(answer.map(|answer| restored_queue(&answer)))
-    }
-
-    fn queued(&self) -> Vec<Value> {
-        self.store.state().get("queued").and_then(Value::as_array).cloned().unwrap_or_default()
-    }
-
-    fn current_draft(&self) -> Option<Draft> {
-        self.live_draft.clone().or_else(|| self.editor.as_ref().map(|editor| editor.draft().clone()))
-    }
-
-    fn recent_prompt_history(&self) -> Vec<String> {
-        let state = self.store.state();
-        let published: Option<Vec<String>> =
-            state.get("promptHistory").and_then(Value::as_array).map(|list| list.iter().filter_map(|entry| entry.as_str().map(str::to_owned)).collect());
-        crate::history::recent_prompt_history(published.as_deref(), state.get("items").and_then(Value::as_array).map_or(&[], Vec::as_slice))
-    }
-
-    fn selected_palette_item(&self) -> Option<PaletteItem> {
-        let palette = self.palette();
-        palette.slash_commands.get(self.palette_selection(&palette)).cloned()
-    }
-
-    fn enter_latch(&mut self) -> &mut EnterLatch {
-        &mut self.enter_latch
-    }
-
-    /// `providerPrompt.login.cancel()`: an MCP sign-in is cancelled and said so; a provider sign-in's flow is cancelled in the core.
-    fn cancel_provider_login(&mut self, target: &TextPrompt) {
-        if crate::pickers::extensions::mcp_login::is_login_prompt(target) {
-            self.with_extensions(|extensions, host| extensions.login.cancel(host));
-            return;
-        }
-        let flow = target.text("_login");
-        if !flow.is_empty() {
-            let _ = self.call_store("cancelOAuthProviderLogin", json!([flow]));
-        }
-    }
-
-    /// `providerPrompt.cancelReturn()`: the OAuth code prompt goes back to the provider's sign-in actions (not to the `returnTo`
-    /// of the open, which is `afterSave`'s).
-    fn provider_cancel_return(&mut self, target: &TextPrompt) -> bool {
-        if target.fields.get("_cancelReturn").is_some_and(crate::slash::notices::truthy) {
-            crate::pickers::provider::oauth_cancel_return(self);
-            return true;
-        }
-        false
-    }
-}
-
-/// `{ aborted, restoreText, pastedImages, pastedTexts, discardPastedImages, discardPastedTexts }` of `store.abort`.
-fn interrupt_outcome(answer: &Value) -> Option<InterruptOutcome> {
-    if answer.is_null() {
-        return None;
-    }
-    Some(InterruptOutcome {
-        result: crate::editor::interrupt::InterruptResult {
-            aborted: answer.get("aborted").and_then(Value::as_bool),
-            restore_text: text_of(answer, "restoreText"),
-        },
-        pasted_images: pasted_images_of(answer.get("pastedImages")),
-        pasted_texts: pasted_texts_of(answer.get("pastedTexts")),
-        discard_pasted_images: pasted_images_of(answer.get("discardPastedImages")),
-        discard_pasted_texts: pasted_texts_of(answer.get("discardPastedTexts")),
-    })
-}
-
-/// `{ count, text, pastedImages, pastedTexts, notice }` of `store.restoreQueued`.
-fn restored_queue(answer: &Value) -> Option<RestoredQueue> {
-    if answer.is_null() {
-        return None;
-    }
-    Some(RestoredQueue {
-        count: answer.get("count").and_then(Value::as_u64).map_or(0, |count| count as usize),
-        text: text_of(answer, "text"),
-        pasted_images: pasted_images_of(answer.get("pastedImages")),
-        pasted_texts: pasted_texts_of(answer.get("pastedTexts")),
-        notice: answer.get("notice").and_then(Value::as_str).filter(|notice| !notice.is_empty()).map(str::to_owned),
-    })
-}
-
-impl PasteIo for AppState {
-    fn platform(&self) -> Platform {
-        Platform::current()
-    }
-
-    fn paste_cwd(&self) -> String {
-        self.session_cwd()
-    }
-
-    fn read_image_from_path(&mut self, raw_path: &str) -> Result<Option<ImageAttachment>, String> {
-        if let Some(read) = self.paste.reads.take_path(raw_path) {
-            return read;
-        }
-        let cwd = self.session_cwd();
-        let provider = text_of(&self.store.state(), "provider");
-        let platform = Platform::current();
-        let cwd_path = std::path::PathBuf::from(&cwd);
-        let resize = self.image_resizer();
-        read_image_attachment_from_path(raw_path, Some(&cwd_path), &provider, platform, &resize)
-    }
-
-    fn read_clipboard_text(&mut self) -> Result<String, String> {
-        if let Some(read) = self.paste.reads.take_text() {
-            return read;
-        }
-        read_clipboard_text(Platform::current(), &SystemRunner)
-    }
-
-    fn read_clipboard_image(&mut self) -> Result<Option<ImageAttachment>, String> {
-        if let Some(read) = self.paste.reads.take_image() {
-            return read;
-        }
-        let provider = text_of(&self.store.state(), "provider");
-        let resize = self.image_resizer();
-        read_clipboard_image_attachment(Platform::current(), &SystemRunner, &provider, &resize)
-    }
-}
-
 impl AppState {
-    /// The resize of a pasted image is the core's (`thread/resizeImage`).
-    fn image_resizer(&mut self) -> impl Fn(&ResizeRequest<'_>) -> Result<ResizedImage, String> + '_ {
-        let cell = std::cell::RefCell::new(self);
-        move |request: &ResizeRequest<'_>| {
-            let data = mixdog_term::paste::base64_encode(request.bytes);
-            let input = json!({ "data": data, "mimeType": request.mime_type, "filename": request.label });
-            let answer = cell.borrow_mut().call_store("resizeImage", json!([input]))?;
-            Ok(ResizedImage {
-                data: text_of(&answer, "data"),
-                media_type: text_of(&answer, "mimeType"),
-                metadata_text: answer.get("metadataText").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned),
-            })
-        }
-    }
-
     /// The surfaces that own the floating area and the wheel (`scrollFocusRef.current`).
     pub(crate) fn overlay_owner_now(&self) -> OverlayOwner {
         OverlayOwner {
@@ -791,273 +571,5 @@ impl AppState {
             provider_prompt: self.provider_prompt.is_some(),
             settings_prompt: self.settings_prompt.is_some(),
         }
-    }
-}
-
-// ---- the global key handler's host ------------------------------------------------------------------------------------
-
-fn region_name(region: crate::mouse::Region) -> &'static str {
-    match region {
-        crate::mouse::Region::Transcript => "transcript",
-        crate::mouse::Region::Status => "status",
-        crate::mouse::Region::Prompt => "prompt",
-    }
-}
-
-fn shifted_rect(rect: &TermRect) -> SelectionRect {
-    SelectionRect {
-        mode: None,
-        x1: i64::from(rect.x1),
-        y1: i64::from(rect.y1),
-        x2: i64::from(rect.x2),
-        y2: i64::from(rect.y2),
-        clip_y1: rect.clip_y1.map(i64::from),
-        clip_y2: rect.clip_y2.map(i64::from),
-        capture_text: Some(rect.capture_text),
-    }
-}
-
-impl GlobalKeyHost for AppState {
-    fn settle_stuck_drag(&mut self) {
-        let now = self.clock.now();
-        let Some(mut mouse) = self.mouse.take() else { return };
-        mouse.settle_stuck_drag(self, now);
-        self.mouse = Some(mouse);
-    }
-
-    fn tool_approval(&self) -> Option<ToolApproval> {
-        let approval = self.tool_approval_value()?;
-        let kind = text_of(&approval, "kind");
-        let lasting_only = (kind.is_empty() || kind == "approval") && approval.get("lastingOnly") == Some(&Value::Bool(true));
-        Some(ToolApproval { id: approval.get("id").map(mixdog_js::value_to_string).unwrap_or_default(), kind, lasting_only })
-    }
-
-    fn resolve_tool_approval(&mut self, id: &str, decision: ApprovalDecision) {
-        self.finish_approval(id, decision.approved, decision.reason, None, None);
-    }
-
-    fn picker_open(&self) -> bool {
-        self.surface.picker().is_some()
-    }
-
-    fn prompt_selection_text(&self) -> Option<String> {
-        self.prompt.selection.as_ref().map(|selection| selection.text.clone())
-    }
-
-    fn drag_region(&self) -> Option<String> {
-        self.mouse.as_ref()?.drag.region.map(|region| region_name(region).to_owned())
-    }
-
-    fn drag_rect(&self) -> Option<SelectionRect> {
-        self.mouse.as_ref()?.drag.rect.as_ref().map(shifted_rect)
-    }
-
-    fn copy_to_clipboard(&mut self, text: &str) -> Result<(), String> {
-        mixdog_term::clipboard::copy_to_clipboard(&mut std::io::stdout(), text, false).map(|_| ()).map_err(|error| error.0)
-    }
-
-    fn copy_selection(&mut self) {
-        let Some(mut mouse) = self.mouse.take() else { return };
-        mouse.copy_selection(self);
-        self.mouse = Some(mouse);
-    }
-
-    fn toggle_expand(&mut self) {
-        self.tool_output_expanded = !self.tool_output_expanded;
-    }
-
-    fn grid_selection_active(&self) -> bool {
-        self.mouse.as_ref().is_some_and(Mouse::grid_selection_active)
-    }
-
-    fn move_selection_focus(&mut self, direction: SelectionMove) -> bool {
-        let now = self.clock.now();
-        let Some(mut mouse) = self.mouse.take() else { return false };
-        let step = match direction {
-            SelectionMove::Left => FocusMove::Left,
-            SelectionMove::Right => FocusMove::Right,
-            SelectionMove::Up => FocusMove::Up,
-            SelectionMove::Down => FocusMove::Down,
-            SelectionMove::LineStart => FocusMove::LineStart,
-            SelectionMove::LineEnd => FocusMove::LineEnd,
-        };
-        let moved = mouse.move_selection_focus(self, step, now);
-        self.mouse = Some(mouse);
-        moved
-    }
-
-    fn scroll_focus(&self) -> OverlayOwner {
-        self.overlay_owner_now()
-    }
-
-    fn rows(&self) -> Option<usize> {
-        Some(self.chrome.resize_state().rows)
-    }
-
-    fn scroll_transcript_rows(&mut self, delta: i64) {
-        let Some(mut mouse) = self.mouse.take() else { return };
-        self.scroll_rows_with(&mut mouse, delta as f64);
-        self.mouse = Some(mouse);
-    }
-
-    fn reset_transcript_scroll(&mut self) {
-        self.scroll.reset_transcript_scroll();
-        self.frame_requested = true;
-    }
-
-    fn reset_drag(&mut self) {
-        if let Some(mouse) = self.mouse.as_mut() {
-            mouse.drag.active = false;
-            mouse.drag.region = None;
-            mouse.drag.anchor_span = None;
-        }
-    }
-
-    fn clear_prompt_mouse_selection(&mut self) {
-        if let Some(editor) = self.editor.as_mut() {
-            PromptSelection::clear(editor);
-        }
-        self.sync_editor_after_mouse();
-    }
-
-    fn clear_selection_rect(&mut self) {
-        let now = self.clock.now();
-        let Some(mut mouse) = self.mouse.take() else { return };
-        mouse.apply_selection_rect(self, None, now);
-        self.mouse = Some(mouse);
-    }
-
-    fn is_windows(&self) -> bool {
-        cfg!(windows)
-    }
-}
-
-// ---- the mouse's host --------------------------------------------------------------------------------------------------
-
-impl AppState {
-    fn render_view(&mut self) -> Render<'_> {
-        Render { grid: &self.rendered_grid, selection: &mut self.render_selection, frame: &mut self.frame_requested, repaint: &mut self.repaint_requested }
-    }
-}
-
-impl RenderStore for AppState {
-    fn word_rect_at(&mut self, x: i32, y: i32) -> Option<CellSpan> {
-        self.render_view().word_rect_at(x, y)
-    }
-
-    fn line_rect_at(&mut self, y: i32) -> Option<CellSpan> {
-        self.render_view().line_rect_at(y)
-    }
-
-    fn set_render_selection(&mut self, rect: Option<&TermRect>) {
-        self.render_view().set_render_selection(rect);
-    }
-
-    fn force_render_repaint(&mut self) {
-        self.render_view().force_render_repaint();
-    }
-
-    fn frame_session(&self) -> Option<&str> {
-        self.rendered_grid.as_ref().map(|_| self.window_session.as_str())
-    }
-
-    fn frame_columns(&self) -> usize {
-        self.view_columns
-    }
-
-    fn content_row_at(&mut self, y: i32) -> Option<(usize, usize)> {
-        self.shown_row(y)
-    }
-
-    fn item_id_at(&mut self, index: usize) -> Option<String> {
-        self.shown_id(index)
-    }
-
-    fn find_item(&mut self, item: &str, index: usize) -> Option<usize> {
-        self.shown_index(item, index)
-    }
-
-    fn drawn_items(&mut self) -> Option<(usize, usize)> {
-        self.shown_run()
-    }
-
-    fn drawn_item(&mut self, index: usize) -> Option<DrawnItem> {
-        self.shown_item(index)
-    }
-
-    fn content_row_text(&mut self, index: usize, row: usize) -> Option<RowText> {
-        self.shown_row_text(index, row)
-    }
-
-    fn item_rows_text(&mut self, index: usize, lo: usize, hi: usize) -> Option<Vec<RowText>> {
-        self.shown_item_text(index, lo, hi)
-    }
-
-    fn still_rows(&mut self, index: usize, lo: usize, hi: usize) -> Option<Vec<RowText>> {
-        self.shown_still_rows(index, lo, hi)
-    }
-
-    fn frame_selection_text(&mut self, rect: &TermRect) -> Option<String> {
-        let grid = self.rendered_grid.as_ref()?;
-        read_selection(grid, &grid.soft_wrap, rect).text
-    }
-}
-
-impl SelectionIo for AppState {
-    fn scroll_target(&self) -> f64 {
-        self.scroll.target
-    }
-}
-
-impl MouseHost for AppState {
-    fn prompt(&mut self) -> Option<&mut dyn PromptSelection> {
-        self.editor.as_mut().map(|editor| editor as &mut dyn PromptSelection)
-    }
-
-    fn stop_smooth_scroll(&mut self) {
-        self.scroll.stop_smooth_scroll();
-    }
-
-    fn queue_scroll_coalesced(&mut self, mouse: &mut Mouse, rows: f64) {
-        let now = self.clock.now();
-        let coalesce_ms = mouse.config().tuning.coalesce_ms;
-        if let Some(rows) = self.scroll_coalescer.queue(rows, now, coalesce_ms) {
-            self.scroll_rows_with(mouse, rows);
-        }
-    }
-
-    fn scroll_transcript_rows(&mut self, mouse: &mut Mouse, rows: f64) {
-        self.scroll_rows_with(mouse, rows);
-    }
-
-    fn bottom_slack_rows(&self) -> f64 {
-        self.scroll.bottom_slack_rows as f64
-    }
-
-    fn slash_palette(&self) -> MousePalette {
-        let palette = self.palette();
-        MousePalette { open: palette.slash_palette_open, count: palette.slash_commands.len() }
-    }
-
-    fn overlay_owner(&self) -> OverlayOwner {
-        self.overlay_owner_now()
-    }
-
-    fn step_slash_index(&mut self, wheel_dir: i32, count: usize) {
-        let next = self.slash_index as i64 - i64::from(wheel_dir);
-        self.slash_index = next.clamp(0, count.saturating_sub(1) as i64) as usize;
-    }
-
-    fn passthrough_ctrl_wheel_zoom(&mut self) {
-        self.zoom_passthrough();
-    }
-
-    fn write_clipboard(&mut self, text: &str) -> Result<(), String> {
-        GlobalKeyHost::copy_to_clipboard(self, text)
-    }
-
-    fn show_selection_copy_hint(&mut self, message: &str, tone: MouseHint) {
-        let now = self.clock.now();
-        self.prompt.hint.show(message, editor_tone(tone), None, now);
     }
 }

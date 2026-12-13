@@ -69,15 +69,7 @@ fn is_reset_stats_state(stats: Option<&Value>) -> bool {
         .all(|key| local_number(stats.and_then(|object| object.get(*key))) == 0.0)
 }
 
-/// JavaScript truthiness of a value (`!args`).
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// The property of a footer argument: only an object has one (`undefined` for a string, a number or an array).
 fn field<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {

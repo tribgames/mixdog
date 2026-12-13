@@ -554,7 +554,7 @@ async fn upgrade_and_start(
 ) -> Result<(WsConnection, Response<Option<Vec<u8>>>), ConnectError> {
     let (response, early, extension) = upgrade(&mut stream, &request).await?;
     let socket = WebSocketStream::from_raw_socket(WsIo::new(stream, early, extension), tungstenite::protocol::Role::Client, None).await;
-    Ok((start(socket, schedule), response.map(|body| body)))
+    Ok((start(socket, schedule), response))
 }
 
 /// The connection's reader and writer over an upgraded `socket`.
@@ -798,6 +798,7 @@ async fn close_after_violation<S: AsyncRead + AsyncWrite + Unpin>(
     drop(queued);
     let _ = mixdog_rt::time::timeout_at(at + CLOSE_FLUSH, sink.flush()).await;
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

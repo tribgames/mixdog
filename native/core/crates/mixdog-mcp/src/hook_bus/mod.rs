@@ -44,6 +44,7 @@ use self::rules::if_condition_passes;
 use self::runners::CommandContext;
 use self::runners::CommandRunner;
 use crate::hook_runner::run_mcp_tool_handler;
+use crate::hooks::HookGroup;
 use crate::hooks::HookHandler;
 use crate::hooks::NO_MATCHER_EVENTS;
 use crate::hooks::SUPPORTED_HANDLER_TYPES;
@@ -443,14 +444,9 @@ impl HookBus {
         let field = match_field(event, payload);
         let mut seen = std::collections::HashSet::new();
         let mut handlers = Vec::new();
-        for group in groups {
-            if NO_MATCHER_EVENTS.contains(&event) || group.matcher.fires(field.unwrap_or_default()) {
-                for handler in &group.handlers {
-                    if seen.insert(dedupe_key(handler)) {
-                        handlers.push(handler);
-                    }
-                }
-            }
+        let fires = |group: &&HookGroup| NO_MATCHER_EVENTS.contains(&event) || group.matcher.fires(field.unwrap_or_default());
+        for group in groups.iter().filter(fires) {
+            handlers.extend(group.handlers.iter().filter(|handler| seen.insert(dedupe_key(handler))));
         }
         handlers
     }
@@ -860,6 +856,7 @@ impl HookBus {
         Outcome { action: "deny", name: None, args: None, reason: Some(reason) }
     }
 }
+
 /// Reads a `prompt` handler: a model's verdict is JSON (`ok: false` denies) or plain text.
 async fn run_prompt(runner: &dyn PromptRunner, handler: &HookHandler, payload: &Value, event: &str, cancel: &CancellationToken) -> HandlerRun {
     let timeout = handler_timeout(&handler.raw, event);

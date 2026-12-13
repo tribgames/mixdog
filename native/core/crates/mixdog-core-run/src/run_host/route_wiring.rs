@@ -315,11 +315,12 @@ fn messages_of(session: &Value) -> Vec<AgentMessage> {
 /// The route's explicit effort: top-level `effort` when present, else `preset.effort` (matching
 /// `assemble::resolve_request_effort_with` and `admin_route::resolve_route_effort_state`).
 fn route_effort_of(updated: &Value) -> Option<&str> {
-    if updated.as_object().is_some_and(|map| map.contains_key("effort")) {
-        updated.get("effort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
+    let effort = if updated.as_object().is_some_and(|map| map.contains_key("effort")) {
+        updated.get("effort")
     } else {
-        updated.get("preset").and_then(|preset| preset.get("effort")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
-    }
+        updated.get("preset").and_then(|preset| preset.get("effort"))
+    };
+    effort.and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
 }
 
 impl HopWiring for RouteWirer {

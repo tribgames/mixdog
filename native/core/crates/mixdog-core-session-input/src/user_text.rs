@@ -96,15 +96,7 @@ fn is_media_reference_part(part: &Value) -> bool {
         && part.get("text").is_some_and(Value::is_string)
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `a || b || c` over string fields.
 fn first_nonempty<'a>(part: &'a Value, keys: &[&str], fallback: &'a str) -> &'a str {
@@ -171,40 +163,17 @@ fn restored_user_parts(content: &[Value], reader: &mut dyn AttachmentText, budge
         .collect()
 }
 
-/// `offloadedPromptText`.
-fn offloaded_prompt_text(reference: &str, reader: &mut dyn AttachmentText, budget: &mut usize) -> String {
-    let allowance = PASTED_TEXT_MAX_BYTES.min(*budget);
-    if allowance == 0 {
-        return String::new();
-    }
-    match reader.read_within(reference, allowance) {
-        Ok(Some(text)) => {
-            *budget = budget.saturating_sub(text.len());
-            text
-        }
-        Ok(None) | Err(ReadFailure::Missing) => String::new(),
-        Err(ReadFailure::Failed) => {
-            *budget = budget.saturating_sub(allowance);
-            String::new()
-        }
-    }
-}
-
-/// `storedPasteLines`: the visible line count, or `None` past the budget.
-fn stored_paste_lines(part: &Value, reader: &mut dyn AttachmentText, budget: &mut usize) -> Option<usize> {
-    if let Some(named) = PASTED_LINES.captures(str_field(part, "filename")) {
-        return named.get(1).and_then(|n| n.parse().ok());
-    }
+/// The blob's text read within the projection's budget: what was read is charged, a failed read the whole allowance, a
+/// missing blob nothing. `None` once the budget is spent.
+fn read_within_budget(reference: &str, reader: &mut dyn AttachmentText, budget: &mut usize) -> Option<String> {
     let allowance = PASTED_TEXT_MAX_BYTES.min(*budget);
     if allowance == 0 {
         return None;
     }
-    match reader.read_within(str_field(part, "attachmentRef"), allowance) {
-        Ok(Some(read)) => {
-            *budget = budget.saturating_sub(read.len());
-            let value = read.replace("\r\n", "\n").replace('\r', "\n");
-            let value = value.trim_end_matches('\n');
-            Some(if value.is_empty() { 0 } else { value.split('\n').count() })
+    match reader.read_within(reference, allowance) {
+        Ok(Some(text)) => {
+            *budget = budget.saturating_sub(text.len());
+            Some(text)
         }
         Ok(None) | Err(ReadFailure::Missing) => None,
         Err(ReadFailure::Failed) => {
@@ -212,6 +181,22 @@ fn stored_paste_lines(part: &Value, reader: &mut dyn AttachmentText, budget: &mu
             None
         }
     }
+}
+
+/// `offloadedPromptText`.
+fn offloaded_prompt_text(reference: &str, reader: &mut dyn AttachmentText, budget: &mut usize) -> String {
+    read_within_budget(reference, reader, budget).unwrap_or_default()
+}
+
+/// `storedPasteLines`: the visible line count, or `None` past the budget.
+fn stored_paste_lines(part: &Value, reader: &mut dyn AttachmentText, budget: &mut usize) -> Option<usize> {
+    if let Some(named) = PASTED_LINES.captures(str_field(part, "filename")) {
+        return named.get(1).and_then(|n| n.parse().ok());
+    }
+    let read = read_within_budget(str_field(part, "attachmentRef"), reader, budget)?;
+    let value = read.replace("\r\n", "\n").replace('\r', "\n");
+    let value = value.trim_end_matches('\n');
+    Some(if value.is_empty() { 0 } else { value.split('\n').count() })
 }
 
 /// `storedTextToken`.
@@ -352,7 +337,7 @@ fn render_feedback(Feedback { pins, choices, tweak_sets }: &Feedback) -> String 
     lines.join("\n")
 }
 
-/// `toolResultText`: content flattened to display text.
+/// Content flattened to display text.
 pub fn tool_result_text(content: &Value) -> String {
     match content {
         Value::Null => String::new(),

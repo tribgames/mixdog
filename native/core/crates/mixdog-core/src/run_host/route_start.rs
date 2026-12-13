@@ -43,22 +43,20 @@ impl LatePendingRoute {
     pub fn bind(&self, route: Arc<dyn PendingRoute>) -> Result<(), Arc<dyn PendingRoute>> {
         self.0.set(route)
     }
+
+    fn route(&self) -> Result<&Arc<dyn PendingRoute>, String> {
+        self.0.get().ok_or_else(|| "the pending route is not bound yet".to_owned())
+    }
 }
 
 #[async_trait]
 impl PendingRoute for LatePendingRoute {
     async fn apply_admitted(&self, thread: &ThreadId, pick: Option<&serde_json::Value>) -> Result<(), String> {
-        match self.0.get() {
-            Some(route) => route.apply_admitted(thread, pick).await,
-            None => Err("the pending route is not bound yet".to_owned()),
-        }
+        self.route()?.apply_admitted(thread, pick).await
     }
 
     async fn apply(&self, thread: &ThreadId) -> Result<(), String> {
-        match self.0.get() {
-            Some(route) => route.apply(thread).await,
-            None => Err("the pending route is not bound yet".to_owned()),
-        }
+        self.route()?.apply(thread).await
     }
 }
 
@@ -81,29 +79,24 @@ impl LateNewRoute {
     pub fn bind(&self, route: Arc<dyn NewThreadRoute>) -> Result<(), Arc<dyn NewThreadRoute>> {
         self.0.set(route)
     }
+
+    fn route(&self) -> Result<&Arc<dyn NewThreadRoute>, String> {
+        self.0.get().ok_or_else(|| "the new thread route is not bound yet".to_owned())
+    }
 }
 
 #[async_trait]
 impl NewThreadRoute for LateNewRoute {
     async fn adopt(&self, thread: &ThreadId, draft: Option<&Map<String, Value>>) -> Result<Map<String, Value>, String> {
-        match self.0.get() {
-            Some(route) => route.adopt(thread, draft).await,
-            None => Err("the new thread route is not bound yet".to_owned()),
-        }
+        self.route()?.adopt(thread, draft).await
     }
 
     async fn adopt_control(&self, thread: &ThreadId) -> Result<Map<String, Value>, String> {
-        match self.0.get() {
-            Some(route) => route.adopt_control(thread).await,
-            None => Err("the new thread route is not bound yet".to_owned()),
-        }
+        self.route()?.adopt_control(thread).await
     }
 
     async fn seat(&self, thread: &ThreadId) -> Result<(), String> {
-        match self.0.get() {
-            Some(route) => route.seat(thread).await,
-            None => Err("the new thread route is not bound yet".to_owned()),
-        }
+        self.route()?.seat(thread).await
     }
 
     /// Unbound, nothing is booted: the thread's route is the config's, as before any route is bound.
@@ -143,6 +136,57 @@ pub struct TurnStart {
     pub route: Arc<dyn PendingRoute>,
     pub switches: Arc<dyn PendingSwitches>,
     pub settings: Arc<dyn TurnSettings>,
+}
+
+#[async_trait]
+impl TurnSettings for TurnStart {
+    async fn reconcile_admitted(&self, thread: &ThreadId, conversation: bool, pick: Option<&serde_json::Value>) -> Result<Header, String> {
+        self.route.apply_admitted(thread, pick).await?;
+        self.switches.apply(thread).await?;
+        self.settings.reconcile(thread, conversation).await
+    }
+
+    async fn reconcile(&self, thread: &ThreadId, conversation: bool) -> Result<Header, String> {
+        self.route.apply(thread).await?;
+        self.switches.apply(thread).await?;
+        self.settings.reconcile(thread, conversation).await
+    }
+
+    async fn refresh_mcp(&self, thread: &ThreadId) -> Result<(), String> {
+        self.settings.refresh_mcp(thread).await
+    }
+
+    async fn await_initial_mcp(&self, thread: &ThreadId) {
+        self.settings.await_initial_mcp(thread).await;
+    }
+
+    async fn migrate_exposure(&self, thread: &ThreadId, rows: &[serde_json::Value]) -> Result<Option<Header>, String> {
+        self.settings.migrate_exposure(thread, rows).await
+    }
+
+    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Header>, String> {
+        self.settings.migrate_exposure_with_pending(thread, pending_tools).await
+    }
+
+    async fn fold_compacted(&self, thread: &ThreadId) -> Result<Option<Header>, String> {
+        self.settings.fold_compacted(thread).await
+    }
+
+    async fn current_agents(&self, thread: &ThreadId, header: &Header) -> Result<Option<Vec<super::turn_reminders::AgentEntry>>, String> {
+        self.settings.current_agents(thread, header).await
+    }
+
+    async fn orchestration_instructions(&self, mode: &str) -> Result<String, String> {
+        self.settings.orchestration_instructions(mode).await
+    }
+}
+
+#[async_trait]
+impl PendingSwitches for mixdog_core_session::session::thread_switches::SessionSwitchAdapter {
+    /// What the switches answer (`onSessionSwitches`) has no reader on a turn start here; a refusal is the turn's.
+    async fn apply(&self, thread: &ThreadId) -> Result<(), String> {
+        self.apply_pending_switches(thread).await.map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -246,55 +290,5 @@ mod tests {
         assert_eq!(start.orchestration_instructions("balanced").await.expect("the mode text"), "the balanced text");
         let agents = start.current_agents(&thread, &Header::new()).await.expect("the agents").expect("a Lead's agents");
         assert_eq!(agents.iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>(), ["worker"]);
-    }
-}
-
-#[async_trait]
-impl TurnSettings for TurnStart {
-    async fn reconcile_admitted(&self, thread: &ThreadId, conversation: bool, pick: Option<&serde_json::Value>) -> Result<Header, String> {
-        self.route.apply_admitted(thread, pick).await?;
-        self.switches.apply(thread).await?;
-        self.settings.reconcile(thread, conversation).await
-    }
-
-    async fn reconcile(&self, thread: &ThreadId, conversation: bool) -> Result<Header, String> {
-        self.route.apply(thread).await?;
-        self.switches.apply(thread).await?;
-        self.settings.reconcile(thread, conversation).await
-    }
-
-    async fn refresh_mcp(&self, thread: &ThreadId) -> Result<(), String> {
-        self.settings.refresh_mcp(thread).await
-    }
-
-    async fn await_initial_mcp(&self, thread: &ThreadId) {
-        self.settings.await_initial_mcp(thread).await;
-    }
-
-    async fn migrate_exposure(&self, thread: &ThreadId, rows: &[serde_json::Value]) -> Result<Option<Header>, String> {
-        self.settings.migrate_exposure(thread, rows).await
-    }
-
-    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Header>, String> {
-        self.settings.migrate_exposure_with_pending(thread, pending_tools).await
-    }
-
-    async fn fold_compacted(&self, thread: &ThreadId) -> Result<Option<Header>, String> {
-        self.settings.fold_compacted(thread).await
-    }
-
-    async fn current_agents(&self, thread: &ThreadId, header: &Header) -> Result<Option<Vec<super::turn_reminders::AgentEntry>>, String> {
-        self.settings.current_agents(thread, header).await
-    }
-
-    async fn orchestration_instructions(&self, mode: &str) -> Result<String, String> {
-        self.settings.orchestration_instructions(mode).await
-    }
-}
-#[async_trait]
-impl PendingSwitches for mixdog_core_session::session::thread_switches::SessionSwitchAdapter {
-    /// What the switches answer (`onSessionSwitches`) has no reader on a turn start here; a refusal is the turn's.
-    async fn apply(&self, thread: &ThreadId) -> Result<(), String> {
-        self.apply_pending_switches(thread).await.map(|_| ())
     }
 }

@@ -81,7 +81,7 @@ impl Recorder {
         *lock(&self.exited)
     }
 
-    /// Waits for the process-exit call; the bound only keeps a failing test from hanging.
+    /// Waits for the process-exit call.
     pub fn wait_exit(&self) {
         let guard = lock(&self.exited);
         let _exited = self.exit_signal.wait_while(guard, |exited| !*exited).unwrap_or_else(PoisonError::into_inner);

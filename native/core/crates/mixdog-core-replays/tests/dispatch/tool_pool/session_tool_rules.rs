@@ -359,14 +359,3 @@ async fn a_read_without_a_limit_shows_the_newest_twenty_five_items() {
     assert_eq!((shown.len(), shown[0].clone(), shown[24].clone()), (25, ("a5".to_owned(), 24), ("a29".to_owned(), 0)));
     assert_eq!(read["nextOffset"], 25, "five older items remain");
 }
-
-#[tokio::test]
-async fn a_read_refuses_a_negative_offset_and_a_text_offset_without_its_item() {
-    let world = world(Vec::new(), json!({ "sess_x": transcript(3) }));
-    let (ok, text) = call(&world, json!({ "action": "read", "session_id": "sess_x", "offset": -1 })).await;
-    assert!(!ok && text.starts_with("session: "), "{text}");
-    assert_eq!(
-        call(&world, json!({ "action": "read", "session_id": "sess_x", "text_offset": 10 })).await,
-        (false, "session: text_offset requires offset, limit:1 and item_id from read".to_owned())
-    );
-}

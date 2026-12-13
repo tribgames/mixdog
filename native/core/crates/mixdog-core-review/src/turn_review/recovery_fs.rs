@@ -211,9 +211,6 @@ fn exact_case_entry_name(parent_dir: &Path, expected_name: &str) -> Result<Optio
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == expected_name {
-            return Ok(Some(name));
-        }
         if name.to_lowercase() == expected_lower {
             return Ok(Some(name));
         }
@@ -1040,35 +1037,9 @@ fn remove_verified_temp_file(parent_dir: &Path, name: &str, expected_file_id: Op
 
 #[cfg(windows)]
 fn rename_noreplace_in_dir(parent_dir: &Path, from_name: &str, to_name: &str, mode: u32) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::FILE_RENAME_INFO;
-    use windows_sys::Win32::Storage::FileSystem::FileRenameInfo;
-    use windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle;
-
     let from_path = to_long_path(&parent_dir.join(from_name));
     let file = open_win_for_rename(&from_path)?;
-    let dst_path = to_long_path(&parent_dir.join(to_name));
-    let wide: Vec<u16> = dst_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let header_size = std::mem::size_of::<FILE_RENAME_INFO>();
-    let total_size = header_size + wide.len() * std::mem::size_of::<u16>();
-    let mut buf = vec![0u8; total_size];
-    unsafe {
-        let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).RootDirectory = std::ptr::null_mut();
-        (*info).FileNameLength = ((wide.len() - 1) * std::mem::size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), (*info).FileName.as_mut_ptr(), wide.len());
-        let ok = SetFileInformationByHandle(file.as_raw_handle() as HANDLE, FileRenameInfo, buf.as_ptr() as *const _, total_size as u32);
-        if ok == 0 {
-            let err = io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(80 | 183)) {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
-            }
-            return Err(err);
-        }
-    }
+    rename_handle_noreplace(&file, &to_long_path(&parent_dir.join(to_name)))?;
     if (mode & 0o222) == 0 {
         let _ = set_win_readonly_handle(&file, true);
     }

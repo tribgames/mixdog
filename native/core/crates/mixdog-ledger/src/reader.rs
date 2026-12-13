@@ -108,36 +108,6 @@ pub struct UsageReader {
     probe: stats_reads::tests::Probe,
 }
 
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test fixture: a second connection plays the writer")]
-mod tests {
-    use super::*;
-
-    /// A job's statements all read the snapshot its first statement opened: a commit that lands
-    /// between two of them (a rollup issues several) never shows in the same answer.
-    #[test]
-    fn a_job_reads_one_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ledger.sqlite");
-        let writer = Connection::open(&path).unwrap();
-        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
-        let pool = Pool::default();
-        let count = |conn: &Connection| conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0));
-
-        let (before, after) = pool
-            .with(&path, |conn| {
-                let before = count(conn)?;
-                writer.execute("INSERT INTO t VALUES (2)", [])?;
-                Ok((before, count(conn)?))
-            })
-            .unwrap();
-        assert_eq!((before, after), (1, 1));
-
-        // The next job, on the same pooled connection, opens a fresh snapshot.
-        assert_eq!(pool.with(&path, |conn| Ok(count(conn)?)).unwrap(), 2);
-    }
-}
-
 /// A read this long or longer is logged by name ([`UsageReader::run_named`]).
 const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(250);
 impl UsageReader {
@@ -323,5 +293,35 @@ impl UsageReader {
     /// `getQuotaHistory` (before the account service adds its labels).
     pub async fn quota_history(self: &Arc<Self>, options: QuotaHistoryOptions, in_use: std::collections::BTreeMap<String, String>, now: i64) -> Result<Value> {
         self.run_named("quota_history", ReadLane::Maintenance, move |conn| get_quota_history(conn, &options, &in_use, now)).await
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test fixture: a second connection plays the writer")]
+mod tests {
+    use super::*;
+
+    /// A job's statements all read the snapshot its first statement opened: a commit that lands
+    /// between two of them (a rollup issues several) never shows in the same answer.
+    #[test]
+    fn a_job_reads_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
+        let pool = Pool::default();
+        let count = |conn: &Connection| conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0));
+
+        let (before, after) = pool
+            .with(&path, |conn| {
+                let before = count(conn)?;
+                writer.execute("INSERT INTO t VALUES (2)", [])?;
+                Ok((before, count(conn)?))
+            })
+            .unwrap();
+        assert_eq!((before, after), (1, 1));
+
+        // The next job, on the same pooled connection, opens a fresh snapshot.
+        assert_eq!(pool.with(&path, |conn| Ok(count(conn)?)).unwrap(), 2);
     }
 }

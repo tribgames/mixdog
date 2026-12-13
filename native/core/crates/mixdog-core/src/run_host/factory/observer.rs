@@ -460,6 +460,8 @@ impl RunObserver for PortObserver {
             }
             // Node's syncContextDisplayFields (context-state.mjs:116): the window the status shows and the compaction trigger, once known (> 0).
             // A send that compacts nothing also records its check (`compactTelemetry(ctx, 'pre_send_check')`).
+            // The context section is the route's window choice (`runtime.contextPercent`, exact `contextTokens` only for a
+            // non-default window), never the usage reading: usage reaches clients as `thread/tokenUsage/updated`.
             RunEvent::ContextPressure { will_compact, trigger_tokens, boundary_tokens, context_window, messages, tools, reactive, .. } => {
                 let positive = |tokens: u64| i64::try_from(tokens).ok().filter(|tokens| *tokens > 0);
                 let window = context_window.and_then(positive);
@@ -476,9 +478,6 @@ impl RunObserver for PortObserver {
                     send_prepared(&self.out, &self.sink.port, check);
                 }
             }
-            // The context section is the route's window choice (`runtime.contextPercent`, exact `contextTokens` only for a
-            // non-default window), never the usage reading: usage reaches clients as `thread/tokenUsage/updated`.
-            // `applyStageChange('account-changed')`: the selection change is thread state, never a transcript item.
             // The pool's `onStageChange('reconnecting', { message })` before it retries on the next account: the
             // client's status (`applyStageChange`: the spinner's mode and verb), never a transcript notice.
             // A provider ladder's `emitProviderRetryStage` before its wait: the client's status, as Node raises it.
@@ -492,14 +491,15 @@ impl RunObserver for PortObserver {
             RunEvent::Stage(Stage::AccountSwitching { message }) => {
                 let _ = self.out.send(Shown::Stage("reconnecting".to_owned(), Some(serde_json::json!({ "message": message }))));
             }
+            // `applyStageChange('account-changed')`: the selection change is thread state, never a transcript item.
             RunEvent::Stage(Stage::AccountChanged { provider, account_id, at }) => {
                 let change = mixdog_app_protocol::v2::thread::ProviderAccountChange { provider, account_id, at };
                 let _ = self.out.send(Shown::Section(mixdog_core_ports::ports::threads::Section::ProviderAccount(change)));
             }
-            // The pass shows as the spinner's `compacting`; the next send's `requesting` or the turn's end takes it off, a skipped or failed pass included.
             RunEvent::Stage(Stage::ModelThinking) => {
                 let _ = self.out.send(Shown::Stage("model_thinking".to_owned(), None));
             }
+            // The pass shows as the spinner's `compacting`; the next send's `requesting` or the turn's end takes it off, a skipped or failed pass included.
             RunEvent::Stage(Stage::Compacting) => {
                 let _ = self.out.send(Shown::Stage("compacting".to_owned(), None));
             }

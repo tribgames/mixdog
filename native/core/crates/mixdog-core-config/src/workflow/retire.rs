@@ -82,12 +82,17 @@ fn tree_hash_from_dir(dir: &Path) -> Option<String> {
     read_tree_files(dir, "").ok().map(|files| hash_tree(&files))
 }
 
+/// `EMPTY_HISTORY`.
+fn empty_history() -> History {
+    HISTORY_SECTIONS.iter().map(|section| ((*section).to_owned(), Value::Object(Map::new()))).collect()
+}
+
 /// `loadShippedHistory(rootDir)`: `{ ...EMPTY_HISTORY, ...parsed }`; a missing or unparsable file is the empty history.
 ///
 /// A string-valued file spreads into one key per UTF-16 unit; such a unit may be a lone surrogate, which no Rust string holds, so
 /// the units come back beside the map and `history_stamp` writes them as `JSON.stringify` does. Only the stamp reads them.
 fn load_history(root: &Path) -> (History, Vec<u16>) {
-    let mut history: History = HISTORY_SECTIONS.iter().map(|section| ((*section).to_owned(), Value::Object(Map::new()))).collect();
+    let mut history = empty_history();
     let mut spread = Vec::new();
     let parsed =
         std::fs::read(root.join("defaults").join("shipped-history.json")).ok().and_then(|bytes| mixdog_js::json_parse(&String::from_utf8_lossy(&bytes)).ok());
@@ -280,8 +285,7 @@ pub fn retire_seeded_copies(lane: &InLane<MaintenanceIo>, paths: &WorkflowPaths,
     let stamp = history_stamp(&history, &spread);
     let recorded = std::fs::read(&marker).map(|bytes| js_trim(&String::from_utf8_lossy(&bytes)).to_owned()).unwrap_or_default();
     let include_history = recorded != stamp;
-    // `EMPTY_HISTORY` when the historical comparison is not due.
-    let used = if include_history { history } else { HISTORY_SECTIONS.iter().map(|section| ((*section).to_owned(), Value::Object(Map::new()))).collect() };
+    let used = if include_history { history } else { empty_history() };
     retire_skill_copies(lane, paths, &mut backup, &used)?;
     retire_pack_copies(paths, &mut backup, &used)?;
     if include_history && backup.failures == 0 {

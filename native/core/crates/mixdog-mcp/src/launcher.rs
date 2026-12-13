@@ -68,25 +68,7 @@ impl SkillRuntime {
     }
 }
 
-fn batch_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('%', "%%"))
-}
-
-fn posix_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn ps_quote(value: &str) -> String {
-    let mut out = String::from("'");
-    for c in value.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
-}
+use mixdog_core_api::domain::command::{batch_quote, posix_quote, ps_quote};
 
 /// sh launcher text. Node mode for Electron is set only inside the launcher, for the one child
 /// it execs; every argument and the exit code pass through.

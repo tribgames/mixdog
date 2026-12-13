@@ -207,6 +207,16 @@ pub struct DownloadPolicy {
     pub warning: Option<String>,
 }
 
+impl DownloadPolicy {
+    pub(super) fn to_json(&self) -> Value {
+        let mut v = json!({"downloads": self.downloads, "source": self.source});
+        if let Some(w) = &self.warning {
+            v["warning"] = json!(w);
+        }
+        v
+    }
+}
+
 /// Effective download policy. Project config (validated when read) wins over the environment
 /// override; an unknown environment value falls back to the default and is reported.
 fn resolve_download_policy(config: &TidyConfig, env_value: Option<&str>) -> DownloadPolicy {
@@ -473,6 +483,16 @@ fn installable(entry: &EngineEntry, manifest: &Value) -> bool {
     entry.managed && manifest_asset(manifest, &entry.id).is_some()
 }
 
+fn unresolved(entry: &EngineEntry) -> Resolved {
+    Resolved {
+        id: entry.id.clone(),
+        kind: entry.kind.clone(),
+        languages: entry.languages.clone(),
+        install_hint: entry.install_hint.clone(),
+        ..Default::default()
+    }
+}
+
 /// An engine as the project config sets it: its own `command`, or the engine found the normal way
 /// with the entry's `args` after any catalog prefix and its `cwd`.
 async fn resolve_one(
@@ -487,20 +507,13 @@ async fn resolve_one(
     let configured = config.engines.get(&entry.id);
     let dir = configured.and_then(|c| c.cwd.as_ref()).map(|d| d.to_string_lossy().into_owned());
     if let Some(command) = configured.and_then(|c| c.command.as_ref()) {
-        let base = Resolved {
-            id: entry.id.clone(),
-            kind: entry.kind.clone(),
-            languages: entry.languages.clone(),
-            install_hint: entry.install_hint.clone(),
-            ..Default::default()
-        };
         return Resolved {
             source: "project-config".into(),
             path: command.clone(),
             command: command.clone(),
             args: configured.map(|c| c.args.clone()).unwrap_or_default(),
             cwd: dir,
-            ..base
+            ..unresolved(entry)
         };
     }
     let mut found = locate(processes, cwd, entry, env, managed, index).await;
@@ -522,13 +535,7 @@ async fn locate(
 ) -> Resolved {
     let (manifest, plugin_data) = managed;
     let lane = processes.durability();
-    let base = Resolved {
-        id: entry.id.clone(),
-        kind: entry.kind.clone(),
-        languages: entry.languages.clone(),
-        install_hint: entry.install_hint.clone(),
-        ..Default::default()
-    };
+    let base = unresolved(entry);
     match project_local_binary(processes.durability(), cwd, entry).await {
         Ok(Some(local)) => {
             let (command, args) = command_for(entry, &local);
@@ -587,38 +594,32 @@ async fn locate(
 /// First version-looking token in a `--version` output, or empty.
 pub fn parse_version_text(text: &str) -> String {
     let bytes = text.as_bytes();
+    let run_end = |mut j: usize, keep: fn(&u8) -> bool| {
+        while bytes.get(j).is_some_and(keep) {
+            j += 1;
+        }
+        j
+    };
+    let dot_digit = |j: usize| bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit);
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
-                j += 1;
-                while j < bytes.len() && bytes[j].is_ascii_digit() {
-                    j += 1;
-                }
-                // Optional third numeric component.
-                if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
-                    j += 1;
-                    while j < bytes.len() && bytes[j].is_ascii_digit() {
-                        j += 1;
-                    }
-                }
-                // Optional pre-release/build suffix.
-                if matches!(bytes.get(j), Some(b'-' | b'+')) && bytes.get(j + 1).is_some_and(|b| b.is_ascii_alphanumeric()) {
-                    j += 1;
-                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.') {
-                        j += 1;
-                    }
-                }
-                return text[i..j].to_owned();
-            }
-            i = j;
-        } else {
+        if !bytes[i].is_ascii_digit() {
             i += 1;
+            continue;
         }
+        let mut j = run_end(i, u8::is_ascii_digit);
+        if !dot_digit(j) {
+            i = j;
+            continue;
+        }
+        j = run_end(j + 1, u8::is_ascii_digit);
+        if dot_digit(j) {
+            j = run_end(j + 1, u8::is_ascii_digit);
+        }
+        if matches!(bytes.get(j), Some(b'-' | b'+')) && bytes.get(j + 1).is_some_and(u8::is_ascii_alphanumeric) {
+            j = run_end(j + 1, |b| b.is_ascii_alphanumeric() || *b == b'.');
+        }
+        return text[i..j].to_owned();
     }
     String::new()
 }
@@ -655,12 +656,9 @@ impl Resolution {
     pub fn to_json(&self) -> Value {
         let mut v = json!({
             "engines": self.engines.iter().map(Resolved::to_json).collect::<Vec<_>>(),
-            "policy": {"downloads": self.policy.downloads, "source": self.policy.source},
+            "policy": self.policy.to_json(),
             "config": {"path": TIDY_CONFIG_RELATIVE_PATH, "present": self.config.present},
         });
-        if let Some(w) = &self.policy.warning {
-            v["policy"]["warning"] = json!(w);
-        }
         if !self.config.error.is_empty() {
             v["config"]["error"] = json!(self.config.error);
         }

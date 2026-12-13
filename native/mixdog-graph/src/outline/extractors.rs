@@ -271,6 +271,41 @@ impl LangExtractors {
         }
     }
 
+    /// The first member rule of the enclosing item's scope that matches `node`, added to that item; whether one matched.
+    fn push_member<'t>(&self, node: &Node<'t, StrDoc<ScanLang>>, scope_index: usize, owner: usize, items: &mut [WalkedItem<'t>]) -> bool {
+        let Some(indices) = self.member_scopes[scope_index].get(&node.kind_id()) else {
+            return false;
+        };
+        for &index in indices {
+            if let Some(node_match) = self.members[index].match_node(node) {
+                let owner_item = &mut items[owner];
+                owner_item.item.members.push(self.members[index].extract(&node_match));
+                owner_item.member_declared.push(self.member_kinds[index]);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The first item rule that matches `node`, added to `items`; the member scope the node's children are walked in.
+    /// `None` when no item rule matches.
+    fn push_item<'t>(&self, node: &Node<'t, StrDoc<ScanLang>>, container: Option<usize>, items: &mut Vec<WalkedItem<'t>>) -> Option<Option<(usize, usize)>> {
+        let indices = self.item_by_kind.get(node.kind_id() as usize)?;
+        for &index in indices {
+            if let Some(node_match) = self.items[index].match_node(node) {
+                items.push(WalkedItem {
+                    item: self.items[index].extract(&node_match, Vec::new()),
+                    declared: self.item_kinds[index],
+                    member_declared: Vec::new(),
+                    container,
+                    owner: impl_owner(node),
+                });
+                return Some(self.item_scope[index].map(|scope| (scope, items.len() - 1)));
+            }
+        }
+        None
+    }
+
     /// Item/member/call rules for one file, in rule order. `text` is the very
     /// source the tree was parsed from: node ranges index into it, so tokens
     /// and metadata are borrowed slices rather than copies.
@@ -290,38 +325,11 @@ impl LangExtractors {
             let kind = node.kind_id();
             let mut next_scope = scope;
             let mut next_in_member = in_member;
-            let mut matched_member = false;
-            if let Some((scope_index, owner)) = scope {
-                if let Some(indices) = self.member_scopes[scope_index].get(&kind) {
-                    for &index in indices {
-                        if let Some(node_match) = self.members[index].match_node(&node) {
-                            let owner_item = &mut items[owner];
-                            owner_item.item.members.push(self.members[index].extract(&node_match));
-                            owner_item.member_declared.push(self.member_kinds[index]);
-                            matched_member = true;
-                            next_in_member = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !matched_member {
-                if let Some(indices) = self.item_by_kind.get(kind as usize) {
-                    for &index in indices {
-                        if let Some(node_match) = self.items[index].match_node(&node) {
-                            items.push(WalkedItem {
-                                item: self.items[index].extract(&node_match, Vec::new()),
-                                declared: self.item_kinds[index],
-                                member_declared: Vec::new(),
-                                container: scope.filter(|_| !in_member).map(|(_, owner)| owner),
-                                owner: impl_owner(&node),
-                            });
-                            next_scope = self.item_scope[index].map(|scope| (scope, items.len() - 1));
-                            next_in_member = false;
-                            break;
-                        }
-                    }
-                }
+            if scope.is_some_and(|(scope_index, owner)| self.push_member(&node, scope_index, owner, &mut items)) {
+                next_in_member = true;
+            } else if let Some(item_scope) = self.push_item(&node, scope.filter(|_| !in_member).map(|(_, owner)| owner), &mut items) {
+                next_scope = item_scope;
+                next_in_member = false;
             }
             // A node can be both a declaration and a call site (a decorator, a
             // binding initialised by a call), so calls are tried on every

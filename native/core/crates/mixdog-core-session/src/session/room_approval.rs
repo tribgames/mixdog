@@ -39,6 +39,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::SessionDirectory;
+use super::agent_registry::rows::truthy;
 use super::delegation::ApprovalSurface;
 
 type Obj = Map<String, Value>;
@@ -123,17 +124,6 @@ fn add_page_card_fields(src: &Value, dst: &mut Obj) {
     }
     if let Some(snapshot) = sanitize_snapshot(src.get("snapshot")) {
         dst.insert("snapshot".into(), snapshot);
-    }
-}
-
-/// JavaScript truthiness of a stored value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
     }
 }
 

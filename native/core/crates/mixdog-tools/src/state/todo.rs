@@ -490,11 +490,16 @@ fn start_position(list: &TodoList, start: &Value) -> Result<usize, String> {
     }
 }
 
-/// Makes the step at `at` the one in progress, any other going back to pending.
-fn begin_step(list: &mut TodoList, at: usize) -> Result<String, String> {
+fn refuse_completed(list: &TodoList, at: usize) -> Result<(), String> {
     if list.tasks().nth(at).is_some_and(|task| task.status == TodoStatus::Completed) {
         return Err(format!("todo: step {} is completed and stays closed", at + 1));
     }
+    Ok(())
+}
+
+/// Makes the step at `at` the one in progress, any other going back to pending.
+fn begin_step(list: &mut TodoList, at: usize) -> Result<String, String> {
+    refuse_completed(list, at)?;
     for task in list.tasks_mut() {
         if task.status == TodoStatus::InProgress {
             task.status = TodoStatus::Pending;
@@ -503,6 +508,58 @@ fn begin_step(list: &mut TodoList, at: usize) -> Result<String, String> {
     let task = list.tasks_mut().nth(at).ok_or("todo: no such step")?;
     task.status = TodoStatus::InProgress;
     Ok(task.content.clone())
+}
+
+const ALL_CLOSED: &str = "todo: every step is closed; set a new list for new work";
+
+/// Closes `task`, with `note` when one is given, and returns its wording.
+fn close(task: &mut TodoTask, note: &str) -> String {
+    task.status = TodoStatus::Completed;
+    if !note.is_empty() {
+        task.note = Some(note.to_owned());
+    }
+    task.content.clone()
+}
+
+/// `done`: every step `index` or `item` names closes in this one call, so steps that finished out of order are not left
+/// open; naming none closes the step in progress. The last one closed takes `note`; `start` then names the step to begin.
+fn done_steps(list: &mut TodoList, args: &Value, note: &str) -> Result<String, String> {
+    let named = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    let indexes = if named("index") || named("item") {
+        step_indexes(list, args)?
+    } else {
+        vec![list.tasks().position(|task| task.status == TodoStatus::InProgress).ok_or_else(|| ALL_CLOSED.to_owned())?]
+    };
+    let last = indexes.len().saturating_sub(1);
+    let mut closed = Vec::with_capacity(indexes.len());
+    for (i, at) in indexes.into_iter().enumerate() {
+        let task = list.tasks_mut().nth(at).ok_or("todo: no such step")?;
+        closed.push(close(task, if i == last { note } else { "" }));
+    }
+    if let Some(start) = args.get("start").filter(|start| !start.is_null()) {
+        let at = start_position(list, start)?;
+        begin_step(list, at)?;
+    }
+    Ok(closed.join(", "))
+}
+
+/// `drop`: gives up every step named, none of them when one is completed; the last one takes `note`.
+fn drop_steps(list: &mut TodoList, args: &Value, note: &str) -> Result<String, String> {
+    let indexes = step_indexes(list, args)?;
+    for &at in &indexes {
+        refuse_completed(list, at)?;
+    }
+    let last = indexes.len().saturating_sub(1);
+    let mut dropped = Vec::with_capacity(indexes.len());
+    for (i, at) in indexes.into_iter().enumerate() {
+        let task = list.tasks_mut().nth(at).ok_or("todo: no such step")?;
+        task.status = TodoStatus::Abandoned;
+        if i == last && !note.is_empty() {
+            task.note = Some(note.to_owned());
+        }
+        dropped.push(task.content.clone());
+    }
+    Ok(dropped.join(", "))
 }
 
 fn summary_line(list: &TodoList, op: &str, content: &str) -> String {
@@ -514,6 +571,15 @@ fn summary_line(list: &TodoList, op: &str, content: &str) -> String {
     parts.join(" · ")
 }
 
+/// The first five wordings of `tasks`, quoted, and how many more there are.
+pub(super) fn quoted_wordings(tasks: &[&TodoTask]) -> String {
+    let mut named: Vec<String> = tasks.iter().take(5).map(|task| format!("\"{}\"", task.content)).collect();
+    if tasks.len() > named.len() {
+        named.push(format!("{} more", tasks.len() - named.len()));
+    }
+    named.join(", ")
+}
+
 /// `init` starts a list; over unfinished work it would erase it silently (a follow-up ask initing mid-request).
 /// `set` is the explicit replacement of the whole plan.
 fn refuse_erasing_init(current: &TodoList) -> Result<(), String> {
@@ -521,11 +587,7 @@ fn refuse_erasing_init(current: &TodoList) -> Result<(), String> {
     if unfinished.is_empty() {
         return Ok(());
     }
-    let mut named: Vec<String> = unfinished.iter().take(5).map(|task| format!("\"{}\"", task.content)).collect();
-    if unfinished.len() > named.len() {
-        named.push(format!("{} more", unfinished.len() - named.len()));
-    }
-    Err(format!("todo: init would erase unfinished items ({}); done or drop each first, or append to add asks", named.join(", ")))
+    Err(format!("todo: init would erase unfinished items ({}); done or drop each first, or append to add asks", quoted_wordings(&unfinished)))
 }
 
 /// Removes the step at flat position `at` and returns its wording.
@@ -567,72 +629,18 @@ pub fn run(current: &TodoList, args: &Value, now_ms: i64) -> Result<TodoRun, Str
         return Err("todo: the list is empty; set it first".to_owned());
     }
     let note = cap_note(arg_line(args, "note"));
-    let close = |task: &mut TodoTask, with_note: bool| {
-        task.status = TodoStatus::Completed;
-        if with_note && !note.is_empty() {
-            task.note = Some(note.clone());
-        }
-        task.content.clone()
-    };
-    let has_target = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
     let content = match op.as_str() {
         "advance" => match list.tasks_mut().find(|task| task.status == TodoStatus::InProgress) {
-            Some(task) => close(task, true),
-            None => return Err("todo: every step is closed; set a new list for new work".to_owned()),
+            Some(task) => close(task, &note),
+            None => return Err(ALL_CLOSED.to_owned()),
         },
-        "done" => {
-            // Every step named closes in this one call, so steps that finished out of order are not left open;
-            // omitting index/item closes the step in progress; `start` then names the step to begin.
-            let indexes = if !has_target("index") && !has_target("item") {
-                let Some(active) = list.tasks().position(|task| task.status == TodoStatus::InProgress) else {
-                    return Err("todo: every step is closed; set a new list for new work".to_owned());
-                };
-                vec![active]
-            } else {
-                step_indexes(&list, args)?
-            };
-            let last = indexes.len().saturating_sub(1);
-            let mut closed = Vec::with_capacity(indexes.len());
-            for (i, at) in indexes.into_iter().enumerate() {
-                match list.tasks_mut().nth(at) {
-                    Some(task) => closed.push(close(task, i == last)),
-                    None => return Err("todo: no such step".to_owned()),
-                }
-            }
-            if let Some(start) = args.get("start").filter(|start| !start.is_null()) {
-                let at = start_position(&list, start)?;
-                begin_step(&mut list, at)?;
-            }
-            closed.join(", ")
-        }
+        "done" => done_steps(&mut list, args, &note)?,
         "append" => append_steps(&mut list, args)?,
         "rm" => {
             let at = step_index(&list, args)?;
             remove_step(&mut list, at)?
         }
-        "drop" => {
-            let indexes = step_indexes(&list, args)?;
-            for &at in &indexes {
-                if list.tasks().nth(at).is_some_and(|task| task.status == TodoStatus::Completed) {
-                    return Err(format!("todo: step {} is completed and stays closed", at + 1));
-                }
-            }
-            let last = indexes.len().saturating_sub(1);
-            let mut dropped = Vec::with_capacity(indexes.len());
-            for (i, at) in indexes.into_iter().enumerate() {
-                match list.tasks_mut().nth(at) {
-                    Some(task) => {
-                        task.status = TodoStatus::Abandoned;
-                        if i == last && !note.is_empty() {
-                            task.note = Some(note.clone());
-                        }
-                        dropped.push(task.content.clone());
-                    }
-                    None => return Err("todo: no such step".to_owned()),
-                }
-            }
-            dropped.join(", ")
-        }
+        "drop" => drop_steps(&mut list, args, &note)?,
         _ => {
             let at = step_index(&list, args)?;
             begin_step(&mut list, at)?
@@ -644,9 +652,6 @@ pub fn run(current: &TodoList, args: &Value, now_ms: i64) -> Result<TodoRun, Str
     Ok(TodoRun::Commit { list, reply })
 }
 
-/// A list edit: takes the current list for any borrow. (Written as an elided `&TodoList` in the
-/// method, `async_trait` lifts it into a lifetime parameter of the method, and an implementor
-/// could then hand the edit only a `'static` list.)
 /// `adoptLegacyGoalTasks(session, legacyTasks)` (`runtime-core/todo-list.mjs`): the tasks a Goal record written before the
 /// todo list still carries, folded into the stored list. An item already listed keeps its state; the adopted ones go
 /// under `Goal` beside an existing list, or are the list (`Tasks`) when there was none. The wording stays whole (old
@@ -688,6 +693,9 @@ pub fn adopt_legacy_goal_tasks(current: &TodoList, legacy: &[Value], now_ms: i64
     Some(list)
 }
 
+/// A list edit: takes the current list for any borrow. (Written as an elided `&TodoList` in the
+/// method, `async_trait` lifts it into a lifetime parameter of the method, and an implementor
+/// could then hand the edit only a `'static` list.)
 pub type TodoEdit<'f> = dyn for<'a> FnMut(&'a TodoList) -> Result<TodoList, String> + Send + 'f;
 
 /// The session actor's list store. `update` runs `f` against the current list under the
@@ -720,9 +728,7 @@ impl TodoTool {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
-}
+use mixdog_rt::time::now_ms;
 
 #[async_trait]
 impl Tool for TodoTool {

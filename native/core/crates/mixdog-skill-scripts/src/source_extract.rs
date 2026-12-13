@@ -91,16 +91,7 @@ pub(crate) fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key)
 }
 
-/// Whether the value is JavaScript-truthy (`undefined` is `None`).
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// `${value}` in a template literal: an absent value is `undefined`, a null `null`.
 pub(crate) fn template(value: Option<&Value>) -> String {

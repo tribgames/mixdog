@@ -37,25 +37,17 @@ impl AdapterError {
 
     pub fn from_http(failure: super::catalog_fetch::HttpFailure) -> Self {
         let code = failure.code.or_else(|| failure.timed_out.then(|| "MEDIA_TIMEOUT".to_owned()));
-        Self { message: failure.message, code, status: None, usage: None, resets_at: None, refusal: None, wait: None }
+        Self { code, ..Self::plain(failure.message) }
     }
 
     fn invalid_url() -> Self {
-        Self {
-            message: "Invalid URL".to_owned(),
-            code: Some("ERR_INVALID_URL".to_owned()),
-            status: None,
-            usage: None,
-            resets_at: None,
-            refusal: None,
-            wait: None,
-        }
+        Self { code: Some("ERR_INVALID_URL".to_owned()), ..Self::plain("Invalid URL") }
     }
 }
 
 impl From<LaneError> for AdapterError {
     fn from(error: LaneError) -> Self {
-        Self { message: error.message, code: Some(error.code.to_owned()), status: Some(error.status), usage: None, resets_at: None, refusal: None, wait: None }
+        Self { code: Some(error.code.to_owned()), status: Some(error.status), ..Self::plain(error.message) }
     }
 }
 
@@ -145,13 +137,19 @@ pub async fn download_public_media(fetch: &dyn PublicFetch, input: &str, limits:
             url = next;
             continue;
         }
-        let status = response.status();
-        if !(200..300).contains(&status) {
-            return Err(failed(format!("{} download failed ({status})", limits.label), status));
-        }
-        return read_response_buffer(response.as_mut(), limits, cancel).await;
+        return read_success_body(response.as_mut(), limits, cancel).await;
     }
     Err(failed(format!("{} download redirected too many times", limits.label), 502))
+}
+
+/// The body of a 2xx answer; any other status fails the download.
+#[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
+async fn read_success_body(response: &mut dyn PublicResponse, limits: &Limits<'_>, cancel: &CancellationToken) -> Result<Vec<u8>, AdapterError> {
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        return Err(failed(format!("{} download failed ({status})", limits.label), status));
+    }
+    read_response_buffer(response, limits, cancel).await
 }
 
 /// A file served by the provider's own API: its bearer goes with the first request only, so a redirect to
@@ -168,11 +166,7 @@ pub async fn download_bearer_media(
     if let Some(next) = redirect_target(response.as_ref(), input)? {
         return download_public_media(fetch, &next, limits, cancel).await;
     }
-    let status = response.status();
-    if !(200..300).contains(&status) {
-        return Err(failed(format!("{} download failed ({status})", limits.label), status));
-    }
-    read_response_buffer(response.as_mut(), limits, cancel).await
+    read_success_body(response.as_mut(), limits, cancel).await
 }
 
 /// `downloadGeminiMedia(input, { key, signal, label, maxBytes })`: the key travels in a header and
@@ -190,11 +184,7 @@ pub async fn download_gemini_media(
     if redirect_target(response.as_ref(), &url)?.is_some() {
         return Err(failed(format!("{} download redirect was rejected", limits.label), 502));
     }
-    let status = response.status();
-    if !(200..300).contains(&status) {
-        return Err(failed(format!("{} download failed ({status})", limits.label), status));
-    }
-    read_response_buffer(response.as_mut(), limits, cancel).await
+    read_success_body(response.as_mut(), limits, cancel).await
 }
 
 /// `await res.json()`: the parsed body, or the rejection Node's `JSON.parse` raises for text

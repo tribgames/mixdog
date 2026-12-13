@@ -396,7 +396,6 @@ impl HandoffUserTool {
         self.env.record_decision(thread, gate, response, device).await.map_err(|message| action_failed("handoff", message))
     }
 
-    #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     /// What the secret request is bound to (the page's origin and form, empty for a computer field); the
     /// handoff outcome when it cannot be bound.
     async fn bind_secret(&self, ctx: &ToolContext, h: &Handoff, request_id: &str) -> Result<Value, &'static str> {

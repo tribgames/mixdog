@@ -212,20 +212,20 @@ impl RpcClient {
 
     fn handle_notification(&self, method: &str, message: &Value) {
         match method {
-            "notifications/progress" => {
-                let token = message.pointer("/params/progressToken").and_then(Value::as_u64);
-                if let Some(token) = token {
-                    let progress = self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(&token).map(|p| (Arc::clone(&p.progress), p.forward.clone()));
-                    if let Some((progress, forward)) = progress {
-                        progress.notify_one();
-                        if let Some(forward) = forward {
-                            forward(message["params"].clone());
-                        }
-                    }
-                }
-            }
+            "notifications/progress" => self.progressed(message),
             "notifications/tools/list_changed" => self.tools_changed.notify_one(),
             _ => {}
+        }
+    }
+
+    /// A progress notification resets its request's idle bound and reaches the request's listener.
+    fn progressed(&self, message: &Value) {
+        let Some(token) = message.pointer("/params/progressToken").and_then(Value::as_u64) else { return };
+        let progress = self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(&token).map(|p| (Arc::clone(&p.progress), p.forward.clone()));
+        let Some((progress, forward)) = progress else { return };
+        progress.notify_one();
+        if let Some(forward) = forward {
+            forward(message["params"].clone());
         }
     }
 
@@ -252,12 +252,12 @@ impl RpcClient {
         Ok(())
     }
 
-    /// Queues a notification for the writer task and returns; it is never awaited.
     /// A notification that carries no parameters (the SDK's `sendRootsListChanged`: `{ method }` alone).
     pub fn notify_bare(&self, method: &str) -> Result<(), RpcError> {
         self.enqueue(json!({"jsonrpc": "2.0", "method": method}), None)
     }
 
+    /// Queues a notification for the writer task and returns; it is never awaited.
     pub fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
         self.enqueue(json!({"jsonrpc": "2.0", "method": method, "params": params}), None)
     }

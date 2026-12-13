@@ -146,6 +146,19 @@ fn quiet(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }
 
+/// `mcpLog` (mcp/client.mjs:147): the client's own log lines are dropped while `MIXDOG_QUIET_MCP_LOG` is set to
+/// anything but the empty string.
+pub fn log_quiet() -> bool {
+    quiet(std::env::var_os("MIXDOG_QUIET_MCP_LOG").as_deref())
+}
+
+/// One line of the MCP client's log (`mcpLog`), unless it is quiet.
+pub(crate) fn mcp_log(line: &str) {
+    if !log_quiet() {
+        tracing::warn!("{line}");
+    }
+}
+
 /// One `daemon.log` line about a server's connection (the route of the core's other daemon-log lines, not `tracing` alone).
 /// Names and ids only: any word with an `@` (a mail address) is replaced. A record is one line: white space runs, newlines of a
 /// stderr tail included, become one space (`oneLine`, as the core's other daemon-log writers do).
@@ -458,16 +471,10 @@ pub fn expand_env(text: &str, env: &Env, missing: &mut Vec<String>) -> String {
         let after = &rest[start + 2..];
         match parse_reference(after) {
             Some((name, default, consumed)) => {
-                match env_lookup(env, name) {
+                match env_lookup(env, name).or(default) {
                     Some(value) => out.push_str(value),
-                    None => match default {
-                        Some(default) => out.push_str(default),
-                        None => {
-                            if !missing.iter().any(|m| m == name) {
-                                missing.push(name.to_owned());
-                            }
-                        }
-                    },
+                    None if !missing.iter().any(|m| m == name) => missing.push(name.to_owned()),
+                    None => {}
                 }
                 rest = &after[consumed..];
             }
@@ -651,7 +658,7 @@ fn startup_timeout(entry: &Value, env: &Env) -> Option<Duration> {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
         Value::String(s) => {
             let text = js_trim(s);
-            if matches!(text.to_ascii_lowercase().as_str(), "0" | "off" | "none" | "false") {
+            if turns_off(text) {
                 return None;
             }
             string_to_number(text)
@@ -668,6 +675,11 @@ fn startup_timeout(entry: &Value, env: &Env) -> Option<Duration> {
     Some(ms.round().min(MAX_TIMER_MS) as u64).filter(|ms| *ms > 0).map(Duration::from_millis)
 }
 
+/// `0`, `off`, `none` or `false` in any case: the words that switch a number setting off.
+fn turns_off(text: &str) -> bool {
+    matches!(text.to_ascii_lowercase().as_str(), "0" | "off" | "none" | "false")
+}
+
 /// `Some(None)`: explicitly disabled (`0`, `off`, `none`, `false`); `Some(Some(n))`: a positive
 /// number; `None`: absent or unusable.
 fn number_or_off(value: &Value) -> Option<Option<u64>> {
@@ -680,7 +692,7 @@ fn number_or_off(value: &Value) -> Option<Option<u64>> {
         },
         Value::String(s) => {
             let t = js_trim(s);
-            if matches!(t.to_ascii_lowercase().as_str(), "0" | "off" | "none" | "false") {
+            if turns_off(t) {
                 return Some(None);
             }
             Some(string_to_number(t)).filter(|f| *f > 0.0 && f.is_finite()).map(|f| Some(f as u64))
@@ -721,7 +733,7 @@ fn max_total_cap(entry: &Value, env: &Env) -> Option<Duration> {
         Value::Bool(false) => return Some(DEFAULT_MAX_TOTAL_TIMEOUT),
         Value::String(s) if s.is_empty() => return Some(DEFAULT_MAX_TOTAL_TIMEOUT),
         Value::Number(n) if n.as_f64() == Some(0.0) => return None,
-        Value::String(s) if matches!(js_trim(s).to_ascii_lowercase().as_str(), "0" | "off" | "none" | "false") => return None,
+        Value::String(s) if turns_off(js_trim(s)) => return None,
         _ => {}
     }
     let parsed = js_number(&raw);
@@ -1282,17 +1294,5 @@ mod tests {
     fn credential_shaped_url_parts_are_scrubbed_from_any_text() {
         let text = scrub("fetch https://user:pw@host/p?token=abc&x=1 failed", &[]);
         assert_eq!(text, "fetch https://[redacted]@host/p?token=[redacted]&x=1 failed");
-    }
-}
-
-/// `mcpLog` (mcp/client.mjs:147): the client's own log lines are dropped while `MIXDOG_QUIET_MCP_LOG` is set to
-/// anything but the empty string.
-pub fn log_quiet() -> bool {
-    quiet(std::env::var_os("MIXDOG_QUIET_MCP_LOG").as_deref())
-}
-/// One line of the MCP client's log (`mcpLog`), unless it is quiet.
-pub(crate) fn mcp_log(line: &str) {
-    if !log_quiet() {
-        tracing::warn!("{line}");
     }
 }

@@ -199,18 +199,21 @@ impl Retained {
 /// user message.
 pub(crate) fn retained_retry_input(messages: &[Value]) -> Option<Retained> {
     let message = messages.iter().rev().find(|m| m.get("role").and_then(Value::as_str) != Some("system"))?;
-    let transcript = message.pointer("/meta/transcript");
-    let id = transcript.and_then(|t| t.get("messageId")).filter(|id| truthy(Some(id)));
-    (message.get("role").and_then(Value::as_str) == Some("user")
-        && id.is_some()
-        && transcript.and_then(|t| t.pointer("/completion/status")).and_then(Value::as_str) == Some("failed"))
-    .then(|| Retained {
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let transcript = message.pointer("/meta/transcript")?;
+    let id = transcript.get("messageId").filter(|id| truthy(Some(id)))?;
+    if transcript.pointer("/completion/status").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    Some(Retained {
         content: message.get("content").cloned().unwrap_or(Value::Null),
-        message_id: value_to_string(id.expect("checked")),
-        attempt_id: transcript.and_then(|t| t.pointer("/completion/attemptId")).and_then(Value::as_str).map(str::to_owned),
-        previous_completions: previous_completions(transcript.expect("checked")),
+        message_id: value_to_string(id),
+        attempt_id: transcript.pointer("/completion/attemptId").and_then(Value::as_str).map(str::to_owned),
+        previous_completions: previous_completions(transcript),
         reminders: REMINDER_META.iter().filter_map(|key| message.pointer(&format!("/meta/{key}")).map(|value| ((*key).to_owned(), value.clone()))).collect(),
-        typed: transcript.and_then(|t| t.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true)),
+        typed: transcript.get(mixdog_agent::message_row::TYPED) == Some(&Value::Bool(true)),
     })
 }
 
@@ -309,15 +312,18 @@ pub(crate) struct ResumeCheck {
 }
 
 impl ResumeCheck {
+    async fn messages(&self) -> Vec<Value> {
+        self.context.read().await.map(|rows| rows.into_iter().map(|(_, m)| m).collect()).unwrap_or_default()
+    }
+
     /// `retainedRetryInput() !== null` over the session's model context.
     pub(crate) async fn retained_retry(&self) -> Option<Retained> {
-        let messages: Vec<Value> = self.context.read().await.map(|rows| rows.into_iter().map(|(_, m)| m).collect()).unwrap_or_default();
-        retained_retry_input(&messages)
+        retained_retry_input(&self.messages().await)
     }
 
     /// The retry's inputs from one read of the model context.
     pub(crate) async fn retry_basis(&self) -> RetryBasis {
-        let messages: Vec<Value> = self.context.read().await.map(|rows| rows.into_iter().map(|(_, m)| m).collect()).unwrap_or_default();
+        let messages = self.messages().await;
         let retained = retained_retry_input(&messages);
         let provenance = failed_provenance(&messages, retained.as_ref().map(|retained| retained.message_id.as_str()));
         RetryBasis { retained, provenance }

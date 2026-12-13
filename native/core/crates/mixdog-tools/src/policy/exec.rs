@@ -44,23 +44,26 @@ impl ExecVerdict {
                     return None;
                 }
                 let reason = if finding.reason.is_empty() { "Command requests elevated privileges" } else { finding.reason.as_str() };
-                let rule = match (&finding.rule, &finding.matched) {
-                    (Some(rule), Some(matched)) => format!(" [rule {rule}: \"{matched}\"]"),
-                    (Some(rule), None) => format!(" [rule {rule}]"),
-                    _ => String::new(),
-                };
+                let rule = finding.rule_note();
                 return Some(format!("Error: command requires user approval for elevation — {reason}{rule}; no approval was granted for this call"));
             }
             Self::Deny(finding) => finding,
         };
         let reason = if finding.reason.is_empty() { String::new() } else { format!(" — {}", finding.reason) };
-        let rule = match (&finding.rule, &finding.matched) {
+        let rule = finding.rule_note();
+        let alternative = finding.alternative.as_ref().map(|text| format!("; instead: {text}")).unwrap_or_default();
+        Some(format!("Error: command blocked by exec policy{reason}{rule}{alternative}"))
+    }
+}
+
+impl ExecFinding {
+    /// ` [rule <rule>: "<matched>"]`, ` [rule <rule>]`, or nothing without a rule.
+    fn rule_note(&self) -> String {
+        match (&self.rule, &self.matched) {
             (Some(rule), Some(matched)) => format!(" [rule {rule}: \"{matched}\"]"),
             (Some(rule), None) => format!(" [rule {rule}]"),
             _ => String::new(),
-        };
-        let alternative = finding.alternative.as_ref().map(|text| format!("; instead: {text}")).unwrap_or_default();
-        Some(format!("Error: command blocked by exec policy{reason}{rule}{alternative}"))
+        }
     }
 }
 

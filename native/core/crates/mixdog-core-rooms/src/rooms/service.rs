@@ -230,10 +230,6 @@ impl<S: RoomStore + 'static, H: RoomHost + 'static, R: RoomRunner + 'static> Roo
         Ok(json!(true))
     }
 
-    async fn known(&self) -> Result<Vec<KnownAgent>, RoomError> {
-        self.host.agents().await
-    }
-
     fn missing<'a>(known: &[KnownAgent], members: &'a [String]) -> Option<&'a String> {
         members.iter().find(|id| id.as_str() != MIXY_AGENT_ID && !known.iter().any(|k| &k.id == *id))
     }
@@ -254,15 +250,9 @@ impl<S: RoomStore + 'static, H: RoomHost + 'static, R: RoomRunner + 'static> Roo
         None
     }
 
-    async fn task_params(&self, mut params: Map<String, Value>) -> Value {
-        params.insert("cwd".into(), json!(self.host.task_workspace().await));
-        params.insert("desktopSession".into(), json!({ "classification": "task", "projectPath": null }));
-        Value::Object(params)
-    }
-
     async fn create(&self, input: &Value, replied: &AfterAnswer) -> Result<Value, RoomError> {
         let probe = super::config::normalize_room_config(&config_input(input, None))?;
-        let known = self.known().await?;
+        let known = self.host.agents().await?;
         if let Some(missing) = Self::missing(&known, &probe.members) {
             return Err(RoomError::Invalid(format!("Agent \"{missing}\" is not available.")));
         }
@@ -273,7 +263,7 @@ impl<S: RoomStore + 'static, H: RoomHost + 'static, R: RoomRunner + 'static> Roo
         let now = chrono::Utc::now().timestamp_millis();
         let room_id = new_room_id(now);
         let session_id = room_session_id(&room_id).ok_or_else(|| RoomError::Port("room id is invalid".into()))?;
-        let params = self.task_params(route).await;
+        let params = super::sessions::task_session_params(route, self.host.task_workspace().await);
         self.host.create_session(&session_id, &params).await?;
         self.rooms.create(&config_input(input, None), &room_id, now).await?;
         let _ = self.host.rename_session(&session_id, &probe.name).await;
@@ -293,7 +283,7 @@ impl<S: RoomStore + 'static, H: RoomHost + 'static, R: RoomRunner + 'static> Roo
         })?;
         let added: Vec<String> = merged_config.members.iter().filter(|id| !current.config.members.contains(id)).cloned().collect();
         if !added.is_empty()
-            && let Some(missing) = Self::missing(&self.known().await?, &added)
+            && let Some(missing) = Self::missing(&self.host.agents().await?, &added)
         {
             return Err(RoomError::Invalid(format!("Agent \"{missing}\" is not available.")));
         }

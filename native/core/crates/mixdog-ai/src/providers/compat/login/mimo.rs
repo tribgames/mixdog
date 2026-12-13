@@ -305,8 +305,7 @@ mod tests {
 /// `ensureTokenPlanBaseUrl`: a stored Token Plan key whose gateway is unknown is resolved on first use and written
 /// back, but only over the credential that was probed (a newer sign-in must not be overwritten).
 pub async fn ensure_token_plan_base_url(http: &Http, file: &CredentialFile, credentials: MimoCredentials) -> Result<MimoCredentials, LoginFailure> {
-    let unrouted = credentials.base_url.is_empty() || credentials.base_url == MIMO_DEFAULT_BASE_URL;
-    if !(credentials.api_key.starts_with(TOKEN_PLAN_KEY_PREFIX) && unrouted) {
+    if !unrouted_token_plan(&credentials) {
         return Ok(credentials);
     }
     let base_url = probe_token_plan(http, &credentials.api_key).await?.to_owned();
@@ -338,10 +337,13 @@ pub async fn ensure_token_plan_base_url(http: &Http, file: &CredentialFile, cred
         _ => Err(failed("credential_changed", "The MiMo login changed during Token Plan discovery; retry the request")),
     }
 }
+/// A Token Plan key whose gateway is unknown.
+fn unrouted_token_plan(credentials: &MimoCredentials) -> bool {
+    credentials.api_key.starts_with(TOKEN_PLAN_KEY_PREFIX) && (credentials.base_url.is_empty() || credentials.base_url == MIMO_DEFAULT_BASE_URL)
+}
 /// A Token Plan key whose gateway is unknown is resolved before storing.
 async fn settle(http: &Http, file: &CredentialFile, mut credentials: MimoCredentials) -> Result<Option<String>, LoginFailure> {
-    let unrouted = credentials.base_url.is_empty() || credentials.base_url == MIMO_DEFAULT_BASE_URL;
-    if credentials.api_key.starts_with(TOKEN_PLAN_KEY_PREFIX) && unrouted {
+    if unrouted_token_plan(&credentials) {
         credentials.base_url = probe_token_plan(http, &credentials.api_key).await?.to_owned();
     }
     file.keep(&[&credentials.api_key]);

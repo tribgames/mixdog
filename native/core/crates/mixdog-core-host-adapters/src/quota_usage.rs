@@ -141,6 +141,3 @@ impl QuotaUsage for ProviderQuotaUsable {
         serves(&*self.readings, provider, &measured, model, (self.now)()).await.map_err(UsageError::Failed)
     }
 }
-
-#[cfg(test)]
-mod tests {}

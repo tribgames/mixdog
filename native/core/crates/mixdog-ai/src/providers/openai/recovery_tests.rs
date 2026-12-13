@@ -821,3 +821,22 @@ async fn a_long_turn_renews_its_deadline_from_half_way() {
     assert!(body.get("tools").is_none());
     assert_eq!(body["reasoning"]["effort"], "max");
 }
+
+#[tokio::test]
+async fn stateful_veto_does_not_fire_for_store_true_without_conversation_or_background() {
+    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
+
+    let http = Arc::new(Http::default());
+    http.replies.lock().unwrap().push_back((200, sse(&[CREATED])));
+    let adapter = adapter(TransportKind::Http1, TransportMode::Auto, context(None), Arc::new(Keys::default()), ScriptedDial::with(vec![]), http.clone());
+    let (_events, err) = result(&adapter, request()).await;
+    let err = err.expect("truncated stream after response.created");
+    assert_eq!(http.requests.lock().unwrap()[0]["store"], json!(true));
+    assert_eq!(err.transport, Some(TransportFault::TruncatedStream));
+    assert!(!err.unsafe_to_retry, "store:true alone must not trigger stateful veto");
+    assert_ne!(err.should_retry, Some(false));
+    let decider = crate::retry::StandardRetryDecider;
+    let state = RetryState::new(RetryClass::Midstream, "gpt-5.4");
+    let decision = decider.verdict(&err, &state, adapter.retry_policy(), JitterSamples { step: 0.5, advice: 0.5 });
+    assert!(matches!(decision.verdict, Verdict::Retry { .. }), "expected Retry, got {:?}", decision.verdict);
+}

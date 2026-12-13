@@ -45,6 +45,11 @@ fn is_command(canonical: &str) -> bool {
     matches!(canonical, "shell" | "bash" | "bash_session" | "shell_command")
 }
 
+/// The characters of one subject field a preview keeps.
+fn field_bound(command: bool) -> usize {
+    if command { COMMAND_CHARS } else { FIELD_CHARS }
+}
+
 /// What the card of a completed call shows until the call is committed: the subject of its arguments, each value masked
 /// whole and only then cut at a whole word, `{}` for a tool with no known subject. A bridged `call_tool` shows its
 /// target's name and the target's subject.
@@ -63,7 +68,7 @@ pub fn subject_of_arguments(name: &str, arguments: &Value) -> Value {
         let inner = object.get("arguments").map_or_else(empty, |inner| subject_of_arguments(&target, inner));
         return serde_json::json!({ "name": target, "arguments": inner });
     }
-    let bound = if is_command(&canonical(name)) { COMMAND_CHARS } else { FIELD_CHARS };
+    let bound = field_bound(is_command(&canonical(name)));
     let mut shown = Map::new();
     for keys in subject_of(name) {
         let Some((key, text)) = keys.iter().find_map(|key| object.get(*key).and_then(Value::as_str).map(|text| (*key, text))) else { continue };
@@ -332,7 +337,7 @@ impl ArgsPreview {
                 _ => self.state = State::SkipScalar,
             },
             State::InText => {
-                let bound = if self.command { COMMAND_CHARS } else { FIELD_CHARS };
+                let bound = field_bound(self.command);
                 let Self { body, fields, changed, .. } = self;
                 let Some(field) = fields.last_mut() else { return };
                 let closed = body.step(c, &mut |c| {

@@ -1,4 +1,5 @@
 use mixdog_core_api::domain::provider::ModelRequest;
+use mixdog_js::json_number as number_value;
 use mixdog_protocol::{JsonObject, JsonValue};
 use serde_json::json;
 
@@ -89,8 +90,6 @@ pub fn deepseek_messages_reasoning(request: &ModelRequest) -> Option<JsonObject>
     }
     Some(fields)
 }
-
-use mixdog_js::json_number as number_value;
 
 /// `late` selects the effort fields that follow the sampling and output-limit
 /// fields (MiMo's), keeping the body's key order that clients record.

@@ -73,7 +73,7 @@ pub async fn generate_audio(
         }
         ("Gemini speech", "audio/wav")
     };
-    let reply = http.post(ENDPOINT, &headers, &Value::Object(body), REQUEST_TIMEOUT, cancel).await.map_err(|failure| AdapterError::plain(failure.message))?;
+    let reply = http.post(ENDPOINT, &headers, &Value::Object(body), REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         return Err(upstream_error(label, reply.status, &reply.body).into());
     }

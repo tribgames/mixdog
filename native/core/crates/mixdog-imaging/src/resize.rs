@@ -192,26 +192,9 @@ pub(crate) fn fit_bytes(width: u32, height: u32, channels: u64, box_width: u32, 
 /// line across the other axis is made in floats and resampled into the result, so no picture of floats is ever held.
 fn resample(raster: &Raster, out_w: u32, out_h: u32) -> Raster {
     let channels = raster.channels();
-    let premultiply = raster.has_alpha;
-    let load = |index: usize, px: &mut [f32; 4]| {
-        let at = index * channels;
-        if premultiply {
-            let alpha = f32::from(raster.data[at + 3]) / 255.0;
-            for (c, slot) in px.iter_mut().take(3).enumerate() {
-                *slot = f32::from(raster.data[at + c]) * alpha;
-            }
-            px[3] = f32::from(raster.data[at + 3]);
-        } else {
-            for (c, slot) in px.iter_mut().take(channels).enumerate() {
-                *slot = f32::from(raster.data[at + c]);
-            }
-        }
-    };
-    let (w_in, h_in) = (raster.width as usize, raster.height as usize);
     let (x, y) = (Kernel::new(raster.width, out_w), Kernel::new(raster.height, out_h));
     let (width, height) = (out_w as usize, out_h as usize);
     let mut data = vec![0u8; width * height * channels];
-    let mut px = [0f32; 4];
     let across = across_first(raster.width, raster.height, out_w, out_h);
     let (first, second) = if across { (x, y) } else { (y, x) };
     let table = Table::new(second);
@@ -219,31 +202,7 @@ fn resample(raster: &Raster, out_w: u32, out_h: u32) -> Raster {
     let mut line = vec![0f32; second.in_len as usize * channels];
     for outer in 0..first.out_len {
         let start = first.weights(outer, &mut weights);
-        if across {
-            // Output column `outer`, every input row resampled across into it.
-            for row in 0..h_in {
-                let mut acc = [0f32; 4];
-                for (k, &weight) in weights.iter().enumerate() {
-                    load(row * w_in + start + k, &mut px);
-                    for c in 0..channels {
-                        acc[c] += weight * px[c];
-                    }
-                }
-                line[row * channels..(row + 1) * channels].copy_from_slice(&acc[..channels]);
-            }
-        } else {
-            // Output row `outer`, every input column resampled down into it.
-            line.fill(0.0);
-            for (k, &weight) in weights.iter().enumerate() {
-                let base = (start + k) * w_in;
-                for column in 0..w_in {
-                    load(base + column, &mut px);
-                    for c in 0..channels {
-                        line[column * channels + c] += weight * px[c];
-                    }
-                }
-            }
-        }
+        first_axis_line(raster, across, start, &weights, &mut line);
         for inner in 0..second.out_len as usize {
             let (start, taps) = table.of(inner);
             let mut acc = [0f32; 4];
@@ -255,10 +214,59 @@ fn resample(raster: &Raster, out_w: u32, out_h: u32) -> Raster {
             }
             let (column, row) = if across { (outer as usize, inner) } else { (inner, outer as usize) };
             let at = (row * width + column) * channels;
-            store(&acc[..channels], &mut data[at..at + channels], premultiply);
+            store(&acc[..channels], &mut data[at..at + channels], raster.has_alpha);
         }
     }
     Raster { width: out_w, height: out_h, has_alpha: raster.has_alpha, data }
+}
+
+/// The line of floats one output sample of the axis resampled first is made from, the input samples from `start` weighted by
+/// `weights`: with `across`, output column `outer` with every input row resampled across into it, else output row `outer` with
+/// every input column resampled down into it.
+fn first_axis_line(raster: &Raster, across: bool, start: usize, weights: &[f32], line: &mut [f32]) {
+    let channels = raster.channels();
+    let (w_in, h_in) = (raster.width as usize, raster.height as usize);
+    let mut px = [0f32; 4];
+    if across {
+        for row in 0..h_in {
+            let mut acc = [0f32; 4];
+            for (k, &weight) in weights.iter().enumerate() {
+                load(raster, row * w_in + start + k, &mut px);
+                for c in 0..channels {
+                    acc[c] += weight * px[c];
+                }
+            }
+            line[row * channels..(row + 1) * channels].copy_from_slice(&acc[..channels]);
+        }
+        return;
+    }
+    line.fill(0.0);
+    for (k, &weight) in weights.iter().enumerate() {
+        let base = (start + k) * w_in;
+        for column in 0..w_in {
+            load(raster, base + column, &mut px);
+            for c in 0..channels {
+                line[column * channels + c] += weight * px[c];
+            }
+        }
+    }
+}
+
+/// Pixel `index` of `raster` as floats into `px`, its colour premultiplied by its alpha where it has one.
+fn load(raster: &Raster, index: usize, px: &mut [f32; 4]) {
+    let channels = raster.channels();
+    let at = index * channels;
+    if raster.has_alpha {
+        let alpha = f32::from(raster.data[at + 3]) / 255.0;
+        for (c, slot) in px.iter_mut().take(3).enumerate() {
+            *slot = f32::from(raster.data[at + c]) * alpha;
+        }
+        px[3] = f32::from(raster.data[at + 3]);
+    } else {
+        for (c, slot) in px.iter_mut().take(channels).enumerate() {
+            *slot = f32::from(raster.data[at + c]);
+        }
+    }
 }
 
 fn to_byte(value: f32) -> u8 {

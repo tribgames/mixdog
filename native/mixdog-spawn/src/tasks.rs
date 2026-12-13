@@ -308,6 +308,22 @@ impl TaskRegistry {
         );
     }
 
+    /// Drops every record of `task_id`; its row, or `None` (nothing touched) when it has none.
+    fn remove_row(inner: &mut Inner, task_id: &str) -> Option<TaskRow> {
+        let row = inner.tasks.remove(task_id)?;
+        inner.incarnations.remove(task_id);
+        inner.processes.remove(task_id);
+        inner.order.retain(|id| id != task_id);
+        Some(row)
+    }
+
+    /// A running row's end: its status and exit code, finished now.
+    fn record_outcome(row: &mut TaskRow, outcome: TaskOutcome, now: u64) {
+        row.status = outcome.status;
+        row.exit_code = outcome.exit_code;
+        row.finished_at_ms = Some(now);
+    }
+
     pub fn start(&self, spec: TaskSpec) -> Result<(), TaskError> {
         self.start_tracked(spec).map(|_| ())
     }
@@ -335,10 +351,7 @@ impl TaskRegistry {
         let batch = {
             let mut inner = self.lock();
             inner.pending.remove(&incarnation);
-            let previous_owner = inner.tasks.remove(&spec.task_id).and_then(|row| row.owner);
-            inner.incarnations.remove(&spec.task_id);
-            inner.processes.remove(&spec.task_id);
-            inner.order.retain(|id| id != &spec.task_id);
+            let previous_owner = Self::remove_row(&mut inner, &spec.task_id).and_then(|row| row.owner);
             let owner = spec.owner.clone();
             Self::insert_row_unpublished(&mut inner, spec, incarnation);
             self.prepare_publish(&mut inner, owner.as_deref().or(previous_owner.as_deref()), now)
@@ -368,9 +381,7 @@ impl TaskRegistry {
             let mut inner = self.lock();
             let row = inner.tasks.get_mut(task_id).ok_or(TaskError::UnknownTask)?;
             if row.status == TaskStatus::Running {
-                row.status = outcome.status;
-                row.exit_code = outcome.exit_code;
-                row.finished_at_ms = Some(now);
+                Self::record_outcome(row, outcome, now);
             }
             let owner = row.owner.clone();
             self.prepare_publish(&mut inner, owner.as_deref(), now)
@@ -396,9 +407,7 @@ impl TaskRegistry {
             }
             let row = inner.tasks.get_mut(task_id).ok_or(TaskError::UnknownTask)?;
             if row.status == TaskStatus::Running {
-                row.status = outcome.status;
-                row.exit_code = outcome.exit_code;
-                row.finished_at_ms = Some(now);
+                Self::record_outcome(row, outcome, now);
             }
             row.termination_unconfirmed = false;
             let owner = row.owner.clone();
@@ -421,9 +430,7 @@ impl TaskRegistry {
             if row.status != TaskStatus::Running {
                 return Ok(());
             }
-            row.status = outcome.status;
-            row.exit_code = outcome.exit_code;
-            row.finished_at_ms = Some(now);
+            Self::record_outcome(row, outcome, now);
             row.termination_unconfirmed = true;
             let owner = row.owner.clone();
             self.prepare_publish(&mut inner, owner.as_deref(), now)
@@ -503,10 +510,7 @@ impl TaskRegistry {
         let now = (self.now_ms)();
         let batch = {
             let mut inner = self.lock();
-            let owner = inner.tasks.remove(task_id).ok_or(TaskError::UnknownTask)?.owner;
-            inner.incarnations.remove(task_id);
-            inner.processes.remove(task_id);
-            inner.order.retain(|id| id != task_id);
+            let owner = Self::remove_row(&mut inner, task_id).ok_or(TaskError::UnknownTask)?.owner;
             self.prepare_publish(&mut inner, owner.as_deref(), now)
         };
         self.emit(batch);
@@ -522,10 +526,7 @@ impl TaskRegistry {
             if inner.incarnations.get(task_id) != Some(&incarnation) {
                 return Ok(());
             }
-            let owner = inner.tasks.remove(task_id).ok_or(TaskError::UnknownTask)?.owner;
-            inner.incarnations.remove(task_id);
-            inner.processes.remove(task_id);
-            inner.order.retain(|id| id != task_id);
+            let owner = Self::remove_row(&mut inner, task_id).ok_or(TaskError::UnknownTask)?.owner;
             self.prepare_publish(&mut inner, owner.as_deref(), now)
         };
         self.emit(batch);
@@ -547,10 +548,7 @@ impl TaskRegistry {
             if row.surface != "shell" || !row.termination_unconfirmed {
                 return false;
             }
-            let owner = inner.tasks.remove(task_id).and_then(|row| row.owner);
-            inner.incarnations.remove(task_id);
-            inner.processes.remove(task_id);
-            inner.order.retain(|id| id != task_id);
+            let owner = Self::remove_row(&mut inner, task_id).and_then(|row| row.owner);
             self.prepare_publish(&mut inner, owner.as_deref(), now)
         };
         self.emit(batch);
@@ -568,11 +566,7 @@ impl TaskRegistry {
             if row.status == TaskStatus::Running || row.termination_unconfirmed || Self::expires_at(row).is_none_or(|at| now < at) {
                 return false;
             }
-            let owner = row.owner.clone();
-            inner.tasks.remove(task_id);
-            inner.incarnations.remove(task_id);
-            inner.processes.remove(task_id);
-            inner.order.retain(|id| id != task_id);
+            let owner = Self::remove_row(&mut inner, task_id).and_then(|row| row.owner);
             self.prepare_publish(&mut inner, owner.as_deref(), now)
         };
         self.emit(batch);
@@ -596,11 +590,7 @@ impl TaskRegistry {
             if row.status == TaskStatus::Running || row.termination_unconfirmed || Self::expires_at(row).is_none_or(|at| now < at) {
                 return false;
             }
-            let owner = row.owner.clone();
-            inner.tasks.remove(task_id);
-            inner.incarnations.remove(task_id);
-            inner.processes.remove(task_id);
-            inner.order.retain(|id| id != task_id);
+            let owner = Self::remove_row(&mut inner, task_id).and_then(|row| row.owner);
             self.prepare_publish(&mut inner, owner.as_deref(), now)
         };
         self.emit(batch);

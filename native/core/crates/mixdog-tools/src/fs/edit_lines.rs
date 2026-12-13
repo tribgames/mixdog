@@ -3,9 +3,9 @@
 
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolSpec;
-use mixdog_js::js_object_keys;
 use mixdog_protocol::JsonValue;
 
+use super::common::given_keys;
 use super::common::invalid;
 use super::common::output_max_bytes;
 use super::edit_plan::Side;
@@ -76,6 +76,14 @@ impl Kind {
         }
     }
 
+    /// The view lines the entry names: its range, or its anchor.
+    pub(super) fn span(self) -> (u64, u64) {
+        match self {
+            Self::Replace { start, end } => (start, end),
+            Self::Insert { anchor, .. } => (anchor, anchor),
+        }
+    }
+
     fn describe(self) -> String {
         match self {
             Self::Replace { start, end } if start == end => format!("line {start}"),
@@ -125,8 +133,7 @@ pub(super) fn line_edits(args: &JsonValue) -> Result<Option<LineEdits>, ToolErro
         return Ok(None);
     }
     if ["old_string", "old_str", "new_string", "new_str", "replace_all", "op", "to"].into_iter().any(present) {
-        let keys = args.as_object().map(|m| js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-        return Err(shape(format!("takes either view and edits or old_string/new_string/op, not both (got keys: {keys})")));
+        return Err(shape(format!("takes either view and edits or old_string/new_string/op, not both (got keys: {})", given_keys(args))));
     }
     let Some(items) = args.get("edits").and_then(JsonValue::as_array).filter(|items| !items.is_empty()) else {
         return Err(shape("by lines needs edits: [{lines:[a,b]|before:n|after:n, text}]".to_owned()));
@@ -246,29 +253,7 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
     let view = match view {
         Ok(view) => view,
         Err(why) => {
-            let reason = match why {
-                NoView::Missing(Some(latest)) => format!(
-                    "without view the line numbers are those of {path}'s newest read view, #{latest}, and the file has changed since it showed that text: name the view they come from (a named view's lines are followed through this session's edits), or take them from the rows below"
-                ),
-                NoView::Missing(None) => format!(
-                    "no line of {path} is held as a read, a search or an edit showed it to you: none was shown, the line shown has changed since, or its result reached you in part; take the numbers from the rows below"
-                ),
-                NoView::NotRead => format!(
-                    "without view the line numbers are those a read, a search or an edit's result showed you whole, and of {path} only results that may have reached you in part are held: name the view the numbers come from, or take them from the rows below"
-                ),
-                NoView::Unnumbered(read) => format!(
-                    "without view the line numbers are taken only from a read an earlier response delivered, and this caller does not number its responses: name the view they come from ({path}'s newest read view is #{read}), or take them from the rows below"
-                ),
-                NoView::NotATag(raw) => format!("view {raw:?} is not a tag: give the eight hex digits of a [path#TAG] line"),
-                NoView::Unknown(tag) => {
-                    format!("#{tag} is not a view of {path} this session holds: no result of this session showed it, or it is no longer kept")
-                }
-                NoView::Changed(tag) => {
-                    format!(
-                        "#{tag} was evicted for later views of {path}, and the file has changed since it showed that text; its line numbers cannot be placed"
-                    )
-                }
-            };
+            let reason = no_view_reason(why, path);
             let spans: Vec<(u64, u64)> = ops
                 .iter()
                 .map(|op| match op.kind {
@@ -439,6 +424,31 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
     Planned::Refuse { reasons, spans, whole, known: true }
 }
 
+/// Why a call without a view to take its line numbers from is refused.
+fn no_view_reason(why: NoView<'_>, path: &str) -> String {
+    match why {
+        NoView::Missing(Some(latest)) => format!(
+            "without view the line numbers are those of {path}'s newest read view, #{latest}, and the file has changed since it showed that text: name the view they come from (a named view's lines are followed through this session's edits), or take them from the rows below"
+        ),
+        NoView::Missing(None) => format!(
+            "no line of {path} is held as a read, a search or an edit showed it to you: none was shown, the line shown has changed since, or its result reached you in part; take the numbers from the rows below"
+        ),
+        NoView::NotRead => format!(
+            "without view the line numbers are those a read, a search or an edit's result showed you whole, and of {path} only results that may have reached you in part are held: name the view the numbers come from, or take them from the rows below"
+        ),
+        NoView::Unnumbered(read) => format!(
+            "without view the line numbers are taken only from a read an earlier response delivered, and this caller does not number its responses: name the view they come from ({path}'s newest read view is #{read}), or take them from the rows below"
+        ),
+        NoView::NotATag(raw) => format!("view {raw:?} is not a tag: give the eight hex digits of a [path#TAG] line"),
+        NoView::Unknown(tag) => {
+            format!("#{tag} is not a view of {path} this session holds: no result of this session showed it, or it is no longer kept")
+        }
+        NoView::Changed(tag) => {
+            format!("#{tag} was evicted for later views of {path}, and the file has changed since it showed that text; its line numbers cannot be placed")
+        }
+    }
+}
+
 /// The bytes the rows around `run` (1-based, inclusive) take in a refusal, about.
 fn rows_cost(cur: &[String], (a, b): (u64, u64)) -> usize {
     let first = a.saturating_sub(CONTEXT_ROWS).max(1) as usize;
@@ -466,10 +476,7 @@ pub(super) fn ungutter(view: &View, ops: Vec<LineOp>) -> Result<Vec<LineOp>, Too
     let len = view.lines.len() as u64;
     ops.into_iter()
         .map(|mut op| {
-            let (a, b) = match op.kind {
-                Kind::Replace { start, end } => (start, end),
-                Kind::Insert { anchor, .. } => (anchor, anchor),
-            };
+            let (a, b) = op.kind.span();
             let rows: Vec<String> = (a.saturating_sub(1).max(1)..=(b + 1).min(len)).map(|n| format!("{n}\t{}", view.lines[n as usize - 1])).collect();
             // A `[path#TAG]` line above copied rows goes with their prefixes, as in `old_string`.
             let headed = usize::from(op.text.len() > 1 && op.text.first().is_some_and(|line| is_view_header(line)));

@@ -35,6 +35,7 @@ use crate::error::HostCallError;
 use crate::limits::CDP_REQUEST_TIMEOUT;
 use crate::limits::SNAPSHOT_TOOL_MAX_ELEMENTS;
 use crate::port::BrowserHost;
+use crate::reply::reply::json_string;
 
 const TARGET_FIELDS: [&str; 5] = ["role", "name", "selector", "exact", "nth"];
 const MAX_SELECTOR_MATCHES: usize = 50;
@@ -143,12 +144,6 @@ fn compact(value: &str) -> String {
 fn regex_shaped(name: &str) -> bool {
     let Some(rest) = name.strip_prefix('/') else { return false };
     rest.char_indices().any(|(at, c)| c == '/' && at > 0 && rest[at + 1..].bytes().all(|byte| byte.is_ascii_lowercase()))
-}
-
-fn json_string(value: &str) -> String {
-    let mut out = String::new();
-    mixdog_js::json_quote(value, &mut out);
-    out
 }
 
 /// A string field of a target, empty when absent, or why it is not one.

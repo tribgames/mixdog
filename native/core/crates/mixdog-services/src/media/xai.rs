@@ -55,10 +55,6 @@ fn headers(auth: &Auth) -> Vec<(String, String)> {
     vec![("Content-Type".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), format!("Bearer {}", auth.token))]
 }
 
-fn plain(failure: super::catalog_fetch::HttpFailure) -> AdapterError {
-    AdapterError::from_http(failure)
-}
-
 /// `readError(res)`: the first 400 characters of the body.
 fn read_error(reply: &PostReply) -> String {
     slice_utf16(&reply.body, 400)
@@ -132,7 +128,7 @@ pub async fn generate_image(
     if let Some(quality) = options.get("quality").and_then(Value::as_str).filter(|quality| matches!(*quality, "low" | "medium")) {
         body.insert("quality".into(), json!(quality));
     }
-    let reply = http.post(&url, &headers(auth), &Value::Object(body), IMAGE_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http.post(&url, &headers(auth), &Value::Object(body), IMAGE_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(&reply) {
         return Err(upstream_error("xAI image", reply.status, &read_error(&reply)).into());
     }
@@ -210,7 +206,7 @@ fn voice_references(options: &Value, controls: &Value) -> Result<Vec<Value>, Ada
 /// Starts a video request and answers its id.
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
 async fn submit(http: &dyn JsonPost, auth: &Auth, route: &str, body: Value, cancel: &CancellationToken) -> Result<String, AdapterError> {
-    let started = http.post(&format!("{}/{route}", auth.base_url), &headers(auth), &body, START_TIMEOUT, cancel).await.map_err(plain)?;
+    let started = http.post(&format!("{}/{route}", auth.base_url), &headers(auth), &body, START_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(&started) {
         return Err(upstream_error("xAI video", started.status, &read_error(&started)).into());
     }
@@ -352,7 +348,7 @@ async fn follow(
         pacer.sleep(POLL_INTERVAL_MS).await;
         let remaining = (deadline - pacer.now()).max(1);
         let timeout = Duration::from_millis(remaining.min(POLL_REQUEST_TIMEOUT_MS) as u64);
-        let poll = http.get(&format!("{}/videos/{request_id}", auth.base_url), &headers, timeout, cancel).await.map_err(plain)?;
+        let poll = http.get(&format!("{}/videos/{request_id}", auth.base_url), &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
         if !is_ok(&poll) && poll.status != 202 {
             return Err(upstream_error("xAI video poll", poll.status, &read_error(&poll)).into());
         }
@@ -405,7 +401,10 @@ pub async fn speak(http: &dyn JsonPost, auth: &Auth, prompt: &str, options: &Val
     if let Some(voice) = options.get("voice").and_then(Value::as_str).filter(|voice| !voice.is_empty()) {
         body.insert("voice_id".into(), json!(voice));
     }
-    let reply = http.post_for_bytes(&format!("{}/tts", auth.base_url), &headers(auth), &Value::Object(body), SPEECH_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http
+        .post_for_bytes(&format!("{}/tts", auth.base_url), &headers(auth), &Value::Object(body), SPEECH_TIMEOUT, cancel)
+        .await
+        .map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         let text = String::from_utf8_lossy(&reply.body);
         return Err(upstream_error("xAI speech", reply.status, &slice_utf16(&text, 400)).into());

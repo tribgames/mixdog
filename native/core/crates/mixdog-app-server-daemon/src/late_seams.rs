@@ -126,6 +126,7 @@ macro_rules! late_bound {
         }
     };
 }
+pub(crate) use late_bound;
 
 late_bound!(LateThreadGates, "thread op gates");
 late_bound!(LateAgentEvidence, "agent evidence");

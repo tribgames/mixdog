@@ -38,6 +38,7 @@ use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_core_api::domain::provider::Usage;
+use mixdog_core_api::ids::ThreadId;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -110,6 +111,20 @@ impl ProviderSearchSender {
 
     pub fn with_acp(host: Arc<dyn SearchHost>, deps: SenderDeps, acp: Arc<dyn AcpSearchBackend>) -> Arc<Self> {
         Arc::new(Self { host, deps, acp: Some(acp) })
+    }
+
+    /// The asking session's id, and the id this send runs under: derived from it, unique by the clock.
+    fn send_session(&self, thread: &ThreadId) -> (Option<String>, String) {
+        let owner = self.host.session_id(thread);
+        let base = owner.as_deref().filter(|id| !id.is_empty()).unwrap_or("web_search");
+        let session_id = format!("{base}:{SOURCE_TYPE}:{}", base36((self.deps.now)().max(0) as u64));
+        (owner, session_id)
+    }
+
+    fn accounting(&self, identity: SendIdentity) -> SendAccounting {
+        SendAccounting::new(identity, Arc::clone(&self.deps.pricing), self.deps.ledger.clone())
+            .with_sources(Arc::clone(&self.deps.now), Arc::new(random_uuid))
+            .with_account(Arc::clone(&self.deps.account))
     }
 }
 
@@ -253,14 +268,10 @@ impl HostedSearchSender for ProviderSearchSender {
             Some(SearchProvider::Acp) | None => return Err(plain(format!("provider \"{provider}\" is not ready"))),
         };
         let started_at = (self.deps.now)();
-        let owner = self.host.session_id(&call.thread);
-        let base = owner.as_deref().filter(|id| !id.is_empty()).unwrap_or("web_search");
-        let session_id = format!("{base}:{SOURCE_TYPE}:{}", base36((self.deps.now)().max(0) as u64));
+        let (owner, session_id) = self.send_session(&call.thread);
         let excludes_cache = input_excludes_cache(provider);
         let identity = search_identity(provider, &candidate.model, &session_id, !excludes_cache, started_at);
-        let accounting = SendAccounting::new(identity, Arc::clone(&self.deps.pricing), self.deps.ledger.clone())
-            .with_sources(Arc::clone(&self.deps.now), Arc::new(random_uuid))
-            .with_account(Arc::clone(&self.deps.account));
+        let accounting = self.accounting(identity);
         let mut sink = RecordingSink::collecting().with_accounting(accounting);
         let request =
             SendRequest { request: Arc::new(request_of(&call, &session_id)), lane: (self.deps.lane)(provider), admission: AdmissionRequest::default() };
@@ -320,9 +331,7 @@ impl HostedSearchSender for ProviderSearchSender {
             return Err(HostedSearchError::unavailable(format!("ACP web search backend for \"{provider}\" is not available")));
         };
         let started_at = (self.deps.now)();
-        let owner = self.host.session_id(&call.thread);
-        let base = owner.as_deref().filter(|id| !id.is_empty()).unwrap_or("web_search");
-        let session_id = format!("{base}:{SOURCE_TYPE}:{}", base36((self.deps.now)().max(0) as u64));
+        let (owner, session_id) = self.send_session(&call.thread);
         let sent = backend.search(call.request, cancel).await;
         let ended_at = (self.deps.now)();
         let sent = match sent {
@@ -342,9 +351,7 @@ impl HostedSearchSender for ProviderSearchSender {
             Err(error) => error.input_excludes_cache,
         };
         let identity = search_identity(provider, &candidate.model, &session_id, !excludes_cache, started_at);
-        let accounting = SendAccounting::new(identity, Arc::clone(&self.deps.pricing), self.deps.ledger.clone())
-            .with_sources(Arc::clone(&self.deps.now), Arc::new(random_uuid))
-            .with_account(Arc::clone(&self.deps.account));
+        let accounting = self.accounting(identity);
         match sent {
             Ok(reply) => {
                 let served_model = reply.model.clone().filter(|model| !model.is_empty());

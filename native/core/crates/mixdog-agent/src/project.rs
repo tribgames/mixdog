@@ -17,13 +17,13 @@ use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::Role;
 use regex::Regex;
 
+use crate::interrupt::PROCESS_RESTART_INTERRUPT_MESSAGE as PROCESS_RESTART_MARKER;
 use crate::message::AgentMessage;
 use crate::message::Source;
 
 pub const SUMMARY_PREFIX_ANCHOR: &str = "A previous model worked on this task and produced the compacted handoff summary below.";
 pub const ACTIVE_TURN_CONTINUATION_ANCHOR: &str = "<active-turn-continuation>";
 const TAG: &str = "mixdog-runtime";
-const PROCESS_RESTART_MARKER: &str = "[Request interrupted by process restart]";
 const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-turn. Continue from where you left off. \
     For an unconfirmed tool result, check the current state. Skip work already applied. \
     Retry only if you can confirm the action was not applied and is no longer running. If you cannot tell, ask the user.";
@@ -73,8 +73,6 @@ fn string_content(message: &AgentMessage) -> Option<&str> {
 fn is_imported(message: &AgentMessage) -> bool {
     message.source == Some(Source::Import)
 }
-
-// --- task notification envelopes ---
 
 fn decode_field(value: &str) -> String {
     value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
@@ -195,8 +193,6 @@ pub fn is_model_visible_tool_completion_wrapper(text: &str) -> bool {
 pub fn is_control_marker(text: &str) -> bool {
     CONTROL_MARKER.is_match(mixdog_js::js_trim(text))
 }
-
-// --- user message kinds ---
 
 /// Node distinguishes boundary removal from turn retention: only matching producer provenance
 /// permits slicing a request, while `is_protected_context_user` also recognizes legacy envelope-only

@@ -98,14 +98,23 @@ impl Shared {
 
 /// Each transcript with its rotated `.1`.
 fn rotations(files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut all = Vec::new();
-    for path in files {
-        let mut rotated = path.clone().into_os_string();
-        rotated.push(".1");
-        all.push(path.clone());
-        all.push(PathBuf::from(rotated));
+    files.iter().flat_map(|path| [path.clone(), rotated(path)]).collect()
+}
+
+/// `<path>.1`, where a transcript at the size limit goes.
+fn rotated(path: &Path) -> PathBuf {
+    let mut rotated = path.as_os_str().to_owned();
+    rotated.push(".1");
+    PathBuf::from(rotated)
+}
+
+/// `more` added to `paths`, each path once.
+fn add_new(paths: &mut Vec<PathBuf>, more: impl IntoIterator<Item = PathBuf>) {
+    for path in more {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
     }
-    all
 }
 
 /// The header field naming every folder (cwd) a session's transcripts were written under: the delete and a redaction find the files from it.
@@ -453,12 +462,306 @@ impl Writer {
         if size < ROTATE_BYTES {
             return;
         }
-        let mut rotated = self.path.clone().into_os_string();
-        rotated.push(".1");
-        match mixdog_statefile::rename_with_retry(lane, &self.path, Path::new(&rotated)) {
+        match mixdog_statefile::rename_with_retry(lane, &self.path, &rotated(&self.path)) {
             Ok(()) => self.last_known = 0,
             Err(error) => tracing::warn!(?error, "transcript-writer: the transcript could not be rotated"),
         }
+    }
+}
+
+/// The transcripts of the process's sessions.
+pub struct TranscriptFiles {
+    lane: DurabilityIo,
+    clock: Arc<dyn Clock>,
+    shared: Arc<Shared>,
+    next_id: AtomicU64,
+    /// Each session's writer, the session+cwd it was made for and its mark subscription, oldest first.
+    writers: Mutex<Vec<WriterEntry>>,
+    /// Retired or superseded writers still draining queued ops; each task removes its own entry on exit.
+    draining: Arc<Mutex<HashMap<String, Vec<Draining>>>>,
+    /// The conversation rows the queued backfills hold.
+    #[cfg(test)]
+    history_held: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct WriterEntry {
+    id: u64,
+    session: String,
+    made_for: String,
+    files: Vec<PathBuf>,
+    tx: mpsc::UnboundedSender<Op>,
+    done: watch::Receiver<bool>,
+    _marks: mixdog_services::memory::sensitive::Subscription,
+    /// The conversation of the last backfill queued, while the writer has not applied it yet.
+    queued: Arc<Mutex<std::sync::Weak<History>>>,
+}
+impl TranscriptFiles {
+    /// The transcripts under `mixdog_home`'s `projects`.
+    pub fn new(mixdog_home: &Path, lane: DurabilityIo, clock: Arc<dyn Clock>, sensitive: Arc<SensitiveStore>) -> Arc<Self> {
+        let shared = Arc::new(Shared { projects: mixdog_home.join("projects"), lane, sensitive, ingest: std::sync::OnceLock::new(), purged: Mutex::default() });
+        Arc::new(Self {
+            lane,
+            clock,
+            shared,
+            next_id: AtomicU64::new(1),
+            writers: Mutex::default(),
+            draining: Arc::default(),
+            #[cfg(test)]
+            history_held: Arc::default(),
+        })
+    }
+
+    fn rows(&self, rows: Vec<Value>) -> Rows {
+        #[cfg(test)]
+        self.history_held.fetch_add(rows.len(), Ordering::SeqCst);
+        Rows {
+            rows,
+            #[cfg(test)]
+            held: self.history_held.clone(),
+        }
+    }
+
+    /// `prior` as a backfill's conversation, sharing the stretches it begins with when `queued`, a backfill still queued, holds them.
+    fn history(&self, prior: &[Value], queued: Option<Arc<History>>) -> History {
+        let shared = queued.filter(|queued| queued.len <= prior.len() && queued.rows().eq(&prior[..queued.len]));
+        let (mut stretches, from) = shared.map_or((Vec::new(), 0), |shared| (shared.stretches.clone(), shared.len));
+        if prior.len() > from {
+            stretches.push(Arc::new(self.rows(prior[from..].to_vec())));
+        }
+        History { stretches, len: prior.len() }
+    }
+
+    #[cfg(test)]
+    fn history_rows_queued(&self) -> usize {
+        self.history_held.load(Ordering::SeqCst)
+    }
+
+    fn track_draining_locked(draining: &mut HashMap<String, Vec<Draining>>, entry: &WriterEntry) {
+        if !*entry.done.borrow() {
+            draining.entry(entry.session.clone()).or_default().push(Draining {
+                id: entry.id,
+                files: entry.files.clone(),
+                tx: entry.tx.downgrade(),
+                done: entry.done.clone(),
+            });
+        }
+    }
+
+    /// The memory watcher's ingest, through which a redaction rewrites a transcript.
+    pub fn attach_ingest(&self, ingest: Arc<dyn super::purge::IngestOffsets>) {
+        let _ = self.shared.ingest.set(ingest);
+    }
+
+    /// Every transcript of `thread` rewritten with the session's sensitive values replaced by the
+    /// marker later lines get, each line kept in place. Ordered after every line already queued
+    /// for the session's writer; a line queued later is redacted as it is written, so no append
+    /// brings a marked value back. With the memory service attached the rewrite holds the file's
+    /// ingest gate and moves the watcher's read position to the same line of the new file.
+    /// Resolves once the files are rewritten. A marked value calls this by itself; a caller that
+    /// must not acknowledge the mark before the files are clean awaits it.
+    pub async fn redact_session(&self, thread: &str, cwds: &[String]) {
+        let live = lock(&self.writers).iter().find(|entry| entry.session == thread && !entry.tx.is_closed()).map(|entry| entry.tx.clone());
+        if let Some(tx) = live {
+            let (done, rx) = oneshot::channel();
+            if tx.send(Op::Redact(Some(done))).is_ok() && rx.await.is_ok() {
+                return;
+            }
+        }
+        let (mut wait, draining_files) = {
+            let draining = lock(&self.draining);
+            match draining.get(thread) {
+                Some(entries) => {
+                    let wait: Vec<watch::Receiver<bool>> = entries.iter().map(|d| d.done.clone()).collect();
+                    let files: Vec<PathBuf> = entries.iter().flat_map(|d| d.files.iter().cloned()).collect();
+                    (wait, files)
+                }
+                None => (Vec::new(), Vec::new()),
+            }
+        };
+        for done in &mut wait {
+            let _ = done.wait_for(|finished| *finished).await;
+        }
+        let mut files: Vec<PathBuf> =
+            cwds.iter().filter(|cwd| !cwd.is_empty()).map(|cwd| self.transcript_path(thread, &super::user_cwd::node_resolve(cwd))).collect();
+        add_new(&mut files, draining_files);
+        self.shared.redact_files(thread, &files).await;
+    }
+
+    fn transcript_path(&self, thread: &str, cwd: &str) -> PathBuf {
+        self.shared.projects.join(super::purge::project_slug(cwd)).join(format!("{thread}.jsonl"))
+    }
+
+    /// The `transcriptCwds` the session's record must hold before its writer opens: `None` when it names the cwd
+    /// already, or the session writes no transcript.
+    pub fn cwds_to_record(&self, header: &Header) -> Option<Vec<String>> {
+        if super::session_options::memory_off(header) {
+            return None;
+        }
+        let cwd = super::user_cwd::node_resolve(header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?);
+        let mut held = recorded_cwds(header);
+        if held.contains(&cwd) {
+            return None;
+        }
+        held.push(cwd);
+        Some(held)
+    }
+
+    /// Retires an unloaded session's writer entry and awaits its draining task so its channel,
+    /// file list, mark subscription and `last_assistant` buffer leave memory once queued writes
+    /// finish. Unlike [`Self::purge`], the session is not marked purged, so a later reload opens
+    /// a fresh writer serialized after any still-draining writer.
+    pub async fn retire(&self, thread: &str) {
+        let (stopped, mut wait) = {
+            let mut writers = lock(&self.writers);
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
+            *writers = kept;
+            let mut draining = lock(&self.draining);
+            for entry in &gone {
+                Self::track_draining_locked(&mut draining, entry);
+            }
+            let wait: Vec<watch::Receiver<bool>> = draining.get(thread).map(|entries| entries.iter().map(|d| d.done.clone()).collect()).unwrap_or_default();
+            (gone, wait)
+        };
+        drop(stopped);
+        for done in &mut wait {
+            let _ = done.wait_for(|finished| *finished).await;
+        }
+    }
+
+    #[cfg(test)]
+    fn writers_held(&self) -> usize {
+        lock(&self.writers).len()
+    }
+
+    #[cfg(test)]
+    fn draining_held(&self) -> usize {
+        lock(&self.draining).len()
+    }
+
+    /// `purgeSessionTranscripts`' writer half: `thread` is deleted, so its writers write nothing
+    /// more (their queued lines are discarded, a later append is refused) and no writer is made
+    /// for it again. Resolves once a write already running has ended; returns the paths the
+    /// writers used, for the caller to remove.
+    pub async fn purge(&self, thread: &str) -> Vec<PathBuf> {
+        {
+            let mut purged = lock(&self.shared.purged);
+            purged.retain(|id| id != thread);
+            purged.push(thread.to_owned());
+            if purged.len() > MAX_WRITERS {
+                purged.remove(0);
+            }
+        }
+        let (stopped, draining_entries) = {
+            let mut writers = lock(&self.writers);
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
+            *writers = kept;
+            let draining = lock(&self.draining);
+            let draining_entries: Vec<(Vec<PathBuf>, mpsc::WeakUnboundedSender<Op>, watch::Receiver<bool>)> =
+                draining.get(thread).map(|entries| entries.iter().map(|d| (d.files.clone(), d.tx.clone(), d.done.clone())).collect()).unwrap_or_default();
+            (gone, draining_entries)
+        };
+        for entry in &stopped {
+            let (done, rx) = oneshot::channel();
+            if entry.tx.send(Op::Flushed(done)).is_ok() {
+                let _ = rx.await;
+            }
+        }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for entry in stopped {
+            add_new(&mut paths, entry.files);
+        }
+        for (files, weak_tx, mut done) in draining_entries {
+            if let Some(tx) = weak_tx.upgrade() {
+                let (flushed_tx, flushed_rx) = oneshot::channel();
+                if tx.send(Op::Flushed(flushed_tx)).is_ok() {
+                    tokio::select! {
+                        _ = flushed_rx => {}
+                        _ = done.wait_for(|finished| *finished) => {}
+                    }
+                } else {
+                    let _ = done.wait_for(|finished| *finished).await;
+                }
+            } else {
+                let _ = done.wait_for(|finished| *finished).await;
+            }
+            add_new(&mut paths, files);
+        }
+        paths
+    }
+
+    /// `ensureSessionTranscriptWriter` at a turn's preparation: the writer of the session `header`
+    /// describes in its current cwd (a new one when the cwd moved), seeded once from `prior`, the
+    /// conversation before the turn. `None` for a session whose memory is off: its conversation
+    /// never reaches memory (Node runs it in a pristine home that is removed afterwards).
+    pub fn turn(&self, thread: &str, header: &Header, prior: &[Value]) -> Option<TurnTranscript> {
+        if super::session_options::memory_off(header) || thread.is_empty() || self.shared.is_purged(thread) {
+            return None;
+        }
+        let cwd = header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?;
+        let cwd = super::user_cwd::node_resolve(cwd);
+        let key = format!("{thread}\u{0}{cwd}");
+        let (tx, queued, dropped_old) = {
+            let mut writers = lock(&self.writers);
+            let found = writers.iter().position(|entry| entry.session == thread && entry.made_for == key && !entry.tx.is_closed());
+            match found {
+                Some(at) => (writers[at].tx.clone(), writers[at].queued.clone(), Vec::new()),
+                None => {
+                    let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
+                    *writers = kept;
+                    let mut draining = lock(&self.draining);
+                    for entry in &old {
+                        Self::track_draining_locked(&mut draining, entry);
+                    }
+                    let prev: Vec<watch::Receiver<bool>> =
+                        draining.get(thread).map(|entries| entries.iter().map(|d| d.done.clone()).collect()).unwrap_or_default();
+                    let entry = self.start_writer(thread, header, cwd, key, prev);
+                    let (tx, queued) = (entry.tx.clone(), entry.queued.clone());
+                    writers.push(entry);
+                    let mut dropped = old;
+                    if writers.len() > MAX_WRITERS {
+                        let evicted = writers.remove(0);
+                        Self::track_draining_locked(&mut draining, &evicted);
+                        dropped.push(evicted);
+                    }
+                    (tx, queued, dropped)
+                }
+            }
+        };
+        drop(dropped_old);
+        let mut last = lock(&queued);
+        let history = Arc::new(self.history(prior, last.upgrade()));
+        *last = Arc::downgrade(&history);
+        let _ = tx.send(Op::Ensure(history));
+        drop(last);
+        Some(TurnTranscript(tx))
+    }
+
+    /// A new writer of `thread`'s transcript in `cwd` (made for `key`), started behind the draining writers `prev`, with its
+    /// mark subscription: it holds every transcript the session's record names, its own included.
+    fn start_writer(&self, thread: &str, header: &Header, cwd: String, key: String, prev: Vec<watch::Receiver<bool>>) -> WriterEntry {
+        let path = self.transcript_path(thread, &cwd);
+        let mut files: Vec<PathBuf> = recorded_cwds(header).iter().map(|recorded| self.transcript_path(thread, recorded)).collect();
+        add_new(&mut files, [path.clone()]);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let writer = Writer {
+            path,
+            files: files.clone(),
+            session: thread.to_owned(),
+            cwd,
+            memory_eligible: !super::thread_switches::agent_owner(header) && !super::session_options::memory_ingest_off(header),
+            clock: self.clock.clone(),
+            sensitive: self.shared.sensitive.clone(),
+            shared: self.shared.clone(),
+            size_checked: false,
+            last_known: 0,
+            since_check: 0,
+            last_assistant: String::new(),
+        };
+        let (tx, done) = writer.spawn(self.lane, id, self.draining.clone(), prev);
+        let marked = tx.clone();
+        let marks = self.shared.sensitive.on_marked(thread, move |_| {
+            let _ = marked.send(Op::Redact(None));
+        });
+        WriterEntry { id, session: thread.to_owned(), made_for: key, files, tx, done, _marks: marks, queued: Arc::default() }
     }
 }
 
@@ -752,316 +1055,5 @@ mod tests {
         );
         assert_eq!(r.files.history_rows_queued(), 0, "the applied backfills hold nothing");
         drop((first, second));
-    }
-}
-/// The transcripts of the process's sessions.
-pub struct TranscriptFiles {
-    lane: DurabilityIo,
-    clock: Arc<dyn Clock>,
-    shared: Arc<Shared>,
-    next_id: AtomicU64,
-    /// Each session's writer, the session+cwd it was made for and its mark subscription, oldest first.
-    writers: Mutex<Vec<WriterEntry>>,
-    /// Retired or superseded writers still draining queued ops; each task removes its own entry on exit.
-    draining: Arc<Mutex<HashMap<String, Vec<Draining>>>>,
-    /// The conversation rows the queued backfills hold.
-    #[cfg(test)]
-    history_held: Arc<std::sync::atomic::AtomicUsize>,
-}
-struct WriterEntry {
-    id: u64,
-    session: String,
-    made_for: String,
-    files: Vec<PathBuf>,
-    tx: mpsc::UnboundedSender<Op>,
-    done: watch::Receiver<bool>,
-    _marks: mixdog_services::memory::sensitive::Subscription,
-    /// The conversation of the last backfill queued, while the writer has not applied it yet.
-    queued: Arc<Mutex<std::sync::Weak<History>>>,
-}
-impl TranscriptFiles {
-    /// The transcripts under `mixdog_home`'s `projects`.
-    pub fn new(mixdog_home: &Path, lane: DurabilityIo, clock: Arc<dyn Clock>, sensitive: Arc<SensitiveStore>) -> Arc<Self> {
-        let shared = Arc::new(Shared { projects: mixdog_home.join("projects"), lane, sensitive, ingest: std::sync::OnceLock::new(), purged: Mutex::default() });
-        Arc::new(Self {
-            lane,
-            clock,
-            shared,
-            next_id: AtomicU64::new(1),
-            writers: Mutex::default(),
-            draining: Arc::default(),
-            #[cfg(test)]
-            history_held: Arc::default(),
-        })
-    }
-
-    fn rows(&self, rows: Vec<Value>) -> Rows {
-        #[cfg(test)]
-        self.history_held.fetch_add(rows.len(), Ordering::SeqCst);
-        Rows {
-            rows,
-            #[cfg(test)]
-            held: self.history_held.clone(),
-        }
-    }
-
-    /// `prior` as a backfill's conversation, sharing the stretches it begins with when `queued`, a backfill still queued, holds them.
-    fn history(&self, prior: &[Value], queued: Option<Arc<History>>) -> History {
-        let shared = queued.filter(|queued| queued.len <= prior.len() && queued.rows().eq(&prior[..queued.len]));
-        let (mut stretches, from) = shared.map_or((Vec::new(), 0), |shared| (shared.stretches.clone(), shared.len));
-        if prior.len() > from {
-            stretches.push(Arc::new(self.rows(prior[from..].to_vec())));
-        }
-        History { stretches, len: prior.len() }
-    }
-
-    #[cfg(test)]
-    fn history_rows_queued(&self) -> usize {
-        self.history_held.load(Ordering::SeqCst)
-    }
-
-    fn track_draining_locked(draining: &mut HashMap<String, Vec<Draining>>, entry: &WriterEntry) {
-        if !*entry.done.borrow() {
-            draining.entry(entry.session.clone()).or_default().push(Draining {
-                id: entry.id,
-                files: entry.files.clone(),
-                tx: entry.tx.downgrade(),
-                done: entry.done.clone(),
-            });
-        }
-    }
-
-    /// The memory watcher's ingest, through which a redaction rewrites a transcript.
-    pub fn attach_ingest(&self, ingest: Arc<dyn super::purge::IngestOffsets>) {
-        let _ = self.shared.ingest.set(ingest);
-    }
-
-    /// Every transcript of `thread` rewritten with the session's sensitive values replaced by the
-    /// marker later lines get, each line kept in place. Ordered after every line already queued
-    /// for the session's writer; a line queued later is redacted as it is written, so no append
-    /// brings a marked value back. With the memory service attached the rewrite holds the file's
-    /// ingest gate and moves the watcher's read position to the same line of the new file.
-    /// Resolves once the files are rewritten. A marked value calls this by itself; a caller that
-    /// must not acknowledge the mark before the files are clean awaits it.
-    pub async fn redact_session(&self, thread: &str, cwds: &[String]) {
-        let live = lock(&self.writers).iter().find(|entry| entry.session == thread && !entry.tx.is_closed()).map(|entry| entry.tx.clone());
-        if let Some(tx) = live {
-            let (done, rx) = oneshot::channel();
-            if tx.send(Op::Redact(Some(done))).is_ok() && rx.await.is_ok() {
-                return;
-            }
-        }
-        let (mut wait, draining_files) = {
-            let draining = lock(&self.draining);
-            match draining.get(thread) {
-                Some(entries) => {
-                    let wait: Vec<watch::Receiver<bool>> = entries.iter().map(|d| d.done.clone()).collect();
-                    let files: Vec<PathBuf> = entries.iter().flat_map(|d| d.files.iter().cloned()).collect();
-                    (wait, files)
-                }
-                None => (Vec::new(), Vec::new()),
-            }
-        };
-        for done in &mut wait {
-            let _ = done.wait_for(|finished| *finished).await;
-        }
-        let mut files: Vec<PathBuf> =
-            cwds.iter().filter(|cwd| !cwd.is_empty()).map(|cwd| self.transcript_path(thread, &super::user_cwd::node_resolve(cwd))).collect();
-        for path in draining_files {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-        self.shared.redact_files(thread, &files).await;
-    }
-
-    fn transcript_path(&self, thread: &str, cwd: &str) -> PathBuf {
-        self.shared.projects.join(super::purge::project_slug(cwd)).join(format!("{thread}.jsonl"))
-    }
-
-    /// The `transcriptCwds` the session's record must hold before its writer opens: `None` when it names the cwd
-    /// already, or the session writes no transcript.
-    pub fn cwds_to_record(&self, header: &Header) -> Option<Vec<String>> {
-        if super::session_options::memory_off(header) {
-            return None;
-        }
-        let cwd = super::user_cwd::node_resolve(header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?);
-        let mut held = recorded_cwds(header);
-        if held.contains(&cwd) {
-            return None;
-        }
-        held.push(cwd);
-        Some(held)
-    }
-
-    /// Retires an unloaded session's writer entry and awaits its draining task so its channel,
-    /// file list, mark subscription and `last_assistant` buffer leave memory once queued writes
-    /// finish. Unlike [`Self::purge`], the session is not marked purged, so a later reload opens
-    /// a fresh writer serialized after any still-draining writer.
-    pub async fn retire(&self, thread: &str) {
-        let (stopped, mut wait) = {
-            let mut writers = lock(&self.writers);
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
-            *writers = kept;
-            let mut draining = lock(&self.draining);
-            for entry in &gone {
-                Self::track_draining_locked(&mut draining, entry);
-            }
-            let wait: Vec<watch::Receiver<bool>> = draining.get(thread).map(|entries| entries.iter().map(|d| d.done.clone()).collect()).unwrap_or_default();
-            (gone, wait)
-        };
-        drop(stopped);
-        for done in &mut wait {
-            let _ = done.wait_for(|finished| *finished).await;
-        }
-    }
-
-    #[cfg(test)]
-    fn writers_held(&self) -> usize {
-        lock(&self.writers).len()
-    }
-
-    #[cfg(test)]
-    fn draining_held(&self) -> usize {
-        lock(&self.draining).len()
-    }
-
-    /// `purgeSessionTranscripts`' writer half: `thread` is deleted, so its writers write nothing
-    /// more (their queued lines are discarded, a later append is refused) and no writer is made
-    /// for it again. Resolves once a write already running has ended; returns the paths the
-    /// writers used, for the caller to remove.
-    pub async fn purge(&self, thread: &str) -> Vec<PathBuf> {
-        {
-            let mut purged = lock(&self.shared.purged);
-            purged.retain(|id| id != thread);
-            purged.push(thread.to_owned());
-            if purged.len() > MAX_WRITERS {
-                purged.remove(0);
-            }
-        }
-        let (stopped, draining_entries) = {
-            let mut writers = lock(&self.writers);
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
-            *writers = kept;
-            let draining = lock(&self.draining);
-            let draining_entries: Vec<(Vec<PathBuf>, mpsc::WeakUnboundedSender<Op>, watch::Receiver<bool>)> =
-                draining.get(thread).map(|entries| entries.iter().map(|d| (d.files.clone(), d.tx.clone(), d.done.clone())).collect()).unwrap_or_default();
-            (gone, draining_entries)
-        };
-        for entry in &stopped {
-            let (done, rx) = oneshot::channel();
-            if entry.tx.send(Op::Flushed(done)).is_ok() {
-                let _ = rx.await;
-            }
-        }
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for entry in stopped {
-            for path in entry.files {
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-        }
-        for (files, weak_tx, mut done) in draining_entries {
-            if let Some(tx) = weak_tx.upgrade() {
-                let (flushed_tx, flushed_rx) = oneshot::channel();
-                if tx.send(Op::Flushed(flushed_tx)).is_ok() {
-                    tokio::select! {
-                        _ = flushed_rx => {}
-                        _ = done.wait_for(|finished| *finished) => {}
-                    }
-                } else {
-                    let _ = done.wait_for(|finished| *finished).await;
-                }
-            } else {
-                let _ = done.wait_for(|finished| *finished).await;
-            }
-            for path in files {
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-        }
-        paths
-    }
-
-    /// `ensureSessionTranscriptWriter` at a turn's preparation: the writer of the session `header`
-    /// describes in its current cwd (a new one when the cwd moved), seeded once from `prior`, the
-    /// conversation before the turn. `None` for a session whose memory is off: its conversation
-    /// never reaches memory (Node runs it in a pristine home that is removed afterwards).
-    pub fn turn(&self, thread: &str, header: &Header, prior: &[Value]) -> Option<TurnTranscript> {
-        if super::session_options::memory_off(header) || thread.is_empty() || self.shared.is_purged(thread) {
-            return None;
-        }
-        let cwd = header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?;
-        let cwd = super::user_cwd::node_resolve(cwd);
-        let key = format!("{thread}\u{0}{cwd}");
-        let (tx, queued, dropped_old) = {
-            let mut writers = lock(&self.writers);
-            let found = writers.iter().position(|entry| entry.session == thread && entry.made_for == key && !entry.tx.is_closed());
-            match found {
-                Some(at) => (writers[at].tx.clone(), writers[at].queued.clone(), Vec::new()),
-                None => {
-                    let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *writers).into_iter().partition(|entry| entry.session == thread);
-                    *writers = kept;
-                    let mut draining = lock(&self.draining);
-                    for entry in &old {
-                        Self::track_draining_locked(&mut draining, entry);
-                    }
-                    let prev: Vec<watch::Receiver<bool>> =
-                        draining.get(thread).map(|entries| entries.iter().map(|d| d.done.clone()).collect()).unwrap_or_default();
-                    let path = self.transcript_path(thread, &cwd);
-                    let mut files: Vec<PathBuf> = recorded_cwds(header).iter().map(|recorded| self.transcript_path(thread, recorded)).collect();
-                    if !files.contains(&path) {
-                        files.push(path.clone());
-                    }
-                    let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                    let writer = Writer {
-                        path: path.clone(),
-                        files: files.clone(),
-                        session: thread.to_owned(),
-                        cwd,
-                        memory_eligible: !super::thread_switches::agent_owner(header) && !super::session_options::memory_ingest_off(header),
-                        clock: self.clock.clone(),
-                        sensitive: self.shared.sensitive.clone(),
-                        shared: self.shared.clone(),
-                        size_checked: false,
-                        last_known: 0,
-                        since_check: 0,
-                        last_assistant: String::new(),
-                    };
-                    let (tx, done) = writer.spawn(self.lane, id, self.draining.clone(), prev);
-                    let marked = tx.clone();
-                    let marks = self.shared.sensitive.on_marked(thread, move |_| {
-                        let _ = marked.send(Op::Redact(None));
-                    });
-                    let queued: Arc<Mutex<std::sync::Weak<History>>> = Arc::default();
-                    writers.push(WriterEntry {
-                        id,
-                        session: thread.to_owned(),
-                        made_for: key,
-                        files,
-                        tx: tx.clone(),
-                        done,
-                        _marks: marks,
-                        queued: queued.clone(),
-                    });
-                    let mut dropped = old;
-                    if writers.len() > MAX_WRITERS {
-                        let evicted = writers.remove(0);
-                        Self::track_draining_locked(&mut draining, &evicted);
-                        dropped.push(evicted);
-                    }
-                    (tx, queued, dropped)
-                }
-            }
-        };
-        drop(dropped_old);
-        let mut last = lock(&queued);
-        let history = Arc::new(self.history(prior, last.upgrade()));
-        *last = Arc::downgrade(&history);
-        let _ = tx.send(Op::Ensure(history));
-        drop(last);
-        Some(TurnTranscript(tx))
     }
 }

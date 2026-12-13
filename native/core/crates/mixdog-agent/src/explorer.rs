@@ -475,33 +475,20 @@ fn expand_suffix_paths(text: &str, tool_paths: &BTreeSet<String>) -> String {
 }
 
 fn answer_of(outcome: Result<RunOutput, RunFailure>, late: bool, streamed: &str, usage: ExploreUsage, cwd: &AbsPath) -> Result<ExploreAnswer, ExploreFailure> {
-    match outcome {
+    let (text, transcript) = match outcome {
         Ok(output) => {
-            let mut text = mixdog_js::js_trim(&output.response.content).to_owned();
-            if text.is_empty() {
-                text = salvage(&output.transcript, streamed);
-            }
-            if text.is_empty() && late {
-                return Err(ExploreFailure::TimedOut);
-            }
-            if !text.is_empty() {
-                let tool_paths = collect_tool_paths(&output.transcript, cwd);
-                text = expand_suffix_paths(&text, &tool_paths);
-            }
-            Ok(ExploreAnswer { text, late, usage })
+            let content = mixdog_js::js_trim(&output.response.content);
+            let text = if content.is_empty() { salvage(&output.transcript, streamed) } else { content.to_owned() };
+            (text, output.transcript)
         }
-        Err(failure) if late => {
-            let partial = salvage(&failure.transcript, streamed);
-            if partial.is_empty() {
-                Err(ExploreFailure::TimedOut)
-            } else {
-                let tool_paths = collect_tool_paths(&failure.transcript, cwd);
-                let text = expand_suffix_paths(&partial, &tool_paths);
-                Ok(ExploreAnswer { text, late: true, usage })
-            }
-        }
-        Err(failure) => Err(ExploreFailure::Message(failure.error.to_string())),
+        Err(failure) if late => (salvage(&failure.transcript, streamed), failure.transcript),
+        Err(failure) => return Err(ExploreFailure::Message(failure.error.to_string())),
+    };
+    if text.is_empty() {
+        return if late { Err(ExploreFailure::TimedOut) } else { Ok(ExploreAnswer { text, late, usage }) };
     }
+    let text = expand_suffix_paths(&text, &collect_tool_paths(&transcript, cwd));
+    Ok(ExploreAnswer { text, late, usage })
 }
 
 #[cfg(test)]

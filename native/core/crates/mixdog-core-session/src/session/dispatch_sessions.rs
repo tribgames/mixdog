@@ -164,25 +164,7 @@ impl DispatchThreads {
                 }
                 if let Some(handle) = handle {
                     let drain_guard = cancel.track_tool_call(format!("agent-dispatch:{id}"), format!("agent:{id}"));
-                    drop(mixdog_rt::spawn("dispatch-child-drain", mixdog_rt::TaskClass::Work, async move {
-                        loop {
-                            let stepped = handle.cell.stepped.notified();
-                            tokio::pin!(stepped);
-                            stepped.as_mut().enable();
-                            let closed = handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst);
-                            let run_gone = handle.cell.run.load().is_none();
-                            let idle = !handle.cell.turn_held.load(std::sync::atomic::Ordering::SeqCst);
-                            if (run_gone && idle) || (closed && run_gone) {
-                                break;
-                            }
-                            stepped.await;
-                        }
-                        for (_, tools) in handle.cell.all_in_flight_tools() {
-                            tools.settled().await;
-                        }
-                        drop(parent_guard);
-                        drop(drain_guard);
-                    }));
+                    release_after_drain(handle, (parent_guard, drain_guard));
                 }
                 Err(closed(if in_call { "aborted during call" } else { "aborted before call" }))
             }
@@ -219,4 +201,27 @@ impl DispatchThreads {
     pub async fn close(&self, id: &str, reason: &str) {
         self.close.close(id, reason).await;
     }
+}
+
+/// Once an aborted child's turn has left (its run is gone and its turn released, or the thread closed), waits for every tool
+/// call the child still tracks to settle, then lets go of `held`.
+fn release_after_drain(handle: Arc<super::SessionHandle>, held: impl Send + 'static) {
+    drop(mixdog_rt::spawn("dispatch-child-drain", mixdog_rt::TaskClass::Work, async move {
+        loop {
+            let stepped = handle.cell.stepped.notified();
+            tokio::pin!(stepped);
+            stepped.as_mut().enable();
+            let closed = handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst);
+            let run_gone = handle.cell.run.load().is_none();
+            let idle = !handle.cell.turn_held.load(std::sync::atomic::Ordering::SeqCst);
+            if run_gone && (idle || closed) {
+                break;
+            }
+            stepped.await;
+        }
+        for (_, tools) in handle.cell.all_in_flight_tools() {
+            tools.settled().await;
+        }
+        drop(held);
+    }));
 }

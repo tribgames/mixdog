@@ -159,12 +159,16 @@ async fn caller_cancel_ends_the_call() {
     let dir = tempfile::tempdir().unwrap();
     let server = ready(json!({"timeoutMs": 0}), dir.path()).await;
     let cancel = CancellationToken::new();
-    let trigger = cancel.clone();
-    tokio::spawn(async move {
-        mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-        trigger.cancel();
-    });
-    let result = server.call_tool("t", "hang", json!({}), &cancel, None).await;
+    let hung = {
+        let server = Arc::clone(&server);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { server.call_tool("t", "hang", json!({}), &cancel, None).await })
+    };
+    while server.gate().active() < 1 {
+        tokio::task::yield_now().await;
+    }
+    cancel.cancel();
+    let result = hung.await.unwrap();
     assert!(matches!(result, Err(CallError::Rpc(RpcError::Cancelled))), "{result:?}");
     server.close().await;
 }
@@ -473,7 +477,10 @@ async fn list_changed_from_a_server_that_did_not_advertise_it_is_ignored() {
         call(&server, "grow", json!({})).await.unwrap();
         // The announcement follows the answer on the same stream: the answer of a later call arrives after it.
         assert_eq!(call(&server, "echo", json!({"text": "after"})).await.unwrap(), "after");
-        mixdog_rt::time::sleep(Duration::from_millis(500)).await;
+        // A follower waiting on the announcement takes it as it arrives; with none, it is kept for the next waiter.
+        let client = client_of(&server);
+        let kept = std::pin::pin!(client.tools_changed());
+        assert!(futures::poll!(kept).is_ready(), "{advertised}: the announcement was taken by a follower");
         assert_eq!(server.catalog().unwrap().digest, before, "{advertised}: the listing is not refreshed");
         server.close().await;
     }

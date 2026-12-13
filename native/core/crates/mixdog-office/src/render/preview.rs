@@ -109,16 +109,6 @@ pub fn default_render_output_in(data_dir: &Path, session_id: &str, source: &str)
     folder.join(name).to_string_lossy().into_owned()
 }
 
-/// `defaultRenderOutput(source)`: `<name>.mixdog-preview.pdf` beside the source.
-pub fn default_render_output(source: &str) -> String {
-    let path = Path::new(source);
-    let name = format!("{}.mixdog-preview.pdf", path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
-    match path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        Some(parent) => parent.join(name).to_string_lossy().into_owned(),
-        None => name,
-    }
-}
-
 /// How `renderOfficePreview` is asked.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PreviewOptions {

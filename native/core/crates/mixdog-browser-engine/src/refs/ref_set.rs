@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
 use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotPayload;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
 
 /// What a secret field that holds a value is remembered as (a filling is still a change to report; the secret is not kept).
 const REDACTED_VALUE: &str = "[REDACTED]";
@@ -107,6 +108,12 @@ impl RefSet {
             }
         }
         set
+    }
+
+    pub(crate) fn from_snapshot(result: &HostBrowserSnapshotResult) -> Self {
+        Self::from_payload(&result.snapshot_id, &result.payload)
+            .with_document(&result.document_id, result.revision)
+            .with_observation(result.observation.as_deref())
     }
 
     /// The document and revision the host reported with the snapshot.

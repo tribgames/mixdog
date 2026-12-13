@@ -17,14 +17,16 @@ pub use mixdog_agent::recovery::{strip_provider_replay, strip_provider_replay_me
 use mixdog_agent::text_only::TextOnlyInput;
 use mixdog_ai::registry::providers::OAUTH_PROVIDER_NAMES;
 use mixdog_ai::retry::classify::kind_from_code;
-use mixdog_core_api::domain::provider::{ErrorKind, ProviderAdapter, ProviderError, Usage, UsdTicks};
+use mixdog_core_api::domain::provider::{ErrorKind, H2FrameSender, ProviderAdapter, ProviderError, TransportFault, Usage, UsdTicks};
 use mixdog_js::JsRegex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
+use super::hop_host::{API_KEY_PROVIDERS, provider_entry};
 use super::route_chain::BotRoutes;
 use super::route_chain::live_route_fallbacks;
-use super::route_chain::next_route_fallback_index;
+use super::route_chain::live_route_fallbacks_info;
+use super::route_chain::next_route_fallback_index_from_start;
 use super::route_chain::route_fallback_hopped;
 use super::route_chain::route_leaf;
 use super::route_chain::same_route_model;
@@ -39,6 +41,42 @@ pub enum RouteVerdict {
     /// A context overflow: hop only to a model with a larger window.
     Context,
     Stay,
+}
+
+/// Structured HTTP/2 GOAWAY or RST_STREAM facts for a `routeFallbackFailures` entry.
+/// Peer debug bytes are never persisted (`sanitized_local_reason` keeps only local `h2` reasons).
+fn h2_transport_fault_json(error: &ProviderError) -> Option<Value> {
+    let (kind, code) = match error.transport.as_ref()? {
+        TransportFault::H2GoAway { code } => ("h2GoAway", *code),
+        TransportFault::H2RstStream { code } => ("h2RstStream", *code),
+        _ => return None,
+    };
+    let detail = error.h2_end.as_deref();
+    let mut map = serde_json::Map::new();
+    map.insert("kind".into(), json!(kind));
+    map.insert("code".into(), json!(code));
+    if let Some(sender) = detail.and_then(|d| d.sender) {
+        map.insert(
+            "sender".into(),
+            json!(match sender {
+                H2FrameSender::Peer => "peer",
+                H2FrameSender::Local => "local",
+            }),
+        );
+    }
+    if let Some(reason) = detail.and_then(|d| d.sanitized_local_reason()) {
+        map.insert("localReason".into(), json!(reason));
+    }
+    if let Some(connection_id) = detail.and_then(|d| d.connection_id).or_else(|| error.connection.map(|c| c.id)) {
+        map.insert("connectionId".into(), json!(connection_id));
+    }
+    if let Some(open_streams) = detail.and_then(|d| d.open_streams) {
+        map.insert("openStreams".into(), json!(open_streams));
+    }
+    if let Some(headers_received) = detail.and_then(|d| d.headers_received) {
+        map.insert("headersReceived".into(), json!(headers_received));
+    }
+    Some(Value::Object(map))
 }
 
 // "The model must be the subject of the refusal" (`MODEL_UNAVAILABLE_RE` of
@@ -59,7 +97,7 @@ static MODEL_UNAVAILABLE: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(&pattern, "im")
 });
 
-/// `namesUnavailableModel` over the text of a failure.
+/// Whether the text of a failure says the requested model is unknown, retired or not offered to this account.
 pub fn names_unavailable_model(text: &str) -> bool {
     MODEL_UNAVAILABLE.is_match(text)
 }
@@ -240,19 +278,14 @@ fn provider_uses_auth(config: &Obj, provider: &str) -> bool {
     if OAUTH_PROVIDER_NAMES.contains(&lower.as_str()) || lower == "opencode-go" {
         return true;
     }
-    if matches!(lower.as_str(), "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" | "vertex-ai") {
+    if API_KEY_PROVIDERS.contains(&lower.as_str()) || lower == "vertex-ai" {
         return true;
     }
     if lower.starts_with("custom-") {
-        return config
-            .get("providers")
-            .and_then(Value::as_object)
-            .and_then(|providers| providers.get(provider).or_else(|| providers.get(&lower)))
-            .and_then(Value::as_object)
-            .is_some_and(|entry| {
-                entry.get("type").and_then(Value::as_str) == Some("custom")
-                    && !entry.get("auth").and_then(Value::as_str).is_some_and(|auth| auth.eq_ignore_ascii_case("none"))
-            });
+        return provider_entry(config, provider, &lower).is_some_and(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("custom")
+                && !entry.get("auth").and_then(Value::as_str).is_some_and(|auth| auth.eq_ignore_ascii_case("none"))
+        });
     }
     false
 }
@@ -266,12 +299,7 @@ pub fn is_known_auth_provider(config: &Obj, provider: &str) -> bool {
     }
     let lower = provider.trim().to_ascii_lowercase();
     if lower.starts_with("custom-") {
-        return config
-            .get("providers")
-            .and_then(Value::as_object)
-            .and_then(|providers| providers.get(provider).or_else(|| providers.get(&lower)))
-            .and_then(Value::as_object)
-            .is_some_and(|entry| entry.get("enabled").and_then(Value::as_bool) != Some(false));
+        return provider_entry(config, provider, &lower).is_some_and(|entry| entry.get("enabled").and_then(Value::as_bool) != Some(false));
     }
     true
 }
@@ -346,13 +374,7 @@ pub fn unavailable_provider_message(config: &Obj, provider: &str, cause: Option<
         }
         return format!("{display} is not configured or unavailable in Settings.");
     }
-    if let Some(cause) = filtered_cause {
-        return mixdog_ai::service::error_text::provider_unavailable_text(provider, Some(cause), switched_off);
-    }
-    if switched_off {
-        return mixdog_ai::service::error_text::provider_unavailable_text(provider, None, true);
-    }
-    mixdog_ai::service::error_text::provider_unavailable_text(provider, None, false)
+    mixdog_ai::service::error_text::provider_unavailable_text(provider, filtered_cause, switched_off)
 }
 
 /// Unified single-pass pre-flight decision for a turn.
@@ -677,13 +699,12 @@ enum PreflightPick {
     Cancelled,
 }
 
-/// The route a reconsideration moves to, chosen and not yet written: `order[index]`, from `order[current]`; `diverted_on`
+/// The route a reconsideration moves to, chosen and not yet written: `order[index]`; `diverted_on`
 /// when the session's own route is known exhausted.
 struct Reconsidered {
     session: Value,
     chain: Vec<Value>,
     order: Vec<Value>,
-    current: usize,
     index: usize,
     runner: Runner,
     diverted_on: bool,
@@ -775,7 +796,7 @@ impl RouteHop {
     }
 
     async fn auth_credentials_changed(&self, failure: &Value, provider: &str) -> bool {
-        if self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|failed| same_route_model(Some(failed), Some(failure))) {
+        if locked(&self.failed_here).iter().any(|failed| same_route_model(Some(failed), Some(failure))) {
             return false;
         }
         let Some(recorded) = failure.get("credentialFingerprint").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
@@ -820,7 +841,7 @@ impl RouteHop {
         }
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(false) };
         let config = self.host.config();
-        let Ok((chain, _)) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await? else {
+        let Ok((chain, _, primary_changed)) = self.run_cancellable(live_route_fallbacks_info(&session, &config, self.host.bots())).await? else {
             return if self.is_cancelled() { Err(()) } else { Ok(false) };
         };
         if chain.is_empty() {
@@ -828,13 +849,13 @@ impl RouteHop {
         }
         let mut passed = session.clone();
         let mut failures = self.standing_failures_cancellable(&session).await?;
-        failures.extend(self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned());
+        failures.extend(locked(&self.failed_here).iter().cloned());
         passed["routeFallbackFailures"] = Value::Array(failures);
         loop {
             if self.is_cancelled() {
                 return Err(());
             }
-            let index = next_route_fallback_index(&passed, &chain);
+            let index = next_route_fallback_index_from_start(&passed, &chain, primary_changed);
             let Some(next) = chain.get(index) else {
                 return if self.is_cancelled() { Err(()) } else { Ok(false) };
             };
@@ -842,20 +863,23 @@ impl RouteHop {
             let model = text(next.get("model"));
             let usable = match self.run_cancellable(self.runner(&provider)).await? {
                 Ok(Some(Runner::Loop(_))) => self.run_cancellable(self.host.route_eligibility(next)).await? != RouteEligibility::Exhausted,
-                Ok(Some(Runner::Agent)) => match self.probe_agent_ready(&provider, &model).await {
-                    Ok(Ok(())) => true,
-                    Ok(Err(_)) => false,
-                    Err(()) => return Err(()),
-                },
+                Ok(Some(Runner::Agent)) => {
+                    if self.run_cancellable(self.host.route_eligibility(next)).await? == RouteEligibility::Exhausted {
+                        false
+                    } else {
+                        match self.probe_agent_ready(&provider, &model).await {
+                            Ok(Ok(())) => true,
+                            Ok(Err(_)) => false,
+                            Err(()) => return Err(()),
+                        }
+                    }
+                }
                 Ok(None) | Err(_) => false,
             };
             if usable {
                 return Ok(true);
             }
-            match passed.get_mut("routeFallbackFailures").and_then(Value::as_array_mut) {
-                Some(entries) => entries.push(next.clone()),
-                None => passed["routeFallbackFailures"] = Value::Array(vec![next.clone()]),
-            }
+            mark_tried(&mut passed, next);
         }
     }
 
@@ -882,7 +906,7 @@ impl RouteHop {
 
     /// `routeUsageSegments(state.routeUsageHops, state.lastUsage, current)` at the end of the turn.
     pub fn usage_segments(&self, total: &Usage, current: (&str, &str)) -> Vec<UsageSegment> {
-        route_usage_segments(&self.usage_hops.lock().unwrap_or_else(std::sync::PoisonError::into_inner), total, current)
+        route_usage_segments(&locked(&self.usage_hops), total, current)
     }
 
     fn label(&self, route: &Value) -> String {
@@ -932,10 +956,12 @@ impl RouteHop {
             {
                 obj.insert("resetAt".into(), json!(u64::try_from(at.as_millis()).unwrap_or(u64::MAX)));
             }
+            if let Some(fault) = h2_transport_fault_json(error) {
+                obj.insert("transportFault".into(), fault);
+            }
         }
         entry
     }
-
     /// `routeFailure`.
     fn failure(&self, route: &Value, error: &ProviderError) -> Value {
         json!({
@@ -1064,11 +1090,14 @@ impl RouteHop {
     /// - Skips HTTP candidates whose quota is already known [`RouteEligibility::Exhausted`].
     /// - On [`RouteVerdict::Context`], skips candidates whose context window is not larger than `session`'s so a
     ///   later larger candidate can take the turn instead of stopping early.
-    async fn next_present(&self, tried: &Value, session: &Value, chain: &[Value], verdict: RouteVerdict) -> Result<Candidate, String> {
+    async fn next_present(&self, tried: &Value, session: &Value, chain: &[Value], verdict: RouteVerdict, from_start: bool) -> Result<Candidate, String> {
         let mut passed = tried.clone();
+        for failed in locked(&self.failed_here).iter() {
+            mark_tried(&mut passed, failed);
+        }
         let mut absent = Vec::new();
         loop {
-            let index = next_route_fallback_index(&passed, chain);
+            let index = next_route_fallback_index_from_start(&passed, chain, from_start);
             let Some(next) = chain.get(index) else {
                 return Ok(if absent.is_empty() { Candidate::None } else { Candidate::Absent(absent) });
             };
@@ -1101,12 +1130,14 @@ impl RouteHop {
                 Err(refusal) if provider.starts_with("acp-") => absent.push(Skipped { index, refusal: Some(refusal) }),
                 Err(error) => return Err(error),
             }
-            match passed.get_mut("routeFallbackFailures").and_then(Value::as_array_mut) {
-                Some(failures) => failures.push(next.clone()),
-                None => passed["routeFallbackFailures"] = Value::Array(vec![next.clone()]),
-            }
+            mark_tried(&mut passed, next);
         }
     }
+}
+
+/// The value behind `mutex`, also after a holder panicked: every value guarded here stays whole between statements.
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// `String(value ?? '')` for the fields of a route.
@@ -1133,6 +1164,14 @@ fn has_agent(session: &Value) -> bool {
     session.get("agent").is_some_and(|a| !matches!(a, Value::Null | Value::Bool(false)) && a.as_str() != Some(""))
 }
 
+/// Counts `route` as tried in `passed`'s `routeFallbackFailures`.
+fn mark_tried(passed: &mut Value, route: &Value) {
+    match passed.get_mut("routeFallbackFailures").and_then(Value::as_array_mut) {
+        Some(failures) => failures.push(route.clone()),
+        None => passed["routeFallbackFailures"] = Value::Array(vec![route.clone()]),
+    }
+}
+
 fn has_checkpoint(session: &Value) -> bool {
     session.get("activeTurnCheckpoint").is_some_and(Value::is_object)
 }
@@ -1153,6 +1192,19 @@ struct Skipped {
     index: usize,
     /// What the agent that serves it says of why it cannot run; `None` for a route whose provider is not available.
     refusal: Option<String>,
+}
+
+struct ConfiguredOrder {
+    routes: Vec<Value>,
+    source_primary_changed: bool,
+}
+
+fn fallback_write_index(session_primary: &Value, chain: &[Value], next: &Value, order_index: usize) -> usize {
+    if same_route_model(Some(next), Some(session_primary)) {
+        0
+    } else {
+        chain.iter().position(|entry| same_route_model(Some(entry), Some(next))).map_or(order_index, |at| at + 1)
+    }
 }
 
 fn plain(error: ProviderError) -> RouteDecision {
@@ -1190,7 +1242,7 @@ impl RouteHop {
         let config = self.host.config();
         // A bot route read that never ran is not "no chain" and not the config's route: the hop
         // fails with that, rather than switching to a model the user did not choose.
-        let (chain, _) = match live_route_fallbacks(&session, &config, self.host.bots()).await {
+        let (chain, _, primary_changed) = match live_route_fallbacks_info(&session, &config, self.host.bots()).await {
             Ok(live) => live,
             Err(error) => return RouteDecision::Fail(error.to_string()),
         };
@@ -1210,7 +1262,7 @@ impl RouteHop {
         // loop for an agent's route as it moves to a provider's. Nothing is written before it is found. With
         // none left but absent ones the chain ends as Node's did on its next route: a hop fails with that route's absence,
         // and an overflow stops before it.
-        let (index, runner) = match self.next_present(&tried, &session, &chain, verdict).await {
+        let (index, runner) = match self.next_present(&tried, &session, &chain, verdict, primary_changed).await {
             Ok(Candidate::Present(index, runner)) => (index, runner),
             Ok(Candidate::None) => return RouteDecision::Surface(Box::new(self.annotate(&tried, error, None))),
             Ok(Candidate::Absent(skipped)) if verdict == RouteVerdict::Context => {
@@ -1244,25 +1296,18 @@ impl RouteHop {
         failures.push(failed);
         let write = HopWrite { chain: chain.clone(), primary, index: index + 1, failures, checkpoint_route_changed: has_checkpoint(&session) };
         let kind = kind_name(error.kind);
-        let decided = match runner {
-            Runner::Loop(provider) => match self.seat(next, provider, write, notice.clone(), Some(payload)).await {
-                Ok(switch) => {
-                    self.book_usage(&session, last_usage.cloned());
-                    self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
-                    self.emit_route_switch(&session, next, "fallback", kind, "loop", &notice);
-                    Ok(RouteDecision::Switch(switch))
-                }
-                Err(err) => Err(self.rollback_if_diverged(&session, err).await),
-            },
-            Runner::Agent => match self.outside(next, write, notice.clone(), Some(payload)).await {
-                Ok(outside) => {
-                    self.book_usage(&session, last_usage.cloned());
-                    self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
-                    self.emit_route_switch(&session, next, "fallback", kind, "acp", &notice);
-                    Ok(RouteDecision::Outside(Box::new(outside)))
-                }
-                Err(err) => Err(self.rollback_if_diverged(&session, err).await),
-            },
+        let (landed, runner_name) = match runner {
+            Runner::Loop(provider) => (self.seat(next, provider, write, notice.clone(), Some(payload)).await.map(RouteDecision::Switch), "loop"),
+            Runner::Agent => (self.outside(next, write, notice.clone(), Some(payload)).await.map(|outside| RouteDecision::Outside(Box::new(outside))), "acp"),
+        };
+        let decided = match landed {
+            Ok(decision) => {
+                self.book_usage(&session, last_usage.cloned());
+                locked(&self.failed_here).push(session.clone());
+                self.emit_route_switch(&session, next, "fallback", kind, runner_name, &notice);
+                Ok(decision)
+            }
+            Err(err) => Err(self.rollback_if_diverged(&session, err).await),
         };
         let _ = self.refresh_has_fallbacks().await;
         decided.unwrap_or_else(RouteDecision::Fail)
@@ -1344,14 +1389,7 @@ impl RouteHop {
             match self.quota_stopped(&session, AGENT_QUOTA_REFUSAL).await {
                 Err(()) => return Ok(PreflightDecision::Cancelled),
                 Ok(Some(stopped)) => stopped,
-                Ok(None) => {
-                    return Ok(match self.reconsider_inner(None, true).await? {
-                        ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
-                        ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                        ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                        ReconsiderOutcome::None => PreflightDecision::StayOutside,
-                    });
-                }
+                Ok(None) => return self.reconsidered_or(PreflightDecision::StayOutside).await,
             }
         } else {
             let Ok(runner) = self.run_cancellable(self.runner(&provider)).await else {
@@ -1363,14 +1401,7 @@ impl RouteHop {
                     Ok(Ok(())) => match self.quota_stopped(&session, AGENT_QUOTA_REFUSAL).await {
                         Err(()) => return Ok(PreflightDecision::Cancelled),
                         Ok(Some(stopped)) => stopped,
-                        Ok(None) => {
-                            return Ok(match self.reconsider_inner(None, true).await? {
-                                ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
-                                ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                                ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                                ReconsiderOutcome::None => PreflightDecision::StayOutside,
-                            });
-                        }
+                        Ok(None) => return self.reconsidered_or(PreflightDecision::StayOutside).await,
                     },
                     Ok(Err(refusal)) => {
                         if refusal_is_auth(&refusal) {
@@ -1383,14 +1414,7 @@ impl RouteHop {
                 Some(Runner::Loop(adapter)) => match self.quota_stopped(&session, POOL_QUOTA_REFUSAL).await {
                     Err(()) => return Ok(PreflightDecision::Cancelled),
                     Ok(Some(stopped)) => stopped,
-                    Ok(None) => {
-                        return Ok(match self.reconsider_inner(None, true).await? {
-                            ReconsiderOutcome::Landed(PreflightLanding::Loop(next_adapter)) => PreflightDecision::SwitchLoop(next_adapter),
-                            ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                            ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                            ReconsiderOutcome::None => PreflightDecision::StayLoop(adapter),
-                        });
-                    }
+                    Ok(None) => return self.reconsidered_or(PreflightDecision::StayLoop(adapter)).await,
                 },
                 None => {
                     let config = self.host.config();
@@ -1410,6 +1434,16 @@ impl RouteHop {
             PreflightSelectOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
             PreflightSelectOutcome::Cancelled => PreflightDecision::Cancelled,
             PreflightSelectOutcome::None(skipped) => PreflightDecision::Failed(PreflightFailure { reason: failure_reason, provider, model, skipped }),
+        })
+    }
+
+    /// A route that can serve: the pre-flight's reconsideration may still move the session, else `stay`.
+    async fn reconsidered_or(&self, stay: PreflightDecision) -> Result<PreflightDecision, String> {
+        Ok(match self.reconsider_inner(None, true).await? {
+            ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
+            ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
+            ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
+            ReconsiderOutcome::None => stay,
         })
     }
 
@@ -1455,7 +1489,7 @@ impl RouteHop {
     async fn preflight_select_detailed(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
         let outcome = self.preflight_land(reason, cause, allow_outside).await?;
         if matches!(outcome, PreflightSelectOutcome::Landed(_)) && self.refresh_has_fallbacks_cancellable().await.is_err() {
-            *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            *locked(&self.pending) = None;
             return Ok(PreflightSelectOutcome::Cancelled);
         }
         Ok(outcome)
@@ -1473,9 +1507,10 @@ impl RouteHop {
         if chain.is_empty() {
             return Ok(PreflightPick::None(Vec::new()));
         }
-        let Ok(order) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
+        let Ok(configured) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
             return Ok(PreflightPick::Cancelled);
         };
+        let order = configured.routes;
         let Ok(standing) = self.standing_failures_cancellable(&session).await else {
             return Ok(PreflightPick::Cancelled);
         };
@@ -1560,13 +1595,15 @@ impl RouteHop {
             obj.insert("resetAt".into(), json!(at));
         }
         failures.push(failure_entry);
-        if index != 0 {
+        let session_primary = session_route_primary(&session);
+        if !same_route_model(Some(next), Some(&session_primary)) {
             failures.retain(|f| !same_route_model(Some(f), Some(next)));
         }
+        let write_index = fallback_write_index(&session_primary, &chain, next, index);
         let write = HopWrite {
             chain,
             primary: (!route_fallback_hopped(&session)).then(|| primary_snapshot(&session)),
-            index,
+            index: write_index,
             failures,
             checkpoint_route_changed: has_checkpoint(&session),
         };
@@ -1587,9 +1624,9 @@ impl RouteHop {
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
                 self.book_usage(&session, None);
-                self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
+                locked(&self.failed_here).push(session.clone());
                 let provider = switch.provider.clone();
-                *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(switch);
+                *locked(&self.pending) = Some(switch);
                 self.emit_route_switch(&session, next, "preflight", failure_kind, "loop", &notice);
                 PreflightLanding::Loop(provider)
             }
@@ -1599,7 +1636,7 @@ impl RouteHop {
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
                 self.book_usage(&session, None);
-                self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
+                locked(&self.failed_here).push(session.clone());
                 self.emit_route_switch(&session, next, "preflight", failure_kind, "acp", &notice);
                 PreflightLanding::Outside(outside)
             }
@@ -1625,7 +1662,7 @@ impl RouteHop {
     /// what the assembly built there (the request with the first request's judged effort and the cache-tail gate judged from
     /// the session's sends, the effort wiring over the stored rows, the text-only handling), so seating it leaves them so.
     pub fn assembled(&self, request: RouteSwitchRequest, effort: Option<EffortWiring>, text_only: Option<TextOnlyInput>) {
-        if let Some(switch) = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+        if let Some(switch) = locked(&self.pending).as_mut() {
             switch.request = request;
             switch.effort = effort;
             switch.text_only = text_only;
@@ -1634,11 +1671,7 @@ impl RouteHop {
 
     /// Ends the left model's share of the turn: `usage`, the running total at the switch, bounds it so each model's tokens are booked at its own rates.
     fn book_usage(&self, left: &Value, usage: Option<Usage>) {
-        self.usage_hops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(UsageHop {
-            provider: text(left.get("provider")),
-            model: text(left.get("model")),
-            usage,
-        });
+        locked(&self.usage_hops).push(UsageHop { provider: text(left.get("provider")), model: text(left.get("model")), usage });
     }
 
     /// A reconsidered switch to `next` failed with `failure`: record `next` in `failed_here` so this turn will not
@@ -1646,13 +1679,18 @@ impl RouteHop {
     /// `Err` only when the session closed or the restore itself failed.
     async fn put_back(&self, session: &Value, next: &Value, failure: String) -> Result<(), String> {
         tracing::warn!(session = %text(session.get("id")), from = %self.label(session), to = %self.label(next), "[route] switch back failed, staying on the current route: {failure}");
-        self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(next.clone());
+        locked(&self.failed_here).push(next.clone());
         let Some(live) = self.host.session() else {
             return Err(format!("{failure}; the session closed before it was put back on {}", self.label(session)));
         };
         if !session_diverged(&live, session) {
             return Ok(());
         }
+        self.write_back(session).await.map_err(|why| format!("{failure}; {why}"))
+    }
+
+    /// Writes `session`'s own route and fallback history back onto the live session; `Err` says why it is not back.
+    async fn write_back(&self, session: &Value) -> Result<(), String> {
         let current = Value::Object(route_leaf(Some(session)));
         let window = self.host.raw_context_window(&text(session.get("provider")), &text(session.get("model")), session);
         let write = HopWrite {
@@ -1664,19 +1702,28 @@ impl RouteHop {
         };
         match self.host.apply_hop(route_fields(&current, window), write).await {
             Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(format!("{failure}; the session closed before it was put back on {}", self.label(session))),
-            Err(restore) => Err(format!("{failure}; putting the session back on {} failed: {restore}", self.label(session))),
+            Ok(None) => Err(format!("the session closed before it was put back on {}", self.label(session))),
+            Err(restore) => Err(format!("putting the session back on {} failed: {restore}", self.label(session))),
         }
     }
 
     /// The session's configured order: its primary as the chain owner states it now (else the leaf the session kept from
-    /// its first hop), then `chain`.
-    async fn configured_order(&self, session: &Value, config: &Obj, chain: &[Value]) -> Vec<Value> {
+    /// its first hop), then `chain`. When a bound settings source changed its primary away from the session's original
+    /// primary, `chain` already holds the live settings priority without the obsolete original primary.
+    async fn configured_order(&self, session: &Value, config: &Obj, chain: &[Value]) -> ConfiguredOrder {
         let primary = session_route_primary(session);
-        let source = session_chain_source(session, config, self.host.bots()).await.ok().flatten().filter(|s| same_route_model(Some(s), Some(&primary)));
-        let mut order = vec![Value::Object(route_leaf(Some(source.as_ref().unwrap_or(&primary))))];
-        order.extend(chain.iter().cloned());
-        order
+        let source = session_chain_source(session, config, self.host.bots()).await.ok().flatten();
+        let on_source_primary = source.as_ref().is_some_and(|s| same_route_model(Some(s), Some(&primary)));
+        let source_primary_changed = source.is_some() && !on_source_primary;
+        let routes = if source_primary_changed {
+            chain.to_vec()
+        } else {
+            let head = if on_source_primary { source.as_ref().unwrap_or(&primary) } else { &primary };
+            let mut routes = vec![Value::Object(route_leaf(Some(head)))];
+            routes.extend(chain.iter().cloned());
+            routes
+        };
+        ConfiguredOrder { routes, source_primary_changed }
     }
 
     /// Writes the session onto `next` with `write` in one update, and the switch the run seats from what was written.
@@ -1709,19 +1756,9 @@ impl RouteHop {
         if !session_diverged(&live, session) {
             return failure;
         }
-        let current = Value::Object(route_leaf(Some(session)));
-        let window = self.host.raw_context_window(&text(session.get("provider")), &text(session.get("model")), session);
-        let write = HopWrite {
-            chain: session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default(),
-            primary: session.get("routeFallbackPrimary").filter(|p| !p.is_null()).cloned(),
-            index: session.get("routeFallbackIndex").and_then(Value::as_u64).map_or(0, |i| usize::try_from(i).unwrap_or(usize::MAX)),
-            failures: session.get("routeFallbackFailures").and_then(Value::as_array).cloned().unwrap_or_default(),
-            checkpoint_route_changed: false,
-        };
-        match self.host.apply_hop(route_fields(&current, window), write).await {
-            Ok(Some(_)) => failure,
-            Ok(None) => format!("{failure}; the session closed before it was put back on {}", self.label(session)),
-            Err(restore) => format!("{failure}; putting the session back on {} failed: {restore}", self.label(session)),
+        match self.write_back(session).await {
+            Ok(()) => failure,
+            Err(why) => format!("{failure}; {why}"),
         }
     }
 
@@ -1732,8 +1769,11 @@ impl RouteHop {
     #[allow(clippy::too_many_arguments)]
     async fn reconsider_target(
         &self,
+        session: &Value,
+        session_primary: &Value,
         order: &[Value],
-        current: usize,
+        current: Option<usize>,
+        allow_recovery: bool,
         failed_here: &[Value],
         recorded_failures: &[Value],
         standing: &[Value],
@@ -1760,69 +1800,98 @@ impl RouteHop {
                 || (eligibility == RouteEligibility::Unknown
                     && recorded_failures.iter().rev().find(|f| same_route_model(Some(f), Some(route))).is_some_and(|f| quota_reset_passed(f, now)))
         };
-        for (index, route) in order.iter().enumerate().take(current) {
-            if !usable(route) || blocked_by_standing(route) {
-                continue;
-            }
-            if only_intermediate_auth && (index == 0 || !auth_recovered(route)) {
-                continue;
-            }
-            let provider = text(route.get("provider"));
-            let model = text(route.get("model"));
-            let Ok(Some(runner)) = self.run_cancellable(self.runner(&provider)).await? else { continue };
-            match runner {
-                Runner::Loop(adapter) => {
-                    let eligibility = self.run_cancellable(self.host.route_eligibility(route)).await?;
-                    let eligible = if index == 0 {
-                        match primary_recovery {
-                            PrimaryRecovery::Blocked | PrimaryRecovery::Auth { credentials_changed: false } => false,
-                            PrimaryRecovery::Auth { credentials_changed: true } | PrimaryRecovery::WhenPresent => eligibility != RouteEligibility::Exhausted,
-                            PrimaryRecovery::QuotaOnly => eligible_again(route, eligibility),
-                        }
-                    } else if auth_recovered(route) {
-                        eligibility != RouteEligibility::Exhausted
-                    } else {
-                        eligible_again(route, eligibility)
-                    };
-                    if eligible {
-                        return Ok((Some((index, Runner::Loop(adapter))), false));
-                    }
+        // When the session's current route vanished from `order`, check exhaustion first so an exhausted
+        // route diverts (recording its quota failure) rather than being treated as a recovery.
+        let current_exhausted = if current.is_none() && !only_intermediate_auth {
+            Some(self.run_cancellable(self.host.route_eligibility(session)).await? == RouteEligibility::Exhausted)
+        } else {
+            None
+        };
+        if allow_recovery && current_exhausted != Some(true) {
+            let recovery_limit = current.unwrap_or(order.len());
+            for (index, route) in order.iter().enumerate().take(recovery_limit) {
+                if !usable(route) || blocked_by_standing(route) {
+                    continue;
                 }
-                Runner::Agent if allow_outside => {
-                    // An agent back from being unavailable or signed out is taken back only while no quota stop of its
-                    // holds, as a provider's route is.
-                    let recovered = match (index == 0, primary_recovery) {
-                        (true, PrimaryRecovery::Blocked) => false,
-                        (true, PrimaryRecovery::WhenPresent | PrimaryRecovery::Auth { .. }) => {
-                            self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted
-                        }
-                        _ if auth_recovered(route) => self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted,
-                        _ => eligible_again(route, self.run_cancellable(self.host.route_eligibility(route)).await?),
-                    };
-                    if recovered {
-                        match self.probe_agent_ready(&provider, &model).await {
-                            Ok(Ok(())) => return Ok((Some((index, Runner::Agent)), false)),
-                            Ok(Err(_)) => {}
-                            Err(()) => return Err(()),
+                if only_intermediate_auth && (same_route_model(Some(route), Some(session_primary)) || !auth_recovered(route)) {
+                    continue;
+                }
+                let provider = text(route.get("provider"));
+                let model = text(route.get("model"));
+                let Ok(Some(runner)) = self.run_cancellable(self.runner(&provider)).await? else { continue };
+                match runner {
+                    Runner::Loop(adapter) => {
+                        let eligibility = self.run_cancellable(self.host.route_eligibility(route)).await?;
+                        let eligible = if index == 0 {
+                            match primary_recovery {
+                                PrimaryRecovery::Blocked | PrimaryRecovery::Auth { credentials_changed: false } => false,
+                                PrimaryRecovery::Auth { credentials_changed: true } | PrimaryRecovery::WhenPresent => {
+                                    eligibility != RouteEligibility::Exhausted
+                                }
+                                PrimaryRecovery::QuotaOnly => eligible_again(route, eligibility),
+                            }
+                        } else if auth_recovered(route) {
+                            eligibility != RouteEligibility::Exhausted
+                        } else {
+                            eligible_again(route, eligibility)
+                        };
+                        if eligible {
+                            return Ok((Some((index, Runner::Loop(adapter))), false));
                         }
                     }
+                    Runner::Agent if allow_outside => {
+                        // An agent back from being unavailable or signed out is taken back only while no quota stop of its
+                        // holds, as a provider's route is.
+                        let recovered = match (index == 0, primary_recovery) {
+                            (true, PrimaryRecovery::Blocked) => false,
+                            (true, PrimaryRecovery::WhenPresent | PrimaryRecovery::Auth { .. }) => {
+                                self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted
+                            }
+                            _ if auth_recovered(route) => self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted,
+                            _ => eligible_again(route, self.run_cancellable(self.host.route_eligibility(route)).await?),
+                        };
+                        if recovered {
+                            match self.probe_agent_ready(&provider, &model).await {
+                                Ok(Ok(())) => return Ok((Some((index, Runner::Agent)), false)),
+                                Ok(Err(_)) => {}
+                                Err(()) => return Err(()),
+                            }
+                        }
+                    }
+                    Runner::Agent => {}
                 }
-                Runner::Agent => {}
             }
         }
         if only_intermediate_auth {
             return Ok((None, false));
         }
-        if self.run_cancellable(self.host.route_eligibility(&order[current])).await? != RouteEligibility::Exhausted {
+        let exhausted = match current_exhausted {
+            Some(exhausted) => exhausted,
+            None => self.run_cancellable(self.host.route_eligibility(session)).await? == RouteEligibility::Exhausted,
+        };
+        if !exhausted {
             return Ok((None, false));
         }
-        for (index, route) in order.iter().enumerate().skip(current + 1) {
+        let divert_start = if allow_recovery { current.map_or(0, |at| at + 1) } else { 0 };
+        for (index, route) in order.iter().enumerate().skip(divert_start) {
+            if same_route_model(Some(route), Some(session)) {
+                continue;
+            }
             if usable(route) && !blocked_by_standing(route) {
                 match self.run_cancellable(self.host.route_eligibility(route)).await? {
                     RouteEligibility::Eligible => {
                         let provider = text(route.get("provider"));
-                        if let Ok(Some(Runner::Loop(adapter))) = self.run_cancellable(self.runner(&provider)).await? {
-                            return Ok((Some((index, Runner::Loop(adapter))), true));
+                        match self.run_cancellable(self.runner(&provider)).await? {
+                            Ok(Some(Runner::Loop(adapter))) => return Ok((Some((index, Runner::Loop(adapter))), true)),
+                            Ok(Some(Runner::Agent)) if allow_outside => {
+                                let model = text(route.get("model"));
+                                match self.probe_agent_ready(&provider, &model).await {
+                                    Ok(Ok(())) => return Ok((Some((index, Runner::Agent)), true)),
+                                    Ok(Err(_)) => {}
+                                    Err(()) => return Err(()),
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     RouteEligibility::Exhausted => {}
@@ -1866,13 +1935,45 @@ impl RouteHop {
         if chain.is_empty() {
             return Ok(ReconsiderPick::None);
         }
-        let Ok(order) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
+        let Ok(configured) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
             return Ok(ReconsiderPick::Cancelled);
         };
-        let Some(current) = order.iter().position(|route| same_route_model(Some(route), Some(&session))) else {
+        let order = configured.routes;
+        if order.is_empty() {
             return Ok(ReconsiderPick::None);
-        };
-        let primary_recovery = if left_on_unavailable || left_on_expired_transient {
+        }
+        let current = order.iter().position(|route| same_route_model(Some(route), Some(&session)));
+        if !configured.source_primary_changed && current.is_none() {
+            return Ok(ReconsiderPick::None);
+        }
+        let allow_recovery = !configured.source_primary_changed || route_fallback_hopped(&session);
+        let primary_recovery = if configured.source_primary_changed {
+            let order_primary = &order[0];
+            let latest_source_failure = failures.iter().rev().find(|f| same_route_model(Some(f), Some(order_primary)));
+            match latest_source_failure.and_then(|f| f.get("kind")).and_then(Value::as_str) {
+                None | Some("quota_exhausted") => PrimaryRecovery::QuotaOnly,
+                Some(PROVIDER_UNAVAILABLE) => PrimaryRecovery::WhenPresent,
+                Some("auth") => {
+                    let credentials_changed = match latest_source_failure {
+                        Some(entry) => {
+                            let Ok(changed) = self.run_cancellable(self.auth_credentials_changed(entry, &text(order_primary.get("provider")))).await else {
+                                return Ok(ReconsiderPick::Cancelled);
+                            };
+                            changed
+                        }
+                        None => false,
+                    };
+                    PrimaryRecovery::Auth { credentials_changed }
+                }
+                Some(k)
+                    if is_transient_failure_kind(Some(k))
+                        && latest_source_failure.is_some_and(|f| transient_cooldown_expired(f, &session, self.host.now_ms())) =>
+                {
+                    PrimaryRecovery::WhenPresent
+                }
+                _ => PrimaryRecovery::Blocked,
+            }
+        } else if left_on_unavailable || left_on_expired_transient {
             PrimaryRecovery::WhenPresent
         } else if left_on_auth {
             let credentials_changed = match latest_primary_failure {
@@ -1890,7 +1991,7 @@ impl RouteHop {
         } else {
             PrimaryRecovery::Blocked
         };
-        let failed_here = self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let failed_here = locked(&self.failed_here).clone();
         let Ok(standing) = self.standing_failures_cancellable(&session).await else {
             return Ok(ReconsiderPick::Cancelled);
         };
@@ -1904,24 +2005,37 @@ impl RouteHop {
                 return Ok(ReconsiderPick::None);
             }
         }
-        let Ok((target, diverted_on)) =
-            self.reconsider_target(&order, current, &failed_here, &failures, &standing, primary_recovery, only_intermediate_auth, allow_outside).await
+        let Ok((target, diverted_on)) = self
+            .reconsider_target(
+                &session,
+                &primary,
+                &order,
+                current,
+                allow_recovery,
+                &failed_here,
+                &failures,
+                &standing,
+                primary_recovery,
+                only_intermediate_auth,
+                allow_outside,
+            )
+            .await
         else {
             return Ok(ReconsiderPick::Cancelled);
         };
         let Some((index, runner)) = target else { return Ok(ReconsiderPick::None) };
-        Ok(ReconsiderPick::Target(Reconsidered { session, chain, order, current, index, runner, diverted_on, failures }))
+        Ok(ReconsiderPick::Target(Reconsidered { session, chain, order, index, runner, diverted_on, failures }))
     }
 
     async fn reconsider_inner(&self, last_usage: Option<&Usage>, allow_outside: bool) -> Result<ReconsiderOutcome, String> {
-        let Reconsidered { session, chain, order, current, index, runner, diverted_on, failures } = match self.reconsider_pick(allow_outside).await? {
+        let Reconsidered { session, chain, order, index, runner, diverted_on, failures } = match self.reconsider_pick(allow_outside).await? {
             ReconsiderPick::Target(target) => target,
             ReconsiderPick::None => return Ok(ReconsiderOutcome::None),
             ReconsiderPick::Cancelled => return Ok(ReconsiderOutcome::Cancelled),
         };
         let next = &order[index];
         let (from, to) = self.pair_labels(&session, next);
-        let (notice, payload) = if index < current {
+        let (notice, payload) = if !diverted_on {
             (format!("{to} is available again — switched back from {from}."), route_recovered_payload(&from, &to))
         } else {
             (notice_text(&from, &to, ErrorKind::QuotaExhausted), route_switched_payload(&from, &to, hop_reason_token(ErrorKind::QuotaExhausted)))
@@ -1938,17 +2052,19 @@ impl RouteHop {
                 "error": "No applicable account has quota for this model.",
             }));
         }
-        if index != 0 {
+        let session_primary = session_route_primary(&session);
+        if !same_route_model(Some(next), Some(&session_primary)) {
             failures.retain(|f| !same_route_model(Some(f), Some(next)));
         }
+        let write_index = fallback_write_index(&session_primary, &chain, next, index);
         let write = HopWrite {
             chain,
             primary: (!route_fallback_hopped(&session)).then(|| primary_snapshot(&session)),
-            index,
+            index: write_index,
             failures,
             checkpoint_route_changed: has_checkpoint(&session),
         };
-        let (phase, kind) = if index < current { ("recovery", "recovered") } else { ("fallback", "quota_exhausted") };
+        let (phase, kind) = if !diverted_on { ("recovery", "recovered") } else { ("fallback", "quota_exhausted") };
         match runner {
             Runner::Loop(provider) => {
                 let switch = match self.seat(next, provider, write, notice.clone(), Some(payload)).await {
@@ -1957,14 +2073,14 @@ impl RouteHop {
                     Err(failure) => return self.put_back(&session, next, failure).await.map(|()| ReconsiderOutcome::None),
                 };
                 if diverted_on {
-                    self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
+                    locked(&self.failed_here).push(session.clone());
                 }
                 let adapter = switch.provider.clone();
-                *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(switch);
+                *locked(&self.pending) = Some(switch);
                 self.emit_route_switch(&session, next, phase, kind, "loop", &notice);
                 self.book_usage(&session, last_usage.cloned());
                 if self.refresh_has_fallbacks_cancellable().await.is_err() {
-                    *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    *locked(&self.pending) = None;
                     return Ok(ReconsiderOutcome::Cancelled);
                 }
                 Ok(ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)))
@@ -1975,7 +2091,7 @@ impl RouteHop {
                     Err(failure) => return self.put_back(&session, next, failure).await.map(|()| ReconsiderOutcome::None),
                 };
                 if diverted_on {
-                    self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
+                    locked(&self.failed_here).push(session.clone());
                 }
                 self.emit_route_switch(&session, next, phase, kind, "acp", &notice);
                 self.book_usage(&session, last_usage.cloned());
@@ -1990,12 +2106,12 @@ impl RouteHop {
     /// Before an unsent request: the primary or a session diverted by quota, auth, an unavailable provider, or an
     /// expired transient cooldown follows the configured order by eligibility.
     pub async fn reconsider(&self, last_usage: Option<&Usage>) -> Result<Option<RouteSwitch>, String> {
-        let pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let pending = locked(&self.pending).take();
         if let Some(switch) = pending {
             return Ok(Some(switch));
         }
         if matches!(self.reconsider_inner(last_usage, false).await?, ReconsiderOutcome::Landed(_)) {
-            return Ok(self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+            return Ok(locked(&self.pending).take());
         }
         Ok(None)
     }
@@ -2036,7 +2152,7 @@ impl RouteHop {
             });
         }
         Ok(match self.reconsider_pick(true).await? {
-            ReconsiderPick::Target(Reconsidered { order, current, index, .. }) => TurnOutlook::Switch { back: index < current, route: order[index].clone() },
+            ReconsiderPick::Target(Reconsidered { order, index, diverted_on, .. }) => TurnOutlook::Switch { back: !diverted_on, route: order[index].clone() },
             ReconsiderPick::None => TurnOutlook::Stay,
             ReconsiderPick::Cancelled => TurnOutlook::Unknown,
         })
@@ -4314,6 +4430,577 @@ mod reconsider_tests {
         let switch = route.reconsider(None).await.unwrap().expect("the run seats the written switch");
         let payload = switch.notice_payload.expect("the switch is coded");
         assert_eq!((payload.code.as_str(), payload.detail.as_deref()), ("route-switched", Some(refusal)));
+    }
+
+    #[tokio::test]
+    async fn recorded_failure_keeps_h2_frame_facts_for_local_and_peer_goaway_without_peer_debug() {
+        use mixdog_core_api::domain::provider::{ConnectionInfo, DeliveryState, H2EndDetail};
+
+        let (route, _) = hop(fresh(), &[]);
+        let target = json!({ "provider": "anthropic-oauth", "model": "fable" });
+
+        let mut local_err = ProviderError::transport(TransportFault::H2GoAway { code: 11 }, DeliveryState::Accepted);
+        local_err.connection = Some(ConnectionInfo { id: 12, protocol: "h2" });
+        local_err.h2_end = Some(Box::new(H2EndDetail {
+            sender: Some(H2FrameSender::Local),
+            code: 11,
+            local_reason: Some("too_many_internal_resets".into()),
+            connection_id: Some(12),
+            open_streams: Some(5),
+            headers_received: Some(true),
+        }));
+        let local_entry = route.recorded_failure(&target, &local_err).await;
+        assert_eq!(
+            local_entry["transportFault"],
+            json!({
+                "kind": "h2GoAway",
+                "code": 11,
+                "sender": "local",
+                "localReason": "too_many_internal_resets",
+                "connectionId": 12,
+                "openStreams": 5,
+                "headersReceived": true,
+            })
+        );
+
+        let mut peer_err = ProviderError::transport(TransportFault::H2RstStream { code: 7 }, DeliveryState::NotProcessed);
+        peer_err.connection = Some(ConnectionInfo { id: 13, protocol: "h2" });
+        peer_err.h2_end = Some(Box::new(H2EndDetail {
+            sender: Some(H2FrameSender::Peer),
+            code: 7,
+            local_reason: Some("peer-debug-secret".into()),
+            connection_id: Some(13),
+            open_streams: Some(2),
+            headers_received: Some(false),
+        }));
+        let peer_entry = route.recorded_failure(&target, &peer_err).await;
+        assert_eq!(
+            peer_entry["transportFault"],
+            json!({
+                "kind": "h2RstStream",
+                "code": 7,
+                "sender": "peer",
+                "connectionId": 13,
+                "openStreams": 2,
+                "headersReceived": false,
+            })
+        );
+        assert!(peer_entry["transportFault"].get("localReason").is_none());
+        assert!(!peer_entry.to_string().contains("peer-debug-secret"));
+    }
+
+    #[tokio::test]
+    async fn bound_worker_hops_to_changed_settings_primary_on_decide_and_preflight_without_looping() {
+        let worker_on_a = || {
+            json!({
+                "id": "sess_worker_old",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "anthropic-oauth",
+                "model": "claude-opus-5-5",
+                "routeFallbackSource": { "agent": "worker" }
+            })
+        };
+        let quota_err = || {
+            let mut err = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
+            err.message = "quota limit reached".into();
+            err
+        };
+
+        // Case 1: settings swapped primary A -> B (ACP) with fallbacks: [A].
+        let swapped_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [{ "provider": "anthropic-oauth", "model": "claude-opus-5-5" }]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = swapped_config.clone();
+            host.agents = vec![("acp-antigravity", Ok(()))];
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(route.refresh_has_fallbacks().await);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Outside(_)));
+            assert_eq!(host.session().unwrap()["provider"], "acp-antigravity");
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+            assert!(!route.has_remaining_fallbacks());
+            // Failing on B must surface instead of looping back to A.
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+        }
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = swapped_config.clone();
+            host.agents = vec![("acp-antigravity", Ok(()))];
+            host.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchOutside(_)));
+            assert_eq!(host.session().unwrap()["provider"], "acp-antigravity");
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+
+            // Once on the new settings primary B and healthy, A recovering must not pull the worker back to A.
+            let mut after_recovery = stub(host.session().unwrap(), &[], &[]);
+            after_recovery.config = swapped_config.clone();
+            after_recovery.agents = vec![("acp-antigravity", Ok(()))];
+            after_recovery.evidence = HashMap::from([("claude-opus-5-5", Eligible), ("gemini-4-neon", Eligible)]);
+            let (recover_route, _) = hop_over(after_recovery);
+            assert!(matches!(recover_route.preflight(None, true, false).await.unwrap(), PreflightDecision::StayOutside));
+
+            // If B is also exhausted while A is still exhausted, preflight fails cleanly without looping to A.
+            let mut both_exhausted = stub(host.session().unwrap(), &[], &[]);
+            both_exhausted.config = swapped_config;
+            both_exhausted.agents = vec![("acp-antigravity", Ok(()))];
+            both_exhausted.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Exhausted)]);
+            let (exhausted_route, _) = hop_over(both_exhausted);
+            assert!(matches!(exhausted_route.preflight(None, true, false).await.unwrap(), PreflightDecision::Failed(_)));
+        }
+
+        // Case 2: settings changed to primary = B, fallbacks = [C] (A removed).
+        let with_c_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [{ "provider": "google", "model": "gem" }]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = with_c_config.clone();
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "gemini-4-neon"));
+            assert!(route.has_remaining_fallbacks());
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "gem"));
+            assert!(!route.has_remaining_fallbacks());
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+            assert_eq!(host.session().unwrap()["model"], "gem");
+        }
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = with_c_config.clone();
+            host.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Eligible), ("gem", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+
+            // Even if removed A is eligible again, B being exhausted must move to C instead of bouncing back to A.
+            let mut b_exhausted = stub(host.session().unwrap(), &[], &[]);
+            b_exhausted.config = with_c_config.clone();
+            b_exhausted.evidence = HashMap::from([("claude-opus-5-5", Eligible), ("gemini-4-neon", Exhausted), ("gem", Eligible)]);
+            b_exhausted.mutate_session_on_hop = true;
+            let (route2, host2) = hop_over(b_exhausted);
+            assert!(matches!(route2.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+            assert_eq!(host2.session().unwrap()["model"], "gem");
+
+            // Reconsider on an unhopped worker whose old primary A is exhausted diverts to B.
+            let mut rec_host = stub(worker_on_a(), &[], &[]);
+            rec_host.config = with_c_config;
+            rec_host.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Eligible)]);
+            let (rec_route, _) = hop_over(rec_host);
+            assert_eq!(rec_route.reconsider(None).await.unwrap().expect("divert to B").model, "gemini-4-neon");
+        }
+
+        // Case 3: settings changed to primary = B, fallbacks = [].
+        let empty_fb_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "gemini-4-neon",
+                    "fallbacks": []
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = empty_fb_config.clone();
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "gemini-4-neon"));
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+        }
+        {
+            let mut host = stub(worker_on_a(), &[], &[]);
+            host.config = empty_fb_config.clone();
+            host.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+            assert_eq!(host.session().unwrap()["model"], "gemini-4-neon");
+
+            // With fallbacks: [], if B is exhausted preflight must fail instead of returning to removed A.
+            let mut b_exhausted = stub(host.session().unwrap(), &[], &[]);
+            b_exhausted.config = empty_fb_config;
+            b_exhausted.evidence = HashMap::from([("claude-opus-5-5", Eligible), ("gemini-4-neon", Exhausted)]);
+            let (route2, _) = hop_over(b_exhausted);
+            assert!(matches!(route2.preflight(None, false, false).await.unwrap(), PreflightDecision::Failed(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_worker_without_fallback_source_and_manual_lead_override_do_not_hop_to_settings_primary() {
+        let config: Obj = serde_json::from_value(json!({
+            "default": "workflow-lead",
+            "presets": [{
+                "id": "workflow-lead",
+                "provider": "openai-oauth",
+                "model": "gemini-4-neon",
+                "fallbacks": [{ "provider": "google", "model": "gem" }]
+            }],
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [{ "provider": "google", "model": "gem" }]
+                }
+            }
+        }))
+        .unwrap();
+        let quota_err = || {
+            let mut err = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
+            err.message = "quota limit reached".into();
+            err
+        };
+
+        let pinned_worker = json!({
+            "id": "sess_worker_pinned",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "anthropic-oauth",
+            "model": "claude-opus-5-5"
+        });
+        let mut worker_host = stub(pinned_worker, &[], &[]);
+        worker_host.config = config.clone();
+        worker_host.evidence = HashMap::from([("claude-opus-5-5", Exhausted), ("gemini-4-neon", Eligible)]);
+        let (worker_route, worker_host) = hop_over(worker_host);
+        assert!(!worker_route.refresh_has_fallbacks().await);
+        assert!(matches!(worker_route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        assert!(matches!(worker_route.preflight(None, false, false).await.unwrap(), PreflightDecision::Failed(_)));
+        assert!(worker_host.writes.lock().unwrap().is_empty());
+
+        let manual_lead = json!({
+            "id": "sess_lead_custom",
+            "owner": "user",
+            "agent": "mixy",
+            "provider": "anthropic-oauth",
+            "model": "custom-model"
+        });
+        let mut lead_host = stub(manual_lead, &[], &[]);
+        lead_host.config = config;
+        lead_host.evidence = HashMap::from([("custom-model", Exhausted), ("gemini-4-neon", Eligible)]);
+        let (lead_route, lead_host) = hop_over(lead_host);
+        assert!(!lead_route.refresh_has_fallbacks().await);
+        assert!(matches!(lead_route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        assert!(matches!(lead_route.preflight(None, false, false).await.unwrap(), PreflightDecision::Failed(_)));
+        assert!(lead_host.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preflight_and_decide_follow_changed_settings_priority_ahead_of_recovered_old_primary() {
+        let on_b_after_a = || {
+            json!({
+                "id": "sess_worker_on_b",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "openai-oauth",
+                "model": "model-b",
+                "routeFallbackSource": { "agent": "worker" },
+                "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+                "routeFallbackIndex": 1,
+                "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }]
+            })
+        };
+        let config_b_c_a: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "google", "model": "model-c" },
+                        { "provider": "anthropic-oauth", "model": "model-a" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let quota_err = || {
+            let mut err = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
+            err.message = "quota limit reached".into();
+            err
+        };
+
+        // B exhausted, A recovered, C eligible: preflight and decide both pick C ahead of A.
+        {
+            let mut host = stub(on_b_after_a(), &[], &[]);
+            host.config = config_b_c_a.clone();
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Exhausted), ("model-c", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+            assert_eq!(host.session().unwrap()["model"], "model-c");
+        }
+        {
+            let mut host = stub(on_b_after_a(), &[], &[]);
+            host.config = config_b_c_a.clone();
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Exhausted), ("model-c", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "model-c"));
+            assert_eq!(host.session().unwrap()["model"], "model-c");
+        }
+
+        // When C is also exhausted, obsolete A stays excluded even after A recovers (matching decide/position).
+        {
+            let mut host = stub(on_b_after_a(), &[], &[]);
+            host.config = config_b_c_a.clone();
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Exhausted), ("model-c", Exhausted)]);
+            let (route, _) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::Failed(_)));
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        }
+
+        // With settings B + [A], exhausted B fails cleanly even after A recovers; healthy B stays on B.
+        let config_b_a: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "anthropic-oauth", "model": "model-a" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(on_b_after_a(), &[], &[]);
+            host.config = config_b_a.clone();
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Exhausted)]);
+            let (route, _) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::Failed(_)));
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        }
+        {
+            let mut host = stub(on_b_after_a(), &[], &[]);
+            host.config = config_b_a;
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Eligible)]);
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)));
+            assert!(host.writes.lock().unwrap().is_empty());
+        }
+
+        // With settings B + [A, X], healthy X does not recover onto obsolete A while B is still exhausted.
+        let config_b_a_x: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "openai-oauth",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "anthropic-oauth", "model": "model-a" },
+                        { "provider": "google", "model": "model-x" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let on_x_after_a_b = json!({
+                "id": "sess_worker_on_x",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "google",
+                "model": "model-x",
+                "routeFallbackSource": { "agent": "worker" },
+                "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+                "routeFallbackIndex": 2,
+                "routeFallbackFailures": [
+                    { "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" },
+                    { "provider": "openai-oauth", "model": "model-b", "kind": "quota_exhausted", "error": "limit" }
+                ]
+            });
+            let mut host = stub(on_x_after_a_b, &[], &[]);
+            host.config = config_b_a_x;
+            host.evidence = HashMap::from([("model-a", Eligible), ("model-b", Exhausted), ("model-x", Eligible)]);
+            let (route, host) = hop_over(host);
+            assert!(route.reconsider(None).await.unwrap().is_none());
+            assert!(host.writes.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_worker_on_existing_fallback_hops_to_untried_changed_settings_primary_before_later_fallbacks() {
+        let on_x_after_a = || {
+            json!({
+                "id": "sess_worker_on_x",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "openai-oauth",
+                "model": "model-x",
+                "routeFallbackSource": { "agent": "worker" },
+                "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+                "routeFallbackIndex": 1,
+                "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }]
+            })
+        };
+        let quota_err = || {
+            let mut err = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
+            err.message = "quota limit reached".into();
+            err
+        };
+
+        // Settings B with fallbacks [X, C]: failing on X must hop to untried B first, then C, then surface.
+        let config_b_x_c: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "google",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "openai-oauth", "model": "model-x" },
+                        { "provider": "google", "model": "model-c" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(on_x_after_a(), &[], &[]);
+            host.config = config_b_x_c;
+            host.evidence = HashMap::from([("model-b", Eligible), ("model-x", Eligible), ("model-c", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(route.refresh_has_fallbacks().await);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "model-b"));
+            assert_eq!(host.session().unwrap()["model"], "model-b");
+            assert!(route.has_remaining_fallbacks());
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "model-c"));
+            assert_eq!(host.session().unwrap()["model"], "model-c");
+            assert!(!route.has_remaining_fallbacks());
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        }
+
+        // Settings B with fallbacks [X]: failing on X must still hop to untried B instead of surfacing.
+        let config_b_x: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "google",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "openai-oauth", "model": "model-x" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        {
+            let mut host = stub(on_x_after_a(), &[], &[]);
+            host.config = config_b_x;
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert!(route.refresh_has_fallbacks().await);
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Switch(sw) if sw.model == "model-b"));
+            assert_eq!(host.session().unwrap()["model"], "model-b");
+            assert!(!route.has_remaining_fallbacks());
+            assert!(matches!(route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn reconsider_diverts_to_changed_settings_primary_when_current_fallback_removed_from_settings() {
+        let on_x_after_a = || {
+            json!({
+                "id": "sess_worker_on_x",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "openai-oauth",
+                "model": "model-x",
+                "routeFallbackSource": { "agent": "worker" },
+                "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+                "routeFallbackIndex": 1,
+                "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }]
+            })
+        };
+
+        for fallbacks in [json!([{ "provider": "google", "model": "model-c" }]), json!([])] {
+            let config: Obj = serde_json::from_value(json!({
+                "agents": {
+                    "worker": {
+                        "provider": "google",
+                        "model": "model-b",
+                        "fallbacks": fallbacks
+                    }
+                }
+            }))
+            .unwrap();
+            let mut host = stub(on_x_after_a(), &[], &[]);
+            host.config = config.clone();
+            host.evidence = HashMap::from([("model-a", Exhausted), ("model-x", Exhausted), ("model-b", Eligible), ("model-c", Eligible)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert_eq!(switched_to(route.outlook().await.unwrap()), Some(("model-b".to_owned(), false)));
+            let switched = route.reconsider(None).await.unwrap().expect("reconsider should divert from removed X to B");
+            assert_eq!(switched.model, "model-b");
+            let updated = host.session().unwrap();
+            assert_eq!(updated["model"], "model-b");
+            assert_eq!(updated["routeFallbackIndex"], 1);
+            assert!(updated["routeFallbackFailures"].as_array().unwrap().iter().any(|f| f["model"] == "model-x" && f["kind"] == "quota_exhausted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn exhausted_acp_changed_primary_does_not_count_as_remaining_fallback() {
+        let worker_on_a = || {
+            json!({
+                "id": "sess_worker_old",
+                "owner": "agent",
+                "agent": "worker",
+                "provider": "anthropic-oauth",
+                "model": "claude-opus-5-5",
+                "routeFallbackSource": { "agent": "worker" }
+            })
+        };
+        let acp_primary_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": []
+                }
+            }
+        }))
+        .unwrap();
+        let quota_err = || {
+            let mut err = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
+            err.message = "quota limit reached".into();
+            err
+        };
+
+        let mut exhausted_host = stub(worker_on_a(), &[], &[]);
+        exhausted_host.config = acp_primary_config.clone();
+        exhausted_host.agents = vec![("acp-antigravity", Ok(()))];
+        exhausted_host.evidence = HashMap::from([("gemini-4-neon", Exhausted)]);
+        let (exhausted_route, _) = hop_over(exhausted_host);
+        assert!(!exhausted_route.refresh_has_fallbacks().await);
+        assert!(!exhausted_route.has_remaining_fallbacks());
+        assert!(matches!(exhausted_route.decide(quota_err(), None).await, RouteDecision::Surface(_)));
+
+        let mut eligible_host = stub(worker_on_a(), &[], &[]);
+        eligible_host.config = acp_primary_config;
+        eligible_host.agents = vec![("acp-antigravity", Ok(()))];
+        eligible_host.evidence = HashMap::from([("gemini-4-neon", Eligible)]);
+        let (eligible_route, _) = hop_over(eligible_host);
+        assert!(eligible_route.refresh_has_fallbacks().await);
+        assert!(eligible_route.has_remaining_fallbacks());
     }
 }
 

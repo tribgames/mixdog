@@ -66,14 +66,7 @@ fn tools_of(header: &Header, key: &str) -> Option<Vec<StatusTool>> {
     )
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn names_of(header: &Header, key: &str) -> Vec<String> {
     header.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()

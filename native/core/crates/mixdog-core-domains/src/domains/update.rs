@@ -11,8 +11,6 @@ use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use mixdog_ai::transport::HttpSend;
@@ -222,9 +220,7 @@ fn is_newer(latest: Option<&str>, current: &str) -> bool {
     latest.is_some_and(|latest| !latest.is_empty() && !current.is_empty() && compare_semver(latest, current) == Ordering::Greater)
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;
 
 /// The result of `checkLatestVersion`.
 #[derive(Clone, Debug, PartialEq)]

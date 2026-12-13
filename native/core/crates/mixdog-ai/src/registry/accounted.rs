@@ -42,6 +42,12 @@ struct AbandonedUsage {
     account: Option<String>,
 }
 
+impl Journal {
+    fn abandon(&mut self, usage: Box<Usage>, model: Option<Box<str>>, sent: &mixdog_core_api::domain::provider::SendIdentity) {
+        self.abandoned.push(AbandonedUsage { usage, model, speed: sent.dispatched_speed_tier(), account: sent.account().map(|s| s.account) });
+    }
+}
+
 tokio::task_local! {
     static ATTEMPT_USAGE: Arc<Mutex<Journal>>;
 }
@@ -136,12 +142,7 @@ pub(crate) fn note_abandoned_usage(usage: Usage, model: Option<String>, sent: &m
             if !journal.has_sink {
                 return false;
             }
-            journal.abandoned.push(AbandonedUsage {
-                usage: Box::new(usage),
-                model: model.map(Into::into),
-                speed: sent.dispatched_speed_tier(),
-                account: sent.account().map(|s| s.account),
-            });
+            journal.abandon(Box::new(usage), model.map(Into::into), sent);
             true
         })
         .unwrap_or(false)
@@ -160,12 +161,7 @@ pub(crate) fn handoff_abandoned_usage(error: &mut ProviderError, sent: &mixdog_c
             }
             journal.current = Report::default();
             if let Some(usage) = error.partial_usage.take() {
-                journal.abandoned.push(AbandonedUsage {
-                    usage,
-                    model: error.partial_model.take(),
-                    speed: sent.dispatched_speed_tier(),
-                    account: sent.account().map(|s| s.account),
-                });
+                journal.abandon(usage, error.partial_model.take(), sent);
             }
             true
         })

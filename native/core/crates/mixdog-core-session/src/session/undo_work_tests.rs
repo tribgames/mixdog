@@ -1017,6 +1017,7 @@ async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
 async fn foreground_shell_unconfirmed_kill_is_attributed_to_stopped_turn_by_stop_turns() {
     let h = UndoHarness::new(None).await;
     h.processes.refuse_kill.store(true, Ordering::SeqCst);
+    h.exec_runtime.set_kill_verify(Duration::from_millis(10));
 
     // 1. Launch foreground shells for kept turn-1 and stopped turn-2 concurrently; cancel both
     // once spawned so `cancel_foreground` exhausts `kill_verify` and holds both unconfirmed.

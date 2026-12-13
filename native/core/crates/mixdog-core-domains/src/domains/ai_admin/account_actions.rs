@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_ai::service::admin_route::{Obj, clean, truthy};
-use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_ports::ports::setup_actions::{SetupActions, SetupCall};
 use mixdog_tools::orch::util::PortError;
 use serde_json::{Value, json};
@@ -161,15 +160,7 @@ impl SetupActions for AccountActions {
 
     async fn run(&self, call: &SetupCall<'_>) -> Result<Value, PortError> {
         let args = call.args;
-        // The executor validates every call first: field lists, types and the account change's
-        // own shape are refused with the schema's text.
-        mixdog_tools::orch::setup_input::validate(args, &self.schema).map_err(|error| PortError::Invalid {
-            field: "setup".into(),
-            reason: match error.code {
-                ToolErrorCode::InvalidArgs { reason, .. } => reason,
-                _ => error.message_for_model,
-            },
-        })?;
+        super::route_actions::validate_setup(args, &self.schema)?;
         match call.action {
             "forget_provider_auth" => self.forget_provider_auth(args).await,
             "set_provider_account" => self.set_provider_account(args).await,

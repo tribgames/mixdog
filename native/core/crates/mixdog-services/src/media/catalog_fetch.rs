@@ -16,6 +16,7 @@ use mixdog_statefile::{Opts, read_content, write_json};
 use serde_json::{Value, json};
 
 use super::catalog::{CatalogFailure, STUDIO_KIND, catalog_http_code, catalog_message, image_api_lane};
+use super::image_api::truthy;
 use super::loader::CatalogCache;
 use crate::lane::on_lane;
 
@@ -230,8 +231,6 @@ pub async fn fetch_media_model_rows(http: &dyn CatalogHttp, lane: &str, auth: &A
     Ok(Value::Array(rows))
 }
 
-// ── the catalog file ──────────────────────────────────────────────────────
-
 /// `sourceCache(key)`: `<data>/studio-models-<key>.json` = `{ version, fetchedAt, models }`,
 /// valid for 24 h (`stale` reads ignore the age, not the version).
 pub struct FileCatalogCache {
@@ -243,16 +242,6 @@ pub struct FileCatalogCache {
 impl FileCatalogCache {
     fn path(&self, key: &str) -> PathBuf {
         self.data_dir.join(format!("studio-models-{key}.json"))
-    }
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
     }
 }
 

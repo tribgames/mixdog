@@ -150,9 +150,7 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("").trim()
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;
 
 fn deleting_flag(record: &WorktreeRecord, key: &str) -> bool {
     record.extra.get("deleting").and_then(|d| d.get(key)).and_then(Value::as_bool).unwrap_or(false)

@@ -127,8 +127,6 @@ pub struct CommandContext<'a> {
 /// Receives the failure of a detached run, which nobody awaits.
 pub type DetachedReport = Arc<dyn Fn(String) + Send + Sync>;
 
-// http
-
 /// Hosts that name the local machine or a private network.
 fn private_hostname(host: &str) -> bool {
     let lowered = js_trim(host).to_lowercase();
@@ -483,28 +481,7 @@ impl CommandRunner {
             no_child_processes: false,
         };
         if detached {
-            // The hook outlives the initiating turn (Node's `runDetached`): the write is started and the call returns.
-            // Nothing is captured (no subscriber holds its output back), and the time limit keeps its lifetime finite.
-            if let Err(error) = self.processes.spawn(request).await {
-                return HandlerRun::spawn_failed(format!("could not start {program}: {error:?}"));
-            }
-            let processes = Arc::clone(&self.processes);
-            let report = ctx.report_detached.clone();
-            drop(mixdog_rt::spawn("hook-stdin", mixdog_rt::TaskClass::Work, async move {
-                match processes.write_stdin_whole(&handle, input).await.or_else(input_ended) {
-                    Ok(()) => {
-                        let _ = processes.close_stdin(&handle);
-                    }
-                    // Ended and reported later, as Node's `runDetached` does (`hook spawn failed: …` through `hook:error`).
-                    Err(error) => {
-                        let _ = processes.kill(&handle);
-                        if let Some(report) = report {
-                            report(format!("could not write the hook input: {error:?}"));
-                        }
-                    }
-                }
-            }));
-            return HandlerRun { exit_code: 0, is_async: true, ..HandlerRun::default() };
+            return self.run_detached(request, &program, input, ctx.report_detached.clone()).await;
         }
         // Subscribed in the spawn itself, from the first byte: output the hook writes before the subscription would
         // otherwise overrun the replay ring.
@@ -582,7 +559,33 @@ impl CommandRunner {
             },
         }
     }
+
+    /// An `async` hook outlives the initiating turn (Node's `runDetached`): its payload write is started and the call returns.
+    /// Nothing is captured (no subscriber holds its output back), and the time limit keeps its lifetime finite.
+    async fn run_detached(&self, request: SpawnRequest, program: &str, input: Vec<u8>, report: Option<DetachedReport>) -> HandlerRun {
+        let handle = request.handle.clone();
+        if let Err(error) = self.processes.spawn(request).await {
+            return HandlerRun::spawn_failed(format!("could not start {program}: {error:?}"));
+        }
+        let processes = Arc::clone(&self.processes);
+        drop(mixdog_rt::spawn("hook-stdin", mixdog_rt::TaskClass::Work, async move {
+            match processes.write_stdin_whole(&handle, input).await.or_else(input_ended) {
+                Ok(()) => {
+                    let _ = processes.close_stdin(&handle);
+                }
+                // Ended and reported later, as Node's `runDetached` does (`hook spawn failed: …` through `hook:error`).
+                Err(error) => {
+                    let _ = processes.kill(&handle);
+                    if let Some(report) = report {
+                        report(format!("could not write the hook input: {error:?}"));
+                    }
+                }
+            }
+        }));
+        HandlerRun { exit_code: 0, is_async: true, ..HandlerRun::default() }
+    }
 }
+
 /// A hook that exits, or closes its input, before the payload drained (Node's tolerated `EPIPE`/`EOF`): not a failure, the
 /// exit status reports the run. Any other write failure stays one.
 fn input_ended(error: ProcessError) -> Result<(), ProcessError> {

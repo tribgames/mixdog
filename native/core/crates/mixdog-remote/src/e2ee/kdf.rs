@@ -59,10 +59,14 @@ fn proof_payload(challenge: &str, server_public: &str, client_public: &str, tran
     }
 }
 
-pub(crate) fn hello_proof(secret: &str, challenge: &str, server_public: &str, client_public: &str, transcript: Option<&str>) -> Result<String, E2eeError> {
+fn proof_mac(secret: &str, challenge: &str, server_public: &str, client_public: &str, transcript: Option<&str>) -> Result<Hmac<Sha256>, E2eeError> {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&unb64(secret)?).map_err(|_| E2eeError::Auth)?;
     mac.update(&proof_payload(challenge, server_public, client_public, transcript));
-    Ok(b64(&mac.finalize().into_bytes()))
+    Ok(mac)
+}
+
+pub(crate) fn hello_proof(secret: &str, challenge: &str, server_public: &str, client_public: &str, transcript: Option<&str>) -> Result<String, E2eeError> {
+    Ok(b64(&proof_mac(secret, challenge, server_public, client_public, transcript)?.finalize().into_bytes()))
 }
 
 pub(crate) fn verify_hello_proof(
@@ -73,8 +77,7 @@ pub(crate) fn verify_hello_proof(
     client_public: &str,
     transcript: Option<&str>,
 ) -> Result<(), E2eeError> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&unb64(secret)?).map_err(|_| E2eeError::Auth)?;
-    mac.update(&proof_payload(challenge, server_public, client_public, transcript));
+    let mac = proof_mac(secret, challenge, server_public, client_public, transcript)?;
     mac.verify_slice(&unb64(proof).map_err(|_| E2eeError::Auth)?).map_err(|_| E2eeError::Auth)
 }
 

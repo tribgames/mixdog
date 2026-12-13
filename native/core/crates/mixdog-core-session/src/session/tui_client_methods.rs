@@ -76,16 +76,7 @@ impl SettingsReads {
     }
 }
 
-/// JavaScript's truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// The `thread` a call names, when it names one.
 fn thread_param(params: &Value) -> Option<&str> {

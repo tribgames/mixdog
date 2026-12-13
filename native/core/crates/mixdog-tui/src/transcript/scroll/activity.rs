@@ -48,15 +48,7 @@ fn number_or(value: Option<&Value>, fallback: f64) -> f64 {
     if number == 0.0 || number.is_nan() { fallback } else { number }
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn slice_of<'a>(state: &'a Value, key: &str) -> &'a [Value] {
     state.get(key).and_then(Value::as_array).map_or(&[], |list| &list[..list.len().min(REVISION_ENTRIES)])

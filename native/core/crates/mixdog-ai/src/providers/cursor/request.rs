@@ -127,9 +127,7 @@ impl BlobStore {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 fn json_str(text: &str) -> String {
     serde_json::to_string(text).expect("a string serializes")

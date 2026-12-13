@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_ai::service::admin_route::truthy;
 use mixdog_core_domains::domains::ai_admin::chain::RouteContext;
 use mixdog_rt::CancellationToken;
 use mixdog_services::import::ImportSessions;
@@ -82,18 +83,8 @@ pub async fn prepare_lead_route(routes: &dyn RouteContext) -> Result<(), String>
 /// `prepareLeadOptions` fails with `noModelRoute` when no provider and model resolve.
 fn main_route(routes: &dyn RouteContext) -> Result<Value, String> {
     match routes.resolve_main() {
-        Ok(route) if route.get("provider").is_some_and(truthy) && route.get("model").is_some_and(truthy) => Ok(Value::Object(route)),
+        Ok(route) if truthy(route.get("provider")) && truthy(route.get("model")) => Ok(Value::Object(route)),
         _ => Err("noModelRoute".to_owned()),
-    }
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
     }
 }
 

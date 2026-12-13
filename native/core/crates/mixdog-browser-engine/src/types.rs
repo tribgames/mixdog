@@ -203,7 +203,7 @@ pub struct Binding {
 }
 
 /// A classified step: its class, what the person is shown, and what an approval of it binds (what
-/// `s4-engine-approval`'s `classify` returns; `None` there when the step needs no approval).
+/// `approval::classify::classify` returns; `None` there when the step needs no approval).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BrowserApprovalAsk {
     pub kind: BrowserApprovalKind,

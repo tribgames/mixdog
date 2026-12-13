@@ -139,13 +139,8 @@ fn max_references(entry: Option<&Value>, spec: &Value, video: bool) -> usize {
     let declared = controls(entry).or_else(|| controls(Some(spec)));
     match declared.map(|n| to_number_of(Some(n))).filter(|n| !n.is_nan()) {
         Some(count) => count.max(0.0) as usize,
-        None => {
-            if video {
-                DEFAULT_VIDEO_REFERENCES
-            } else {
-                5
-            }
-        }
+        None if video => DEFAULT_VIDEO_REFERENCES,
+        None => 5,
     }
 }
 

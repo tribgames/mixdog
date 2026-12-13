@@ -310,6 +310,11 @@ fn caller_cancelled(_: mixdog_rt::GateCancelled) -> CoreError {
     CoreError::Cancelled { by: "caller".into() }
 }
 
+/// `work`, dropped once the caller's `cancel` fires ([`caller_cancelled`]).
+async fn cancellable<T>(cancel: &mixdog_rt::CancellationToken, work: impl std::future::Future<Output = T>) -> Result<T, CoreError> {
+    Scope::new().cancel(cancel).run(work).await.done().ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)
+}
+
 /// How long [SessionHandle::model_messages] waits for the context's row count before it reads the whole conversation.
 const TAIL_COUNT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -378,21 +383,26 @@ impl SessionHandle {
 
     /// The user's "Retry storage" for a thread in `storage: indeterminate` (SM §8).
     pub fn retry_storage(&self) -> Result<(), CoreError> {
-        self.cell.ctl_tx.try_send(Ctl::RetryStorage).map_err(|_| CoreError::QueueFull { queue: "control".into() })
+        self.control(Ctl::RetryStorage)
     }
 
     /// Resolves once the log holds no write of unknown outcome (its pending rollback landed); an error while it does.
     pub async fn storage_reconciled(&self) -> Result<(), CoreError> {
         let (told, reconciled) = tokio::sync::oneshot::channel();
-        self.cell.ctl_tx.try_send(Ctl::Reconcile(told)).map_err(|_| CoreError::QueueFull { queue: "control".into() })?;
+        self.control(Ctl::Reconcile(told))?;
         reconciled.await.map_err(|_| self.closing())?
     }
 
     /// What the actor holds now for `keys` of the header, as it projects it ([`Ctl::Held`]).
     pub async fn held_fields(&self, keys: &'static [&'static str]) -> Result<serde_json::Map<String, Value>, CoreError> {
         let (told, held) = tokio::sync::oneshot::channel();
-        self.cell.ctl_tx.try_send(Ctl::Held(keys, told)).map_err(|_| CoreError::QueueFull { queue: "control".into() })?;
+        self.control(Ctl::Held(keys, told))?;
         held.await.map_err(|_| self.closing())
+    }
+
+    /// `ctl` on the control lane without waiting: refused while the lane is full.
+    fn control(&self, ctl: Ctl) -> Result<(), CoreError> {
+        self.cell.ctl_tx.try_send(ctl).map_err(|_| CoreError::QueueFull { queue: "control".into() })
     }
 
     /// Today's `explicitSessionCwd()` inside this session's scope: its cwd, else
@@ -460,13 +470,13 @@ impl SessionHandle {
 
     /// A tool-policy input outside the thread changed: the actor re-derives the surface.
     pub fn refresh_surface(&self) -> Result<(), CoreError> {
-        self.cell.ctl_tx.try_send(Ctl::RefreshSurface).map_err(|_| CoreError::QueueFull { queue: "control".into() })
+        self.control(Ctl::RefreshSurface)
     }
 
     /// The session's cwd was applied (`applyResolvedCwd`), the same folder again or a new one
     /// (`changed`): the actor schedules the code-graph warm.
     pub fn cwd_applied(&self, changed: bool) -> Result<(), CoreError> {
-        self.cell.ctl_tx.try_send(Ctl::CwdApplied { changed }).map_err(|_| CoreError::QueueFull { queue: "control".into() })
+        self.control(Ctl::CwdApplied { changed })
     }
 
     /// Puts the request in the actor's inbox; the receiver answers once the actor has.
@@ -518,7 +528,7 @@ impl SessionHandle {
     /// inbox or a silent actor, so the gate is never held past it.
     async fn to_actor_cancellable(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         let cancel = req.ctx.cancel.clone();
-        Scope::new().cancel(&cancel).run(self.to_actor(req)).await.done().ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)?
+        cancellable(&cancel, self.to_actor(req)).await?
     }
 
     /// `createCurrentSession` for this thread when it has no session yet.
@@ -559,7 +569,7 @@ impl SessionHandle {
         let _waiting = super::directory::InFlight::enter(&self.cell.deferring);
         let mut hold = self.deps.start_hold.clone();
         let open = async move { hold.wait_for(|read| *read != super::StartHold::Held).await.map(|read| *read) };
-        match Scope::new().cancel(&ctx.cancel).run(open).await.done().ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)? {
+        match cancellable(&ctx.cancel, open).await? {
             Ok(super::StartHold::Closed(drain_reason)) => Err(CoreError::ServerShuttingDown { drain_reason }),
             // Open, or a core whose hold is gone: nothing holds the start.
             _ => Ok(()),
@@ -575,7 +585,7 @@ impl SessionHandle {
         wait: impl std::future::Future<Output = T>,
     ) -> Result<T, CoreError> {
         let wait = warned(self.id.as_str(), TurnStage::Starting, Some(step), wait);
-        Scope::new().cancel(cancel).run(wait).await.done().map(|(out, _)| out).ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)
+        cancellable(cancel, wait).await.map(|(out, _)| out)
     }
 
     /// The resumed tool surface settled for a use of the thread: a gate that is pending-open, or becomes so again while
@@ -649,14 +659,8 @@ impl SessionHandle {
         // A full inbox must not hold the gate past the caller's cancel.
         // A session whose thread has ended takes nothing (drain-enqueue.mjs:27, admission 	erminal): Node answers a refused submit alse.
         let closed = || mixdog_core_base::support::coded("session", super::actor::SUBMIT_REFUSED, "The session is closed.");
-        let answer = Scope::new()
-            .cancel(&cancel)
-            .run(self.enqueue(req))
-            .await
-            .done()
-            .ok_or(mixdog_rt::GateCancelled)
-            .map_err(caller_cancelled)?
-            .map_err(|error| if matches!(error, CoreError::ThreadClosing { .. }) { closed() } else { error })?;
+        let answer =
+            cancellable(&cancel, self.enqueue(req)).await?.map_err(|error| if matches!(error, CoreError::ThreadClosing { .. }) { closed() } else { error })?;
         drop(in_order);
         // The actor has the request: its answer is waited for whatever the caller does, so a turn it starts is known.
         let reply = warned(id, TurnStage::Starting, Some("actor"), answer).await.0.map_err(|_| {
@@ -725,13 +729,7 @@ impl SessionHandle {
         let (tx, rx) = oneshot::channel();
         self.inbox.send(Inbox::UnsavedRows { tx }).await.map_err(|_| self.closing())?;
         let unsaved = rx.await.map_err(|_| self.closing())?;
-        let context = super::run::ModelContext {
-            store: self.deps.store.clone(),
-            sensitive: self.deps.sensitive.clone(),
-            lanes: self.deps.lanes,
-            thread: self.id.clone(),
-            input: mixdog_core_api::ids::ItemId::from(String::new()),
-        };
+        let context = self.history_context();
         // The count waits for a held store (a save that failed), which the whole read does not: a count that does not come at
         // once reads the whole conversation, the answer the tail would have given.
         let len = match wanted {
@@ -826,13 +824,7 @@ impl SessionHandle {
         };
         let others_keep = params.get("othersKeep").and_then(Value::as_bool).unwrap_or(false);
         let _one_at_a_time = self.reactions.enter(&req.ctx.cancel).await.map_err(caller_cancelled)?;
-        let context = super::run::ModelContext {
-            store: self.deps.store.clone(),
-            sensitive: self.deps.sensitive.clone(),
-            lanes: self.deps.lanes,
-            thread: self.id.clone(),
-            input: mixdog_core_api::ids::ItemId::from(String::new()),
-        };
+        let context = self.history_context();
         let (ids, messages): (Vec<_>, Vec<_>) = context.read().await?.into_iter().unzip();
         let change = super::message_reactions::Change { agent_id, emoji, messages_back, others_keep, at: self.deps.clock.now_ms() };
         let done = super::message_reactions::react_to_message(&messages, &change).map_err(|message| mixdog_core_base::support::failed("session", message))?;
@@ -857,14 +849,7 @@ impl SessionHandle {
         }
         let iid = mixdog_core_api::ids::ItemId::from(iid.to_owned());
         // The message as the conversation holds it (`session.messages`), its stored body read in.
-        let context = super::run::ModelContext {
-            store: self.deps.store.clone(),
-            sensitive: self.deps.sensitive.clone(),
-            lanes: self.deps.lanes,
-            thread: self.id.clone(),
-            input: mixdog_core_api::ids::ItemId::from(String::new()),
-        };
-        let Some((_, mut message)) = context.read().await?.into_iter().find(|(id, _)| *id == iid) else {
+        let Some((_, mut message)) = self.history_context().read().await?.into_iter().find(|(id, _)| *id == iid) else {
             return Err(CoreError::ItemNotFound { thread_id: self.id.clone(), item_id: iid });
         };
         let Some(body) = message.as_object_mut() else { return Ok(Reply::Value(json!({ "changed": false }))) };
@@ -929,13 +914,7 @@ impl SessionHandle {
             .cloned()
             .ok_or_else(|| CoreError::InvalidParams { path: "messages".into(), expected: "the room row messages".into() })?;
         let _one_at_a_time = self.reactions.enter(&req.ctx.cancel).await.map_err(caller_cancelled)?;
-        let context = super::run::ModelContext {
-            store: self.deps.store.clone(),
-            sensitive: self.deps.sensitive.clone(),
-            lanes: self.deps.lanes,
-            thread: self.id.clone(),
-            input: mixdog_core_api::ids::ItemId::from(String::new()),
-        };
+        let context = self.history_context();
         // An inheritance carries the source's messages whole (`target.messages.push(...)`): none is judged held.
         let fresh = if dedupe { super::room_log::fresh_rows(context.read().await?.iter().map(|(_, message)| message), messages) } else { messages };
         if fresh.is_empty() {

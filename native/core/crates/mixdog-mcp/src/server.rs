@@ -1183,11 +1183,7 @@ impl McpServer {
         if !self.config.accounts.is_empty() {
             return Err(TransportError::Other("connector account runtime is not configured".into()));
         }
-        #[cfg(feature = "test-support")]
-        let transport = self.stand_in.as_ref().unwrap_or(&self.config.transport);
-        #[cfg(not(feature = "test-support"))]
-        let transport = &self.config.transport;
-        match transport {
+        match self.transport() {
             TransportConfig::Stdio { command, args, env, cwd, stderr } => {
                 let (transport, rx) = StdioTransport::spawn(
                     self.io.spawn,
@@ -1421,12 +1417,17 @@ impl McpServer {
         self.attempt(None, Retire::Any).await
     }
 
-    fn runs_a_process(&self) -> bool {
+    /// The transport the server is dialled over.
+    fn transport(&self) -> &TransportConfig {
         #[cfg(feature = "test-support")]
         let transport = self.stand_in.as_ref().unwrap_or(&self.config.transport);
         #[cfg(not(feature = "test-support"))]
         let transport = &self.config.transport;
-        self.accounts.get().is_none() && matches!(transport, TransportConfig::Stdio { .. })
+        transport
+    }
+
+    fn runs_a_process(&self) -> bool {
+        self.accounts.get().is_none() && matches!(self.transport(), TransportConfig::Stdio { .. })
     }
 
     pub async fn close(&self) {
@@ -2024,10 +2025,7 @@ fn scrub_all(value: &mut Value, secrets: &[String]) {
 /// A content block scrubbed but for its kind and the encoded payload of a media block or an embedded resource.
 fn scrub_block(block: &mut Value, secrets: &[String]) {
     let kind = block.get("type").and_then(Value::as_str).unwrap_or_default().to_owned();
-    if !block.is_object() {
-        return scrub_all(block, secrets);
-    }
-    let Some(fields) = block.as_object_mut() else { return };
+    let Some(fields) = block.as_object_mut() else { return scrub_all(block, secrets) };
     for (key, field) in fields.iter_mut() {
         match (key.as_str(), kind.as_str()) {
             ("type" | "mimeType", _) | ("data", "image" | "audio") => {}

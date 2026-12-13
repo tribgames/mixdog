@@ -41,6 +41,7 @@ use crate::compact::tool_schema::sha256_hex;
 use crate::compact::tool_schema::tool_schema_bucket;
 use crate::compact::tool_schema::tool_schema_signature;
 use crate::message::AgentMessage;
+use crate::message_row::role_name;
 use crate::project::classify_synthetic_user;
 use crate::project::is_summary_message;
 use crate::project::parse_task_notification;
@@ -59,7 +60,7 @@ const OPAQUE_FIELDS: [&str; 8] = [
     "encrypted_reasoning",
     "encryptedReasoning",
 ];
-/// `CONTEXT_CATEGORIES` (`shared/context-inspection.mjs`).
+/// The context map's categories (key, label), in the order it shows them.
 const CATEGORIES: [(&str, &str); 11] = [
     ("system", "System messages"),
     ("user", "User messages"),
@@ -396,10 +397,7 @@ fn section_drafts(sections: Vec<Section>, index: usize, tokens: f64, reminder: b
                 "available-skills" => Some("Available skills"),
                 _ => None,
             };
-            let mut category = if section_bucket(&section.text) == "memory" { "memory" } else { "system" };
-            if let Some(own) = section.category {
-                category = own;
-            }
+            let category = section.category.unwrap_or_else(|| if section_bucket(&section.text) == "memory" { "memory" } else { "system" });
             let group = section.group.unwrap_or(if reminder { "reminder" } else { "instruction" });
             let shown = if !section.label.is_empty() { section.label.as_str() } else { skill_label.unwrap_or(&heading) };
             Draft::new(
@@ -661,16 +659,6 @@ fn frame_sections(role: Role, text: &str, reminder: bool) -> Vec<Section> {
     Vec::new()
 }
 
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-        Role::Developer => "developer",
-    }
-}
-
 /// `toolCallNames(messages)`: call id to tool name, from the turns that issued the calls.
 fn tool_call_names(rows: &[Value]) -> std::collections::HashMap<String, String> {
     let mut names = std::collections::HashMap::new();
@@ -804,12 +792,10 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
         let blocks = reasoning_blocks(message, input, row);
         let reasoning_tokens = input.meter.reasoning_tokens(message) as f64;
         let mut tokens = input.meter.message(original) as f64 - attachment_tokens - reasoning_tokens;
+        let text = skill_message_text(row.get("content"));
         if !injected.is_empty() {
-            let body_weight = if mixdog_js::js_trim(&skill_message_text(row.get("content"))).is_empty() {
-                0.0
-            } else {
-                input.meter.message(message) as f64 - attachment_tokens - reasoning_tokens
-            };
+            let body_weight =
+                if mixdog_js::js_trim(&text).is_empty() { 0.0 } else { input.meter.message(message) as f64 - attachment_tokens - reasoning_tokens };
             let shares = context_shares(&[estimate_tokens(injected) as f64, body_weight], tokens);
             drafts.extend(section_drafts(reminder_sections(injected), index, shares[0], true, ":injected", counter));
             tokens = shares[1];
@@ -817,7 +803,6 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
         if !blocks.is_empty() {
             drafts.push(reasoning_draft(index, reasoning_tokens, blocks));
         }
-        let text = skill_message_text(row.get("content"));
         let role = message.role();
         let summary = role == Role::User && (is_summary_message(message) || text.starts_with(SUMMARY_PREFIX));
         let reminder = role == Role::User && !summary && runtime_authored(message, &text);

@@ -191,9 +191,13 @@ pub fn is_open_idle(status: &str, stage: &str) -> bool {
     (if status.is_empty() { stage } else { status }) == "idle"
 }
 
+fn worker_status(facts: &WorkerFacts) -> String {
+    if facts.closed { "closed".to_owned() } else { facts.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "idle".to_owned()) }
+}
+
 /// `rowState`.
 fn row_state(facts: &WorkerFacts, runtime_stage: Option<&str>) -> (String, String) {
-    let status = if facts.closed { "closed".to_owned() } else { facts.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "idle".to_owned()) };
+    let status = worker_status(facts);
     let stage = facts.stage.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| {
         if matches!(status.as_str(), "idle" | "error" | "closed") {
             status.clone()
@@ -325,8 +329,7 @@ impl JobViews {
                     view.effort = facts.effort.as_deref().filter(|e| !e.is_empty()).map(str::to_owned);
                     view.fast = Some(facts.fast);
                 }
-                view.worker_status =
-                    Some(if facts.closed { "closed".to_owned() } else { facts.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "idle".to_owned()) });
+                view.worker_status = Some(worker_status(&facts));
                 view.stage = Some(self.progress_of(session_id, None, None, None, None).await.worker_stage);
             }
             let mut live = self.progress_of(session_id, Some(&job.status), None, None, None).await;
@@ -441,7 +444,7 @@ impl JobViews {
             },
         };
         let Some(session) = self.workers.session(&session_id).await else { return Ok(None) };
-        let status = if session.closed { "closed".to_owned() } else { session.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "idle".to_owned()) };
+        let status = worker_status(&session);
         Ok(Some(JobData {
             task_id: None,
             operation: "worker".to_owned(),

@@ -130,16 +130,7 @@ pub(crate) fn live_result(
     update
 }
 
-/// JavaScript truthiness of a call field.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+pub(super) use mixdog_js::truthy;
 
 /// The first of `paths` the call has and is not null (`a ?? b ?? c`); a path is a key or `key/key`.
 fn first<'a>(call: &'a Value, paths: &[&str]) -> Option<&'a Value> {

@@ -109,22 +109,18 @@ fn group_aliases(language: &str) -> &'static [&'static str] {
     if language == "tsx" { &["typescript"] } else { &[] }
 }
 
+fn language_in_scope(language: &str, languages: &[String]) -> bool {
+    languages.iter().any(|l| l == language) || group_aliases(language).iter().any(|a| languages.iter().any(|l| l == a))
+}
+
 /// Rule groups that can apply to `languages`; an empty list means all.
 pub fn groups_for_languages<'a>(groups: &'a [RuleGroup], languages: &[String]) -> Vec<&'a RuleGroup> {
-    groups
-        .iter()
-        .filter(|g| languages.is_empty() || languages.contains(&g.language) || group_aliases(&g.language).iter().any(|a| languages.iter().any(|l| l == a)))
-        .collect()
+    groups.iter().filter(|g| languages.is_empty() || language_in_scope(&g.language, languages)).collect()
 }
 
 /// Packs that can apply to `languages`, with the same `tsx`→`typescript` alias scans use; an empty list means all.
 pub fn packs_for_languages<'a>(packs: &'a [RulePack], languages: &[String]) -> Vec<&'a RulePack> {
-    packs
-        .iter()
-        .filter(|p| {
-            languages.is_empty() || p.languages.iter().any(|l| languages.contains(l) || group_aliases(l).iter().any(|a| languages.iter().any(|x| x == a)))
-        })
-        .collect()
+    packs.iter().filter(|p| languages.is_empty() || p.languages.iter().any(|l| language_in_scope(l, languages))).collect()
 }
 
 /// The rule groups without the packs `disabled` names: a rule id turns off that rule in every
@@ -164,14 +160,18 @@ fn byte_range(source: &Value) -> Option<(i64, i64)> {
 /// Why a fix without the scanner's digest is never written.
 const NO_SCAN_DIGEST: &str = "the scanner did not send the SHA-256 of the file it parsed (a mixdog-graph build from before fix digests), so the fix cannot be checked against the bytes it was computed for";
 
+fn stamp(fix: &mut Value, digest: Option<&str>) {
+    match digest.filter(|d| !d.is_empty()) {
+        Some(d) => fix["scanned"] = json!(d),
+        None => fix["stale"] = json!(NO_SCAN_DIGEST),
+    }
+}
+
 /// The fix payload, with `scanned`: the scanner's SHA-256 of the exact bytes it parsed, which apply
 /// requires the file to still hash to. A fix without it is `stale`.
 fn normalize_fix(raw: &Value, range: Option<(i64, i64)>) -> Value {
     let stamped = |mut fix: Value, digest: Option<&str>| {
-        match digest.filter(|d| !d.is_empty()) {
-            Some(d) => fix["scanned"] = json!(d),
-            None => fix["stale"] = json!(NO_SCAN_DIGEST),
-        }
+        stamp(&mut fix, digest);
         fix
     };
     match raw {
@@ -398,10 +398,7 @@ fn refine_scanned(matches: Vec<Value>, fix: bool, read: &dyn Fn(&str) -> Option<
     for m in &mut refined {
         let digest = m["file"].as_str().and_then(|f| digests.get(f)).cloned();
         let Some(fix) = m.get_mut("fix").filter(|f| f.is_object() && f.get("scanned").is_none() && f.get("stale").is_none()) else { continue };
-        match digest {
-            Some(d) => fix["scanned"] = json!(d),
-            None => fix["stale"] = json!(NO_SCAN_DIGEST),
-        }
+        stamp(fix, digest.as_deref());
     }
     refined
 }

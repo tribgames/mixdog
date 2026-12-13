@@ -23,9 +23,7 @@ use crate::feed::ScopedFeed;
 use crate::feed::ScopedFeeds;
 use crate::feed::Window;
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;
 
 fn encode(method: &str, params: Value, stamp: FeedStamp) -> Bytes {
     let note =

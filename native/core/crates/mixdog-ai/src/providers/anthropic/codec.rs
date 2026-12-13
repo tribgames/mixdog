@@ -367,6 +367,13 @@ pub(super) struct PlainMap {
     pub speed: &'static str,
 }
 
+/// The per-request values a [`BodyConfig`] borrows.
+struct RequestInputs {
+    caps: Option<super::caps::ModelCaps>,
+    gateway_effort: Option<String>,
+    custom_reasoning: Option<Map<String, Value>>,
+}
+
 impl AnthropicCodec {
     /// The conversation a request threads under (its session id), or `None` when Node sends it unthreaded: a
     /// route that takes no first-party features, a one-shot fork (side question, compaction summary), a request
@@ -398,58 +405,51 @@ impl AnthropicCodec {
     }
 
     fn relays_display_updates(&self, request: &ModelRequest) -> bool {
+        let inputs = self.request_inputs(request);
+        super::body::relays_display_updates(&self.body_config(&inputs, None), request)
+    }
+
+    fn request_inputs(&self, request: &ModelRequest) -> RequestInputs {
+        // A gateway's capabilities are read from the Claude id its slug stands for; the wire names the slug.
         let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
-        let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
-        let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
-        let cfg = BodyConfig {
-            gateway_effort: gateway_effort.as_deref(),
-            custom_reasoning: custom_reasoning.as_ref(),
+        RequestInputs {
+            caps: (self.config.caps)(capability.as_deref().unwrap_or(&request.model)),
+            gateway_effort: self.config.gateway_effort.as_ref().and_then(|control| control(request)),
+            custom_reasoning: self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request)),
+        }
+    }
+
+    fn body_config<'a>(&'a self, inputs: &'a RequestInputs, message_slots: Option<String>) -> BodyConfig<'a> {
+        BodyConfig {
+            gateway_effort: inputs.gateway_effort.as_deref(),
+            custom_reasoning: inputs.custom_reasoning.as_ref(),
             custom_endpoint: self.config.custom_endpoint,
             flavor: self.flavor,
             provider_name: self.flavor.provider_name(),
             floors: self.floors(),
             owner: &self.owner,
-            caps: caps.as_ref(),
+            caps: inputs.caps.as_ref(),
             cache: self.config.cache,
             max_output_tokens: self.config.max_output_tokens,
             first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
             beta_headers: !self.config.disable_beta_headers,
             fast_mode: &self.config.fast_mode,
-            message_slots: None,
-        };
-        super::body::relays_display_updates(&cfg, request)
+            message_slots,
+        }
+    }
+
+    fn beta_for(&self, betas: super::betas::BetaFeatures) -> String {
+        if self.config.custom_endpoint { super::betas::custom_beta_header(betas) } else { beta_header(self.flavor, betas) }
     }
 
     /// The full request map before JSON serialization, unthreaded.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub(super) fn encode_plain_map(&self, request: &ModelRequest) -> Result<PlainMap, ProviderError> {
-        // A gateway's capabilities are read from the Claude id its slug stands for; the wire names the slug.
-        let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
-        let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
-        let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
-        let cfg = BodyConfig {
-            gateway_effort: gateway_effort.as_deref(),
-            custom_reasoning: custom_reasoning.as_ref(),
-            custom_endpoint: self.config.custom_endpoint,
-            flavor: self.flavor,
-            provider_name: self.flavor.provider_name(),
-            floors: self.floors(),
-            owner: &self.owner,
-            caps: caps.as_ref(),
-            cache: self.config.cache,
-            max_output_tokens: self.config.max_output_tokens,
-            first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
-            beta_headers: !self.config.disable_beta_headers,
-            fast_mode: &self.config.fast_mode,
-            message_slots: std::env::var("ANTHROPIC_MSG_SLOTS").ok(),
-        };
-        let built = build_body_map(&cfg, request)?;
-        let beta = if self.config.custom_endpoint { super::betas::custom_beta_header(built.betas) } else { beta_header(self.flavor, built.betas) };
+        let inputs = self.request_inputs(request);
+        let built = build_body_map(&self.body_config(&inputs, std::env::var("ANTHROPIC_MSG_SLOTS").ok()), request)?;
         Ok(PlainMap {
             url: self.config.messages_url(),
-            headers: self.request_headers(beta),
+            headers: self.request_headers(self.beta_for(built.betas)),
             map: built.map,
             prefix: built.prefix,
             known_tools: built.known_tools,
@@ -460,35 +460,14 @@ impl AnthropicCodec {
     /// The full request, unthreaded: what Node's request builder makes and a cache warm sends.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub(super) fn encode_plain(&self, request: &ModelRequest) -> Result<Plain, ProviderError> {
-        // A gateway's capabilities are read from the Claude id its slug stands for; the wire names the slug.
-        let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
-        let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
-        let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
-        let cfg = BodyConfig {
-            gateway_effort: gateway_effort.as_deref(),
-            custom_reasoning: custom_reasoning.as_ref(),
-            custom_endpoint: self.config.custom_endpoint,
-            flavor: self.flavor,
-            provider_name: self.flavor.provider_name(),
-            floors: self.floors(),
-            owner: &self.owner,
-            caps: caps.as_ref(),
-            cache: self.config.cache,
-            max_output_tokens: self.config.max_output_tokens,
-            first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
-            beta_headers: !self.config.disable_beta_headers,
-            fast_mode: &self.config.fast_mode,
-            message_slots: std::env::var("ANTHROPIC_MSG_SLOTS").ok(),
-        };
-        let built = build_body(&cfg, request)?;
-        let beta = if self.config.custom_endpoint { super::betas::custom_beta_header(built.betas) } else { beta_header(self.flavor, built.betas) };
+        let inputs = self.request_inputs(request);
+        let built = build_body(&self.body_config(&inputs, std::env::var("ANTHROPIC_MSG_SLOTS").ok()), request)?;
         Ok(Plain {
             wire: WireRequest {
                 transport: TransportKind::Http1,
                 method: "POST".to_owned(),
                 url: self.config.messages_url(),
-                headers: self.request_headers(beta),
+                headers: self.request_headers(self.beta_for(built.betas)),
                 body: built.bytes,
             },
             prefix: built.prefix,

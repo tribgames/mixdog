@@ -105,7 +105,7 @@ fn can_exist(grant: &Grant) -> bool {
     }
     match grant.mode {
         PermissionMode::Ask => false,
-        PermissionMode::Allow => grant.action.may_be_allowed(),
+        PermissionMode::Allow => grant.action.rememberable(),
         PermissionMode::Block => !grant.action.is_tool() && !grant.action.is_browser_site(),
     }
 }
@@ -156,7 +156,7 @@ impl GrantTable {
         at_ms: i64,
         no_widen: bool,
     ) -> Result<Option<Grant>, WouldWiden> {
-        if mode == PermissionMode::Allow && !action.may_be_allowed() {
+        if mode == PermissionMode::Allow && !action.rememberable() {
             return Ok(None);
         }
         if (action.is_tool() || action.is_browser_site()) && mode == PermissionMode::Block {
@@ -209,7 +209,7 @@ impl GrantTable {
                 let action = GrantKey::Kind(kind);
                 let mode = self.mode_for(agent_id, &action, false);
                 let shared = mode == PermissionMode::Allow && self.deciding(agent_id, &action, false).is_some_and(|g| g.agent_id == ANY_AGENT);
-                PermissionRow { rememberable: action.may_be_allowed(), action, mode, shared }
+                PermissionRow { rememberable: action.rememberable(), action, mode, shared }
             })
             .collect();
         let applying = self.applying_to(agent_id);
@@ -272,6 +272,8 @@ impl fmt::Display for StoreError {
         f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for StoreError {}
 
 /// Persistence of grants and audit. A read failure is an error, never "no
 /// grant": the gate fails closed.
@@ -517,4 +519,3 @@ mod tests {
         }
     }
 }
-impl std::error::Error for StoreError {}

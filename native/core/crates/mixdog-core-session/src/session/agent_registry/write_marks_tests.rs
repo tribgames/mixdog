@@ -978,7 +978,7 @@ async fn a_kept_rows_release_is_bound_to_that_row_and_to_the_map_it_was_decided_
     assert_eq!(kept, [("k".to_owned(), row("kept"))], "nothing of the first row's release was written to the second");
 }
 
-/// Regression: a burst of terminal-reap header writes across many sessions must never exceed
+/// A burst of terminal-reap header writes across many sessions must never exceed
 /// `MAX_CONCURRENT_HEADER_WRITES` concurrent puts, and `headers_closed` must cancel tasks still
 /// waiting on permits cleanly so shutdown never stalls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -273,10 +273,10 @@ mod sys {
             };
             // Opened by pid, so it must still be the process that was seen. A row that cannot be read says
             // nothing: no wait, the caller looks again.
-            match super::row_of(identity.pid) {
-                Ok(Row::Readable(proc)) if proc.token == identity.token => {}
-                Ok(Row::Readable(_) | Row::Absent) => return true,
-                Ok(Row::Unreadable) | Err(_) => return false,
+            match super::still_seen(identity) {
+                Ok(()) => {}
+                Err(Signalled::Gone) => return true,
+                Err(_) => return false,
             }
             fds.push(libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
             open.push(fd);

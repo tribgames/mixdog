@@ -563,7 +563,7 @@ async fn turn_steer_before_resume_waits_for_resumed_tools_refresh_before_startin
     second.shutdown().await;
 }
 
-/// Cause A regression: a stored thread first loaded with `for_use = false` (via `op_target`/`delete_target`/`retain`)
+/// A stored thread first loaded with `for_use = false` (via `op_target`/`delete_target`/`retain`)
 /// must promote its resumed-tools refresh when later opened for use or before its first turn starts, so it never runs
 /// with a retired/unopened `mcpScopeId`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -745,7 +745,7 @@ impl ResumedTools for LiveScopeResumedTools {
     }
 }
 
-/// Finding 1 regression: when `retain`/`op_target` loads a thread with `for_use = false`, an automatic
+/// When `retain`/`op_target` loads a thread with `for_use = false`, an automatic
 /// worker-completion turn routed straight to the loaded actor must promote `PendingOpen` itself and
 /// run with a live open MCP scope rather than stalling behind the drain gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -924,7 +924,7 @@ async fn failed_delete_rearms_resumed_tools_and_repairs_scope_before_next_turn()
     }
 }
 
-/// Cause B regression: when `refresh_resumed_tools` hits a CAS conflict with a concurrent header update,
+/// When `refresh_resumed_tools` hits a CAS conflict with a concurrent header update,
 /// a freshly minted live `ScopeRuntime` scope is still adopted via narrow CAS (so the thread holds a
 /// live open scope by turn start); when `mcpScopeId` itself already changed concurrently, the unused
 /// minted scope is released in `ScopeRuntime`/`McpHub` so no scope is leaked.
@@ -1075,7 +1075,7 @@ async fn resumed_tools_conflict_adopts_minted_scope_and_discards_unadopted_scope
     }
 }
 
-/// Finding 5 regression: when `cwd` changes while `refresh_resumed_tools` is minting a replacement
+/// When `cwd` changes while `refresh_resumed_tools` is minting a replacement
 /// scope for the old `cwd`, the narrow CAS must not adopt the stale-cwd scope onto the moved header;
 /// it discards the old-cwd scope and refreshes against the current `cwd` so the thread holds a live
 /// scope bound to the new folder by turn start.
@@ -1179,7 +1179,7 @@ async fn resumed_tools_cwd_change_during_refresh_discards_old_cwd_scope_and_adop
     hub.close_all().await;
 }
 
-/// Regression: cold header patches through `SessionThreads` (such as terminal-reap tombstone writes)
+/// Cold header patches through `SessionThreads` (such as terminal-reap tombstone writes)
 /// must open for record alone (no resumed-tools MCP refresh, no eager image-gate scan) and release
 /// the cold thread immediately afterwards, while a later use open still promotes both cleanly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1243,7 +1243,7 @@ async fn record_header_patch_skips_resumed_tools_and_image_gate_and_releases_col
     second.shutdown().await;
 }
 
-/// Regression: a cold record release (or idle release) finishing while a concurrent `for_use` open
+/// A cold record release (or idle release) finishing while a concurrent `for_use` open
 /// is awaiting pre-admission gates (`resume-tools`) inside `turn_start` must not unload the thread
 /// underneath the in-flight start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

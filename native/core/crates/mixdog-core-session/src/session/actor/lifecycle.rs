@@ -335,12 +335,18 @@ impl SessionActor {
             self.arm_agent_idle();
             return;
         }
+        self.read_background_work(|working| JobDone::AgentProcessIdleChecked { working });
+    }
+
+    /// Whether background work this thread started still runs, on any surface (`hasActiveBackgroundTasks({ callerSessionId })`),
+    /// read off the actor and answered as `done(working)`.
+    fn read_background_work(&self, done: fn(bool) -> JobDone) {
         let (jobs, work, thread) = (self.jobs_tx.clone(), self.deps.work.clone(), self.id.clone());
         tokio::spawn(async move {
             let working = work.has_active(thread.as_str(), "agent", false).await
                 || work.has_active(thread.as_str(), "tool", false).await
                 || work.has_active(thread.as_str(), "shell", false).await;
-            let _ = jobs.send(JobDone::AgentProcessIdleChecked { working });
+            let _ = jobs.send(done(working));
         });
     }
 
@@ -402,13 +408,7 @@ impl SessionActor {
             self.answer_idle();
             return;
         }
-        let (jobs, work, thread) = (self.jobs_tx.clone(), self.deps.work.clone(), self.id.clone());
-        tokio::spawn(async move {
-            let working = work.has_active(thread.as_str(), "agent", false).await
-                || work.has_active(thread.as_str(), "tool", false).await
-                || work.has_active(thread.as_str(), "shell", false).await;
-            let _ = jobs.send(JobDone::IdleChecked { working });
-        });
+        self.read_background_work(|working| JobDone::IdleChecked { working });
     }
 
     /// The idle deadline's background-work read answered. A clock armed again meanwhile

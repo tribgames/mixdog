@@ -91,26 +91,8 @@ pub struct SkillRuntime {
     pub electron: bool,
 }
 
-/// A PowerShell single-quoted literal yielding `value`.
-pub(super) fn ps_quote(value: &str) -> String {
-    // PowerShell also treats the typographic single quotes as quote characters.
-    let doubled: String = value
-        .chars()
-        .flat_map(|c| {
-            let n = if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') { 2 } else { 1 };
-            std::iter::repeat_n(c, n)
-        })
-        .collect();
-    format!("'{doubled}'")
-}
-
-fn posix_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn batch_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('%', "%%"))
-}
+pub(super) use mixdog_core_api::domain::command::ps_quote;
+use mixdog_core_api::domain::command::{batch_quote, posix_quote};
 
 /// One-line PowerShell definition of `mixdog-skill-node`, prepended to every PowerShell command.
 pub fn render_powershell_skill_function(rt: &SkillRuntime) -> String {
@@ -349,11 +331,6 @@ pub fn filter_rescue_note(tail: &str) -> String {
 
 // ---- POSIX snapshot (shell-snapshot.mjs) ----
 
-/// POSIX single-quote escape: close, escaped quote, reopen.
-pub fn shell_quote(s: &str) -> String {
-    posix_quote(s)
-}
-
 /// The rc file a shell's state is captured from.
 pub fn config_file(shell_path: &str, home: &str) -> String {
     let lower = shell_path.to_lowercase();
@@ -372,7 +349,7 @@ pub fn config_file(shell_path: &str, home: &str) -> String {
 pub fn snapshot_script(shell_path: &str, snapshot_file: &str, config: Option<&str>, launcher_dir: &str) -> String {
     let is_zsh = shell_path.to_lowercase().contains("zsh");
     let source_cfg = match config {
-        Some(file) => format!("source {} < /dev/null 2>/dev/null || true", shell_quote(file)),
+        Some(file) => format!("source {} < /dev/null 2>/dev/null || true", posix_quote(file)),
         None => "# no user config file".to_owned(),
     };
     let fn_dump = if is_zsh {
@@ -390,8 +367,8 @@ pub fn snapshot_script(shell_path: &str, snapshot_file: &str, config: Option<&st
     let alias_dump = "\n      alias 2>/dev/null | sed 's/^alias //g' | sed 's/^/alias -- /' | head -n 1000 >> \"$SNAPSHOT_FILE\"\n  ";
     format!(
         "SNAPSHOT_FILE={snap}\n{source_cfg}\necho \"# Snapshot\" >| \"$SNAPSHOT_FILE\"\necho \"# Unset all aliases first to avoid frozen-alias issues inside functions\" >> \"$SNAPSHOT_FILE\"\necho \"unalias -a 2>/dev/null || true\" >> \"$SNAPSHOT_FILE\"\necho \"# Functions\" >> \"$SNAPSHOT_FILE\"\n{fn_dump}\necho \"# Shell options\" >> \"$SNAPSHOT_FILE\"\n{opt_dump}\necho \"# Aliases\" >> \"$SNAPSHOT_FILE\"\n{alias_dump}\n# The sourced PATH replaces the model shell's own, so it carries the\n# skill-launcher entry buildShellSpawnEnv prepends (mixdog-skill-node).\nPATH={launcher}:\"$PATH\"\n# PATH may contain $, backticks, or quotes that would re-expand if we\n# emitted it inside double quotes. Emit a shell-safe single-quoted PATH\n# export line via printf %q-style escaping inside the dump shell.\nprintf 'export PATH=' >> \"$SNAPSHOT_FILE\"\n_q=$(printf %s \"$PATH\" | sed \"s/'/'\\\\''/g\")\nprintf \"'%s'\n\" \"$_q\" >> \"$SNAPSHOT_FILE\"\nexit 0\n",
-        snap = shell_quote(snapshot_file),
-        launcher = shell_quote(launcher_dir),
+        snap = posix_quote(snapshot_file),
+        launcher = posix_quote(launcher_dir),
     )
 }
 
@@ -408,7 +385,7 @@ pub fn snapshot_has_payload(content: &str) -> bool {
 /// The command with the snapshot sourced in on its own line (so the just-loaded aliases are
 /// visible to it).
 pub fn wrap_with_snapshot(snapshot: &str, command: &str) -> String {
-    format!("source '{}' 2>/dev/null\n{command}", snapshot.replace('\'', "'\\''"))
+    format!("source {} 2>/dev/null\n{command}", posix_quote(snapshot))
 }
 
 /// The script the shell runs: the command is delivered through the environment, not argv, so a

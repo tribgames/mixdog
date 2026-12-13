@@ -156,6 +156,8 @@ impl fmt::Display for HostCallError {
     }
 }
 
+impl std::error::Error for HostCallError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +248,3 @@ mod tests {
         assert_ne!(thrown, HostCallError::ConnectionLost);
     }
 }
-
-impl std::error::Error for HostCallError {}

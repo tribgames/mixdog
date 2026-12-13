@@ -176,159 +176,6 @@ pub fn files_for_languages(files: &[String], languages: &[String], extensions: O
     files.iter().filter(|f| languages.contains(&language_with(f, extensions))).cloned().collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extensions_map_to_languages_with_typescript_owning_tsx() {
-        assert_eq!(language_for_path("a/B.TSX"), "typescript");
-        assert_eq!(language_for_path("run.ps1"), "powershell");
-        assert_eq!(language_for_path("Makefile"), "");
-        assert_eq!(language_for_path("x.unknown"), "");
-        assert_eq!(language_for_path("m.m"), "objc");
-    }
-
-    #[test]
-    fn scope_matches_equal_or_nested_paths_only() {
-        let scope = vec!["src/".to_owned()];
-        assert!(within_scope("src/a.ts", &scope) && within_scope("./src", &scope));
-        assert!(!within_scope("srcs/a.ts", &scope));
-        assert!(within_scope("anything", &[]) && within_scope("x", &[".".to_owned()]));
-        assert_eq!(normalize_rel(".\\a\\b"), "a/b");
-    }
-
-    #[test]
-    fn the_graph_table_wins_and_first_declaration_keeps_an_extension() {
-        let json =
-            r#"{"languages":[{"id":"typescript","extensions":["ts",".tsx"],"scan":true},{"id":"tsx","extensions":["tsx"],"scan":false},{"id":"nolist"}]}"#;
-        let g = parse_graph_langs(json).unwrap();
-        assert_eq!(g.extensions["tsx"], "typescript");
-        assert_eq!((g.ids, g.scannable), (vec!["typescript".to_owned(), "tsx".to_owned()], vec!["typescript".to_owned()]));
-        assert!(parse_graph_langs("").is_none() && parse_graph_langs("garbage").is_none() && parse_graph_langs("[]").is_none());
-        let lines = parse_graph_langs("{\"id\":\"go\",\"extensions\":[\"go\"]}\n{\"id\":\"c\",\"extensions\":[\"h\"]}").unwrap();
-        assert_eq!(lines.extensions.len(), 2);
-        let table = HashMap::from([("foo".to_owned(), "custom".to_owned())]);
-        assert_eq!(language_with("a.foo", Some(&table)), "custom");
-        assert_eq!(language_with("a.rs", Some(&table)), "rust");
-        assert_eq!(files_for_languages(&["a.foo".into(), "b.rs".into()], &["custom".into()], Some(&table)), ["a.foo"]);
-        assert!(files_for_languages(&["a.rs".into()], &[], None).is_empty());
-    }
-
-    #[tokio::test]
-    async fn detection_counts_git_files_by_language() {
-        let dir = tempfile::tempdir().unwrap();
-        if which("git", None, None).is_none() {
-            return;
-        }
-        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap();
-        git(&["init", "-q"]);
-        for f in ["a.rs", "b.rs", "c.py", "notes.txt"] {
-            std::fs::write(dir.path().join(f), "x").unwrap();
-        }
-        let all = detect_languages(&Processes::for_tests(), dir.path(), &[], &[], None, None).await.unwrap();
-        assert_eq!(all.languages, [("rust".to_owned(), 2), ("python".to_owned(), 1)]);
-        assert_eq!((all.source, all.files.len()), ("git", 4));
-        let only = detect_languages(&Processes::for_tests(), dir.path(), &[], &["python".into()], None, None).await.unwrap();
-        assert_eq!(only.files, ["c.py"]);
-        let scoped = detect_languages(&Processes::for_tests(), dir.path(), &["a.rs".into()], &[], None, None).await.unwrap();
-        assert_eq!(scoped.files, ["a.rs"]);
-    }
-
-    /// The listing is the only source of files: a directory git cannot list fails, by name.
-    #[tokio::test]
-    async fn a_directory_that_is_not_a_repository_fails_the_listing() {
-        if which("git", None, None).is_none() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
-        // GIT_CEILING_DIRECTORIES is not set here, so the temp dir must not sit inside a repository.
-        let probe = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(dir.path()).output().unwrap();
-        if probe.status.success() {
-            return eprintln!("skipped: the temp directory is inside a git repository");
-        }
-        let why = list_scoped_files(&Processes::for_tests(), dir.path(), &[".".into()], None).await.unwrap_err();
-        assert!(why.contains("is not a git repository"), "{why}");
-        assert!(detect_languages(&Processes::for_tests(), dir.path(), &[".".into()], &[], None, None).await.is_err());
-    }
-
-    /// An index entry whose file was deleted is not a file, and a nested repository is one
-    /// directory entry; a requested path that yields nothing says which of these it is.
-    #[tokio::test]
-    async fn deleted_entries_and_nested_repositories_are_not_files() {
-        if which("git", None, None).is_none() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str], at: &Path| std::process::Command::new("git").args(args).current_dir(at).output().unwrap();
-        git(&["init", "-q"], dir.path());
-        for f in ["a.rs", "gone.rs", "docs/notes.txt", "nested/b.rs"] {
-            std::fs::create_dir_all(dir.path().join(f).parent().unwrap()).unwrap();
-            std::fs::write(dir.path().join(f), "x").unwrap();
-        }
-        git(&["init", "-q"], &dir.path().join("nested"));
-        git(&["add", "a.rs", "gone.rs"], dir.path());
-        std::fs::remove_file(dir.path().join("gone.rs")).unwrap();
-        let listing = list_scoped_files(&Processes::for_tests(), dir.path(), &[], None).await.unwrap();
-        assert_eq!(
-            (listing.files.clone(), listing.directories.clone()),
-            (vec!["a.rs".to_owned(), "docs/notes.txt".to_owned()], vec!["nested".to_owned()]),
-            "{listing:?}"
-        );
-        let paths: Vec<String> = ["a.rs", "docs", "nested", "nested/b.rs"].iter().map(|s| (*s).to_owned()).collect();
-        let d = detect_languages(&Processes::for_tests(), dir.path(), &paths, &[], None, None).await.unwrap();
-        assert_eq!(d.files, ["a.rs", "docs/notes.txt"]);
-        let reason = |p: &str| d.empty_paths.iter().find(|(path, _)| path == p).map(|(_, why)| why.clone()).unwrap_or_default();
-        assert_eq!(d.empty_paths.len(), 3, "{:?}", d.empty_paths);
-        assert!(reason("docs").contains("none of its 1 listed file(s) is of a language tidy handles"));
-        assert!(reason("nested").contains("nested is a nested repository or submodule"));
-        assert!(reason("nested/b.rs").contains("nested is a nested repository or submodule"));
-    }
-
-    /// Only absence drops a listed entry; a file that cannot be looked at fails the listing by name.
-    #[test]
-    fn a_listed_entry_that_cannot_be_checked_fails_the_listing() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
-        std::fs::write(dir.path().join("plain"), "x").unwrap();
-        let listing = classify_entries(dir.path(), vec!["a.rs".into(), "gone.rs".into(), "plain/under.rs".into()]).unwrap();
-        assert_eq!(listing.files, ["a.rs"], "a deleted file and one under what is now a file are absent");
-        let why = classify_entries(dir.path(), vec!["a.rs".into(), "bad\u{0}name.rs".into()]).unwrap_err();
-        assert!(why.contains("bad\u{0}name.rs could not be checked on disk"), "{why}");
-    }
-
-    /// On Windows a requested path in another letter case lists its files under the disk's case.
-    #[tokio::test]
-    async fn a_requested_path_in_another_case_yields_its_files() {
-        if !cfg!(windows) || which("git", None, None).is_none() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).output().unwrap();
-        std::fs::create_dir_all(dir.path().join("Src")).unwrap();
-        std::fs::write(dir.path().join("Src/a.py"), "x = 1\n").unwrap();
-        let paths = requested_paths_on_disk(&Processes::for_tests(), dir.path(), &["src".into(), "SRC/A.PY".into(), ".".into()]).await.unwrap();
-        assert_eq!(paths, ["Src", "Src/a.py", "."]);
-        let d = detect_languages(&Processes::for_tests(), dir.path(), &paths[..1], &[], None, None).await.unwrap();
-        assert_eq!((d.files.clone(), d.empty_paths.len()), (vec!["Src/a.py".to_owned()], 0));
-    }
-
-    #[test]
-    fn project_paths_compare_by_component_and_by_case_on_windows() {
-        let root = Path::new(if cfg!(windows) { "C:\\Proj" } else { "/proj" });
-        let inside = if cfg!(windows) { "c:\\proj\\src\\a.ts" } else { "/proj/src/a.ts" };
-        assert_eq!(project_relative(root, Path::new(inside)).as_deref(), Some("src/a.ts"));
-        let dots = if cfg!(windows) { "C:\\Proj\\..cache\\x" } else { "/proj/..cache/x" };
-        assert_eq!(project_relative(root, Path::new(dots)).as_deref(), Some("..cache/x"));
-        let up = if cfg!(windows) { "C:\\Proj\\..\\x" } else { "/proj/../x" };
-        assert!(project_relative(root, Path::new(up)).is_none());
-        let other = if cfg!(windows) { "C:\\Projects\\x" } else { "/projects/x" };
-        assert!(project_relative(root, Path::new(other)).is_none());
-        assert_eq!(project_relative(root, root).as_deref(), Some(""));
-    }
-}
-
 /// What `git ls-files` listed under the requested paths, checked against the working tree.
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
@@ -549,6 +396,7 @@ async fn empty_path_reasons(
     .await
     .map_err(|_| "the requested paths that yield no file could not be examined: their lane did not run the check".to_owned())
 }
+
 /// Detects the languages present in `cwd`. Files come from git (they scope every engine run) and
 /// map to languages by extension: the graph binary's table wins when available, with the static
 /// registry covering formatter-only extensions the binary does not parse.
@@ -580,4 +428,157 @@ pub async fn detect_languages(
         extensions: extensions.cloned(),
         filtered_out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extensions_map_to_languages_with_typescript_owning_tsx() {
+        assert_eq!(language_for_path("a/B.TSX"), "typescript");
+        assert_eq!(language_for_path("run.ps1"), "powershell");
+        assert_eq!(language_for_path("Makefile"), "");
+        assert_eq!(language_for_path("x.unknown"), "");
+        assert_eq!(language_for_path("m.m"), "objc");
+    }
+
+    #[test]
+    fn scope_matches_equal_or_nested_paths_only() {
+        let scope = vec!["src/".to_owned()];
+        assert!(within_scope("src/a.ts", &scope) && within_scope("./src", &scope));
+        assert!(!within_scope("srcs/a.ts", &scope));
+        assert!(within_scope("anything", &[]) && within_scope("x", &[".".to_owned()]));
+        assert_eq!(normalize_rel(".\\a\\b"), "a/b");
+    }
+
+    #[test]
+    fn the_graph_table_wins_and_first_declaration_keeps_an_extension() {
+        let json =
+            r#"{"languages":[{"id":"typescript","extensions":["ts",".tsx"],"scan":true},{"id":"tsx","extensions":["tsx"],"scan":false},{"id":"nolist"}]}"#;
+        let g = parse_graph_langs(json).unwrap();
+        assert_eq!(g.extensions["tsx"], "typescript");
+        assert_eq!((g.ids, g.scannable), (vec!["typescript".to_owned(), "tsx".to_owned()], vec!["typescript".to_owned()]));
+        assert!(parse_graph_langs("").is_none() && parse_graph_langs("garbage").is_none() && parse_graph_langs("[]").is_none());
+        let lines = parse_graph_langs("{\"id\":\"go\",\"extensions\":[\"go\"]}\n{\"id\":\"c\",\"extensions\":[\"h\"]}").unwrap();
+        assert_eq!(lines.extensions.len(), 2);
+        let table = HashMap::from([("foo".to_owned(), "custom".to_owned())]);
+        assert_eq!(language_with("a.foo", Some(&table)), "custom");
+        assert_eq!(language_with("a.rs", Some(&table)), "rust");
+        assert_eq!(files_for_languages(&["a.foo".into(), "b.rs".into()], &["custom".into()], Some(&table)), ["a.foo"]);
+        assert!(files_for_languages(&["a.rs".into()], &[], None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn detection_counts_git_files_by_language() {
+        let dir = tempfile::tempdir().unwrap();
+        if which("git", None, None).is_none() {
+            return;
+        }
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap();
+        git(&["init", "-q"]);
+        for f in ["a.rs", "b.rs", "c.py", "notes.txt"] {
+            std::fs::write(dir.path().join(f), "x").unwrap();
+        }
+        let all = detect_languages(&Processes::for_tests(), dir.path(), &[], &[], None, None).await.unwrap();
+        assert_eq!(all.languages, [("rust".to_owned(), 2), ("python".to_owned(), 1)]);
+        assert_eq!((all.source, all.files.len()), ("git", 4));
+        let only = detect_languages(&Processes::for_tests(), dir.path(), &[], &["python".into()], None, None).await.unwrap();
+        assert_eq!(only.files, ["c.py"]);
+        let scoped = detect_languages(&Processes::for_tests(), dir.path(), &["a.rs".into()], &[], None, None).await.unwrap();
+        assert_eq!(scoped.files, ["a.rs"]);
+    }
+
+    /// The listing is the only source of files: a directory git cannot list fails, by name.
+    #[tokio::test]
+    async fn a_directory_that_is_not_a_repository_fails_the_listing() {
+        if which("git", None, None).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
+        // GIT_CEILING_DIRECTORIES is not set here, so the temp dir must not sit inside a repository.
+        let probe = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(dir.path()).output().unwrap();
+        if probe.status.success() {
+            return eprintln!("skipped: the temp directory is inside a git repository");
+        }
+        let why = list_scoped_files(&Processes::for_tests(), dir.path(), &[".".into()], None).await.unwrap_err();
+        assert!(why.contains("is not a git repository"), "{why}");
+        assert!(detect_languages(&Processes::for_tests(), dir.path(), &[".".into()], &[], None, None).await.is_err());
+    }
+
+    /// An index entry whose file was deleted is not a file, and a nested repository is one
+    /// directory entry; a requested path that yields nothing says which of these it is.
+    #[tokio::test]
+    async fn deleted_entries_and_nested_repositories_are_not_files() {
+        if which("git", None, None).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str], at: &Path| std::process::Command::new("git").args(args).current_dir(at).output().unwrap();
+        git(&["init", "-q"], dir.path());
+        for f in ["a.rs", "gone.rs", "docs/notes.txt", "nested/b.rs"] {
+            std::fs::create_dir_all(dir.path().join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.path().join(f), "x").unwrap();
+        }
+        git(&["init", "-q"], &dir.path().join("nested"));
+        git(&["add", "a.rs", "gone.rs"], dir.path());
+        std::fs::remove_file(dir.path().join("gone.rs")).unwrap();
+        let listing = list_scoped_files(&Processes::for_tests(), dir.path(), &[], None).await.unwrap();
+        assert_eq!(
+            (listing.files.clone(), listing.directories.clone()),
+            (vec!["a.rs".to_owned(), "docs/notes.txt".to_owned()], vec!["nested".to_owned()]),
+            "{listing:?}"
+        );
+        let paths: Vec<String> = ["a.rs", "docs", "nested", "nested/b.rs"].iter().map(|s| (*s).to_owned()).collect();
+        let d = detect_languages(&Processes::for_tests(), dir.path(), &paths, &[], None, None).await.unwrap();
+        assert_eq!(d.files, ["a.rs", "docs/notes.txt"]);
+        let reason = |p: &str| d.empty_paths.iter().find(|(path, _)| path == p).map(|(_, why)| why.clone()).unwrap_or_default();
+        assert_eq!(d.empty_paths.len(), 3, "{:?}", d.empty_paths);
+        assert!(reason("docs").contains("none of its 1 listed file(s) is of a language tidy handles"));
+        assert!(reason("nested").contains("nested is a nested repository or submodule"));
+        assert!(reason("nested/b.rs").contains("nested is a nested repository or submodule"));
+    }
+
+    /// Only absence drops a listed entry; a file that cannot be looked at fails the listing by name.
+    #[test]
+    fn a_listed_entry_that_cannot_be_checked_fails_the_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
+        std::fs::write(dir.path().join("plain"), "x").unwrap();
+        let listing = classify_entries(dir.path(), vec!["a.rs".into(), "gone.rs".into(), "plain/under.rs".into()]).unwrap();
+        assert_eq!(listing.files, ["a.rs"], "a deleted file and one under what is now a file are absent");
+        let why = classify_entries(dir.path(), vec!["a.rs".into(), "bad\u{0}name.rs".into()]).unwrap_err();
+        assert!(why.contains("bad\u{0}name.rs could not be checked on disk"), "{why}");
+    }
+
+    /// On Windows a requested path in another letter case lists its files under the disk's case.
+    #[tokio::test]
+    async fn a_requested_path_in_another_case_yields_its_files() {
+        if !cfg!(windows) || which("git", None, None).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).output().unwrap();
+        std::fs::create_dir_all(dir.path().join("Src")).unwrap();
+        std::fs::write(dir.path().join("Src/a.py"), "x = 1\n").unwrap();
+        let paths = requested_paths_on_disk(&Processes::for_tests(), dir.path(), &["src".into(), "SRC/A.PY".into(), ".".into()]).await.unwrap();
+        assert_eq!(paths, ["Src", "Src/a.py", "."]);
+        let d = detect_languages(&Processes::for_tests(), dir.path(), &paths[..1], &[], None, None).await.unwrap();
+        assert_eq!((d.files.clone(), d.empty_paths.len()), (vec!["Src/a.py".to_owned()], 0));
+    }
+
+    #[test]
+    fn project_paths_compare_by_component_and_by_case_on_windows() {
+        let root = Path::new(if cfg!(windows) { "C:\\Proj" } else { "/proj" });
+        let inside = if cfg!(windows) { "c:\\proj\\src\\a.ts" } else { "/proj/src/a.ts" };
+        assert_eq!(project_relative(root, Path::new(inside)).as_deref(), Some("src/a.ts"));
+        let dots = if cfg!(windows) { "C:\\Proj\\..cache\\x" } else { "/proj/..cache/x" };
+        assert_eq!(project_relative(root, Path::new(dots)).as_deref(), Some("..cache/x"));
+        let up = if cfg!(windows) { "C:\\Proj\\..\\x" } else { "/proj/../x" };
+        assert!(project_relative(root, Path::new(up)).is_none());
+        let other = if cfg!(windows) { "C:\\Projects\\x" } else { "/projects/x" };
+        assert!(project_relative(root, Path::new(other)).is_none());
+        assert_eq!(project_relative(root, root).as_deref(), Some(""));
+    }
 }

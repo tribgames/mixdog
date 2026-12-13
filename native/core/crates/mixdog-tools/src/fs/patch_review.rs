@@ -50,14 +50,17 @@ pub(super) fn append_syntax_warning(output: &mut ToolOutput, warning: &str) {
     output.parts.push(ToolPart::Text(warning.to_owned()));
 }
 
+/// Whether the syntax check takes `path` with texts of these byte lengths (`before` absent for a created file).
+fn syntax_checkable(path: &AbsPath, before: Option<usize>, after: usize) -> bool {
+    let max = mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES;
+    mixdog_graph::syntax::is_supported_path(path.as_path()) && after <= max && before.is_none_or(|len| len <= max)
+}
+
 /// Runs the post-edit syntax check on the durability blocking lane (never on an RT-W worker thread
 /// and only called after the edit lock has been released). Returns `None` when clean, unsupported,
 /// oversized, pre-existing, or cancelled.
 pub(super) async fn check_edit_syntax(ctx: &ToolContext, path: AbsPath, shown: String, before: Option<String>, after: String) -> Option<String> {
-    if !mixdog_graph::syntax::is_supported_path(path.as_path())
-        || after.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES
-        || before.as_ref().is_some_and(|b| b.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES)
-    {
+    if !syntax_checkable(&path, before.as_ref().map(String::len), after.len()) {
         return None;
     }
     on_lane(ctx, move || {
@@ -79,10 +82,7 @@ pub async fn check_edit_syntax_on_durability(
     before: Option<Arc<String>>,
     after: Arc<String>,
 ) -> Option<String> {
-    if !mixdog_graph::syntax::is_supported_path(path.as_path())
-        || after.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES
-        || before.as_ref().is_some_and(|b| b.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES)
-    {
+    if !syntax_checkable(&path, before.as_ref().map(|b| b.len()), after.len()) {
         return None;
     }
     let job = durability
@@ -132,7 +132,6 @@ async fn record_with_modes(ctx: &ToolContext, changes: Vec<(CallChange, CallChan
 
 /// Captures OS permission bits of a regular file (`mode & 0o777` on Unix, `0o444`/`0o644` on Windows).
 pub(super) async fn file_mode(ctx: &ToolContext, abs: &AbsPath) -> Option<u32> {
-    use mixdog_rt::LaneToken;
     let path = abs.as_path().to_path_buf();
     let job = ctx.io.durability.submit_wait(&ctx.cancel, move |lane| mixdog_fsio::metadata(lane, &path).ok()).await.ok()?;
     let meta = job.await.ok().flatten()?;
@@ -145,7 +144,6 @@ pub(super) async fn file_mode(ctx: &ToolContext, abs: &AbsPath) -> Option<u32> {
 /// Returns ancestor directories of `abs` that do not yet exist on disk, to be called right before
 /// `create_dir(..., true)` creates them.
 pub(super) async fn missing_ancestor_dirs(ctx: &ToolContext, abs: &AbsPath) -> Vec<String> {
-    use mixdog_rt::LaneToken;
     let path = abs.as_path().to_path_buf();
     let Ok(job) = ctx
         .io
@@ -204,19 +202,36 @@ fn content(snapshot: Option<&Snapshot>) -> ReviewContent {
 }
 
 fn syntax_input_for(ctx: &ToolContext, target: &AbsPath, before_snap: Option<&Snapshot>, after_snap: Option<&Snapshot>) -> Option<SyntaxCheckInput> {
-    if !mixdog_graph::syntax::is_supported_path(target.as_path()) {
-        return None;
-    }
     let after_snap = after_snap?;
     if after_snap.omitted().is_some() || before_snap.is_some_and(|s| s.omitted().is_some()) {
         return None;
     }
     let after = after_snap.bytes()?;
     let before = before_snap.and_then(Snapshot::bytes);
-    if after.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES || before.is_some_and(|b| b.len() > mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES) {
+    if !syntax_checkable(target, before.map(<[u8]>::len), after.len()) {
         return None;
     }
     Some(SyntaxCheckInput { path: target.clone(), shown: display_path(target.as_path(), &ctx.cwd), before: before.map(<[u8]>::to_vec), after: after.to_vec() })
+}
+
+/// The review's change at `path` (moved to `new_path`) from its snapshots before and after the patch. `target_before` is
+/// the pre-patch snapshot where the content now lives: the folders it lacked are the ones the patch created.
+fn review_change(
+    path: &AbsPath,
+    new_path: Option<&AbsPath>,
+    before: Option<&Snapshot>,
+    target_before: Option<&Snapshot>,
+    after: Option<&Snapshot>,
+) -> (CallChange, CallChangeModes) {
+    let created_dirs = if after.is_some_and(|s| s.bytes().is_some() || s.omitted().is_some()) {
+        target_before.map(|s| s.missing_parents().to_vec()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    (
+        CallChange { path: text_of(path), new_path: new_path.map(text_of), before: content(before), after: content(after) },
+        CallChangeModes { before_mode: before.and_then(Snapshot::mode), after_mode: after.and_then(Snapshot::mode), created_dirs },
+    )
 }
 
 /// A committed `apply_patch`: `before` are the pre-patch snapshots, `paths` only the targets the
@@ -282,37 +297,18 @@ pub(super) async fn committed_patch(
     let mut changes = Vec::new();
     let mut renamed = std::collections::HashSet::new();
     for (src, dest) in renames {
-        let before_snap = find(before, src);
-        let dest_before_snap = find(before, dest);
-        let after_snap = find(&after, dest);
-        let created_dirs = if after_snap.is_some_and(|s| s.bytes().is_some() || s.omitted().is_some()) {
-            dest_before_snap.map(|s| s.missing_parents().to_vec()).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        changes.push((
-            CallChange { path: text_of(src), new_path: Some(text_of(dest)), before: content(before_snap), after: content(after_snap) },
-            CallChangeModes { before_mode: before_snap.and_then(Snapshot::mode), after_mode: after_snap.and_then(Snapshot::mode), created_dirs },
-        ));
+        changes.push(review_change(src, Some(dest), find(before, src), find(before, dest), find(&after, dest)));
         renamed.insert(key(src));
         renamed.insert(key(dest));
     }
     for path in paths.iter().filter(|p| !renamed.contains(&key(p))) {
         let before_snap = find(before, path);
-        let after_snap = find(&after, path);
-        let created_dirs = if after_snap.is_some_and(|s| s.bytes().is_some() || s.omitted().is_some()) {
-            before_snap.map(|s| s.missing_parents().to_vec()).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        changes.push((
-            CallChange { path: text_of(path), new_path: None, before: content(before_snap), after: content(after_snap) },
-            CallChangeModes { before_mode: before_snap.and_then(Snapshot::mode), after_mode: after_snap.and_then(Snapshot::mode), created_dirs },
-        ));
+        changes.push(review_change(path, None, before_snap, before_snap, find(&after, path)));
     }
     record_with_modes(ctx, changes).await;
     syntax_inputs
 }
+
 fn state_key(path: &AbsPath) -> String {
     super::common::fwd(path.as_path())
 }

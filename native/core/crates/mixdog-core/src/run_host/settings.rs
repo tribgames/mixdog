@@ -2,9 +2,6 @@
 //! route, the provider and the turn itself decide. One function, [`merge_settings`], so every field has
 //! one origin (`compose-seams.md`, "RunSettings: origins").
 
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
-type MediaTextFactory = dyn Fn(&Value) -> Arc<dyn mixdog_agent::text_only::MediaText> + Send + Sync;
-
 use std::sync::Arc;
 
 use mixdog_agent::attachments::AttachmentText;
@@ -18,6 +15,7 @@ use serde_json::Value;
 use super::assemble::RunSettings;
 use mixdog_core_run::run_host::hop_host::HopWiring;
 
+type MediaTextFactory = dyn Fn(&Value) -> Arc<dyn mixdog_agent::text_only::MediaText> + Send + Sync;
 fn header_is_heartbeat(header: &Header) -> bool {
     header.get("heartbeat") == Some(&Value::Bool(true))
         || header.get("isHeartbeat") == Some(&Value::Bool(true))

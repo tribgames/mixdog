@@ -12,6 +12,7 @@ use serde_json::Value;
 use sha1::Digest;
 
 use super::content::decode_text;
+use super::content::raw_bytes;
 use super::line_diff::Hunk;
 use super::line_diff::LineDiffBudget;
 use super::line_diff::LineDiffer;
@@ -89,10 +90,6 @@ fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-fn from_utf16(units: &[u16]) -> String {
-    String::from_utf16_lossy(units)
-}
-
 /// Decode one git C-quoted path (`"a/\303\244.txt"`); unquoted text passes through.
 pub fn unquote_git_path(text: &str) -> String {
     let Some(rest) = text.strip_prefix('"') else { return text.to_owned() };
@@ -112,8 +109,7 @@ pub fn unquote_git_path(text: &str) -> String {
         }
         index += 1;
         let next = chars.get(index).copied();
-        if let Some(n) = next.filter(|n| ('0'..='7').contains(n)) {
-            let _ = n;
+        if next.is_some_and(|n| ('0'..='7').contains(&n)) {
             let digits: String = chars[index..(index + 3).min(chars.len())].iter().collect();
             let octal: String = digits.chars().take_while(|d| ('0'..='7').contains(d)).collect();
             bytes.push((u32::from_str_radix(&octal, 8).unwrap_or(0) & 0xff) as u8);
@@ -188,8 +184,8 @@ fn diff_git_line_paths(line: &str) -> Option<(Option<String>, Option<String>)> {
         return None;
     }
     let length = (units.len() - 5) / 2;
-    let left = from_utf16(&units[..(length + 2).min(units.len())]);
-    let right = from_utf16(&units[(length + 3).min(units.len())..]);
+    let left = String::from_utf16_lossy(&units[..(length + 2).min(units.len())]);
+    let right = String::from_utf16_lossy(&units[(length + 3).min(units.len())..]);
     if !left.starts_with("a/") || !right.starts_with("b/") || left[2..] != right[2..] {
         return None;
     }
@@ -229,11 +225,6 @@ fn patch_section_paths(section: &[u8]) -> (Option<String>, Option<String>) {
     let mut old_path: Option<Option<String>> = None;
     let mut new_path: Option<Option<String>> = None;
     let (mut created, mut deleted) = (false, false);
-    let assign = |slot: &mut Option<Option<String>>, value: Option<String>| {
-        if matches!(slot, None | Some(None)) {
-            *slot = Some(value);
-        }
-    };
     for line in lines.iter().skip(1) {
         if let Some(rest) = line.strip_prefix("rename from ") {
             old_path = Some(Some(unquote_git_path(rest)));
@@ -244,9 +235,9 @@ fn patch_section_paths(section: &[u8]) -> (Option<String>, Option<String>) {
         } else if line.starts_with("deleted file mode") {
             deleted = true;
         } else if let Some(rest) = line.strip_prefix("--- ") {
-            assign(&mut old_path, header_name(rest, "a/"));
+            assign_if_undefined(&mut old_path, header_name(rest, "a/"));
         } else if let Some(rest) = line.strip_prefix("+++ ") {
-            assign(&mut new_path, header_name(rest, "b/"));
+            assign_if_undefined(&mut new_path, header_name(rest, "b/"));
         }
     }
     if old_path.is_none() || new_path.is_none() {
@@ -394,13 +385,6 @@ pub struct TrackedFileInput<'a> {
     pub object_format: &'a str,
 }
 
-fn content_bytes(content: &ReviewContent) -> Option<&[u8]> {
-    match content {
-        ReviewContent::Bytes(bytes) | ReviewContent::Symlink(bytes) => Some(bytes),
-        _ => None,
-    }
-}
-
 pub fn content_sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -409,43 +393,25 @@ pub fn content_sha256_hex(bytes: &[u8]) -> String {
 /// Record exact start and end content fingerprints (and optional OS permission modes) on a frozen
 /// change file entry so undo-to-point can verify whole-file content and restore exact modes.
 pub fn insert_content_fingerprints(meta: &mut Obj, before: &ReviewContent, after: &ReviewContent, before_mode: Option<u32>, after_mode: Option<u32>) {
-    match before {
+    insert_side_fingerprint(meta, "start", before, before_mode);
+    insert_side_fingerprint(meta, "end", after, after_mode);
+}
+
+fn insert_side_fingerprint(meta: &mut Obj, side: &str, content: &ReviewContent, mode: Option<u32>) {
+    let (state, bytes) = match content {
         ReviewContent::Absent => {
-            meta.insert("startState".into(), Value::String("absent".into()));
+            meta.insert(format!("{side}State"), Value::String("absent".into()));
+            return;
         }
-        ReviewContent::Bytes(bytes) => {
-            meta.insert("startState".into(), Value::String("present".into()));
-            meta.insert("startSha256".into(), Value::String(content_sha256_hex(bytes)));
-            meta.insert("startSize".into(), Value::from(bytes.len() as u64));
-            if let Some(mode) = before_mode {
-                meta.insert("startMode".into(), Value::from(u64::from(mode & 0o777)));
-            }
-        }
-        ReviewContent::Symlink(target) => {
-            meta.insert("startState".into(), Value::String("symlink".into()));
-            meta.insert("startSha256".into(), Value::String(content_sha256_hex(target)));
-            meta.insert("startSize".into(), Value::from(target.len() as u64));
-        }
-        ReviewContent::Omitted { .. } => {}
-    }
-    match after {
-        ReviewContent::Absent => {
-            meta.insert("endState".into(), Value::String("absent".into()));
-        }
-        ReviewContent::Bytes(bytes) => {
-            meta.insert("endState".into(), Value::String("present".into()));
-            meta.insert("endSha256".into(), Value::String(content_sha256_hex(bytes)));
-            meta.insert("endSize".into(), Value::from(bytes.len() as u64));
-            if let Some(mode) = after_mode {
-                meta.insert("endMode".into(), Value::from(u64::from(mode & 0o777)));
-            }
-        }
-        ReviewContent::Symlink(target) => {
-            meta.insert("endState".into(), Value::String("symlink".into()));
-            meta.insert("endSha256".into(), Value::String(content_sha256_hex(target)));
-            meta.insert("endSize".into(), Value::from(target.len() as u64));
-        }
-        ReviewContent::Omitted { .. } => {}
+        ReviewContent::Bytes(bytes) => ("present", bytes),
+        ReviewContent::Symlink(target) => ("symlink", target),
+        ReviewContent::Omitted { .. } => return,
+    };
+    meta.insert(format!("{side}State"), Value::String(state.into()));
+    meta.insert(format!("{side}Sha256"), Value::String(content_sha256_hex(bytes)));
+    meta.insert(format!("{side}Size"), Value::from(bytes.len() as u64));
+    if let (ReviewContent::Bytes(_), Some(mode)) = (content, mode) {
+        meta.insert(format!("{side}Mode"), Value::from(u64::from(mode & 0o777)));
     }
 }
 
@@ -546,24 +512,24 @@ pub fn tracked_change_file(differ: &LineDiffer, input: &TrackedFileInput<'_>, bu
         let del_names = PatchNames { status: 'D', old_path: path, new_path: path, old_name: path, new_name: path };
         patch.push_str(&patch_head(&del_names, "", before_git_mode, after_git_mode, false));
         if let Some(old_text) = decode_text(before) {
-            let hunks = differ.hunks(old_text, "", budget, [content_bytes(before), None]);
+            let hunks = differ.hunks(old_text, "", budget, [raw_bytes(before), None]);
             let (a, d) = append_hunks(&mut patch, &del_names, &hunks.hunks);
             additions += a;
             deletions += d;
         } else {
             binary = true;
-            patch.push_str(&binary_patch_body(content_bytes(before), None, 'D', before_git_mode, object_format));
+            patch.push_str(&binary_patch_body(raw_bytes(before), None, 'D', before_git_mode, object_format));
         }
         let add_names = PatchNames { status: 'A', old_path: path, new_path: path, old_name: path, new_name: path };
         patch.push_str(&patch_head(&add_names, "", before_git_mode, after_git_mode, false));
         if let Some(new_text) = decode_text(after) {
-            let hunks = differ.hunks("", new_text, budget, [None, content_bytes(after)]);
+            let hunks = differ.hunks("", new_text, budget, [None, raw_bytes(after)]);
             let (a, d) = append_hunks(&mut patch, &add_names, &hunks.hunks);
             additions += a;
             deletions += d;
         } else {
             binary = true;
-            patch.push_str(&binary_patch_body(None, content_bytes(after), 'A', after_git_mode, object_format));
+            patch.push_str(&binary_patch_body(None, raw_bytes(after), 'A', after_git_mode, object_format));
         }
         meta.insert("additions".into(), Value::from(additions));
         meta.insert("deletions".into(), Value::from(deletions));
@@ -580,18 +546,18 @@ pub fn tracked_change_file(differ: &LineDiffer, input: &TrackedFileInput<'_>, bu
     let names = PatchNames { status, old_path, new_path, old_name, new_name };
     let (Some(old_text), Some(new_text)) = (old_text, new_text) else {
         let mut patch = patch_head(&names, "", before_git_mode, after_git_mode, mode_changed);
-        patch.push_str(&binary_patch_body(content_bytes(before), content_bytes(after), status, after_git_mode, object_format));
+        patch.push_str(&binary_patch_body(raw_bytes(before), raw_bytes(after), status, after_git_mode, object_format));
         meta.insert("binary".into(), Value::Bool(true));
         meta.insert("revertable".into(), Value::Bool(true));
         insert_content_fingerprints(&mut meta, before, after, before_mode, after_mode);
         return RawFile { meta, patch: Some(patch.into_bytes()) };
     };
-    let hunks = differ.hunks(old_text, new_text, budget, [content_bytes(before), content_bytes(after)]);
+    let hunks = differ.hunks(old_text, new_text, budget, [raw_bytes(before), raw_bytes(after)]);
     let similarity = if hunks.hunks.is_empty() { "similarity index 100%\n" } else { "" };
     let mut patch = patch_head(&names, similarity, before_git_mode, after_git_mode, mode_changed);
     if matches!(status, 'M' | 'R') && super::content::is_symlink(before) && super::content::is_symlink(after) && !hunks.hunks.is_empty() {
-        let old_id = blob_id(content_bytes(before).unwrap_or(&[]), object_format);
-        let new_id = blob_id(content_bytes(after).unwrap_or(&[]), object_format);
+        let old_id = blob_id(raw_bytes(before).unwrap_or(&[]), object_format);
+        let new_id = blob_id(raw_bytes(after).unwrap_or(&[]), object_format);
         patch.push_str(&format!("index {old_id}..{new_id} 120000\n"));
     }
     let (additions, deletions) = append_hunks(&mut patch, &names, &hunks.hunks);
@@ -783,19 +749,16 @@ pub fn patch_of(file: &Obj) -> String {
 /// A new file whose record kept neither counts nor a diff (an old outside-root edit): its numbers
 /// are unknown, not zero.
 pub fn is_unmeasured_file(file: &Obj) -> bool {
+    let count = |key: &str| {
+        let n = obj_f64(file, key);
+        if n.is_nan() { 0.0 } else { n }
+    };
     obj_str(file, "status") == "A"
         && obj_str(file, "state") != "reverted"
         && !obj_true(file, "binary")
         && file.get("patchOmitted") != Some(&Value::Bool(true))
         && patch_of(file).is_empty()
-        && {
-            let sum = obj_f64(file, "additions");
-            let sum = if sum.is_nan() { 0.0 } else { sum } + {
-                let d = obj_f64(file, "deletions");
-                if d.is_nan() { 0.0 } else { d }
-            };
-            sum == 0.0
-        }
+        && count("additions") + count("deletions") == 0.0
 }
 
 /// Why a record file lies outside its recorded root.
@@ -860,16 +823,7 @@ fn public_change_file(file: &Obj) -> Obj {
     out
 }
 
-/// JS truthiness of a JSON value.
-pub fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+pub use mixdog_js::truthy as is_truthy;
 
 fn record_files<'a>(record: Option<&'a Obj>, key: &str) -> Vec<&'a Obj> {
     record.and_then(|r| r.get(key)).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_object).collect()).unwrap_or_default()
@@ -907,52 +861,16 @@ fn apply_recovery_public_fields(pub_obj: &mut Obj, entry: &super::recovery::Reco
     }
 }
 
-/// The fixed TurnChangesReply contract.
-pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj>, patch: bool, file: Option<&str>) -> Result<Obj, ReviewError> {
-    let files = record_files(record, "files");
-    // Worktree-snapshot-only changes (shell commands or external edits during the turn) and edits
-    // outside a Git turn's root. Snapshot-diff recovery makes covered shell changes revertable.
-    let worktree = record_files(record, "worktree");
-    let outside = record_files(record, "outside");
-    let recovery = record.and_then(super::recovery::record_turn_recovery);
-    let rec_paths = recovery.as_ref().map(|r| r.paths.as_slice()).unwrap_or(&[]);
+/// The reply's file list: tool files, worktree-snapshot files and the recovery paths neither
+/// names, in path order, then the outside-root files in path order.
+fn listed_change_files(files: &[&Obj], worktree: &[&Obj], outside: &[&Obj], rec_paths: &[super::recovery::RecoveryPathEntry]) -> Vec<Obj> {
     let mut rec_by_key: std::collections::HashMap<String, &super::recovery::RecoveryPathEntry> = std::collections::HashMap::with_capacity(rec_paths.len());
     for entry in rec_paths {
         rec_by_key.insert(change_path_key(&entry.rel_path), entry);
     }
     let mut listed_rec_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    let pure_tool_files: Vec<&Obj> = files.iter().copied().filter(|f| !obj_true(f, "handledByRecovery")).collect();
-    let ready = status == "ready";
-    let tool_blocker = undo_blocker(&pure_tool_files);
-    let tool_can_undo = !pure_tool_files.is_empty() && tool_blocker.is_empty();
-    let tool_can_reapply = pure_tool_files.iter().any(|entry| obj_str(entry, "state") == "reverted" && obj_true(entry, "revertable"));
-    let rec_applied_revertable = rec_paths.iter().any(|p| p.state == "applied" && p.is_revertable());
-    let rec_reverted_revertable = rec_paths.iter().any(|p| p.state == "reverted" && p.is_revertable());
-    let can_undo = ready && (tool_can_undo || rec_applied_revertable);
-    let can_reapply = ready && (tool_can_reapply || rec_reverted_revertable);
-
-    let mut reason = String::new();
-    if status == "pending" && (!files.is_empty() || !worktree.is_empty() || !rec_paths.is_empty()) {
-        reason = "the turn is still running".to_owned();
-    } else if !can_undo {
-        if !pure_tool_files.is_empty() && !tool_blocker.is_empty() {
-            reason = tool_blocker.clone();
-        } else if let Some(cap_err) = recovery.as_ref().and_then(|r| r.capture_error) {
-            reason = cap_err.label().to_owned();
-        } else if !rec_paths.is_empty() {
-            if rec_paths.iter().any(|p| p.state == "reverted") && rec_paths.iter().all(|p| p.state == "reverted" || !p.is_revertable()) {
-                reason = "all changes in this turn are already undone".to_owned();
-            } else if let Some((r, detail)) = rec_paths.iter().find_map(|p| p.excluded_reason_and_detail()) {
-                reason = if detail.is_empty() { r.label().to_owned() } else { detail };
-            }
-        } else if !worktree.is_empty() {
-            reason = OUTSIDE_FILE_TOOLS_REASON.to_owned();
-        }
-    }
-
     let mut listed: Vec<Obj> = Vec::with_capacity(files.len() + worktree.len() + rec_paths.len());
-    for f in &files {
+    for f in files {
         if obj_true(f, "handledByRecovery") {
             let k = change_path_key(obj_str(f, "path"));
             let mut pub_obj = public_change_file(f);
@@ -968,7 +886,7 @@ pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj
             listed.push(public_change_file(f));
         }
     }
-    for entry in &worktree {
+    for entry in worktree {
         let k = change_path_key(obj_str(entry, "path"));
         let mut copy = (*entry).clone();
         copy.insert("outsideTools".into(), Value::Bool(true));
@@ -1001,7 +919,7 @@ pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj
     }
     listed.sort_by(|l, r| cmp_change_path(obj_str(l, "path"), obj_str(r, "path")));
     let mut listed_outside: Vec<Obj> = Vec::with_capacity(outside.len());
-    for entry in &outside {
+    for entry in outside {
         let mut copy = (*entry).clone();
         copy.insert("revertable".into(), Value::Bool(false));
         copy.insert("outside".into(), Value::Bool(true));
@@ -1009,6 +927,49 @@ pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj
     }
     listed_outside.sort_by(|l, r| cmp_change_path(obj_str(l, "path"), obj_str(r, "path")));
     listed.extend(listed_outside);
+    listed
+}
+
+/// The fixed TurnChangesReply contract.
+pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj>, patch: bool, file: Option<&str>) -> Result<Obj, ReviewError> {
+    let files = record_files(record, "files");
+    // Worktree-snapshot-only changes (shell commands or external edits during the turn) and edits
+    // outside a Git turn's root. Snapshot-diff recovery makes covered shell changes revertable.
+    let worktree = record_files(record, "worktree");
+    let outside = record_files(record, "outside");
+    let recovery = record.and_then(super::recovery::record_turn_recovery);
+    let rec_paths = recovery.as_ref().map(|r| r.paths.as_slice()).unwrap_or(&[]);
+
+    let pure_tool_files: Vec<&Obj> = files.iter().copied().filter(|f| !obj_true(f, "handledByRecovery")).collect();
+    let ready = status == "ready";
+    let tool_blocker = undo_blocker(&pure_tool_files);
+    let tool_can_undo = !pure_tool_files.is_empty() && tool_blocker.is_empty();
+    let tool_can_reapply = pure_tool_files.iter().any(|entry| obj_str(entry, "state") == "reverted" && obj_true(entry, "revertable"));
+    let rec_applied_revertable = rec_paths.iter().any(|p| p.state == "applied" && p.is_revertable());
+    let rec_reverted_revertable = rec_paths.iter().any(|p| p.state == "reverted" && p.is_revertable());
+    let can_undo = ready && (tool_can_undo || rec_applied_revertable);
+    let can_reapply = ready && (tool_can_reapply || rec_reverted_revertable);
+
+    let mut reason = String::new();
+    if status == "pending" && (!files.is_empty() || !worktree.is_empty() || !rec_paths.is_empty()) {
+        reason = "the turn is still running".to_owned();
+    } else if !can_undo {
+        if !pure_tool_files.is_empty() && !tool_blocker.is_empty() {
+            reason = tool_blocker.clone();
+        } else if let Some(cap_err) = recovery.as_ref().and_then(|r| r.capture_error) {
+            reason = cap_err.label().to_owned();
+        } else if !rec_paths.is_empty() {
+            if rec_paths.iter().any(|p| p.state == "reverted") && rec_paths.iter().all(|p| p.state == "reverted" || !p.is_revertable()) {
+                reason = "all changes in this turn are already undone".to_owned();
+            } else if let Some((r, detail)) = rec_paths.iter().find_map(|p| p.excluded_reason_and_detail()) {
+                reason = if detail.is_empty() { r.label().to_owned() } else { detail };
+            }
+        } else if !worktree.is_empty() {
+            reason = OUTSIDE_FILE_TOOLS_REASON.to_owned();
+        }
+    }
+
+    let listed = listed_change_files(&files, &worktree, &outside, rec_paths);
     let revision = record.map_or(0.0, |r| obj_f64(r, "revision"));
     let mut reply = Obj::new();
     reply.insert("status".into(), Value::String(status.to_owned()));

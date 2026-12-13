@@ -16,6 +16,8 @@ use super::result::WorkerResult;
 use super::seams::Admission;
 use super::seams::TaskStarts;
 use super::seams::TurnSessions;
+use super::world::SpawnContext;
+use crate::agent_tool::board::CancelNotice;
 use crate::agent_tool::board::JobBoard;
 use crate::agent_tool::board::JobMeta;
 use crate::agent_tool::board::JobOwner;
@@ -40,6 +42,22 @@ pub struct StartContext {
     pub parent_task_id: Option<String>,
     /// True when this job creates and owns its worker session (`spawn`); false for sends/wakes to an existing worker.
     pub owns_worker_session: bool,
+}
+
+impl StartContext {
+    /// The start of a job that the tool call `notify` describes makes.
+    pub(super) fn of(notify: &SpawnContext, owns_worker_session: bool) -> Self {
+        Self {
+            caller_session_id: Some(notify.caller_id()).filter(|c| !c.is_empty()),
+            owner_session_id: Some(notify.owner_id()).filter(|c| !c.is_empty()),
+            client_host_pid: notify.client_host_pid,
+            hop: (notify.hop > 0).then(|| serde_json::json!(notify.hop)),
+            tool_call_id: notify.tool_call_id.clone(),
+            turn_id: notify.turn_id.clone(),
+            parent_task_id: notify.parent_task_id.clone(),
+            owns_worker_session,
+        }
+    }
 }
 
 struct ProvenanceInput<'a> {
@@ -82,6 +100,25 @@ fn cancel_hook(token: Cancel, status_changed: Arc<dyn Fn() + Send + Sync>) -> Ar
         token.abort(JOB_CANCELLED);
         publish_status_after_tick(status_changed.clone());
     })
+}
+
+/// Persists the job's launch provenance; a refusal cancels the job silently and is the error.
+async fn admit_launch(
+    board: &JobBoard,
+    prov: &dyn mixdog_core_api::work_provenance::WorkProvenance,
+    task_id: &str,
+    record: mixdog_core_api::work_provenance::LaunchProvenance,
+) -> Result<(), String> {
+    match prov.admit(record).await {
+        Ok(lease) => {
+            board.lease_run(task_id, lease);
+            Ok(())
+        }
+        Err(error) => {
+            board.cancel(task_id, &error.to_string(), CancelNotice::Never);
+            Err(error.to_string())
+        }
+    }
 }
 
 /// The job's work until it ends. A cancellation that comes while it is in flight closes the turn the job submitted
@@ -203,15 +240,11 @@ impl JobStarter {
         Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
     {
         let (job, published, pending_record) = self.start_job_inner(operation, meta, context, true, run)?;
-        if let (Some(prov), Some(record)) = (self.board.provenance(), pending_record) {
-            match prov.admit(record).await {
-                Ok(lease) => self.board.lease_run(job.task_id(), lease),
-                Err(error) => {
-                    self.board.cancel(job.task_id(), &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
-                    drop(published);
-                    return Err(error.to_string());
-                }
-            }
+        if let (Some(prov), Some(record)) = (self.board.provenance(), pending_record)
+            && let Err(error) = admit_launch(&self.board, &*prov, job.task_id(), record).await
+        {
+            drop(published);
+            return Err(error);
         }
         let _ = published.send(true);
         Ok(job)
@@ -300,13 +333,7 @@ impl JobStarter {
                             return Ok(None);
                         }
                         if !pre_admit && let (Some(prov), Some(rec)) = (prov_for_run.as_deref(), record) {
-                            match prov.admit(rec).await {
-                                Ok(lease) => board.lease_run(&id, lease),
-                                Err(error) => {
-                                    board.cancel(&id, &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
-                                    return Err(error.to_string());
-                                }
-                            }
+                            admit_launch(&board, prov, &id, rec).await?;
                         }
                         let lease = admission.acquire(&label, owner_key.as_deref(), &admission_cancel).await?;
                         job.set_slot(lease.yielder());

@@ -14,7 +14,7 @@ use super::coerce::or;
 use super::coerce::present;
 use super::coerce::truthy;
 
-/// What `sessionContextMeasurement` returns.
+/// What [`session_context_measurement`] returns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContextMeasurement {
     pub tokens: Option<f64>,
@@ -36,7 +36,7 @@ impl ContextMeasurement {
     }
 }
 
-/// `sessionContextMeasurement(session, hasConversationActivity)`.
+/// The session's last measured prompt: known, unavailable or pending.
 pub fn session_context_measurement(session: &Value, has_conversation_activity: bool) -> ContextMeasurement {
     let pending = ContextMeasurement::PENDING;
     if !truthy(Some(session)) || !has_conversation_activity {

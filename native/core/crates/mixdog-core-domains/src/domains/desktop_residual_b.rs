@@ -823,18 +823,15 @@ async fn repair_input_access(probe: Arc<dyn InputAccessProbe>, lane: DurabilityI
         return json!({ "ok": false, "reason": "failed", "exitCode": status, "message": format!("The repair script failed (exit {status}); the /dev/uinput access rule was not applied.") });
     }
     // A clean exit is not proof: confirm the signed-in user can really open the device.
-    for _ in 0..RECHECK_ATTEMPTS {
+    for attempt in 0..=RECHECK_ATTEMPTS {
+        if attempt > 0 {
+            probe.wait(RECHECK_INTERVAL_MS).await;
+        }
         match input_probe(probe.clone(), lane, false).await {
             Some(true) => return json!({ "ok": true }),
             Some(false) => {}
             None => return json!({ "ok": false, "reason": "failed" }),
         }
-        probe.wait(RECHECK_INTERVAL_MS).await;
-    }
-    match input_probe(probe.clone(), lane, false).await {
-        Some(true) => return json!({ "ok": true }),
-        Some(false) => {}
-        None => return json!({ "ok": false, "reason": "failed" }),
     }
     let Some(exists) = input_probe(probe, lane, true).await else {
         return json!({ "ok": false, "reason": "failed" });

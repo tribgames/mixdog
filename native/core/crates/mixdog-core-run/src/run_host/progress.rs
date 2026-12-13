@@ -172,6 +172,19 @@ impl Entry {
         self.model_response_accepted = false;
     }
 
+    /// A semantic event at `now`: transport too, and the first of the ask and of the request when none came yet.
+    fn semantic_event(&mut self, now: i64) {
+        self.last_transport_at = now;
+        self.request_transport_at = now;
+        if self.first_semantic_at == 0 {
+            self.first_semantic_at = now;
+        }
+        if self.request_first_semantic_at == 0 {
+            self.request_first_semantic_at = now;
+        }
+        self.last_semantic_at = now;
+    }
+
     /// The hint of the latest to report that is still kept.
     fn reported_hint(&self) -> Option<&ToolHint> {
         self.tool_hints.iter().rev().map(|r| &r.hint).find(|hint| **hint != ToolHint::default())
@@ -340,15 +353,7 @@ impl RunProgress {
         }
         let e = self.touch();
         e.heartbeat_from = None;
-        e.last_transport_at = now;
-        e.request_transport_at = now;
-        if e.first_semantic_at == 0 {
-            e.first_semantic_at = now;
-        }
-        if e.request_first_semantic_at == 0 {
-            e.request_first_semantic_at = now;
-        }
-        e.last_semantic_at = now;
+        e.semantic_event(now);
         e.last_semantic_kind = match kind {
             StreamKind::Tool => Some(SemanticKind::Tool),
             StreamKind::Text => Some(SemanticKind::Text),
@@ -374,17 +379,9 @@ impl RunProgress {
         e.stage = "tool_running".to_owned();
         e.last_tool_call = name.filter(|n| !n.is_empty()).map(str::to_owned);
         e.tool_started_at = now;
-        e.last_transport_at = now;
-        e.request_transport_at = now;
-        if e.first_semantic_at == 0 {
-            e.first_semantic_at = now;
-        }
-        if e.request_first_semantic_at == 0 {
-            e.request_first_semantic_at = now;
-        }
+        e.semantic_event(now);
         // The response whose tool call runs now was accepted: the next request is a new one.
         e.model_response_accepted = true;
-        e.last_semantic_at = now;
         e.last_semantic_kind = Some(SemanticKind::Tool);
         e.last_tool_protocol_at = now;
         e.last_progress_at = now;

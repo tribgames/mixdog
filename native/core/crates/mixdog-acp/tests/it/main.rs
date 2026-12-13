@@ -2,6 +2,7 @@
 //! started through the process manager. No test needs an agent's own CLI or the network.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -1139,6 +1140,7 @@ impl World {
             output_produced: None,
             mid_turn_compaction: None,
             compaction_guard: mixdog_agent::limits::CompactionGuard::default(),
+            call_ids: mixdog_acp::turn::TurnCallIds::default(),
             defer_final: None,
             defer_cut_short_notice: false,
             tail_reminder: None,
@@ -7381,6 +7383,8 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
         ("FAKE_AGENT_LINGERS", "1"),
         ("FAKE_AGENT_MODELS", &models),
     ]);
+    // Short, but longer than the asserts below that look while the lingering servers still end.
+    world.agents.set_server_grace(Duration::from_secs(1));
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     let server = world.agents.running(&thread()).expect("the session's agent").connection.clone();
 
@@ -7747,6 +7751,8 @@ async fn an_answer_behind_a_line_still_going_into_the_shared_input_waits_its_tur
 #[tokio::test]
 async fn a_build_is_not_replaced_while_a_process_of_it_still_runs_and_the_start_sweeps_what_updates_left() {
     let world = World::official(&[("FAKE_AGENT_LINGERS", "1"), ("FAKE_AGENT_AUTH_HANGS", "1")]);
+    // Short, but longer than the check below that runs while the lingering server still ends.
+    world.agents.set_server_grace(Duration::from_secs(1));
     #[allow(clippy::disallowed_methods, reason = "the fake names the version of the build it was unpacked as")]
     std::fs::write(world.dir.path().join("version"), "1.5.3").expect("the fake's version");
     world.registry.offer("1.5.3", ARCHIVE);
@@ -8401,10 +8407,7 @@ async fn a_cancelled_prompt_the_agent_never_closes_does_not_hold_the_next_turn()
 
     let (cancel_next, next_surface) = (CancellationToken::new(), Surface::default());
     let waiting = world.serve(&next_surface, json!({ "role": "user", "content": "whoami" }), Some("sess-1"), "default", cancel_next.clone());
-    let stop_next = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        cancel_next.cancel();
-    };
+    let stop_next = async { cancel_next.cancel() };
     let (end, ()) = within("cancelling the waiting turn", async { tokio::join!(waiting, stop_next) }).await;
     assert_eq!(end, TurnEnd::Interrupted);
     within("the end of the agent that held the prompt", held.connection.exited().cancelled()).await;
@@ -8438,10 +8441,7 @@ async fn a_wedged_prompt_on_a_shared_server_is_never_resumed_while_its_cancel_or
 
     let (cancel2, surface2) = (CancellationToken::new(), Surface::default());
     let waiting = solo.serve(&surface2, json!({ "role": "user", "content": "whoami" }), Some("sess-1"), "default", cancel2.clone());
-    let stop2 = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        cancel2.cancel();
-    };
+    let stop2 = async { cancel2.cancel() };
     let (end, ()) = within("second stop", async { tokio::join!(waiting, stop2) }).await;
     assert_eq!(end, TurnEnd::Interrupted);
     within("retiring the wedged shared server", server1.exited().cancelled()).await;
@@ -8477,10 +8477,7 @@ async fn a_wedged_prompt_on_a_shared_server_is_never_resumed_while_its_cancel_or
 
     let (cancel2, surface2) = (CancellationToken::new(), Surface::default());
     let waiting = shared.serve(&surface2, json!({ "role": "user", "content": "whoami" }), Some("sess-2"), "default", cancel2.clone());
-    let stop2 = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        cancel2.cancel();
-    };
+    let stop2 = async { cancel2.cancel() };
     let (end, ()) = within("shared second stop", async { tokio::join!(waiting, stop2) }).await;
     assert_eq!(end, TurnEnd::Interrupted);
     assert!(!server.exited().is_cancelled(), "the shared server stays up for the keeper");
@@ -9360,20 +9357,6 @@ async fn mid_turn_compaction_rolls_over_to_fresh_session_before_next_tool_round(
         })
         .collect();
     assert_eq!(recorded_sessions.len(), 2, "SESSION_KEY updated for fresh rollover session: {recorded_sessions:?}");
-}
-
-/// The official server retires once the session a mid-turn rollover leaves behind is off it, so the fresh session opens
-/// on a server started for it, and the turn goes on in the fresh session.
-#[tokio::test]
-async fn mid_turn_rollover_opens_on_a_newly_started_shared_server_however_long_its_start_takes() {
-    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
-    let surface = Surface::default();
-    let turns = Turns { summary: Some(Ok("ROLLOVER_SUMMARY")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
-
-    let end = world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await;
-    let text = completed_text(&end);
-    assert!(text.contains("resumed=false") && text.contains("ROLLOVER_SUMMARY"), "the turn goes on in a fresh session on the summary: {text}");
-    assert_eq!(world.logged("start acp"), 2, "the fresh session runs on a newly started server: {:?}", world.log());
 }
 
 /// The agent's session the conversation's header names once `surface`'s turn ended.
@@ -12656,6 +12639,7 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let pid_dir = tempfile::tempdir().expect("hang pid dir");
         let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
         let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_ORPHAN_HELPER", "hang")]);
+        world.agents.set_server_grace(Duration::from_secs(1));
         let b = ThreadId::from("sess_orphan_hang");
         assert!(world.answer_in(&b, &world.folder("hang"), "whoami").await.starts_with("session=sess-1 "));
         let conn = world.agents.running(&b).expect("session").connection.clone();
@@ -12674,7 +12658,7 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         assert!(process_alive(helper_pid), "hung helper outlived root");
         assert!(!conn.exited().is_cancelled(), "stop must not report finished while hung helper still lives in job");
 
-        // After grace(1) = 5 s, kill_tree ends the surviving helper and removes the unpack temp folder.
+        // After the 1 s grace, kill_tree ends the surviving helper and removes the unpack temp folder.
         within("graceful stop reaps hung helper after grace", conn.exited().cancelled()).await;
         assert!(!process_alive(helper_pid), "hung helper must be reaped after grace");
         assert!(!world.processes.tree_alive(conn.handle()), "job/containment must be empty after kill_tree");
@@ -14043,4 +14027,97 @@ async fn acp_compaction_guard_tells_model_once_in_continuing_session_and_skips_o
             "overflow break with no follow-up prompt must not consume or inject the model notice"
         );
     }
+}
+
+fn assert_unique_multi_segment_call_ids(surface: &Surface, label: &str) {
+    let rows = surface.rows();
+    let assistant_calls: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| row["toolCalls"].as_array())
+        .flatten()
+        .filter_map(|call| Some((call["id"].as_str()?.to_owned(), call["name"].as_str()?.to_owned())))
+        .collect();
+    let result_ids: Vec<String> = rows.iter().filter_map(|row| row["toolCallId"].as_str().map(str::to_owned)).collect();
+
+    assert_eq!(assistant_calls.len(), 6, "{label}: expected 2 handed + 2 plan + 2 native calls, got {assistant_calls:?}");
+    assert_eq!(result_ids.len(), 6, "{label}: expected 6 matching tool results, got {result_ids:?}");
+
+    let call_ids: Vec<&str> = assistant_calls.iter().map(|(id, _)| id.as_str()).collect();
+    let unique_calls: HashSet<&str> = call_ids.iter().copied().collect();
+    let unique_results: HashSet<&str> = result_ids.iter().map(String::as_str).collect();
+    assert_eq!(unique_calls.len(), call_ids.len(), "{label}: assistant tool call ids must be unique across segments: {assistant_calls:?}");
+    assert_eq!(unique_results.len(), result_ids.len(), "{label}: tool result ids must be unique across segments: {result_ids:?}");
+    assert_eq!(unique_calls, unique_results, "{label}: every tool result must pair 1-to-1 with a unique call card");
+    assert!(unique_calls.contains("turn-1.mixdog-1") && unique_calls.contains("turn-1.mixdog-2"), "{label}: handed ids must advance: {assistant_calls:?}");
+    assert!(unique_calls.contains("turn-1.plan-1") && unique_calls.contains("turn-1.plan-2"), "{label}: plan ids must advance: {assistant_calls:?}");
+    let native_ids: Vec<&str> = call_ids.iter().copied().filter(|id| id.contains("native-1")).collect();
+    assert_eq!(native_ids.len(), 2, "{label}: expected two distinct ids for reused native toolCallId: {assistant_calls:?}");
+    assert_ne!(native_ids[0], native_ids[1], "{label}: reused native toolCallId must be disambiguated: {native_ids:?}");
+}
+
+#[tokio::test]
+async fn multi_segment_same_session_continuations_issue_unique_call_ids() {
+    // 1. `CompactionWithdrawn` continuation on the same session.
+    {
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read"), ("FAKE_AGENT_SEGMENT_CALLS", "1")]));
+        let surface = Surface::default();
+        let turns = Turns { summary: Some(Ok("SHOULD_NOT_ROLL_OVER")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+        let release = async {
+            surface.until_context(264_000).await;
+            tools.release.add_permits(1);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "withdrawcancel 264000 28000 1048576", turns), release);
+        assert!(completed_text(&end).contains("session=sess-1"), "withdrawn rollover must stay on same session: {end:?}");
+        assert_eq!(world.logged("start acp"), 1, "withdrawn rollover must not open a fresh session");
+        assert_unique_multi_segment_call_ids(&surface, "compaction-withdrawn");
+    }
+
+    // 2. Failed mid-turn compaction continuation on the same session.
+    {
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read"), ("FAKE_AGENT_SEGMENT_CALLS", "1")]));
+        let surface = Surface::default();
+        let turns = Turns { mid_turn_summary: Some(Err("summary unavailable")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+        let release = async {
+            surface.until_context(255_999).await;
+            tools.release.add_permits(1);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 255999 1048576 slow", turns), release);
+        assert!(completed_text(&end).contains("session=sess-1"), "failed compaction must stay on same session: {end:?}");
+        assert_eq!(world.logged("start acp"), 1, "failed compaction must not open a fresh session");
+        assert_unique_multi_segment_call_ids(&surface, "failed-mid-turn-compaction");
+    }
+
+    // 3. `max_tokens` recovery continuation on the same session.
+    {
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read"), ("FAKE_AGENT_SEGMENT_CALLS", "1")]));
+        let surface = Surface::default();
+        let turns = Turns { calls: Some(tools.calls(&surface)), ..Turns::default() };
+        let end = world.ask(&surface, "stopreason_n 1 max_tokens", turns).await;
+        assert!(matches!(&end, TurnEnd::Completed { stop_reason: Some(r), .. } if r == "end_turn"), "{end:?}");
+        assert_unique_multi_segment_call_ids(&surface, "max-tokens-recovery");
+    }
+}
+
+#[tokio::test]
+async fn multi_segment_mid_turn_rollover_issues_unique_call_ids_across_sessions() {
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read"), ("FAKE_AGENT_SEGMENT_CALLS", "1")]));
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Ok("MIXDOG_MID_TURN_SUMMARY")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+
+    let end = world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await;
+    let tool_calls = match &end {
+        TurnEnd::Completed { tool_calls, .. } => *tool_calls,
+        other => panic!("expected TurnEnd::Completed after mid-turn rollover, got {other:?}"),
+    };
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "mid-turn compaction must fire once");
+    assert_eq!(world.logged("start acp"), 2, "rollover must open a fresh session");
+    assert_eq!(tool_calls, 4, "accumulated tool_calls across old + fresh sessions must count 2 handed + 2 native calls without double-counting");
+    assert_unique_multi_segment_call_ids(&surface, "mid-turn-rollover");
 }

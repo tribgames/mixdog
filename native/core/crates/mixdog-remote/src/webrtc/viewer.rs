@@ -215,7 +215,7 @@ impl<E: ViewerEffects> Machine<'_, E> {
     fn fail(&mut self, reason: CloseReason) -> Step {
         let Some(failed) = self.i.connection.as_ref().map(|c| c.id.clone()) else { return Ok(()) };
         self.e.close(&failed);
-        if matches!(self.i.state, TransportState::Negotiating | TransportState::Connected | TransportState::Promoting | TransportState::Webrtc) {
+        if self.i.state.holds_peer() {
             self.e.report("failed", json!({ "reason": reason.wire_name(), "state": self.i.state.name(), "generation": self.i.generation }));
         }
         match self.i.state {
@@ -473,7 +473,7 @@ impl<E: ViewerEffects> Viewer<E> {
                     Ok(())
                 }
                 ClientSignal::Candidate { candidate, .. } => {
-                    if matches!(state, TransportState::Negotiating | TransportState::Connected | TransportState::Promoting | TransportState::Webrtc) {
+                    if state.holds_peer() {
                         let id = m.i.connection.as_ref().expect("current").id.clone();
                         m.e.candidate(&id, candidate);
                     }

@@ -15,6 +15,7 @@ use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::Temperature;
+use mixdog_js::utf16_len;
 use mixdog_protocol::ProviderId;
 use serde_json::Map;
 use serde_json::Value;
@@ -249,10 +250,6 @@ const MAX_THOUGHT_SIGNATURE_CHARS: usize = 16_384;
 const MAX_REPLAY_TEXT_CHARS: usize = 1_000_000;
 const MAX_REPLAY_PARTS: usize = 128;
 
-fn js_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
 /// The stored `providerMetadata.gemini.<key>` list, when it holds 1 to [`MAX_REPLAY_PARTS`] parts.
 fn metadata_parts<'a>(message: &'a Message, key: &str) -> Option<&'a Vec<Value>> {
     message.gemini_metadata.as_ref()?.get(key)?.as_array().filter(|parts| !parts.is_empty() && parts.len() <= MAX_REPLAY_PARTS)
@@ -260,7 +257,7 @@ fn metadata_parts<'a>(message: &'a Message, key: &str) -> Option<&'a Vec<Value>>
 
 /// A signature Gemini would accept back: a non-empty string within [`MAX_THOUGHT_SIGNATURE_CHARS`].
 fn valid_signature(value: &Value) -> Option<&str> {
-    value.as_str().filter(|s| !s.is_empty() && js_len(s) <= MAX_THOUGHT_SIGNATURE_CHARS)
+    value.as_str().filter(|s| !s.is_empty() && utf16_len(s) <= MAX_THOUGHT_SIGNATURE_CHARS)
 }
 
 /// `geminiThoughtPartsFromMetadata`: every stored thought part, signed and within the limits, or none at all.
@@ -268,7 +265,7 @@ fn metadata_thought_parts(message: &Message) -> Vec<Value> {
     let Some(parts) = metadata_parts(message, "thoughtParts") else { return Vec::new() };
     let mut out = Vec::new();
     for part in parts {
-        let text = part.get("text").and_then(Value::as_str).filter(|t| js_len(t) <= MAX_REPLAY_TEXT_CHARS);
+        let text = part.get("text").and_then(Value::as_str).filter(|t| utf16_len(t) <= MAX_REPLAY_TEXT_CHARS);
         let signature = part.get("thoughtSignature").and_then(valid_signature);
         let (Some(text), Some(signature)) = (text, signature) else { return Vec::new() };
         out.push(json!({ "text": text, "thought": true, "thoughtSignature": signature }));
@@ -282,7 +279,7 @@ fn metadata_text_parts(message: &Message) -> Option<Vec<Value>> {
     let mut out = Vec::new();
     let mut joined = String::new();
     for part in parts {
-        let text = part.get("text").and_then(Value::as_str).filter(|t| js_len(t) <= MAX_REPLAY_TEXT_CHARS)?;
+        let text = part.get("text").and_then(Value::as_str).filter(|t| utf16_len(t) <= MAX_REPLAY_TEXT_CHARS)?;
         let mut next = json!({ "text": text });
         if let Some(signature) = part.get("thoughtSignature") {
             next["thoughtSignature"] = json!(valid_signature(signature)?);
@@ -719,7 +716,8 @@ pub fn build_request(request: &ModelRequest, dialect: &Dialect, traits: &dyn Mod
     if contents.is_empty() {
         return Err(invalid("No messages to send"));
     }
-    let claude_generation = if dialect.family_gated && antigravity_claude(&request.model) { Some(claude_generation(request, &mut contents)?) } else { None };
+    let claude_bridge = dialect.family_gated && antigravity_claude(&request.model);
+    let claude_generation = if claude_bridge { Some(claude_generation(request, &mut contents)?) } else { None };
     let system: Vec<String> = request.messages.iter().filter(|m| m.role == Role::System).map(|m| text_of(&m.content)).collect();
     let system = system.join("\n\n");
     let mut body = Map::new();
@@ -733,7 +731,7 @@ pub fn build_request(request: &ModelRequest, dialect: &Dialect, traits: &dyn Mod
         instruction.insert("parts".into(), json!([{ "text": system }]));
         body.insert("systemInstruction".into(), Value::Object(instruction));
     }
-    let mode = if dialect.family_gated && antigravity_claude(&request.model) {
+    let mode = if claude_bridge {
         tool_accept::Declarations::ClaudeBridge
     } else if gemini_fields {
         tool_accept::Declarations::Validated

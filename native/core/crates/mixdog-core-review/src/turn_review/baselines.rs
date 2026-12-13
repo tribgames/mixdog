@@ -519,37 +519,15 @@ fn apply_capture(state: &mut State, op: &Op, blobs: Option<&IndexMap<String, Vec
     let mut kept: Vec<SideChange> = Vec::new();
     let mut events: Vec<Event> = Vec::new();
     for change in &op.changes {
-        if change.redundant {
-            touch(state, at, &change.source, &mut touched);
-        }
         let entry = if change.redundant {
+            touch(state, at, &change.source, &mut touched);
             None
         } else {
-            let change_ref = change;
-            add_first_seen(
-                state,
-                at,
-                &change.source,
-                &mut |state: &mut State| match &change_ref.entry {
-                    None => baseline_entry(&change_ref.source, &change_ref.before, at),
-                    Some(entry) => {
-                        let bytes = entry.blob.as_ref().and_then(|b| blobs.and_then(|m| m.get(b))).cloned();
-                        if entry.blob.is_none() || bytes.is_some() {
-                            Made { entry: entry.clone(), bytes }
-                        } else {
-                            // Its unwritten bytes went to the byte budget.
-                            state.inc.mark(at);
-                            let mut rest = entry.clone();
-                            rest.blob = None;
-                            rest.status = "evicted".into();
-                            Made { entry: rest, bytes: None }
-                        }
-                    }
-                },
-                &mut writes,
-                &mut dirty,
-                &mut touched,
-            )
+            let make = &mut |state: &mut State| match &change.entry {
+                None => baseline_entry(&change.source, &change.before, at),
+                Some(entry) => replayed_entry(state, entry, blobs, at),
+            };
+            add_first_seen(state, at, &change.source, make, &mut writes, &mut dirty, &mut touched)
         };
         kept.push(SideChange {
             source: change.source.clone(),
@@ -585,6 +563,20 @@ fn apply_capture(state: &mut State, op: &Op, blobs: Option<&IndexMap<String, Vec
         state.created_at = at;
     }
     Some(Applied { writes, op: Op { id, at, changes: kept } })
+}
+
+/// A held capture's entry replayed with its unwritten bytes from `blobs`.
+fn replayed_entry(state: &mut State, entry: &Entry, blobs: Option<&IndexMap<String, Vec<u8>>>, at: f64) -> Made {
+    let bytes = entry.blob.as_ref().and_then(|b| blobs.and_then(|m| m.get(b))).cloned();
+    if entry.blob.is_none() || bytes.is_some() {
+        return Made { entry: entry.clone(), bytes };
+    }
+    // Its unwritten bytes went to the byte budget.
+    state.inc.mark(at);
+    let mut rest = entry.clone();
+    rest.blob = None;
+    rest.status = "evicted".into();
+    Made { entry: rest, bytes: None }
 }
 
 /// A batch that only touched known files: each of its keys moves to this op, leaving the op that held it before.
@@ -912,7 +904,6 @@ impl Loaded {
         }
         let path = self.core.blob_dir(&self.session_id).join(blob);
         let disk = self.core.disk.clone();
-        let blob = blob.clone();
         let read_path = path.clone();
         let want = blob.clone();
         let bytes = run_read(&disk, move |fs| fs.read(&read_path).ok().flatten()).await.ok().flatten()?;
@@ -1037,16 +1028,14 @@ impl Core {
         let now = self.disk.now_ms();
         let mut next_id = self.take_id();
         let lock = index.clone();
-        let (state, rebuilt) = run(&self.disk, Some(&lock), move |fs| -> std::io::Result<(State, bool)> {
+        let state = run(&self.disk, Some(&lock), move |fs| -> std::io::Result<State> {
             let mut current = state;
-            let mut rebuilt = false;
             if current.signature != index_signature(fs, &index) {
                 let fresh = read_state(fs, &index, &id);
                 current = rebased(fresh, Some(&current), &mut next_id);
-                rebuilt = true;
             }
             if current.pending.is_empty() {
-                return Ok((current, rebuilt));
+                return Ok(current);
             }
             enforce_bounds(&mut current);
             fs.create_private_dir_all(&dir)?;
@@ -1067,10 +1056,9 @@ impl Core {
                     let _ = fs.remove(&dir.join(&name));
                 }
             }
-            Ok((current, rebuilt))
+            Ok(current)
         })
         .await??;
-        let _ = rebuilt;
         self.remember(state.clone());
         Ok(state)
     }

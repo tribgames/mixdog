@@ -7,6 +7,7 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::settings::or;
 use super::settings::truthy;
 
 const PAGE_DEFAULT: i64 = 25;
@@ -29,14 +30,6 @@ fn number(value: Option<&Value>) -> f64 {
 /// A JS number as JSON: whole numbers print without a fraction.
 fn json_number(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 9.0e15 { json!(n as i64) } else { json!(n) }
-}
-
-/// `row.<key> || fallback`.
-fn or(row: &Value, key: &str, fallback: Value) -> Value {
-    match row.get(key) {
-        Some(value) if truthy(Some(value)) => value.clone(),
-        _ => fallback,
-    }
 }
 
 fn text(row: &Value, key: &str) -> Option<String> {

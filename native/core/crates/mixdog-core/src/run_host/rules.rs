@@ -21,8 +21,8 @@ static TOOL_MARKER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^
 static FIRST_NON_SPACE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\S", ""));
 static TRAILING_BLANKS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"[ \t]+\n", "g"));
 static BLANK_RUNS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\n{3,}", "g"));
-static KEY_VALUE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^([A-Za-z0-9_-]+):\s*(.*?)\s*$", ""));
-static QUOTE_EDGES: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^['"]|['"]$"#, "g"));
+pub(super) static KEY_VALUE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^([A-Za-z0-9_-]+):\s*(.*?)\s*$", ""));
+pub(super) static QUOTE_EDGES: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^['"]|['"]$"#, "g"));
 static LEAD_IDENTITY_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^- (You are Mixdog, a coding agent\.)\n", "m"));
 static LEAD_PROGRESS_PASSAGE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r" (Before\s+your\s+first\s+tool\s+call,[\s\S]*?narration\s+or\s+plan\s+repeats\.)", ""));
@@ -239,7 +239,7 @@ fn route_rules_apply(meta: &[(String, String)], provider: &str, model: &str) -> 
     if !providers.is_empty() && !providers.contains(&provider_id) {
         return false;
     }
-    !(!models.is_empty() && !models.iter().any(|p| route_pattern_matches(p, &model_id) || route_pattern_matches(p, leaf)))
+    models.is_empty() || models.iter().any(|p| route_pattern_matches(p, &model_id) || route_pattern_matches(p, leaf))
 }
 
 /// `buildRouteRulesContent`: the `rules/routes/*.md` files bound to this provider and model.
@@ -355,8 +355,6 @@ pub fn build_agent_role_content(files: &dyn PromptFiles, plugin_root: &Path) -> 
     read_optional(files, &agent_role_file(plugin_root))
 }
 
-// ---- the rules variant -----------------------------------------------------------------------------
-
 /// What `_refreshSessionRuleVariantsForModel` reads from the runtime around the session.
 pub trait RulesPolicy: Send + Sync {
     /// `getHiddenAgent(agent)`.
@@ -381,17 +379,10 @@ impl RulesPolicy for ConfigRulesPolicy {
     }
 }
 
-fn truthy_text(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy_text;
 
 fn is_agent_owner(session: &Value) -> bool {
-    session.get("owner").is_some_and(|o| js_trim(&mixdog_js::value_to_string(o)).to_lowercase() == "agent")
+    session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner)
 }
 
 /// `_refreshSessionRuleVariantsForModel`: the BP1 block is identified by its exact previous
@@ -400,7 +391,7 @@ fn is_agent_owner(session: &Value) -> bool {
 pub fn refresh_rule_variants(session: &mut Value, plugin_root: &Path, previous_model: &str, previous_provider: Option<&str>, policy: &dyn RulesPolicy) -> bool {
     let owner_is_agent = is_agent_owner(session);
     let agent = session.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
-    let mut deny: Vec<String> = session.get("disallowedTools").and_then(Value::as_array).map_or_else(Vec::new, |d| d.iter().map(lowered_keep).collect());
+    let mut deny: Vec<String> = session.get("disallowedTools").and_then(Value::as_array).map_or_else(Vec::new, |d| d.iter().map(lowered).collect());
     if policy.hidden_agent(agent.as_deref()) {
         deny.push("Skill".to_owned());
     }
@@ -411,7 +402,7 @@ pub fn refresh_rule_variants(session: &mut Value, plugin_root: &Path, previous_m
         .get("schemaAllowedTools")
         .and_then(Value::as_array)
         .filter(|_| !(owner_is_agent && !policy.hidden_agent(agent.as_deref())))
-        .map(|a| a.iter().map(lowered_keep).collect());
+        .map(|a| a.iter().map(lowered).collect());
     let text = |key: &str| session.get(key).filter(|v| truthy_text(Some(v))).map(mixdog_js::value_to_string).unwrap_or_default();
     let (provider, model) = (text("provider"), text("model"));
     let previous_provider = previous_provider.map_or_else(|| provider.clone(), str::to_owned);
@@ -433,15 +424,9 @@ pub fn refresh_rule_variants(session: &mut Value, plugin_root: &Path, previous_m
     true
 }
 
-/// A list element as the name `omitKeySet` would read (it lower-cases again itself).
-fn lowered_keep(value: &Value) -> String {
-    lowered(value)
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup builds fixture trees")]
 mod tests {
-
     use serde_json::json;
 
     use super::*;

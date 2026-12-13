@@ -131,6 +131,13 @@ fn std_delay(ms: i64) -> StdDuration {
     StdDuration::from_millis(ms.max(0) as u64).min(MAX_TIMER_DELAY)
 }
 
+/// `scheduler.mjs:311`: a failed next-fire write is logged, the schedule still runs.
+async fn write_next_fire(store: &dyn ScheduleStore, name: &str, next: Option<Ts>) {
+    if let Err(err) = store.set_next_fire(name, next).await {
+        mixdog_rt::node_stderr!("mixdog scheduler: {name} setNextFire failed: {err}");
+    }
+}
+
 impl Scheduler {
     pub fn new(
         store: Arc<dyn ScheduleStore>,
@@ -395,6 +402,7 @@ impl Inner {
     fn hold(self: &Arc<Self>, name: &str) -> Held {
         Held { inner: Arc::clone(self), name: name.into() }
     }
+
     fn start(self: &Arc<Self>) {
         let schedules = {
             let mut st = self.state.lock().unwrap();
@@ -440,14 +448,8 @@ impl Inner {
         self.update(&name, |s| s.next_fire_at = expected);
         self.spawn_task(&schedule.name, async move {
             if let Some(next) = expected {
-                let store = Arc::clone(&inner.store);
-                let n = name.clone();
-                tokio::spawn(async move {
-                    // `scheduler.mjs:311`: a failed write is logged, the schedule still runs.
-                    if let Err(err) = store.set_next_fire(&n, Some(next)).await {
-                        mixdog_rt::node_stderr!("mixdog scheduler: {n} setNextFire failed: {err}");
-                    }
-                });
+                let (store, n) = (Arc::clone(&inner.store), name.clone());
+                tokio::spawn(async move { write_next_fire(&*store, &n, Some(next)).await });
             }
             // node-cron's heartbeat: wait for the expected slot (at most a minute at a time),
             // then plan from the present. Slots a suspend or clock jump skipped are only
@@ -462,19 +464,15 @@ impl Inner {
                         mixdog_rt::node_stderr!("mixdog scheduler: {name}: missed execution at {}", iso(*missed));
                     }
                     inner.update(&name, |s| s.next_fire_at = plan.next);
-                }
-                // A beat that only missed fires nothing, so nothing else moves the stored next fire off the passed slot.
-                // The write is queued here, ahead of any later claim, and its acknowledgement is not waited for: the
-                // wait for the next slot starts now.
-                if !plan.missed.is_empty() && plan.run.is_none() {
-                    let (store, n, next) = (Arc::clone(&inner.store), name.clone(), plan.next);
-                    let mut write = Box::pin(async move {
-                        if let Err(err) = store.set_next_fire(&n, next).await {
-                            mixdog_rt::node_stderr!("mixdog scheduler: {n} setNextFire failed: {err}");
+                    // A beat that only missed fires nothing, so nothing else moves the stored next fire off the passed slot.
+                    // The write is queued here, ahead of any later claim, and its acknowledgement is not waited for: the
+                    // wait for the next slot starts now.
+                    if plan.run.is_none() {
+                        let (store, n, next) = (Arc::clone(&inner.store), name.clone(), plan.next);
+                        let mut write = Box::pin(async move { write_next_fire(&*store, &n, next).await });
+                        if futures::poll!(write.as_mut()).is_pending() {
+                            tokio::spawn(write);
                         }
-                    });
-                    if futures::poll!(write.as_mut()).is_pending() {
-                        tokio::spawn(write);
                     }
                 }
                 if let Some(run) = plan.run {
@@ -498,11 +496,7 @@ impl Inner {
         let n = name.to_string();
         self.update(name, |s| s.next_fire_at = Some(shown));
         self.spawn_task(name, async move {
-            let persist = async {
-                if let Err(err) = inner.store.set_next_fire(&n, Some(shown)).await {
-                    mixdog_rt::node_stderr!("mixdog scheduler: {n} setNextFire failed: {err}");
-                }
-            };
+            let persist = write_next_fire(&*inner.store, &n, Some(shown));
             let fire = async {
                 loop {
                     let wait = (fire_at - inner.clock.now()).num_milliseconds();
@@ -540,9 +534,7 @@ impl Inner {
         let _held = refusal.is_none().then(|| self.hold(name));
         let outcome = self.run_claimed_slot(name, scheduled_at, started_at, next, refusal).await;
         if let Err(err) = outcome {
-            let now = self.clock.now();
-            self.update(name, |s| s.last_failed_at = Some(now));
-            let _ = self.store.mark_failure(name, now).await;
+            let _ = self.record_failure(name).await;
             mixdog_rt::node_stderr!("mixdog scheduler: {name} failed: {err}");
             self.notify_failure(name, &format!("run failed: {err}"));
         }
@@ -574,11 +566,10 @@ impl Inner {
         if !fired && self.skipped_since(name, started_at) {
             return Ok(());
         }
-        let now = self.clock.now();
         if !fired {
-            self.update(name, |s| s.last_failed_at = Some(now));
-            return self.store.mark_failure(name, now).await;
+            return self.record_failure(name).await;
         }
+        let now = self.clock.now();
         self.update(name, |s| s.last_success_at = Some(now));
         self.store.mark_success(name, now).await
     }
@@ -638,7 +629,7 @@ impl Inner {
         let result = self.run_one_shot(name, now, reserved).await;
         if let Err(err) = result {
             // `scheduler.mjs:374-376`: the failure mark of the catch is itself ignored.
-            let _ = self.mark_one_shot_failed(name).await;
+            let _ = self.record_failure(name).await;
             self.notify_failure(name, &format!("one-shot failed: {err} — left pending for retry"));
         }
     }
@@ -656,7 +647,7 @@ impl Inner {
         }
         if !fired {
             // `scheduler.mjs:366`: awaited in the run's try, so a failed mark is the run's failure.
-            self.mark_one_shot_failed(name).await?;
+            self.record_failure(name).await?;
             return Ok(());
         }
         let now = self.clock.now();
@@ -675,7 +666,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn mark_one_shot_failed(&self, name: &str) -> Result<(), ScheduleError> {
+    async fn record_failure(&self, name: &str) -> Result<(), ScheduleError> {
         let now = self.clock.now();
         self.update(name, |s| s.last_failed_at = Some(now));
         self.store.mark_failure(name, now).await

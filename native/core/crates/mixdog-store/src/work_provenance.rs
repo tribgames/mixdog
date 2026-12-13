@@ -276,6 +276,47 @@ impl StoreState {
         };
         self.records.insert(task_id, kept)
     }
+
+    /// The state an earlier runtime's file leaves this one; `true` when agent tasks of it were failed here.
+    fn restored(persisted: PersistedState) -> (Self, bool) {
+        let mut state = StoreState::default();
+        let mut reconciled_agents = false;
+        // The last moment each earlier runtime is known to have been alive: its latest admission, and its last write.
+        let mut alive: HashMap<&str, u64> = HashMap::new();
+        for record in &persisted.records {
+            let at = alive.entry(record.runtime_id.as_str()).or_default();
+            *at = (*at).max(record.admitted_at_ms);
+        }
+        if let (Some(saved_at), Some(saved_by)) = (persisted.saved_at_ms, persisted.saved_by.as_deref()) {
+            let at = alive.entry(saved_by).or_default();
+            *at = (*at).max(saved_at);
+        }
+        let alive: HashMap<String, u64> = alive.into_iter().map(|(runtime, at)| (runtime.to_owned(), at)).collect();
+        for mut record in persisted.records {
+            // In-process agent tasks from an earlier runtime cannot survive a process restart: each ended no later than
+            // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
+            // stopped against that queue rather than assumed gone.
+            let queued_send = record.operation.as_deref() == Some("queued-send");
+            if record.kind == WorkKind::AgentTask && !record.state.is_terminal() && !queued_send {
+                record.state = WorkState::Failed;
+                record.settled_at_ms = Some(alive.get(&record.runtime_id).copied().unwrap_or_default().max(record.admitted_at_ms));
+                reconciled_agents = true;
+            }
+            // What may still run holds its loops until what adopts it here decides: a shell job (the restart reconcile), a
+            // queued send (its worker's queue).
+            if !record.state.is_terminal() && (record.kind == WorkKind::ShellJob || queued_send) {
+                LeaseBook::count(&mut state, &record.task_id, true);
+                state.adoptable.insert(record.task_id.clone());
+            }
+            state.put(record);
+        }
+        for sup in persisted.suppressions {
+            state.suppressed_by_qid.insert((sup.owner_thread.clone(), sup.completion_qid.clone()), sup.task_id.clone());
+            state.suppressed_by_task.insert(sup.task_id.clone(), sup);
+        }
+        state.alive = alive;
+        (state, reconciled_agents)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -448,44 +489,7 @@ impl WorkProvenanceStore {
             .await
             .map_err(|_| "work provenance open job was dropped".to_owned())??;
 
-        let mut state = StoreState::default();
-        let mut reconciled_agents = false;
-        if let Some(persisted) = loaded {
-            // The last moment each earlier runtime is known to have been alive: its latest admission, and its last write.
-            let mut alive: HashMap<&str, u64> = HashMap::new();
-            for record in &persisted.records {
-                let at = alive.entry(record.runtime_id.as_str()).or_default();
-                *at = (*at).max(record.admitted_at_ms);
-            }
-            if let (Some(saved_at), Some(saved_by)) = (persisted.saved_at_ms, persisted.saved_by.as_deref()) {
-                let at = alive.entry(saved_by).or_default();
-                *at = (*at).max(saved_at);
-            }
-            let alive: HashMap<String, u64> = alive.into_iter().map(|(runtime, at)| (runtime.to_owned(), at)).collect();
-            for mut record in persisted.records {
-                // In-process agent tasks from an earlier runtime cannot survive a process restart: each ended no later than
-                // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
-                // stopped against that queue rather than assumed gone.
-                let queued_send = record.operation.as_deref() == Some("queued-send");
-                if record.kind == WorkKind::AgentTask && !record.state.is_terminal() && !queued_send {
-                    record.state = WorkState::Failed;
-                    record.settled_at_ms = Some(alive.get(&record.runtime_id).copied().unwrap_or_default().max(record.admitted_at_ms));
-                    reconciled_agents = true;
-                }
-                // What may still run holds its loops until what adopts it here decides: a shell job (the restart reconcile), a
-                // queued send (its worker's queue).
-                if !record.state.is_terminal() && (record.kind == WorkKind::ShellJob || queued_send) {
-                    LeaseBook::count(&mut state, &record.task_id, true);
-                    state.adoptable.insert(record.task_id.clone());
-                }
-                state.put(record);
-            }
-            for sup in persisted.suppressions {
-                state.suppressed_by_qid.insert((sup.owner_thread.clone(), sup.completion_qid.clone()), sup.task_id.clone());
-                state.suppressed_by_task.insert(sup.task_id.clone(), sup);
-            }
-            state.alive = alive;
-        }
+        let (state, reconciled_agents) = loaded.map_or_else(|| (StoreState::default(), false), StoreState::restored);
         let store = Self::over(state, Some(DiskBacking { path, lane, write_gate: Semaphore::new(1) }));
         if reconciled_agents {
             let _ = store.flush().await;
@@ -675,6 +679,12 @@ impl WorkProvenanceStore {
         }
         threads
     }
+
+    /// Applies `change` to the record of `task_id` and persists it; nothing when the store keeps no such record.
+    async fn change_record(&self, task_id: &str, change: impl FnOnce(&mut Kept)) -> Result<(), AdmitError> {
+        let changed = lock(&self.state).records.get_mut(task_id).map(change).is_some();
+        if changed { self.flush().await } else { Ok(()) }
+    }
 }
 
 struct StoreFenceGuard {
@@ -808,22 +818,15 @@ impl WorkProvenance for WorkProvenanceStore {
     }
 
     async fn bind_worker_session(&self, task_id: &str, worker_session_id: &str, owns_worker_session: bool) {
-        let changed = {
-            let mut state = lock(&self.state);
-            if let Some(rec) = state.records.get_mut(task_id) {
+        let _ = self
+            .change_record(task_id, |rec| {
                 rec.worker_session_id = Some(worker_session_id.into());
                 rec.owns_worker_session = owns_worker_session;
                 if rec.state == WorkState::Admitted {
                     rec.state = WorkState::Running;
                 }
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            let _ = self.flush().await;
-        }
+            })
+            .await;
     }
 
     async fn bind_worker_turn(&self, task_id: &str, worker_session_id: &str, worker_turn_id: &str) {
@@ -893,18 +896,7 @@ impl WorkProvenance for WorkProvenanceStore {
     }
 
     async fn set_queued_id(&self, task_id: &str, queued_id: &str) {
-        let changed = {
-            let mut state = lock(&self.state);
-            if let Some(rec) = state.records.get_mut(task_id) {
-                rec.queued_id = Some(queued_id.into());
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            let _ = self.flush().await;
-        }
+        let _ = self.change_record(task_id, |rec| rec.queued_id = Some(queued_id.into())).await;
     }
 
     async fn mark_settled(&self, task_id: &str, terminal: WorkState, settled_at_ms: u64) {
@@ -912,21 +904,14 @@ impl WorkProvenance for WorkProvenanceStore {
     }
 
     async fn settle(&self, task_id: &str, terminal: WorkState, settled_at_ms: u64) -> Result<(), AdmitError> {
-        let changed = {
-            let mut state = lock(&self.state);
-            match state.records.get_mut(task_id) {
-                Some(rec) => {
-                    rec.state = terminal;
-                    rec.settled_at_ms = Some(settled_at_ms);
-                    if terminal.is_terminal() {
-                        rec.has_survivors = false;
-                    }
-                    true
-                }
-                None => false,
+        self.change_record(task_id, |rec| {
+            rec.state = terminal;
+            rec.settled_at_ms = Some(settled_at_ms);
+            if terminal.is_terminal() {
+                rec.has_survivors = false;
             }
-        };
-        if changed { self.flush().await } else { Ok(()) }
+        })
+        .await
     }
 
     fn hold(&self, task_id: &str) -> Option<WorkLease> {

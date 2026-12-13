@@ -84,15 +84,7 @@ pub fn execution_resume_key(body: &str, completion_key: &Value) -> String {
     if value.is_empty() { String::new() } else { format!("body:{}", short_text_fingerprint(value)) }
 }
 
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as is_truthy;
 
 /// The feed of one thread.
 pub struct PendingResume<H: ResumeHost> {

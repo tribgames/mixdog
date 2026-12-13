@@ -304,21 +304,16 @@ async fn read_loop(stdout: tokio::process::ChildStdout, tx: IncomingTx) {
             Ok(_) => {}
         }
         let trimmed = line.trim_ascii();
-        if trimmed.is_empty() {
-            reset_line_buffer(&mut line);
-            continue;
-        }
-        match serde_json::from_slice::<Value>(trimmed) {
-            Ok(message) => {
-                reset_line_buffer(&mut line);
+        let parsed = (!trimmed.is_empty()).then(|| serde_json::from_slice::<Value>(trimmed));
+        reset_line_buffer(&mut line);
+        match parsed {
+            None => {}
+            Some(Ok(message)) => {
                 if tx.send(Incoming::Message(message)).is_err() {
                     return;
                 }
             }
-            Err(error) => {
-                reset_line_buffer(&mut line);
-                tracing::warn!(%error, "mcp stdio: line is not JSON");
-            }
+            Some(Err(error)) => tracing::warn!(%error, "mcp stdio: line is not JSON"),
         }
     }
 }

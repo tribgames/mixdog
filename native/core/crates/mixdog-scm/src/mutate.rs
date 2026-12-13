@@ -64,6 +64,15 @@ fn append_ignore(path: &Path, pattern: &str) -> Result<(), ScmFailure> {
     Ok(())
 }
 
+/// The first ten of `paths`, as a refusal names them.
+fn first_ten(paths: &[String]) -> String {
+    paths.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(8)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,10 +133,7 @@ impl Repo {
         }
         Err(ScmFailure::refused(
             "DIRTY_WORKTREE",
-            format!(
-                "Uncommitted changes would be overwritten by {action}: {}. Commit or stash them first.",
-                dirty.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
-            ),
+            format!("Uncommitted changes would be overwritten by {action}: {}. Commit or stash them first.", first_ten(&dirty)),
         ))
     }
 
@@ -442,7 +448,7 @@ impl Repo {
         }
         let _scope = self.write_scope().await?;
         let commit = self.checked_commit(value).await?;
-        let action = format!("resetting to {}", &commit[..commit.len().min(8)]);
+        let action = format!("resetting to {}", short(&commit));
         if mode == "hard" {
             self.assert_clean(&action).await?;
         } else if mode == "mixed" && !confirmed_dirty {
@@ -452,7 +458,7 @@ impl Repo {
                     RESET_DIRTY_CODE,
                     format!(
                         "A --mixed reset rewrites the index, so {action} unstages uncommitted work: {}. Confirm the reset to run it anyway.",
-                        dirty.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
+                        first_ten(&dirty)
                     ),
                 ));
             }
@@ -467,14 +473,10 @@ impl Repo {
             return failure;
         }
         let files = self.conflicted_paths().await;
-        let listed = if files.is_empty() {
-            String::new()
-        } else {
-            format!(" in {} file(s): {}", files.len(), files.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
-        };
+        let listed = if files.is_empty() { String::new() } else { format!(" in {} file(s): {}", files.len(), first_ten(&files)) };
         ScmFailure::refused(
             "SEQUENCER_CONFLICT",
-            format!("{verb} {} hit conflicts{listed}. Resolve them, then continue or abort the {}.", &commit[..commit.len().min(8)], operation_verb(operation)),
+            format!("{verb} {} hit conflicts{listed}. Resolve them, then continue or abort the {}.", short(commit), operation_verb(operation)),
         )
     }
 
@@ -496,7 +498,7 @@ impl Repo {
     pub async fn cherry_pick_commit(&self, value: &str) -> Result<String, ScmFailure> {
         let _scope = self.write_scope().await?;
         let commit = self.checked_commit(value).await?;
-        let action = format!("cherry-picking {}", &commit[..commit.len().min(8)]);
+        let action = format!("cherry-picking {}", short(&commit));
         self.assert_no_operation(&action).await?;
         self.assert_clean(&action).await?;
         let mainline = self.parent_count(&commit).await > 1;
@@ -542,7 +544,7 @@ impl Repo {
         let _scope = self.write_scope().await?;
         let commit = self.checked_commit(at).await?;
         self.run(&["tag", &tag, &commit]).await?;
-        Ok(format!("Created tag {tag} at {}.", &commit[..commit.len().min(8)]))
+        Ok(format!("Created tag {tag} at {}.", short(&commit)))
     }
 
     pub async fn delete_tag(&self, value: &str) -> Result<String, ScmFailure> {

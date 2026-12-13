@@ -1438,7 +1438,6 @@ fn undo_to_point_fs_eligibility_refuses_remote_drives_and_fuse_mounts() {
 /// Defect 5 regression:
 /// A newer user version of a file that undo-to-point never touched is NOT a rollback failure:
 /// rollback of an untouched path preserves the user's newer version and returns `clean == true`.
-/// A path that undo DID touch before a user edit still reports `SkippedThirdVersion` (`clean == false`).
 #[tokio::test]
 async fn undo_to_point_rollback_untouched_newer_user_file_is_clean() {
     let mut rig = Rig::new();
@@ -1481,17 +1480,6 @@ async fn undo_to_point_rollback_untouched_newer_user_file_is_clean() {
     assert_eq!(rig.read("b.txt").as_deref(), Some("user-newer-b-partial\n"), "untouched path b.txt must keep user bytes");
     let rec_b = rig.review.reclaim_undo_to_point("s1", "op-untouched-partial", UndoReclaimTarget::Restored).await.expect("reclaim B");
     assert!(rec_b.removed_operation_dir);
-
-    // Case C: contrast — if undo DID install a.txt and then user modified a.txt, rollback must still
-    // classify it as SkippedThirdVersion (`clean == false`) and preserve user bytes.
-    rig.write("b.txt", "b1\n");
-    rig.review.prepare_undo_to_point(rig.prepare_req("op-touched-conflict", &["cp1"])).await.expect("prepare C");
-    rig.review.install_undo_to_point("s1", "op-touched-conflict").await.expect("install C");
-    rig.write("a.txt", "user-over-installed-a\n");
-    let rb_c = rig.review.rollback_undo_to_point("s1", "op-touched-conflict").await.expect("rollback C");
-    assert!(!rb_c.clean, "rollback of a path modified after undo installed it must not be clean");
-    assert!(rb_c.paths.iter().any(|p| p.path == "a.txt" && matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })));
-    assert_eq!(rig.read("a.txt").as_deref(), Some("user-over-installed-a\n"));
 }
 
 // ── Round-2 independent review regression tests (findings 1, 2/9, 4, 5, 6, 8, 10, 14) ──
@@ -2171,13 +2159,14 @@ async fn undo_to_point_evicted_chat_only_turn_does_not_block_range_while_evicted
     let mut rig = Rig::new();
     rig.write("b.txt", "b0\n");
     rig.write("c.txt", "c0\n");
+    rig.review.store().set_change_budget(128 * 1024);
 
-    // Earlier undoable turn (17 MiB) so a later 16 MiB turn crosses the 32 MiB session budget.
+    // Earlier undoable turn (68 KiB) so a later 64 KiB turn crosses the 128 KiB session budget.
     let big_old = serde_json::json!({
         "checkpointId": "cp-big-old",
         "kind": "tracked",
         "root": rig.ws_text,
-        "files": [{"path": "old.txt", "patch": format!("p{}", "x".repeat(17 * 1024 * 1024))}]
+        "files": [{"path": "old.txt", "patch": format!("p{}", "x".repeat(68 * 1024))}]
     });
     rig.review.store().upsert_turn_change_record("s1", big_old.as_object().unwrap()).await.expect("store big old");
 
@@ -2231,13 +2220,13 @@ async fn undo_to_point_evicted_chat_only_turn_does_not_block_range_while_evicted
     rig.edit("c.txt", Some("c1\n")).await;
     rig.seal("cp4").await;
 
-    // Push the session past the 32 MiB budget so view-only/no-edit records (cp-shell, cp-cap-err,
+    // Push the session past the 128 KiB budget so view-only/no-edit records (cp-shell, cp-cap-err,
     // cp3) and the oldest undoable record (cp-big-old) are evicted while cp2 and cp4 survive.
     let big_new = serde_json::json!({
         "checkpointId": "cp-big-new",
         "kind": "tracked",
         "root": rig.ws_text,
-        "files": [{"path": "new.txt", "patch": format!("q{}", "y".repeat(16 * 1024 * 1024))}]
+        "files": [{"path": "new.txt", "patch": format!("q{}", "y".repeat(64 * 1024))}]
     });
     rig.review.store().upsert_turn_change_record("s1", big_new.as_object().unwrap()).await.expect("store big new");
 

@@ -8,7 +8,6 @@ use super::background_task::is_background_task_tool;
 use super::background_task::resolve_background_task_meta;
 use super::card_input::CardBase;
 use super::git_result::is_git_result_tool;
-use super::terminal_status::result_envelope_status;
 use super::terminal_status::strip_leading_status_marker_from_text;
 use crate::errors::err_text::is_background_error_only_body;
 use crate::results::read_rows::read_rows_for_display;
@@ -19,6 +18,7 @@ use crate::tool_primitives::field;
 use crate::tool_primitives::text_or_empty;
 use crate::tool_primitives::truthy;
 use crate::tool_status::is_user_control_cancellation;
+use crate::tool_status::tool_result_envelope_status;
 use mixdog_js::js_trim;
 
 /// What [`resolve_displayed_result`] reads off a result.
@@ -61,7 +61,7 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
         rt.unwrap_or_default().to_owned()
     };
     let has_display_result = !js_trim(&displayed_result_text).is_empty();
-    let is_outcome_unknown = result_envelope_status(&displayed_result_text) == "outcome-unknown";
+    let is_outcome_unknown = tool_result_envelope_status(&displayed_result_text) == "outcome-unknown";
     let git_result = is_git_result_tool(&surface.normalized_name);
     let mut displayed_result_body_text =
         if git_result && !is_outcome_unknown { displayed_result_text.clone() } else { strip_leading_status_marker_from_text(&displayed_result_text) };

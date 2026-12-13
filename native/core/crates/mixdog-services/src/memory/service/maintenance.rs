@@ -254,16 +254,7 @@ async fn unchunked_raw_chunks(db: &Db, session_id: &str, limit: i64) -> Result<V
         .collect())
 }
 
-/// JavaScript truthiness of a JSON value.
-pub(crate) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+pub(crate) use mixdog_js::truthy;
 
 // ---- prune, purge -----------------------------------------------------------------------------
 

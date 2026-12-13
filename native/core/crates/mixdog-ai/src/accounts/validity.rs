@@ -13,16 +13,7 @@ use mixdog_js::value_to_string;
 use serde_json::Map;
 use serde_json::Value;
 
-/// JavaScript truthiness of a credential field.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// A string with something besides white space (`typeof v === 'string' && v.trim() !== ''`).
 fn non_blank(value: Option<&Value>) -> bool {

@@ -100,15 +100,7 @@ fn js_trim(text: &str) -> &str {
     })
 }
 
-/// JavaScript truthiness of a JSON value (`None` is `undefined`).
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// The index an object key is to JavaScript (an array index, `0` to `2^32 - 2` written canonically), which an object
 /// lists before its other keys, in ascending order.

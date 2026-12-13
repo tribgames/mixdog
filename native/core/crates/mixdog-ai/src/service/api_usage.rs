@@ -132,14 +132,8 @@ fn ymd(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms).map_or_else(String::new, |d| d.format("%Y-%m-%d").to_string())
 }
 
-fn auth_headers(key: &str, extra: Vec<(&str, &str)>) -> Vec<(String, String)> {
-    let mut headers: Vec<(String, String)> = extra.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-    headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
-    headers
-}
-
-fn accept() -> Vec<(&'static str, &'static str)> {
-    vec![("Accept", "application/json")]
+fn auth_headers(key: &str) -> Vec<(String, String)> {
+    vec![("Accept".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), format!("Bearer {key}"))]
 }
 
 fn first_present<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
@@ -236,6 +230,11 @@ impl ApiUsageService {
         self.env.key_var(name).filter(|v| !v.is_empty())
     }
 
+    /// The Anthropic Admin keys the environment names, in lookup order.
+    fn anthropic_admin_env(&self) -> Vec<Option<String>> {
+        ["ANTHROPIC_ADMIN_API_KEY", "MIXDOG_ANTHROPIC_ADMIN_API_KEY", "ANTHROPIC_ADMIN_KEY"].map(|name| self.env_text(name)).into()
+    }
+
     /// `getAgentApiKey`: the environment key, else the stored one (never in the remote-client mode).
     async fn agent_key(&self, provider: &str) -> Option<String> {
         self.keys.get(provider).await.ok().flatten()
@@ -295,12 +294,11 @@ impl ApiUsageService {
             "deepseek" | "gemini" => vec![self.agent_key(id).await],
             "stepfun" => vec![self.agent_key(id).await, Some(self.stepfun_base_url())],
             "openai" => vec![self.agent_key(id).await, self.usage_session_key().await],
-            "anthropic" => vec![
-                self.env_text("ANTHROPIC_ADMIN_API_KEY"),
-                self.env_text("MIXDOG_ANTHROPIC_ADMIN_API_KEY"),
-                self.env_text("ANTHROPIC_ADMIN_KEY"),
-                self.agent_key(id).await,
-            ],
+            "anthropic" => {
+                let mut parts = self.anthropic_admin_env();
+                parts.push(self.agent_key(id).await);
+                parts
+            }
             "xai" => vec![self.env_text("XAI_MANAGEMENT_API_KEY"), self.env.var("XAI_TEAM_ID"), self.agent_key(id).await],
             _ => Vec::new(),
         };
@@ -387,7 +385,7 @@ impl ApiUsageService {
 
     async fn deepseek(&self) -> Lookup {
         let Some(key) = self.agent_key("deepseek").await else { return Ok(None) };
-        let data = self.fetch_json("https://api.deepseek.com/user/balance", auth_headers(&key, accept())).await?;
+        let data = self.fetch_json("https://api.deepseek.com/user/balance", auth_headers(&key)).await?;
         let usd = data
             .get("balance_infos")
             .and_then(Value::as_array)
@@ -436,7 +434,7 @@ impl ApiUsageService {
         // OpenAI does not expose an official remaining-credit endpoint; this dashboard route is optional.
         let keys = unique_values(vec![self.usage_session_key().await, api_key.map(str::to_owned)]);
         for key in keys {
-            let Ok(data) = self.fetch_json("https://api.openai.com/dashboard/billing/credit_grants", auth_headers(&key, accept())).await else { continue };
+            let Ok(data) = self.fetch_json("https://api.openai.com/dashboard/billing/credit_grants", auth_headers(&key)).await else { continue };
             if let Some(snapshot) = self.parse_openai_credit_grants(&data) {
                 return Some(snapshot);
             }
@@ -446,7 +444,7 @@ impl ApiUsageService {
 
     async fn openai_dashboard(&self, session_key: Option<&str>) -> Option<Value> {
         let session_key = session_key?;
-        let headers = auth_headers(session_key, accept());
+        let headers = auth_headers(session_key);
         let subscription = self.fetch_json("https://api.openai.com/dashboard/billing/subscription", headers.clone()).await.ok();
         let now = self.now();
         let url = format!("https://api.openai.com/dashboard/billing/usage?start_date={}&end_date={}", ymd(now - USAGE_LOOKBACK_MS), ymd(now));
@@ -484,7 +482,7 @@ impl ApiUsageService {
         let Some(key) = api_key else { return Ok(None) };
         let start = (self.now() - USAGE_LOOKBACK_MS).div_euclid(1000);
         let url = url_with("https://api.openai.com/v1/organization/costs", &[("start_time", start.to_string()), ("limit", "31".into())]);
-        let data = self.fetch_json(&url, auth_headers(key, accept())).await?;
+        let data = self.fetch_json(&url, auth_headers(key)).await?;
         let mut used = 0.0;
         let mut seen = false;
         for bucket in data.get("data").and_then(Value::as_array).into_iter().flatten() {
@@ -525,7 +523,7 @@ impl ApiUsageService {
             "https://api.openai.com/v1/organization/usage/completions",
             &[("start_time", start.to_string()), ("bucket_width", "1d".into()), ("limit", "31".into())],
         );
-        let data = self.fetch_json(&url, auth_headers(key, accept())).await?;
+        let data = self.fetch_json(&url, auth_headers(key)).await?;
         let buckets = data.get("data").and_then(Value::as_array);
         let (mut input, mut output, mut cached, mut requests) = (0.0, 0.0, 0.0, 0.0);
         for result in buckets.into_iter().flatten().flat_map(|b| b.get("results").and_then(Value::as_array).into_iter().flatten()) {
@@ -577,12 +575,9 @@ impl ApiUsageService {
 
     async fn anthropic(&self) -> Lookup {
         let stored = self.agent_key("anthropic").await;
-        let keys = unique_values(vec![
-            self.env_text("ANTHROPIC_ADMIN_API_KEY"),
-            self.env_text("MIXDOG_ANTHROPIC_ADMIN_API_KEY"),
-            self.env_text("ANTHROPIC_ADMIN_KEY"),
-            stored,
-        ]);
+        let mut candidates = self.anthropic_admin_env();
+        candidates.push(stored);
+        let keys = unique_values(candidates);
         if keys.is_empty() {
             return Ok(Some(self.unavailable_message("anthropic", "Set ANTHROPIC_ADMIN_API_KEY for usage/cost report")));
         }
@@ -673,7 +668,7 @@ impl ApiUsageService {
             }));
         };
         let url = format!("https://management-api.x.ai/v1/billing/teams/{}/prepaid/balance", uri_component(&team));
-        let data = self.fetch_json(&url, auth_headers(&key, accept())).await?;
+        let data = self.fetch_json(&url, auth_headers(&key)).await?;
         Ok(self.parse_xai_prepaid_balance(&data))
     }
 
@@ -681,7 +676,7 @@ impl ApiUsageService {
         let key = self.agent_key("xai").await?;
         let mut first_error: Option<ApiError> = None;
         for url in ["https://api.x.ai/v1/usage", "https://api.x.ai/v1/rate_limits"] {
-            match self.fetch_json(url, auth_headers(&key, accept())).await {
+            match self.fetch_json(url, auth_headers(&key)).await {
                 Ok(data) => {
                     return Some(match self.parse_xai_prepaid_balance(&data) {
                         Some(Value::Object(mut parsed)) => {
@@ -769,7 +764,7 @@ impl ApiUsageService {
         if !["https://api.stepfun.ai/step_plan/v1", "https://api.stepfun.com/step_plan/v1"].contains(&trimmed) {
             return Ok(Some(self.unavailable_message("stepfun", "StepFun usage is read for Step Plan routes only (…/step_plan/v1)")));
         }
-        let data = self.fetch_json(&format!("{trimmed}/usage"), auth_headers(&key, accept())).await?;
+        let data = self.fetch_json(&format!("{trimmed}/usage"), auth_headers(&key)).await?;
         Ok(Some(self.parse_stepfun_plan(&data).unwrap_or_else(|| self.unavailable_message("stepfun", "StepFun returned an unsupported usage response"))))
     }
 

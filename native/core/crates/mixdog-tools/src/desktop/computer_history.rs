@@ -543,13 +543,7 @@ fn js_string(value: &Value) -> String {
 
 /// A field as JavaScript's truthiness reads it.
 fn truthy(value: Option<&Value>) -> Option<&Value> {
-    value.filter(|v| match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    })
+    value.filter(|v| mixdog_js::truthy(v))
 }
 
 /// `computerRunRecord`: the line a command leaves, from the command, the milliseconds it took and its reply (none when it

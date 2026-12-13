@@ -28,7 +28,7 @@ use super::languages::{
 };
 use super::process::Processes;
 use super::report::{DIAGNOSTIC_CAP, RESULTS_PAGE_MAX, ReportInput, build_tidy_report, tidy_tool_result};
-use super::resolve::{DownloadPolicy, ResolveOptions, Resolved, resolve_engines};
+use super::resolve::{ResolveOptions, Resolved, resolve_engines};
 use super::run_engines::{SuiteOptions, SuiteRun, run_engine_suite};
 use super::shadow::detect_engine_shadows;
 use super::structural::{
@@ -182,17 +182,8 @@ async fn run_suite(engines: &[&Resolved], options: &SuiteOptions) -> SuiteRun {
                 let sub = SuiteOptions {
                     files: options.files.iter().map(|f| relative_to_dir(f, &prefix)).collect(),
                     cwd: PathBuf::from(dir),
-                    mode: options.mode.clone(),
-                    apply: options.apply,
-                    timeout: options.timeout,
-                    cancel: options.cancel.clone(),
-                    session_id: options.session_id.clone(),
-                    extensions: options.extensions.clone(),
-                    host: options.host.clone(),
-                    spawn: options.spawn.clone(),
-                    lane: options.lane,
-                    prior: options.prior.clone(),
                     touched: options.touched.iter().map(|f| relative_to_dir(f, &prefix)).collect(),
+                    ..options.clone()
                 };
                 let mut ran = run_engine_suite(group, &sub).await;
                 ran.results.iter_mut().for_each(|row| map_row_paths(row, |p| rebase_onto(&prefix, p)));
@@ -516,14 +507,6 @@ fn missing_paths_blocking(cwd: &Path, scope: &[String]) -> Vec<String> {
     scope.iter().filter(|p| !cwd.join(p).exists()).cloned().collect()
 }
 
-fn policy_json(p: &DownloadPolicy) -> Value {
-    let mut v = json!({"downloads": p.downloads, "source": p.source});
-    if let Some(w) = &p.warning {
-        v["warning"] = json!(w);
-    }
-    v
-}
-
 struct Detection {
     detected: Detected,
     graph_bin: Option<PathBuf>,
@@ -538,6 +521,20 @@ struct Run<'a> {
     session_id: Option<&'a str>,
     cancel: Option<&'a CancellationToken>,
     started: Instant,
+}
+
+impl Run<'_> {
+    fn scope_json(&self) -> Value {
+        if self.scope.is_empty() { Value::Null } else { json!(self.scope) }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+}
+
+fn language_rows(d: &Detected) -> Vec<Value> {
+    d.languages.iter().map(|(l, n)| json!({"id": l, "files": n})).collect()
 }
 
 #[cfg(test)]
@@ -1656,7 +1653,7 @@ impl TidyTool {
         }
     }
 
-    async fn outdated_graph_note(d: &Detection) -> Vec<String> {
+    fn outdated_graph_note(d: &Detection) -> Vec<String> {
         match (&d.graph_bin, &d.graph_langs) {
             (Some(bin), None) => vec![structural_unavailable_message(&bin.to_string_lossy())],
             _ => Vec::new(),
@@ -1672,24 +1669,24 @@ impl TidyTool {
         }
         // Scan does not run structural rules, but an outdated binary that would fail check/fix is
         // named here so it cannot look like a clean project.
-        notes.extend(Self::outdated_graph_note(&d).await);
+        notes.extend(Self::outdated_graph_note(&d));
         notes.extend(unavailable_notes(&resolution.engines));
         let Coverage { unprocessed, skipped } =
             coverage(&d.detected.files, d.detected.extensions.as_ref(), &resolution.engines, None, &[], !run.engine_filter.is_empty(), run.cwd);
         let shadows = self.engine_shadows(&resolution.engines, run.cwd, &mut notes).await;
         Ok(build_tidy_report(ReportInput {
             action: "scan".into(),
-            languages: d.detected.languages.iter().map(|(l, n)| json!({"id": l, "files": n})).collect(),
+            languages: language_rows(&d.detected),
             language_source: d.detected.source.into(),
-            policy: policy_json(&resolution.policy),
+            policy: resolution.policy.to_json(),
             shadows,
-            scope: if run.scope.is_empty() { Value::Null } else { json!(run.scope) },
+            scope: run.scope_json(),
             engines: resolution.engines,
             unprocessed,
             skipped,
             empty_paths: Self::empty_paths(&d.detected),
             notes,
-            elapsed_ms: run.started.elapsed().as_millis() as u64,
+            elapsed_ms: run.elapsed_ms(),
             // A scan keeps nothing: the next page of its file lists is the same scan from `offset`.
             offset: parse_offset(args.get("offset")),
             ..Default::default()
@@ -1771,7 +1768,7 @@ impl TidyTool {
             skipped.push(json!({"reason": "structural rules: .mixdog/tidy.json structural.exclude", "count": kept_out.len()}));
         }
         let results = suite.results;
-        let languages: Vec<Value> = d.detected.languages.iter().map(|(l, n)| json!({"id": l, "files": n})).collect();
+        let languages = language_rows(&d.detected);
         let mut cached = CachedRun {
             scope: run.scope.clone(),
             outcome: (Value::Null, Value::Null),
@@ -1802,19 +1799,19 @@ impl TidyTool {
             action: action.into(),
             languages,
             language_source: d.detected.source.into(),
-            policy: policy_json(&resolution.policy),
+            policy: resolution.policy.to_json(),
             working_tree,
             results: Some(results),
             structural,
             function_length,
             needs_approval,
             installed: installed.get("engines").cloned().unwrap_or(Value::Null),
-            scope: if run.scope.is_empty() { Value::Null } else { json!(run.scope) },
+            scope: run.scope_json(),
             engines: resolution.engines,
             notes,
             offset: parse_offset(args.get("offset")),
             limit: parse_limit(args.get("limit")),
-            elapsed_ms: run.started.elapsed().as_millis() as u64,
+            elapsed_ms: run.elapsed_ms(),
             ..Default::default()
         });
         cached.outcome = (report["ok"].clone(), report["status"].clone());
@@ -1887,7 +1884,7 @@ impl TidyTool {
             notes,
             offset: parse_offset(args.get("offset")),
             limit: parse_limit(args.get("limit")),
-            elapsed_ms: run.started.elapsed().as_millis() as u64,
+            elapsed_ms: run.elapsed_ms(),
             ..Default::default()
         });
         report["ok"] = cached.outcome.0.clone();
@@ -1922,12 +1919,12 @@ impl TidyTool {
         Ok(build_tidy_report(ReportInput {
             action: "install".into(),
             ok: errors.is_empty(),
-            policy: policy_json(&resolution.policy),
+            policy: resolution.policy.to_json(),
             engines: resolution.engines,
             installed: outcome["installed"].clone(),
             needs_approval: outcome["needsApproval"].clone(),
             errors,
-            elapsed_ms: run.started.elapsed().as_millis() as u64,
+            elapsed_ms: run.elapsed_ms(),
             ..Default::default()
         }))
     }
@@ -1962,7 +1959,7 @@ impl TidyTool {
             languages: run.language_filter.iter().map(|l| json!({"id": l})).collect(),
             rules,
             errors: if unavailable.is_empty() { Vec::new() } else { vec![json!(unavailable)] },
-            elapsed_ms: run.started.elapsed().as_millis() as u64,
+            elapsed_ms: run.elapsed_ms(),
             ..Default::default()
         }))
     }

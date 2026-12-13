@@ -1,4 +1,3 @@
-//! Owner: s4-engine-refset
 //! Finding the same element again in a fresh snapshot (`recoverBrowserRef` and `isBrowserStaleRefError` of
 //! `ref-recovery.ts`). Read-only: it compares what two snapshots named and never acts, and it never crosses a navigation.
 

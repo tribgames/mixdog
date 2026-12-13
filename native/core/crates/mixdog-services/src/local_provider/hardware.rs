@@ -388,14 +388,15 @@ async fn probe_command(processes: &Processes, program: &str, args: &[&str]) -> R
     options.timeout = Duration::from_secs(5);
     options.max_capture = 64 * 1024;
     let result = processes.run(program, &args, options).await;
+    let name = program.rsplit('/').next().unwrap_or(program);
     if result.timed_out {
-        return Err(format!("{} timed out", program.rsplit('/').next().unwrap_or(program)));
+        return Err(format!("{name} timed out"));
     }
     if !result.error.is_empty() {
         return Err(result.error);
     }
     if result.code != 0 {
-        return Err(format!("{} exited with {}", program.rsplit('/').next().unwrap_or(program), result.code));
+        return Err(format!("{name} exited with {}", result.code));
     }
     Ok(result.stdout)
 }

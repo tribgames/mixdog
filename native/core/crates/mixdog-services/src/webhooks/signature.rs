@@ -97,12 +97,6 @@ pub fn verify_signature(secret: &str, raw_body: &[u8], signature: &str, parser: 
 mod tests {
     use super::*;
 
-    fn hex_mac(secret: &str, data: &[u8]) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(data);
-        mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
-    }
-
     fn headers(pairs: &[(&str, &str)]) -> Headers {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
@@ -118,7 +112,7 @@ mod tests {
     #[test]
     fn hmac_of_the_body_verifies() {
         let body = br#"{"a":1}"#;
-        let sig = hex_mac("s3cret", body);
+        let sig = hmac_hex("s3cret", body);
         assert!(verify_signature("s3cret", body, &sig, Some("github"), 0));
         assert!(!verify_signature("other", body, &sig, Some("github"), 0));
         assert!(!verify_signature("s3cret", b"{}", &sig, None, 0));
@@ -134,7 +128,7 @@ mod tests {
         assert_eq!(extract_signature(&headers(&[("x-hub-signature-256", "sha256=abc")]), Some("telegram")), None);
         assert!(verify_signature("s3cret", b"{}", "s3cret", Some("telegram"), 0));
         assert!(!verify_signature("s3cret", b"{}", "s3cre", Some("telegram"), 0));
-        assert!(!verify_signature("s3cret", b"{}", &hex_mac("s3cret", b"{}"), Some("telegram"), 0));
+        assert!(!verify_signature("s3cret", b"{}", &hmac_hex("s3cret", b"{}"), Some("telegram"), 0));
         assert!(!verify_signature("s3cret", b"{}", "s3cret", Some("generic"), 0));
     }
 
@@ -143,10 +137,10 @@ mod tests {
         let body = b"payload";
         let now_ms = 1_700_000_000_000;
         let t = now_ms / 1000;
-        let sig = format!("t={t},v1={}", hex_mac("k", format!("{t}.payload").as_bytes()));
+        let sig = format!("t={t},v1={}", hmac_hex("k", format!("{t}.payload").as_bytes()));
         assert!(verify_signature("k", body, &sig, Some("stripe"), now_ms));
         assert!(!verify_signature("k", body, &sig, Some("stripe"), now_ms + 6 * 60 * 1000));
         assert!(!verify_signature("k", body, &sig, Some("stripe"), now_ms - 6 * 60 * 1000));
-        assert!(!verify_signature("k", body, &format!("v1={}", hex_mac("k", body)), Some("stripe"), now_ms));
+        assert!(!verify_signature("k", body, &format!("v1={}", hmac_hex("k", body)), Some("stripe"), now_ms));
     }
 }

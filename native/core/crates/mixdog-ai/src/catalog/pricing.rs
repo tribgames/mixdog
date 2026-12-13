@@ -354,8 +354,7 @@ impl PricingCatalog {
         if written_1h != 0.0 {
             provenance.insert("cacheWrite1hTokens".into(), jnum(written_1h));
         }
-        let unpriced = |rates: Obj, reason: &str| {
-            let mut rates = rates;
+        let unpriced = |mut rates: Obj, reason: &str| {
             rates.insert("unpricedReason".into(), Value::from(reason));
             PricedUsage { input, cost_usd: None, rates }
         };
@@ -457,10 +456,6 @@ impl PricingCatalog {
         PricedUsage { input, cost_usd: Some(round6(cost)), rates }
     }
 }
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "fixture files")]
-mod tests {}
 
 impl crate::registry::accounting::UsagePricing for CatalogPricing {
     fn price_usage(&self, args: &UsageArgs) -> PricedUsage {

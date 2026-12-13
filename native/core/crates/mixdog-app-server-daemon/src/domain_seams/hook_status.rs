@@ -61,16 +61,7 @@ const DEFAULT_EVENTS: [&str; 16] = [
 /// `createStandaloneHookBus({ maxEvents = 80 })`.
 const MAX_EVENTS: usize = 80;
 
-/// JavaScript truthiness of a parsed value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `a || b || …`: the first truthy value.
 fn first_truthy<'a>(payload: &'a Value, keys: &[&str]) -> Option<&'a Value> {

@@ -75,7 +75,7 @@ pub fn is_read_only_navigation_miss(tool_name: &str, result: &str) -> bool {
     NAVIGATION_MISS.is_match(result)
 }
 
-/// `classifyResultKind` of a string result (a non-string result is `normal`, which a caller without a string never asks).
+/// The kind of a string result (a non-string result is `normal`, which a caller without a string never asks).
 pub fn classify_result_kind(result: &str, explicit_success: bool, tool_name: &str) -> ResultKind {
     if explicit_success {
         return ResultKind::Normal;
@@ -93,7 +93,7 @@ pub fn classify_result_kind(result: &str, explicit_success: bool, tool_name: &st
     ResultKind::Normal
 }
 
-/// `isShellFailureResult`: the shell TOOL or control-plane failed. A completed process exit is not a tool failure whatever
+/// Whether the shell TOOL or control-plane failed. A completed process exit is not a tool failure whatever
 /// its code or output; only the tool markers and an interrupted execution (timeout, signal, abort) count.
 pub fn is_shell_failure_result(result: &str) -> bool {
     let mut body = result;

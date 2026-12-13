@@ -108,26 +108,16 @@ fn is_no_change_patch_result(target: &str, result_text: &str) -> bool {
         return false;
     }
     let mut lines = result_text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let Some(first) = lines.next() else {
-        return false;
-    };
-    if let Some(count) = first
-        .strip_prefix("apply_patch: applied ")
-        .or_else(|| first.strip_prefix("apply_patch: validated "))
+    let Some(count) = lines
+        .next()
+        .and_then(|first| first.strip_prefix("apply_patch: applied ").or_else(|| first.strip_prefix("apply_patch: validated ")))
         .and_then(|rest| rest.strip_suffix(" section(s)"))
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|&n| n > 0)
-    {
-        let mut matched = 0usize;
-        for line in lines.take(count) {
-            if !line.starts_with("(no changes) ") {
-                return false;
-            }
-            matched += 1;
-        }
-        return matched == count;
-    }
-    false
+    else {
+        return false;
+    };
+    lines.take(count).filter(|line| line.starts_with("(no changes) ")).count() == count
 }
 
 /// Whether a succeeded Mixdog tool call represents a committed file edit: excludes dry runs and

@@ -19,14 +19,7 @@ const ANTHROPIC_MIN_VERSION: [(&str, (u32, u32)); 5] = [("opus", (5, 0)), ("sonn
 /// GPT-6 and later, standard single-agent mode.
 const OPENAI_MIN_MAJOR: f64 = 6.0;
 
-fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as js_truthy;
 
 /// `String(model || '')`.
 fn model_text(model: &Value) -> String {

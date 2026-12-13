@@ -7,7 +7,7 @@ use mixdog_protocol::ScheduleCronInvalidReason;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::ports::{ChannelSettings, ProbeError, ProbeResponse, PublicBase, WebhookPatch, WebhookProbe, WebhookSettings, is_truthy};
+use super::ports::{ChannelSettings, ProbeError, ProbeResponse, PublicBase, WebhookPatch, WebhookProbe, WebhookSettings};
 use super::runtime::ChannelRuntime;
 use crate::bots::attachments::normalize_attachments;
 use crate::bots::ids::{MIXY_AGENT_ID, agent_home_session_id};
@@ -97,9 +97,7 @@ fn trimmed(value: Option<&Value>) -> String {
     mixdog_js::js_trim(&js_text(value)).to_string()
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(is_truthy)
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -236,6 +234,11 @@ fn routine_health(consecutive_failures: u32, result_delivery: Option<&Value>) ->
     out
 }
 
+/// The bot a routine belongs to: Mixy when the row names none.
+fn owner_or_mixy(owner: &str) -> &str {
+    if owner.is_empty() { MIXY_AGENT_ID } else { owner }
+}
+
 fn put(out: &mut Map<String, Value>, key: &str, value: Option<String>) {
     if let Some(value) = value {
         out.insert(key.into(), value.into());
@@ -259,8 +262,7 @@ pub fn schedule_to_display(s: &Schedule, owner_problem: Option<OwnerProblem>) ->
     out.insert("enabled".into(), s.enabled.into());
     out.insert("instructions".into(), s.prompt.clone().into());
     // The bot it belongs to: each run is a turn in that bot's chat.
-    let owner = if s.owner_agent_id.is_empty() { MIXY_AGENT_ID } else { &s.owner_agent_id };
-    out.insert("owner".into(), owner.into());
+    out.insert("owner".into(), owner_or_mixy(&s.owner_agent_id).into());
     out.insert("executorAgentId".into(), s.executor_agent_id.clone().filter(|e| !e.is_empty()).into());
     if let Some(problem) = owner_problem {
         out.insert("ownerProblem".into(), problem.code().into());
@@ -286,8 +288,7 @@ fn webhook_to_display(e: &EndpointRecord, owner_problem: Option<OwnerProblem>) -
     // The list never carries the plaintext secret, only whether one is set.
     out.insert("secretSet".into(), e.secret.as_deref().is_some_and(|s| !mixdog_js::js_trim(s).is_empty()).into());
     out.insert("instructions".into(), e.instructions.clone().into());
-    let owner = if e.owner_agent_id.is_empty() { MIXY_AGENT_ID } else { &e.owner_agent_id };
-    out.insert("owner".into(), owner.into());
+    out.insert("owner".into(), owner_or_mixy(&e.owner_agent_id).into());
     out.insert("executorAgentId".into(), e.executor_agent_id.clone().filter(|x| !x.is_empty()).into());
     if let Some(problem) = owner_problem {
         out.insert("ownerProblem".into(), problem.code().into());
@@ -341,8 +342,18 @@ impl ChannelAdmin {
     }
 
     async fn owner_problem_of(&self, owner: &str) -> Option<OwnerProblem> {
-        let owner = if owner.is_empty() { MIXY_AGENT_ID } else { owner };
-        self.d.routines.host().owner_problem(owner, true).await.ok().flatten()
+        self.d.routines.host().owner_problem(owner_or_mixy(owner), true).await.ok().flatten()
+    }
+
+    /// [`Self::owner_problem_of`], asked once per owner of one listing.
+    async fn listed_owner_problem(&self, seen: &mut std::collections::HashMap<String, Option<OwnerProblem>>, owner: &str) -> Option<OwnerProblem> {
+        let owner = owner_or_mixy(owner);
+        if let Some(problem) = seen.get(owner) {
+            return *problem;
+        }
+        let problem = self.owner_problem_of(owner).await;
+        seen.insert(owner.to_owned(), problem);
+        problem
     }
 
     /// The stored schedules with their owner's problem; an archived bot's routines are hidden until it is restored.
@@ -351,12 +362,7 @@ impl ChannelAdmin {
         let mut seen = std::collections::HashMap::new();
         let mut shown = Vec::new();
         for row in rows {
-            let owner = if row.owner_agent_id.is_empty() { MIXY_AGENT_ID.to_owned() } else { row.owner_agent_id.clone() };
-            if !seen.contains_key(&owner) {
-                let problem = self.owner_problem_of(&owner).await;
-                seen.insert(owner.clone(), problem);
-            }
-            let problem = seen[&owner];
+            let problem = self.listed_owner_problem(&mut seen, &row.owner_agent_id).await;
             if problem != Some(OwnerProblem::OwnerArchived) {
                 shown.push((row, problem));
             }
@@ -373,11 +379,7 @@ impl ChannelAdmin {
         let mut seen = std::collections::HashMap::new();
         let mut shown = Vec::new();
         for row in &rows {
-            let owner = if row.owner_agent_id.is_empty() { MIXY_AGENT_ID } else { row.owner_agent_id.as_str() };
-            if !seen.contains_key(owner) {
-                seen.insert(owner.to_string(), self.owner_problem_of(owner).await);
-            }
-            let problem = seen[owner];
+            let problem = self.listed_owner_problem(&mut seen, &row.owner_agent_id).await;
             if problem != Some(OwnerProblem::OwnerArchived) {
                 shown.push(webhook_to_display(row, problem));
             }

@@ -284,18 +284,9 @@ pub fn room_prompt(message: &Value) -> Option<String> {
 mod skill_row_tests {
     use serde_json::json;
 
+    use super::NoParts;
     use super::row_facts;
-    use super::user_text::Blobs;
-    use super::user_text::ReadError;
     use super::user_text::UserText;
-
-    struct NoBlobs;
-
-    impl Blobs for NoBlobs {
-        fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, ReadError> {
-            Ok(None)
-        }
-    }
 
     /// A skill body or a hook row shows nothing whichever form its `meta` takes (the bare source, or the object a sent-tail
     /// stamp makes of it) and whatever its text says; the same text with no such source is a user bubble.
@@ -305,11 +296,11 @@ mod skill_row_tests {
             for meta in [json!(source), json!({ "source": source, "sentRequestTail": true })] {
                 for content in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Steps."] {
                     let mut row = json!({ "role": "user", "content": content, "meta": meta });
-                    assert_eq!(row_facts(&mut row, &mut UserText::new(&NoBlobs)).map(|facts| facts.visible), Some(false), "{row}");
+                    assert_eq!(row_facts(&mut row, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(false), "{row}");
                 }
             }
         }
         let mut typed = json!({ "role": "user", "content": "Steps." });
-        assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoBlobs)).map(|facts| facts.visible), Some(true));
+        assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(true));
     }
 }

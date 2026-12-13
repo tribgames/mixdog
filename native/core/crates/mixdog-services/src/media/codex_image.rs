@@ -103,10 +103,6 @@ fn media(message: String, code: &'static str, status: u16) -> AdapterError {
     LaneError { message, code, status }.into()
 }
 
-fn plain(failure: super::catalog_fetch::HttpFailure) -> AdapterError {
-    AdapterError::from_http(failure)
-}
-
 fn header(reply: &PostReply, name: &str) -> Option<String> {
     reply.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone())
 }
@@ -252,7 +248,7 @@ async fn via_images_endpoint(
     let account = auth.account_id.clone().unwrap_or_default();
     let references = references.prepare(&Target { endpoint: &url, account: &account, model: engine, operation: "images-endpoint" }).await?;
     let body = images_body(engine, prompt, options, (1, output), &references);
-    let reply = http.post(&url, &images_headers(session, auth), &body, REQUEST_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http.post(&url, &images_headers(session, auth), &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if images_endpoint_unavailable(&reply) {
         return Ok(None);
     }
@@ -281,8 +277,9 @@ fn collect_image(event: &Value, state: &mut StreamState) {
         state.usage = usage.or_else(|| state.usage.take());
         return;
     }
-    if kind == Some("response.output_item.done") && item.and_then(|i| i.get("type")).and_then(Value::as_str) == Some("image_generation_call") {
-        let item = item.unwrap();
+    if kind == Some("response.output_item.done")
+        && let Some(item) = item.filter(|i| i.get("type").and_then(Value::as_str) == Some("image_generation_call"))
+    {
         if let Some(result) = item.get("result").and_then(Value::as_str).filter(|r| !r.is_empty()) {
             state.final_image = result.to_owned();
         }
@@ -300,6 +297,31 @@ fn collect_image(event: &Value, state: &mut StreamState) {
     {
         state.partial = partial.to_owned();
     }
+}
+
+/// What a Responses stream produced, and the last failure it reported.
+fn read_responses_stream(body: &str) -> (StreamState, Option<Value>) {
+    let mut state = StreamState::default();
+    let mut failure: Option<Value> = None;
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    // What follows the last newline is a line still being received: it is never processed.
+    lines.pop();
+    for line in lines {
+        let Some(rest) = line.strip_prefix("data:") else { continue };
+        let raw = js_trim(rest);
+        if raw.is_empty() || raw == "[DONE]" {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(raw) else { continue };
+        if matches!(event.get("type").and_then(Value::as_str), Some("response.failed" | "error")) {
+            // A top-level `error` event carries code/type/resets_at on itself.
+            let nested = event.get("response").and_then(|r| r.get("error")).filter(|v| truthy(Some(v)));
+            let direct = event.get("error").filter(|v| truthy(Some(v)));
+            failure = Some(nested.or(direct).cloned().unwrap_or_else(|| event.clone()));
+        }
+        collect_image(&event, &mut state);
+    }
+    (state, failure)
 }
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
@@ -340,30 +362,11 @@ async fn via_responses(
         // the hosted tool. Studio always requests an image.
         "tool_choice": { "type": "image_generation" },
     });
-    let reply = http.post(&endpoint, &responses_headers(session, auth), &body, REQUEST_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http.post(&endpoint, &responses_headers(session, auth), &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         return Err(failed_response(&reply, session, auth, cancel).await);
     }
-    let mut state = StreamState::default();
-    let mut failure: Option<Value> = None;
-    let mut lines: Vec<&str> = reply.body.split('\n').collect();
-    // What follows the last newline is a line still being received: it is never processed.
-    lines.pop();
-    for line in lines {
-        let Some(rest) = line.strip_prefix("data:") else { continue };
-        let raw = js_trim(rest);
-        if raw.is_empty() || raw == "[DONE]" {
-            continue;
-        }
-        let Ok(event) = serde_json::from_str::<Value>(raw) else { continue };
-        if matches!(event.get("type").and_then(Value::as_str), Some("response.failed" | "error")) {
-            // A top-level `error` event carries code/type/resets_at on itself.
-            let nested = event.get("response").and_then(|r| r.get("error")).filter(|v| truthy(Some(v)));
-            let direct = event.get("error").filter(|v| truthy(Some(v)));
-            failure = Some(nested.or(direct).cloned().unwrap_or_else(|| event.clone()));
-        }
-        collect_image(&event, &mut state);
-    }
+    let (state, failure) = read_responses_stream(&reply.body);
     if let Some(limit) = failure.as_ref().and_then(|f| usage_limit_info(f, &Headers(&reply.headers))) {
         return Err(with_usage(limit_error(&limit, session, auth, cancel).await, state.usage));
     }
@@ -444,7 +447,7 @@ pub async fn generate_api_image(
     let references = references.prepare(&Target { endpoint: &url, account: &account, model: engine, operation: "images-endpoint" }).await?;
     let body = images_body(engine, prompt, options, (count, &output), &references);
     let headers = [("Authorization".to_owned(), format!("Bearer {}", auth.token)), ("Content-Type".to_owned(), "application/json".to_owned())];
-    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(plain)?;
+    let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
         return Err(upstream_error(API_LABEL, reply.status, &reply.body).into());
     }
@@ -482,8 +485,6 @@ fn requested(options: &Value, who: &str) -> Result<(u64, Output), AdapterError> 
     };
     Ok((count, Output { format, frames }))
 }
-
-// ── chatgpt-usage.mjs ─────────────────────────────────────────────────────
 
 fn exhausted_reset_at(rate_limit: &Value) -> Option<i64> {
     if !truthy(Some(rate_limit)) || !(rate_limit.is_object() || rate_limit.is_array()) {

@@ -59,19 +59,11 @@ pub fn strip_control(text: &str) -> String {
             '\u{1b}' => match chars.peek() {
                 Some('[') => {
                     chars.next();
-                    for next in chars.by_ref() {
-                        if next.is_ascii_alphabetic() {
-                            break;
-                        }
-                    }
+                    let _ = chars.by_ref().find(char::is_ascii_alphabetic);
                 }
                 Some(']') => {
                     chars.next();
-                    for next in chars.by_ref() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                    }
+                    let _ = chars.by_ref().find(|next| *next == '\u{7}');
                 }
                 _ => {}
             },
@@ -129,6 +121,12 @@ impl Shared {
             true
         });
     }
+
+    /// Ends the flow as cancelled and kills gh.
+    fn cancel(&self) {
+        self.advance(LoginState::Cancelled);
+        let _ = self.processes.kill(&self.handle);
+    }
 }
 
 struct Session(Arc<Shared>);
@@ -172,8 +170,7 @@ impl LoginSession for Session {
     }
 
     fn cancel(&self) {
-        self.0.advance(LoginState::Cancelled);
-        let _ = self.0.processes.kill(&self.0.handle);
+        self.0.cancel();
     }
 }
 
@@ -194,6 +191,7 @@ mod tests {
 /// gh prints the one-time code within seconds; silence past this is a stall.
 const CODE_STALL: std::time::Duration = std::time::Duration::from_secs(45);
 const LOGIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// Fails the flow and kills gh when the code never shows up in time, or the flow outlives its limit.
 #[allow(
     clippy::disallowed_methods,
@@ -217,6 +215,7 @@ async fn guard(shared: Arc<Shared>, stall: std::time::Duration, limit: std::time
     shared.advance(LoginState::Failed(LoginFailure::Failed { code: "timeout".into(), message: message.into() }));
     let _ = shared.processes.kill(&shared.handle);
 }
+
 pub struct GithubLogin {
     processes: Arc<dyn ProcessManager>,
     client: Arc<GhClient>,
@@ -227,6 +226,7 @@ pub struct GithubLogin {
     stall: std::time::Duration,
     limit: std::time::Duration,
 }
+
 impl GithubLogin {
     pub fn new(processes: Arc<dyn ProcessManager>, client: Arc<GhClient>, program: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
         Self {
@@ -241,6 +241,7 @@ impl GithubLogin {
         }
     }
 }
+
 #[async_trait]
 impl LoginFlow for GithubLogin {
     fn target(&self) -> &LoginTarget {
@@ -252,8 +253,7 @@ impl LoginFlow for GithubLogin {
             .ok_or(LoginError::Failed(LoginFailure::Failed { code: "home".into(), message: "The home directory is not absolute.".into() }))?;
         // One login at a time: a fresh start supersedes (and kills) the earlier flow.
         if let Some(previous) = self.current.lock().expect("login flow").take() {
-            previous.advance(LoginState::Cancelled);
-            let _ = previous.processes.kill(&previous.handle);
+            previous.cancel();
         }
         let handle = ProcessHandle(format!("scm-login-{}-{}", std::process::id(), self.sequence.fetch_add(1, Ordering::Relaxed)));
         let program = (self.program)();
@@ -313,6 +313,7 @@ impl LoginFlow for GithubLogin {
         Ok(Box::new(Session(shared)))
     }
 }
+
 async fn drive(shared: Arc<Shared>, mut events: Box<dyn EventSource<ProcessEvent>>, client: Arc<GhClient>, attempt: crate::seam::Attempt) {
     let mut output = String::new();
     let mut url: Option<String> = None;

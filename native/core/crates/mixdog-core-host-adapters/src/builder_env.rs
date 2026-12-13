@@ -70,16 +70,11 @@ pub fn client_identity(env: &Arc<dyn Environment>, host: &HostInfo, installation
         antigravity: versions.antigravity_live(),
     }
 }
+
 /// `openAiCatalogMeta` / `openAiDirectSupports*` / the `openAiPublicSupports*` rules over the
 /// catalog: the facts of an OpenAI model for the Responses codec.
 pub struct CatalogOpenAiFacts {
     catalog: Arc<CatalogService>,
-}
-
-/// `gpt-5.4` -> (5, 4); `gpt-6-astra` -> (6, 0); a bare multi-digit major (`gpt-60`) and other
-/// ids -> `None` (`gptVersion`).
-fn gpt_version(id: &str) -> Option<(u64, u64)> {
-    mixdog_ai::service::routes::gpt_version(id)
 }
 
 fn at_least(version: Option<(u64, u64)>, major: u64, minor: u64) -> bool {
@@ -135,7 +130,7 @@ impl CatalogOpenAiFacts {
 impl ModelFactsSource for CatalogOpenAiFacts {
     fn facts(&self, model: &str) -> ModelFacts {
         let id = mixdog_js::js_trim(model);
-        let version = gpt_version(id);
+        let version = mixdog_ai::service::routes::gpt_version(id);
         let reasoning = self.meta(id).and_then(|m| m.get("supportsReasoning").and_then(Value::as_bool)).unwrap_or_else(|| {
             if id.starts_with("gpt-5-chat") {
                 return false;

@@ -416,11 +416,12 @@ pub(crate) fn xai_rejects_effort(model: &str) -> bool {
     !model.is_empty() && XAI_NO_EFFORT.iter().any(|seed| seed.id.eq_ignore_ascii_case(model))
 }
 
-const MUSE_FIVE_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+pub(super) const MUSE_FIVE_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 const MUSE_SIX_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+pub(super) const MUSE_SPARK_MAX_OUTPUT: u32 = 131_072;
 
 const fn muse_seed(id: &'static str, reasoning_levels: &'static [&'static str]) -> SeedModel {
-    SeedModel { id, mode: None, supports_reasoning: Some(true), reasoning_levels, output_tokens: Some(131_072) }
+    SeedModel { id, mode: None, supports_reasoning: Some(true), reasoning_levels, output_tokens: Some(MUSE_SPARK_MAX_OUTPUT) }
 }
 
 /// The seeded Muse Spark revisions; only the 1.3 revisions accept `max`.

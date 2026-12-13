@@ -12,8 +12,12 @@ const MODEL_KEY: &str = "embedding.current_model";
 const VECTOR_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS idx_entries_embedding_hnsw ON entries USING hnsw (embedding halfvec_cosine_ops) WHERE embedding IS NOT NULL;";
 
+fn vector_type(dims: Option<usize>) -> String {
+    dims.map_or_else(|| "halfvec".to_owned(), |n| format!("halfvec({n})"))
+}
+
 fn entries_ddl(dims: Option<usize>) -> String {
-    let vector_type = dims.map_or_else(|| "halfvec".to_owned(), |n| format!("halfvec({n})"));
+    let vector_type = vector_type(dims);
     format!(
         "
 DO $$
@@ -294,7 +298,7 @@ async fn reset_vectors_for_model(db: &Db, dims: Option<usize>, preserve_identity
     let index = if dims.is_some_and(|n| n <= 4_000) { VECTOR_INDEX } else { "" };
     match stored_dims {
         Some(stored) if stored != typmod => {
-            let target = dims.map_or_else(|| "halfvec".to_owned(), |n| format!("halfvec({n})"));
+            let target = vector_type(dims);
             let keep = stored == -1 && preserve_identity;
             let data = if keep { "embedding" } else { "NULL" };
             let reset = if keep { "" } else { "UPDATE entries SET summary_hash = NULL WHERE summary_hash IS NOT NULL;" };

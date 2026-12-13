@@ -113,10 +113,6 @@ fn listed() -> Value {
 /// Every conversation exists, a project conversation of the harness folder (the catalog the grants are checked against has none to remove).
 struct AllSessions(String);
 
-fn path_of(dir: &tempfile::TempDir) -> std::path::PathBuf {
-    dir.path().to_path_buf()
-}
-
 struct ChannelRead(mpsc::UnboundedReceiver<Incoming>);
 
 impl SocketRead for ChannelRead {
@@ -181,23 +177,17 @@ fn node_of(wire: &Value) -> Value {
     Value::Object(frame)
 }
 
-/// The core the server sees: the mock directory for threads, the production `ScreenSessions` for the phone's screen report, and the
-/// registry hooks `ComposedCore` runs when a connection starts (`register_local`) and ends (`ConnectionOwners`).
-/// The desktop as the live view meets it: it records what it was asked and, when a window supplies displays, answers the display list.
+/// The desktop as the live view meets it: it records what it was asked and answers the display list a window supplies.
 struct Desktop {
     asked: Mutex<Vec<String>>,
-    /// How many asks reached the desktop so far, for a test to wait on.
-    reached: watch::Sender<usize>,
-    /// Whether a window supplies the display list. Without one an ask stays pending, as it does in Node's desktop when no window answers.
-    displays: bool,
     /// What the live view told the desktop (`host/browser/viewFrames`), in order.
     notified: Mutex<Vec<(String, Value)>>,
     /// What the live view pushed to a phone's connection (frames and WebRTC signals), in order.
     pushed: Mutex<Vec<(ConnectionId, String, Value)>>,
 }
 impl Desktop {
-    fn new(displays: bool) -> Self {
-        Self { asked: Mutex::default(), reached: watch::channel(0).0, displays, notified: Mutex::default(), pushed: Mutex::default() }
+    fn new() -> Self {
+        Self { asked: Mutex::default(), notified: Mutex::default(), pushed: Mutex::default() }
     }
 
     /// The view requests so far, as Node's `browserRemote('stream', [sessionId, options])` (`off` is `null`).
@@ -249,6 +239,8 @@ impl ConnectionNotifier for PhonePushes {
         Ok(())
     }
 }
+/// The core the server sees: the mock directory for threads, the production `ScreenSessions` for the phone's screen report, and the
+/// registry hooks `ComposedCore` runs when a connection starts (`register_local`) and ends (`ConnectionOwners`).
 struct Core {
     live: Arc<LiveViewService>,
     workspace: Arc<mixdog_workspace::service::WorkspaceService>,
@@ -325,8 +317,8 @@ struct Harness {
     published: Arc<Published>,
     relay: Relay,
     identity: ServerIdentity,
-    /// `thread/list` calls that reached the directory.
     desktop: Arc<Desktop>,
+    /// `thread/list` calls that reached the directory.
     reads: Arc<AtomicUsize>,
     /// `turn/start` params that reached the thread.
     turns: Arc<Mutex<Vec<Value>>>,
@@ -505,12 +497,6 @@ fn displays() -> Value {
 impl HostChannel for Desktop {
     async fn request(&self, _capability: HostCapability, method: Method, _params: Value) -> Result<Value, HostError> {
         self.asked.lock().unwrap().push(method.as_str().to_owned());
-        // Counted under the channel's own lock: two asks at once each published the length they saw, and the later
-        // publication could be the smaller one, leaving the count one short for good.
-        self.reached.send_modify(|reached| *reached += 1);
-        if !self.displays {
-            std::future::pending::<()>().await;
-        }
         Ok(displays())
     }
 
@@ -529,16 +515,11 @@ fn identity_in(path: std::path::PathBuf) -> ServerIdentity {
 }
 impl Harness {
     /// `revoke_ok`: whether the relay confirms an unpair. A window supplies the display list.
-    async fn start(revoke_ok: bool) -> Self {
-        Self::start_with(revoke_ok, true).await
-    }
-
-    /// [`Harness::start`] where `displays` says whether a window supplies the display list.
     #[allow(
         clippy::disallowed_methods,
         reason = "Test-only fixture setup, source inspection or owned-file/process assertions; preserve the recorded filesystem case."
     )]
-    async fn start_with(revoke_ok: bool, displays: bool) -> Self {
+    async fn start(revoke_ok: bool) -> Self {
         let tokens = mixdog_rt::testing::tokens();
         let dir = tempfile::tempdir().unwrap();
         // The downloads' clock is the file `talk/clock` (a build with `replay-controls`, told its folder), read when the workspace is made.
@@ -599,13 +580,13 @@ impl Harness {
         }
         // The services that hold a device's state, built as `compose_flip` builds them and bound to the unpair the way it binds them.
         let (config, _) = mixdog_core_config::config::Config::open(
-            path_of(&dir).join("mixdog-config.json"),
+            dir.path().join("mixdog-config.json"),
             published.clone(),
             mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io },
         )
         .await
         .unwrap();
-        let (state, _) = mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &path_of(&dir).join("core.sqlite")).unwrap();
+        let (state, _) = mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &dir.path().join("core.sqlite")).unwrap();
         let workspace = mixdog_workspace::service::WorkspaceService::new(mixdog_workspace::service::Deps {
             lanes: mixdog_workspace::lanes::Lanes {
                 interactive: tokens.interactive_io,
@@ -617,8 +598,8 @@ impl Harness {
             processes: Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default()),
             tracked: Arc::new(mixdog_scm::tracked::GixTrackedFiles::new(tokens.maintenance_io)),
             state,
-            recovery_dir: path_of(&dir).join("recovery"),
-            user_data_dir: path_of(&dir).join("userData"),
+            recovery_dir: dir.path().join("recovery"),
+            user_data_dir: dir.path().join("userData"),
             sources: Vec::new(),
             code_graph: None,
             turn_review: None,
@@ -653,13 +634,13 @@ impl Harness {
         let access = Arc::new(mixdog_core_domains::domains::remote_access::RemoteAccessService::new(
             remote.runtime.clone(),
             remote.registry.clone(),
-            mixdog_core_base::support::testing::scopes(&path_of(&dir), "remoteAccess").await,
+            mixdog_core_base::support::testing::scopes(dir.path(), "remoteAccess").await,
         ));
         let screen = Arc::new(ScreenSessions::new(remote.registry.clone()));
         let owners = ConnectionOwners::of(vec![screen.clone() as Arc<dyn ConnectionOwner>, remote.registry.clone()]);
         let (closed_tx, closed) = watch::channel(Vec::new());
         // The live view as `compose_flip` registers it: the same access rule over the same registry.
-        let desktop = Arc::new(Desktop::new(displays));
+        let desktop = Arc::new(Desktop::new());
         let live = Arc::new(LiveViewService::new(
             desktop.clone(),
             Arc::new(PhonePushes(desktop.clone())),

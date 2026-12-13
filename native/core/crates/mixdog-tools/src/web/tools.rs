@@ -64,6 +64,16 @@ const PAGE_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 /// The `name` of the plain `Error` Node throws for an address-policy block; it serves as the code.
 const NODE_ERROR_NAME: &str = "Error";
 const FETCH_CACHE_VERSION: &str = "document-pipeline-v3";
+
+fn page_cache_key(url: &str) -> String {
+    node_cache_key("fetch:url", &json!({ "url": url, "version": FETCH_CACHE_VERSION }))
+}
+
+fn aborted() -> PipelineFailure {
+    let error = FetchError::new(FetchKind::Cancelled, "This operation was aborted");
+    PipelineFailure { code: error.code(), error }
+}
+
 /// Node's `Math.max(1, Number(process.env[name]) || default)`: an unset, blank, zero or non-numeric value is the default, a
 /// fraction is cut as `slice` and `Array.from({length})` cut it. Held under the semaphore's own ceiling.
 fn env_limit(name: &str, default: usize) -> usize {
@@ -209,14 +219,10 @@ impl BatchFlights {
                 return result;
             }
             tokio::select! {
-                () = cancel.cancelled() => {
-                    let error = FetchError::new(FetchKind::Cancelled, "This operation was aborted");
-                    return Err(PipelineFailure { code: error.code(), error });
-                }
+                () = cancel.cancelled() => return Err(aborted()),
                 changed = outcome.changed() => {
                     if changed.is_err() {
-                        let error = FetchError::new(FetchKind::Cancelled, "This operation was aborted");
-                        return Err(PipelineFailure { code: error.code(), error });
+                        return Err(aborted());
                     }
                 }
             }
@@ -225,7 +231,7 @@ impl BatchFlights {
 
     async fn fetch(&self, target: Url, hops: usize) -> Result<Arc<Page>, PipelineFailure> {
         let key_url = target.as_str().to_string();
-        let cache_key = node_cache_key("fetch:url", &json!({ "url": key_url, "version": FETCH_CACHE_VERSION }));
+        let cache_key = page_cache_key(&key_url);
         if let Some(payload) = self.cache.get(&cache_key).await
             && let Some(page) = Page::from_node(&payload)
         {
@@ -252,8 +258,7 @@ impl BatchFlights {
                 if page.binary.is_none() {
                     self.cache.put(cache_key, page_payload(&page, &key_url), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
                     if page.url != key_url && !page.has_cookies {
-                        let final_key = node_cache_key("fetch:url", &json!({ "url": page.url, "version": FETCH_CACHE_VERSION }));
-                        self.cache.put(final_key, page_payload(&page, &page.url), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
+                        self.cache.put(page_cache_key(&page.url), page_payload(&page, &page.url), PAGE_CACHE_TTL, excerpt_size_gap(&page)).await;
                     }
                 }
                 Ok(Arc::new(page))
@@ -269,7 +274,7 @@ impl BatchFlights {
 impl HopResolver for BatchFlights {
     async fn resolve(&self, from: &str, target: &Url, hops: usize) -> Result<Option<StagePage>, FetchError> {
         let to = target.as_str().to_string();
-        let cache_key = node_cache_key("fetch:url", &json!({ "url": to, "version": FETCH_CACHE_VERSION }));
+        let cache_key = page_cache_key(&to);
         if let Some(payload) = self.cache.get(&cache_key).await
             && let Some(page) = Page::from_node(&payload)
         {

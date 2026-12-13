@@ -8,6 +8,7 @@
 
 use mixdog_core_api::domain::provider::Role;
 use mixdog_js::JsRegex;
+use mixdog_js::js_trim;
 use mixdog_js::math::round;
 use mixdog_js::token_estimate::estimate_tokens;
 use serde_json::Map;
@@ -142,25 +143,15 @@ fn normalize_buffer_ratio(value: Option<f64>, fallback: f64) -> f64 {
 
 /// `resolveBufferRatioCandidate(percentInputs, ratioInputs)`.
 fn buffer_ratio_candidate(percents: &[Option<Value>], ratios: &[Option<Value>]) -> Option<f64> {
-    for raw in percents {
-        if unset(raw.as_ref()) {
-            continue;
-        }
-        let n = number(raw.as_ref());
-        if finite(n) && n >= 0.0 {
-            return Some(MAX_BUFFER_INPUT_RATIO.min(n / 100.0));
-        }
-    }
-    for raw in ratios {
-        if unset(raw.as_ref()) {
-            continue;
-        }
-        let n = number(raw.as_ref());
-        if finite(n) && n >= 0.0 {
-            return Some(MAX_BUFFER_INPUT_RATIO.min(if n > 1.0 { n / 100.0 } else { n }));
-        }
-    }
-    None
+    let first = |inputs: &[Option<Value>], scale: fn(f64) -> f64| {
+        inputs
+            .iter()
+            .filter(|raw| !unset(raw.as_ref()))
+            .map(|raw| number(raw.as_ref()))
+            .find(|n| finite(*n) && *n >= 0.0)
+            .map(|n| MAX_BUFFER_INPUT_RATIO.min(scale(n)))
+    };
+    first(percents, |n| n / 100.0).or_else(|| first(ratios, |n| if n > 1.0 { n / 100.0 } else { n }))
 }
 
 fn cfg_value(cfg: &Header, key: &str) -> Option<Value> {
@@ -472,15 +463,6 @@ fn current_estimate_tokens(message_tokens: f64, policy: &Policy) -> f64 {
     round((message_tokens + policy_request_reserve(policy)) * policy_calibration(policy)).max(0.0)
 }
 
-fn tail_of(messages: &[AgentMessage], signer: &TranscriptSigner<'_>) -> (String, String) {
-    let (role, id) = signer.snapshot_tail(messages);
-    (role.to_owned(), id)
-}
-
-fn count_value(value: Option<&Value>) -> f64 {
-    number(value)
-}
-
 /// `resolveContextUsageSnapshot(session, policy, { messages })`: the post-compaction reading while it
 /// still describes this transcript, route and tool surface.
 fn usage_snapshot<'a>(session: &'a Header, policy: &Policy, messages: &[AgentMessage], signer: &TranscriptSigner<'_>) -> Option<&'a Map<String, Value>> {
@@ -495,17 +477,17 @@ fn usage_snapshot<'a>(session: &'a Header, policy: &Policy, messages: &[AgentMes
     {
         return None;
     }
-    if count_value(get(snapshot, "messageCount")) != messages.len() as f64
+    if number(get(snapshot, "messageCount")) != messages.len() as f64
         || string_or_empty(get(snapshot, "usageMetricsTurnId")) != string_or_empty(get(session, "usageMetricsTurnId"))
         || number_or_zero(get(snapshot, "usageMetricsEpoch")) != number_or_zero(get(session, "usageMetricsEpoch"))
     {
         return None;
     }
-    let (tail_role, tail_id) = tail_of(messages, signer);
+    let (tail_role, tail_id) = signer.snapshot_tail(messages);
     if string_or_empty(get(snapshot, "tailRole")) != tail_role || string_or_empty(get(snapshot, "tailId")) != tail_id {
         return None;
     }
-    let window = number_or_zero(or(get(session, "contextWindow"), None));
+    let window = number_or_zero(get(session, "contextWindow"));
     let policy_window = policy.context_window.filter(|w| *w != 0.0).unwrap_or(window);
     let trigger_of = |policy: &Policy| policy.trigger_tokens.filter(|t| *t != 0.0).or(policy.boundary_tokens).unwrap_or(0.0);
     if string_or_empty(get(snapshot, "toolSchemaSignature")) != policy.tool_schema_signature.clone().unwrap_or_default()
@@ -715,10 +697,6 @@ static HEADING_LINE: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| 
 static HEADING: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| JsRegex::new_static(r"^#\s+([^\n]+)", ""));
 static NEWLINE: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| JsRegex::new_static(r"\r?\n", ""));
 
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(mixdog_js::is_js_space)
-}
-
 /// `section.match(/^#\s+([^\n]+)/)?.[1]`.
 pub(super) fn section_heading(section: &str) -> Option<String> {
     HEADING.captures(section).and_then(|c| c.get(1)).map(str::to_owned)
@@ -887,7 +865,7 @@ pub fn summarize_messages(messages: &[AgentMessage], meter: &MessageMeter<'_>) -
 
 // --- Status records (context-status-shape.mjs) ------------------------------------
 
-/// `sessionContextMeasurement(session, hasConversationActivity)`.
+/// The session's last measured prompt: known, unavailable or pending.
 fn measurement(session: &Header, active: bool) -> Value {
     let pending = json!({ "tokens": null, "source": "pending", "updatedAt": null });
     if !active || get(session, "contextPressureBaselineSource") == Some(&Value::String("checkpoint_post_compact".into())) {
@@ -932,7 +910,7 @@ fn identity(input: &StatusInput<'_>) -> Map<String, Value> {
 
 /// Last-request readings preserve missing evidence; accumulated counters still default to zero.
 fn usage_counters(session: Option<&Header>) -> Value {
-    let counter = |key: &str| num(session.map_or(0.0, |s| number_or_zero(or(get(s, key), None))));
+    let counter = |key: &str| num(session.map_or(0.0, |s| number_or_zero(get(s, key))));
     let last = |key: &str| session.and_then(|s| get(s, key)).filter(|v| v.is_number()).cloned().unwrap_or(Value::Null);
     let truthy_or_null = |key: &str| session.and_then(|s| get(s, key)).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
     json!({
@@ -968,7 +946,7 @@ fn empty_status(input: &StatusInput<'_>) -> Value {
     let route_window = number_or_zero(or(get(session, "compactBoundaryTokens"), or(get(session, "contextWindow"), Some(&input.route.context_window)))).max(0.0);
     let window = if route_window != 0.0 { num(route_window) } else { Value::Null };
     let boundary = {
-        let configured = or(get(session, "compactBoundaryTokens"), None);
+        let configured = get(session, "compactBoundaryTokens");
         let from_policy = match &policy {
             Some(Worker::Policy(p)) => p.boundary_tokens,
             _ => None,

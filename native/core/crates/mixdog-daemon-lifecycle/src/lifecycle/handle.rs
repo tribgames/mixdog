@@ -172,8 +172,6 @@ impl Lifecycle {
         locked(&self.trigger).get_or_insert_with(|| text.to_owned());
     }
 
-    // ---- views ------------------------------------------------------------------------
-
     /// The snapshot the control thread serves; reading it takes no lock.
     pub fn status(&self) -> Arc<CoreStatus> {
         self.status.load_full()
@@ -207,8 +205,6 @@ impl Lifecycle {
         self.work_stalled_ms.store(work, Ordering::Relaxed);
         self.control_stalled_ms.store(control, Ordering::Relaxed);
     }
-
-    // ---- registrations by the running core --------------------------------------------
 
     /// Registers a unit of work until the guard drops. A guard of a kind that blocks idle
     /// holds a stop's idle wait; goals, schedules and channels only keep the core alive.
@@ -245,8 +241,6 @@ impl Lifecycle {
         ConnectionGuard { lifecycle: Arc::clone(self), kind }
     }
 
-    // ---- boot (LR §3) -----------------------------------------------------------------
-
     pub fn set_blocked(self: &Arc<Self>, blocked: Blocked) -> Result<(), CommandError> {
         self.apply(|m| m.set_blocked(blocked))
     }
@@ -279,8 +273,6 @@ impl Lifecycle {
         self.note_trigger(&format!("owner lock file {} was deleted or replaced", lock_file.display()));
         self.fence(FenceReason::LockFileReplaced);
     }
-
-    // ---- the owning app ---------------------------------------------------------------
 
     /// The app that started this core owns it (`serve --owner-stdin`, its identity by [`super::launcher`]): its end ends the core, as the
     /// job object of the app whose child it was did. A launcher already gone ends it now; one that cannot be watched leaves it owned by
@@ -341,8 +333,6 @@ impl Lifecycle {
         })?;
         Ok(generation_tx)
     }
-
-    // ---- management commands (LR §6.1) ------------------------------------------------
 
     pub fn hold(self: &Arc<Self>, on: bool, ttl: Option<std::time::Duration>) -> Result<(), CommandError> {
         self.apply(|m| m.hold(on, ttl))
@@ -424,8 +414,6 @@ impl Lifecycle {
             tracing::error!(%error, "discovery was not withdrawn");
         }
     }
-
-    // ---- internals --------------------------------------------------------------------
 
     fn apply<R>(self: &Arc<Self>, change: impl FnOnce(&mut Machine) -> R) -> R {
         let mut machine = locked(&self.machine);

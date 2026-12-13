@@ -8,7 +8,7 @@ use crate::memory::query_terms::{build_fts_prefix_query, build_fts_query, tokeni
 use crate::memory::recall::filters::{ScopeOptions, project_scope_predicate, scope_filter, valid_categories};
 use crate::memory::recall::ranking::{Ranked, collapse_history_duplicates, lane_ranks, rank_candidates, rrf_score};
 use crate::memory::recall::row::{P, Row};
-use crate::memory::recall::store::read_query;
+use crate::memory::recall::store::{read_query, read_query_pg};
 
 /// `envNonNegativeInt('MIXDOG_RECALL_LEXSCAN_ROWS', 200_000)`: the floored number the text reads as, unless it is not a number or is negative; 0 means no bound.
 fn lex_scan_rows(env: Option<&str>) -> i64 {
@@ -401,11 +401,13 @@ fn matched_members(ranked: &[Ranked], by_id: &HashMap<i64, usize>, raw: &[Row]) 
             continue;
         }
         let Some(root) = row.chunk_root.filter(|root| *root != row.id) else { continue };
-        hits.matched.entry(root).or_insert_with(|| {
-            hits.root_ids.push(root);
-            HashSet::new()
-        });
-        hits.matched.entry(root).or_default().insert(row.id);
+        hits.matched
+            .entry(root)
+            .or_insert_with(|| {
+                hits.root_ids.push(root);
+                HashSet::new()
+            })
+            .insert(row.id);
     }
     hits
 }
@@ -646,7 +648,7 @@ async fn expand_latest_by_concept(db: &Db, raw: Vec<Row>, plan: &Plan) -> Result
     if candidate_roots.is_empty() {
         return Ok((raw, expanded));
     }
-    let relations = read_query_raw(
+    let relations = read_query_pg(
         db,
         "WITH roots AS (
           SELECT id, concept_id FROM entries WHERE id = ANY($1::bigint[]) AND is_root = 1
@@ -728,7 +730,7 @@ async fn resolve_latest_concept_rows(db: &Db, final_rows: Vec<Row>, plan: &Plan)
     let root_ids: Vec<i64> = final_rows.iter().filter(|r| r.is_root == 1).map(|r| r.id).collect();
     let mut relation_concepts: HashMap<i64, Vec<i64>> = HashMap::new();
     if !root_ids.is_empty() {
-        let rows = read_query_raw(
+        let rows = read_query_pg(
             db,
             "SELECT entry_id, array_agg(concept_id ORDER BY concept_id) AS concept_ids
           FROM entry_concepts
@@ -794,10 +796,7 @@ async fn resolve_latest_concept_rows(db: &Db, final_rows: Vec<Row>, plan: &Plan)
     let resolved = prefer_latest_concept_rows(&annotated, &latest);
     Ok((annotated, resolved))
 }
-/// `read_query` rows kept as driver rows for queries with ad-hoc columns.
-async fn read_query_raw(db: &Db, sql: &str, params: &[P]) -> Result<Vec<tokio_postgres::Row>> {
-    crate::memory::recall::store::read_query_pg(db, sql, params).await
-}
+
 /// Hybrid search over `entries`. Numeric-only and empty queries find nothing.
 pub async fn search_relevant_hybrid(db: &Db, query: &str, options: &SearchOptions) -> Result<Vec<Row>> {
     let clean = js_trim(query);

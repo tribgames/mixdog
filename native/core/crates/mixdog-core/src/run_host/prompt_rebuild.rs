@@ -185,7 +185,8 @@ impl ComposedPrompt {
         let owner_is_agent = is_agent_owner(&Value::Object(header.clone()));
         let agent = identity.get("agent").and_then(Value::as_str).filter(|agent| !agent.is_empty()).map(str::to_owned);
         let agent_mode = session_mode_of(header) == "agent";
-        let tool_free_role = owner_is_agent && request.allow.as_ref().is_some_and(Vec::is_empty);
+        let no_tools = request.allow.as_ref().is_some_and(Vec::is_empty);
+        let tool_free_role = owner_is_agent && no_tools;
         let cwd = text("cwd");
         let config = (self.config)();
         // `delegationDisabled(session, ownerIsAgent)` reads the workflow the session holds now.
@@ -201,8 +202,7 @@ impl ComposedPrompt {
                 Ok(cwd.clone())
             }
         };
-        let skill_manifest_fut =
-            async { if tool_free_role || request.allow.as_ref().is_some_and(Vec::is_empty) { Ok(String::new()) } else { self.skills.manifest(&cwd).await } };
+        let skill_manifest_fut = async { if no_tools { Ok(String::new()) } else { self.skills.manifest(&cwd).await } };
         let (core_memory, prompt_cwd, skill_manifest) = tokio::join!(core_memory_fut, prompt_cwd_fut, skill_manifest_fut);
         let prompt_cwd = prompt_cwd?;
         let skill_manifest = skill_manifest?;

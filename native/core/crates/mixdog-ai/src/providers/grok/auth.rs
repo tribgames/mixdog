@@ -7,7 +7,6 @@ use crate::transport::deadlines::GROK_DISCOVERY;
 use crate::transport::deadlines::TOKEN_GROK;
 use std::sync::Arc;
 use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
@@ -146,9 +145,7 @@ impl StoredTokens {
     }
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
+pub use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// xAI OAuth endpoints must be https on x.ai or a subdomain: a hostile
 /// discovery document or saved token file cannot redirect the exchange.
@@ -972,10 +969,7 @@ pub async fn refresh(http: &dyn HttpSend, pace: &dyn Pace, tokens: &StoredTokens
     Ok(StoredTokens {
         access_token: access.to_owned(),
         refresh_token: text("refresh_token", &tokens.refresh_token),
-        expires_at: match json.get("expires_in").and_then(Value::as_f64) {
-            Some(seconds) => now + (seconds * 1000.0) as u64,
-            None => json.get("expires_at").and_then(Value::as_u64).unwrap_or(0),
-        },
+        expires_at: granted_expiry(&json, now),
         token_endpoint: endpoint,
         // `tokens.user_id || _identityFromAccessToken(accessToken).user_id || ''`.
         user_id: [tokens.user_id.clone(), identity_of(access).user_id].into_iter().find(|id| !id.is_empty()).unwrap_or_default(),
@@ -984,6 +978,12 @@ pub async fn refresh(http: &dyn HttpSend, pace: &dyn Pace, tokens: &StoredTokens
         // `_emailFromJwts(json?.id_token, accessToken) || tokens.email || ''`.
         email: email_from_jwts(&[id_token, access]).unwrap_or_else(|| tokens.email.clone()),
     })
+}
+fn granted_expiry(grant: &Value, now_ms: u64) -> u64 {
+    match grant.get("expires_in").and_then(Value::as_f64) {
+        Some(seconds) => now_ms + (seconds * 1000.0) as u64,
+        None => grant.get("expires_at").and_then(Value::as_u64).unwrap_or(0),
+    }
 }
 /// `tokensFromGrant`: the stored tokens a granted code (the PKCE exchange or the device poll) yields, the identity
 /// claims of the access token filling what the grant does not name.
@@ -998,10 +998,7 @@ pub(super) fn tokens_from_grant(grant: &Value, token_endpoint: &str, now_ms: u64
     Ok(StoredTokens {
         access_token: access.to_owned(),
         refresh_token: refresh.to_owned(),
-        expires_at: match grant.get("expires_in").and_then(Value::as_f64) {
-            Some(seconds) => now_ms + (seconds * 1000.0) as u64,
-            None => grant.get("expires_at").and_then(Value::as_u64).unwrap_or(0),
-        },
+        expires_at: granted_expiry(grant, now_ms),
         token_endpoint: token_endpoint.to_owned(),
         user_id: identity.user_id,
         principal_type: first(text("principal_type"), identity.principal_type),

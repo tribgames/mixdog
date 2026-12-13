@@ -12,21 +12,11 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::keys::AGENT_PROVIDER_ENV;
 use super::keys::ApiKeyStore;
 use super::keys::Environment;
 use super::providers::ProviderBuilder;
 use crate::accounts::CredentialState;
-
-/// `AGENT_PROVIDER_ENV`, in Node's key order: the provider and the variable that enables it.
-const KEY_PROVIDERS: [(&str, &str); 7] = [
-    ("openai", "OPENAI_API_KEY"),
-    ("anthropic", "ANTHROPIC_API_KEY"),
-    ("gemini", "GEMINI_API_KEY"),
-    ("deepseek", "DEEPSEEK_API_KEY"),
-    ("xai", "XAI_API_KEY"),
-    ("openrouter", "OPENROUTER_API_KEY"),
-    ("stepfun", "STEPFUN_API_KEY"),
-];
 
 /// The OAuth entries of `buildDefaultConfig`, in order. The first six always exist; the rest only
 /// while their Developer option is on (`isOAuthProviderAvailable`).
@@ -64,7 +54,7 @@ impl EffectiveProviders {
     /// `buildDefaultConfig({ detectCredentials }).providers`.
     async fn defaults(&self, detect: bool) -> Map<String, Value> {
         let mut providers = Map::new();
-        for (name, variable) in KEY_PROVIDERS {
+        for (name, variable) in AGENT_PROVIDER_ENV {
             let key = if detect { self.env.key_var(variable).filter(|key| !key.is_empty()) } else { None };
             let mut entry = Map::new();
             entry.insert("enabled".into(), Value::Bool(key.is_some()));
@@ -126,7 +116,7 @@ impl EffectiveProviders {
 
     async fn overlay_keys(&self, merged: &mut Map<String, Value>, stored: Option<&Map<String, Value>>) -> Result<(), String> {
         let stored_enabled = |name: &str| stored.and_then(|s| s.get(name)).and_then(|entry| entry.get("enabled"));
-        for (name, _) in KEY_PROVIDERS {
+        for (name, _) in AGENT_PROVIDER_ENV {
             if let Some(key) = self.keys.get(name).await.map_err(|error| error.message)? {
                 let mut entry = merged.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
                 entry.insert("apiKey".into(), Value::String(key));

@@ -131,21 +131,24 @@ fn minimal_config(
     on_agent: bool,
 ) -> Value {
     let agent_defaults = contract["agentDefaults"].as_object().expect("agentDefaults");
-    let mut route = Map::new();
-    route.insert("provider".into(), json!(provider));
-    route.insert("model".into(), json!(model));
     // A run that names no effort leaves the choice unsaid: the core's load settles it with the run's own switch.
     let effort_auto = mixdog_ai::effort::EffortAuto::implied_by_effort(Some(&json!(effort)));
     let manual = effort_auto == Some(mixdog_ai::effort::EffortAuto::Manual);
-    if manual {
-        route.insert("effort".into(), json!(effort));
-    }
-    if let Some(mode) = effort_auto {
-        mode.write_to(&mut route);
-    }
-    if fast {
-        route.insert("fast".into(), json!(true));
-    }
+    let write_choices = |map: &mut Map<String, Value>| {
+        if manual {
+            map.insert("effort".into(), json!(effort));
+        }
+        if let Some(mode) = effort_auto {
+            mode.write_to(map);
+        }
+        if fast {
+            map.insert("fast".into(), json!(true));
+        }
+    };
+    let mut route = Map::new();
+    route.insert("provider".into(), json!(provider));
+    route.insert("model".into(), json!(model));
+    write_choices(&mut route);
     let mut providers = Map::new();
     if !on_agent {
         providers.insert(provider.into(), provider_entry(provider, custom));
@@ -158,15 +161,7 @@ fn minimal_config(
     let mut model_settings = Map::new();
     if !effort.is_empty() || fast {
         let mut settings = Map::new();
-        if manual {
-            settings.insert("effort".into(), json!(effort));
-        }
-        if let Some(mode) = effort_auto {
-            mode.write_to(&mut settings);
-        }
-        if fast {
-            settings.insert("fast".into(), json!(true));
-        }
+        write_choices(&mut settings);
         model_settings.insert(format!("{provider}/{model}"), Value::Object(settings));
     }
     // The Lead preset (`workflow-lead`): the started thread's route adoption keeps the chain that preset holds, and its

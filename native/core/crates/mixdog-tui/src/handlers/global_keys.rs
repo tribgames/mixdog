@@ -177,15 +177,15 @@ pub fn handle_global_key(host: &mut dyn GlobalKeyHost, input: &str, key: &KeyFla
     }
     let picker = host.picker_open();
     let (is_chord, direction) = decode_selection_move_chord(input, key);
-    if !picker && is_chord {
-        // The chord is consumed whenever a transcript or status grid selection is live, even if the focus clamps at an edge.
-        // When none is live it falls through to the prompt input.
-        if let Some(direction) = direction
-            && host.grid_selection_active()
-        {
-            host.move_selection_focus(direction);
-            return GlobalKeyOutcome::Consumed;
-        }
+    // The chord is consumed whenever a transcript or status grid selection is live, even if the focus clamps at an edge.
+    // When none is live it falls through to the prompt input.
+    if !picker
+        && is_chord
+        && let Some(direction) = direction
+        && host.grid_selection_active()
+    {
+        host.move_selection_focus(direction);
+        return GlobalKeyOutcome::Consumed;
     }
     if key.escape && host.usage_panel_open() && !picker {
         host.close_usage_panel();

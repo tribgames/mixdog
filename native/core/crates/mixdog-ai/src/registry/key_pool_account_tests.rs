@@ -769,3 +769,190 @@ async fn an_auth_or_permission_failure_rotates_in_automatic_pool_and_stays_pinne
     assert_eq!(err.status, Some(403));
     assert!(!err.reauth_required);
 }
+
+#[tokio::test]
+async fn a_stream_cut_after_semantic_progress_only_is_retried_while_shown_output_forbids_replay() {
+    use mixdog_core_api::domain::provider::Exposure;
+    use mixdog_core_api::domain::provider::ProgressKind;
+    use mixdog_core_api::domain::provider::ToolCall;
+    use mixdog_core_api::domain::provider::TransportFault;
+    use mixdog_core_api::domain::provider::Usage;
+    use mixdog_core_api::domain::retry::JitterSamples;
+    use mixdog_core_api::domain::retry::RetryClass;
+    use mixdog_core_api::domain::retry::RetryDecider;
+    use mixdog_core_api::domain::retry::RetryReason;
+    use mixdog_core_api::domain::retry::RetryState;
+    use mixdog_core_api::domain::retry::Verdict;
+
+    struct CutStream {
+        events: VecDeque<StreamEvent>,
+        fault: Option<ProviderError>,
+    }
+
+    #[async_trait]
+    impl ModelStream for CutStream {
+        async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+            if let Some(event) = self.events.pop_front() {
+                return Some(Ok(event));
+            }
+            self.fault.take().map(Err)
+        }
+        fn delivery(&self) -> DeliveryState {
+            DeliveryState::Accepted
+        }
+        fn on_wire_left(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
+    }
+
+    struct CutAdapter {
+        id: ProviderId,
+        events: Vec<StreamEvent>,
+        fault: ProviderError,
+        policy: RetryPolicy,
+        keepalive: KeepaliveSchedule,
+    }
+
+    #[async_trait]
+    impl ProviderAdapter for CutAdapter {
+        fn release_send(&self, _group: &str) {}
+        fn id(&self) -> &ProviderId {
+            &self.id
+        }
+        fn codec(&self) -> &dyn WireCodec {
+            &NoCodec
+        }
+        fn retry_policy(&self) -> &RetryPolicy {
+            &self.policy
+        }
+        fn keepalive(&self) -> &KeepaliveSchedule {
+            &self.keepalive
+        }
+        async fn attempt(&self, _request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+            Ok(Box::new(CutStream { events: self.events.clone().into(), fault: Some(self.fault.clone()) }))
+        }
+    }
+
+    struct RotatingCutEngines {
+        rotation: AccountRotation,
+        by_account: HashMap<String, Arc<dyn ProviderAdapter>>,
+        handed: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl AccountEngines for RotatingCutEngines {
+        fn rotation(&self) -> Option<AccountRotation> {
+            Some(self.rotation.clone())
+        }
+        async fn pinned(&self, account: &str) -> Result<Arc<dyn ProviderAdapter>, ProviderError> {
+            self.handed.lock().unwrap().push(account.to_owned());
+            Ok(Arc::clone(&self.by_account[account]))
+        }
+        fn built(&self) -> Vec<Arc<dyn ProviderAdapter>> {
+            self.by_account.values().cloned().collect()
+        }
+        async fn home(&self) -> String {
+            ID_A.to_owned()
+        }
+    }
+
+    let policy = crate::providers::anthropic::policy::retry_policy(false);
+    let decider = crate::retry::StandardRetryDecider;
+    let samples = JitterSamples { step: 0.5, advice: 0.5 };
+    let state = RetryState::new(RetryClass::Midstream, "claude-sonnet-4-6");
+    let h2_cut = || ProviderError::transport(TransportFault::H2GoAway { code: 11 }, DeliveryState::Accepted);
+
+    let run_rotating = |events: Vec<StreamEvent>, fault: ProviderError| {
+        let policy = policy.clone();
+        async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (_store, rotation) = roster(&dir).await;
+            let a: Arc<dyn ProviderAdapter> =
+                Arc::new(CutAdapter { id: ProviderId::from(PROVIDER), events, fault, policy: policy.clone(), keepalive: KeepaliveSchedule::SPEC });
+            let b: Arc<dyn ProviderAdapter> = engine("b", None);
+            let engines = Arc::new(RotatingCutEngines {
+                rotation,
+                by_account: HashMap::from([(ID_A.to_owned(), Arc::clone(&a)), (ID_B.to_owned(), b)]),
+                handed: Mutex::default(),
+            });
+            let pool = KeyPoolAdapter::with_engines(PROVIDER, Arc::clone(&a), engines.clone());
+            let mut stream = pool.attempt(request()).await.expect("rotating KeyStream opens");
+            let err = loop {
+                match stream.next().await.expect("terminal fault") {
+                    Ok(_) => continue,
+                    Err(err) => break err,
+                }
+            };
+            let handed = engines.handed.lock().unwrap().clone();
+            (err, handed)
+        }
+    };
+
+    // Semantic-only envelope progress through the rotating account pool (`KeySend`/`shows_output`/`KeyStream`): safe to retry.
+    let (err, handed) = run_rotating(
+        vec![
+            StreamEvent::Progress(ProgressKind::Semantic),
+            StreamEvent::ServedModel("claude-sonnet-4-6".into()),
+            StreamEvent::Usage(Usage { input_tokens: 120, output_tokens: 0, ..Usage::default() }),
+        ],
+        h2_cut(),
+    )
+    .await;
+    assert_eq!(handed, [ID_A]);
+    assert!(!err.unsafe_to_retry, "semantic-only progress through rotating pool must not mark the attempt unsafe to retry");
+    let decision = decider.verdict(&err, &state, &policy, samples);
+    assert!(
+        matches!(decision.verdict, Verdict::Retry { reason: RetryReason::Transport, delivery: DeliveryState::Accepted, .. }),
+        "semantic-only stream cut must enter the retry ladder, got {:?}",
+        decision.verdict
+    );
+
+    // Every irreversible or user-shown event kind still forbids replay through the rotating pool.
+    let irreversible = [
+        ("shown text", vec![StreamEvent::Progress(ProgressKind::Semantic), StreamEvent::TextDelta("hi".into())]),
+        ("shown reasoning", vec![StreamEvent::Progress(ProgressKind::Semantic), StreamEvent::ReasoningDelta("thinking".into())]),
+        ("visible text progress", vec![StreamEvent::Progress(ProgressKind::Text)]),
+        ("visible reasoning progress", vec![StreamEvent::Progress(ProgressKind::Reasoning)]),
+        ("visible tool progress", vec![StreamEvent::Progress(ProgressKind::Tool)]),
+        ("started tool call event", vec![StreamEvent::ToolCallStart { id: "call_0".into(), name: "read".into() }]),
+        (
+            "dispatched tool call",
+            vec![
+                StreamEvent::Progress(ProgressKind::Semantic),
+                StreamEvent::ToolCallDone(ToolCall {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    arguments: serde_json::json!({ "path": "a.rs" }),
+                    native_type: None,
+                }),
+            ],
+        ),
+        (
+            "server tool block",
+            vec![StreamEvent::Progress(ProgressKind::Semantic), StreamEvent::ServerToolBlock(serde_json::json!({ "type": "server_tool_use", "id": "srv_1" }))],
+        ),
+    ];
+    for (label, events) in irreversible {
+        let (err, handed) = run_rotating(events, h2_cut()).await;
+        assert_eq!(handed, [ID_A], "{label}");
+        assert!(err.unsafe_to_retry, "{label} must mark the attempt unsafe to retry through KeySend/KeyStream");
+        let decision = decider.verdict(&err, &state, &policy, samples);
+        assert_eq!(decision.verdict, Verdict::Surface, "{label} must surface without replay");
+    }
+
+    // Cursor started-tool veto: semantic-only stream event + error carrying tool_dispatched forbids both rotation and retry.
+    let mut cursor_started_cut = quota_refusal();
+    cursor_started_cut.exposure = Exposure { tool_dispatched: true, ..Exposure::default() };
+    let (err, handed) = run_rotating(vec![StreamEvent::Progress(ProgressKind::Semantic)], cursor_started_cut).await;
+    assert_eq!(handed, [ID_A], "started tool call must not rotate to a second account");
+    assert!(err.unsafe_to_retry, "started tool exposure must latch no_replay on KeyStream");
+    assert_eq!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Surface);
+
+    // Stateful Responses veto: semantic-only stream event + stateful unsafe_to_retry/should_retry=false forbids both rotation and retry.
+    let mut stateful_cut = quota_refusal();
+    stateful_cut.unsafe_to_retry = true;
+    stateful_cut.should_retry = Some(false);
+    let (err, handed) = run_rotating(vec![StreamEvent::Progress(ProgressKind::Semantic)], stateful_cut).await;
+    assert_eq!(handed, [ID_A], "stateful exchange must not rotate to a second account");
+    assert!(err.unsafe_to_retry);
+    assert_eq!(err.should_retry, Some(false));
+    assert_eq!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Surface);
+}

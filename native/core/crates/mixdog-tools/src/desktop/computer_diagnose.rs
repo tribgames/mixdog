@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::computer_backend::ProcessComputerBackend;
 use super::computer_command::text;
 use super::computer_gnome;
+use super::computer_linux;
 
 /// `ACCESSIBILITY_GUIDANCE` and `SCREEN_RECORDING_GUIDANCE` (`shared/permissions.ts`).
 const ACCESSIBILITY_GUIDANCE: &str = "macOS Accessibility is not granted to Mixdog; allow Mixdog in System Settings > Privacy & Security > Accessibility";
@@ -263,7 +264,7 @@ impl ProcessComputerBackend {
     async fn platform_facts(&self, cancel: &CancellationToken) -> Result<(&'static str, Option<Value>, Option<Value>), ComputerError> {
         match &self.linux {
             Some(linux) => {
-                let readiness = computer_gnome::readiness(self.manager.clone(), (linux.env)()).await;
+                let readiness = computer_linux::probe(self.manager.clone(), (linux.env)()).await;
                 let displays = self.ask_desktop("host/computer/displays", json!({}), cancel).await?;
                 Ok(("linux", Some(computer_gnome::linux_permissions(&readiness)), Some(displays)))
             }

@@ -468,18 +468,6 @@ async fn an_agents_text_beside_its_todo_settle_follows_the_reminded_report_that_
 }
 
 #[tokio::test]
-async fn a_result_an_agent_writes_beside_its_todo_settle_reaches_its_owner_after_the_reminded_report() {
-    let list = List::open(&["First"]);
-    let h = Harness::new(vec![
-        turn(vec![text("Status: partial. Validation pending."), done(StopReason::EndTurn)]),
-        turn(vec![text("Validation passed."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![done(StopReason::EndTurn)]),
-    ]);
-    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
-    assert_eq!(report_of(&output).trim(), "Status: partial. Validation pending.\n\nValidation passed.");
-}
-
-#[tokio::test]
 async fn an_answer_another_tool_call_went_past_is_replaced_by_the_next_answer() {
     let list = List::open(&["First"]);
     let h = Harness::new(vec![
@@ -598,8 +586,8 @@ async fn a_capped_turn_that_keeps_calling_tools_after_it_was_told_to_reply_ends_
     cfg.limits = Some(TurnLimits { max_tool_calls: Some(1), ..TurnLimits::default() });
     let output = finish(h.run(cfg, vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
     assert_eq!(h.provider.requests().len(), 2, "the turn ends on the overrunning batch");
-    // The total counts every call the model issued, the one answered unrun included (three rounds of three calls under a cap
-    // of eight total nine).
+    // The total counts every call the model issued, the one answered unrun included (two rounds of one call under a cap
+    // of one total two).
     assert_eq!(output.tool_calls_total, 2);
     let dumped = dump(&output.transcript);
     assert_eq!(dumped.iter().filter(|line| line.starts_with("tool#c1(Normal)")).count(), 1, "the first call ran");

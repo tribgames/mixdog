@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::connectors::Backend;
 use crate::connectors::CATALOG;
 use crate::connectors::connector;
+use crate::extension_service::field;
 use crate::plugin_admin::clean;
 use crate::plugin_admin::truthy;
 
@@ -63,10 +64,6 @@ pub trait SetupRuntime: Send + Sync {
     /// `pluginsStatus()`.
     async fn plugins_status(&self) -> Result<Value, String>;
     async fn enable_plugin_mcp(&self, plugin: &Value) -> Result<Value, String>;
-}
-
-fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
 }
 
 fn require_text(value: &Value, label: &str) -> Result<String, String> {

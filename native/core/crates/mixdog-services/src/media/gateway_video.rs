@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::adapter_http::{JsonPost, PostReply};
-use super::catalog_fetch::{Auth, HttpFailure};
+use super::catalog_fetch::Auth;
 use super::download::{AdapterError, Limits, PublicFetch, download_bearer_media, download_public_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
 use super::image_api::truthy;
@@ -29,10 +29,6 @@ const POLL_REQUEST_TIMEOUT_MS: i64 = 60_000;
 
 fn media(message: String, code: &'static str, status: u16) -> AdapterError {
     LaneError { message, code, status }.into()
-}
-
-fn plain(failure: HttpFailure) -> AdapterError {
-    AdapterError::plain(failure.message)
 }
 
 fn is_ok(reply: &PostReply) -> bool {
@@ -198,7 +194,7 @@ async fn openrouter(
         body.insert("frame_images".into(), Value::Array(frames));
     }
     let headers = [("Content-Type".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), format!("Bearer {}", auth.token))];
-    let started = http.post(&endpoint, &headers, &Value::Object(body), START_TIMEOUT, cancel).await.map_err(plain)?;
+    let started = http.post(&endpoint, &headers, &Value::Object(body), START_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(&started) {
         return Err(upstream_error(LABEL, started.status, &read_error(&started)).into());
     }
@@ -211,7 +207,7 @@ async fn openrouter(
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
         let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&job_url, &headers, timeout, cancel).await.map_err(plain)?;
+        let poll = http.get(&job_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
         if !is_ok(&poll) {
             return Err(upstream_error("OpenRouter video poll", poll.status, &read_error(&poll)).into());
         }
@@ -280,7 +276,7 @@ async fn nano_gpt(
         body.insert("imageDataUrl".into(), json!(first.data_url()));
     }
     let headers = [("Content-Type".to_owned(), "application/json".to_owned()), ("x-api-key".to_owned(), auth.token.clone())];
-    let started = http.post(&endpoint, &headers, &Value::Object(body), START_TIMEOUT, cancel).await.map_err(plain)?;
+    let started = http.post(&endpoint, &headers, &Value::Object(body), START_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(&started) {
         return Err(upstream_error(LABEL, started.status, &read_error(&started)).into());
     }
@@ -297,7 +293,7 @@ async fn nano_gpt(
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
         let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&status_url, &headers, timeout, cancel).await.map_err(plain)?;
+        let poll = http.get(&status_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
         if !is_ok(&poll) {
             return Err(upstream_error("NanoGPT video poll", poll.status, &read_error(&poll)).into());
         }
@@ -348,6 +344,7 @@ mod tests {
 
     use super::*;
     use crate::media::adapter_http::BytesReply;
+    use crate::media::catalog_fetch::HttpFailure;
     use crate::media::download::PublicResponse;
 
     struct StubHttp {

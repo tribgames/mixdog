@@ -170,6 +170,7 @@ async fn lifecycle(data: &std::path::Path, id: &str) -> Option<mixdog_rt::ChainG
     let key = format!("{}\0{id}", data.display());
     Some(TURNS.get_or_init(mixdog_rt::KeyedChains::new).acquire(&key).await)
 }
+
 /// What only the sessions and the automation store know.
 #[async_trait]
 pub trait AgentEvidence: Send + Sync {
@@ -855,17 +856,6 @@ impl AgentDefinitions {
     pub async fn mixy_exists(&self) -> Result<bool, AgentsError> {
         let (created, name, _) = self.lead_manifest().await?;
         Ok(self.resolve_mixy_exists(created, &name).await?.0)
-    }
-
-    /// [`Self::mixy_exists`] over a status already read (`created`, `name`, `homeChatted`).
-    pub async fn mixy_exists_of(&self, created: Option<bool>, name: &str, home_chatted: bool) -> Result<bool, AgentsError> {
-        if created == Some(false) {
-            return Ok(false);
-        }
-        if !mixdog_js::js_trim(name).is_empty() || home_chatted {
-            return Ok(true);
-        }
-        self.evidence.mixy_owns_routines().await.map_err(AgentsError::Evidence)
     }
 
     /// The task workspace (`SessionHost.taskWorkspace`): created if missing, as its real path.

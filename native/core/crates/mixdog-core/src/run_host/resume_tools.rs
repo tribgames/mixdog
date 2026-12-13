@@ -147,6 +147,3 @@ impl PrepareTools for ResumeTools {
         kept_on_error(self.prepare_tools_with(header, skills_listed))
     }
 }
-
-#[cfg(test)]
-mod tests {}

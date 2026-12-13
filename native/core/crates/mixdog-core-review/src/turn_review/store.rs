@@ -53,8 +53,6 @@ pub type Record = Obj;
 mod changes;
 mod scan;
 
-#[cfg(test)]
-pub(super) use changes::CHANGES_LOCK_WAIT;
 use changes::ChangeCache;
 #[cfg(test)]
 pub(in crate::turn_review) use changes::ScanRaceHooks;
@@ -68,10 +66,6 @@ fn root_key(value: &str) -> String {
 pub(super) fn session_hash(session_id: &str) -> String {
     let digest = Sha256::digest(session_id.as_bytes());
     digest.iter().take(12).map(|b| format!("{b:02x}")).collect()
-}
-
-fn as_obj(value: &Value) -> Option<&Obj> {
-    value.as_object()
 }
 
 fn obj_list(obj: &Obj, key: &str) -> Vec<Obj> {
@@ -173,7 +167,7 @@ fn session_scopes(record: Option<&Obj>) -> Vec<Scope> {
     let stored = record.and_then(|r| r.get("sessionScopes")).and_then(Value::as_array).cloned().unwrap_or_default();
     if !stored.is_empty() {
         for scope in &stored {
-            if let Some(o) = as_obj(scope) {
+            if let Some(o) = scope.as_object() {
                 add(o);
             }
         }
@@ -181,7 +175,7 @@ fn session_scopes(record: Option<&Obj>) -> Vec<Scope> {
         // Upgrade an existing v1 record lazily: its oldest retained turn is the earliest baseline
         // still available for this session and root.
         for turn in record.and_then(|r| r.get("turns")).and_then(Value::as_array).cloned().unwrap_or_default() {
-            if let Some(o) = as_obj(&turn) {
+            if let Some(o) = turn.as_object() {
                 add(o);
             }
         }

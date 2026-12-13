@@ -705,9 +705,7 @@ fn newest_change(dir: &Path) -> f64 {
         .map(|age| age.as_secs_f64() * 1000.0)
         .fold(0.0, f64::max)
 }
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |age| age.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;
 /// `migrateBotsToOwnStore`: the split, and on every later start the re-sync (`backup` first whenever something is to
 /// be copied). Runs under the cross-process migration lock: a second process waits, then reads the profile as it is.
 pub fn migrate_bots_to_own_store(

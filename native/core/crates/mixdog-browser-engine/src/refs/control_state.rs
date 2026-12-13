@@ -157,7 +157,6 @@ impl RefActions {
                 "ref {ref_id} is not a native <select>; click it to open the list, then read the options from the fresh snapshot"
             )));
         }
-        // `total` is present only when the list was cut short.
         Ok(SelectOptions { options: report.options, total: report.total })
     }
 

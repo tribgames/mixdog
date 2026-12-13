@@ -138,17 +138,9 @@ pub(crate) fn format_entry_body(element: &str, summary: &str) -> String {
 /// (omitting `element` when it is a prefix of `summary`), then a continuation hint.
 pub fn format(page: &Page) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let mut idx = 0;
-    while idx < page.entries.len() {
-        let pool_key = (page.entries[idx].project_id.as_deref(), page.entries[idx].agent_id.as_deref());
-        let pool = Pool { project_id: pool_key.0, agent_id: pool_key.1 }.label();
-        let mut end = idx + 1;
-        while end < page.entries.len() && (page.entries[end].project_id.as_deref(), page.entries[end].agent_id.as_deref()) == pool_key {
-            end += 1;
-        }
-        let group = &page.entries[idx..end];
-        let rev = group.iter().find_map(|row| row.index_revision.as_deref());
-        match rev {
+    for group in page.entries.chunk_by(|a, b| (&a.project_id, &a.agent_id) == (&b.project_id, &b.agent_id)) {
+        let pool = Pool { project_id: group[0].project_id.as_deref(), agent_id: group[0].agent_id.as_deref() }.label();
+        match group.iter().find_map(|row| row.index_revision.as_deref()) {
             Some(rev) => lines.push(format!("{pool} index_revision={rev}:")),
             None => lines.push(format!("{pool}:")),
         }
@@ -158,7 +150,6 @@ pub fn format(page: &Page) -> String {
             let body = format_entry_body(&row.element, &row.summary);
             lines.push(format!("{id} source=curated {pool} status={} injection={injection} {body}", row.status));
         }
-        idx = end;
     }
     if let Some(next) = page.next_offset {
         lines.push(format!("More memories: call list with offset={next} and the same project scope/include_inactive."));

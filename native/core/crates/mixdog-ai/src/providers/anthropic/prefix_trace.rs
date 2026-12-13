@@ -222,16 +222,7 @@ fn hash_message_link(prev_link: &str, message: &Value) -> String {
     finish_hash(hasher)
 }
 
-/// JavaScript truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `String(value)` of the JSON values a fingerprint holds.
 fn js_string(value: &Value) -> String {

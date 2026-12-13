@@ -21,6 +21,7 @@ use super::acp_image::{ACP_ANTIGRAVITY_LANE, AcpImageBackend};
 use super::catalog::{CatalogFailure, image_api_lane};
 use super::catalog_fetch::{Auth, CatalogHttp, FetchError, FileCatalogCache, fetch_media_model_rows};
 use super::dreamina::{DREAMINA_LANE, Dreamina};
+use super::image_api::truthy;
 use super::lanes::{CatalogRows, lane_auth};
 use super::loader::{CatalogSource, ModelLoader, Target};
 use crate::lane::on_lane;
@@ -69,16 +70,6 @@ pub struct ProbeParts {
     pub acp_image: Option<Arc<dyn AcpImageBackend>>,
     /// The Dreamina connector behind the `dreamina` lane.
     pub dreamina: Option<Arc<Dreamina>>,
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
 }
 
 /// `normalizeExpiresAtMs`: unix seconds or milliseconds, a numeric string or an ISO-8601 string;
@@ -382,12 +373,6 @@ pub(super) struct ProviderSource {
     auth: Mutex<HashMap<String, Auth>>,
 }
 
-impl ProviderSource {
-    fn failure(error: &FetchError) -> CatalogFailure {
-        error.failure()
-    }
-}
-
 #[async_trait]
 impl CatalogSource for ProviderSource {
     async fn target(&self, lane: &str) -> Result<Target, CatalogFailure> {
@@ -403,7 +388,7 @@ impl CatalogSource for ProviderSource {
         } else {
             self.probe.parts.provider_auth.oauth(lane, self.account.as_deref()).await
         }
-        .map_err(|error| Self::failure(&error))?;
+        .map_err(|error| error.failure())?;
         // A one-way scope hash, never a key or a bearer: a rotating bearer would be a permanent
         // cache miss, so the stable account identity (Cloud project or account id) plays that role.
         let identity = [auth.project_id.as_deref(), auth.account_id.as_deref(), Some(auth.token.as_str())]
@@ -430,6 +415,6 @@ impl CatalogSource for ProviderSource {
         } else {
             fetch_media_model_rows(self.probe.parts.http.as_ref(), lane, &auth).await
         };
-        result.map_err(|error| Self::failure(&error))
+        result.map_err(|error| error.failure())
     }
 }

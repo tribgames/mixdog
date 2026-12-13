@@ -122,20 +122,7 @@ const OVERRIDES: &[&str] = &[
 /// Every finite session action a view exposes as an async method: the namespaces' actions, then the overrides not among them.
 pub fn session_actions() -> Vec<&'static str> {
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (_, actions) in ACTION_NAMESPACES {
-        for action in *actions {
-            if seen.insert(*action) {
-                out.push(*action);
-            }
-        }
-    }
-    for action in OVERRIDES {
-        if seen.insert(*action) {
-            out.push(*action);
-        }
-    }
-    out
+    ACTION_NAMESPACES.iter().flat_map(|(_, actions)| actions.iter()).chain(OVERRIDES).copied().filter(|action| seen.insert(*action)).collect()
 }
 
 /// `{ method, params }` for `action(...args)` on the thread the view is bound to. A method the protocol table does not declare is

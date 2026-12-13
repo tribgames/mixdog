@@ -303,6 +303,13 @@ fn preceding_focus_target(raw_steps: &[Value], steps: &[StepFacts], index: usize
     None
 }
 
+fn use_effective_ref(ctx: &RefRecoveryContext, ref_id: &mut String) {
+    let effective = ctx.effective_ref(ref_id);
+    if effective != ref_id.as_str() {
+        *ref_id = effective.to_owned();
+    }
+}
+
 /// Rewrites sequence step refs to their uniquely recovered replacements so every step runs against the fresh snapshot
 /// taken during approval and matches the nodes inspected and bound there.
 fn apply_recovered_sequence_refs(command: &mut Value, recovery: Option<&RefRecoveryContext>) {
@@ -425,13 +432,9 @@ async fn inspect_targets_on_page(
             };
         } else if target.use_active || target.point.is_some() || target.selector.is_some() {
             let mut spec = target.clone();
-            if let (Some(pt), Some(g)) = (spec.point, grounding.as_ref())
-                && g.image_width > 0.0
-                && g.image_height > 0.0
-                && g.viewport_width > 0.0
-                && g.viewport_height > 0.0
-            {
-                spec.point = Some(InspectPoint { x: pt.x * (g.viewport_width / g.image_width), y: pt.y * (g.viewport_height / g.image_height) });
+            if let Some(point) = spec.point {
+                let (x, y) = scale_point(point.x, point.y, grounding.as_ref());
+                spec.point = Some(InspectPoint { x, y });
             }
             eval_targets.push(spec);
             eval_indices.push(idx);
@@ -570,7 +573,114 @@ fn merge_inspected(prev: Option<StepDomFacts>, inspected: Option<StepDomFacts>) 
     }
 }
 
+/// The elements an approval binds: the inspected targets, the key each resolved to (empty when unresolved), the sequence step each
+/// belongs to, and the sequence steps bound to the focus a preceding step left.
+#[derive(Default)]
+struct BoundTargets {
+    targets: Vec<InspectTarget>,
+    element_keys: Vec<String>,
+    step_indices: Vec<Option<usize>>,
+    focus_steps: HashSet<usize>,
+}
+
 impl Inner {
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
+    async fn bind_targets(
+        &self,
+        command: &Value,
+        page: &PageCtx,
+        approval: &mut ApprovalCommand,
+        recovery: Option<&mut RefRecoveryContext>,
+    ) -> Result<BoundTargets, RunError> {
+        enum Slot {
+            Top,
+            Step(usize),
+            Field(usize),
+        }
+        let mut bound = BoundTargets::default();
+        let refs = page.latest_refs();
+        if let Some(refs) = refs.as_ref() {
+            enrich_from_ref_set(command, &mut approval.step, refs);
+            if let Some(raw_steps) = command.get("steps").and_then(Value::as_array) {
+                for (raw, step) in raw_steps.iter().zip(approval.steps.iter_mut()) {
+                    enrich_from_ref_set(raw, step, refs);
+                }
+            }
+            if let Some(raw_fields) = command.get("fields").and_then(Value::as_array) {
+                for (raw, field) in raw_fields.iter().zip(approval.fields.iter_mut()) {
+                    enrich_from_ref_set(raw, field, refs);
+                }
+            }
+        }
+        let confirmed = self.ports.approval_policy.confirms_action(&approval.step.action)
+            || approval.steps.iter().any(|step| self.ports.approval_policy.confirms_action(&step.action));
+        if !should_inspect_dom(command, approval, confirmed, refs.is_some()) {
+            return Ok(bound);
+        }
+        let mut slots = Vec::new();
+        let mut targets = Vec::new();
+        if let Some(t) = inspect_target_of(command, &approval.step.action, &approval.step.key) {
+            slots.push(Slot::Top);
+            targets.push(t);
+        } else if approval.step.action == "click" {
+            approval.step.dom = Some(merge_inspected(approval.step.dom.take(), None));
+        }
+        if let Some(raw_steps) = command.get("steps").and_then(Value::as_array) {
+            for idx in 0..raw_steps.len().min(approval.steps.len()) {
+                let raw = &raw_steps[idx];
+                let step_action = approval.steps[idx].action.clone();
+                let step_key = approval.steps[idx].key.clone();
+                let mut spec = inspect_target_of(raw, &step_action, &step_key);
+                // A focus-acting step (Enter/Space after fills/clicks) in a sequence binds to the preceding focused target,
+                // not to whatever happened to hold focus when the card was shown.
+                if spec.as_ref().is_some_and(|s| s.use_active)
+                    && let Some(prev_spec) = preceding_focus_target(raw_steps, &approval.steps, idx)
+                {
+                    spec = Some(prev_spec);
+                    bound.focus_steps.insert(idx);
+                }
+                if let Some(t) = spec {
+                    slots.push(Slot::Step(idx));
+                    targets.push(t);
+                } else if step_action == "click" {
+                    approval.steps[idx].dom = Some(merge_inspected(approval.steps[idx].dom.take(), None));
+                }
+            }
+        }
+        if let Some(raw_fields) = command.get("fields").and_then(Value::as_array) {
+            for (idx, (raw, field)) in raw_fields.iter().zip(approval.fields.iter()).enumerate() {
+                if let Some(t) = inspect_target_of(raw, &field.action, &field.key) {
+                    slots.push(Slot::Field(idx));
+                    targets.push(t);
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Ok(bound);
+        }
+        let inspected = inspect_targets_on_page(page, recovery, &targets).await?;
+        bound.targets = targets;
+        for (slot, dom) in slots.into_iter().zip(inspected) {
+            let step_idx = match slot {
+                Slot::Step(idx) => Some(idx),
+                Slot::Top | Slot::Field(_) => None,
+            };
+            let target_step = match slot {
+                Slot::Top => &mut approval.step,
+                Slot::Step(idx) => &mut approval.steps[idx],
+                Slot::Field(idx) => &mut approval.fields[idx],
+            };
+            let merged = merge_inspected(target_step.dom.take(), dom);
+            bound.step_indices.push(step_idx);
+            bound.element_keys.push(if merged.resolved { merged.element_key.clone() } else { String::new() });
+            if merged.sensitive {
+                target_step.sensitive = true;
+            }
+            target_step.dom = Some(merged);
+        }
+        Ok(bound)
+    }
+
     /// Verifies that an already-approved sequence step still resolves to the exact bound element and has not
     /// escalated to payment right before dispatch, and answers the key its dispatch checks. A step whose target was
     /// not resolved when the person was asked (an empty key) binds no node: it was shown by what the command names.
@@ -646,100 +756,12 @@ impl Inner {
         let mut approval = approval_command(thread, command, &identity);
 
         // Enforce deny/invalid policy before touching the page.
-        if let Err(error) = plan(&self.ports.approval_policy, &approval) {
-            return Err(error.into());
-        }
+        plan(&self.ports.approval_policy, &approval)?;
 
-        let mut bound_inspect_targets: Vec<InspectTarget> = Vec::new();
-        let mut bound_element_keys: Vec<String> = Vec::new();
-        let mut bound_step_indices: Vec<Option<usize>> = Vec::new();
-        let mut sequence_focus_steps: HashSet<usize> = HashSet::new();
-
-        if let Some(page) = page {
-            let refs = page.latest_refs();
-            if let Some(refs) = refs.as_ref() {
-                enrich_from_ref_set(command, &mut approval.step, refs);
-                if let Some(raw_steps) = command.get("steps").and_then(Value::as_array) {
-                    for (raw, step) in raw_steps.iter().zip(approval.steps.iter_mut()) {
-                        enrich_from_ref_set(raw, step, refs);
-                    }
-                }
-                if let Some(raw_fields) = command.get("fields").and_then(Value::as_array) {
-                    for (raw, field) in raw_fields.iter().zip(approval.fields.iter_mut()) {
-                        enrich_from_ref_set(raw, field, refs);
-                    }
-                }
-            }
-            let confirmed = self.ports.approval_policy.confirms_action(&approval.step.action)
-                || approval.steps.iter().any(|step| self.ports.approval_policy.confirms_action(&step.action));
-            if should_inspect_dom(command, &approval, confirmed, refs.is_some()) {
-                enum Slot {
-                    Top,
-                    Step(usize),
-                    Field(usize),
-                }
-                let mut slots = Vec::new();
-                let mut targets = Vec::new();
-                if let Some(t) = inspect_target_of(command, &approval.step.action, &approval.step.key) {
-                    slots.push(Slot::Top);
-                    targets.push(t);
-                } else if approval.step.action == "click" {
-                    approval.step.dom = Some(merge_inspected(approval.step.dom.take(), None));
-                }
-                if let Some(raw_steps) = command.get("steps").and_then(Value::as_array) {
-                    for idx in 0..raw_steps.len().min(approval.steps.len()) {
-                        let raw = &raw_steps[idx];
-                        let step_action = approval.steps[idx].action.clone();
-                        let step_key = approval.steps[idx].key.clone();
-                        let mut spec = inspect_target_of(raw, &step_action, &step_key);
-                        // Rule 5: a focus-acting step (Enter/Space after fills/clicks) in a sequence binds to the preceding focused target,
-                        // not to whatever happened to hold focus when the card was shown.
-                        if spec.as_ref().is_some_and(|s| s.use_active)
-                            && let Some(prev_spec) = preceding_focus_target(raw_steps, &approval.steps, idx)
-                        {
-                            spec = Some(prev_spec);
-                            sequence_focus_steps.insert(idx);
-                        }
-                        if let Some(t) = spec {
-                            slots.push(Slot::Step(idx));
-                            targets.push(t);
-                        } else if step_action == "click" {
-                            approval.steps[idx].dom = Some(merge_inspected(approval.steps[idx].dom.take(), None));
-                        }
-                    }
-                }
-                if let Some(raw_fields) = command.get("fields").and_then(Value::as_array) {
-                    for (idx, (raw, field)) in raw_fields.iter().zip(approval.fields.iter()).enumerate() {
-                        if let Some(t) = inspect_target_of(raw, &field.action, &field.key) {
-                            slots.push(Slot::Field(idx));
-                            targets.push(t);
-                        }
-                    }
-                }
-                if !targets.is_empty() {
-                    let inspected = inspect_targets_on_page(page, recovery.as_deref_mut(), &targets).await?;
-                    bound_inspect_targets = targets;
-                    for (slot, dom) in slots.into_iter().zip(inspected) {
-                        let step_idx = match slot {
-                            Slot::Step(idx) => Some(idx),
-                            Slot::Top | Slot::Field(_) => None,
-                        };
-                        let target_step = match slot {
-                            Slot::Top => &mut approval.step,
-                            Slot::Step(idx) => &mut approval.steps[idx],
-                            Slot::Field(idx) => &mut approval.fields[idx],
-                        };
-                        let merged = merge_inspected(target_step.dom.take(), dom);
-                        bound_step_indices.push(step_idx);
-                        bound_element_keys.push(if merged.resolved { merged.element_key.clone() } else { String::new() });
-                        if merged.sensitive {
-                            target_step.sensitive = true;
-                        }
-                        target_step.dom = Some(merged);
-                    }
-                }
-            }
-        }
+        let bound = match page {
+            Some(page) => self.bind_targets(command, page, &mut approval, recovery.as_deref_mut()).await?,
+            None => BoundTargets::default(),
+        };
 
         let is_sequence = approval.step.action == "sequence" && !approval.steps.is_empty();
         let Some(asked) = plan(&self.ports.approval_policy, &approval)? else {
@@ -813,7 +835,7 @@ impl Inner {
             let sliced_plan = plan(&self.ports.approval_policy, &sliced)?.unwrap_or(asked);
             let mut targets_kept = Vec::new();
             let mut keys_kept = Vec::new();
-            for ((target, key), step_idx) in bound_inspect_targets.into_iter().zip(bound_element_keys).zip(bound_step_indices) {
+            for ((target, key), step_idx) in bound.targets.into_iter().zip(bound.element_keys).zip(bound.step_indices) {
                 if step_idx.is_none_or(|idx| idx <= cover_end) {
                     targets_kept.push(target);
                     keys_kept.push(key);
@@ -823,23 +845,17 @@ impl Inner {
             (sliced, sliced_plan, targets_kept, keys_kept, pay_targets)
         } else {
             let pay_targets = if is_sequence { step_payment_targets.into_iter().flatten().collect() } else { single_payment_targets };
-            (approval.clone(), asked, bound_inspect_targets, bound_element_keys, pay_targets)
+            (approval.clone(), asked, bound.targets, bound.element_keys, pay_targets)
         };
         if let Some(ctx) = recovery.as_deref() {
             for target in &mut card_bound_targets {
                 if let Some(ref_id) = target.r#ref.as_mut() {
-                    let effective = ctx.effective_ref(ref_id);
-                    if effective != ref_id.as_str() {
-                        *ref_id = effective.to_owned();
-                    }
+                    use_effective_ref(ctx, ref_id);
                 }
             }
             for target in &mut card_payment_targets {
                 if let PaymentTarget::Ref { ref_id, .. } = target {
-                    let effective = ctx.effective_ref(ref_id);
-                    if effective != ref_id.as_str() {
-                        *ref_id = effective.to_owned();
-                    }
+                    use_effective_ref(ctx, ref_id);
                 }
             }
         }
@@ -924,7 +940,7 @@ impl Inner {
                         let key = step.dom.as_ref().filter(|dom| dom.resolved).map(|dom| dom.element_key.clone()).unwrap_or_default();
                         let mut obj = serde_json::Map::new();
                         obj.insert("key".to_owned(), Value::String(key));
-                        if sequence_focus_steps.contains(&idx) {
+                        if bound.focus_steps.contains(&idx) {
                             obj.insert("focusBound".to_owned(), Value::Bool(true));
                         }
                         obj.insert("payment".to_owned(), Value::Bool(step_payment));
@@ -941,8 +957,6 @@ impl Inner {
         Ok(Some(binding))
     }
 }
-
-// the approval
 
 /// What an approval is bound to read again: the page's document and URL, its inspected target elements, payment state,
 /// and for uploads the frame that would receive the files.

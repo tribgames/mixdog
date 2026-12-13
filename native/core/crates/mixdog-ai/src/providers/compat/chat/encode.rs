@@ -139,13 +139,7 @@ fn split_tool_content(content: &Content, omit_file_ids: bool) -> Result<(String,
             }
             let media: Vec<JsonValue> = lowered.iter().filter(|p| is_media(p)).cloned().collect();
             let text = joined_text(&lowered);
-            if media.is_empty() {
-                Ok((text, media))
-            } else if text.is_empty() {
-                Ok((TOOL_MEDIA_NOTE.to_owned(), media))
-            } else {
-                Ok((text, media))
-            }
+            if !media.is_empty() && text.is_empty() { Ok((TOOL_MEDIA_NOTE.to_owned(), media)) } else { Ok((text, media)) }
         }
     }
 }

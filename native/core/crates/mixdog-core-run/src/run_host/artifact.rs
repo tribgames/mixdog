@@ -38,9 +38,7 @@ fn display(path: &Path) -> String {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 /// What a crash leaves of a file whose data never reached disk: only NUL and whitespace.
 fn holds_no_data(bytes: &[u8]) -> bool {

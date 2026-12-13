@@ -246,6 +246,10 @@ fn is_binary_side(content: &ReviewContent) -> bool {
     is_omitted(content) || is_binary_change_content(content)
 }
 
+fn is_symlink_side(side: &Side) -> bool {
+    super::content::is_symlink(&side.content) || side.mode == Some(0o120000)
+}
+
 /// `trackedRelativePath`: the path of a side relative to `root`, or `""` outside it (or without a
 /// root).
 pub fn tracked_relative_path(root: &str, side: &Side) -> String {
@@ -328,8 +332,8 @@ pub fn chain_edit(chain: &Chain, root: &str) -> Option<Edit> {
     let start = if is_absent(&first.before.content) { first.after.clone() } else { first.before.clone() };
     let end = if is_absent(&last.after.content) { last.before.clone() } else { last.after.clone() };
     let mut status = 'M';
-    let before_symlink = super::content::is_symlink(&first.before.content) || first.before.mode == Some(0o120000);
-    let after_symlink = super::content::is_symlink(&last.after.content) || last.after.mode == Some(0o120000);
+    let before_symlink = is_symlink_side(&first.before);
+    let after_symlink = is_symlink_side(&last.after);
     if is_absent(&first.before.content) && !is_absent(&last.after.content) {
         status = 'A';
     } else if is_absent(&last.after.content) && !is_absent(&first.before.content) {
@@ -368,10 +372,10 @@ pub fn render_step(differ: &LineDiffer, step: &Step, root: &str, budget: &mut Li
     let new_header = if is_absent(&after.content) { "/dev/null".to_owned() } else { new_git.clone() };
     let mut head = format!("diff --git {old_git} {new_git}\n");
     if is_absent(&before.content) {
-        let mode = if super::content::is_symlink(&after.content) || after.mode == Some(0o120000) { "120000" } else { "100644" };
+        let mode = if is_symlink_side(after) { "120000" } else { "100644" };
         head.push_str(&format!("new file mode {mode}\n"));
     } else if is_absent(&after.content) {
-        let mode = if super::content::is_symlink(&before.content) || before.mode == Some(0o120000) { "120000" } else { "100644" };
+        let mode = if is_symlink_side(before) { "120000" } else { "100644" };
         head.push_str(&format!("deleted file mode {mode}\n"));
     }
     let binary_line = format!("Binary files {old_header} and {new_header} differ\n");
@@ -613,15 +617,15 @@ pub fn drop_undone_chains(state: &mut TrackerState, keys: &IndexSet<String>) {
     }
 }
 
-/// Fold one write's line counts into `stats` (owned entry key → summed counts). A rename moves the
-/// source's counts to its destination; a change that reports no counts (an Undo/Reapply fold) adds
-/// nothing.
 pub struct OwnKey {
     pub key: String,
     pub path: String,
     pub display: String,
 }
 
+/// Fold one write's line counts into `stats` (owned entry key → summed counts). A rename moves the
+/// source's counts to its destination; a change that reports no counts (an Undo/Reapply fold) adds
+/// nothing.
 pub fn fold_own_stats(stats: &mut IndexMap<String, OwnStat>, additions: Option<u64>, deletions: Option<u64>, source: &OwnKey, destination: Option<&OwnKey>) {
     let measured = additions.is_some() || deletions.is_some();
     let prior = stats.get(&source.key).cloned();

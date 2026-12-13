@@ -7583,7 +7583,7 @@
       "type": "object"
     },
     "LocalGitUnavailableCode": {
-      "description": "Machine-readable reason why the local `git` tool is unavailable.",
+      "description": "Machine-readable reason why local Git features are unavailable.",
       "oneOf": [
         {
           "description": "No `git` executable was found on PATH.",

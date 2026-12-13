@@ -41,6 +41,18 @@ pub fn post(port: u16, token: &str, message: &str) -> std::io::Result<Option<Str
     }
 }
 
+/// What the bridge writes back for `line`: the listener's answer, or, when the listener is gone or refused, an error for a
+/// request so its sender does not wait.
+fn answer_for(port: u16, token: &str, line: &str) -> Option<String> {
+    match post(port, token, line) {
+        Ok(answer) => answer,
+        Err(error) => serde_json::from_str::<serde_json::Value>(line).ok().and_then(|message| {
+            let id = message.get("id").filter(|id| !id.is_null())?.clone();
+            Some(serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": error.to_string() } }).to_string())
+        }),
+    }
+}
+
 /// Writes one JSON-RPC response line to `out` and flushes it, returning any I/O error instead of silently dropping it.
 pub(crate) fn write_answer(out: &mut impl Write, answer: &str) -> std::io::Result<()> {
     writeln!(out, "{}", answer.trim_end())?;
@@ -65,23 +77,14 @@ pub(crate) fn run_with<R: BufRead, W: Write + Send>(reader: R, writer: Arc<Mutex
             let broken = &broken;
             let write_error = &write_error;
             scope.spawn(move || {
-                let answer = match post(port, token, &line) {
-                    Ok(answer) => answer,
-                    // The listener is gone or refused: a request is answered so its sender does not wait.
-                    Err(error) => serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|message| {
-                        let id = message.get("id").filter(|id| !id.is_null())?.clone();
-                        Some(serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": error.to_string() } }).to_string())
-                    }),
-                };
-                if let Some(answer) = answer {
-                    let mut out = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Err(error) = write_answer(&mut *out, &answer) {
-                        broken.store(true, Ordering::SeqCst);
-                        let _ = writeln!(std::io::stderr(), "[acp-mcp-bridge] failed to write MCP response to stdout: {error}");
-                        let mut slot = write_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if slot.is_none() {
-                            *slot = Some(error);
-                        }
+                let Some(answer) = answer_for(port, token, &line) else { return };
+                let mut out = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = write_answer(&mut *out, &answer) {
+                    broken.store(true, Ordering::SeqCst);
+                    let _ = writeln!(std::io::stderr(), "[acp-mcp-bridge] failed to write MCP response to stdout: {error}");
+                    let mut slot = write_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(error);
                     }
                 }
             });

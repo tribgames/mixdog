@@ -175,8 +175,14 @@ fn refusal(reason: &str, message: &str) -> DirtyDetail {
     }
 }
 
-fn preview(paths: &[String]) -> Option<Vec<String>> {
-    Some(paths.iter().take(50).cloned().collect())
+/// The refusal naming `paths`, when there are any.
+fn refuse_paths(reason: &str, message: &str, paths: &[String]) -> Result<(), ScmFailure> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut detail = refusal(reason, message);
+    detail.paths = Some(paths.iter().take(50).cloned().collect());
+    Err(detail.failure())
 }
 
 /// Parses combined `git ls-files -v --debug -z` output (`<tag> <path> NUL stat… flags: <hex> LF <next>`):
@@ -339,43 +345,23 @@ impl Worktrees {
         if hidden.sparse {
             return Err(refusal("sparse-checkout", "The project folder uses a sparse checkout, which a carry cannot reproduce.").failure());
         }
-        if !hidden.skip_worktree.is_empty() {
-            let mut detail = refusal("skip-worktree", "Files marked skip-worktree have changes git does not see, so they cannot be carried.");
-            detail.paths = preview(&hidden.skip_worktree);
-            return Err(detail.failure());
-        }
-        if !hidden.assume_unchanged.is_empty() {
-            let mut detail = refusal("assume-unchanged", "Files marked assume-unchanged have changes git does not see, so they cannot be carried.");
-            detail.paths = preview(&hidden.assume_unchanged);
-            return Err(detail.failure());
-        }
+        refuse_paths("skip-worktree", "Files marked skip-worktree have changes git does not see, so they cannot be carried.", &hidden.skip_worktree)?;
+        refuse_paths("assume-unchanged", "Files marked assume-unchanged have changes git does not see, so they cannot be carried.", &hidden.assume_unchanged)?;
         if checkout.rows.iter().any(|r| r.unmerged) {
             return Err(refusal("unmerged-paths", "The project folder has unresolved merge conflicts; resolve them first.").failure());
         }
         let submodules: Vec<String> = checkout.rows.iter().filter(|r| r.submodule).map(|r| r.path.clone()).collect();
-        if !submodules.is_empty() {
-            let mut detail = refusal("dirty-submodules", "Submodules with changes cannot be carried; commit or reset them first.");
-            detail.paths = preview(&submodules);
-            return Err(detail.failure());
-        }
-        if !hidden.intent_to_add.is_empty() {
-            let mut detail = refusal("intent-to-add", "Files added with \"git add -N\" (intent to add) cannot be carried; stage or unstage them first.");
-            detail.paths = preview(&hidden.intent_to_add);
-            return Err(detail.failure());
-        }
+        refuse_paths("dirty-submodules", "Submodules with changes cannot be carried; commit or reset them first.", &submodules)?;
+        refuse_paths(
+            "intent-to-add",
+            "Files added with \"git add -N\" (intent to add) cannot be carried; stage or unstage them first.",
+            &hidden.intent_to_add,
+        )?;
         let nested: Vec<String> = checkout.untracked.iter().filter(|p| p.ends_with('/')).cloned().collect();
-        if !nested.is_empty() {
-            let mut detail = refusal("nested-repository", "The project folder has untracked nested repositories, which cannot be carried.");
-            detail.paths = preview(&nested);
-            return Err(detail.failure());
-        }
+        refuse_paths("nested-repository", "The project folder has untracked nested repositories, which cannot be carried.", &nested)?;
         self.assert_untracked_fit(top, &checkout.untracked, max_files, max_bytes, cancel).await?;
         let filtered = self.filtered_paths(top, &checkout.files, cancel).await?;
-        if !filtered.is_empty() {
-            let mut detail = refusal("filtered-paths", "Changed files use a git filter (such as Git LFS), which a carry cannot reproduce exactly.");
-            detail.paths = preview(&filtered);
-            return Err(detail.failure());
-        }
+        refuse_paths("filtered-paths", "Changed files use a git filter (such as Git LFS), which a carry cannot reproduce exactly.", &filtered)?;
         Ok(checkout)
     }
 
@@ -431,6 +417,16 @@ impl Worktrees {
     async fn write_tree_with(&self, cwd: &Path, index: &Path, cancel: &CancellationToken) -> Result<String, ScmFailure> {
         let options = RunOptions { index_file: Some(index.to_path_buf()), ..RunOptions::default() };
         Ok(self.gtext(cwd, &["write-tree"], &options, cancel).await?.trim().to_owned())
+    }
+
+    /// The working tree's tree, built in `index` by `add` and, when given, `unlink`.
+    async fn add_all_tree(&self, cwd: &Path, index: &Path, add: &[&str], unlink: Option<&[&str]>, cancel: &CancellationToken) -> Result<String, ScmFailure> {
+        let options = RunOptions { index_file: Some(index.to_path_buf()), ..RunOptions::default() };
+        self.gtext(cwd, add, &options, cancel).await?;
+        if let Some(unlink) = unlink {
+            self.gtext(cwd, unlink, &options, cancel).await?;
+        }
+        self.write_tree_with(cwd, index, cancel).await
     }
 
     /// `{head, index, tree}` of the checkout at `cwd`, read through temporary copies of its
@@ -498,29 +494,15 @@ impl Worktrees {
             }
             let mut unlink = vec!["update-index", "--force-remove", "--"];
             unlink.extend(links);
+            let unlink = (!links.is_empty()).then_some(unlink.as_slice());
 
             let (index, tree) = match (need_index_tree, need_worktree_tree) {
                 (true, true) => {
                     let (from, a, b) = (captured.clone(), staged.clone(), tree_index.clone());
                     on_lane(self.scm().lane, cancel, move || copy_index(&from, &a).and_then(|()| copy_index(&from, &b))).await??;
-                    let tree_options = RunOptions { index_file: Some(tree_index.clone()), ..RunOptions::default() };
-                    tokio::try_join!(self.write_tree_with(cwd, &staged, cancel), async {
-                        self.gtext(cwd, &add, &tree_options, cancel).await?;
-                        if !links.is_empty() {
-                            self.gtext(cwd, &unlink, &tree_options, cancel).await?;
-                        }
-                        self.write_tree_with(cwd, &tree_index, cancel).await
-                    })?
+                    tokio::try_join!(self.write_tree_with(cwd, &staged, cancel), self.add_all_tree(cwd, &tree_index, &add, unlink, cancel))?
                 }
-                (false, true) => {
-                    let tree_options = RunOptions { index_file: Some(captured.clone()), ..RunOptions::default() };
-                    self.gtext(cwd, &add, &tree_options, cancel).await?;
-                    if !links.is_empty() {
-                        self.gtext(cwd, &unlink, &tree_options, cancel).await?;
-                    }
-                    let tree = self.write_tree_with(cwd, &captured, cancel).await?;
-                    (head_tree, tree)
-                }
+                (false, true) => (head_tree, self.add_all_tree(cwd, &captured, &add, unlink, cancel).await?),
                 (true, false) => {
                     let index = self.write_tree_with(cwd, &captured, cancel).await?;
                     (index.clone(), index)

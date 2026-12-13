@@ -334,14 +334,14 @@ impl ThreadScmService {
             }
             .map_err(review_error)?;
             if let Some(directory) = &self.directory {
-                match crate::session::turn_snapshot::turn_changes_outcome_from_reply(&reply) {
-                    crate::session::turn_snapshot::TurnChangesOutcome::Ready(changes) => {
-                        directory.update_turn_end_changes(&thread, checkpoint_id.clone(), changes).await;
-                    }
-                    crate::session::turn_snapshot::TurnChangesOutcome::Missing => {
-                        directory.update_turn_end_changes(&thread, checkpoint_id.clone(), None).await;
-                    }
-                    crate::session::turn_snapshot::TurnChangesOutcome::Unchanged => {}
+                use crate::session::turn_snapshot::TurnChangesOutcome;
+                let changes = match crate::session::turn_snapshot::turn_changes_outcome_from_reply(&reply) {
+                    TurnChangesOutcome::Ready(changes) => Some(changes),
+                    TurnChangesOutcome::Missing => Some(None),
+                    TurnChangesOutcome::Unchanged => None,
+                };
+                if let Some(changes) = changes {
+                    directory.update_turn_end_changes(&thread, checkpoint_id.clone(), changes).await;
                 }
             }
             Ok(JsonValue::Object(reply))

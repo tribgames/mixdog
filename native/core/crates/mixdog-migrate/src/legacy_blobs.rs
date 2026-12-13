@@ -26,18 +26,9 @@ use crate::durable;
 use crate::error::Blocked;
 use crate::error::Result;
 
-/// Gives every 1.4.5 blob of `data` its name in the core's store, unless the marker says that was done.
-pub fn import(data: &Path, fault: &dyn Fn(&str) -> Result<()>) -> Result<()> {
-    import_with(data, fault, &|from, to| std::fs::hard_link(from, to))
-}
-
-/// [`import`] with the shards taken on `workers` threads: every blob is its own name, installed no-clobber, so the shards
-/// share nothing until the store is synced and the marker published.
-pub fn import_on(data: &Path, fault: &(dyn Fn(&str) -> Result<()> + Sync), workers: usize) -> Result<()> {
-    import_on_with(data, fault, &|| {}, workers)
-}
-
-/// [`import_on`], calling `on_converting` once before importing legacy blob shards.
+/// Gives every 1.4.5 blob of `data` its name in the core's store, unless the marker says that was done, calling
+/// `on_converting` once before importing legacy blob shards. The shards are taken on `workers` threads: every blob is its
+/// own name, installed no-clobber, so the shards share nothing until the store is synced and the marker published.
 pub fn import_on_with(data: &Path, fault: &(dyn Fn(&str) -> Result<()> + Sync), on_converting: &dyn Fn(), workers: usize) -> Result<()> {
     let link = |from: &Path, to: &Path| std::fs::hard_link(from, to);
     import_within(data, fault, on_converting, |legacy, core, shards| {
@@ -48,11 +39,6 @@ pub fn import_on_with(data: &Path, fault: &(dyn Fn(&str) -> Result<()> + Sync), 
             |shard| import_shard(legacy, core, shard, fault, &link),
         )
     })
-}
-
-/// [`import`] with the way a name is linked given, so a test can make a volume that cannot link.
-pub(crate) fn import_with(data: &Path, fault: &dyn Fn(&str) -> Result<()>, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<()> {
-    import_within(data, fault, &|| {}, |legacy, core, shards| shards.iter().try_for_each(|shard| import_shard(legacy, core, shard, fault, link)))
 }
 
 /// The import around `shards`, which takes in every shard of the legacy store (`legacy`, `core`, the shard names).

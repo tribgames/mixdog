@@ -40,9 +40,7 @@ pub fn xml_parse_error(xml: &str) -> Option<String> {
     saxes::first_error(xml)
 }
 
-fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 /// `inspectXmlParts`: every `.xml` and `.rels` part that does not parse, with the parser's message.
 fn inspect_xml_parts(zip: &Package, entries: &[String]) -> Vec<Value> {

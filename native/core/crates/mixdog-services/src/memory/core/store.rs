@@ -394,11 +394,6 @@ pub(crate) async fn edit_cancellable(db: &Db, id: i64, request: Edit<'_>, cancel
     })
 }
 
-/// Deletes one entry of the pool the caller named and was authorised for.
-pub async fn delete(db: &Db, id: i64, expected_project_id: Option<&str>, expected_agent_id: Option<&str>, caller: &MemoryCaller) -> Result<CoreEntry> {
-    delete_cancellable(db, id, expected_project_id, expected_agent_id, caller, None, None).await
-}
-
 #[derive(Default)]
 enum DeletePhase {
     #[default]

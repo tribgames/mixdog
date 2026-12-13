@@ -51,9 +51,7 @@ const CODEX_RESET_CONSUME_URL: &str = "https://chatgpt.com/backend-api/wham/rate
 /// is already applying.
 const CODEX_REDEEM_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+pub use mixdog_rt::time::now_ms;
 
 /// A failed usage request; `status` is the HTTP status when the server answered.
 #[derive(Clone, Debug, thiserror::Error)]

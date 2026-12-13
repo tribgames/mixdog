@@ -45,15 +45,7 @@ pub fn is_hidden_tool_item(name: &str, result: &str) -> bool {
     trimmed.is_empty() || BUILTIN_SKILL_RESULT.is_match(trimmed)
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `parseToolArgs` of a call's arguments that are an object: a JSON object string, or the
 /// object itself (its `input` when that is an object).

@@ -99,6 +99,16 @@ pub fn index_watch_id(session: &str, root: usize) -> String {
     format!("idx:{session}:{root}")
 }
 
+fn remove_sessions(sessions: &mut HashMap<String, Arc<Session>>, matches: impl Fn(&Session) -> bool) -> Vec<Arc<Session>> {
+    let ids: Vec<String> = sessions.values().filter(|s| matches(s)).map(|s| s.id.clone()).collect();
+    let removed: Vec<Arc<Session>> = ids.into_iter().filter_map(|id| sessions.remove(&id)).collect();
+    for session in &removed {
+        session.generation.fetch_add(1, Ordering::SeqCst);
+        session.cancel.cancel();
+    }
+    removed
+}
+
 impl SearchSessions {
     pub fn new(lanes: Lanes, feeds: Arc<dyn ScopedFeeds>, watcher: Arc<FolderWatcher>) -> Arc<Self> {
         Arc::new(Self { lanes, feeds, watcher, next_instance: AtomicU64::new(1), sessions: Mutex::default(), indexes: Mutex::default() })
@@ -122,17 +132,10 @@ impl SearchSessions {
                     return Err(error);
                 }
             }
-            let superseded: Vec<Arc<Session>> = match &config.consumer {
-                Some(consumer) => {
-                    let ids: Vec<String> = sessions.values().filter(|s| s.config.consumer.as_ref() == Some(consumer)).map(|s| s.id.clone()).collect();
-                    ids.into_iter().filter_map(|id| sessions.remove(&id)).collect()
-                }
+            let superseded = match &config.consumer {
+                Some(consumer) => remove_sessions(&mut sessions, |s| s.config.consumer.as_ref() == Some(consumer)),
                 None => Vec::new(),
             };
-            for other in &superseded {
-                other.generation.fetch_add(1, Ordering::SeqCst);
-                other.cancel.cancel();
-            }
             let instance = self.next_instance.fetch_add(1, Ordering::Relaxed);
             let weak = Arc::downgrade(self);
             let owned_id = session_id.to_owned();
@@ -219,16 +222,11 @@ impl SearchSessions {
     }
 
     pub fn stop_owned_by(&self, owner: &str) {
-        let owned: Vec<Arc<Session>> = {
+        let owned = {
             let mut sessions = self.sessions.lock().expect("search sessions");
-            let ids: Vec<String> = sessions.values().filter(|s| s.owner.as_deref() == Some(owner)).map(|s| s.id.clone()).collect();
-            if ids.is_empty() {
+            let owned = remove_sessions(&mut sessions, |s| s.owner.as_deref() == Some(owner));
+            if owned.is_empty() {
                 return;
-            }
-            let owned: Vec<Arc<Session>> = ids.into_iter().filter_map(|id| sessions.remove(&id)).collect();
-            for session in &owned {
-                session.generation.fetch_add(1, Ordering::SeqCst);
-                session.cancel.cancel();
             }
             self.prune_unused_indexes(&sessions);
             owned
@@ -244,20 +242,13 @@ impl SearchSessions {
                 roots.iter().any(|root| crate::pathguard::is_within(root, &real))
             }
         };
-        let stopped: Vec<Arc<Session>> = {
+        let stopped = {
             let mut sessions = self.sessions.lock().expect("search sessions");
-            let ids: Vec<String> = sessions
-                .values()
-                .filter(|s| s.config.roots.iter().enumerate().any(|(i, root)| watched_ids.contains(&index_watch_id(&s.id, i)) || matches_root(root)))
-                .map(|s| s.id.clone())
-                .collect();
-            if ids.is_empty() {
+            let stopped = remove_sessions(&mut sessions, |s| {
+                s.config.roots.iter().enumerate().any(|(i, root)| watched_ids.contains(&index_watch_id(&s.id, i)) || matches_root(root))
+            });
+            if stopped.is_empty() {
                 return;
-            }
-            let stopped: Vec<Arc<Session>> = ids.into_iter().filter_map(|id| sessions.remove(&id)).collect();
-            for session in &stopped {
-                session.generation.fetch_add(1, Ordering::SeqCst);
-                session.cancel.cancel();
             }
             self.prune_unused_indexes(&sessions);
             stopped
@@ -364,7 +355,7 @@ impl SearchSessions {
                 Vec::new()
             } else {
                 let found = self.beyond(session, generation, root, &index, &query).await?;
-                let indexed: std::collections::HashSet<&String> = index.files.iter().collect();
+                let indexed: HashSet<&String> = index.files.iter().collect();
                 found.into_iter().filter(|p| !indexed.contains(p)).collect()
             };
             scored_roots.push((root.clone(), index, extra));

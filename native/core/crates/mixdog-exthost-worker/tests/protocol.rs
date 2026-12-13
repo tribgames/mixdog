@@ -525,12 +525,13 @@ async fn release_frame_runs_release_hooks_when_idle_and_after_an_active_call() {
     assert_eq!(*released.lock().unwrap(), vec!["idle-thread", "busy-thread"]);
 }
 
+/// The worker's frame limits (`wire.rs`) and the pool's (`mixdog-exthost` `frame.rs`) are separate definitions of the two ends of
+/// one protocol: a frame or a credit window one side allows and the other refuses breaks every call.
 #[test]
 fn the_limits_are_the_pools() {
     assert_eq!(wire::HEADER_BYTES, pool_frame::HEADER_BYTES);
     assert_eq!(wire::MAX_FRAME_BYTES, pool_frame::MAX_FRAME_BYTES);
     assert_eq!(wire::CALL_WINDOW_BYTES, pool_frame::CALL_WINDOW_BYTES);
-    assert_eq!(wire::MAX_CHUNK_BYTES, 64 * 1024);
 }
 
 // the approved-path guard

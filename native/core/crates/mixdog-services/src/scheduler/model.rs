@@ -198,6 +198,7 @@ impl std::fmt::Display for ScheduleError {
     }
 }
 
+impl std::error::Error for ScheduleError {}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +254,3 @@ mod tests {
         assert_eq!(bad_syntax.to_string(), "invalid cron expression \"61 9 * * *\"");
     }
 }
-
-impl std::error::Error for ScheduleError {}

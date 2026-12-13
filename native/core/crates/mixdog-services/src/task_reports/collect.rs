@@ -480,113 +480,6 @@ pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes
     Ok(digest.as_str().trim_start_matches("sha256:").to_owned())
 }
 
-#[cfg(test)]
-mod tests {
-    use mixdog_rt::{CancellationToken, DurabilityIo, LaneToken};
-
-    use super::*;
-
-    #[test]
-    fn percent_escapes_decode_as_decode_uri_does() {
-        assert_eq!(decode_uri("sp%20ace.txt").as_deref(), Some("sp ace.txt"));
-        assert_eq!(decode_uri("a%2Fb%23c%E2%82%AC").as_deref(), Some("a%2Fb%23c\u{20ac}"));
-        assert_eq!(decode_uri("%E0%A4%A.txt"), None);
-        assert_eq!(decode_uri("%C0%80"), None);
-    }
-
-    fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<DurabilityIo>) -> R + Send + 'static) -> R {
-        let lanes = mixdog_rt::testing::tokens();
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async { lanes.durability_io.submit(&CancellationToken::new(), job).unwrap().await.unwrap() })
-    }
-    /// An agent's report lists the files its turn wrote that the report does not name: here the one it left out.
-    #[test]
-    fn unreported_writes_are_the_edited_files_the_report_does_not_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
-        let (named, unnamed) = (root.join("named.txt"), root.join("unnamed.txt"));
-        let (a, b) = (named.clone(), unnamed.clone());
-        on_lane(move |lane| {
-            for file in [&a, &b] {
-                mixdog_statefile::append_file(lane, file, b"x").unwrap();
-            }
-        });
-        let edit = |path: &Path| json!({ "role": "assistant", "content": "", "toolCalls": [{ "name": "edit", "arguments": { "file_path": path.to_string_lossy() } }] });
-        let messages = Value::Array(vec![edit(&named), edit(&unnamed)]);
-        let report = format!("Edited {}", named.display());
-        let cwd = root.to_string_lossy().into_owned();
-        let found = on_lane(move |lane| collect_unreported_writes(lane, &messages, &Options { cwd, roots: vec![root], scopes: Vec::new() }, &report));
-        let names: Vec<&str> = found.files.iter().filter_map(|file| file["name"].as_str()).collect();
-        assert_eq!((names, found.omitted), (vec!["unnamed.txt"], 0));
-    }
-    #[test]
-    fn a_stored_attachment_is_readable_under_its_reference() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().to_path_buf();
-        let blobs = BlobStore::new(&data);
-        let reference = on_lane(move |lane| store_attachment(&blobs, lane, b"hello\n")).unwrap();
-        assert_eq!(reference.len(), 64);
-        let stored = data.join(mixdog_store::schema::blob::BLOB_DIR).join(&reference[..2]).join(&reference);
-        assert_eq!(mixdog_statefile::read_content(&stored).unwrap().unwrap(), b"hello\n");
-        let blobs = BlobStore::new(&data);
-        assert!(on_lane(move |lane| store_attachment(&blobs, lane, b"")).is_err());
-    }
-    #[test]
-    fn session_roots_are_real_distinct_non_root_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
-        let inner = real.join("inner");
-        let made = inner.clone();
-        on_lane(move |lane| mixdog_statefile::create_private_dir_all(lane, &made).unwrap());
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        let roots = session_roots(&[
-            String::new(),
-            "  ".into(),
-            text(&real),
-            text(&real.join("inner").join("..")),
-            text(&inner),
-            text(&real.join("missing")),
-            text(real.ancestors().last().unwrap()),
-        ]);
-        assert_eq!(roots, [real, inner]);
-    }
-    /// A file the caller names is admitted inside the session's folders whatever its `read` answers, and outside them
-    /// only where that `read` opens it unasked, refused with the reason elsewhere; `~/` names the home folder, as it
-    /// does to `read`.
-    #[test]
-    fn a_named_file_outside_the_folders_is_admitted_only_where_read_runs_unasked() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
-        let (root, other) = (base.join("proj"), base.join("other"));
-        let (a, b) = (root.clone(), other.clone());
-        on_lane(move |lane| {
-            mixdog_statefile::create_private_dir_all(lane, &a.join("~")).unwrap();
-            mixdog_statefile::create_private_dir_all(lane, &b).unwrap();
-            mixdog_statefile::append_file(lane, &a.join("inside.md"), b"x").unwrap();
-            mixdog_statefile::append_file(lane, &a.join("~").join("notes.md"), b"x").unwrap();
-            mixdog_statefile::append_file(lane, &b.join("outside.md"), b"x").unwrap();
-        });
-        let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
-        let outside = other.join("outside.md").to_string_lossy().into_owned();
-        let verdicts = |verdict: Result<(), String>| {
-            OutsideReads::from([(outside.clone(), verdict.clone()), ("inside.md".to_owned(), verdict.clone()), ("~/notes.md".to_owned(), verdict)])
-        };
-        let (free, asks) = (verdicts(Ok(())), verdicts(Err("Error: tool \"read\" denied by hook: no".to_owned())));
-        assert!(admit_named(&outside, &options, &free, "file").is_ok());
-        assert_eq!(
-            admit_named(&outside, &options, &asks, "file"),
-            Err(format!(
-                "file \"{outside}\" is outside this session's folders, and this session's `read` does not open it without asking: tool \"read\" denied by hook: no"
-            ))
-        );
-        assert!(admit_named("inside.md", &options, &asks, "file").is_ok());
-        let home = admit_named("~/notes.md", &options, &free, "file").unwrap();
-        assert!(!home.starts_with(&root), "{}", home.display());
-    }
-}
-
 /// What a caller gives `collect_turn_artifacts` besides the messages.
 pub struct Options {
     /// The directory relative paths are read from; the process directory when empty.
@@ -915,4 +808,111 @@ pub fn resolve_handoff_attachments<L: IoLane>(
         out.records.push(json!({ "id": id, "attachmentRef": id, "kind": kind, "name": name, "mimeType": mime, "size": size }));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_rt::{CancellationToken, DurabilityIo, LaneToken};
+
+    use super::*;
+
+    #[test]
+    fn percent_escapes_decode_as_decode_uri_does() {
+        assert_eq!(decode_uri("sp%20ace.txt").as_deref(), Some("sp ace.txt"));
+        assert_eq!(decode_uri("a%2Fb%23c%E2%82%AC").as_deref(), Some("a%2Fb%23c\u{20ac}"));
+        assert_eq!(decode_uri("%E0%A4%A.txt"), None);
+        assert_eq!(decode_uri("%C0%80"), None);
+    }
+
+    fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<DurabilityIo>) -> R + Send + 'static) -> R {
+        let lanes = mixdog_rt::testing::tokens();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async { lanes.durability_io.submit(&CancellationToken::new(), job).unwrap().await.unwrap() })
+    }
+    /// An agent's report lists the files its turn wrote that the report does not name: here the one it left out.
+    #[test]
+    fn unreported_writes_are_the_edited_files_the_report_does_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let (named, unnamed) = (root.join("named.txt"), root.join("unnamed.txt"));
+        let (a, b) = (named.clone(), unnamed.clone());
+        on_lane(move |lane| {
+            for file in [&a, &b] {
+                mixdog_statefile::append_file(lane, file, b"x").unwrap();
+            }
+        });
+        let edit = |path: &Path| json!({ "role": "assistant", "content": "", "toolCalls": [{ "name": "edit", "arguments": { "file_path": path.to_string_lossy() } }] });
+        let messages = Value::Array(vec![edit(&named), edit(&unnamed)]);
+        let report = format!("Edited {}", named.display());
+        let cwd = root.to_string_lossy().into_owned();
+        let found = on_lane(move |lane| collect_unreported_writes(lane, &messages, &Options { cwd, roots: vec![root], scopes: Vec::new() }, &report));
+        let names: Vec<&str> = found.files.iter().filter_map(|file| file["name"].as_str()).collect();
+        assert_eq!((names, found.omitted), (vec!["unnamed.txt"], 0));
+    }
+    #[test]
+    fn a_stored_attachment_is_readable_under_its_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let blobs = BlobStore::new(&data);
+        let reference = on_lane(move |lane| store_attachment(&blobs, lane, b"hello\n")).unwrap();
+        assert_eq!(reference.len(), 64);
+        let stored = data.join(mixdog_store::schema::blob::BLOB_DIR).join(&reference[..2]).join(&reference);
+        assert_eq!(mixdog_statefile::read_content(&stored).unwrap().unwrap(), b"hello\n");
+        let blobs = BlobStore::new(&data);
+        assert!(on_lane(move |lane| store_attachment(&blobs, lane, b"")).is_err());
+    }
+    #[test]
+    fn session_roots_are_real_distinct_non_root_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let inner = real.join("inner");
+        let made = inner.clone();
+        on_lane(move |lane| mixdog_statefile::create_private_dir_all(lane, &made).unwrap());
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let roots = session_roots(&[
+            String::new(),
+            "  ".into(),
+            text(&real),
+            text(&real.join("inner").join("..")),
+            text(&inner),
+            text(&real.join("missing")),
+            text(real.ancestors().last().unwrap()),
+        ]);
+        assert_eq!(roots, [real, inner]);
+    }
+    /// A file the caller names is admitted inside the session's folders whatever its `read` answers, and outside them
+    /// only where that `read` opens it unasked, refused with the reason elsewhere; `~/` names the home folder, as it
+    /// does to `read`.
+    #[test]
+    fn a_named_file_outside_the_folders_is_admitted_only_where_read_runs_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let (root, other) = (base.join("proj"), base.join("other"));
+        let (a, b) = (root.clone(), other.clone());
+        on_lane(move |lane| {
+            mixdog_statefile::create_private_dir_all(lane, &a.join("~")).unwrap();
+            mixdog_statefile::create_private_dir_all(lane, &b).unwrap();
+            mixdog_statefile::append_file(lane, &a.join("inside.md"), b"x").unwrap();
+            mixdog_statefile::append_file(lane, &a.join("~").join("notes.md"), b"x").unwrap();
+            mixdog_statefile::append_file(lane, &b.join("outside.md"), b"x").unwrap();
+        });
+        let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
+        let outside = other.join("outside.md").to_string_lossy().into_owned();
+        let verdicts = |verdict: Result<(), String>| {
+            OutsideReads::from([(outside.clone(), verdict.clone()), ("inside.md".to_owned(), verdict.clone()), ("~/notes.md".to_owned(), verdict)])
+        };
+        let (free, asks) = (verdicts(Ok(())), verdicts(Err("Error: tool \"read\" denied by hook: no".to_owned())));
+        assert!(admit_named(&outside, &options, &free, "file").is_ok());
+        assert_eq!(
+            admit_named(&outside, &options, &asks, "file"),
+            Err(format!(
+                "file \"{outside}\" is outside this session's folders, and this session's `read` does not open it without asking: tool \"read\" denied by hook: no"
+            ))
+        );
+        assert!(admit_named("inside.md", &options, &asks, "file").is_ok());
+        let home = admit_named("~/notes.md", &options, &free, "file").unwrap();
+        assert!(!home.starts_with(&root), "{}", home.display());
+    }
 }

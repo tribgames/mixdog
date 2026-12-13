@@ -189,9 +189,7 @@ fn organized_asset_file(entry: &Value, now: i64) -> String {
     )
 }
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+pub use mixdog_rt::time::now_ms;
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], backup: bool) -> std::io::Result<()> {
     write_atomic_stepped(path, bytes, backup).map_err(|failure| failure.error)
@@ -303,6 +301,17 @@ fn file_lock(file: &Path) -> Result<mixdog_statefile::LockHold, MediaError> {
         Ok(Err(busy)) => Err(MediaError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, busy.to_string()))),
         Err(_) => Err(MediaError::Io(std::io::Error::other("the lock thread ended without an answer"))),
     }
+}
+
+const DEFAULT_PAGE_LIMIT: usize = 60;
+pub(super) const MAX_PAGE_LIMIT: usize = 200;
+
+/// The first row and row count of a listing page: `offset` from 0, `limit` within 1..=[`MAX_PAGE_LIMIT`]
+/// ([`DEFAULT_PAGE_LIMIT`] when unset or 0).
+pub(super) fn page_window(limit: Option<f64>, offset: Option<f64>) -> (usize, usize) {
+    let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
+    let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(DEFAULT_PAGE_LIMIT, |v| v.trunc().clamp(1.0, MAX_PAGE_LIMIT as f64) as usize);
+    (start, count)
 }
 
 fn has_array(key: &'static str) -> impl Fn(&Value) -> bool {
@@ -561,8 +570,7 @@ impl MediaStore {
         let assets = self.read_index()?;
         let all: Vec<&Value> =
             assets.iter().filter(|e| kind.is_none_or(|k| str_field(e, "kind") == k) && (board_id.is_empty() || str_field(e, "boardId") == board_id)).collect();
-        let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
-        let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
+        let (start, count) = page_window(limit, offset);
         let page: Vec<Value> = all.iter().skip(start).take(count).map(|e| (*e).clone()).collect();
         // What each kind holds on the same board, whatever kind this page shows.
         let counts: Map<String, Value> = MEDIA_KINDS
@@ -757,45 +765,34 @@ impl MediaStore {
 
     // ---- Boards: membership is the asset entry's `boardId`.
 
-    pub fn list_boards(&self) -> Result<Value, MediaError> {
-        self.ensure_dirs()?;
-        let assets = self.read_index()?;
+    fn boards_newest_first(&self) -> Result<Vec<Value>, MediaError> {
         let mut boards = self.read_boards()?;
         boards.sort_by(|a, b| {
             b.get("createdAt").and_then(Value::as_f64).partial_cmp(&a.get("createdAt").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal)
         });
-        let rows: Vec<Value> = boards
-            .iter()
-            .map(|b| {
-                let id = str_field(b, "id");
-                json!({"id": id, "name": b.get("name"), "createdAt": b.get("createdAt"),
-                       "count": assets.iter().filter(|e| str_field(e, "boardId") == id).count()})
-            })
-            .collect();
+        Ok(boards)
+    }
+
+    fn board_row(board: &Value, assets: &[Value]) -> Value {
+        let id = str_field(board, "id");
+        json!({"id": id, "name": board.get("name"), "createdAt": board.get("createdAt"),
+               "count": assets.iter().filter(|e| str_field(e, "boardId") == id).count()})
+    }
+
+    pub fn list_boards(&self) -> Result<Value, MediaError> {
+        self.ensure_dirs()?;
+        let assets = self.read_index()?;
+        let rows: Vec<Value> = self.boards_newest_first()?.iter().map(|b| Self::board_row(b, &assets)).collect();
         Ok(json!({"total": assets.len(), "boards": rows}))
     }
 
     pub fn list_boards_page(&self, limit: Option<f64>, offset: Option<f64>) -> Result<Value, MediaError> {
         self.ensure_dirs()?;
         let assets = self.read_index()?;
-        let mut boards = self.read_boards()?;
-        boards.sort_by(|a, b| {
-            b.get("createdAt").and_then(Value::as_f64).partial_cmp(&a.get("createdAt").and_then(Value::as_f64)).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let total = boards.len();
-        let start = offset.filter(|v| v.is_finite()).map_or(0, |v| v.trunc().max(0.0) as usize);
-        let count = limit.filter(|v| v.is_finite() && *v != 0.0).map_or(60, |v| v.trunc().clamp(1.0, 200.0) as usize);
-        let rows: Vec<Value> = boards
-            .iter()
-            .skip(start)
-            .take(count)
-            .map(|b| {
-                let id = str_field(b, "id");
-                json!({"id": id, "name": b.get("name"), "createdAt": b.get("createdAt"),
-                       "count": assets.iter().filter(|e| str_field(e, "boardId") == id).count()})
-            })
-            .collect();
-        Ok(json!({"total": total, "boards": rows}))
+        let boards = self.boards_newest_first()?;
+        let (start, count) = page_window(limit, offset);
+        let rows: Vec<Value> = boards.iter().skip(start).take(count).map(|b| Self::board_row(b, &assets)).collect();
+        Ok(json!({"total": boards.len(), "boards": rows}))
     }
 
     fn board_name(name: Option<&Value>) -> Result<String, MediaError> {

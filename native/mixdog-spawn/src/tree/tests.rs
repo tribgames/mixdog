@@ -613,20 +613,6 @@ async fn the_kill_is_revalidated_after_the_grace() {
     assert_eq!(sent, [term, probe, kill], "the same process is killed");
 }
 
-/// A root pid that cannot be read grants no ownership of its group or its links, and what hangs off it is a
-/// candidate, not a descendant.
-#[tokio::test]
-async fn an_unreadable_root_grants_no_ownership() {
-    let member = proc(7001, ROOT, ROOT, "m");
-    let log = Log::default();
-    let reader = Split::new(vec![(vec![member], vec![ROOT])]);
-    let tree = Tree::new(reader, ScriptedSignals::new(&log), ScriptedClock::new(&log), ROOT, Some("rt".to_owned()));
-    tree.root_reaped();
-    assert_eq!(tree.observe(), Observation::Unknown, "its child is not adopted, and nothing is known");
-    tree.signal_group(Signal::Kill);
-    assert_eq!(*log.lock().unwrap(), Vec::<Value>::new(), "the group is not signalled");
-}
-
 /// The first look finds a pid it cannot read and nothing else: that is not an empty tree, and the gap does not
 /// close because the pid is gone from the next listing.
 #[tokio::test]

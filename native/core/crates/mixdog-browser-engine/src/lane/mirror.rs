@@ -55,7 +55,9 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn wake(wakers: Vec<Waker>) {
+fn release(mut state: MutexGuard<'_, State>) {
+    let wakers = std::mem::take(&mut state.wakers);
+    drop(state);
     for waker in wakers {
         waker.wake();
     }
@@ -79,9 +81,7 @@ impl Mirror {
         if state.ingest.apply_events(params).is_err() {
             state.gapped.insert(page_id);
         }
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        wake(wakers);
+        release(state);
     }
 
     /// One `host/browser/page/facts` notification.
@@ -90,9 +90,7 @@ impl Mirror {
         if state.ingest.apply_facts(facts).is_err() {
             state.gapped.insert(facts.page_id.clone());
         }
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        wake(wakers);
+        release(state);
     }
 
     /// The page's facts from an answer (`page/sync`, or the first result that names the page): the cursor moves to their `seq`
@@ -104,9 +102,7 @@ impl Mirror {
         }
         state.ingest.resync(facts);
         state.gapped.remove(&facts.page_id);
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        wake(wakers);
+        release(state);
         true
     }
 
@@ -125,9 +121,7 @@ impl Mirror {
         state.claim = CancelSource::new();
         state.ingest.clear();
         state.gapped.clear();
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        wake(wakers);
+        release(state);
     }
 
     /// The `seq` of the last notification applied for the page.

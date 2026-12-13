@@ -151,6 +151,15 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), IsolationErr
     Ok(())
 }
 
+/// The cache folders of a worker's build directory.
+pub(crate) fn create_build_dirs(build_dir: &Path) -> Result<(), IsolationError> {
+    for sub in ["cargo-target", "go-cache", "pip-cache"] {
+        std::fs::create_dir_all(build_dir.join(sub))
+            .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", build_dir.display())))?;
+    }
+    Ok(())
+}
+
 fn read_json_opt<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, IsolationError> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use mixdog_app_server_client::api::{
     CallOptions, ClientError, ClientEvent, ConnectionStatus, FoldStore, Json, ProtocolClient, RequestId, RpcNotification, SectionName, ServerRequest,
@@ -278,9 +278,7 @@ struct Shared {
     states: broadcast::Sender<SessionStateChange>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
+use mixdog_rt::time::now_ms;
 
 /// The one session the remote channel serves (`remoteSessionIdOf`): an id of at most 256 characters of letters, digits, `_` and `-`.
 fn remote_session_id(state: &Json) -> Option<String> {
@@ -299,9 +297,19 @@ fn set_if_changed<T: PartialEq>(sender: &watch::Sender<T>, next: T) {
     });
 }
 
-impl Shared {
-    // ── sessions ──
+/// Lays one edge over `rows`: a row replaces the held one, none removes it.
+fn lay_edge(rows: &mut HashMap<String, ThreadSummary>, id: String, row: Option<ThreadSummary>) {
+    match row {
+        Some(row) => {
+            rows.insert(id, row);
+        }
+        None => {
+            rows.remove(&id);
+        }
+    }
+}
 
+impl Shared {
     /// `always`: a full listing is published even when it equals the last list (a reattach report waits for the list read
     /// after the reconnect); an edge that changes nothing is not.
     fn publish_sessions(&self, rows: &HashMap<String, ThreadSummary>, always: bool) {
@@ -362,14 +370,7 @@ impl Shared {
             }
         }
         for (id, row) in edges {
-            match row {
-                Some(row) => {
-                    listed.insert(id, row);
-                }
-                None => {
-                    listed.remove(&id);
-                }
-            }
+            lay_edge(&mut listed, id, row);
         }
         roster.held = listed;
         roster.known = true;
@@ -412,14 +413,7 @@ impl Shared {
             return;
         }
         match archive_flag {
-            None => match row {
-                Some(row) => {
-                    roster.held.insert(id, row);
-                }
-                None => {
-                    roster.held.remove(&id);
-                }
-            },
+            None => lay_edge(&mut roster.held, id, row),
             Some(flag) => match roster.held.get_mut(&id) {
                 Some(held) => held.archived = Some(flag),
                 None => return,
@@ -458,8 +452,6 @@ impl Shared {
             shared.publish_held();
         });
     }
-
-    // ── session states ──
 
     /// The folded thread state with what the host adds to a session's state: the shell jobs of the host (`hostShellJobs`) and
     /// whether the remote channel is on for this session (`hostState` key `remoteSession`: `{ enabled, sessionId, cwd }`). A held
@@ -515,8 +507,6 @@ impl Shared {
         let _ = self.states.send(SessionStateChange { session_id: thread_id.to_owned(), state: SessionRunState::Gone, started_at: None, snapshot: Json::Null });
     }
 
-    // ── agent pool ──
-
     async fn refresh_pool(&self) {
         let generation = self.pool_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let inline = self.store.section(SectionName::AgentPool, None).map(|entry| entry.value).filter(|value| !value.is_null());
@@ -537,8 +527,6 @@ impl Shared {
         };
         set_if_changed(&self.pool, rows.iter().filter_map(AgentRowLite::of).collect());
     }
-
-    // ── approvals ──
 
     /// The held requests that ask the user for something. `arriving` is a request the client has just delivered and `resolved` one
     /// it has just dropped: the event is ahead of what the client's own list shows by no more than that one.
@@ -563,8 +551,6 @@ impl Shared {
         }
         set_if_changed(&self.approvals, rows);
     }
-
-    // ── the client's events ──
 
     async fn resync(&self) {
         self.list().await;

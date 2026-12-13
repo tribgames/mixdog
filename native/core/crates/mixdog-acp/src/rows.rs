@@ -34,29 +34,37 @@ pub struct AgentTool {
     pub locations: Vec<(String, Option<u64>)>,
 }
 
+fn text_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+/// The block's `uri`, unless it is a `data:` URI: that is the payload itself, not a place.
+fn place(value: &Value) -> Option<String> {
+    text_field(value, "uri").filter(|uri| !uri.to_ascii_lowercase().starts_with("data:"))
+}
+
+/// The line that names a block shown without its payload: `[<what> (<mime>): <uri>]`.
+fn named(what: &str, mime: Option<String>, uri: Option<String>) -> String {
+    let mime = mime.map(|mime| format!(" ({mime})")).unwrap_or_default();
+    format!("[{what}{mime}{}]", uri.map(|uri| format!(": {uri}")).unwrap_or_default())
+}
+
 /// What the agent's content block `block` shows as text: its text, a resource's text, else a line that names what it
 /// is. `None` for a picture, which is kept and shown as one ([`picture`]), and for a kind the protocol does not have.
 pub fn block_text(block: &Value) -> Option<String> {
-    let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
-    // A `data:` URI is the payload itself, not a place.
-    let uri = |value: &Value| field(value, "uri").filter(|uri| !uri.to_ascii_lowercase().starts_with("data:"));
-    let named = |what: &str, mime: Option<String>, uri: Option<String>| {
-        let mime = mime.map(|mime| format!(" ({mime})")).unwrap_or_default();
-        format!("[{what}{mime}{}]", uri.map(|uri| format!(": {uri}")).unwrap_or_default())
-    };
     match block.get("type").and_then(Value::as_str)? {
         "text" => block.get("text").and_then(Value::as_str).map(str::to_owned),
         "resource_link" => {
-            let label = field(block, "title").or_else(|| field(block, "name")).unwrap_or_else(|| "resource".to_owned());
-            let label = field(block, "description").map_or_else(|| label.clone(), |description| format!("{label}: {description}"));
-            Some(uri(block).map_or_else(|| label.clone(), |uri| format!("{label}\n{uri}")))
+            let label = text_field(block, "title").or_else(|| text_field(block, "name")).unwrap_or_else(|| "resource".to_owned());
+            let label = text_field(block, "description").map_or_else(|| label.clone(), |description| format!("{label}: {description}"));
+            Some(place(block).map_or_else(|| label.clone(), |uri| format!("{label}\n{uri}")))
         }
         "resource" => {
             let resource = block.get("resource").unwrap_or(&Value::Null);
             let text = resource.get("text").and_then(Value::as_str).map(str::to_owned);
-            Some(text.unwrap_or_else(|| named("binary resource", field(resource, "mimeType"), uri(resource))))
+            Some(text.unwrap_or_else(|| named("binary resource", text_field(resource, "mimeType"), place(resource))))
         }
-        "audio" => Some(named("audio", field(block, "mimeType"), None)),
+        "audio" => Some(named("audio", text_field(block, "mimeType"), None)),
         _ => None,
     }
 }
@@ -75,10 +83,7 @@ pub fn image_fallback_text(block: &Value) -> Option<String> {
     if block.get("type").and_then(Value::as_str) != Some("image") {
         return None;
     }
-    let field = |key: &str| block.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
-    let mime = field("mimeType").map(|mime| format!(" ({mime})")).unwrap_or_default();
-    let uri = field("uri").filter(|uri| !uri.to_ascii_lowercase().starts_with("data:"));
-    Some(format!("[image{mime}{}]", uri.map(|uri| format!(": {uri}")).unwrap_or_default()))
+    Some(named("image", text_field(block, "mimeType"), place(block)))
 }
 
 /// The picture the agent's content block `block` holds.
@@ -218,11 +223,16 @@ pub fn picture_result(kept: &KeptImage, prompt: &str, (lane, model): (&str, &str
 /// The card a kept picture is shown as: a call of Mixdog's `media` tool that generated it, and its result, which names
 /// the kept asset as that tool's result does.
 pub fn picture_card(kept: &KeptImage, prompt: &str, aspect: Option<&str>, (lane, model): (&str, &str)) -> (String, Value, String) {
+    ("media".to_owned(), media_generate_arguments(prompt, aspect), picture_result(kept, prompt, (lane, model)))
+}
+
+/// The arguments of a call of Mixdog's `media` tool that generates an image of `prompt` at `aspect`.
+fn media_generate_arguments(prompt: &str, aspect: Option<&str>) -> Value {
     let mut arguments = json!({ "action": "generate", "kind": "image", "prompt": prompt });
     if let Some(aspect) = aspect {
         arguments["options"] = json!({ "aspectRatio": aspect });
     }
-    ("media".to_owned(), arguments, picture_result(kept, prompt, (lane, model)))
+    arguments
 }
 
 /// Input object keys recognized by ACP as local shell command lines.
@@ -268,11 +278,7 @@ impl AgentTool {
     pub fn card(&self, agent: &str) -> (String, Value) {
         if self.is_generate_image() {
             let (prompt, aspect) = self.picture_request();
-            let mut arguments = json!({ "action": "generate", "kind": "image", "prompt": prompt });
-            if let Some(aspect) = aspect {
-                arguments["options"] = json!({ "aspectRatio": aspect });
-            }
-            return ("media".to_owned(), arguments);
+            return ("media".to_owned(), media_generate_arguments(&prompt, aspect.as_deref()));
         }
         // A line the agent names is where the read starts: `read`'s 1-based `offset`.
         let read = |(file, line): &(String, Option<u64>)| match line.filter(|line| *line > 0) {

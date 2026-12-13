@@ -596,6 +596,3 @@ mod refusal_tests {
         assert!(seam.has_referencable_media(&got.messages[1]), "three tokens fit the budget of four");
     }
 }
-
-#[cfg(test)]
-mod tests {}

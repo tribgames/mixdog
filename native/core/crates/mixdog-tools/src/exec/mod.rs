@@ -39,6 +39,7 @@ pub use admission::ShellAdmission;
 pub use admission::ShellAdmissionError;
 pub use admission::ShellLease;
 pub use cover::COVERING_TOOLS;
+pub(crate) use delivery::parse_int_prefix;
 pub use fold::fold_carriage_return_frames;
 pub use fold::fold_consecutive_duplicate_lines;
 pub use guard::SHELL_FILE_READ_NOTE;

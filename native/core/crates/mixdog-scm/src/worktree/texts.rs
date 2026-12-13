@@ -36,7 +36,7 @@ fn refusal_reason_text(reason: &str) -> Option<&'static str> {
 /// of its code (`contract.mjs` `DEFAULT_ERROR_MESSAGES`), or for `WORKTREE_BUSY_JOBS` with a
 /// shared reason that reason's text (`worktreeRefusal`).
 pub fn contract_message(code: &str, detail: Option<&DomainErrorDetail>) -> Option<&'static str> {
-    if let (WORKTREE_BUSY_JOBS_CODE, Some(DomainErrorDetail::WorktreeBusyJobs { reason, .. })) = (code, detail)
+    if let (crate::worktree::errors::WORKTREE_BUSY_JOBS, Some(DomainErrorDetail::WorktreeBusyJobs { reason, .. })) = (code, detail)
         && let Some(text) = refusal_reason_text(reason)
     {
         return Some(text);
@@ -70,8 +70,6 @@ pub fn contract_message(code: &str, detail: Option<&DomainErrorDetail>) -> Optio
         _ => return None,
     })
 }
-
-const WORKTREE_BUSY_JOBS_CODE: &str = "WORKTREE_BUSY_JOBS";
 
 fn merge_failed_reason(reason: &str, source: Option<&str>) -> String {
     match reason {

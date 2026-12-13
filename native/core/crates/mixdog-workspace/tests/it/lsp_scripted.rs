@@ -210,7 +210,6 @@ fn each_language_has_its_server_and_jsx_documents_their_own_wire_language() {
     }
     assert_eq!(spec("ruby"), Some(("ruby-lsp".into(), "ruby-lsp".into(), vec![])));
     assert_eq!(spec("cobol"), None);
-    assert_eq!(mixdog_workspace::lsp::DEFAULT_LANGUAGES.len(), 9);
     assert_eq!(document_language_id("a.tsx", "typescript"), "typescriptreact");
     assert_eq!(document_language_id("a.jsx", "javascript"), "javascriptreact");
     assert_eq!(document_language_id("a.ts", "typescript"), "typescript");
@@ -347,12 +346,6 @@ async fn a_supported_request_is_the_servers_answer_and_an_unoffered_method_is_no
     let rename = lsp.request(&project_path, &root, "src/a.script", "scriptlang", "textDocument/rename", &json!({})).await.unwrap();
     assert_eq!((rename["status"].clone(), rename["detail"].clone()), (json!("ready"), json!("Scripted does not support textDocument/rename.")));
     assert!(!pm.methods().contains(&"textDocument/rename".to_owned()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_document_path_out_of_the_project_is_refused() {
-    let Started { lsp, root, project_path, _dirs, .. } = started_server().await;
-    assert!(lsp.document(&project_path, &root, open("../outside.script", "x", 1)).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

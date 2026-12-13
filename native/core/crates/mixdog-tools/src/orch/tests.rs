@@ -523,5 +523,9 @@ fn recall_spec_documents_markers_and_include_raw_window_expansion() {
     let props = &spec.input_schema["properties"];
     assert_eq!(props["includeRaw"]["type"], json!("boolean"));
     assert_eq!(spec.input_schema["additionalProperties"], json!(false));
-    assert!(!spec.description.is_empty());
+    for marker in ["[pending]=unsummarized", "[event: \u{2026}]=parent summary", "#id=entry id"] {
+        assert!(spec.description.contains(marker), "the description documents the marker {marker}: {}", spec.description);
+    }
+    let include_raw = props["includeRaw"]["description"].as_str().unwrap_or_default();
+    assert!(include_raw.contains("in window") && include_raw.contains("expand event context"), "{include_raw}");
 }

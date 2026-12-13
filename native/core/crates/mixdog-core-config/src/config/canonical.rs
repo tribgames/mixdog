@@ -15,10 +15,8 @@ use super::Doc;
 fn convert_route_with_fallbacks(route: &mut Map<String, Value>, legacy_switch_on: bool) {
     EffortAuto::convert_on_load(route, legacy_switch_on);
     if let Some(fallbacks) = route.get_mut("fallbacks").and_then(Value::as_array_mut) {
-        for entry in fallbacks {
-            if let Some(entry_map) = entry.as_object_mut() {
-                EffortAuto::convert_on_load(entry_map, legacy_switch_on);
-            }
+        for entry in fallbacks.iter_mut().filter_map(Value::as_object_mut) {
+            EffortAuto::convert_on_load(entry, legacy_switch_on);
         }
     }
 }
@@ -30,33 +28,25 @@ fn convert_route_with_fallbacks(route: &mut Map<String, Value>, legacy_switch_on
 pub(super) fn convert_stored_routes(agent: &mut Doc) {
     let legacy_switch_on = config_default_auto_effort(agent);
     if let Some(settings) = agent.get_mut("modelSettings").and_then(Value::as_object_mut) {
-        for entry in settings.values_mut() {
-            if let Some(map) = entry.as_object_mut() {
-                EffortAuto::convert_on_load(map, legacy_switch_on);
-            }
+        for map in settings.values_mut().filter_map(Value::as_object_mut) {
+            EffortAuto::convert_on_load(map, legacy_switch_on);
         }
     }
     if let Some(presets) = agent.get_mut("presets").and_then(Value::as_array_mut) {
-        for preset in presets {
-            if let Some(map) = preset.as_object_mut() {
-                convert_route_with_fallbacks(map, legacy_switch_on);
-            }
+        for map in presets.iter_mut().filter_map(Value::as_object_mut) {
+            convert_route_with_fallbacks(map, legacy_switch_on);
         }
     }
     for key in ["agents", "workflowRoutes"] {
         if let Some(routes) = agent.get_mut(key).and_then(Value::as_object_mut) {
-            for route in routes.values_mut() {
-                if let Some(map) = route.as_object_mut() {
-                    convert_route_with_fallbacks(map, legacy_switch_on);
-                }
+            for map in routes.values_mut().filter_map(Value::as_object_mut) {
+                convert_route_with_fallbacks(map, legacy_switch_on);
             }
         }
     }
     if let Some(maint) = agent.get_mut("maintenance").and_then(Value::as_object_mut) {
-        for route in maint.values_mut() {
-            if let Some(map) = route.as_object_mut() {
-                EffortAuto::convert_on_load(map, legacy_switch_on);
-            }
+        for map in maint.values_mut().filter_map(Value::as_object_mut) {
+            EffortAuto::convert_on_load(map, legacy_switch_on);
         }
     }
 }

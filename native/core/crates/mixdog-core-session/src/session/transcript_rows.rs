@@ -14,6 +14,8 @@
 use mixdog_js::slice_utf16;
 use mixdog_js::to_number;
 use mixdog_js::utf16_len;
+use mixdog_protocol::tool_visibility::call_display_identity;
+use mixdog_protocol::tool_visibility::is_task_wait;
 use mixdog_store::routine_result::is_routine_result_message;
 use mixdog_store::routine_result::routine_result_notice_text;
 use mixdog_store::schema::record::ItemRecord;
@@ -50,20 +52,8 @@ pub struct ResultFact {
     pub tool_meta: Option<Value>,
 }
 
-/// JS truthiness.
-pub(in crate::session) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
-fn truthy_opt(value: Option<&Value>) -> bool {
-    value.is_some_and(truthy)
-}
+pub(in crate::session) use mixdog_js::truthy;
+use mixdog_js::truthy_opt;
 
 /// A string field, or `""`.
 pub(super) fn text_field<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -255,29 +245,7 @@ pub fn metadata(message: &Value) -> Metadata {
     let Some(value) = message.pointer("/meta/transcript").filter(|v| v.is_object()) else {
         return Metadata { fields: Row::new(), completion: None };
     };
-    let mut completion = None;
-    if let Some(done) = value.get("completion").filter(|c| c.is_object()) {
-        let status = text_field(done, "status");
-        let elapsed = number(done.get("elapsedMs"));
-        if !status.is_empty() && elapsed.is_finite() {
-            let mut entry = Row::new();
-            entry.insert("status".into(), json!(status));
-            entry.insert("elapsedMs".into(), num_value(elapsed.max(0.0)));
-            put_text(&mut entry, "verb", done);
-            put_text(&mut entry, "checkpointId", done);
-            put_text(&mut entry, "cause", done);
-            entry.extend(failure_fields(done));
-            let attempt = non_empty(done, "attemptId").or_else(|| non_empty(value, "attemptId"));
-            if let Some(attempt) = attempt {
-                entry.insert("attemptId".into(), json!(attempt));
-            }
-            let at = number(done.get("at"));
-            if at.is_finite() {
-                entry.insert("at".into(), num_value(at));
-            }
-            completion = Some(entry);
-        }
-    }
+    let completion = value.get("completion").filter(|c| c.is_object()).and_then(|done| restored_completion(done, value));
     let mut fields = Row::new();
     put_text(&mut fields, "messageId", value);
     let at = number(value.get("at"));
@@ -322,6 +290,31 @@ pub fn metadata(message: &Value) -> Metadata {
         fields.insert("completion".into(), Value::Object(done.clone()));
     }
     Metadata { fields, completion }
+}
+
+/// The completion `meta.transcript` (`transcript`) records as `done`; `None` without a status and a finite elapsed time.
+fn restored_completion(done: &Value, transcript: &Value) -> Option<Row> {
+    let status = text_field(done, "status");
+    let elapsed = number(done.get("elapsedMs"));
+    if status.is_empty() || !elapsed.is_finite() {
+        return None;
+    }
+    let mut entry = Row::new();
+    entry.insert("status".into(), json!(status));
+    entry.insert("elapsedMs".into(), num_value(elapsed.max(0.0)));
+    put_text(&mut entry, "verb", done);
+    put_text(&mut entry, "checkpointId", done);
+    put_text(&mut entry, "cause", done);
+    entry.extend(failure_fields(done));
+    let attempt = non_empty(done, "attemptId").or_else(|| non_empty(transcript, "attemptId"));
+    if let Some(attempt) = attempt {
+        entry.insert("attemptId".into(), json!(attempt));
+    }
+    let at = number(done.get("at"));
+    if at.is_finite() {
+        entry.insert("at".into(), num_value(at));
+    }
+    Some(entry)
 }
 
 /// The ids of one record's rows: the record's own id for the first, `<iid>:<n>` after it.
@@ -417,9 +410,6 @@ fn call_args(call: &Value) -> Option<Value> {
         other => Some(other.clone()),
     }
 }
-
-use mixdog_protocol::tool_visibility::call_display_identity;
-use mixdog_protocol::tool_visibility::is_task_wait;
 
 /// The rows of a message's tool calls `calls` (a run of `message_calls`, in order).
 fn restored_calls(calls: &[Value], meta: &Row, provisional: Option<&Map<String, Value>>, ids: &mut Ids<'_>, out: &mut Vec<Restored>) {
@@ -932,7 +922,7 @@ fn normalize_handoff_files(files: Option<&Value>) -> Vec<Value> {
             out.insert("kind".into(), json!(if matches!(kind, "image" | "file" | "text") { kind } else { "file" }));
             out.insert("mimeType".into(), json!(slice_utf16(&or("mimeType", "application/octet-stream"), 100)));
             out.insert("size".into(), num_value(if size >= 0.0 { size } else { 0.0 }));
-            if id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if is_hex64(id) {
                 out.insert("id".into(), json!(id));
             }
             Value::Object(out)

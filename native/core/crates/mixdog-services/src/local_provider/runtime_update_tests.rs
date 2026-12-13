@@ -1186,6 +1186,107 @@ impl ToolSettings for RecordingToolSettings {
     }
 }
 
+/// An owner whose activation waits to be released, holding the runtime job open after its switch.
+#[derive(Default)]
+struct GatedToolSettings {
+    entered: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl ToolSettings for GatedToolSettings {
+    async fn tool_module_settings(&self) -> Value {
+        json!({})
+    }
+
+    fn runtime_activation_epoch(&self) -> u64 {
+        1
+    }
+
+    async fn runtime_installed(&self, _: u64) -> Result<(), String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(())
+    }
+}
+
+/// A switch that clears the last failure says so with a tick of its own: the switch's earlier ticks come before the
+/// update state changes, and the job's end can be far off. The test holds the update state while the switch reaches
+/// it, then reads the ticks once the job waits on its owner's activation.
+#[allow(clippy::await_holding_lock, reason = "the held update state is where the switch must wait")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_switch_ticks_after_it_settles_the_update_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (zip_12977, cudart_zip) = (b"pinned-llama-12977", b"cudart-12.4");
+    let manifest = synthetic_manifest("b12977", "v1.1.1", zip_12977, cudart_zip);
+    let fetcher = Arc::new(FakeFetcher::default());
+    let procs = FakeProcesses::new();
+    wire_release(&fetcher, &procs, "v1.1.1", "b12977", zip_12977, cudart_zip, None);
+    let llama_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cuda-12.4-x64.zip";
+    fetcher.set(llama_url, 500, b"unavailable".to_vec());
+    let provider =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest));
+    provider.wait_startup_ready().await;
+
+    let (_, failed) = provider.start_runtime_installation(None);
+    assert!(wait_install(failed).await.is_err());
+    assert!(!provider.status().await.unwrap()["runtime"]["update"]["lastError"].is_null());
+
+    fetcher.set(llama_url, 200, zip_12977.to_vec());
+    let owner = Arc::new(GatedToolSettings::default());
+    let owner_trait: Arc<dyn ToolSettings> = owner.clone();
+    provider.attach_tool_settings(Arc::downgrade(&owner_trait));
+    let state_path = provider.catalog.runtime_state_path();
+    let committed = || {
+        fs::read(&state_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<RuntimeInstallState>(&bytes).ok())
+            .is_some_and(|state| state.active.is_some_and(|active| active.version == "b12977"))
+    };
+    let mut ticks = provider.subscribe();
+    let held = provider.hold_runtime_update_state();
+    let (_, done) = provider.start_runtime_installation(Some(1));
+    while !committed() {
+        ticks.changed().await.unwrap();
+    }
+    ticks.borrow_and_update();
+    drop(held);
+    owner.entered.notified().await;
+    assert!(ticks.has_changed().unwrap(), "the cleared failure reached the status without a tick");
+    assert!(provider.status().await.unwrap()["runtime"]["update"]["lastError"].is_null());
+
+    owner.release.notify_one();
+    assert_eq!(wait_install(done).await.unwrap()["runtime"]["version"], "b12977");
+}
+
+/// With no update check cached there is no verdict to report: a switch that succeeds after a failed one settles
+/// "idle", as a revert does, never the "failed" of the attempt it replaced with no error to explain it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_switch_without_a_cached_candidate_settles_idle_after_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (zip_12977, cudart_zip) = (b"pinned-llama-12977", b"cudart-12.4");
+    let manifest = synthetic_manifest("b12977", "v1.1.1", zip_12977, cudart_zip);
+    let fetcher = Arc::new(FakeFetcher::default());
+    let procs = FakeProcesses::new();
+    wire_release(&fetcher, &procs, "v1.1.1", "b12977", zip_12977, cudart_zip, None);
+    let llama_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cuda-12.4-x64.zip";
+    fetcher.set(llama_url, 500, b"unavailable".to_vec());
+    let provider =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest));
+    provider.wait_startup_ready().await;
+
+    let (_, failed) = provider.start_runtime_installation(None);
+    assert!(wait_install(failed).await.is_err());
+    assert_eq!(provider.status().await.unwrap()["runtime"]["update"]["state"], "failed");
+
+    fetcher.set(llama_url, 200, zip_12977.to_vec());
+    let (_, done) = provider.start_runtime_installation(None);
+    assert_eq!(wait_install(done).await.unwrap()["runtime"]["version"], "b12977");
+    let update = provider.status().await.unwrap()["runtime"]["update"].clone();
+    assert!(update["lastError"].is_null());
+    assert_eq!(update["state"], "idle");
+}
+
 /// Finding 1: cancelling an update or dropping an in-flight check restores the state before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_update_and_dropped_check_restore_prior_update_state() {

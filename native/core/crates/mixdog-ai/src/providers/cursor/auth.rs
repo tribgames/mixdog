@@ -8,7 +8,6 @@
 use crate::transport::deadlines::CURSOR_EXCHANGE;
 use std::time::Duration;
 use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
@@ -62,9 +61,7 @@ pub struct StoredTokens {
     pub reauth_required: bool,
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
+pub use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// The `exp` claim of a JWT access token in milliseconds, 0 when absent. The
 /// exchange response carries no expiry of its own.
@@ -118,36 +115,17 @@ impl StoredTokens {
 /// A failed exchange: only a credential verdict is permanent; throttles, 5xx
 /// and network failures leave the refresh token valid.
 pub fn exchange_error(status: u16, headers: &[(String, String)], detail: &str) -> ProviderError {
-    let code = match status {
-        400 => "invalid_argument",
-        401 => "unauthenticated",
-        403 => "permission_denied",
-        429 => "resource_exhausted",
-        500 => "internal",
-        502 | 503 => "unavailable",
-        504 => "deadline_exceeded",
-        _ => "",
-    };
-    let permanent = matches!(status, 400 | 401 | 403);
-    let mut message = format!("Cursor token exchange failed ({status})");
-    if !detail.is_empty() {
-        message.push_str(&format!(": {detail}"));
-    }
-    if permanent {
-        message.push_str(&format!(". {REAUTH_GUIDANCE}"));
-    }
-    let mut error = provider_error(
-        ConnectFailure { code: code.to_owned(), message, http_status: Some(status), retry_after: advice::from_headers(headers, SystemTime::now()) },
-        DeliveryState::Accepted,
-    );
-    error.reauth_required = permanent;
-    error
+    token_error("exchange", matches!(status, 400 | 401 | 403), status, headers, detail)
 }
 
 /// A failed OAuth refresh on `/oauth/token`: only HTTP 400 and 401 are
 /// permanent credential verdicts; 403, 429, 5xx, and network faults leave the
 /// stored refresh token valid.
 pub fn oauth_refresh_error(status: u16, headers: &[(String, String)], detail: &str) -> ProviderError {
+    token_error("refresh", matches!(status, 400 | 401), status, headers, detail)
+}
+
+fn token_error(action: &str, permanent: bool, status: u16, headers: &[(String, String)], detail: &str) -> ProviderError {
     let code = match status {
         400 => "invalid_argument",
         401 => "unauthenticated",
@@ -158,8 +136,7 @@ pub fn oauth_refresh_error(status: u16, headers: &[(String, String)], detail: &s
         504 => "deadline_exceeded",
         _ => "",
     };
-    let permanent = matches!(status, 400 | 401);
-    let mut message = format!("Cursor token refresh failed ({status})");
+    let mut message = format!("Cursor token {action} failed ({status})");
     if !detail.is_empty() {
         message.push_str(&format!(": {detail}"));
     }

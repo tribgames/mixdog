@@ -178,11 +178,11 @@ const OUT_OF_BOUNDS: &str = "Index was outside the bounds of the array.";
 /// `Excel-MatrixValue`: the element of a two-dimensional array at the 1-based row and column (counted from its lower
 /// bounds); a value that is not one is its own (1, 1) and has nothing elsewhere.
 pub(super) fn matrix_value(matrix: &Com, row: i32, column: i32) -> Com {
-    if let Com::Array(array) = matrix {
-        if array.rank() == 2 {
-            let (rows, columns) = (array.lower_bound(0).unwrap_or(0), array.lower_bound(1).unwrap_or(0));
-            return array.get(&[rows + row - 1, columns + column - 1]).cloned().unwrap_or(Com::Empty);
-        }
+    if let Com::Array(array) = matrix
+        && array.rank() == 2
+    {
+        let (rows, columns) = (array.lower_bound(0).unwrap_or(0), array.lower_bound(1).unwrap_or(0));
+        return array.get(&[rows + row - 1, columns + column - 1]).cloned().unwrap_or(Com::Empty);
     }
     if row == 1 && column == 1 { matrix.clone() } else { Com::Empty }
 }

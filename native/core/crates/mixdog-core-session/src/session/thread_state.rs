@@ -2,34 +2,6 @@
 
 use std::sync::Arc;
 
-/// Keeps a thread from being idle-evicted while a record read or patch is in flight.
-struct RecordHold {
-    handle: Arc<super::SessionHandle>,
-    opened_cold: bool,
-}
-
-impl RecordHold {
-    fn new(handle: Arc<super::SessionHandle>, opened_cold: bool) -> Self {
-        handle.cell.retention.pin();
-        Self { handle, opened_cold }
-    }
-
-    async fn finish(self, directory: &SessionDirectory) {
-        let handle = self.handle.clone();
-        let opened_cold = self.opened_cold;
-        drop(self);
-        if opened_cold {
-            directory.release_cold(&handle).await;
-        }
-    }
-}
-
-impl Drop for RecordHold {
-    fn drop(&mut self) {
-        self.handle.cell.retention.unpin();
-    }
-}
-
 use async_trait::async_trait;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
@@ -57,6 +29,33 @@ use mixdog_core_ports::ports::threads::Section;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_core_ports::ports::threads::port_error;
 
+/// Keeps a thread from being idle-evicted while a record read or patch is in flight.
+struct RecordHold {
+    handle: Arc<super::SessionHandle>,
+    opened_cold: bool,
+}
+
+impl RecordHold {
+    fn new(handle: Arc<super::SessionHandle>, opened_cold: bool) -> Self {
+        handle.cell.retention.pin();
+        Self { handle, opened_cold }
+    }
+
+    async fn finish(self, directory: &SessionDirectory) {
+        let handle = self.handle.clone();
+        let opened_cold = self.opened_cold;
+        drop(self);
+        if opened_cold {
+            directory.release_cold(&handle).await;
+        }
+    }
+}
+
+impl Drop for RecordHold {
+    fn drop(&mut self) {
+        self.handle.cell.retention.unpin();
+    }
+}
 impl SessionDirectory {
     /// Applies `update` to the header of `thread` on its actor, the header's only writer: the
     /// change is computed from the header as it stands there and is the next record, so a

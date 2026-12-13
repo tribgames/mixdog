@@ -879,7 +879,16 @@ async fn read_failure(response: crate::transport::link::HttpResponse) -> Result<
         match chunk {
             Ok(bytes) if body.len() < ERROR_BODY_LIMIT => body.extend_from_slice(&bytes),
             Ok(_) => {}
-            Err(fault) => return Err(ProviderError::transport(fault, DeliveryState::Accepted)),
+            Err(fault) => {
+                let mut err = stream.expired(Exposure::default()).unwrap_or_else(|| ProviderError::transport(fault, DeliveryState::Accepted));
+                if err.connection.is_none() {
+                    err.connection = stream.connection();
+                }
+                if err.h2_end.is_none() {
+                    err.h2_end = stream.h2_end().map(Box::new);
+                }
+                return Err(err);
+            }
         }
     }
     Ok(ErrorResponse { status: Some(status), headers, body })
@@ -1681,9 +1690,9 @@ impl ResponsesStream {
             Some(Source::Ws { checkout, .. }) => checkout.socket.as_ref().and_then(|socket| socket.ending()),
             _ => None,
         };
-        let connection = match &self.source {
-            Some(Source::Http(body)) => body.connection(),
-            _ => None,
+        let (connection, h2_end) = match &self.source {
+            Some(Source::Http(body)) => (body.connection(), body.h2_end().map(Box::new)),
+            _ => (None, None),
         };
         self.source = None;
         // What `ws` emitted first, as `socket-handlers.mjs` takes it: a close is `wsClosedError(code,
@@ -1699,6 +1708,7 @@ impl ResponsesStream {
             None => ProviderError::transport(fault, DeliveryState::Accepted),
         };
         err.connection = connection;
+        err.h2_end = h2_end;
         err.exposure = self.decoder.exposure();
         self.failed = Some(err);
     }
@@ -2242,6 +2252,49 @@ mod idle_tests {
             assert_eq!(encoded.known_tools, ["search_docs".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
             assert_eq!(encoded.tool_names, crate::providers::rejections::wire_tool_names(&encoded.wire.body));
         }
+    }
+
+    #[tokio::test]
+    async fn read_failure_preserves_connection_and_h2_end_on_mid_body_fault() {
+        use mixdog_core_api::domain::provider::{ConnectionInfo, H2EndDetail, H2FrameSender};
+
+        struct FaultErrorBody {
+            connection: ConnectionInfo,
+            h2_end: H2EndDetail,
+            fault: Option<TransportFault>,
+        }
+
+        #[async_trait]
+        impl BodyStream for FaultErrorBody {
+            async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+                self.fault.take().map(Err)
+            }
+            fn connection(&self) -> Option<ConnectionInfo> {
+                Some(self.connection)
+            }
+            fn h2_end(&self) -> Option<H2EndDetail> {
+                Some(self.h2_end.clone())
+            }
+        }
+
+        let connection = ConnectionInfo { id: 17, protocol: "h2" };
+        let detail = H2EndDetail {
+            sender: Some(H2FrameSender::Peer),
+            code: 11,
+            local_reason: None,
+            connection_id: Some(17),
+            open_streams: Some(2),
+            headers_received: Some(true),
+        };
+        let response = HttpResponse {
+            status: 503,
+            headers: Vec::new(),
+            body: Box::new(FaultErrorBody { connection, h2_end: detail.clone(), fault: Some(TransportFault::H2GoAway { code: 11 }) }),
+        };
+        let err = read_failure(response).await.expect_err("faulting error body returns transport error");
+        assert_eq!(err.transport, Some(TransportFault::H2GoAway { code: 11 }));
+        assert_eq!(err.connection, Some(connection));
+        assert_eq!(err.h2_end.as_deref(), Some(&detail));
     }
 }
 

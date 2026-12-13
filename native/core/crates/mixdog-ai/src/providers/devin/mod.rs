@@ -220,6 +220,12 @@ impl DevinAdapter {
         Ok(rows)
     }
 
+    /// The uid of the catalog row `model` names when that row is a chat model, not a router.
+    fn concrete_uid(&self, model: &str) -> Option<String> {
+        let catalog = self.catalog.load_full()?;
+        catalog.rows.get(model.trim()).filter(|row| !row.router).map(|row| row.uid.clone())
+    }
+
     /// The user JWT exchange of this provider's account for `session_token`.
     pub(crate) async fn user_session(&self, session_token: &str) -> Result<UserSession, ProviderError> {
         session::exchange_user_jwt(self.http.as_ref(), &self.base_url, &self.token.account(), session_token).await
@@ -321,26 +327,17 @@ impl ProviderAdapter for DevinAdapter {
     }
 
     fn computer_coordinate_space(&self, model: &str) -> mixdog_core_api::domain::computer::CoordinateSpace {
-        let space = mixdog_core_api::domain::computer::CoordinateSpace::for_model(model);
-        if space != mixdog_core_api::domain::computer::CoordinateSpace::FramePixels {
+        use mixdog_core_api::domain::computer::CoordinateSpace;
+        let space = CoordinateSpace::for_model(model);
+        if space != CoordinateSpace::FramePixels {
             return space;
         }
-        let trimmed = model.trim();
-        if let Some(catalog) = self.catalog.load_full()
-            && let Some(row) = catalog.rows.get(trimmed)
-            && !row.router
-        {
-            return mixdog_core_api::domain::computer::CoordinateSpace::for_model(&row.uid);
-        }
-        mixdog_core_api::domain::computer::CoordinateSpace::FramePixels
+        self.concrete_uid(model).map_or(CoordinateSpace::FramePixels, |uid| CoordinateSpace::for_model(&uid))
     }
 
     fn served_model_may_change_coordinate_space(&self, model: &str) -> bool {
-        if mixdog_core_api::domain::computer::CoordinateSpace::for_model(model) != mixdog_core_api::domain::computer::CoordinateSpace::FramePixels {
-            return false;
-        }
-        let trimmed = model.trim();
-        !self.catalog.load_full().is_some_and(|catalog| catalog.rows.get(trimmed).is_some_and(|row| !row.router))
+        use mixdog_core_api::domain::computer::CoordinateSpace;
+        CoordinateSpace::for_model(model) == CoordinateSpace::FramePixels && self.concrete_uid(model).is_none()
     }
 
     fn codec(&self) -> &dyn WireCodec {

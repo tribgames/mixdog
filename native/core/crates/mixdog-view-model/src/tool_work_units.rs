@@ -538,6 +538,9 @@ fn memory_read_unit(a: &Value) -> WorkUnit {
     counted_unit("Memory", a, &["query", "queries", "text", "input", "id"], "memory item", "memory items")
 }
 
+/// The fields a memory write or listing is counted from.
+const MEMORY_ITEM_KEYS: [&str; 6] = ["entries", "items", "memories", "query", "text", "value"];
+
 fn memory_write_unit(a: &Value) -> WorkUnit {
     unit_descriptor(
         "Memory",
@@ -545,7 +548,7 @@ fn memory_write_unit(a: &Value) -> WorkUnit {
             active: "Writing",
             done: "Wrote",
             noun: "memory item",
-            count: counted(a, &["entries", "items", "memories", "query", "text", "value"]),
+            count: counted(a, &MEMORY_ITEM_KEYS),
             effect: true,
             ..UnitOverrides::default()
         },
@@ -577,7 +580,7 @@ fn memory_tool_unit(a: &Value) -> WorkUnit {
             active: if listing { "Listing" } else { "Checking" },
             done: if listing { "Listed" } else { "Checked" },
             noun: "memory item",
-            count: counted(a, &["entries", "items", "memories", "query", "text", "value"]),
+            count: counted(a, &MEMORY_ITEM_KEYS),
             ..UnitOverrides::default()
         },
     )
@@ -646,10 +649,6 @@ fn code_graph_unit(a: &Value) -> WorkUnit {
             ..UnitOverrides::default()
         },
     )
-}
-
-fn browser_unit() -> WorkUnit {
-    unit("Browser", "Browsing", "Browsed", "action", false)
 }
 
 fn git_stage_unit(a: &Value) -> WorkUnit {
@@ -774,7 +773,7 @@ fn tool_unit(normalized: &str, a: &Value) -> Option<WorkUnit> {
             },
         ),
         "explore" => unit_descriptor("Explore", &UnitOverrides { count: counted(a, &["query"]), ..UnitOverrides::default() }),
-        "browser" | "browser_devtools" => browser_unit(),
+        "browser" | "browser_devtools" => unit("Browser", "Browsing", "Browsed", "action", false),
         "computer" => unit("Computer", "Operating", "Operated", "action", false),
         "terminal" => terminal_unit(a),
         "office" => office_unit(a),

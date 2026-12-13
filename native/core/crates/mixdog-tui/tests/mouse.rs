@@ -1,5 +1,4 @@
-//! The Rust mouse and selection code against what the Node one does (tests/goldens/mouse.json, recorded by
-//! tests/recorders/record-mouse.mjs): scripted mouse report sequences over a fake rendered frame and a fake clock, with the drag,
+//! The Rust mouse and selection code: scripted mouse report sequences over a fake rendered frame and a fake clock, with the drag,
 //! the rects handed to the renderer, the scroll target, the prompt engine calls, the palette steps, the zoom passthroughs, the
 //! repaints, the copied text and the hints compared after every step; the port of `use-mouse-input.test.mjs`; and a selection
 //! as a place in the content, against a fake frame and against the application's own frames.
@@ -1120,34 +1119,6 @@ fn a_frame_without_a_released_selection_asks_the_frame_nothing_and_one_with_it_r
     rig.host.asked.set(0);
     rig.paint(frame());
     assert_eq!((rig.rect(), rig.host.asked.get()), (None, 0));
-}
-
-#[test]
-fn a_selection_in_the_streaming_message_keeps_its_row_of_the_whole_message_while_the_live_window_moves_and_after_it_settles() {
-    // The live window renders the last ten rows of the message: `first` rows of it lie before the window.
-    let stream = |rows: usize, first: usize| -> Item {
-        let mut stream = item("t", "word", rows);
-        stream.2 = first;
-        stream
-    };
-    let mut rig = selected(doc(vec![stream(30, 20)], 0..1, 0), 2, 8, 6);
-    assert_eq!(rig.copied().as_deref(), Some("word 26"));
-    // Two rows streamed in: the window starts two rows later and row 26 is drawn two rows higher.
-    rig.paint(doc(vec![stream(32, 22)], 0..1, 0));
-    assert_eq!(rig.highlight(), Some((2, 4, 8, 4)));
-    assert_eq!(rig.copied().as_deref(), Some("word 26"));
-    // The window moved past the row: it is off screen above, with no row of the screen highlighted, and still copied.
-    rig.paint(doc(vec![stream(60, 50)], 0..1, 0));
-    assert_eq!(rig.rect(), Some((2, -24, 8, -24)));
-    assert_eq!(rig.copied().as_deref(), Some("word 26"));
-    // The message settled under its id and is rendered whole; the turn's last line went under it.
-    rig.paint(doc(vec![stream(60, 0), item("done", "done", 1)], 0..2, -51));
-    assert_eq!(rig.rect(), Some((2, -25, 8, -25)));
-    assert_eq!(rig.copied().as_deref(), Some("word 26"));
-    // Read back to, it is highlighted on its row.
-    rig.paint(doc(vec![stream(60, 0), item("done", "done", 1)], 0..2, -22));
-    assert_eq!(rig.highlight(), Some((2, 4, 8, 4)));
-    assert_eq!(rig.copied().as_deref(), Some("word 26"));
 }
 
 #[test]

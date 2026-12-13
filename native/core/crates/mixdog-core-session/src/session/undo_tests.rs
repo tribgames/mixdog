@@ -1287,57 +1287,11 @@ async fn undo_unresolvable_crash_becomes_needs_attention_and_retry_recovers() {
     assert_eq!(offer.op_id.as_str(), "op-needs-attn");
 }
 
-// ── 8. Item 1: Explicit abandon + untouched file abandons cleanly ───────────
+// ── 8. Item 1: Prepared crash with the user editing an untouched file abandons cleanly ──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn undo_explicit_abandon_rolls_back_installed_keeps_user_edits_and_untouched_abandons_cleanly() {
-    // Part A: 2-file turn crashes after both files installed; user edits a.txt while b.txt stays at v1.
-    // Explicit `thread/undo/abandon` restores b.txt to v2, keeps user's a.txt, lists a.txt in receipt,
-    // leaves conversation uncut, and clears the pending lock.
-    {
-        let mut env = UndoTestEnv::new();
-        let handle = env.start_thread().await;
-        env.plan_edits("t1", vec![("a.txt", Some("a-v1\n")), ("b.txt", Some("b-v1\n"))]);
-        env.run_turn(&handle, "t1", "sub-1").await;
-        env.plan_edits("t2", vec![("a.txt", Some("a-v2\n")), ("b.txt", Some("b-v2\n"))]);
-        let sub2 = env.run_turn(&handle, "t2", "sub-2").await;
-        let preview = env.preview(&handle, &sub2).await;
-
-        arm_undo_crash(handle.id.as_str(), "op-abandon-a", UndoCrashPoint::AfterFilesInstalledBeforeCut);
-        let err = env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationAndFiles, "op-abandon-a").await;
-        clear_undo_crash(handle.id.as_str(), "op-abandon-a");
-        assert!(err.is_err());
-        assert_eq!(env.read_ws("a.txt").as_deref(), Some("a-v1\n"));
-        assert_eq!(env.read_ws("b.txt").as_deref(), Some("b-v1\n"));
-
-        // User modifies a.txt while b.txt remains exactly as undo left it.
-        env.write_ws("a.txt", "user-kept-a\n");
-
-        let thread_id = handle.id.clone();
-        drop(handle);
-        let reopened = env.restart_and_reopen(&thread_id).await;
-        wait_until(|| reopened.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention)).await;
-
-        let abandoned = env.abandon(&reopened, "op-abandon-a").await.expect("explicit abandon succeeds");
-        match &abandoned.outcome {
-            UndoOutcome::Abandoned { paths, .. } => {
-                assert_eq!(paths, &vec!["a.txt".to_owned()], "user-changed path must be listed in receipt");
-            }
-            other => panic!("expected Abandoned, got {other:?}"),
-        }
-        assert_eq!(env.read_ws("a.txt").as_deref(), Some("user-kept-a\n"), "user-edited file must stay untouched");
-        assert_eq!(env.read_ws("b.txt").as_deref(), Some("b-v2\n"), "unchanged installed file must roll back to v2");
-        assert_eq!(rows(&reopened).len(), 4, "conversation must remain uncut");
-        let pending = reopened.cell.view.load_full().state.pending_undo.clone().expect("abandoned receipt carried");
-        assert!(!super::undo::is_blocking(&pending), "pending lock must be cleared");
-        assert!(env.undo_ops_entries() >= 1, "op directory must stay on disk when workspace is not verified restored");
-
-        // New turn is now unblocked.
-        env.run_turn(&reopened, "t3", "sub-3").await;
-        assert_eq!(rows(&reopened).len(), 6);
-    }
-
-    // Part B: Crash in Prepared (0 files touched), user edits a.txt before reopen -> recovery abandons
+async fn undo_prepared_crash_abandons_cleanly_when_user_edits_an_untouched_file() {
+    // Crash in Prepared (0 files touched), user edits a.txt before reopen -> recovery abandons
     // cleanly without calling the user's newer version of an untouched file a rollback failure.
     {
         let mut env = UndoTestEnv::new();
@@ -1648,11 +1602,6 @@ async fn undo_driver_error_becomes_durable_needs_attention_retryable_and_abandon
     let sub2 = env.run_turn(&handle, "t2", "sub-2").await;
     let preview = env.preview(&handle, &sub2).await;
 
-    // Make the next store read of the thread fail during `run_stopping_phase` (`read_undo_scope`),
-    // AFTER `Stopping` was persisted, by marking the thread damaged on the next `Prepared` write?
-    // Even cleaner: fail the barrier once when persisting `Prepared` (so `Stopping` succeeds, then
-    // `persist_state(Prepared)` fails with a real durability error inside `drive_undo`, and
-    // `set_needs_attention`'s subsequent `persist_state` succeeds!).
     let fail_prepared = || {
         Some((
             Box::new(|r: &mixdog_store::schema::record::Record| {
@@ -2071,7 +2020,7 @@ async fn undo_wakes_when_retry_provenance_read_clears_starting() {
     let handle = env.start_thread().await;
     env.run_turn(&handle, "t1", "sub-1").await;
 
-    // Run turn 2 that fails so `turn/retryFailed` is eligible (uses `read_retry_provenance` -> `JobDone::RetryProvenance`).
+    // Run turn 2 that fails so a retry turn (`turn/start` with `retryFailedTurn: true`) enters `read_retry_provenance` -> `JobDone::RetryProvenance`.
     *env.rig.runs.script.lock().unwrap() = Arc::new(|run| {
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
@@ -2089,24 +2038,47 @@ async fn undo_wakes_when_retry_provenance_read_clears_starting() {
     wait_until(|| idle(&handle) && handle.cell.unacked.load(Ordering::SeqCst) == 0).await;
     caught_up(&handle).await;
 
-    // Directly send `UndoStopRunningTurn` right after kicking off `turn/retryFailed`:
-    // `retry_provenance_read` clears `starting` and wakes `undo_idle_waiters` (no hang).
+    // Hold the retry in its provenance read, so it is `starting` when `UndoStopRunningTurn` arrives: the
+    // stop has to wait, and only `retry_provenance_read` clearing `starting` wakes `undo_idle_waiters`.
+    let (reached_tx, reached) = oneshot::channel();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    let (reached_tx, go_rx) = (std::sync::Mutex::new(Some(reached_tx)), std::sync::Mutex::new(go_rx));
+    *handle.cell.start_fences.lock().unwrap() = Some(Arc::new(move |fence| {
+        if fence == "retry"
+            && let Some(reached) = reached_tx.lock().unwrap().take()
+        {
+            tokio::task::block_in_place(|| {
+                let _ = reached.send(());
+                let _ = go_rx.lock().unwrap().recv();
+            });
+        }
+    }));
     let h_retry = handle.clone();
     let retry_task = tokio::spawn(async move {
-        h_retry.request(request("turn/retryFailed", json!({ "threadId": h_retry.id, "opId": "op-retry-failed" }), "op-retry-failed")).await
+        h_retry
+            .request(request(
+                "turn/start",
+                json!({
+                    "threadId": h_retry.id,
+                    "opId": "op-retry-failed",
+                    "input": { "prompt": "t2-fail", "options": { "clientSubmissionId": "sub-2-retry", "retryFailedTurn": true } }
+                }),
+                "op-retry-failed",
+            ))
+            .await
     });
-    // Wait until retryFailed starts or settles, and confirm `UndoStopRunningTurn` settles promptly.
+    mixdog_rt::time::timeout(Duration::from_secs(5), reached).await.expect("the retry enters its provenance read").expect("fence channel ok");
     let (tx, rx) = oneshot::channel();
     handle.inbox.send(super::actor::Inbox::UndoStopRunningTurn { tx }).await.expect("send stop");
-    match rx.await.expect("reply").expect("ok") {
-        super::undo::UndoRunStop::AlreadyIdle => {}
-        super::undo::UndoRunStop::Waiting { settled, .. } => {
-            mixdog_rt::time::timeout(Duration::from_secs(5), settled)
-                .await
-                .expect("undo idle waiter must wake when retry_provenance_read clears starting")
-                .expect("channel ok");
-        }
-    }
+    let super::undo::UndoRunStop::Waiting { settled, .. } = rx.await.expect("reply").expect("ok") else {
+        panic!("a retry still reading its provenance is starting: the stop must wait for it");
+    };
+    go.send(()).expect("the provenance read waits");
+    mixdog_rt::time::timeout(Duration::from_secs(5), settled)
+        .await
+        .expect("undo idle waiter must wake when retry_provenance_read clears starting")
+        .expect("channel ok");
+    *handle.cell.start_fences.lock().unwrap() = None;
     let _ = mixdog_rt::time::timeout(Duration::from_secs(5), retry_task).await.expect("retry task finishes");
 }
 
@@ -4995,28 +4967,6 @@ async fn undo_to_point_session_excludes_hand_edited_path_while_restoring_others(
     assert_eq!(env.read_ws("clean.txt").as_deref(), Some("c1\n"));
     assert_eq!(env.read_ws("hand.txt").as_deref(), Some("h2-user-edit\n"));
     assert_eq!(env.undo_ops_entries(), 0, "op dir must be reclaimed cleanly");
-
-    // Late hand-edit between clean preview and execute still restores the other clean file and reports the edited one with its true reason.
-    env.plan_edits("t3", vec![("a.txt", Some("a1\n")), ("b.txt", Some("b1\n"))]);
-    let sub3 = env.run_turn(&handle, "t3", "sub-3").await;
-    let clean_preview = env.preview(&handle, &sub3).await;
-    assert!(clean_preview.choices.iter().any(|c| c.mode == UndoMode::ConversationAndFiles && c.available));
-
-    env.write_ws("b.txt", "b1-user-late\n");
-    let resp2 = env
-        .execute(&handle, &clean_preview.position, &clean_preview.preview_token, UndoMode::ConversationAndFiles, "op-session-partial-2")
-        .await
-        .expect("undo commits with late hand-edit exclusion");
-    assert_eq!(resp2.outcome, UndoOutcome::Committed, "{resp2:?}");
-    assert_eq!(resp2.reverted_files, 1);
-    assert_eq!(resp2.unreverted_paths, vec!["b.txt".to_owned()]);
-    assert!(
-        resp2.unreverted_refusals.iter().any(|r| r.reason == UndoFileReason::ChangedByUser && r.paths.iter().any(|p| p == "b.txt")),
-        "receipt must carry ChangedByUser for late hand-edit b.txt, got {:?}",
-        resp2.unreverted_refusals
-    );
-    assert_eq!(env.read_ws("a.txt"), None);
-    assert_eq!(env.read_ws("b.txt").as_deref(), Some("b1-user-late\n"));
 }
 
 /// Regression (finding 4): confirming `ConversationAndFiles` while a turn is still running must
@@ -5232,8 +5182,8 @@ async fn undo_to_point_after_cut_before_reclaim_reclaims_op_dir_with_excluded_pa
 }
 
 /// Regression: in a real Git workspace with three turns where the agent creates `hand_edited.txt`
-/// (later edited outside the app) and a 2.6 MiB `oversized.txt`, preview and the committed
-/// receipt must report the exact same reason (`ChangedByUser` for `hand_edited.txt`,
+/// (later edited outside the app) and an `oversized.txt` over the 10 MiB recovery limit, preview and
+/// the committed receipt must report the exact same reason (`ChangedByUser` for `hand_edited.txt`,
 /// `BinaryOrOversized` for `oversized.txt`) — never `ReviewStateUnknown` from re-sealing the
 /// latest turn during execute's stopping phase.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

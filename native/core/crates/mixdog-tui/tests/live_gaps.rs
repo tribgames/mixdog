@@ -154,6 +154,11 @@ fn without_a_running_turn_there_is_no_spinner_row_and_no_wake() {
     let mut h = harness(session_state(json!({})), vec![]);
     let rows = h.screen();
     assert!(!rows.iter().any(|row| row.contains("esc to interrupt")));
+    // The animation tick that wakes a running turn's frame is not scheduled: past it, no frame is asked for.
+    h.app.take_frame_request();
+    h.clock.set(1_000 + 130);
+    h.app.on_timers();
+    assert!(!h.app.take_frame_request(), "an idle screen asks for no animation frame");
 }
 
 #[test]
@@ -192,7 +197,7 @@ fn escaping_an_oauth_code_prompt_cancels_the_flow_in_the_core() {
 }
 
 #[test]
-fn a_ctrl_wheel_turns_mouse_tracking_off_and_it_comes_back_after_the_delay() {
+fn a_ctrl_wheel_turns_mouse_tracking_off_and_ignores_a_stale_clock_sample() {
     let written = Arc::new(Mutex::new(Vec::<u8>::new()));
     let sink_written = Arc::clone(&written);
     let sink: Sink = Arc::new(move |bytes| {
@@ -200,17 +205,20 @@ fn a_ctrl_wheel_turns_mouse_tracking_off_and_it_comes_back_after_the_delay() {
         Ok(())
     });
     let mut h = harness(session_state(json!({})), vec![]);
+    h.clock.advance(2_000);
+    while h.app.run_background() {}
     h.app.set_terminal(TerminalRestorer::with_sink(TerminalModes::new(ModeEnv::from_vars(|_| None)), sink));
     MouseHost::passthrough_ctrl_wheel_zoom(&mut h.app);
     let first = String::from_utf8(written.lock().unwrap().clone()).expect("text");
     assert_eq!(first, "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1007l", "tracking and alternate scroll go off");
-    assert!(h.app.next_deadline().is_some(), "the restore is scheduled");
+    let delay = u64::try_from(MOUSE_RESTORE_DELAY.as_millis()).expect("delay");
+    let before = h.app.next_deadline().expect("the restore is scheduled");
+    assert!(before > h.clock.now() && before <= h.clock.now() + delay, "deadline is within the restore delay: {before}");
+    h.clock.advance(delay + 1_000);
     h.app.on_timers();
-    assert_eq!(written.lock().unwrap().len(), first.len(), "nothing is written before the delay");
-    std::thread::sleep(MOUSE_RESTORE_DELAY + Duration::from_millis(100));
-    h.app.on_timers();
-    let all = String::from_utf8(written.lock().unwrap().clone()).expect("text");
-    assert_eq!(&all[first.len()..], "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l", "tracking comes back, alternate scroll stays off");
+    assert_eq!(written.lock().unwrap().len(), first.len(), "a stale clock jump does not fire the restore early");
+    let after = h.app.next_deadline().expect("the restore is still scheduled");
+    assert!(after > h.clock.now(), "remaining wait stays positive after the clock jumps: {after} vs {}", h.clock.now());
 }
 
 #[test]

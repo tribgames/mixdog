@@ -81,6 +81,24 @@ impl Drop for FlightGuard<'_> {
     }
 }
 
+/// What the call making the snapshot ended with; `None` when `cancel` fires first.
+async fn flight_outcome(mut rx: tokio::sync::watch::Receiver<Option<FlightOutcome>>, cancel: &CancellationToken) -> Option<FlightOutcome> {
+    loop {
+        if let Some(outcome) = rx.borrow().clone() {
+            return Some(outcome);
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return None,
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return Some(FlightOutcome::Retry);
+                }
+            }
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -227,27 +245,13 @@ impl Snapshots {
                         cache.remove(&key);
                     }
                 }
-                Action::Wait(mut rx) => {
+                Action::Wait(rx) => {
                     #[cfg(test)]
                     {
                         self.waiters.fetch_add(1, Ordering::SeqCst);
                         self.wait_entered.notify_waiters();
                     }
-                    let outcome = loop {
-                        if let Some(outcome) = rx.borrow().clone() {
-                            break outcome;
-                        }
-                        tokio::select! {
-                            biased;
-                            () = request.cancel.cancelled() => return None,
-                            changed = rx.changed() => {
-                                if changed.is_err() {
-                                    break FlightOutcome::Retry;
-                                }
-                            }
-                        }
-                    };
-                    match outcome {
+                    match flight_outcome(rx, request.cancel).await? {
                         FlightOutcome::Ready(result) => return result,
                         FlightOutcome::Retry => continue,
                     }

@@ -3,13 +3,10 @@
 //! credential. The secret is read from the environment only, never from an argument, so it does not appear in a process listing.
 
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ice::turn::{TURN_CREDENTIAL_TTL_SECONDS, issue_turn_credential};
 
-pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
-}
+pub use mixdog_rt::time::now_ms;
 
 /// The output line for `user_id` at `now_ms`.
 pub fn credential_line(secret: &str, user_id: &str, now_ms: i64) -> String {

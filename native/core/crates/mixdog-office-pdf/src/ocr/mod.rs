@@ -19,7 +19,7 @@ use mixdog_pdf::Guard;
 use mixdog_pdf::codec_glue::CodecFilters;
 use mixdog_pdf::embed::{DocumentFont, FontEnv, FontRequest, StandardFontName, embed_document_font};
 use mixdog_pdf::write::{LoadOptions, PdfDocument, SaveOptions};
-use mixdog_rt::{CancellationToken, InLane, LaneToken, LaneTokens};
+use mixdog_rt::{CancellationToken, LaneTokens};
 use serde_json::{Map, Value, json};
 
 use crate::analysis::{js_max, js_min};
@@ -39,16 +39,7 @@ const DEFAULT_MAX_WIDTH: f64 = 2400.0;
 const READ_WIDTH: f64 = 2000.0;
 const CANCELLED: &str = "PDF OCR was cancelled";
 
-/// Puts `job` on `lane` and waits for it; a lane that cannot take it is the error.
-pub(crate) async fn lane_job<L, R, F>(lane: L, cancel: &CancellationToken, job: F) -> Result<R, String>
-where
-    L: LaneToken,
-    R: Send + 'static,
-    F: FnOnce(&InLane<L>) -> R + Send + 'static,
-{
-    let handle = lane.submit_wait(cancel, job).await.map_err(|error| error.to_string())?;
-    handle.await.map_err(|error| error.to_string())
-}
+pub(crate) use mixdog_office_base::lanes::lane_job;
 
 /// What a call reads from the host.
 #[derive(Clone)]

@@ -19,6 +19,7 @@ use crate::memory::error::{MemoryError, Result};
 use crate::memory::pg::db::Db;
 use crate::memory::project::resolve_project_scope;
 use crate::memory::reply::ToolReply;
+use crate::memory::service::maintenance::truthy;
 
 /// Everything a call needs besides its arguments.
 pub struct CoreContext<'a> {
@@ -50,8 +51,7 @@ impl Op {
     }
 }
 
-/// Unambiguous synonyms of the four verbs; a caller naming the same intent
-/// differently used to get a hard rejection.
+/// Unambiguous synonyms of the four verbs.
 fn parse_op(value: Option<&Value>) -> Option<Op> {
     let raw = js_trim(&value.filter(|v| !v.is_null()).map(value_to_string).unwrap_or_default()).to_lowercase();
     Some(match raw.as_str() {
@@ -307,37 +307,26 @@ async fn run_delete(
     let pool_label = pool.label();
     let state = directory.get(&index::scope_key(project, agent));
     let mut lines = vec![format!("core deleted ({pool_label} id={}): {}", value_to_string(id), removed.element)];
-    if let Some(state) = state {
-        if state.record_ids.is_empty() {
-            lines.push(format!("{pool_label} index_revision={}: empty", state.revision));
-        } else {
-            lines.push(format!("{pool_label} index_revision={}:", state.revision));
-            let preview_ids: Vec<i64> = state.record_ids.iter().copied().take(DELETE_REMAINING_PREVIEW_CAP).collect();
-            let rows = ctx.db.query("SELECT id, element, summary FROM core_entries WHERE id = ANY($1::bigint[])", &[&preview_ids]).await?;
-            let by_id: std::collections::HashMap<i64, (String, String)> =
-                rows.into_iter().map(|r| (r.get::<_, i64>(0), (r.get::<_, String>(1), r.get::<_, String>(2)))).collect();
-            for (pos, rec_id) in preview_ids.iter().enumerate() {
-                if let Some((el, sum)) = by_id.get(rec_id) {
-                    lines.push(format!("id={} {}", pos + 1, list::format_entry_body(el, sum)));
-                }
-            }
-            let extra = state.record_ids.len().saturating_sub(preview_ids.len());
-            if extra > 0 {
-                lines.push(format!("… (+{extra} more; call op=list)"));
-            }
+    let Some(state) = state else { return Ok(ToolReply::ok(lines.join("\n"))) };
+    if state.record_ids.is_empty() {
+        lines.push(format!("{pool_label} index_revision={}: empty", state.revision));
+        return Ok(ToolReply::ok(lines.join("\n")));
+    }
+    lines.push(format!("{pool_label} index_revision={}:", state.revision));
+    let preview_ids: Vec<i64> = state.record_ids.iter().copied().take(DELETE_REMAINING_PREVIEW_CAP).collect();
+    let rows = ctx.db.query("SELECT id, element, summary FROM core_entries WHERE id = ANY($1::bigint[])", &[&preview_ids]).await?;
+    let by_id: std::collections::HashMap<i64, (String, String)> =
+        rows.into_iter().map(|r| (r.get::<_, i64>(0), (r.get::<_, String>(1), r.get::<_, String>(2)))).collect();
+    for (pos, rec_id) in preview_ids.iter().enumerate() {
+        if let Some((el, sum)) = by_id.get(rec_id) {
+            lines.push(format!("id={} {}", pos + 1, list::format_entry_body(el, sum)));
         }
     }
-    Ok(ToolReply::ok(lines.join("\n")))
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
-        _ => true,
+    let extra = state.record_ids.len().saturating_sub(preview_ids.len());
+    if extra > 0 {
+        lines.push(format!("… (+{extra} more; call op=list)"));
     }
+    Ok(ToolReply::ok(lines.join("\n")))
 }
 
 async fn run_list(ctx: &CoreContext<'_>, args: &Value, project: Option<&str>, agent: Option<&str>, caller: &MemoryCaller) -> Result<ToolReply> {

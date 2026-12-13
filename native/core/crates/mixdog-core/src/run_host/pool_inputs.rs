@@ -2,7 +2,6 @@
 //! maps and the threads' headers, and [`PoolLive`] over the directory, the run progress cells, the
 //! usage ledger's group tokens and the stall thresholds.
 
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
 type EnvironmentLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 use std::collections::HashMap;

@@ -279,8 +279,7 @@ pub(crate) struct Ahead(Arc<SharedServer>);
 impl Ahead {
     /// The server still takes sessions.
     pub(crate) fn serves(&self) -> bool {
-        let state = lock(&self.0.state);
-        !state.retired && !state.leaked && !self.0.connection.exited().is_cancelled()
+        self.0.takes_sessions(&lock(&self.0.state))
     }
 }
 
@@ -309,6 +308,11 @@ impl SharedServer {
         &self.preset
     }
 
+    /// Whether the server takes more sessions: it is not closing or exited, and holds no session it could not release.
+    fn takes_sessions(&self, state: &State) -> bool {
+        !state.retired && !state.leaked && !self.connection.exited().is_cancelled()
+    }
+
     /// Collects live and reopening session ids on this shared server into `out`.
     /// Returns `true` when an open (`opening > 0`) is in flight whose assigned session id may not yet be known.
     pub(crate) fn live_session_ids(&self, out: &mut HashSet<String>) -> bool {
@@ -334,7 +338,7 @@ impl SharedServer {
         let temp = Temp { folder: agents.server_temp().await?, files: files.clone() };
         let (connection, incoming) = Connection::start_in(agents.parts.processes.clone(), launch(preset, program, cwd), Some(temp)).await?;
         if stop.is_cancelled() {
-            connection.close_gracefully(grace(0)).await;
+            connection.close_gracefully(agents.server_grace(0)).await;
             return Ok(None);
         }
         // A server whose `initialize` fails is ended, and its temporary folder goes with its exit; a graceful stop closes
@@ -342,7 +346,7 @@ impl SharedServer {
         let capabilities = tokio::select! {
             biased;
             () = stop.cancelled() => {
-                connection.close_gracefully(grace(0)).await;
+                connection.close_gracefully(agents.server_grace(0)).await;
                 return Ok(None);
             }
             capabilities = initialize_with(&connection, preset.quirks.fs_read_text_file) => match capabilities {
@@ -371,7 +375,7 @@ impl SharedServer {
     /// holds a session it could not release.
     pub(crate) fn lease(self: &Arc<Self>) -> Option<Lease> {
         let mut state = lock(&self.state);
-        if state.retired || state.leaked || self.connection.exited().is_cancelled() {
+        if !self.takes_sessions(&state) {
             return None;
         }
         state.opening += 1;
@@ -381,7 +385,7 @@ impl SharedServer {
     /// Keeps the server running while it serves no session; `None` once it takes no more ([`Self::lease`]).
     pub(crate) fn ahead(self: &Arc<Self>) -> Option<Ahead> {
         let mut state = lock(&self.state);
-        if state.retired || state.leaked || self.connection.exited().is_cancelled() {
+        if !self.takes_sessions(&state) {
             return None;
         }
         state.ahead += 1;
@@ -1062,13 +1066,7 @@ impl Agents {
             threads.into_iter().filter_map(|thread| sessions.remove(&thread)).collect()
         };
         for session in victims {
-            let own = session.own_connection();
-            session.end();
-            if let Some(connection) = own {
-                self.track_stop_for(Some(preset_id.to_owned()), "acp.session.kill", async move {
-                    connection.exited().cancelled().await;
-                });
-            }
+            self.end_session(&session);
         }
         stopped
     }
@@ -1113,13 +1111,7 @@ impl Agents {
             sessions.drain().collect()
         };
         for (_, session) in sessions {
-            let own = session.own_connection();
-            session.end();
-            if let Some(connection) = own {
-                self.track_stop_for(Some(session.preset.id.clone()), "acp.session.kill", async move {
-                    connection.exited().cancelled().await;
-                });
-            }
+            self.end_session(&session);
         }
         drop(self.close_own_servers(true));
         self.close_shared();
@@ -1154,6 +1146,17 @@ impl Agents {
             for done in pending {
                 done.cancelled().await;
             }
+        }
+    }
+
+    /// Ends `session`, tracking the exit of the process it runs on alone as a stop of its preset.
+    fn end_session(&self, session: &AgentSession) {
+        let own = session.own_connection();
+        session.end();
+        if let Some(connection) = own {
+            self.track_stop_for(Some(session.preset.id.clone()), "acp.session.kill", async move {
+                connection.exited().cancelled().await;
+            });
         }
     }
 

@@ -435,22 +435,19 @@ fn log_route_fallback(session: Option<&str>, step: &str, provider: Option<&str>,
     );
 }
 
+fn rejected(response: &SummaryResponse, why: &str) -> String {
+    let stop = response.stop.as_ref().map_or_else(|| "unreported".to_owned(), stop_text);
+    let output_tokens = response.usage.as_ref().map_or(0, |u| u.output_tokens);
+    format!("compact summary rejected: {why} (stop={stop}, output_tokens={output_tokens}); the conversation and the previous summary are kept")
+}
+
 fn accept_isolated_summary(
     response: &SummaryResponse,
     previous: Option<&str>,
     source: &[AgentMessage],
     active_request: Option<&str>,
 ) -> Result<EnforcedSummary, (RejectionKind, SummaryFailure)> {
-    let stop = response.stop.as_ref().map_or_else(|| "unreported".to_owned(), stop_text);
-    let output_tokens = response.usage.as_ref().map_or(0, |u| u.output_tokens);
-    let reject = |kind: RejectionKind, why: &str| {
-        (
-            kind,
-            SummaryFailure::NextRoute(format!(
-                "compact summary rejected: {why} (stop={stop}, output_tokens={output_tokens}); the conversation and the previous summary are kept"
-            )),
-        )
-    };
+    let reject = |kind: RejectionKind, why: &str| (kind, SummaryFailure::NextRoute(rejected(response, why)));
     if response.tool_call {
         return Err(reject(RejectionKind::ToolCall, "the model answered with a tool call"));
     }
@@ -469,33 +466,17 @@ fn accept_isolated_summary(
     Ok(enforce_compact_summary_update(&raw, previous, source, &tail))
 }
 
+/// A fork answer that is a tool call, or empty after a usable stop, has already fallen back to the isolated request.
 fn accept_fork_summary(
     response: &SummaryResponse,
     source: &[AgentMessage],
     active_request: Option<&str>,
 ) -> Result<EnforcedSummary, (RejectionKind, SummaryFailure)> {
-    let stop = response.stop.as_ref().map_or_else(|| "unreported".to_owned(), stop_text);
-    let output_tokens = response.usage.as_ref().map_or(0, |u| u.output_tokens);
-    let reject = |kind: RejectionKind, why: &str| {
-        (
-            kind,
-            SummaryFailure::Failed(format!(
-                "compact summary rejected: {why} (stop={stop}, output_tokens={output_tokens}); the conversation and the previous summary are kept"
-            )),
-        )
-    };
-    if response.tool_call {
-        return Err(reject(RejectionKind::ToolCall, "the model answered with a tool call"));
-    }
     if !usable_fork_stop(response.stop.as_ref()) {
-        return Err(reject(RejectionKind::UnnaturalStop, "the answer did not end naturally"));
-    }
-    let raw = extract_response_text(&response.text);
-    if raw.is_empty() {
-        return Err((RejectionKind::EmptyOutput, SummaryFailure::Failed("generateFreshHandoffSummary: summary provider returned empty output".into())));
+        return Err((RejectionKind::UnnaturalStop, SummaryFailure::Failed(rejected(response, "the answer did not end naturally"))));
     }
     let tail: Vec<AgentMessage> = active_request.into_iter().map(AgentMessage::user).collect();
-    Ok(enforce_compact_summary_schema(&raw, source, &tail))
+    Ok(enforce_compact_summary_schema(&extract_response_text(&response.text), source, &tail))
 }
 
 fn add_usage(total: Option<Usage>, add: Option<&Usage>) -> Option<Usage> {
@@ -917,29 +898,16 @@ async fn summarize_on_shared_prefix_inner(
         }
     };
     log_spend(spent, &response, (route.step.name(), &route.provider_name, &route.model, true), route.fast, None, request.cache_strategy.clone(), started);
+    let fall_back = |kind: RejectionKind, reason: &'static str| -> Result<Forked, SummaryFailure> {
+        log_summary_rejected(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, kind, &response);
+        log_route_fallback(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, FailureReason::Rejected(kind).as_str());
+        Ok(Forked::Fallback { reason, spent: ForkSpend::of(&response), sent: true, message: None })
+    };
     if response.tool_call {
-        log_summary_rejected(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, RejectionKind::ToolCall, &response);
-        log_route_fallback(
-            session,
-            route.step.name(),
-            Some(&route.provider_name),
-            &route.model,
-            RequestKind::Fork,
-            FailureReason::Rejected(RejectionKind::ToolCall).as_str(),
-        );
-        return Ok(Forked::Fallback { reason: "tool_call", spent: ForkSpend::of(&response), sent: true, message: None });
+        return fall_back(RejectionKind::ToolCall, "tool_call");
     }
     if usable_fork_stop(response.stop.as_ref()) && extract_response_text(&response.text).is_empty() {
-        log_summary_rejected(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, RejectionKind::EmptyOutput, &response);
-        log_route_fallback(
-            session,
-            route.step.name(),
-            Some(&route.provider_name),
-            &route.model,
-            RequestKind::Fork,
-            FailureReason::Rejected(RejectionKind::EmptyOutput).as_str(),
-        );
-        return Ok(Forked::Fallback { reason: "empty", spent: ForkSpend::of(&response), sent: true, message: None });
+        return fall_back(RejectionKind::EmptyOutput, "empty");
     }
     let accepted = accept_fork_summary(&response, conversation_input, active_request).map_err(|(kind, failure)| {
         log_summary_rejected(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, kind, &response);
@@ -1081,6 +1049,12 @@ async fn isolated_on_route(
     Ok(Generated { mode: "isolated", shared_prefix_fallback: Some(unforked_reason), ..generated })
 }
 
+/// What the plan wrote on `route`, with what the requests before it spent.
+fn written(route: SummaryRoute, mut done: Generated, prior_spend: Vec<ForkSpend>) -> (RouteStep, Generated) {
+    merge_prior_spend(&mut done, prior_spend);
+    (route.step, Generated { provider_name: route.provider_name, model: route.model, ..done })
+}
+
 /// Tries the plan's fork, then its routes in order, each with one request. A route that is out of
 /// quota, unavailable, timed out, overflowing, or returns a refused/empty/truncated
 /// isolated answer fails that route and falls to the next distinct route;
@@ -1121,7 +1095,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
     if plan.fork_first {
         match cx.resolver.resolve(RouteStep::Session).await {
             Ok(Some(route)) => match fork_on_route(cx, &route, session).await {
-                Ok(Ok(done)) => return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done })),
+                Ok(Ok(done)) => return Ok(written(route, done, prior_spend)),
                 Ok(Err(not_forked)) => {
                     if let Some(spent) = not_forked.spent.clone() {
                         prior_spend.push(spent);
@@ -1169,10 +1143,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
             reason
         } else if warm {
             match fork_on_route(cx, &route, session).await {
-                Ok(Ok(mut done)) => {
-                    merge_prior_spend(&mut done, prior_spend);
-                    return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));
-                }
+                Ok(Ok(done)) => return Ok(written(route, done, prior_spend)),
                 Ok(Err(not_forked)) => {
                     if let Some(spent) = not_forked.spent.clone() {
                         prior_spend.push(spent);
@@ -1196,10 +1167,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
             "cold_cache"
         };
         match isolated_on_route(cx, &route, reason, false, None, &mut route_spend, session).await {
-            Ok(mut done) => {
-                merge_prior_spend(&mut done, prior_spend);
-                return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));
-            }
+            Ok(done) => return Ok(written(route, done, prior_spend)),
             Err(err) if matches!(err.failure, SummaryFailure::NextRoute(_) | SummaryFailure::Overflow(_)) => {
                 prior_spend.extend(route_spend);
                 log_route_fallback(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Isolated, err.reason.as_str());
@@ -1218,10 +1186,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
     for (route, reason) in overflowed.into_iter().take_while(|_| !sent_any) {
         let mut route_spend: Vec<ForkSpend> = Vec::new();
         match isolated_on_route(cx, &route, reason, true, trim_plan, &mut route_spend, session).await {
-            Ok(mut done) => {
-                merge_prior_spend(&mut done, prior_spend);
-                return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));
-            }
+            Ok(done) => return Ok(written(route, done, prior_spend)),
             Err(err) if matches!(err.failure, SummaryFailure::NextRoute(_) | SummaryFailure::Overflow(_)) => {
                 prior_spend.extend(route_spend);
                 log_route_fallback(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Isolated, err.reason.as_str());

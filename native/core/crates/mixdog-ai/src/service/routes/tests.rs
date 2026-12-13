@@ -343,8 +343,7 @@ fn provider_aliases_gpt_versions_and_claude_order_are_the_documented_ones() {
 #[test]
 fn a_web_search_route_is_normalised_and_its_chain_checked_as_documented() {
     #[allow(clippy::type_complexity)]
-    let rows: [(&str, Result<&str, &str>, bool, &[&str], &[&str]); 12] = [
-        (r#"[null]"#, Ok(r#"{"provider":"default","model":"default"}"#), true, &[r#"{"provider":"default","model":"default"}"#], &[]),
+    let rows: [(&str, Result<&str, &str>, bool, &[&str], &[&str]); 11] = [
         (r#"[null]"#, Ok(r#"{"provider":"default","model":"default"}"#), true, &[r#"{"provider":"default","model":"default"}"#], &[]),
         (r#"[{}]"#, Ok(r#"{"provider":"default","model":"default"}"#), true, &[r#"{"provider":"default","model":"default"}"#], &[]),
         (

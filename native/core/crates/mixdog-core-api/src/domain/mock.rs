@@ -658,6 +658,21 @@ impl ApprovalGate for MockApprovalGate {
     }
 }
 
+fn mock_spec(name: &str, description: &str, annotations: ToolAnnotations) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        title: None,
+        trigger: None,
+        public: true,
+        aliases: Vec::new(),
+        description: description.into(),
+        input_schema: serde_json::json!({"type": "object"}),
+        annotations,
+        parallel_safe: true,
+        exclusive_with: Vec::new(),
+    }
+}
+
 /// `echo`: returns its arguments as JSON; honours cancellation.
 pub struct EchoTool {
     spec: ToolSpec,
@@ -665,20 +680,7 @@ pub struct EchoTool {
 
 impl Default for EchoTool {
     fn default() -> Self {
-        Self {
-            spec: ToolSpec {
-                name: "echo".into(),
-                title: None,
-                trigger: None,
-                public: true,
-                aliases: Vec::new(),
-                description: "Returns its arguments.".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                annotations: ToolAnnotations { read_only_hint: Some(true), ..ToolAnnotations::default() },
-                parallel_safe: true,
-                exclusive_with: Vec::new(),
-            },
-        }
+        Self { spec: mock_spec("echo", "Returns its arguments.", ToolAnnotations { read_only_hint: Some(true), ..ToolAnnotations::default() }) }
     }
 }
 
@@ -705,20 +707,7 @@ pub struct FailingMcpTool {
 
 impl Default for FailingMcpTool {
     fn default() -> Self {
-        Self {
-            spec: ToolSpec {
-                name: "mcp__mock__fail".into(),
-                title: None,
-                trigger: None,
-                public: true,
-                aliases: Vec::new(),
-                description: "Always fails on the server.".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                annotations: ToolAnnotations::default(),
-                parallel_safe: true,
-                exclusive_with: Vec::new(),
-            },
-        }
+        Self { spec: mock_spec("mcp__mock__fail", "Always fails on the server.", ToolAnnotations::default()) }
     }
 }
 
@@ -744,20 +733,7 @@ pub struct FailingTool {
 
 impl Default for FailingTool {
     fn default() -> Self {
-        Self {
-            spec: ToolSpec {
-                name: "mock_run".into(),
-                title: None,
-                trigger: None,
-                public: true,
-                aliases: Vec::new(),
-                description: "Runs and always fails.".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                annotations: ToolAnnotations::default(),
-                parallel_safe: true,
-                exclusive_with: Vec::new(),
-            },
-        }
+        Self { spec: mock_spec("mock_run", "Runs and always fails.", ToolAnnotations::default()) }
     }
 }
 
@@ -823,7 +799,7 @@ impl FileService for MockFileService {
             return Ok(file_stat(bytes.len()));
         }
         if lock(&self.dirs).contains(&path) {
-            return Ok(FileStat { kind: EntryKind::Dir, len: 0, modified: None, ctime: None, inode: 0, device: 0, readonly: false });
+            return Ok(FileStat { kind: EntryKind::Dir, ..file_stat(0) });
         }
         Err(not_found(&path))
     }
@@ -1539,17 +1515,11 @@ impl LoginFlow for MockLoginFlow {
 }
 
 /// Holds ownership until [`MockOwnership::lose`] injects a failed check.
+#[derive(Default)]
 pub struct MockOwnership {
     fenced: Mutex<Option<FenceReason>>,
     next_failure: Mutex<Option<FenceReason>>,
 }
-
-impl Default for MockOwnership {
-    fn default() -> Self {
-        Self { fenced: Mutex::new(None), next_failure: Mutex::new(None) }
-    }
-}
-
 impl MockOwnership {
     /// The next revalidation observes `reason`.
     pub fn lose(&self, reason: FenceReason) {

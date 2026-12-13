@@ -75,7 +75,7 @@ pub(super) struct DisplaySource {
     pub(super) scale_factor: f64,
 }
 
-fn int(value: Option<&Value>) -> Option<i64> {
+pub(super) fn int(value: Option<&Value>) -> Option<i64> {
     let value = value?;
     value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64))
 }
@@ -684,7 +684,7 @@ fn resolve_marks(marks: &Marks, action: &str, step: &mut Map<String, Value>) -> 
     Ok(resolved)
 }
 
-fn has(step: &Map<String, Value>, key: &str) -> bool {
+pub(super) fn has(step: &Map<String, Value>, key: &str) -> bool {
     step.get(key).is_some_and(|v| !v.is_null())
 }
 

@@ -128,7 +128,7 @@ async fn settle() {
     mixdog_rt::time::sleep(Duration::from_millis(120)).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cold_read_answers_the_no_secrets_snapshot_flagged_and_publishes_the_real_one_behind_it() {
     let (setup, builder, keychain, host) = world(false);
     let quick = setup.get_setup(false, false, false, false).await.unwrap();
@@ -147,7 +147,7 @@ async fn a_cold_read_answers_the_no_secrets_snapshot_flagged_and_publishes_the_r
 
 /// The doctor's read of the setup builds nothing and schedules no warm-up: cold it answers nothing, then the snapshot it
 /// finds. Before, the doctor's cold read built the snapshot and started the warm-up behind it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_peek_builds_nothing_and_starts_no_warmup() {
     use super::collaborators::ProviderSetup;
     let (setup, builder, _, host) = world(false);
@@ -178,7 +178,7 @@ async fn a_proxy_lookup_is_what_a_peek_answers() {
     assert_eq!(setup.peek(), None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_warmup_is_not_scheduled_twice_nor_while_closing() {
     let (setup, _, _, host) = world(false);
     host.warmup_pending.store(true, Ordering::SeqCst);
@@ -190,7 +190,7 @@ async fn the_warmup_is_not_scheduled_twice_nor_while_closing() {
     assert_eq!(host.scheduled.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_ready_cached_read_rebuilds_only_when_forced_or_the_keyring_changed() {
     let (setup, builder, keychain, host) = world(true);
     setup.cached(false, false).await.unwrap();
@@ -215,7 +215,7 @@ async fn a_ready_cached_read_rebuilds_only_when_forced_or_the_keyring_changed() 
     assert_eq!(builder.builds.load(Ordering::SeqCst), 4);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn readers_that_meet_share_one_build_and_a_forced_one_waits_for_it_then_rebuilds() {
     let (setup, builder, _, _) = world(true);
     let (a, b) = tokio::join!(setup.cached(false, false), setup.cached(false, false));
@@ -225,7 +225,7 @@ async fn readers_that_meet_share_one_build_and_a_forced_one_waits_for_it_then_re
     assert_eq!(forced["build"], json!(2));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_invalidated_cache_is_not_refilled_by_a_build_begun_before_it() {
     let (setup, _, _, _) = world(true);
     let slow = setup.clone();
@@ -237,7 +237,7 @@ async fn an_invalidated_cache_is_not_refilled_by_a_build_begun_before_it() {
     assert_eq!(setup.cached(false, false).await.unwrap()["build"], json!(2));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_proxy_mode_is_never_cached_and_a_failed_build_is_an_error() {
     let (setup, builder, _, host) = world(true);
     host.proxy.store(true, Ordering::SeqCst);

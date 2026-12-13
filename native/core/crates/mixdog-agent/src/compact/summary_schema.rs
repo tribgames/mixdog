@@ -20,9 +20,6 @@ use crate::project::is_injected_skill_body;
 use crate::project::is_protected_context_user;
 use crate::project::strip_runtime_user_context;
 
-const REQUIRED_SECTIONS: [&str; 8] =
-    ["## Goal", "## Constraints", "## User Messages", "## Progress", "## Key Decisions", "## Next Steps", "## Critical Context", "## Relevant Files"];
-
 struct Layout {
     heading: &'static str,
     anchor: &'static str,
@@ -115,7 +112,7 @@ fn heading_matches_anchor(heading: &str, anchor: &str) -> bool {
 
 fn schema_score(summary: &str) -> usize {
     let headings = heading_lines(summary);
-    REQUIRED_SECTIONS.iter().filter(|anchor| headings.iter().any(|h| heading_matches_anchor(h, anchor))).count()
+    LAYOUT.iter().filter(|section| headings.iter().any(|h| heading_matches_anchor(h, section.anchor))).count()
 }
 
 type Sections = Vec<(String, Vec<String>)>;
@@ -153,7 +150,7 @@ fn parse_sections(text: &str) -> Sections {
 /// Valid only when every required section appears as an unindented known
 /// heading outside code fences.
 pub fn summary_is_schema_valid(summary: &str) -> bool {
-    schema_score(summary) == REQUIRED_SECTIONS.len()
+    schema_score(summary) == LAYOUT.len()
 }
 
 fn relevant_files_bullets(head: &[AgentMessage]) -> Vec<String> {
@@ -216,12 +213,7 @@ fn user_messages_bullets(head: &[AgentMessage]) -> Vec<String> {
 
 /// The `## User Messages` entries an earlier summary carries, without its `- (none)` placeholder.
 fn carried_user_messages(previous: &str) -> Vec<String> {
-    section_body_for(&parse_sections(js_trim(previous)), "## User Messages")
-        .unwrap_or_default()
-        .iter()
-        .map(|l| js_trim_end(l).to_owned())
-        .filter(|l| !js_trim(l).is_empty() && js_trim(l) != "- (none)")
-        .collect()
+    section_lines(&parse_sections(js_trim(previous)), "## User Messages").into_iter().filter(|l| js_trim(l) != "- (none)").collect()
 }
 
 fn lines_to_bullets(text: &str) -> Vec<String> {
@@ -237,6 +229,11 @@ fn section_body_for(sections: &Sections, anchor: &str) -> Option<Vec<String>> {
         }
     }
     found
+}
+
+/// The non-blank body lines, right-trimmed, of the sections whose heading matches `anchor`.
+fn section_lines(sections: &Sections, anchor: &str) -> Vec<String> {
+    section_body_for(sections, anchor).unwrap_or_default().iter().map(|l| js_trim_end(l).to_owned()).filter(|l| !js_trim(l).is_empty()).collect()
 }
 
 fn placeholder_body(section: &Layout) -> Vec<String> {
@@ -268,18 +265,7 @@ fn first_heading_offset(raw: &str) -> Option<usize> {
 pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[AgentMessage], tail: &[AgentMessage]) -> String {
     let raw = js_trim(summary);
     let present = parse_sections(raw);
-    let preamble = if raw.is_empty() {
-        String::new()
-    } else {
-        match first_heading_offset(raw) {
-            None => js_trim(raw).to_owned(),
-            Some(at) => js_trim(&raw[..at]).to_owned(),
-        }
-    };
-    let clean_body = |lines: Option<Vec<String>>| {
-        let cleaned: Vec<String> = lines.unwrap_or_default().iter().map(|l| js_trim_end(l).to_owned()).filter(|l| !js_trim(l).is_empty()).collect();
-        (!cleaned.is_empty()).then_some(cleaned)
-    };
+    let preamble = js_trim(first_heading_offset(raw).map_or(raw, |at| &raw[..at])).to_owned();
     let goal = {
         let from_tail = current_request(tail);
         if from_tail.is_empty() { current_request(head) } else { from_tail }
@@ -293,7 +279,7 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
             out.push(String::new());
         }
         out.push(section.heading.to_owned());
-        let body = clean_body(section_body_for(&present, section.anchor));
+        let body = Some(section_lines(&present, section.anchor)).filter(|lines| !lines.is_empty());
         if !section.sub.is_empty() {
             out.extend(body.unwrap_or_else(|| placeholder_body(section)));
             continue;
@@ -306,10 +292,11 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
                 }
             }
             if lines.iter().any(|l| js_trim(l) != "- (none)") {
-                let without: Vec<String> = lines.iter().filter(|l| js_trim(l) != "- (none)").cloned().collect();
-                out.extend(if without.is_empty() { lines } else { without });
+                out.extend(lines.into_iter().filter(|l| js_trim(l) != "- (none)"));
+            } else if lines.is_empty() {
+                out.push("- (none)".to_owned());
             } else {
-                out.extend(if lines.is_empty() { vec!["- (none)".to_owned()] } else { lines });
+                out.extend(lines);
             }
             continue;
         }
@@ -403,12 +390,7 @@ pub fn truncate_summary_by_sections(summary: &str, per_section_chars: usize) -> 
             out.push(String::new());
         }
         out.push(section.heading.to_owned());
-        let body_lines: Vec<String> = section_body_for(&sections, section.anchor)
-            .unwrap_or_default()
-            .iter()
-            .map(|l| js_trim_end(l).to_owned())
-            .filter(|l| !js_trim(l).is_empty())
-            .collect();
+        let body_lines = section_lines(&sections, section.anchor);
         let trimmed = if section.anchor == "## User Messages" {
             truncate_user_messages_oldest_first(&body_lines, per_section_chars)
         } else {

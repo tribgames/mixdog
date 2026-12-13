@@ -1,4 +1,3 @@
-// Transparent names for existing callback/record shapes; no ownership or ordering change.
 type ThreadRowHook = dyn Fn(&ThreadSummary) + Send + Sync;
 
 use std::sync::Arc;
@@ -26,7 +25,9 @@ use mixdog_core_base::support::invalid;
 use mixdog_core_base::support::wrong_method;
 use mixdog_protocol::ThreadSummary;
 use mixdog_store::sqlite::SqliteStore;
+use mixdog_store::sqlite::lead::CatalogCursor;
 use mixdog_store::sqlite::lead::LeadFilter;
+use mixdog_store::sqlite::lead::LeadPage;
 use mixdog_store::sqlite::lead::LeadRow;
 use mixdog_store::sqlite::lead::decode_catalog_cursor;
 use mixdog_store::sqlite::lead::encode_catalog_cursor;
@@ -35,6 +36,7 @@ use super::TaskWorkspace;
 use super::thread_edges::is_listed_as;
 use super::thread_edges::on_roster;
 use super::transcript::summary_of_list_row;
+use super::transcript::truthy;
 
 pub const LIST: &str = "thread/list";
 const STARTED: &str = "thread/started";
@@ -111,17 +113,6 @@ impl LiveListOverlay {
     }
 }
 
-/// JavaScript truthiness of a stored value.
-fn truthy(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(flag) => *flag,
-        serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        serde_json::Value::String(text) => !text.is_empty(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
-    }
-}
-
 /// `String(value || '').trim()` (with `.toLowerCase()` when `lower`).
 fn clean_text(value: Option<&serde_json::Value>, lower: bool) -> String {
     let text = value.filter(|v| truthy(v)).map(mixdog_js::value_to_string).unwrap_or_default();
@@ -129,14 +120,32 @@ fn clean_text(value: Option<&serde_json::Value>, lower: bool) -> String {
     if lower { text.to_lowercase() } else { text }
 }
 
-/// The root owner an agent session works for while its turn is in flight (its `ownerSessionId ||
-/// parentSessionId`, with `owner: 'agent'` or an agent other than `lead`); `None` otherwise.
+/// The root owner an agent session works for while its turn is in flight; `None` otherwise.
 fn working_agent_owner(handle: &super::SessionHandle) -> Option<String> {
     handle.cell.run.load().as_ref()?;
-    let header = handle.cell.header.load();
+    agent_owner(&handle.cell.header.load())
+}
+
+/// The root owner an agent session's header names (its `ownerSessionId || parentSessionId`, with `owner: 'agent'` or an agent
+/// other than `lead`); `None` for a session that is no agent's.
+fn agent_owner(header: &mixdog_store::schema::record::Header) -> Option<String> {
     let owner = clean_text(header.get("ownerSessionId").filter(|v| truthy(v)).or_else(|| header.get("parentSessionId")), false);
     let agent = clean_text(header.get("agent"), true);
     (clean_text(header.get("owner"), true) == "agent" || (!agent.is_empty() && agent != "lead")).then_some(owner)
+}
+
+/// The page's catalog cursor, an `EINVALIDCURSOR` failure when it does not decode.
+fn cursor_after(cursor: Option<&str>) -> Result<Option<CatalogCursor>, CoreError> {
+    decode_catalog_cursor(cursor).map_err(|error| coded(DOMAIN, "EINVALIDCURSOR", error.to_string()))
+}
+
+/// The cursor after a page's last row when more follow.
+fn next_cursor(page: &LeadPage) -> Option<String> {
+    if page.more { page.rows.last().map(|row| encode_catalog_cursor(&row.row)) } else { None }
+}
+
+fn listed_id(listed: &LeadRow) -> ThreadId {
+    ThreadId::from(listed.row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
 }
 
 impl super::SessionDirectory {
@@ -167,13 +176,8 @@ impl ListOverlay for LiveListOverlay {
                 continue;
             }
             live.own.push(id.clone());
-            let header = handle.cell.header.load();
-            let owner = clean_text(header.get("ownerSessionId").filter(|v| truthy(v)).or_else(|| header.get("parentSessionId")), false);
-            let agent = clean_text(header.get("agent"), true);
-            if !owner.is_empty()
-                && (clean_text(header.get("owner"), true) == "agent" || (!agent.is_empty() && agent != "lead"))
-                && !live.agents.iter().any(|known| known.as_str() == owner)
-            {
+            let Some(owner) = agent_owner(&handle.cell.header.load()) else { continue };
+            if !owner.is_empty() && !live.agents.iter().any(|known| known.as_str() == owner) {
                 live.agents.push(ThreadId::from(owner));
             }
         }
@@ -409,10 +413,10 @@ impl ThreadListService {
     /// rows after `cursor`, each with the live `working` / `agentWorking` laid over and `archived` set
     /// for the archived ones, and the cursor that continues after the last row when more follow.
     pub async fn catalog_page(&self, cursor: Option<&str>, limit: usize) -> Result<(Vec<serde_json::Value>, Option<String>), CoreError> {
-        let after = decode_catalog_cursor(cursor).map_err(|error| coded(DOMAIN, "EINVALIDCURSOR", error.to_string()))?;
+        let after = cursor_after(cursor)?;
         self.caught_up().await;
         let page = self.store.lead_page(after, LeadFilter::default(), limit).await.map_err(|error| failed(DOMAIN, error.to_string()))?;
-        let next = if page.more { page.rows.last().map(|row| encode_catalog_cursor(&row.row)) } else { None };
+        let next = next_cursor(&page);
         Ok((page.rows.into_iter().map(|row| self.catalog_row_of(row)).collect(), next))
     }
 
@@ -422,16 +426,16 @@ impl ThreadListService {
     /// lookup failed, and a room-store failure costs the page's room rows. Unlike a `thread/list` call it does not mark the
     /// catalog loaded.
     pub async fn summaries_page(&self, cursor: Option<String>, limit: usize) -> Result<SummaryPage, CoreError> {
-        let after = decode_catalog_cursor(cursor.as_deref()).map_err(|error| coded(DOMAIN, "EINVALIDCURSOR", error.to_string()))?;
+        let after = cursor_after(cursor.as_deref())?;
         let shared_workspace = self.workspace().await.ok();
         self.caught_up().await;
         let page = self.store.lead_page(after, LeadFilter::default(), limit).await.map_err(|error| failed(DOMAIN, error.to_string()))?;
-        let next = if page.more { page.rows.last().map(|row| encode_catalog_cursor(&row.row)) } else { None };
+        let next = next_cursor(&page);
         let mut failures: Vec<(usize, ThreadId, CoreError)> = Vec::new();
         let mut ordinary: Vec<(usize, ThreadSummary)> = Vec::new();
         let mut rooms: Vec<(usize, ThreadSummary, String)> = Vec::new();
         for (at, listed) in page.rows.iter().enumerate() {
-            let id = ThreadId::from(listed.row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned());
+            let id = listed_id(listed);
             let workspace = match &shared_workspace {
                 Some(workspace) => workspace.clone(),
                 None => match self.workspace().await {
@@ -482,9 +486,8 @@ impl ThreadListService {
     }
 
     fn catalog_row_of(&self, listed: LeadRow) -> serde_json::Value {
+        let overlay = self.overlay.of(&listed_id(&listed));
         let mut row = listed.row;
-        let id = ThreadId::from(row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned());
-        let overlay = self.overlay.of(&id);
         if overlay.working == Some(true) {
             row.insert("working".to_owned(), serde_json::Value::Bool(true));
         }
@@ -553,22 +556,15 @@ impl ThreadListService {
         if params.sort_direction.is_some_and(|direction| direction != SortDirection::Desc) {
             return Err(invalid("sortDirection", "desc: the listing is newest activity first"));
         }
-        let after = decode_catalog_cursor(params.cursor.as_deref()).map_err(|error| coded(DOMAIN, "EINVALIDCURSOR", error.to_string()))?;
+        let after = cursor_after(params.cursor.as_deref())?;
         let workspace = self.workspace().await?;
         // The rooms make up rows that lead the catalog, so they belong to the unfiltered first page.
         let whole = after.is_none() && params.archived.is_none() && params.cwd.is_none();
         let filter = LeadFilter { archived: params.archived, cwd: params.cwd };
         self.caught_up().await;
         let page = self.store.lead_page(after, filter, limit).await.map_err(|error| failed(DOMAIN, error.to_string()))?;
-        let mut next_cursor = if page.more { page.rows.last().map(|row| encode_catalog_cursor(&row.row)) } else { None };
-        let mut rows: Vec<ThreadSummary> = page
-            .rows
-            .iter()
-            .map(|listed| {
-                let id = ThreadId::from(listed.row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned());
-                self.row_of(&id, listed, &workspace)
-            })
-            .collect();
+        let mut next_cursor = next_cursor(&page);
+        let mut rows: Vec<ThreadSummary> = page.rows.iter().map(|listed| self.row_of(&listed_id(listed), listed, &workspace)).collect();
         let mut held = 0;
         let kept = rows
             .iter()

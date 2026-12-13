@@ -21,6 +21,10 @@ fn method(name: &str, params: Value) -> Option<Target> {
     Some(Target::Method(Resolved { method: name.to_owned(), params }))
 }
 
+fn section(section: &'static str) -> Option<Target> {
+    Some(Target::Section { section, key: None, refresh: None })
+}
+
 /// The pairs whose value is present and not null.
 fn given(pairs: Vec<(&str, Option<Value>)>) -> Value {
     Value::Object(pairs.into_iter().filter_map(|(key, value)| value.filter(|v| !v.is_null()).map(|v| (key.to_owned(), v))).collect())
@@ -77,12 +81,12 @@ pub fn target_of(action: &str, args: &[Value], thread: Option<&str>, fast_on: bo
             let key = args.first().and_then(Value::as_str)?;
             Some(Target::Section { section: "providerAccounts", key: Some(key.to_owned()), refresh: None })
         }
-        "listPresets" => Some(Target::Section { section: "presets", key: None, refresh: None }),
-        "listAgents" => Some(Target::Section { section: "agents", key: None, refresh: None }),
-        "listWorkflows" => Some(Target::Section { section: "workflows", key: None, refresh: None }),
-        "getWebSearchRoute" => Some(Target::Section { section: "webSearch", key: None, refresh: None }),
+        "listPresets" => section("presets"),
+        "listAgents" => section("agents"),
+        "listWorkflows" => section("workflows"),
+        "getWebSearchRoute" => section("webSearch"),
         "getProviderSetup" => Some(Target::Section { section: "providerSetup", key: None, refresh: setup_refresh(args) }),
-        "listProviders" => Some(Target::Section { section: "providerSetup", key: None, refresh: None }),
+        "listProviders" => section("providerSetup"),
         _ => None,
     }
 }

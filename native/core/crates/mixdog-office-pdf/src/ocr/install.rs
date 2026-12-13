@@ -67,9 +67,7 @@ pub fn asset_for<'a>(assets: &'a [EngineAsset], platform: &str) -> Option<&'a En
     assets.iter().find(|asset| asset.platform == platform)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 async fn download(url: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder().build().map_err(|error| error.to_string())?;

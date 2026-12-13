@@ -61,8 +61,6 @@ impl PageProbe for PageCtx {
     }
 }
 
-// what the actions ask of the page
-
 #[async_trait]
 impl RecoveryHost for PageCtx {
     async fn page_url(&self) -> Result<String, HostCallError> {

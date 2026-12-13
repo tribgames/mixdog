@@ -79,15 +79,16 @@ fn end_of_json_value(text: &str, start: usize) -> Option<usize> {
 }
 
 fn recover_diagnostics_array(text: &str) -> Vec<Value> {
-    let Some(key) = text.find("\"diagnostics\"") else { return Vec::new() };
-    let Some(bracket) = text[key + 13..].find('[').map(|p| p + key + 13) else { return Vec::new() };
+    const KEY: &str = "\"diagnostics\"";
+    let Some(key) = text.find(KEY) else { return Vec::new() };
+    let Some(bracket) = text[key + KEY.len()..].find('[').map(|p| p + key + KEY.len()) else { return Vec::new() };
     let bytes = text.as_bytes();
     let (mut rows, mut i) = (Vec::new(), bracket + 1);
     while i < bytes.len() {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] == b']' || bytes[i] != b'{' {
+        if i >= bytes.len() || bytes[i] != b'{' {
             break;
         }
         let Some(end) = end_of_json_value(text, i) else { break };
@@ -369,6 +370,18 @@ impl Chunks {
         self.ignored.extend(nested.ignored);
         self.unexplained.extend(nested.unexplained);
     }
+
+    /// The files of `chunk` biome did not process: unprocessed when it reported something against
+    /// them (a file it could not read), else left out by its configuration.
+    fn sort_unprocessed(&mut self, chunk: &[String], parsed: &Parsed, processed: &std::collections::HashSet<String>) {
+        for file in chunk.iter().filter(|f| !processed.contains(&normalize_path(f))) {
+            if parsed.diagnostics.iter().any(|d| d.file == normalize_path(file)) {
+                self.unexplained.push(file.clone());
+            } else {
+                self.ignored.push(file.clone());
+            }
+        }
+    }
 }
 
 /// Biome's own word on a file it could not read: a diagnostic against it in its file categories
@@ -398,21 +411,6 @@ async fn list_processed(req: &RunRequest, chunk: &[String]) -> Result<std::colle
     }
     Ok(processed_paths(&format!("{}\n{}", r.stdout, r.stderr), &req.cwd))
 }
-
-impl Chunks {
-    /// The files of `chunk` biome did not process: unprocessed when it reported something against
-    /// them (a file it could not read), else left out by its configuration.
-    fn sort_unprocessed(&mut self, chunk: &[String], parsed: &Parsed, processed: &std::collections::HashSet<String>) {
-        for file in chunk.iter().filter(|f| !processed.contains(&normalize_path(f))) {
-            if parsed.diagnostics.iter().any(|d| d.file == normalize_path(file)) {
-                self.unexplained.push(file.clone());
-            } else {
-                self.ignored.push(file.clone());
-            }
-        }
-    }
-}
-
 /// `biome check` over `files`, a group at a time, with `line_ending` added for the files that need it said.
 fn run_json_chunks<'a>(
     req: &'a RunRequest,

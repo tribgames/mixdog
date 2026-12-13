@@ -17,13 +17,18 @@ fn recovery(code: &str, next: &'static str, guidance: impl Into<String>) -> Opti
     Some(Recovery { code: code.to_owned(), next, guidance: guidance.into() })
 }
 
-/// `computerErrorCode(text)`: the lower-cased `[a-z][a-z0-9_]{0,79}` before the first `:` or `|`, after a leading `Error:`.
-pub fn lead_code(text: &str) -> String {
+/// `text` trimmed, without a leading `Error:` (any case) and the space after it.
+fn without_error_prefix(text: &str) -> &str {
     let trimmed = mixdog_js::js_trim(text);
-    let body = match trimmed.get(..6) {
+    match trimmed.get(..6) {
         Some(head) if head.eq_ignore_ascii_case("Error:") => mixdog_js::js_trim_start(&trimmed[6..]),
         _ => trimmed,
-    };
+    }
+}
+
+/// `computerErrorCode(text)`: the lower-cased `[a-z][a-z0-9_]{0,79}` before the first `:` or `|`, after a leading `Error:`.
+pub fn lead_code(text: &str) -> String {
+    let body = without_error_prefix(text);
     let Some(end) = body.find([':', '|']) else { return String::new() };
     let head = &body[..end];
     let valid = !head.is_empty()
@@ -35,14 +40,8 @@ pub fn lead_code(text: &str) -> String {
 
 /// The category of an error text: its code token, else the two sentences the host words without one.
 fn error_code(message: &str) -> String {
-    let text = {
-        let trimmed = mixdog_js::js_trim(message);
-        match trimmed.get(..6) {
-            Some(head) if head.eq_ignore_ascii_case("Error:") => mixdog_js::js_trim_start(&trimmed[6..]).to_owned(),
-            _ => trimmed.to_owned(),
-        }
-    };
-    let explicit = lead_code(&text);
+    let text = without_error_prefix(message);
+    let explicit = lead_code(text);
     if !explicit.is_empty() {
         return explicit;
     }
@@ -93,14 +92,7 @@ fn target_label(args: &Value) -> String {
     "the exact target window".to_owned()
 }
 
-fn mixdog_js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+use mixdog_js::truthy as mixdog_js_truthy;
 
 const SECRET_HANDOFF: &str = "hand the secret to the user with handoff_user (kind \"secret\", surface \"computer\")";
 const STEP_HANDOFF: &str = "hand the step to the user with handoff_user (kind \"takeover\", surface \"computer\", need \"sign_in\")";

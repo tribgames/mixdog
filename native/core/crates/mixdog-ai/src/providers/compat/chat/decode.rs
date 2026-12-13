@@ -493,19 +493,21 @@ impl ChatDecoder {
             }
             return;
         }
-        let all = self.natives.iter().chain(&self.leaked).cloned().collect();
-        out.push(StreamEvent::ReturnedCalls(leak::dedupe_list(all)));
+        out.push(StreamEvent::ReturnedCalls(self.listed_calls()));
+    }
+
+    fn listed_calls(&self) -> Vec<ToolCall> {
+        if self.leaked.is_empty() { self.natives.clone() } else { leak::dedupe_list(self.natives.iter().chain(&self.leaked).cloned().collect()) }
     }
 
     /// `normalizeCompatChatResponse`: a turn cut by `length` while it holds calls, or stopped by a content filter, is a
     /// `ProviderIncompleteError` that carries the calls (`partialToolCalls`) and is never retried: the turn fails and
     /// none of them runs.
     fn incomplete_failure(&self, finish: &str) -> Option<ProviderError> {
-        if !(finish == "content_filter" || finish == "length") {
+        if !is_incomplete_finish(finish) {
             return None;
         }
-        let calls: Vec<ToolCall> =
-            if self.leaked.is_empty() { self.natives.clone() } else { leak::dedupe_list(self.natives.iter().chain(&self.leaked).cloned().collect()) };
+        let calls = self.listed_calls();
         if finish == "length" && calls.is_empty() {
             return None;
         }

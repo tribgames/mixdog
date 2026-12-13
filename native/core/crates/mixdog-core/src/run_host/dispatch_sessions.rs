@@ -33,18 +33,26 @@ pub trait AgentRoutes: Send + Sync + 'static {
     fn admits(&self, provider: &str) -> Option<Result<(), String>>;
 }
 
+fn not_found(name: &str) -> String {
+    format!("Provider \"{name}\" not found or not enabled")
+}
+
+fn admit_agent(agents: Option<&dyn AgentRoutes>, name: &str, canonical: &str) -> Option<Result<(), String>> {
+    agents.and_then(|agents| agents.admits(name).or_else(|| (canonical != name).then(|| agents.admits(canonical)).flatten()))
+}
+
 /// Admits the route provider `name` of a new session: an agent's when it is ready, else a registered provider.
 /// The provider adapter is `None` on an agent's route.
 pub fn admit_route(providers: &ProviderRegistry, agents: Option<&dyn AgentRoutes>, name: &str) -> Result<Option<Arc<dyn ProviderAdapter>>, String> {
     let canonical = canonical_route_provider(name);
-    if let Some(admitted) = agents.and_then(|agents| agents.admits(name).or_else(|| (canonical != name).then(|| agents.admits(&canonical)).flatten())) {
+    if let Some(admitted) = admit_agent(agents, name, &canonical) {
         return admitted.map(|()| None);
     }
     providers
         .registered_for_route(&canonical)
         .or_else(|| (canonical != name).then(|| providers.registered_for_route(name)).flatten())
         .map(Some)
-        .ok_or_else(|| format!("Provider \"{name}\" not found or not enabled"))
+        .ok_or_else(|| not_found(name))
 }
 
 /// Async route admission that resolves ACP agents, already-registered HTTP adapters, cold usable OAuth providers
@@ -56,11 +64,11 @@ pub async fn admit_route_async(
     name: &str,
 ) -> Result<Option<Arc<dyn ProviderAdapter>>, String> {
     let canonical = canonical_route_provider(name);
-    if let Some(admitted) = agents.and_then(|agents| agents.admits(name).or_else(|| (canonical != name).then(|| agents.admits(&canonical)).flatten())) {
+    if let Some(admitted) = admit_agent(agents, name, &canonical) {
         return admitted.map(|()| None);
     }
     if provider_switched_off(config, name) || (canonical != name && provider_switched_off(config, &canonical)) {
-        return Err(format!("Provider \"{name}\" not found or not enabled"));
+        return Err(not_found(name));
     }
     if let Some(adapter) = providers.try_get(&canonical).await.map_err(|error| error.message)? {
         return Ok(Some(adapter));
@@ -79,7 +87,7 @@ pub async fn admit_route_async(
             return Ok(Some(adapter));
         }
     }
-    Err(format!("Provider \"{name}\" not found or not enabled"))
+    Err(not_found(name))
 }
 
 /// Recomputes `contextPercent`, `selectedContextWindow`, and `contextTokens` for a bound fallback preset
@@ -158,15 +166,22 @@ fn config_provider_model_window(config: &Map<String, Value>, raw_provider: &str,
         .cloned()
 }
 
+fn set_context_window(leaf: &mut Map<String, Value>, window: f64, tokens: Option<f64>) {
+    leaf.insert("selectedContextWindow".into(), mixdog_ai::service::admin_route::jnum(window));
+    match tokens {
+        Some(tokens) => {
+            leaf.insert("contextTokens".into(), mixdog_ai::service::admin_route::jnum(tokens));
+        }
+        None => {
+            leaf.shift_remove("contextTokens");
+        }
+    }
+}
+
 fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primary_windows: &dyn RouteWindows) -> Map<String, Value> {
     let mut primary = route_leaf(Some(&spec.preset));
     if let Some(window) = normalize_context_tokens(spec.context.get("selectedContextWindow")) {
-        primary.insert("selectedContextWindow".into(), mixdog_ai::service::admin_route::jnum(window));
-        if let Some(tokens) = normalize_context_tokens(spec.context.get("contextTokens")) {
-            primary.insert("contextTokens".into(), mixdog_ai::service::admin_route::jnum(tokens));
-        } else {
-            primary.shift_remove("contextTokens");
-        }
+        set_context_window(&mut primary, window, normalize_context_tokens(spec.context.get("contextTokens")));
         return primary;
     }
     if let Some(window) = normalize_context_tokens(spec.preset.get("selectedContextWindow")) {
@@ -175,12 +190,7 @@ fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primar
     }
     let resolved = context_selection(&spec.preset, primary_windows);
     if let Some(window) = normalize_context_tokens(resolved.get("selectedContextWindow")) {
-        primary.insert("selectedContextWindow".into(), mixdog_ai::service::admin_route::jnum(window));
-        if let Some(tokens) = normalize_context_tokens(resolved.get("contextTokens")) {
-            primary.insert("contextTokens".into(), mixdog_ai::service::admin_route::jnum(tokens));
-        } else if primary.contains_key("contextTokens") {
-            primary.shift_remove("contextTokens");
-        }
+        set_context_window(&mut primary, window, normalize_context_tokens(resolved.get("contextTokens")));
         return primary;
     }
     let raw_provider = spec.preset.get("provider").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
@@ -193,12 +203,7 @@ fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primar
     {
         let state = mixdog_ai::service::admin_route::resolve_route_context_state(route, Some(&meta));
         if let Some(window) = state.selected_context_window {
-            primary.insert("selectedContextWindow".into(), mixdog_ai::service::admin_route::jnum(window));
-            if let Some(tokens) = state.context_tokens {
-                primary.insert("contextTokens".into(), mixdog_ai::service::admin_route::jnum(tokens));
-            } else if primary.contains_key("contextTokens") {
-                primary.shift_remove("contextTokens");
-            }
+            set_context_window(&mut primary, window, state.context_tokens);
         }
     }
     primary
@@ -268,24 +273,14 @@ pub async fn admit_stamped_header_with_windows(
                 let header = stamped_header(spec, |_| Ok(()))?;
                 return Ok(AdmittedHeader { header, provider: adapter });
             }
-            failures.push(json!({
-                "provider": primary_provider,
-                "model": primary_model,
-                "kind": "quota_exhausted",
-                "error": "usage limit reached",
-            }));
+            failures.push(quota_exhausted(&primary_provider, &primary_model));
             primary_exhausted = Some(adapter);
         }
         Err(error) => {
             if fallbacks.is_empty() {
                 return Err(error);
             }
-            failures.push(json!({
-                "provider": primary_provider,
-                "model": primary_model,
-                "kind": "provider_unavailable",
-                "error": error,
-            }));
+            failures.push(unavailable(&primary_provider, &primary_model, &error));
             primary_error = Some(error);
         }
     }
@@ -312,21 +307,9 @@ pub async fn admit_stamped_header_with_windows(
                 if first_exhausted.is_none() {
                     first_exhausted = Some((idx, candidate.clone(), adapter, failures.clone()));
                 }
-                failures.push(json!({
-                    "provider": cand_provider,
-                    "model": cand_model,
-                    "kind": "quota_exhausted",
-                    "error": "usage limit reached",
-                }));
+                failures.push(quota_exhausted(&cand_provider, &cand_model));
             }
-            Err(error) => {
-                failures.push(json!({
-                    "provider": cand_provider,
-                    "model": cand_model,
-                    "kind": "provider_unavailable",
-                    "error": error,
-                }));
-            }
+            Err(error) => failures.push(unavailable(&cand_provider, &cand_model, &error)),
         }
     }
 
@@ -338,7 +321,15 @@ pub async fn admit_stamped_header_with_windows(
         let header = stamp_fallback_choice(spec, config, primary_windows, &candidate, idx, saved_failures, &on_fallback)?;
         return Ok(AdmittedHeader { header, provider: adapter });
     }
-    Err(primary_error.unwrap_or_else(|| format!("Provider \"{primary_provider}\" not found or not enabled")))
+    Err(primary_error.unwrap_or_else(|| not_found(&primary_provider)))
+}
+
+fn quota_exhausted(provider: &str, model: &str) -> Value {
+    json!({ "provider": provider, "model": model, "kind": "quota_exhausted", "error": "usage limit reached" })
+}
+
+fn unavailable(provider: &str, model: &str, error: &str) -> Value {
+    json!({ "provider": provider, "model": model, "kind": "provider_unavailable", "error": error })
 }
 
 struct ProviderWindows<'a>(&'a ProviderRegistry);

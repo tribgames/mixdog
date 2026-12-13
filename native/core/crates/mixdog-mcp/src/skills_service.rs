@@ -111,14 +111,6 @@ fn first_text(input: &Value, keys: [&str; 2]) -> String {
     keys.iter().map(|k| text_or_empty(input.get(k))).find(|t| !t.is_empty()).unwrap_or_default()
 }
 
-fn source_name(source: SkillSource) -> &'static str {
-    match source {
-        SkillSource::Global => "global",
-        SkillSource::Plugin => "plugin",
-        SkillSource::Builtin => "builtin",
-    }
-}
-
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -250,7 +242,7 @@ impl SkillsService {
     /// [`status`](Self::status); `scoped`, the winner of a name is chosen as for a session in `cwd`: among the skills its
     /// project scope admits there, the others reporting `offBy: "scope"`.
     async fn status_in(&self, cwd: &Path, scoped: bool) -> Result<Value, Failure> {
-        let skills = self.catalog.every_skill().await.map_err(|e| e.to_string())?;
+        let skills = self.every_skill().await?;
         let settings = self.settings.current();
         let gate = &settings.gate;
         let states = gate.states_where(&skills, |s| !scoped || settings.scopes.skill_allowed_for_cwd(s, cwd));
@@ -295,7 +287,7 @@ impl SkillsService {
                     "description": skill.description,
                     "whenToUse": skill.when_to_use,
                     "filePath": path_text(&skill.file_path),
-                    "source": source_name(skill.source),
+                    "source": skill.source.name(),
                     "owner": owner,
                     "editable": skill.source == SkillSource::Global,
                     "toolDependencies": skill.tool_dependencies.tool_dependencies,
@@ -363,7 +355,7 @@ impl SkillsService {
             "content": resource.body,
             "dir": resource.dir,
             "filePath": path_text(&skill.file_path),
-            "source": source_name(skill.source),
+            "source": skill.source.name(),
             "toolDependencies": skill.tool_dependencies.tool_dependencies,
             "declaredToolDependencies": skill.tool_dependencies.declared,
             "dependencySource": skill.tool_dependencies.source.name(),
@@ -387,10 +379,7 @@ impl SkillsService {
         let description = checked_description(&text_or_empty(input.get("description"))).map_err(|e| e.to_string())?;
         let when_to_use = checked_when_to_use(&text_or_empty(input.get("whenToUse"))).map_err(|e| e.to_string())?;
         let body = Some(first_text(input, ["instructions", "body"])).filter(|b| !b.is_empty()).unwrap_or_else(|| DEFAULT_SKILL_BODY.to_owned());
-        let deps = match input.get("toolDependencies") {
-            None => Deps::Untouched,
-            Some(value) => Deps::Set(Value::Array(normalize_dependencies(value, true)?)),
-        };
+        let deps = deps_of(input, false)?;
         let dir = self.global_root().join(&name);
         let file_path = dir.join("SKILL.md");
         let job_path = file_path.clone();
@@ -719,7 +708,6 @@ impl DomainService for SkillsService {
             "skills/removeSkill" => self.remove_skill(params).await,
             "skills/reloadSkills" => {
                 self.host.announce("skills").await;
-                // The `String` failure ends as the skills `DomainError` through `domain_error` below.
                 match self.current_cwd(params).await {
                     Ok(cwd) => self.status(&cwd).await,
                     Err(failure) => Err(failure),

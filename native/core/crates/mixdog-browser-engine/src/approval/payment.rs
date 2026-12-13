@@ -200,6 +200,10 @@ async fn frame_owner_bounds(host: &dyn BrowserHost, page_id: &str, frame_id: &st
     Some((backend_node_id, quad_bounds(&box_model)?))
 }
 
+pub(super) fn child_frame(child: &BrowserChildSession) -> FrameRef {
+    FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) }
+}
+
 /// Resolves a main-frame viewport point `(x, y)` that landed on a cross-origin iframe into that child frame's
 /// [`FrameRef`] and frame-local coordinates `(local_x, local_y)`.
 pub(crate) async fn resolve_point_in_child_frame(
@@ -244,8 +248,7 @@ pub(crate) async fn resolve_point_in_child_frame(
 
     if let Some(child) = matched {
         let (_, (ox, oy, _, _)) = frame_owner_bounds(host, page_id, &child.frame_id, cancel).await?;
-        let frame = FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) };
-        return Some((frame, x - ox, y - oy));
+        return Some((child_frame(child), x - ox, y - oy));
     }
 
     let mut box_fallback: Option<(FrameRef, f64, f64)> = None;
@@ -254,12 +257,10 @@ pub(crate) async fn resolve_point_in_child_frame(
             continue;
         };
         if hit_backend_node_id == Some(bnid) {
-            let frame = FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) };
-            return Some((frame, x - min_x, y - min_y));
+            return Some((child_frame(child), x - min_x, y - min_y));
         }
         if box_fallback.is_none() && x >= min_x && x <= max_x && y >= min_y && y <= max_y {
-            let frame = FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) };
-            box_fallback = Some((frame, x - min_x, y - min_y));
+            box_fallback = Some((child_frame(child), x - min_x, y - min_y));
         }
     }
     box_fallback
@@ -340,7 +341,7 @@ pub async fn probe_page_payment_with(
     let mut frames: Vec<Option<FrameRef>> = Vec::with_capacity(1 + child_sessions.len());
     frames.push(None);
     for child in child_sessions {
-        frames.push(Some(FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) }));
+        frames.push(Some(child_frame(child)));
     }
 
     let mut any_page_card = false;

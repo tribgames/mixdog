@@ -58,14 +58,7 @@ fn prompt_agent_list(header: &Header) -> Vec<AgentEntry> {
     }
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `String(value)` of a record's field.
 fn template(value: Option<&Value>) -> String {

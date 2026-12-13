@@ -3,10 +3,12 @@
 //! function is cancel-safe by drop; the caller owns deadlines.
 
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mixdog_js::JsRegex;
 use reqwest::Client;
 use reqwest::Response;
 use reqwest::cookie::CookieStore;
@@ -34,6 +36,8 @@ use super::ssrf::PolicyResolver;
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const SAFE_IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const ACCEPT_VALUE: &str = "text/html, application/xhtml+xml, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5";
+const ACCEPT_LANGUAGE_VALUE: &str = "en, ko;q=0.9";
 
 /// Cookies live for one logical fetch (the original URL and its redirect and
 /// meta-refresh hops) and are never shared between callers.
@@ -198,8 +202,13 @@ async fn read_document_body(response: Response) -> Result<(DocumentBody, bool), 
         let mime = mixdog_js::js_trim(content_type.split(';').next().unwrap_or_default()).to_string();
         return Ok((DocumentBody::Binary { mime, bytes }, truncated));
     }
-    let encoding = charset_of(&content_type).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).unwrap_or(encoding_rs::UTF_8);
-    Ok((DocumentBody::Text(encoding.decode_with_bom_removal(&bytes).0.into_owned()), truncated))
+    Ok((DocumentBody::Text(decode(&content_type, &bytes)), truncated))
+}
+
+/// `bytes` decoded by the charset `content_type` names, UTF-8 without one.
+fn decode(content_type: &str, bytes: &[u8]) -> String {
+    let encoding = charset_of(content_type).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).unwrap_or(encoding_rs::UTF_8);
+    encoding.decode_with_bom_removal(bytes).0.into_owned()
 }
 
 async fn read_text(response: Response) -> Result<String, FetchError> {
@@ -208,9 +217,8 @@ async fn read_text(response: Response) -> Result<String, FetchError> {
         let mime = mixdog_js::js_trim(content_type.split(';').next().unwrap_or_default());
         return Err(FetchError::policy(format!("Blocked non-text content-type: {mime}")));
     }
-    let encoding = charset_of(&content_type).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).unwrap_or(encoding_rs::UTF_8);
     let bytes = read_capped(response).await?;
-    Ok(encoding.decode_with_bom_removal(&bytes).0.into_owned())
+    Ok(decode(&content_type, &bytes))
 }
 
 impl Fetcher {
@@ -246,12 +254,8 @@ impl Fetcher {
     }
 
     async fn send(&self, url: &Url, cookie: Option<reqwest::header::HeaderValue>) -> Result<Response, FetchError> {
-        let mut request = self
-            .client
-            .get(url.clone())
-            .header(USER_AGENT, &self.user_agent)
-            .header(ACCEPT, "text/html, application/xhtml+xml, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5")
-            .header(ACCEPT_LANGUAGE, "en, ko;q=0.9");
+        let mut request =
+            self.client.get(url.clone()).header(USER_AGENT, &self.user_agent).header(ACCEPT, ACCEPT_VALUE).header(ACCEPT_LANGUAGE, ACCEPT_LANGUAGE_VALUE);
         if let Some(cookie) = cookie {
             request = request.header(COOKIE, cookie);
         }
@@ -302,11 +306,8 @@ impl Fetcher {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| invalid("method"))?;
         let mut merged = HeaderMap::new();
         merged.insert(USER_AGENT, self.user_agent.parse().map_err(|_| invalid("user agent"))?);
-        merged.insert(
-            ACCEPT,
-            "text/html, application/xhtml+xml, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5".parse().map_err(|_| invalid("accept"))?,
-        );
-        merged.insert(ACCEPT_LANGUAGE, "en, ko;q=0.9".parse().map_err(|_| invalid("accept-language"))?);
+        merged.insert(ACCEPT, ACCEPT_VALUE.parse().map_err(|_| invalid("accept"))?);
+        merged.insert(ACCEPT_LANGUAGE, ACCEPT_LANGUAGE_VALUE.parse().map_err(|_| invalid("accept-language"))?);
         for (name, value) in headers {
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("header name"))?;
             merged.insert(name, value.parse().map_err(|_| invalid("header value"))?);
@@ -370,8 +371,6 @@ impl Fetcher {
 /// redirect for a browser; a delay over 5 s is an auto-reload and is not
 /// followed.
 pub fn meta_refresh_target(html: &str, base: &Url) -> Option<Url> {
-    use mixdog_js::JsRegex;
-    use std::sync::LazyLock;
     static TAG: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"<meta\b[^>]*>", "i"));
     static EQUIV: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"http-equiv\s*=\s*["']?refresh\b"#, "i"));
     static CONTENT: LazyLock<[JsRegex; 3]> = LazyLock::new(|| {

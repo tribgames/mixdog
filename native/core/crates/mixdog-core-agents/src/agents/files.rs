@@ -203,6 +203,14 @@ impl Probe {
             Probe::Unknown => Presence::Unknown,
         }
     }
+
+    /// The first probe of `presence` answers `present` or `unknown`, never `deleted`.
+    fn presence_present(self) -> Presence {
+        match self {
+            Probe::Present => Presence::Present,
+            _ => Presence::Unknown,
+        }
+    }
 }
 
 impl Folders {
@@ -437,17 +445,6 @@ impl Folders {
         if bot_migration(lane, &self.data).is_some() { self.data.join(BOTS_DIR).join(MIXY_BOT_ID) } else { self.data.join("agents").join(MIXY_AGENT_ID) }
     }
 }
-
-impl Probe {
-    /// The first probe of `presence` answers `present` or `unknown`, never `deleted`.
-    fn presence_present(self) -> Presence {
-        match self {
-            Probe::Present => Presence::Present,
-            _ => Presence::Unknown,
-        }
-    }
-}
-
 /// What a deleted agent left: its name and face (`Null` without one).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedIdentity {

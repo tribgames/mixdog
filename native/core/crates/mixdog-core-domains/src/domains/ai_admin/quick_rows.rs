@@ -29,12 +29,7 @@ const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", 
 
 /// The value when JS reads it as true.
 fn truthy(value: Option<&Value>) -> Option<&Value> {
-    value.filter(|v| match v {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    })
+    value.filter(|v| mixdog_js::truthy(v))
 }
 
 /// `clean(value)`: the text, trimmed; empty for an absent value.
@@ -47,11 +42,6 @@ fn clean(value: Option<&Value>) -> String {
 
 fn is_true(value: &Value, key: &str) -> bool {
     value.get(key) == Some(&Value::Bool(true))
-}
-
-/// `Number(value)`: NaN for what is not a number.
-fn number(value: Option<&Value>) -> f64 {
-    mixdog_js::to_number_of(value)
 }
 
 /// `x ?? y`: the value unless it is null or absent.
@@ -109,7 +99,7 @@ fn effective_row(base: &Map<String, Value>, over: Option<&Value>, provider_id: &
     let id = clean(base.get("id"));
     let base_name = first_text(&Value::Object(base.clone()), &["name"]).unwrap_or_else(|| id.clone());
     let positive = |key: &str| {
-        let n = number(base.get(key));
+        let n = mixdog_js::to_number_of(base.get(key));
         (n > 0.0).then_some(n)
     };
     let hidden = if ov.as_object().is_some_and(|o| o.contains_key("hidden")) {

@@ -443,6 +443,7 @@ mod tests {
         sink.events(events("p1", 7));
         assert_eq!(lane.mirror().cursor("p1"), Some(7), "the page takes notifications again after the sync");
     }
+
     #[tokio::test]
     async fn a_dropped_command_abandons_the_request() {
         let (lane, script, _sink) = rig();
@@ -452,6 +453,7 @@ mod tests {
         assert!(outcome.is_err(), "the host never answered");
         assert!(script.abandoned());
     }
+
     /// The channel's answer is examined first: a refusal it gave before anything was sent stays unavailable although the claim ended
     /// at the same moment; a close after the hand-over is the typed loss, and the loss is latched for the command that asked.
     #[tokio::test]
@@ -479,6 +481,7 @@ fn claim_ended() -> HostCallError {
     crate::error::note_connection_lost();
     HostCallError::ConnectionLost
 }
+
 impl HostLane {
     pub fn new(channel: Arc<dyn HostChannel>, blobs: Arc<dyn BlobPort>) -> Self {
         Self { channel, blobs, mirror: Arc::new(Mirror::new()), hold: Arc::new(UserHold::new()), seq_wait: FACTS_SEQ_WAIT }

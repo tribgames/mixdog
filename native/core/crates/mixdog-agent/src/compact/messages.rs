@@ -41,6 +41,11 @@ pub fn request_start(messages: &[AgentMessage], index: usize) -> Option<usize> {
     started.or_else(|| latest_actual_user_instruction_index(&messages[..end]))
 }
 
+/// A final assistant reply: no calls, not a context ack, not text kept from omitted execution.
+pub(super) fn is_plain_assistant_reply(m: &AgentMessage) -> bool {
+    m.role() == Role::Assistant && m.tool_calls().is_empty() && !is_protected_context_ack(m) && m.source != Some(Source::CompactExecutionText)
+}
+
 /// Delivered task notifications the model has not answered yet: every one
 /// after the latest final assistant reply. They are turn input and must
 /// survive a compaction verbatim.
@@ -48,7 +53,7 @@ pub fn pending_task_notification_indexes(messages: &[AgentMessage]) -> Vec<usize
     let mut pending = Vec::new();
     for index in (0..messages.len()).rev() {
         let m = &messages[index];
-        if m.role() == Role::Assistant && m.tool_calls().is_empty() && !is_protected_context_ack(m) && m.source != Some(Source::CompactExecutionText) {
+        if is_plain_assistant_reply(m) {
             break;
         }
         if m.role() == Role::User && m.source == Some(Source::TaskNotification) {

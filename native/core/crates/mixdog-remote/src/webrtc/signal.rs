@@ -52,8 +52,6 @@ fn fail<T>(what: &str) -> Result<T, Refusal> {
     Err(format!("remote webrtc {what} is invalid."))
 }
 
-// ---- JavaScript value semantics ------------------------------------------------------------------
-
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
@@ -100,8 +98,6 @@ pub(crate) fn js_string(value: &Value) -> String {
         Value::Object(_) => "[object Object]".into(),
     }
 }
-
-// ---- field readers (Node's `record`, `positiveInteger`, ...) --------------------------------------
 
 type Fields = Map<String, Value>;
 
@@ -162,8 +158,6 @@ fn opaque_id(value: &Value, what: &str) -> Result<String, Refusal> {
         _ => fail(what),
     }
 }
-
-// ---- identity and geometry ----------------------------------------------------------------------
 
 /// What is streamed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,8 +317,6 @@ impl Resize {
         }
     }
 }
-
-// ---- fingerprints, SDP, candidates ---------------------------------------------------------------
 
 /// A DTLS certificate fingerprint as SDP `a=fingerprint` carries it: lower-case algorithm,
 /// upper-case colon-separated hex.
@@ -637,8 +629,6 @@ pub fn ice_servers_json(servers: &[IceServer]) -> Value {
     )
 }
 
-// ---- transport state machine -----------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportState {
     Relay,
@@ -698,6 +688,11 @@ impl TransportState {
             Self::Demoting | Self::Closed => None,
             _ => Some("relay"),
         }
+    }
+
+    /// Whether the state holds a peer connection.
+    pub(super) fn holds_peer(self) -> bool {
+        matches!(self, Self::Negotiating | Self::Connected | Self::Promoting | Self::Webrtc)
     }
 }
 
@@ -761,8 +756,6 @@ impl CloseReason {
         value.as_str().and_then(Self::from_wire).map_or_else(|| fail("close reason"), Ok)
     }
 }
-
-// ---- signals ---------------------------------------------------------------------------------
 
 /// The largest video the phone wants, in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1259,8 +1252,6 @@ impl DesktopSignal {
     }
 }
 
-// ---- the data channel ----------------------------------------------------------------------------
-
 /// A data-channel message from the phone, as a browser source's viewer reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelMessage {
@@ -1304,8 +1295,6 @@ impl ChannelMessage {
         Ok(Self::Input { epoch, seq, geometry_generation, sent_at, control: normalize_remote_control(control)? })
     }
 }
-
-// ---- a screen source's channel messages ----------------------------------------------------------
 
 /// Windows' documented credential-field maxima (`CREDUI_MAX_USERNAME_LENGTH`, `CREDUI_MAX_PASSWORD_LENGTH`), in UTF-16 units.
 const CREDUI_MAX_USERNAME_LENGTH: usize = 513;

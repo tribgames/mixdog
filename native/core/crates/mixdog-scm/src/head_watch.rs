@@ -700,6 +700,7 @@ fn resolve(cwd: &Path, last: Option<&Answer>) -> Resolution {
     }
     Resolution { answer: None, watches: Some(watches) }
 }
+
 impl Core {
     /// `released`: the removed folder this close lets go of, for the follower to read once its watch is gone.
     fn close(&self, released: Option<&Path>) {

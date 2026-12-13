@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -73,6 +72,27 @@ You are running in an image-generation-only session.
 - Do NOT inspect files, run commands, browse the web, or call any other tool.
 - When reference image paths are listed in the prompt, pass those exact paths in `ImagePaths`. When none are listed, omit `ImagePaths`.
 - If `generate_image` fails or the request violates policy, do not retry; reply with a brief plain-language explanation.";
+const TURNED_OFF: &str = "ACP agents are turned off in Settings.";
+
+fn not_installed_text(preset: &AgentPreset) -> String {
+    format!("{} is not installed. Install it in Settings.", preset.label)
+}
+
+fn unsupported_text(preset: &AgentPreset) -> String {
+    format!("{} does not run on this computer.", preset.label)
+}
+
+fn too_old_text(preset: &AgentPreset, version: &str) -> String {
+    format!("{} {version} is too old; {} or later is needed. Update it in Settings.", preset.label, preset.minimum_version)
+}
+
+fn version_unknown_text(preset: &AgentPreset) -> String {
+    format!("{}'s version could not be read.", preset.label)
+}
+
+fn signed_out_text(preset: &AgentPreset) -> String {
+    format!("{} is signed out. Sign in to it in Settings → Providers.", preset.label)
+}
 
 #[derive(Clone, Debug)]
 pub struct AcpImageReference {
@@ -157,9 +177,7 @@ impl AcpImageError {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
-    mixdog_rt::wall_clock!().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+pub(crate) use mixdog_rt::time::wall_now_ms as now_ms;
 
 /// [`TextFiles`] wrapper for image-only sessions that blocks every client `fs/read_text_file`
 /// read and exposes no readable roots while forwarding sandbox folder and binary staging ops.
@@ -280,55 +298,42 @@ impl ImageSandbox {
     }
 
     async fn cleanup(&mut self) {
-        let remove_now = {
-            let mut guard = lock(&self.state);
-            match *guard {
-                SandboxState::Creating { ref mut remove_after } => {
-                    *remove_after = true;
-                    false
-                }
-                SandboxState::Ready => {
-                    *guard = SandboxState::Cleaned;
-                    true
-                }
-                SandboxState::Cleaned => false,
-            }
-        };
-        if remove_now {
+        if self.claim_removal() {
             crate::connection::remove_folder(self.files.as_ref(), self.path.clone(), IMAGE_SANDBOX_FOLDER).await;
+        }
+    }
+
+    /// Whether the folder is to be removed now: a folder still being made is removed once it is, and one removed already
+    /// is not removed again.
+    fn claim_removal(&self) -> bool {
+        let mut guard = lock(&self.state);
+        match *guard {
+            SandboxState::Creating { ref mut remove_after } => {
+                *remove_after = true;
+                false
+            }
+            SandboxState::Ready => {
+                *guard = SandboxState::Cleaned;
+                true
+            }
+            SandboxState::Cleaned => false,
         }
     }
 }
 
 impl Drop for ImageSandbox {
     fn drop(&mut self) {
-        let remove_now = {
-            let mut guard = lock(&self.state);
-            match *guard {
-                SandboxState::Creating { ref mut remove_after } => {
-                    *remove_after = true;
-                    false
-                }
-                SandboxState::Ready => {
-                    *guard = SandboxState::Cleaned;
-                    true
-                }
-                SandboxState::Cleaned => false,
-            }
-        };
-        if remove_now {
-            let files = self.files.clone();
-            let path = self.path.clone();
-            if tokio::runtime::Handle::try_current().is_ok() {
-                drop(mixdog_rt::spawn("acp.image.sandbox_cleanup", mixdog_rt::TaskClass::Work, async move {
-                    crate::connection::remove_folder(files.as_ref(), path, IMAGE_SANDBOX_FOLDER).await;
-                }));
-            } else {
-                tracing::warn!(
-                    "[acp] {IMAGE_SANDBOX_FOLDER} {} was not removed on drop (no async runtime); deferred to startup sweep",
-                    path.as_path().display()
-                );
-            }
+        if !self.claim_removal() {
+            return;
+        }
+        let files = self.files.clone();
+        let path = self.path.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(mixdog_rt::spawn("acp.image.sandbox_cleanup", mixdog_rt::TaskClass::Work, async move {
+                crate::connection::remove_folder(files.as_ref(), path, IMAGE_SANDBOX_FOLDER).await;
+            }));
+        } else {
+            tracing::warn!("[acp] {IMAGE_SANDBOX_FOLDER} {} was not removed on drop (no async runtime); deferred to startup sweep", path.as_path().display());
         }
     }
 }
@@ -386,7 +391,7 @@ impl RegisteredImageSession {
             if !agents.enabled() || !opening.current() {
                 drop(sessions);
                 drop(owned);
-                return Err(Box::new((AcpImageError::not_installed("ACP agents are turned off in Settings."), sandbox)));
+                return Err(Box::new((AcpImageError::not_installed(TURNED_OFF), sandbox)));
             }
             let (session, use_guard) = owned.into_parts();
             sessions.insert(thread_id.clone(), session.clone());
@@ -450,7 +455,7 @@ impl AgentImageGen {
 
     async fn availability(&self, provider: &str) -> ImageAvailability {
         if !self.agents.enabled() {
-            return ImageAvailability::Unavailable("ACP agents are turned off in Settings.".to_owned());
+            return ImageAvailability::Unavailable(TURNED_OFF.to_owned());
         }
         let Some(preset) = self.agents.preset_of_route(provider) else {
             return ImageAvailability::Unavailable(format!("No ACP preset is configured for provider \"{provider}\"."));
@@ -461,13 +466,10 @@ impl AgentImageGen {
         let observed = self.agents.observed_state(preset);
         match observed.readiness {
             Some(Readiness::Ready { .. }) => ImageAvailability::Available,
-            Some(Readiness::NotInstalled) => ImageAvailability::Unavailable(format!("{} is not installed. Install it in Settings.", preset.label)),
-            Some(Readiness::Unsupported) => ImageAvailability::Unavailable(format!("{} does not run on this computer.", preset.label)),
-            Some(Readiness::VersionTooOld { version }) => ImageAvailability::Unavailable(format!(
-                "{} {version} is too old; {} or later is needed. Update it in Settings.",
-                preset.label, preset.minimum_version
-            )),
-            Some(Readiness::VersionUnknown) => ImageAvailability::Unavailable(format!("{}'s version could not be read.", preset.label)),
+            Some(Readiness::NotInstalled) => ImageAvailability::Unavailable(not_installed_text(preset)),
+            Some(Readiness::Unsupported) => ImageAvailability::Unavailable(unsupported_text(preset)),
+            Some(Readiness::VersionTooOld { version }) => ImageAvailability::Unavailable(too_old_text(preset, &version)),
+            Some(Readiness::VersionUnknown) => ImageAvailability::Unavailable(version_unknown_text(preset)),
             Some(Readiness::Waiting { message }) => ImageAvailability::Unavailable(message),
             Some(Readiness::SignedOut { .. }) => ImageAvailability::SignedOut,
             Some(Readiness::Failed { .. }) | None | Some(Readiness::Checking) => self.registry_files_availability(preset).await,
@@ -495,7 +497,7 @@ impl AgentImageGen {
     /// disabled, signed out, refused, or failed to start.
     pub async fn catalog_models(&self, provider: &str) -> Result<Vec<Value>, AcpImageError> {
         if !self.agents.enabled() {
-            return Err(AcpImageError::not_installed("ACP agents are turned off in Settings."));
+            return Err(AcpImageError::not_installed(TURNED_OFF));
         }
         let Some(preset) = self.agents.preset_of_route(provider) else {
             return Err(AcpImageError::failed(format!("no ACP preset is configured for provider \"{provider}\"")));
@@ -515,21 +517,10 @@ impl AgentImageGen {
                 let msg = if message.trim().is_empty() { format!("{} is signed out. Sign in to it in Settings.", preset.label) } else { message };
                 return Err(AcpImageError::sign_in(msg));
             }
-            Some(Readiness::NotInstalled) => {
-                return Err(AcpImageError::not_installed(format!("{} is not installed. Install it in Settings.", preset.label)));
-            }
-            Some(Readiness::Unsupported) => {
-                return Err(AcpImageError::not_installed(format!("{} does not run on this computer.", preset.label)));
-            }
-            Some(Readiness::VersionTooOld { version }) => {
-                return Err(AcpImageError::not_installed(format!(
-                    "{} {version} is too old; {} or later is needed. Update it in Settings.",
-                    preset.label, preset.minimum_version
-                )));
-            }
-            Some(Readiness::VersionUnknown) => {
-                return Err(AcpImageError::not_installed(format!("{}'s version could not be read.", preset.label)));
-            }
+            Some(Readiness::NotInstalled) => return Err(AcpImageError::not_installed(not_installed_text(preset))),
+            Some(Readiness::Unsupported) => return Err(AcpImageError::not_installed(unsupported_text(preset))),
+            Some(Readiness::VersionTooOld { version }) => return Err(AcpImageError::not_installed(too_old_text(preset, &version))),
+            Some(Readiness::VersionUnknown) => return Err(AcpImageError::not_installed(version_unknown_text(preset))),
             _ => {}
         }
         Ok(vec![json!({
@@ -542,10 +533,10 @@ impl AgentImageGen {
 
     async fn registry_files_availability(&self, preset: &AgentPreset) -> ImageAvailability {
         match &preset.distribution {
-            Distribution::Registry { supported: false, .. } => ImageAvailability::Unavailable(format!("{} does not run on this computer.", preset.label)),
+            Distribution::Registry { supported: false, .. } => ImageAvailability::Unavailable(unsupported_text(preset)),
             Distribution::Registry { supported: true, .. } => {
                 let Ok(Some(installed)) = self.agents.installed(preset).await else {
-                    return ImageAvailability::Unavailable(format!("{} is not installed. Install it in Settings.", preset.label));
+                    return ImageAvailability::Unavailable(not_installed_text(preset));
                 };
                 match Version::find(&installed.version) {
                     Some(found) if found >= preset.minimum_version => {
@@ -555,14 +546,11 @@ impl AgentImageGen {
                             ImageAvailability::SignedOut
                         }
                     }
-                    Some(_) => ImageAvailability::Unavailable(format!(
-                        "{} {} is too old; {} or later is needed. Update it in Settings.",
-                        preset.label, installed.version, preset.minimum_version
-                    )),
-                    None => ImageAvailability::Unavailable(format!("{}'s version could not be read.", preset.label)),
+                    Some(_) => ImageAvailability::Unavailable(too_old_text(preset, &installed.version)),
+                    None => ImageAvailability::Unavailable(version_unknown_text(preset)),
                 }
             }
-            Distribution::Cli { .. } => ImageAvailability::Unavailable(format!("{} is not installed. Install it in Settings.", preset.label)),
+            Distribution::Cli { .. } => ImageAvailability::Unavailable(not_installed_text(preset)),
         }
     }
 
@@ -612,44 +600,32 @@ impl AgentImageGen {
             Err(refusal) => return Err(Box::new((refusal_to_error(preset, &refusal), sandbox))),
         };
         if !self.agents.enabled() || !opening.current() {
-            return Err(Box::new((AcpImageError::not_installed("ACP agents are turned off in Settings."), sandbox)));
+            return Err(Box::new((AcpImageError::not_installed(TURNED_OFF), sandbox)));
         }
         let cwd = sandbox.path().clone();
         let wake: crate::session::Wake = Arc::new(|| {});
         let no_read_files: Arc<dyn TextFiles> = Arc::new(ImageNoReadFiles(self.agents.parts.files.clone()));
         self.agents.ensure_shared_storage_lock(preset).await;
         let _open_guard = self.agents.begin_session_open();
+        let open = Open {
+            preset: image_preset,
+            program: &program,
+            cwd,
+            definitions: &self.agents.parts.definitions,
+            stored: None,
+            rules: Some(IMAGE_ONLY_RULES.to_owned()),
+            held: None,
+            grants: Arc::default(),
+            handed: None,
+            temp: None,
+        };
         let open_session = async {
             match preset.scope {
                 ProcessScope::PerSession => {
-                    let open = Open {
-                        preset: image_preset,
-                        program: &program,
-                        cwd,
-                        definitions: &self.agents.parts.definitions,
-                        stored: None,
-                        rules: Some(IMAGE_ONLY_RULES.to_owned()),
-                        held: None,
-                        grants: Arc::default(),
-                        handed: None,
-                        temp: None,
-                    };
                     AgentSession::open(self.agents.parts.processes.clone(), no_read_files, open, wake, Box::new(|| {})).await.map(OwnedSession::new)
                 }
                 ProcessScope::PerSessionServer => {
                     self.agents.await_ephemeral_stops(&preset.id).await;
-                    let open = Open {
-                        preset: image_preset,
-                        program: &program,
-                        cwd,
-                        definitions: &self.agents.parts.definitions,
-                        stored: None,
-                        rules: Some(IMAGE_ONLY_RULES.to_owned()),
-                        held: None,
-                        grants: Arc::default(),
-                        handed: None,
-                        temp: None,
-                    };
                     self.agents
                         .open_own_server(
                             preset,
@@ -665,21 +641,7 @@ impl AgentImageGen {
                 }
                 // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
                 ProcessScope::Shared => match self.agents.shared_server(preset, &program).await {
-                    Ok((lease, _)) => {
-                        let open = Open {
-                            preset: image_preset,
-                            program: &program,
-                            cwd,
-                            definitions: &self.agents.parts.definitions,
-                            stored: None,
-                            rules: Some(IMAGE_ONLY_RULES.to_owned()),
-                            held: None,
-                            grants: Arc::default(),
-                            handed: None,
-                            temp: None,
-                        };
-                        AgentSession::open_on_shared_owned(lease, open, wake, Box::new(|| {})).await
-                    }
+                    Ok((lease, _)) => AgentSession::open_on_shared_owned(lease, open, wake, Box::new(|| {})).await,
                     Err(fault) => Err(fault),
                 },
             }
@@ -747,7 +709,7 @@ impl AgentImageGen {
             return Err(AcpImageError::failed(format!("no ACP preset is configured for provider \"{}\"", request.provider)));
         };
         if !self.agents.enabled() {
-            return Err(AcpImageError::not_installed("ACP agents are turned off in Settings."));
+            return Err(AcpImageError::not_installed(TURNED_OFF));
         }
         let image_preset = image_only_preset(preset)?;
         let mut sandbox = self.create_sandbox().await?;
@@ -861,13 +823,12 @@ impl AgentImageGen {
             TurnEnd::Failed { message, code, reported, .. } => {
                 if code == Some(AUTH_REQUIRED) {
                     self.agents.signed_out(preset, message.clone()).await;
-                    return Err(AcpImageError::sign_in(format!("{} is signed out. Sign in to it in Settings → Providers.", preset.label)).with_usage(usage));
+                    return Err(AcpImageError::sign_in(signed_out_text(preset)).with_usage(usage));
                 }
                 if reported {
                     let check = QuotaCheck { model: DEFAULT_MODEL, current: current_model.as_deref(), now_ms: now_ms(), stop: cancel };
                     let turn_error = self.agents.failure(preset, message.clone(), code, Value::Null, Some(check)).await;
-                    let is_quota = turn_error.provider_error.as_ref().is_some_and(|detail| detail.kind == "quota_exhausted");
-                    if is_quota || is_capacity_failure(&message, code) {
+                    if turn_error.provider_error.as_ref().is_some_and(|detail| detail.kind == "quota_exhausted") {
                         return Err(AcpImageError::capacity(plain_capacity_message(&message)).with_usage(usage));
                     }
                 }
@@ -1246,13 +1207,13 @@ async fn run_image_turn(
         () = session.gone().cancelled() => {
             let fault = session.closed();
             guard.teardown().await;
-            return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None }, None);
+            return ImageTurnOutcome::empty(ended_by(&fault), None);
         }
         sent = session.prompt(prompt_blocks) => match sent {
             Ok(id) => id,
             Err(fault) => {
                 guard.teardown().await;
-                return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None }, None);
+                return ImageTurnOutcome::empty(ended_by(&fault), None);
             }
         },
     };
@@ -1272,16 +1233,12 @@ async fn run_image_turn(
                     cancelled_prompt = Some(prompt_id);
                     break Err(TurnEnd::Interrupted);
                 }
-                () = session.gone().cancelled() => {
-                    let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
-                }
+                () = session.gone().cancelled() => break Err(ended_by(&session.closed())),
                 item = stream.recv() => item,
             }
         };
         let Some(incoming) = next else {
-            let fault = session.closed();
-            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
+            break Err(ended_by(&session.closed()));
         };
 
         match incoming {
@@ -1298,20 +1255,17 @@ async fn run_image_turn(
                 }
                 if session.gone().is_cancelled() {
                     guard.state_mut().queue.push_front(Incoming::Request { id, method, params });
-                    let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
+                    break Err(ended_by(&session.closed()));
                 }
                 // Granted or refused, the answer goes in behind what was written to the agent before it, cancelled where
                 // it still waits there when the run is stopped; an input that takes nothing any more fails the image.
                 if !session.answer_permission(id, answer, cancel) {
-                    let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
+                    break Err(ended_by(&session.closed()));
                 }
             }
             Incoming::Request { id, method, .. } => {
                 if !session.answer(id, Err(not_offered(&method))) {
-                    let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
+                    break Err(ended_by(&session.closed()));
                 }
             }
             Incoming::Tool(ask) => {
@@ -1704,14 +1658,16 @@ fn fault_code(fault: &Fault) -> Option<i64> {
     }
 }
 
+/// The end of an image turn whose session went away with `fault`.
+fn ended_by(fault: &Fault) -> TurnEnd {
+    TurnEnd::Failed { message: fault.to_string(), code: fault_code(fault), reported: false, notice: None }
+}
+
 fn fault_to_error(preset: &AgentPreset, fault: &Fault) -> AcpImageError {
     match fault {
         Fault::NotFound => AcpImageError::not_installed(format!("{} is not installed: `{}` was not found.", preset.label, preset.command)),
-        Fault::Rpc(error) if error.code == AUTH_REQUIRED => {
-            AcpImageError::sign_in(format!("{} is signed out. Sign in to it in Settings → Providers.", preset.label))
-        }
-        Fault::Rpc(error) if preset.quirks.signed_out_failures.iter().any(|m| error.message.contains(m.as_str())) => {
-            AcpImageError::sign_in(format!("{} is signed out. Sign in to it in Settings → Providers.", preset.label))
+        Fault::Rpc(error) if error.code == AUTH_REQUIRED || preset.quirks.signed_out_failures.iter().any(|m| error.message.contains(m.as_str())) => {
+            AcpImageError::sign_in(signed_out_text(preset))
         }
         Fault::Rpc(error) if is_capacity_failure(&error.message, Some(error.code)) => AcpImageError::capacity(plain_capacity_message(&error.message)),
         Fault::Rpc(error) => AcpImageError::failed(plain_error_message(&error.message)),

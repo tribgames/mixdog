@@ -335,31 +335,13 @@ impl Compactor for FreshCompactor {
         // result is never equal-sized or larger than the original.
         let reduces = !request.require_reduction || meter.compact_messages(&result.messages) < meter.compact_messages(request.messages);
         let pipeline_ms = elapsed_ms(started);
-        if !reduces {
-            return Ok(CompactOutput {
-                messages: request.messages.to_vec(),
-                usage,
-                input_excludes_cache,
-                dropped_count: 0,
-                dropped: None,
-                skipped: true,
-                pipeline_ms,
-                summary_ms,
-                summary_route,
-            });
-        }
-        let (dropped_count, dropped) = self.dropped_by(request.messages, &result.messages).await?;
-        Ok(CompactOutput {
-            messages: result.messages,
-            usage,
-            input_excludes_cache,
-            dropped_count,
-            dropped,
-            skipped: false,
-            pipeline_ms,
-            summary_ms,
-            summary_route,
-        })
+        let (messages, dropped_count, dropped, skipped) = if reduces {
+            let (dropped_count, dropped) = self.dropped_by(request.messages, &result.messages).await?;
+            (result.messages, dropped_count, dropped, false)
+        } else {
+            (request.messages.to_vec(), 0, None, true)
+        };
+        Ok(CompactOutput { messages, usage, input_excludes_cache, dropped_count, dropped, skipped, pipeline_ms, summary_ms, summary_route })
     }
 
     async fn adopted(&self, messages: &[AgentMessage]) {

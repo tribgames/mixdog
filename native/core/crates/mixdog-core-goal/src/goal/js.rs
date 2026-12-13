@@ -15,16 +15,7 @@ pub fn clean(value: Option<&Value>) -> String {
     }
 }
 
-/// JS truthiness of a parsed value (`undefined` is `None`).
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `Number(goal[key])`.
 pub fn number(goal: &Goal, key: &str) -> f64 {

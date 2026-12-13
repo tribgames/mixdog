@@ -369,6 +369,10 @@ pub(super) fn is_local_quota_refusal(error: &ProviderError) -> bool {
     error.delivery == DeliveryState::NotSent && error.status.is_none() && error.code.as_deref() == Some("provider_accounts_exhausted")
 }
 
+fn epoch_time(ms: Option<i64>) -> Option<std::time::SystemTime> {
+    ms.and_then(|ms| u64::try_from(ms).ok()).map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+}
+
 /// What a pool that ended without an answer throws (`accountsExhaustedError`, `accountsCoolingDownError`, or the
 /// error that ended the send).
 fn pool_error(error: PoolError) -> ProviderError {
@@ -380,8 +384,7 @@ fn pool_error(error: PoolError) -> ProviderError {
             if let Some(proof) = &error.quota_exhausted {
                 provider.kind = ErrorKind::QuotaExhausted;
                 if provider.reset_at.is_none() {
-                    provider.reset_at =
-                        proof.reset_at.and_then(|ms| u64::try_from(ms).ok()).map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+                    provider.reset_at = epoch_time(proof.reset_at);
                 }
                 if proof.limit_scope.is_some() {
                     provider.quota_limit_scope = proof.limit_scope.clone();
@@ -398,12 +401,7 @@ fn pool_error(error: PoolError) -> ProviderError {
             exhausted.quota_hold = error.quota_exhausted.as_ref().and_then(|proof| proof.hold);
             // The refusal made here, before the wire, keeps the reset the proof found: the route chain and the user
             // are told when the window lifts.
-            exhausted.reset_at = error
-                .quota_exhausted
-                .as_ref()
-                .and_then(|proof| proof.reset_at)
-                .and_then(|ms| u64::try_from(ms).ok())
-                .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+            exhausted.reset_at = epoch_time(error.quota_exhausted.as_ref().and_then(|proof| proof.reset_at));
             exhausted.quota_limit_scope = error.quota_exhausted.as_ref().and_then(|proof| proof.limit_scope.clone());
             exhausted
         }
@@ -476,19 +474,19 @@ async fn taken(queue: &Queue) {
 
 /// Output the caller was shown (`boundAccountSend`'s `emitted`: stream, text, tool-call and thinking callbacks).
 fn shows_output(event: &StreamEvent) -> bool {
-    matches!(event, StreamEvent::ReturnedCalls(calls) if !calls.is_empty())
-        || matches!(
-            event,
-            StreamEvent::TextDelta(_)
-                | StreamEvent::ReasoningDelta(_)
-                | StreamEvent::ProgressDelta(_)
-                | StreamEvent::ToolCallStart { .. }
-                | StreamEvent::ToolCallArgsDelta { .. }
-                | StreamEvent::ToolCallDone(_)
-                | StreamEvent::ServerToolBlock(_)
-                | StreamEvent::FinalContent(_)
-                | StreamEvent::Progress(_)
-        )
+    match event {
+        StreamEvent::ReturnedCalls(calls) => !calls.is_empty(),
+        StreamEvent::Progress(kind) => kind.is_visible(),
+        StreamEvent::TextDelta(_)
+        | StreamEvent::ReasoningDelta(_)
+        | StreamEvent::ProgressDelta(_)
+        | StreamEvent::ToolCallStart { .. }
+        | StreamEvent::ToolCallArgsDelta { .. }
+        | StreamEvent::ToolCallDone(_)
+        | StreamEvent::ServerToolBlock(_)
+        | StreamEvent::FinalContent(_) => true,
+        _ => false,
+    }
 }
 
 /// One key-bound attempt of the send.
@@ -848,17 +846,13 @@ impl ProviderAdapter for KeyPoolAdapter {
             served: None,
         }));
         let context = SendContext {
-            model: request.model.clone(),
             session_id: request.options.session_id.clone(),
             // `sessionAccountId`'s history read: the newest message this provider's pool routed.
             bound_hint: request.messages.iter().rev().find_map(|m| {
                 let routing = m.account_routing.as_ref().filter(|r| r.provider == self.pool.provider)?;
                 Some(routing.session_account_id.clone().unwrap_or_else(|| routing.account_id.clone()))
             }),
-            cancel: CancellationToken::new(),
-            implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
-            plan_meters_apply: self.pool.engines.plan_meters_apply(),
-            account_pin: request.options.account_pin.clone(),
+            ..self.quota_context(&request.model, request.options.account_pin.as_deref()).await
         };
         let pool = self.pool.clone();
         let home = self.pool.engines.home().await;

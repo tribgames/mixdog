@@ -513,7 +513,7 @@ impl ImageCodec for Slow {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_thumbnail_calls_hold_their_turn_from_reading_their_bytes_to_the_end_of_their_thumbnail() {
     let dir = tempfile::tempdir().unwrap();
     let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1064,7 +1064,7 @@ async fn a_probe_lane_failure_never_starts_an_authorization_prompt() {
     assert_eq!(InputAccessRequests::default().request(machine.clone(), lane).await, json!({ "ok": false, "reason": "failed" }));
     assert_eq!(machine.pkexec_runs.load(Ordering::SeqCst), 0);
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_changed_job_is_published_once_and_polled_while_it_runs() {
     // The poll runs as a mixdog-rt task: the test backend must be installed.
     mixdog_rt::testing::tokens();
@@ -1094,7 +1094,7 @@ async fn a_changed_job_is_published_once_and_polled_while_it_runs() {
     progress.observe("startConversationImport", &job("c", 1, "running", 0));
     assert_eq!(published(), 4);
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_watcher_fires_on_a_change_and_stops() {
     // The poll runs as a mixdog-rt task: the test backend must be installed.
     mixdog_rt::testing::tokens();
@@ -1136,7 +1136,7 @@ async fn a_poll_publishes_every_row_and_a_null_row_fails_the_read() {
     assert_eq!(source.published.lock().unwrap().len(), 3, "the row before the null was published, the one after it was not");
     assert_eq!(progress.emit_rows(&[job("b", 1, "stopping", 0)]), Some(true));
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_import_service_announces_the_progress_of_its_jobs() {
     mixdog_rt::testing::tokens();
     let inner = Arc::new(FakeImport { jobs: Mutex::new(vec![]) });

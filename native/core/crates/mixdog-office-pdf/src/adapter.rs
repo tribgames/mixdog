@@ -226,13 +226,13 @@ fn collapse_spaces(text: &str) -> String {
 /// at `offset`/`limit`. A locked file whose pages could not be counted selects none.
 fn selected_pages(options: &SnapshotOptions, page_count: Option<u64>, offset: f64, limit: f64) -> Result<Vec<f64>, AnalysisError> {
     let Some(count) = page_count else { return Ok(Vec::new()) };
+    let in_range = |pages: &[f64]| match pages.iter().find(|index| index.fract() != 0.0 || !index.is_finite() || **index < 1.0 || **index > count as f64) {
+        Some(index) => Err(AnalysisError::plain(format!("PDF page out of range: {}", mixdog_js::number_to_string(*index)))),
+        None => Ok(()),
+    };
     let selected: Vec<f64> = match &options.pages {
         Some(pages) => {
-            for index in pages {
-                if index.fract() != 0.0 || !index.is_finite() || *index < 1.0 || *index > count as f64 {
-                    return Err(AnalysisError::plain(format!("PDF page out of range: {}", mixdog_js::number_to_string(*index))));
-                }
-            }
+            in_range(pages)?;
             if options.paged {
                 let start = (offset.max(0.0).floor() as usize).min(pages.len());
                 let take = limit.max(0.0).floor() as usize;
@@ -246,11 +246,7 @@ fn selected_pages(options: &SnapshotOptions, page_count: Option<u64>, offset: f6
             (0..length).map(|index| offset + index as f64 + 1.0).collect()
         }
     };
-    for index in &selected {
-        if index.fract() != 0.0 || !index.is_finite() || *index < 1.0 || *index > count as f64 {
-            return Err(AnalysisError::plain(format!("PDF page out of range: {}", mixdog_js::number_to_string(*index))));
-        }
-    }
+    in_range(&selected)?;
     Ok(selected)
 }
 
@@ -455,11 +451,7 @@ fn issue(severity: &str, code: &str, path: &str, message: String) -> Value {
 /// to 30K the text stopped a few pages in, and a scanned page past that boundary went unreported under "ok, nothing
 /// found".
 pub fn issues_pdf<P: ReadProof>(proof: &P, path: &Path, options: &SnapshotOptions, forms: &dyn FormView) -> Result<Value, AnalysisError> {
-    let audit = SnapshotOptions {
-        max_chars: if options.max_chars.is_nan() || options.max_chars == 0.0 { PDF_AUDIT_MAX_CHARS } else { options.max_chars },
-        outline: false,
-        ..options.clone()
-    };
+    let audit = SnapshotOptions { max_chars: number_or(options.max_chars, PDF_AUDIT_MAX_CHARS), outline: false, ..options.clone() };
     let snapshot = snapshot_pdf(proof, path, &audit, forms)?;
     let encrypted = snapshot["encrypted"] == Value::Bool(true);
     let page_entries = snapshot["pages"].as_array().cloned().unwrap_or_default();
@@ -479,8 +471,7 @@ pub fn issues_pdf<P: ReadProof>(proof: &P, path: &Path, options: &SnapshotOption
     if encrypted {
         let severity = if snapshot["passwordRequired"] == Value::Bool(true) { "error" } else { "warning" };
         issues.push(issue(severity, "encrypted", "/metadata", PDF_ENCRYPTED_HINT.to_owned()));
-    }
-    if !encrypted {
+    } else {
         issues.extend(active_content_issues(&load_pdf(&read_file(proof, path)?, false)?));
     }
     for page in snapshot["likelyScannedPages"].as_array().into_iter().flatten() {

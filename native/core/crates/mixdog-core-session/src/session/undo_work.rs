@@ -157,8 +157,7 @@ impl UndoWorkController {
         let (fence, initial_affected) = self.provenance.acquire_fence(&origin, turns);
         let mut owned_cancel_scopes: Vec<CancelScope> = Vec::new();
         let mut fenced_owned_workers: HashSet<String> = HashSet::new();
-        let mut evaluated: HashMap<String, WorkStopEntry> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
+        let mut evaluated = Evaluated::default();
         let mut suppressed_task_set: HashSet<String> = HashSet::new();
         let mut suppressed_qid_set: HashSet<String> = HashSet::new();
         let mut seeded_initial = Some(initial_affected);
@@ -174,7 +173,7 @@ impl UndoWorkController {
                 }
             }
 
-            let pending: Vec<LaunchProvenance> = batch.into_iter().filter(|rec| !evaluated.contains_key(&rec.task_id)).collect();
+            let pending: Vec<LaunchProvenance> = batch.into_iter().filter(|rec| !evaluated.contains(&rec.task_id)).collect();
             if pending.is_empty() {
                 break;
             }
@@ -228,230 +227,220 @@ impl UndoWorkController {
                 } else {
                     self.stop_one(&rec).await
                 };
-                if !evaluated.contains_key(&rec.task_id) {
-                    order.push(rec.task_id.clone());
-                }
                 let label = rec.label.clone().filter(|s| !s.is_empty()).or_else(|| match rec.kind {
-                    WorkKind::ShellJob => self.shells.tasks().get(&rec.task_id).map(|row| row.command).filter(|s| !s.is_empty()),
+                    WorkKind::ShellJob => self.shell_command(&rec.task_id),
                     WorkKind::AgentTask => None,
                 });
-                evaluated.insert(
-                    rec.task_id.clone(),
-                    WorkStopEntry {
-                        task_id: rec.task_id.clone(),
-                        kind: rec.kind,
-                        origin_thread: rec.origin_thread.clone(),
-                        turn_id: rec.turn_id.clone(),
-                        tool_call_id: rec.tool_call_id.clone(),
-                        parent_task_id: rec.parent_task_id.clone(),
-                        worker_session_id: rec.worker_session_id.clone(),
-                        label,
-                        outcome,
-                    },
-                );
-            }
-        }
-
-        // Attribute live/held shell jobs (including foreground shells whose kill was unconfirmed
-        // and carry their turn attribution on the live `Job` rather than in `WorkProvenance`),
-        // and report unknown legacy ownership only for live shells with no turn attribution.
-        let origin_tid = ThreadId::from(origin.as_str());
-        for shell_id in self.shells.live_job_ids_for_owner(&origin_tid) {
-            if evaluated.contains_key(&shell_id) {
-                continue;
-            }
-            let prov = self.provenance.get(&shell_id).or_else(|| self.shells.runtime().get_by_id(&shell_id).and_then(|job| job.provenance()));
-            if let Some(ref p) = prov
-                && let Some(turn_id) = p.turn_id.as_deref().filter(|s| !s.is_empty())
-            {
-                let affected_by_turn = turns.iter().any(|t| t == turn_id);
-                let affected_by_parent = p.parent_task_id.as_deref().is_some_and(|parent| evaluated.contains_key(parent));
-                if affected_by_turn || affected_by_parent {
-                    let outcome = self.shells.stop_task_scoped(&shell_id, &origin_tid, false).await;
-                    order.push(shell_id.clone());
-                    let label = p
-                        .label
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| self.shells.tasks().get(&shell_id).map(|row| row.command).filter(|s| !s.is_empty()));
-                    evaluated.insert(
-                        shell_id.clone(),
-                        WorkStopEntry {
-                            task_id: shell_id.clone(),
-                            kind: WorkKind::ShellJob,
-                            origin_thread: origin.clone(),
-                            turn_id: Some(turn_id.to_owned()),
-                            tool_call_id: p.tool_call_id.clone(),
-                            parent_task_id: p.parent_task_id.clone(),
-                            worker_session_id: None,
-                            label,
-                            outcome,
-                        },
-                    );
-                }
-                continue;
-            }
-            order.push(shell_id.clone());
-            let label = prov
-                .as_ref()
-                .and_then(|p| p.label.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| self.shells.tasks().get(&shell_id).map(|row| row.command).filter(|s| !s.is_empty()));
-            evaluated.insert(
-                shell_id.clone(),
-                WorkStopEntry {
-                    task_id: shell_id.clone(),
-                    kind: WorkKind::ShellJob,
-                    origin_thread: origin.clone(),
-                    turn_id: None,
-                    tool_call_id: prov.as_ref().and_then(|p| p.tool_call_id.clone()),
-                    parent_task_id: prov.as_ref().and_then(|p| p.parent_task_id.clone()),
-                    worker_session_id: None,
+                evaluated.record(WorkStopEntry {
+                    task_id: rec.task_id.clone(),
+                    kind: rec.kind,
+                    origin_thread: rec.origin_thread.clone(),
+                    turn_id: rec.turn_id.clone(),
+                    tool_call_id: rec.tool_call_id.clone(),
+                    parent_task_id: rec.parent_task_id.clone(),
+                    worker_session_id: rec.worker_session_id.clone(),
                     label,
-                    outcome: StopOutcome::UnknownLegacyOwnership { reason: format!("live shell job {shell_id} on {origin} has no turn launch provenance") },
-                },
-            );
-        }
-
-        // Also attribute any live/held foreground shell on affected worker sessions.
-        let affected_workers: Vec<(String, HashSet<String>)> = {
-            let mut by_worker: HashMap<String, HashSet<String>> = HashMap::new();
-            for entry in evaluated.values() {
-                if let Some(ws) = entry.worker_session_id.as_deref().filter(|s| !s.is_empty() && *s != origin.as_str()) {
-                    let set = by_worker.entry(ws.to_owned()).or_default();
-                    if let Some(tid) = entry.turn_id.as_deref().filter(|s| !s.is_empty()) {
-                        set.insert(tid.to_owned());
-                    }
-                    if let Some(rec) = self.provenance.get(&entry.task_id)
-                        && let Some(wtid) = rec.worker_turn_id.as_deref().filter(|s| !s.is_empty())
-                    {
-                        set.insert(wtid.to_owned());
-                    }
-                }
-            }
-            by_worker.into_iter().collect()
-        };
-        for (worker_id, worker_turns) in affected_workers {
-            let worker_tid = ThreadId::from(worker_id.as_str());
-            for shell_id in self.shells.live_job_ids_for_owner(&worker_tid) {
-                if evaluated.contains_key(&shell_id) {
-                    continue;
-                }
-                let prov = self.provenance.get(&shell_id).or_else(|| self.shells.runtime().get_by_id(&shell_id).and_then(|job| job.provenance()));
-                if let Some(ref p) = prov {
-                    let affected_by_parent = p.parent_task_id.as_deref().is_some_and(|parent| evaluated.contains_key(parent));
-                    let affected_by_turn = p.turn_id.as_deref().is_some_and(|tid| worker_turns.contains(tid));
-                    if affected_by_parent || affected_by_turn {
-                        let outcome = self.shells.stop_task_scoped(&shell_id, &worker_tid, false).await;
-                        order.push(shell_id.clone());
-                        let label = p
-                            .label
-                            .clone()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| self.shells.tasks().get(&shell_id).map(|row| row.command).filter(|s| !s.is_empty()));
-                        evaluated.insert(
-                            shell_id.clone(),
-                            WorkStopEntry {
-                                task_id: shell_id.clone(),
-                                kind: WorkKind::ShellJob,
-                                origin_thread: worker_id.clone(),
-                                turn_id: p.turn_id.clone(),
-                                tool_call_id: p.tool_call_id.clone(),
-                                parent_task_id: p.parent_task_id.clone(),
-                                worker_session_id: Some(worker_id.clone()),
-                                label,
-                                outcome,
-                            },
-                        );
-                    }
-                }
+                    outcome,
+                });
             }
         }
 
-        let scope = Scope { caller_session_id: Some(origin.clone()), host_pid: None };
-        for job in self.board.list_jobs(&scope) {
-            if evaluated.contains_key(&job.task_id) {
-                continue;
-            }
-            if !self.board.is_active(&job.task_id) {
-                continue;
-            }
-            let prov = self.provenance.get(&job.task_id);
-            if prov.as_ref().and_then(|p| p.turn_id.as_deref()).is_none() {
-                order.push(job.task_id.clone());
-                let label = job
-                    .meta
-                    .agent
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| job.meta.tag.clone().filter(|s| !s.is_empty()))
-                    .or_else(|| job.label.clone().filter(|s| !s.is_empty()))
-                    .or_else(|| prov.as_ref().and_then(|p| p.label.clone()).filter(|s| !s.is_empty()));
-                evaluated.insert(
-                    job.task_id.clone(),
-                    WorkStopEntry {
-                        task_id: job.task_id.clone(),
-                        kind: WorkKind::AgentTask,
-                        origin_thread: origin.clone(),
-                        turn_id: None,
-                        tool_call_id: prov.as_ref().and_then(|p| p.tool_call_id.clone()),
-                        parent_task_id: prov.as_ref().and_then(|p| p.parent_task_id.clone()),
-                        worker_session_id: job.meta.session_id.clone(),
-                        label,
-                        outcome: StopOutcome::UnknownLegacyOwnership {
-                            reason: format!("live agent task {} on {origin} has no turn launch provenance", job.task_id),
-                        },
-                    },
-                );
-            }
-        }
-
-        for rec in self.provenance.list_for_thread(&origin) {
-            if evaluated.contains_key(&rec.task_id) {
-                continue;
-            }
-            if rec.turn_id.is_none() && !rec.state.is_terminal() {
-                let is_prior_runtime = !rec.runtime_id.is_empty() && rec.runtime_id != self.provenance.runtime_id();
-                let outcome = if rec.kind == WorkKind::AgentTask
-                    && is_prior_runtime
-                    && rec.operation.as_deref() != Some("queued-send")
-                    && !self.board.is_active(&rec.task_id)
-                {
-                    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                    match self.provenance.settle(&rec.task_id, WorkState::Failed, now_ms).await {
-                        Ok(()) => continue,
-                        Err(error) => unrecorded(&rec.task_id, &error),
-                    }
-                } else {
-                    StopOutcome::UnknownLegacyOwnership { reason: format!("legacy provenance record {} on {origin} lacks turn attribution", rec.task_id) }
-                };
-                order.push(rec.task_id.clone());
-                evaluated.insert(
-                    rec.task_id.clone(),
-                    WorkStopEntry {
-                        task_id: rec.task_id.clone(),
-                        kind: rec.kind,
-                        origin_thread: rec.origin_thread.clone(),
-                        turn_id: None,
-                        tool_call_id: rec.tool_call_id.clone(),
-                        parent_task_id: rec.parent_task_id.clone(),
-                        worker_session_id: rec.worker_session_id.clone(),
-                        label: rec.label.clone().filter(|s| !s.is_empty()),
-                        outcome,
-                    },
-                );
-            }
-        }
-
-        for id in order {
-            if let Some(entry) = evaluated.remove(&id) {
-                report.entries.push(entry);
-            }
-        }
+        self.attribute_origin_shells(&origin, turns, &mut evaluated).await;
+        self.attribute_worker_shells(&origin, &mut evaluated).await;
+        self.attribute_board_jobs(&origin, &mut evaluated);
+        self.attribute_legacy_records(&origin, &mut evaluated).await;
+        report.entries = evaluated.into_entries();
 
         drop(owned_cancel_scopes);
         drop(fence);
         report
+    }
+
+    /// The live shell jobs `origin` owns that no affected record named, attributed by the turn their live job or record
+    /// carries (a foreground shell whose kill was unconfirmed carries it on its live `Job`): stopped when that turn or their
+    /// parent task is affected, reported as unknown legacy ownership when they carry no turn.
+    async fn attribute_origin_shells(&self, origin: &str, turns: &[String], evaluated: &mut Evaluated) {
+        let origin_tid = ThreadId::from(origin);
+        for shell_id in self.shells.live_job_ids_for_owner(&origin_tid) {
+            if evaluated.contains(&shell_id) {
+                continue;
+            }
+            let prov = self.shell_provenance(&shell_id);
+            if let Some(ref p) = prov
+                && let Some(turn_id) = p.turn_id.as_deref().filter(|s| !s.is_empty())
+            {
+                let affected_by_turn = turns.iter().any(|t| t == turn_id);
+                let affected_by_parent = p.parent_task_id.as_deref().is_some_and(|parent| evaluated.contains(parent));
+                if affected_by_turn || affected_by_parent {
+                    let outcome = self.shells.stop_task_scoped(&shell_id, &origin_tid, false).await;
+                    let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+                    evaluated.record(WorkStopEntry {
+                        task_id: shell_id.clone(),
+                        kind: WorkKind::ShellJob,
+                        origin_thread: origin.to_owned(),
+                        turn_id: Some(turn_id.to_owned()),
+                        tool_call_id: p.tool_call_id.clone(),
+                        parent_task_id: p.parent_task_id.clone(),
+                        worker_session_id: None,
+                        label,
+                        outcome,
+                    });
+                }
+                continue;
+            }
+            let label = prov.as_ref().and_then(|p| p.label.clone()).filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+            evaluated.record(WorkStopEntry {
+                task_id: shell_id.clone(),
+                kind: WorkKind::ShellJob,
+                origin_thread: origin.to_owned(),
+                turn_id: None,
+                tool_call_id: prov.as_ref().and_then(|p| p.tool_call_id.clone()),
+                parent_task_id: prov.as_ref().and_then(|p| p.parent_task_id.clone()),
+                worker_session_id: None,
+                label,
+                outcome: StopOutcome::UnknownLegacyOwnership { reason: format!("live shell job {shell_id} on {origin} has no turn launch provenance") },
+            });
+        }
+    }
+
+    /// The live shell jobs of the worker sessions the evaluated work ran on (other than `origin`), stopped when their turn is
+    /// one of that work's or their parent task was evaluated.
+    async fn attribute_worker_shells(&self, origin: &str, evaluated: &mut Evaluated) {
+        let mut by_worker: HashMap<String, HashSet<String>> = HashMap::new();
+        for entry in evaluated.entries.values() {
+            if let Some(ws) = entry.worker_session_id.as_deref().filter(|s| !s.is_empty() && *s != origin) {
+                let set = by_worker.entry(ws.to_owned()).or_default();
+                if let Some(tid) = entry.turn_id.as_deref().filter(|s| !s.is_empty()) {
+                    set.insert(tid.to_owned());
+                }
+                if let Some(rec) = self.provenance.get(&entry.task_id)
+                    && let Some(wtid) = rec.worker_turn_id.as_deref().filter(|s| !s.is_empty())
+                {
+                    set.insert(wtid.to_owned());
+                }
+            }
+        }
+        for (worker_id, worker_turns) in by_worker {
+            let worker_tid = ThreadId::from(worker_id.as_str());
+            for shell_id in self.shells.live_job_ids_for_owner(&worker_tid) {
+                if evaluated.contains(&shell_id) {
+                    continue;
+                }
+                let Some(p) = self.shell_provenance(&shell_id) else { continue };
+                let affected_by_parent = p.parent_task_id.as_deref().is_some_and(|parent| evaluated.contains(parent));
+                let affected_by_turn = p.turn_id.as_deref().is_some_and(|tid| worker_turns.contains(tid));
+                if !(affected_by_parent || affected_by_turn) {
+                    continue;
+                }
+                let outcome = self.shells.stop_task_scoped(&shell_id, &worker_tid, false).await;
+                let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+                evaluated.record(WorkStopEntry {
+                    task_id: shell_id.clone(),
+                    kind: WorkKind::ShellJob,
+                    origin_thread: worker_id.clone(),
+                    turn_id: p.turn_id.clone(),
+                    tool_call_id: p.tool_call_id.clone(),
+                    parent_task_id: p.parent_task_id.clone(),
+                    worker_session_id: Some(worker_id.clone()),
+                    label,
+                    outcome,
+                });
+            }
+        }
+    }
+
+    /// The active agent tasks on `origin`'s board that no evaluated record named and that carry no turn: unknown legacy ownership.
+    fn attribute_board_jobs(&self, origin: &str, evaluated: &mut Evaluated) {
+        let scope = Scope { caller_session_id: Some(origin.to_owned()), host_pid: None };
+        for job in self.board.list_jobs(&scope) {
+            if evaluated.contains(&job.task_id) || !self.board.is_active(&job.task_id) {
+                continue;
+            }
+            let prov = self.provenance.get(&job.task_id);
+            if prov.as_ref().and_then(|p| p.turn_id.as_deref()).is_some() {
+                continue;
+            }
+            let label = job
+                .meta
+                .agent
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| job.meta.tag.clone().filter(|s| !s.is_empty()))
+                .or_else(|| job.label.clone().filter(|s| !s.is_empty()))
+                .or_else(|| prov.as_ref().and_then(|p| p.label.clone()).filter(|s| !s.is_empty()));
+            evaluated.record(WorkStopEntry {
+                task_id: job.task_id.clone(),
+                kind: WorkKind::AgentTask,
+                origin_thread: origin.to_owned(),
+                turn_id: None,
+                tool_call_id: prov.as_ref().and_then(|p| p.tool_call_id.clone()),
+                parent_task_id: prov.as_ref().and_then(|p| p.parent_task_id.clone()),
+                worker_session_id: job.meta.session_id.clone(),
+                label,
+                outcome: StopOutcome::UnknownLegacyOwnership { reason: format!("live agent task {} on {origin} has no turn launch provenance", job.task_id) },
+            });
+        }
+    }
+
+    /// `origin`'s unsettled provenance records with no turn that no evaluated record named: an agent task of a prior runtime
+    /// that is gone is settled failed and leaves the report, any other is unknown legacy ownership.
+    async fn attribute_legacy_records(&self, origin: &str, evaluated: &mut Evaluated) {
+        for rec in self.provenance.list_for_thread(origin) {
+            if evaluated.contains(&rec.task_id) || rec.turn_id.is_some() || rec.state.is_terminal() {
+                continue;
+            }
+            let is_prior_runtime = !rec.runtime_id.is_empty() && rec.runtime_id != self.provenance.runtime_id();
+            let outcome = if rec.kind == WorkKind::AgentTask
+                && is_prior_runtime
+                && rec.operation.as_deref() != Some("queued-send")
+                && !self.board.is_active(&rec.task_id)
+            {
+                match self.provenance.settle(&rec.task_id, WorkState::Failed, system_now_ms()).await {
+                    Ok(()) => continue,
+                    Err(error) => unrecorded(&rec.task_id, &error),
+                }
+            } else {
+                StopOutcome::UnknownLegacyOwnership { reason: format!("legacy provenance record {} on {origin} lacks turn attribution", rec.task_id) }
+            };
+            evaluated.record(WorkStopEntry {
+                task_id: rec.task_id.clone(),
+                kind: rec.kind,
+                origin_thread: rec.origin_thread.clone(),
+                turn_id: None,
+                tool_call_id: rec.tool_call_id.clone(),
+                parent_task_id: rec.parent_task_id.clone(),
+                worker_session_id: rec.worker_session_id.clone(),
+                label: rec.label.clone().filter(|s| !s.is_empty()),
+                outcome,
+            });
+        }
+    }
+
+    /// A shell job's launch provenance: its record, else what its live job carries.
+    fn shell_provenance(&self, shell_id: &str) -> Option<LaunchProvenance> {
+        self.provenance.get(shell_id).or_else(|| self.shells.runtime().get_by_id(shell_id).and_then(|job| job.provenance()))
+    }
+
+    /// A shell task's command, as its label.
+    fn shell_command(&self, shell_id: &str) -> Option<String> {
+        self.shells.tasks().get(shell_id).map(|row| row.command).filter(|s| !s.is_empty())
+    }
+
+    /// Stops the worker-side work a task left behind: its worker turn still running, or the tools of a worker session it owns;
+    /// `None` when there is none.
+    async fn stop_worker_work(&self, record: &LaunchProvenance, pre_handle: Option<Arc<crate::session::SessionHandle>>) -> Option<StopOutcome> {
+        if let (Some(worker), Some(turn)) = (record.worker_session_id.as_deref(), record.worker_turn_id.as_deref())
+            && self.worker_turn_has_active_work(worker, turn)
+        {
+            return Some(self.abort_and_await_worker_turn(&record.task_id, worker, turn, pre_handle).await);
+        }
+        if record.owns_worker_session
+            && let Some(worker) = record.worker_session_id.as_deref().filter(|s| !s.is_empty())
+            && self.worker_session_has_active_work(worker)
+        {
+            return Some(self.await_owned_worker_tools(&record.task_id, worker, pre_handle).await);
+        }
+        None
     }
 
     async fn stop_one(&self, record: &LaunchProvenance) -> StopOutcome {
@@ -470,36 +459,16 @@ impl UndoWorkController {
             }
             WorkKind::AgentTask => {
                 if latest.state.is_terminal() && !self.board.is_active(&latest.task_id) {
-                    if let (Some(worker), Some(turn)) = (latest.worker_session_id.as_deref(), latest.worker_turn_id.as_deref())
-                        && self.worker_turn_has_active_work(worker, turn)
-                    {
-                        return self.abort_and_await_worker_turn(&latest.task_id, worker, turn, None).await;
-                    }
-                    if latest.owns_worker_session
-                        && let Some(worker) = latest.worker_session_id.as_deref().filter(|s| !s.is_empty())
-                        && self.worker_session_has_active_work(worker)
-                    {
-                        return self.await_owned_worker_tools(&latest.task_id, worker, None).await;
-                    }
-                    return StopOutcome::ConfirmedStopped;
+                    return self.stop_worker_work(&latest, None).await.unwrap_or(StopOutcome::ConfirmedStopped);
                 }
                 if latest.operation.as_deref() == Some("queued-send") {
                     return self.stop_queued_send(&latest).await;
                 }
                 if is_prior_runtime && !self.board.is_active(&latest.task_id) {
-                    if let (Some(worker), Some(turn)) = (latest.worker_session_id.as_deref(), latest.worker_turn_id.as_deref())
-                        && self.worker_turn_has_active_work(worker, turn)
-                    {
-                        return self.abort_and_await_worker_turn(&latest.task_id, worker, turn, None).await;
+                    if let Some(outcome) = self.stop_worker_work(&latest, None).await {
+                        return outcome;
                     }
-                    if latest.owns_worker_session
-                        && let Some(worker) = latest.worker_session_id.as_deref().filter(|s| !s.is_empty())
-                        && self.worker_session_has_active_work(worker)
-                    {
-                        return self.await_owned_worker_tools(&latest.task_id, worker, None).await;
-                    }
-                    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                    return self.settled_stop(&latest.task_id, WorkState::Failed, now_ms).await;
+                    return self.settled_stop(&latest.task_id, WorkState::Failed, system_now_ms()).await;
                 }
                 self.stop_agent_task(&latest).await
             }
@@ -622,16 +591,8 @@ impl UndoWorkController {
         let pre_handle = record.worker_session_id.as_deref().filter(|s| !s.is_empty()).and_then(|worker| self.directory.handle(&ThreadId::from(worker)));
         let on_board = self.board.get(&record.task_id, &Scope::default()).is_some();
         if !on_board {
-            if let (Some(worker), Some(turn)) = (record.worker_session_id.as_deref(), record.worker_turn_id.as_deref())
-                && self.worker_turn_has_active_work(worker, turn)
-            {
-                return self.abort_and_await_worker_turn(&record.task_id, worker, turn, pre_handle).await;
-            }
-            if record.owns_worker_session
-                && let Some(worker) = record.worker_session_id.as_deref().filter(|s| !s.is_empty())
-                && self.worker_session_has_active_work(worker)
-            {
-                return self.await_owned_worker_tools(&record.task_id, worker, pre_handle).await;
+            if let Some(outcome) = self.stop_worker_work(record, pre_handle).await {
+                return outcome;
             }
             return StopOutcome::Unconfirmed { reason: format!("agent task {} is absent from live job board without confirmed exit", record.task_id) };
         }
@@ -819,6 +780,35 @@ impl UndoWorkController {
         if let Err(error) = handle.request(req).await {
             tracing::warn!(owner = owner_thread, qid = completion_qid, ?error, "could not remove queued suppressed completion");
         }
+    }
+}
+
+/// The wall clock in epoch milliseconds, as a prior runtime's settled records are stamped.
+fn system_now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// The stop entries of a scoped stop by task, in the order each task was first evaluated.
+#[derive(Default)]
+struct Evaluated {
+    entries: HashMap<String, WorkStopEntry>,
+    order: Vec<String>,
+}
+
+impl Evaluated {
+    fn contains(&self, task_id: &str) -> bool {
+        self.entries.contains_key(task_id)
+    }
+
+    fn record(&mut self, entry: WorkStopEntry) {
+        if !self.entries.contains_key(&entry.task_id) {
+            self.order.push(entry.task_id.clone());
+        }
+        self.entries.insert(entry.task_id.clone(), entry);
+    }
+
+    fn into_entries(mut self) -> Vec<WorkStopEntry> {
+        self.order.into_iter().filter_map(|id| self.entries.remove(&id)).collect()
     }
 }
 

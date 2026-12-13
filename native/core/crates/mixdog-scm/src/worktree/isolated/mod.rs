@@ -335,7 +335,6 @@ impl IsolatedWorkers {
     }
 
     /// Records the worker session id bound to an isolated checkout and ensures its build directory exists.
-    #[allow(clippy::disallowed_methods, reason = "build dir creation runs inside maintenance lane")]
     pub async fn bind_worker_session(&self, worker_id: &str, session_id: &str, cancel: &CancellationToken) -> Result<(), IsolationError> {
         if worker_id.is_empty() || session_id.is_empty() {
             return Ok(());
@@ -345,14 +344,7 @@ impl IsolatedWorkers {
         };
         let build_dir = PathBuf::from(&record.build_dir);
         if !record.build_dir.is_empty() {
-            store::run_lane(self.store.lane(), cancel, move || {
-                for sub in ["cargo-target", "go-cache", "pip-cache"] {
-                    std::fs::create_dir_all(build_dir.join(sub))
-                        .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", build_dir.display())))?;
-                }
-                Ok(())
-            })
-            .await?;
+            store::run_lane(self.store.lane(), cancel, move || store::create_build_dirs(&build_dir)).await?;
         }
         if record.worker_session_id.as_deref() == Some(session_id) {
             return Ok(());
@@ -491,6 +483,4 @@ pub(crate) fn map_scm_error(failure: ScmFailure) -> IsolationError {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+pub(crate) use crate::worktree::now_ms;

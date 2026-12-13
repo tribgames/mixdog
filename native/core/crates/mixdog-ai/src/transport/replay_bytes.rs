@@ -386,6 +386,10 @@ impl BodyStream for Counted {
         self.inner.connection()
     }
 
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
+
     async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
         handled(&self.origin, std::mem::take(&mut self.held));
         let item = parked(self.inner.next()).await;

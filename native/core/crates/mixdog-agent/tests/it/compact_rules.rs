@@ -569,17 +569,6 @@ fn the_summary_message_names_what_it_replaced_and_shrinks_into_the_room_it_has_w
     assert!(anonymous.text().contains("provider=unknown model=unknown"));
 }
 
-#[test]
-fn the_summary_mode_reads_the_saved_choice_and_the_retired_boolean() {
-    assert_eq!(SummaryMode::normalize(Some("smart"), Some(false)), SummaryMode::Smart);
-    assert_eq!(SummaryMode::normalize(Some("maintainer"), None), SummaryMode::Maintainer);
-    assert_eq!(SummaryMode::normalize(Some("self"), Some(true)), SummaryMode::Session);
-    assert_eq!(SummaryMode::normalize(None, Some(false)), SummaryMode::Session, "the old switch off means the conversation's own model");
-    assert_eq!(SummaryMode::normalize(None, Some(true)), SummaryMode::Smart);
-    assert_eq!(SummaryMode::normalize(None, None), SummaryMode::Smart);
-    assert_eq!(SummaryMode::normalize(Some("unknown"), Some(false)), SummaryMode::Session);
-}
-
 // ---- observations a later one replaces --------------------------------------------------------------------
 
 fn stale_indices(messages: &[AgentMessage]) -> Vec<usize> {

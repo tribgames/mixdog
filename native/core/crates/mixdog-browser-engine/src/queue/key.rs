@@ -1,4 +1,3 @@
-//! Owner: s4-engine-queue
 //! The queue a command belongs to: session metadata, the visible page, or one named background page
 //! (`command-queue-key.ts`). Commands on different keys run in parallel.
 
@@ -102,13 +101,8 @@ impl QueueKey {
                 None => Self::new(format!("{prefix}foreground"), Some(tab.to_string())),
             });
         }
-        if input.background {
-            let name = normalize_background_tab_name(tab, false)?;
-            let page = host.background_page_id(owner, &name);
-            return Ok(Self::new(format!("{prefix}background:{name}"), page));
-        }
-        if !tab.is_empty() && !is_numbered(tab, 'v') {
-            let name = normalize_background_tab_name(tab, true)?;
+        if input.background || (!tab.is_empty() && !is_numbered(tab, 'v')) {
+            let name = normalize_background_tab_name(tab, !input.background)?;
             let page = host.background_page_id(owner, &name);
             return Ok(Self::new(format!("{prefix}background:{name}"), page));
         }

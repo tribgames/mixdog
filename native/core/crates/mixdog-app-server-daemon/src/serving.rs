@@ -92,7 +92,7 @@ pub struct Serving {
     /// The app feed's section publisher, the one producer of the feed.
     pub sections: Arc<SectionFeedState>,
     pub release: Arc<ReleaseSlot>,
-    /// The discovery writer: lush blocks until what was published is on disk.
+    /// The discovery writer: `flush` blocks until what was published is on disk.
     pub discovery: Arc<DiscoveryPublication>,
     core_port: Arc<LateCorePort>,
     runtime_root: PathBuf,
@@ -191,47 +191,41 @@ struct LateCorePort {
     core: OnceLock<RuntimeCore>,
 }
 
+impl LateCorePort {
+    fn bound(&self, step: impl FnOnce(&RuntimeCore)) {
+        if let Some(core) = self.core.get() {
+            step(core);
+        }
+    }
+}
+
 impl crate::lifecycle::CorePort for LateCorePort {
     fn drain_notice(&self, notice: &crate::lifecycle::DrainNotice) {
-        if let Some(core) = self.core.get() {
-            core.drain_notice(notice);
-        }
+        self.bound(|core| core.drain_notice(notice));
     }
 
     fn serving(&self) {
-        if let Some(core) = self.core.get() {
-            core.serving();
-        }
+        self.bound(|core| core.serving());
     }
 
     fn health(&self, stalled_ms: u64) {
-        if let Some(core) = self.core.get() {
-            core.health(stalled_ms);
-        }
+        self.bound(|core| core.health(stalled_ms));
     }
 
     fn lane_health(&self, lane: &str, wedged: usize) {
-        if let Some(core) = self.core.get() {
-            core.lane_health(lane, wedged);
-        }
+        self.bound(|core| core.lane_health(lane, wedged));
     }
 
     fn cancel_running(&self, running: &[crate::lifecycle::Running]) {
-        if let Some(core) = self.core.get() {
-            core.cancel_running(running);
-        }
+        self.bound(|core| core.cancel_running(running));
     }
 
     fn cut_new_tasks(&self) {
-        if let Some(core) = self.core.get() {
-            core.cut_new_tasks();
-        }
+        self.bound(|core| core.cut_new_tasks());
     }
 
     fn reopen_new_tasks(&self) {
-        if let Some(core) = self.core.get() {
-            core.reopen_new_tasks();
-        }
+        self.bound(|core| core.reopen_new_tasks());
     }
 
     fn release_decision(&self, pid: u32) {
@@ -239,39 +233,27 @@ impl crate::lifecycle::CorePort for LateCorePort {
     }
 
     fn release_started(&self, reason: &str) {
-        if let Some(core) = self.core.get() {
-            core.release_started(reason);
-        }
+        self.bound(|core| core.release_started(reason));
     }
 
     fn final_barriers(&self) {
-        if let Some(core) = self.core.get() {
-            core.final_barriers();
-        }
+        self.bound(|core| core.final_barriers());
     }
 
     fn close_connections(&self) {
-        if let Some(core) = self.core.get() {
-            core.close_connections();
-        }
+        self.bound(|core| core.close_connections());
     }
 
     fn close_ext_host(&self) {
-        if let Some(core) = self.core.get() {
-            core.close_ext_host();
-        }
+        self.bound(|core| core.close_ext_host());
     }
 
     fn close_data_handles(&self, drain: &crate::lifecycle::ManagedDrain) {
-        if let Some(core) = self.core.get() {
-            core.close_data_handles(drain);
-        }
+        self.bound(|core| core.close_data_handles(drain));
     }
 
     fn flush_log(&self) {
-        if let Some(core) = self.core.get() {
-            core.flush_log();
-        }
+        self.bound(|core| core.flush_log());
     }
 }
 

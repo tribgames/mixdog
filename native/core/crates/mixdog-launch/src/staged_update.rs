@@ -8,8 +8,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 /// The live sessions of this process, per live-sessions folder.
 static LIVE_SESSIONS: Mutex<BTreeMap<PathBuf, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
@@ -36,9 +34,7 @@ impl Drop for LiveSession {
     }
 }
 
-fn now_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis())
-}
+use mixdog_rt::time::now_ms_u128 as now_ms;
 
 /// `registerLiveSession()` over the live-sessions folder `dir`.
 fn register_in(dir: &Path, id: &str) -> LiveSession {

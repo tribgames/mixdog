@@ -133,7 +133,8 @@ fn raw_deflate(bytes: &[u8]) -> Vec<u8> {
 
 fn brotli(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    brotli::BrotliCompress(&mut &bytes[..], &mut out, &brotli::enc::BrotliEncoderParams::default()).unwrap();
+    // The decoder is what is under test: a fast quality makes the same stream format as the default 11.
+    brotli::BrotliCompress(&mut &bytes[..], &mut out, &brotli::enc::BrotliEncoderParams { quality: 4, ..Default::default() }).unwrap();
     out
 }
 

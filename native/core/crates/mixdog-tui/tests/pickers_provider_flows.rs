@@ -566,7 +566,7 @@ fn a_desktop_start_opens_the_browser_and_a_headless_one_never_does() {
 }
 
 #[test]
-fn the_device_code_warning_fits_eighty_columns_and_a_plain_url_has_none() {
+fn the_device_code_warning_fits_eighty_columns() {
     let mut host = host_with(base_setup());
     host.script_spec("beginOAuthProviderLogin", &json!({"ok": {"url": "https://example.test/device", "userCode": "ABCD-1234"}}));
     host.begin(SetupOptions::default());

@@ -32,6 +32,7 @@ use super::tool_schema::RequestTools;
 use super::tool_schema::estimate_request_reserve_tokens;
 use super::tool_schema::tool_schema_signature;
 use crate::message::AgentMessage;
+use crate::message_row::role_name;
 
 mod ask_usage;
 mod inspection;
@@ -140,15 +141,7 @@ impl HeaderPatch {
 
 // --- JS coercions ---------------------------------------------------------
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `a || b`.
 fn or<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a Value> {
@@ -261,16 +254,6 @@ fn shape_text(text: &str) -> (String, u64) {
         }
     }
     (out, placeholders)
-}
-
-fn role_name(message: &AgentMessage) -> &'static str {
-    match message.role() {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-        Role::Developer => "developer",
-    }
 }
 
 const MAX_CACHED_SIGNATURE_CHAINS: usize = 8;
@@ -387,7 +370,7 @@ fn hash_message_identity(hash: &mut Sha256, kind: SignatureKind, meter: &Message
             let allowance: u64 = images.iter().map(ImageDescriptor::allowance).sum();
             // The text moves into the identity: `json!` would copy it.
             Value::Array(vec![
-                Value::from(role_name(m)),
+                Value::from(role_name(m.role())),
                 Value::from(m.tool_call_id().unwrap_or_default()),
                 Value::String(meter.estimate_text(m)),
                 Value::from(allowance),
@@ -398,7 +381,7 @@ fn hash_message_identity(hash: &mut Sha256, kind: SignatureKind, meter: &Message
             let (text, placeholders) = shape_text(&meter.estimate_text(m));
             // The text moves into the identity: `json!` would copy it.
             Value::Array(vec![
-                Value::from(role_name(m)),
+                Value::from(role_name(m.role())),
                 Value::from(m.tool_call_id().unwrap_or_default()),
                 Value::String(text),
                 Value::from(images.len() as u64 + placeholders),
@@ -565,7 +548,7 @@ impl TranscriptSigner<'_> {
         messages.last().map_or(("", String::new()), |m| {
             let row = self.rows.row(m);
             let id = or(or(row.get("uuid"), row.get("id")), row.get("toolCallId"));
-            (role_name(m), string_or_empty(id))
+            (role_name(m.role()), string_or_empty(id))
         })
     }
 }
@@ -608,7 +591,7 @@ pub fn record_context_usage_snapshot(
     };
     let (tail_role, tail_id) = signer.snapshot_tail(messages);
     let limit = positive_int(or(policy.get("triggerTokens"), policy.get("boundaryTokens")));
-    let updated_at = if args.updated_at.is_some_and(|u| u != 0.0 && !u.is_nan()) { args.updated_at.unwrap() } else { args.now };
+    let updated_at = args.updated_at.filter(|u| *u != 0.0 && !u.is_nan()).unwrap_or(args.now);
     let mut snapshot = json!({
         "version": CONTEXT_USAGE_SNAPSHOT_VERSION,
         "source": if args.source.is_empty() { "estimated" } else { args.source },
@@ -951,7 +934,7 @@ mod tests {
             let images = signer.images.images(m);
             let allowance: u64 = images.iter().map(ImageDescriptor::allowance).sum();
             Value::Array(vec![
-                Value::from(role_name(m)),
+                Value::from(role_name(m.role())),
                 Value::from(m.tool_call_id().unwrap_or_default()),
                 Value::String(signer.meter.estimate_text(m)),
                 Value::from(allowance),
@@ -964,7 +947,7 @@ mod tests {
         digest_identities(messages.iter().map(|m| {
             let (text, placeholders) = shape_text(&signer.meter.estimate_text(m));
             Value::Array(vec![
-                Value::from(role_name(m)),
+                Value::from(role_name(m.role())),
                 Value::from(m.tool_call_id().unwrap_or_default()),
                 Value::String(text),
                 Value::from(signer.images.images(m).len() as u64 + placeholders),

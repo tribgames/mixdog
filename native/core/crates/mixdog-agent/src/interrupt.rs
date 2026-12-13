@@ -227,7 +227,7 @@ pub fn recover_after_restart(rows: &[serde_json::Value]) -> Result<Vec<Recovered
         let tail = finalized.sent_request_tail == Some(index);
         let stamp = |mut body: serde_json::Value| {
             if tail {
-                set_meta_mark(&mut body, "sentRequestTail");
+                mark_sent_request_tail(&mut body);
             }
             body
         };

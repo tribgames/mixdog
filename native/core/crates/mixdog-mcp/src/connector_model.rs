@@ -28,10 +28,6 @@ pub const GMAIL_ACCOUNT_HEADER: &str = "X-Mixdog-Gmail-Account";
 /// What an account holds as its own connection.
 const ACCOUNT_FIELDS: [&str; 8] = ["type", "url", "headers", "oauthClientId", "oauthKey", "command", "args", "env"];
 
-fn is_record(value: &Value) -> bool {
-    value.is_object()
-}
-
 /// The catalog id a configured server connects: its `connector` marker, `None` for none (or a
 /// marker the catalog no longer knows).
 pub fn connector_of_server(cfg: &Value) -> Option<&'static Connector> {
@@ -65,7 +61,7 @@ pub fn accounts_of(cfg: &Value) -> Vec<Value> {
     let Some(list) = cfg.get("accounts").and_then(Value::as_array) else { return Vec::new() };
     list.iter()
         .filter(|account| {
-            is_record(account)
+            account.is_object()
                 && account.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty())
                 && (account.get("url").is_some_and(Value::is_string) || account.get("command").is_some_and(Value::is_string))
         })
@@ -121,7 +117,7 @@ pub fn with_account_enabled(cfg: &Value, name: &str, enabled: bool) -> Value {
         .map(|list| {
             list.iter()
                 .map(|account| {
-                    if !is_record(account) || account.get("name").and_then(Value::as_str) != Some(name) {
+                    if !account.is_object() || account.get("name").and_then(Value::as_str) != Some(name) {
                         return account.clone();
                     }
                     let mut rest = account.as_object().cloned().unwrap_or_default();
@@ -194,8 +190,6 @@ pub fn name_taken_message(servers: &Map<String, Value>, name: &str) -> String {
     }
 }
 
-// ── Gmail ────────────────────────────────────────────────────────────────────────────────────
-
 fn url_key(url: &str) -> String {
     let trimmed = js_trim(url);
     trimmed.trim_end_matches('/').to_lowercase()
@@ -255,7 +249,7 @@ pub fn connector_server_input(entry: &Connector, name: &str, key: &Value) -> Res
     match &entry.backend {
         Backend::OAuth { url } => Ok(json!({"name": name, "type": "http", "url": url, "connector": entry.id})),
         Backend::ApiKey { url, header, prefix, command, args, env } => {
-            let value = if key.is_null() || !crate::plugin_admin::truthy(key) { String::new() } else { js_trim(&mixdog_js::value_to_string(key)).to_owned() };
+            let value = if !crate::plugin_admin::truthy(key) { String::new() } else { js_trim(&mixdog_js::value_to_string(key)).to_owned() };
             if value.is_empty() {
                 return Err(McpFailure::coded(McpErrorCode::ApiKeyRequired, format!("{} needs a key", entry.name)));
             }

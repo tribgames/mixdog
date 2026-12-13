@@ -79,6 +79,14 @@ fn profile_dir<'a>(cx: &'a ItemContext<'_>) -> Step<&'a std::path::Path> {
     cx.roots.profile.as_deref().ok_or_else(|| Blocked::journal("a desktopProfile item without a profile root").into())
 }
 
+/// A step whose quarantine cannot be recorded at its point in the run: it blocks the run instead.
+fn blocking<T>(step: Step<T>) -> Result<T> {
+    step.map_err(|error| match error {
+        ApplyError::Blocked(blocked) => blocked,
+        ApplyError::Quarantine(failure) => Blocked::journal(failure.detail),
+    })
+}
+
 fn state_table(item: &ManifestItem) -> Step<StateTable> {
     match &item.target {
         Some(Target::StateTable { table }) => Ok(*table),
@@ -170,11 +178,7 @@ impl DesktopProfileDriver {
 
 impl SessionMetaSource for DesktopProfileDriver {
     fn session_meta(&self, cx: &ItemContext<'_>, session_id: &str) -> Result<Option<Map<String, Value>>> {
-        match session_metadata::session_meta(cx, &self.metadata, session_id) {
-            Ok(set) => Ok(set),
-            Err(ApplyError::Blocked(blocked)) => Err(blocked),
-            Err(ApplyError::Quarantine(failure)) => Err(Blocked::journal(failure.detail)),
-        }
+        blocking(session_metadata::session_meta(cx, &self.metadata, session_id))
     }
 }
 
@@ -214,11 +218,7 @@ impl ItemDriver for DesktopProfileDriver {
     }
 
     fn publish(&self, cx: &ItemContext<'_>, item: &ManifestItem, staged: &StagedEntry) -> Result<()> {
-        match self.publish_step(cx, item, staged) {
-            Ok(()) => Ok(()),
-            Err(ApplyError::Blocked(blocked)) => Err(blocked),
-            Err(ApplyError::Quarantine(failure)) => Err(Blocked::journal(failure.detail)),
-        }
+        blocking(self.publish_step(cx, item, staged))
     }
 
     fn verify(&self, cx: &ItemContext<'_>, item: &ManifestItem) -> Result<Verdict> {
@@ -238,11 +238,7 @@ impl ItemDriver for DesktopProfileDriver {
         if item.kind != ItemKind::SessionMetadata {
             return Ok(0);
         }
-        match session_metadata::dangling(cx, item) {
-            Ok(count) => Ok(count),
-            Err(ApplyError::Blocked(blocked)) => Err(blocked),
-            Err(ApplyError::Quarantine(failure)) => Err(Blocked::journal(failure.detail)),
-        }
+        blocking(session_metadata::dangling(cx, item))
     }
 
     fn withdraw(&self, cx: &ItemContext<'_>, item: &ManifestItem) -> Result<()> {
@@ -253,11 +249,7 @@ impl ItemDriver for DesktopProfileDriver {
             Ok(Family::SessionMetadata) => session_metadata::withdraw(cx, item),
             _ => Ok(()),
         };
-        match outcome {
-            Ok(()) => Ok(()),
-            Err(ApplyError::Blocked(blocked)) => Err(blocked),
-            Err(ApplyError::Quarantine(failure)) => Err(Blocked::journal(failure.detail)),
-        }
+        blocking(outcome)
     }
 
     /// Moved files are copies: the source is deleted at disposal.

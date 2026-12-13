@@ -159,16 +159,7 @@ pub(crate) fn reply_status(response: &mut ResponseWriter, status: u16, headers: 
     }
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `String(body?.<key> || '')`.
 pub(crate) fn field_text(body: &Value, key: &str) -> String {

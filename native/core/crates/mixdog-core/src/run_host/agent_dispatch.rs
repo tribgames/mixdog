@@ -286,7 +286,7 @@ fn non_empty(text: &Option<String>) -> Option<String> {
 
 /// `opts.parentSessionId || null`.
 fn parent_of(request: &DispatchRequest) -> Option<String> {
-    request.parent_session_id.clone().filter(|id| !id.is_empty())
+    non_empty(&request.parent_session_id)
 }
 
 /// `opts.ownerSessionId === undefined ? opts.parentSessionId || null : opts.ownerSessionId`.
@@ -328,18 +328,7 @@ fn normalize_candidate(candidate: &Value) -> Option<Value> {
         out.insert("effort".into(), effort.into());
     }
     out.insert("fast".into(), (route.get("fast") == Some(&Value::Bool(true))).into());
-    carry_account(route, &mut out);
-    mixdog_ai::effort::EffortAuto::carry_field_map(route, &mut out);
-    if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object()) {
-        out.insert("modelParameters".into(), parameters.clone());
-    }
-    let percent = mixdog_js::to_number_of(route.get("contextPercent"));
-    if percent > 0.0 {
-        out.insert("contextPercent".into(), number(percent));
-    }
-    if let Some(tokens) = normalize_context_tokens(route.get("contextTokens")) {
-        out.insert("contextTokens".into(), number(tokens));
-    }
+    carry_route_options(route, &mut out);
     if let Ok(fallbacks) = mixdog_ai::service::routes::execution_fallbacks(candidate)
         && !fallbacks.is_empty()
     {
@@ -369,12 +358,23 @@ fn maintenance_route(preset: Option<&Value>, agent: &str, config: &Map<String, V
     world.route_candidates(config, role).into_iter().chain(config.get("default").cloned()).find_map(|candidate| normalize_candidate(&candidate))
 }
 
-/// The route's account pin; it names an account of the primary provider only, and a fallback hop drops it
-/// (`apply_fallback_to_preset`).
-fn carry_account(route: &Map<String, Value>, out: &mut Map<String, Value>) {
+/// The route's account pin, auto-effort fields, model parameters and context size. The account names an account of the primary
+/// provider only, and a fallback hop drops it (`apply_fallback_to_preset`).
+fn carry_route_options(route: &Map<String, Value>, out: &mut Map<String, Value>) {
     let account = trimmed(route.get("account"));
     if !account.is_empty() {
         out.insert("account".into(), account.into());
+    }
+    mixdog_ai::effort::EffortAuto::carry_field_map(route, out);
+    if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object()) {
+        out.insert("modelParameters".into(), parameters.clone());
+    }
+    let percent = mixdog_js::to_number_of(route.get("contextPercent"));
+    if percent > 0.0 {
+        out.insert("contextPercent".into(), number(percent));
+    }
+    if let Some(tokens) = normalize_context_tokens(route.get("contextTokens")) {
+        out.insert("contextTokens".into(), number(tokens));
     }
 }
 
@@ -402,18 +402,7 @@ fn route_to_preset(route: &Value, agent: &str) -> Option<Value> {
     if route.get("fast") == Some(&Value::Bool(true)) {
         out.insert("fast".into(), true.into());
     }
-    carry_account(route, &mut out);
-    mixdog_ai::effort::EffortAuto::carry_field_map(route, &mut out);
-    if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object()) {
-        out.insert("modelParameters".into(), parameters.clone());
-    }
-    let percent = mixdog_js::to_number_of(route.get("contextPercent"));
-    if percent > 0.0 {
-        out.insert("contextPercent".into(), number(percent));
-    }
-    if let Some(tokens) = normalize_context_tokens(route.get("contextTokens")) {
-        out.insert("contextTokens".into(), number(tokens));
-    }
+    carry_route_options(route, &mut out);
     Some(Value::Object(out))
 }
 

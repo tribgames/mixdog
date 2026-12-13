@@ -325,6 +325,12 @@ async fn sample(
     };
     state.statuses = predicates.iter().map(|predicate| evaluate(predicate, &observation)).collect();
     state.consecutive = if state.statuses.iter().all(|status| *status == Status::Satisfied) { state.consecutive + 1 } else { 0 };
+    track_incomplete(state, predicates, needs_text);
+    Ok(false)
+}
+
+/// Counts the samples in a row that left only `absent` predicates undecided for the same failed completeness check.
+fn track_incomplete(state: &mut State, predicates: &[Map<String, Value>], needs_text: bool) {
     let only_absent_undecided = needs_text
         && state.exists
         && !state.text_complete
@@ -333,25 +339,24 @@ async fn sample(
             .iter()
             .zip(&state.statuses)
             .all(|(predicate, status)| *status == Status::Satisfied || (*status == Status::Unknown && predicate.get("absent").is_some_and(Value::is_string)));
-    if only_absent_undecided {
-        let key = if !state.incomplete_reasons.is_empty() {
-            state.incomplete_reasons.join(",")
-        } else if state.observed_elements == 0 {
-            "element_text_empty".to_owned()
-        } else {
-            "element_text_incomplete".to_owned()
-        };
-        if state.last_incomplete_key == key {
-            state.consecutive_incomplete += 1;
-        } else {
-            state.last_incomplete_key = key;
-            state.consecutive_incomplete = 1;
-        }
-    } else {
+    if !only_absent_undecided {
         state.consecutive_incomplete = 0;
         state.last_incomplete_key.clear();
+        return;
     }
-    Ok(false)
+    let key = if !state.incomplete_reasons.is_empty() {
+        state.incomplete_reasons.join(",")
+    } else if state.observed_elements == 0 {
+        "element_text_empty".to_owned()
+    } else {
+        "element_text_incomplete".to_owned()
+    };
+    if state.last_incomplete_key == key {
+        state.consecutive_incomplete += 1;
+    } else {
+        state.last_incomplete_key = key;
+        state.consecutive_incomplete = 1;
+    }
 }
 
 /// `verifyWindowState`: the verdict as the JSON text the model reads.

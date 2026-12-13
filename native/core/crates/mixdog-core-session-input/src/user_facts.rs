@@ -42,6 +42,10 @@ fn read_failure(error: StoreError) -> BlobError {
     }
 }
 
+fn digest_of_ref(reference: &str) -> Result<mixdog_store::schema::bounded::Digest, BlobError> {
+    digest_of_reference(reference).ok_or_else(|| BlobError::Invalid("prompt attachment reference is invalid".into()))
+}
+
 impl AttachmentStore {
     /// `saveBuffer(bytes)` (`attachments/store.mjs:135-185`): keeps `bytes` at their content address and answers the reference.
     /// Empty bytes and bytes over `MAX_ATTACHMENT_BLOB_BYTES` are refused with Node's sentences (`store.mjs:137,139`), so intake
@@ -71,7 +75,7 @@ impl AttachmentStore {
     /// `attachmentBlobSize`'s `statSync(attachmentPath(ref)).size` (`attachments/store.mjs:410-417`), read on `lane`: the size
     /// of the file at the reference's address, `None` when there is none (ENOENT); any other failure may pass.
     pub fn blob_len(&self, lane: &InLane<InteractiveIo>, reference: &str) -> Result<Option<u64>, BlobError> {
-        let digest = digest_of_reference(reference).ok_or_else(|| BlobError::Invalid("prompt attachment reference is invalid".into()))?;
+        let digest = digest_of_ref(reference)?;
         self.0.len(lane, &digest).map_err(read_failure)
     }
 
@@ -84,7 +88,7 @@ impl AttachmentStore {
     /// gone, empty, over `MAX_ATTACHMENT_BLOB_BYTES` or whose digest is not its reference will never become
     /// readable ([`BlobError::Permanent`]); any other failure may pass.
     pub fn read_blob(&self, lane: &InLane<InteractiveIo>, reference: &str) -> Result<Vec<u8>, BlobError> {
-        let digest = digest_of_reference(reference).ok_or_else(|| BlobError::Invalid("prompt attachment reference is invalid".into()))?;
+        let digest = digest_of_ref(reference)?;
         // `statSync(path)`: anything but a file of 1 byte to the limit is invalid for good.
         match mixdog_statefile::metadata(lane, &self.0.path(&digest)) {
             Ok(info) if info.is_file() && info.len() > 0 && info.len() <= MAX_BLOB_BYTES => self.0.read(lane, &digest).map_err(read_failure),

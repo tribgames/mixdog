@@ -24,7 +24,9 @@ use mixdog_js::{js_trim, js_trim_end, to_number_of, value_to_string};
 use mixdog_termtext::truncate::{TruncatePosition, truncate};
 use mixdog_termtext::{StringWidthOptions, string_width};
 use mixdog_tui_style::Key;
+use mixdog_tui_style::figures::BULLET_OPERATOR;
 use mixdog_view_model::card_model::clamp_failure_count;
+use mixdog_view_model::card_model::terminal_status::OutcomeToneInput;
 use serde_json::Value;
 
 use crate::{Line, Run, runs_to_ansi, themed};
@@ -53,16 +55,7 @@ impl CardCtx {
     }
 }
 
-/// JavaScript truthiness of a prop.
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// `Number(value || fallback)`.
 fn number_or(value: Option<&Value>, fallback: f64) -> f64 {
@@ -87,6 +80,8 @@ pub(crate) struct Card<'a> {
     pub raw_rt: Option<String>,
     pub pending: bool,
     pub blink_on: bool,
+    /// [`Card::display_ready`], decided once.
+    pub display_ready: bool,
     pub header_pending: bool,
     pub has_result: bool,
     pub has_raw_result: bool,
@@ -110,8 +105,9 @@ impl<'a> Card<'a> {
         let pending = done_count < group_count;
         let non_blank = |text: &Option<String>| text.as_deref().is_some_and(|text| !js_trim(text).is_empty());
         let now = ctx.now_ms;
+        let display_ready = Self::display_ready(props, ctx, pending, done_count, &rt);
         // While pending, the dot keeps blinking until the tool resolves; the phase comes from the clock.
-        let blink_on = !(pending && Self::display_ready(props, ctx, pending, done_count, &rt)) || (now / TOOL_BLINK_MS).floor() % 2.0 == 0.0;
+        let blink_on = !(pending && display_ready) || (now / TOOL_BLINK_MS).floor() % 2.0 == 0.0;
         let is_error = truthy(prop("isError"));
         // The verb stays active until the engine seals the tool block, so a fast batch does not flip "Finding" to
         // "Found" and back between provider iterations.
@@ -134,6 +130,7 @@ impl<'a> Card<'a> {
             raw_rt,
             pending,
             blink_on,
+            display_ready,
             header_pending,
             is_error,
             // Only a real tool-call failure paints the dot red; a command's own failure is counted in `failed_count`
@@ -169,6 +166,23 @@ impl<'a> Card<'a> {
     pub fn leading_rows(&self) -> Vec<Line> {
         if self.attached { Vec::new() } else { vec![Line(String::new())] }
     }
+
+    /// The colour of the status dot for the outcome `terminal_status` names.
+    pub fn dot_color(&self, terminal_status: &str) -> Key {
+        surface_detail::tool_status_color(&OutcomeToneInput {
+            pending: self.pending,
+            group_count: self.group_count,
+            call_failed_count: self.call_failed_count,
+            exit_failed_count: self.exit_failed_count,
+            terminal_status,
+            partial_mutation: self.partial_mutation,
+        })
+    }
+
+    /// The trailing `ctrl+o` hint, worded for the next toggle.
+    pub fn expand_hint(&self) -> String {
+        format!(" {BULLET_OPERATOR} ctrl+o {}", if self.expanded { "collapse" } else { "expand" })
+    }
 }
 
 /// The call line: the status dot in its 2-wide gutter, then the runs of the header, one row that never wraps (what does not
@@ -190,7 +204,7 @@ pub fn render_tool_card(card: &Value, ctx: &CardCtx) -> Vec<Line> {
     let card = Card::new(card, ctx);
     // A freshly started tool inside its pending-show delay reserves the same height the row estimate predicts, blank, so
     // nothing reflows when the real header and detail fill in place.
-    if card.pending && !Card::display_ready(card.props, ctx, card.pending, card.done_count, &card.rt) {
+    if !card.display_ready {
         return placeholder::render_pending_placeholder(&card);
     }
     if truthy(card.prop("aggregate")) {

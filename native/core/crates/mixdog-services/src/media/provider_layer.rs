@@ -21,11 +21,8 @@ use mixdog_ai::oauth::{CredentialFile, CredentialIo};
 use mixdog_ai::providers::connect::rewrite::Credential as _;
 use mixdog_ai::providers::google::auth::RequestAuth;
 use mixdog_ai::providers::google::auth::antigravity::{AntigravityAuth, ENDPOINT as ANTIGRAVITY_ENDPOINT, FileTokenStore};
-use mixdog_ai::providers::openai::adapter::Credential;
-
-/// `CONTENT_ENDPOINTS[0]`: the gateway the image adapter posts to.
-pub const ANTIGRAVITY_GATEWAY: &str = ANTIGRAVITY_ENDPOINT;
 use mixdog_ai::providers::grok::auth::GrokCredential;
+use mixdog_ai::providers::openai::adapter::Credential;
 use mixdog_ai::providers::openai::adapter::CredentialSource;
 use mixdog_ai::providers::openai::oauth::OpenAiOAuth;
 use mixdog_ai::registry::keys::ApiKeyStore;
@@ -43,6 +40,9 @@ use super::catalog_fetch::{Auth, FetchError};
 use super::codex_image::{CodexAuth, CodexSession, chatgpt_limit_reset_at};
 use super::download::AdapterError;
 use super::probe::{AgentKeys, AgentSettings, ProviderAuth};
+
+/// `CONTENT_ENDPOINTS[0]`: the gateway the image adapter posts to.
+pub const ANTIGRAVITY_GATEWAY: &str = ANTIGRAVITY_ENDPOINT;
 
 type OriginatorEnvironment = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 

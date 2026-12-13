@@ -31,6 +31,7 @@ use super::skills::{CurrentSkills, SkillState, window_marker, window_start};
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
 use crate::message::Source;
+use crate::message_row::role_name;
 use crate::project::is_summary_message;
 use crate::project::strip_runtime_user_context;
 use crate::project::stripped_content;
@@ -467,16 +468,6 @@ fn sha16(text: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-        Role::Developer => "developer",
-    }
-}
-
 /// `messages=N sha256=… roles=…`: the header names the history the summary
 /// replaced.
 pub(super) fn compact_header(rows: &dyn MessageRows, old_history: &[AgentMessage]) -> String {
@@ -627,17 +618,19 @@ fn with_prefix(content: &Content, prefix: &str, suffix: &str) -> Content {
     }
 }
 
+/// The producer's `runtimeUserContext` (prefix, suffix) a user message's stored meta records.
+fn runtime_user_context(meta: &serde_json::Map<String, JsonValue>, message: &AgentMessage) -> Option<(String, String)> {
+    let context = meta.get("runtimeUserContext").filter(|_| message.role() == Role::User)?;
+    Some((context.get("prefix")?.as_str()?.to_owned(), context.get("suffix")?.as_str()?.to_owned()))
+}
+
 fn strip_todo_state_context(message: &AgentMessage) -> AgentMessage {
     let Some(stored) = &message.stored else {
         return message.clone();
     };
     let mut row = stored.to_map();
     let mut meta = row.get("meta").and_then(JsonValue::as_object).cloned().unwrap_or_default();
-    let Some((old_prefix, old_suffix)) = meta
-        .get("runtimeUserContext")
-        .filter(|_| message.role() == Role::User)
-        .and_then(|c| Some((c.get("prefix")?.as_str()?.to_owned(), c.get("suffix")?.as_str()?.to_owned())))
-    else {
+    let Some((old_prefix, old_suffix)) = runtime_user_context(&meta, message) else {
         return message.clone();
     };
     let clean_prefix = TODO_STATE_REMINDER.replace_all_with(&old_prefix, |_| String::new());
@@ -692,10 +685,7 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
         }
     };
     let mut meta = row.get("meta").and_then(JsonValue::as_object).cloned().unwrap_or_default();
-    let context = meta
-        .get("runtimeUserContext")
-        .filter(|_| message.role() == Role::User)
-        .and_then(|c| Some((c.get("prefix")?.as_str()?.to_owned(), c.get("suffix")?.as_str()?.to_owned())));
+    let context = runtime_user_context(&meta, message);
     let stripped = context.and_then(|(p, s)| stripped_content(&message.message.content, &p, &s).map(|content| (content, s)));
     let (content, mut suffix) = match stripped {
         Some((content, suffix)) => {
@@ -750,8 +740,7 @@ async fn fresh_layout(
     opts: &FreshOptions,
 ) -> Result<Layout, FreshError> {
     let handoff = mixdog_js::js_trim(&opts.handoff_text);
-    // The preview carries the real summary envelope but no invented AI text.
-    let replace_conversation = !handoff.is_empty() || (opts.preview && opts.preview_summary);
+    let replace_conversation = replaces_conversation(opts);
     let summary = if replace_conversation { Some(fresh_context_summary_message(ctx, &source.live, handoff)) } else { source.previous_summary.clone() };
     let tail = fresh_tail(ctx, source, skills, budget_tokens, !replace_conversation, opts).await?;
     // Every pass rebuilds the ack; it keeps the previous ack's id so the
@@ -776,6 +765,11 @@ async fn fresh_layout(
     let summary_cost = summary.as_ref().map_or(0, |s| ctx.tail.meter.compact_message(s));
     let mandatory_cost = ctx.tail.meter.compact_messages(&finalized).saturating_sub(summary_cost);
     Ok(Layout { summary, summary_cost, tail, stable_head, finalized, mandatory_cost })
+}
+
+/// The preview carries the real summary envelope but no invented AI text.
+fn replaces_conversation(opts: &FreshOptions) -> bool {
+    !mixdog_js::js_trim(&opts.handoff_text).is_empty() || (opts.preview && opts.preview_summary)
 }
 
 /// The compact budget: the soft target, widened toward the model window when
@@ -940,7 +934,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
         stable.extend(layout.tail.volatile.iter().cloned());
         finalize_assembled(messages, &base, &stable)
     };
-    let replace_conversation = !mixdog_js::js_trim(&opts.handoff_text).is_empty() || (opts.preview && opts.preview_summary);
+    let replace_conversation = replaces_conversation(opts);
     let cwd = file_restorer.and_then(FileRestorer::cwd);
     let disk_restorer = file_restorer.filter(|r| r.reads_disk());
     let file_state = FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, cwd, disk_restorer).await;

@@ -41,6 +41,7 @@ use crate::worktree::errors::RefusalReason;
 use crate::worktree::errors::admission_unreadable;
 use crate::worktree::errors::busy;
 use crate::worktree::errors::unsupported_repo;
+use crate::worktree::now_ms;
 use crate::worktree::ownership::pid_alive_or_unknown;
 use crate::worktree::registry::Registry;
 
@@ -50,10 +51,6 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn unverifiable() -> ScmFailure {
     busy(RefusalReason::WorkspaceAdmissionUnreadable)
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

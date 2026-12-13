@@ -21,6 +21,14 @@ const NOTES: &str = "remoteOutputNotes";
 /// Said beside them: the whole output is read when the person asks for it (`thread/items/read`), never ahead of that.
 const ON_REQUEST: &str = "remoteOutputOnRequest";
 const COMMAND_TOOLS: [&str; 4] = ["shell", "bash", "bash_session", "shell_command"];
+/// The tools whose cards read their summary from the output's line counts, its head and its exit markers alone, which the row
+/// carries (`remoteOutputStats`) when its text is cut: the phone computes the card's facts from them as from the whole output. The
+/// output of any other tool is sent whole.
+const READ_TOOLS: [&str; 1] = ["read"];
+const LIST_TOOLS: [&str; 4] = ["glob", "find", "list", "ls"];
+/// Said on a cut row beside its length: how many lines the whole output had (its trailing blank space, which the card does not count,
+/// left out), and how many of them were not blank.
+const STATS: &str = "remoteOutputStats";
 
 /// `frame` with the outputs of the tool rows it carries cut to `display`; `frame` itself when it is no notification, carries no tool
 /// row or has nothing over the size.
@@ -54,15 +62,6 @@ fn walk(value: &mut Value, display: &Display, cut: &mut bool) {
         _ => {}
     }
 }
-
-/// The tools whose cards read their summary from the output's line counts, its head and its exit markers alone, which the row
-/// carries (`remoteOutputStats`) when its text is cut: the phone computes the card's facts from them as from the whole output. The
-/// output of any other tool is sent whole.
-const READ_TOOLS: [&str; 1] = ["read"];
-const LIST_TOOLS: [&str; 4] = ["glob", "find", "list", "ls"];
-/// Said on a cut row beside its length: how many lines the whole output had (its trailing blank space, which the card does not count,
-/// left out), and how many of them were not blank.
-const STATS: &str = "remoteOutputStats";
 
 /// One tool row's outputs: the text its card is drawn from (`output`, else `run.result`) and the raw result, of a tool the card facts
 /// of a cut output can be carried for, and the responses a sub-agent card extends with (`meta.ext.agentResponseEntries`, no page of
@@ -152,6 +151,7 @@ fn cut_entries(item: &mut Map<String, Value>, display: &Display) -> bool {
     }
     cut
 }
+
 /// The text `value` shows at `chars` characters and `lines` lines, its length and what was left out; `None` when it is no text or
 /// fits.
 fn preview(value: &Value, chars: usize, lines: usize) -> Option<(String, usize, Value)> {

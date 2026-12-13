@@ -160,27 +160,30 @@ impl ShellJobsService {
         header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).map(str::to_owned)
     }
 
+    /// Whether `caller` may act on a hold of `owner` in `cwd`: its owner may, anyone may once it has none, and once the owner has
+    /// closed, any session whose folder sees the hold's. `Err`: the folder check did not run.
+    async fn may_act_on(&self, caller: &ThreadId, owner: Option<&str>, owner_closed: bool, cwd: &str) -> Result<bool, CoreError> {
+        match owner.filter(|owner| !owner.is_empty()) {
+            None => Ok(true),
+            Some(owner) if owner == caller.as_str() => Ok(true),
+            Some(_) if !owner_closed => Ok(false),
+            Some(_) => match self.cwd_of(caller).await {
+                Some(viewer) => self.sight.sees(cwd, &viewer).await,
+                None => Ok(false),
+            },
+        }
+    }
+
     /// `forceReleaseTerminationHold`: the owner may release its hold; once the owner has closed,
     /// any session whose folder sees the hold's may.
     async fn release_hold(&self, caller: &ThreadId, task_id: &str) -> Value {
         let key = mixdog_js::js_trim(task_id);
         let refused = json!({ "released": false, "error": format!("no unconfirmed termination hold: {key}") });
         let Some((hold, incarnation)) = self.shells.hold_tracked(key) else { return refused };
-        let owner = hold.owner.as_deref().filter(|owner| !owner.is_empty());
-        let may = match owner {
-            None => true,
-            Some(owner) if owner == caller.as_str() => true,
-            Some(_) => {
-                hold.owner_closed
-                    && match self.cwd_of(caller).await {
-                        Some(viewer) => match self.sight.sees(&hold.cwd, &viewer).await {
-                            Ok(seen) => seen,
-                            // Not "may not": the check did not run, so say so and let the caller retry.
-                            Err(_) => return json!({ "released": false, "error": "workspace check unavailable: the lane did not run it" }),
-                        },
-                        None => false,
-                    }
-            }
+        let may = match self.may_act_on(caller, hold.owner.as_deref(), hold.owner_closed, &hold.cwd).await {
+            Ok(may) => may,
+            // Not "may not": the check did not run, so say so and let the caller retry.
+            Err(_) => return json!({ "released": false, "error": "workspace check unavailable: the lane did not run it" }),
         };
         if !may {
             return refused;
@@ -246,22 +249,10 @@ impl ShellJobsService {
         let mut chunk = self.shells.read_output(caller, task_id, offset, wait_ms, cancel).await;
         if !chunk.found {
             let key = mixdog_js::js_trim(task_id);
-            if let Some(hold) = self.shells.hold(key) {
-                let owner = hold.owner.as_deref().filter(|owner| !owner.is_empty());
-                let may = match owner {
-                    None => true,
-                    Some(owner) if owner == caller.as_str() => true,
-                    Some(_) => {
-                        hold.owner_closed
-                            && match self.cwd_of(caller).await {
-                                Some(viewer) => self.sight.sees(&hold.cwd, &viewer).await.unwrap_or(false),
-                                None => false,
-                            }
-                    }
-                };
-                if may {
-                    chunk = self.shells.read_held_output(key, offset, wait_ms, cancel).await;
-                }
+            if let Some(hold) = self.shells.hold(key)
+                && self.may_act_on(caller, hold.owner.as_deref(), hold.owner_closed, &hold.cwd).await.unwrap_or(false)
+            {
+                chunk = self.shells.read_held_output(key, offset, wait_ms, cancel).await;
             }
         }
         let response = ThreadBackgroundTerminalOutputResponse {
@@ -380,7 +371,6 @@ mod tests {
     /// Every thread works in the folder set for it (none until set).
     #[derive(Default)]
     struct Folders(Mutex<std::collections::HashMap<String, String>>);
-    impl Folders {}
     #[async_trait]
     impl ThreadState for Folders {
         async fn header(&self, thread: &ThreadId) -> Result<Header, PortError> {

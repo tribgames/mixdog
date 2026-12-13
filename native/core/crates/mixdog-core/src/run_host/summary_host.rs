@@ -33,7 +33,7 @@ use mixdog_core_run::run_host::hop_host::ConfigSnapshot;
 use mixdog_core_run::run_host::session_context_meta::session_context_meta_with;
 
 /// The Maintainer's agent id (the settings role of `cycle1-agent`'s `maintKey: memory`).
-const MAINTAINER_ROLE: &str = "maintainer";
+pub(super) const MAINTAINER_ROLE: &str = "maintainer";
 const DAY_MS: f64 = 24.0 * 60.0 * 60_000.0;
 
 /// The summary's `ProgressSink`: it drops what it is given. Node's summary requests (`forked-summary.mjs` `provider.send(..)`, the isolated request in `runner.mjs`) carry no
@@ -312,6 +312,102 @@ fn saved_models(bytes: &[u8], version: u64, ttl_ms: Option<f64>, now_ms: f64, se
     Some(models.clone())
 }
 
+/// No approval surface: a summary offers no tool, so nothing asks.
+pub(crate) struct NoApprovals(pub(crate) Arc<dyn Clock>);
+
+#[async_trait]
+impl ApprovalGate for NoApprovals {
+    async fn request(&self, _ask: ApprovalAsk) -> ApprovalResolution {
+        ApprovalResolution::Unavailable { at: self.0.now_ms() }
+    }
+}
+
+/// Sends a summary request on the route of `provider`, its sender taken at send time: a provider's through the one-shot
+/// path, or the agent that serves the route, which writes the summary in a session of its own that holds nothing of
+/// the conversation but the request.
+struct RouteSummarySender {
+    deps: Arc<SummaryDeps>,
+    thread: ThreadId,
+    attributed: bool,
+    owner_session_id: Option<String>,
+    header_source_type: Option<String>,
+    provider: String,
+    account_pin: Option<String>,
+}
+
+#[async_trait]
+impl SummarySender for RouteSummarySender {
+    async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+        let deps = &self.deps;
+        let provider = match deps.facts.sender(None, &self.provider).await {
+            Ok(Some(RouteSender::Provider(provider))) => provider,
+            Ok(Some(RouteSender::Agent(agent))) => {
+                let effort = mixdog_js::js_trim(&call.shape.effort);
+                let effort = (!effort.is_empty()).then_some(effort);
+                let started_at = deps.clock.now_ms();
+                let answer = agent
+                    .ask(&call.model, effort, system, prompt)
+                    .await
+                    .map_err(|error| SummaryFailure::Failed(mixdog_ai::service::error_text::own_words(&error)))?;
+                let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
+                deps.record_acp_completion(
+                    AcpUsageScope {
+                        provider: &self.provider,
+                        model: &call.model,
+                        session_id: self.attributed.then(|| self.thread.as_str()),
+                        owner_session_id: self.attributed.then_some(self.owner_session_id.as_deref()).flatten(),
+                        source_type,
+                        started_at,
+                    },
+                    &answer,
+                )
+                .await;
+                return Ok(SummaryResponse {
+                    text: answer.text,
+                    tool_call: false,
+                    stop: answer.stop_reason.as_deref().map(agent_stop),
+                    usage: answer.usage,
+                    input_excludes_cache: answer.input_excludes_cache,
+                    model: None,
+                });
+            }
+            Ok(None) | Err(_) => return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),
+        };
+        let tool_env = ToolEnv {
+            thread_id: self.thread.clone(),
+            turn_id: TurnId::from("compact"),
+            cwd: deps.data_dir.clone(),
+            surface: SurfaceKind::Lead,
+            io: deps.io,
+            approvals: Arc::new(NoApprovals(deps.clock.clone())),
+            files: deps.files.clone(),
+            processes: deps.processes.clone(),
+            progress: deps.progress.clone(),
+            deadline_of: None,
+            notify: None,
+            review: None,
+        };
+        // `runner.mjs` `sendOpts.usageSessionId = opts.sessionId`: the spend is the session's own.
+        let options = RequestOptions {
+            session_id: attributed_session(&self.thread, self.attributed),
+            usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
+            account_pin: self.account_pin.clone(),
+            ..RequestOptions::default()
+        };
+        let one_shot = OneShot::standalone(
+            deps.clock.clone(),
+            Arc::new(RandomJitter),
+            Arc::new(TimerWait),
+            Arc::new(StandardRetryDecider),
+            tool_env,
+            provider,
+            CancellationToken::new(),
+        )
+        .with_options(options);
+        one_shot.send(system, prompt, call).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,103 +647,5 @@ mod tests {
         assert_eq!(rows[1].owner_session_id, None);
         assert_eq!(rows[1].source_type, "");
         assert_eq!((rows[1].input, rows[1].output, rows[1].cache_read, rows[1].cache_write), (550.0, 80.0, 300.0, 150.0));
-    }
-}
-
-/// No approval surface: a summary offers no tool, so nothing asks.
-pub(crate) struct NoApprovals(pub(crate) Arc<dyn Clock>);
-
-#[async_trait]
-impl ApprovalGate for NoApprovals {
-    async fn request(&self, _ask: ApprovalAsk) -> ApprovalResolution {
-        ApprovalResolution::Unavailable { at: self.0.now_ms() }
-    }
-}
-
-/// Sends a summary request on the route of `provider`, its sender taken at send time: a provider's through the one-shot
-/// path, or the agent that serves the route, which writes the summary in a session of its own that holds nothing of
-/// the conversation but the request.
-struct RouteSummarySender {
-    deps: Arc<SummaryDeps>,
-    thread: ThreadId,
-    attributed: bool,
-    owner_session_id: Option<String>,
-    header_source_type: Option<String>,
-    provider: String,
-    account_pin: Option<String>,
-}
-
-#[async_trait]
-impl SummarySender for RouteSummarySender {
-    async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        let deps = &self.deps;
-        let provider = match deps.facts.sender(None, &self.provider).await {
-            Ok(Some(RouteSender::Provider(provider))) => provider,
-            Ok(Some(RouteSender::Agent(agent))) => {
-                let effort = mixdog_js::js_trim(&call.shape.effort);
-                let effort = (!effort.is_empty()).then_some(effort);
-                let started_at = deps.clock.now_ms();
-                let answer = agent
-                    .ask(&call.model, effort, system, prompt)
-                    .await
-                    .map_err(|error| SummaryFailure::Failed(mixdog_ai::service::error_text::own_words(&error)))?;
-                let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
-                deps.record_acp_completion(
-                    AcpUsageScope {
-                        provider: &self.provider,
-                        model: &call.model,
-                        session_id: self.attributed.then(|| self.thread.as_str()),
-                        owner_session_id: self.attributed.then_some(self.owner_session_id.as_deref()).flatten(),
-                        source_type,
-                        started_at,
-                    },
-                    &answer,
-                )
-                .await;
-                return Ok(SummaryResponse {
-                    text: answer.text,
-                    tool_call: false,
-                    stop: answer.stop_reason.as_deref().map(agent_stop),
-                    usage: answer.usage,
-                    input_excludes_cache: answer.input_excludes_cache,
-                    model: None,
-                });
-            }
-            Ok(None) | Err(_) => return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),
-        };
-        let tool_env = ToolEnv {
-            thread_id: self.thread.clone(),
-            turn_id: TurnId::from("compact"),
-            cwd: deps.data_dir.clone(),
-            surface: SurfaceKind::Lead,
-            io: deps.io,
-            approvals: Arc::new(NoApprovals(deps.clock.clone())),
-            files: deps.files.clone(),
-            processes: deps.processes.clone(),
-            progress: deps.progress.clone(),
-            deadline_of: None,
-            notify: None,
-            review: None,
-        };
-        // Usage attribution: the summary is the session's, on a request of its own, unless the
-        // step belongs to no session.
-        // `runner.mjs` `sendOpts.usageSessionId = opts.sessionId`: the spend is the session's own.
-        let options = RequestOptions {
-            session_id: attributed_session(&self.thread, self.attributed),
-            usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
-            account_pin: self.account_pin.clone(),
-            ..RequestOptions::default()
-        };
-        let one_shot = OneShot::standalone(
-            deps.clock.clone(),
-            Arc::new(RandomJitter),
-            Arc::new(TimerWait),
-            Arc::new(StandardRetryDecider),
-            tool_env,
-            provider,
-            CancellationToken::new(),
-        )
-        .with_options(options);
-        one_shot.send(system, prompt, call).await
     }
 }

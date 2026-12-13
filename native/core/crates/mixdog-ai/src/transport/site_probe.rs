@@ -265,16 +265,16 @@ pub(crate) fn thrown(name: &str) -> &'static str {
 /// The code Node threw at the site, where it is a string.
 pub(crate) fn thrown_code(name: &str) -> Option<&'static str> {
     match name {
-        "grokDiscovery" => Some("EPROVIDERTIMEOUT"),
-        "grokRefresh" => Some("EPROVIDERTIMEOUT"),
-        "compatModelList" => Some("EPROVIDERTIMEOUT"),
-        "customOpenaiChatListing" => Some("EPROVIDERTIMEOUT"),
-        "customAnthropicListing" => Some("EPROVIDERTIMEOUT"),
+        "grokDiscovery"
+        | "grokRefresh"
+        | "compatModelList"
+        | "customOpenaiChatListing"
+        | "customAnthropicListing"
+        | "grokModelList"
+        | "cursorUsageCall"
+        | "cursorModelsCall" => Some("EPROVIDERTIMEOUT"),
         "devinUnary" => Some("unavailable"),
         "vertexToken" => Some("EVERTEXAUTH"),
-        "grokModelList" => Some("EPROVIDERTIMEOUT"),
-        "cursorUsageCall" => Some("EPROVIDERTIMEOUT"),
-        "cursorModelsCall" => Some("EPROVIDERTIMEOUT"),
         "cursorConnect" => Some("stream_aborted"),
         _ => None,
     }

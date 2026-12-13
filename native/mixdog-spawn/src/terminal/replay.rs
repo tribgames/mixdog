@@ -117,7 +117,7 @@ impl ReplayBuffer {
 
     /// Output appended after `cursor`, without consuming anything.
     pub fn read_since(&self, cursor: u64) -> Replay {
-        let oldest = self.appended - self.units.len() as u64;
+        let oldest = self.oldest();
         if cursor < oldest || cursor > self.appended {
             return Replay { text: self.read(), cursor: self.appended, reset: true };
         }

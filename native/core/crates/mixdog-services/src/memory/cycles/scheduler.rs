@@ -91,15 +91,7 @@ pub struct SchedulerDeps {
     pub timer: Arc<dyn RetryTimer>,
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 impl CycleScheduler {
     pub fn new(deps: SchedulerDeps) -> Self {

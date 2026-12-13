@@ -121,8 +121,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// `new Date(ms).toISOString()` for a valid epoch-millisecond time.
 pub fn iso_from_ms(ms: i64) -> String {
-    let days = ms.div_euclid(86_400_000);
-    let rem = ms.rem_euclid(86_400_000);
+    let days = ms.div_euclid(DAY_MS);
+    let rem = ms.rem_euclid(DAY_MS);
     // Civil-from-days (proleptic Gregorian).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

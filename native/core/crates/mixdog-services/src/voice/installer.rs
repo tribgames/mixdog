@@ -56,6 +56,12 @@ pub struct VariantEnv {
     pub nvidia_driver: bool,
 }
 
+impl VariantEnv {
+    fn cuda_label(&self) -> String {
+        if self.cuda_majors.is_empty() { "none".to_owned() } else { self.cuda_majors.iter().map(u64::to_string).collect::<Vec<_>>().join(",") }
+    }
+}
+
 fn env_var<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
     // Windows environment names are case-insensitive, as `process.env` is there.
     let same = |key: &str| if cfg!(windows) { key.eq_ignore_ascii_case(name) } else { key == name };
@@ -157,7 +163,7 @@ impl ManagedVoiceInstaller {
 
 #[async_trait]
 impl VoiceInstaller for ManagedVoiceInstaller {
-    /// `ensureVoiceRuntimeReady`: only the missing pieces, whisper first, then the model, then ffmpeg.
+    /// Only the missing pieces, whisper first, then the model, then ffmpeg.
     async fn install(&self, missing: Missing, progress: Option<ProgressSink>) -> Result<(), String> {
         if missing.whisper {
             self.ensure_whisper(progress.clone()).await?;
@@ -171,8 +177,6 @@ impl VoiceInstaller for ManagedVoiceInstaller {
         Ok(())
     }
 }
-
-// ── pure decisions ────────────────────────────────────────────────────────
 
 /// `pickVariant`: the highest CUDA major present, else the NVIDIA-driver variant, else the
 /// `requires: null` catch-all. The manifest's array order never decides.
@@ -197,8 +201,11 @@ fn pick_variant<'a>(variants: &'a [Value], env: &VariantEnv) -> Option<&'a Value
 
 /// The refusal when no variant fits the host.
 fn no_variant(key: &str, env: &VariantEnv) -> String {
-    let cuda = if env.cuda_majors.is_empty() { "none".to_owned() } else { env.cuda_majors.iter().map(|major| major.to_string()).collect::<Vec<_>>().join(",") };
-    format!("[voice-runtime] no variant matched on {key} (cuda={cuda} nvidiaDriver={}) and no requires:null fallback in manifest", env.nvidia_driver)
+    format!(
+        "[voice-runtime] no variant matched on {key} (cuda={} nvidiaDriver={}) and no requires:null fallback in manifest",
+        env.cuda_label(),
+        env.nvidia_driver
+    )
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -237,9 +244,6 @@ fn download_text(error: DownloadError, url: &str) -> String {
     }
 }
 
-// ── lane job bodies ───────────────────────────────────────────────────────
-
-/// `rmSync(path, { recursive: true, force: true })`.
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn remove_any(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -337,8 +341,6 @@ fn extract_gz(archive: &Path, dest: &Path) -> io::Result<()> {
     out.sync_all()
 }
 
-// ── the install lock ──────────────────────────────────────────────────────
-
 struct Holder {
     pid: f64,
     ts: f64,
@@ -360,7 +362,6 @@ fn read_holder(lock: &Path) -> Option<Holder> {
     (pid.is_finite() && pid > 0.0).then(|| Holder { pid, ts, token: format!("{pid_line}\n{ts_line}") })
 }
 
-/// `_installLockTokenMatches`.
 fn holder_unchanged(lock: &Path, held: &Holder) -> bool {
     read_holder(lock).is_some_and(|now| now.pid == held.pid && now.ts.to_bits() == held.ts.to_bits() && now.token == held.token)
 }
@@ -491,8 +492,6 @@ fn release_held_locks_of(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-// ── the installer ─────────────────────────────────────────────────────────
-
 /// A blocking body on the durability lane. Takes the lane token, not the installer: a step's
 /// future then holds no borrow of the installer for it.
 async fn fs<R: Send + 'static>(lane: DurabilityIo, work: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
@@ -510,6 +509,14 @@ async fn ready(lane: DurabilityIo, path: PathBuf, root: PathBuf, active: String,
         present
     })
     .await
+}
+
+/// A failed fill leaves nothing behind: its staging path is removed.
+async fn discard_failed(lane: DurabilityIo, outcome: Result<(), String>, staging: PathBuf) -> Result<(), String> {
+    if outcome.is_err() {
+        let _ = fs(lane, move || remove_any(&staging)).await;
+    }
+    outcome
 }
 
 impl ManagedVoiceInstaller {
@@ -641,7 +648,6 @@ impl Steps for ManagedVoiceInstaller {
         }
     }
 
-    /// `verifySha256File`.
     async fn verify(&self, path: &Path, expected: &str) -> Result<(), String> {
         let actual = sha256_file(self.parts.bulk, path).await.map_err(|e| e.to_string())?;
         if actual == expected {
@@ -671,7 +677,6 @@ impl Steps for ManagedVoiceInstaller {
         .map_err(|e| e.to_string())
     }
 
-    /// `ensureWhisperRuntime`.
     async fn ensure_whisper(&self, progress: Option<ProgressSink>) -> Result<(), String> {
         let manifest = &self.parts.manifest;
         let key = self.entry_key(manifest.get("platforms"));
@@ -716,15 +721,11 @@ impl Steps for ManagedVoiceInstaller {
             text(&self.parts.manifest, "version"),
             text(variant, "id"),
             megabytes(size(variant)),
-            if env.cuda_majors.is_empty() { "none".to_owned() } else { env.cuda_majors.iter().map(u64::to_string).collect::<Vec<_>>().join(",") },
+            env.cuda_label(),
             env.nvidia_driver
         );
         let outcome = self.fill_whisper(progress.clone(), variant, key, root, active_name, &staging).await;
-        if outcome.is_err() {
-            let staging = staging.clone();
-            let _ = fs(self.parts.durability, move || remove_any(&staging)).await;
-        }
-        outcome
+        discard_failed(self.parts.durability, outcome, staging).await
     }
 
     /// `gcStagingPartials` + `staging-<pid>-<ms>`.
@@ -825,7 +826,6 @@ impl Steps for ManagedVoiceInstaller {
         Ok(())
     }
 
-    /// `ensureWhisperModel`.
     async fn ensure_model(&self, progress: Option<ProgressSink>) -> Result<(), String> {
         let manifest = &self.parts.manifest;
         let Some(model) = model_entry(manifest) else {
@@ -874,11 +874,7 @@ impl Steps for ManagedVoiceInstaller {
         fs(self.parts.durability, move || gc_staging_partials(&partials)).await?;
         let staging = dir.join(format!(".staging-{}-{now}-{}", self.parts.pid, text(model, "filename")));
         let outcome = self.fill_model(progress.clone(), model, dir, path, &staging).await;
-        if outcome.is_err() {
-            let staging = staging.clone();
-            let _ = fs(self.parts.durability, move || remove_any(&staging)).await;
-        }
-        outcome
+        discard_failed(self.parts.durability, outcome, staging).await
     }
 
     async fn fill_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path, staging: &Path) -> Result<(), String> {
@@ -891,7 +887,6 @@ impl Steps for ManagedVoiceInstaller {
         fs(self.parts.durability, move || gc_unknown_model_files(&manifest, &dir)).await
     }
 
-    /// `ensureFfmpegRuntime`.
     async fn ensure_ffmpeg(&self, progress: Option<ProgressSink>) -> Result<(), String> {
         let Some(ffmpeg) = self.parts.manifest.get("ffmpeg").filter(|v| !v.is_null()) else {
             return Err("[voice-runtime] manifest is missing the `ffmpeg` section — cannot resolve ffmpeg runtime".to_owned());
@@ -924,11 +919,7 @@ impl Steps for ManagedVoiceInstaller {
         }
         let staging = self.begin_staging(root).await?;
         let outcome = self.fill_ffmpeg(progress.clone(), entry, key, root, active_name, &staging).await;
-        if outcome.is_err() {
-            let staging = staging.clone();
-            let _ = fs(self.parts.durability, move || remove_any(&staging)).await;
-        }
-        outcome
+        discard_failed(self.parts.durability, outcome, staging).await
     }
 
     async fn fill_ffmpeg(

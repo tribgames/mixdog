@@ -70,6 +70,12 @@ pub fn resolve_max_render_lines(primary: Option<&str>, fallback: Option<&str>) -
     fallback.filter(|raw| !js_trim(raw).is_empty()).and_then(positive).unwrap_or(DEFAULT_MAX_RENDER_LINES)
 }
 
+/// [`resolve_max_render_lines`] of this process's environment.
+pub fn max_render_lines_from_env() -> usize {
+    let read = |name: &str| std::env::var(name).ok();
+    resolve_max_render_lines(read("MIXDOG_TUI_TOOL_OUTPUT_MAX_RENDER_LINES").as_deref(), read("MIXDOG_TUI_EXPANDED_MAX_ROWS").as_deref())
+}
+
 fn omitted_physical_rows_marker(omitted: usize, is_shell: bool) -> String {
     if is_shell {
         let n = omitted.max(1);
@@ -334,6 +340,13 @@ fn split_gutter(line: &str) -> Gutter {
     Gutter { indent: String::new(), gutter: String::new(), body: line.to_owned() }
 }
 
+impl Gutter {
+    /// `body` behind this line's gutter, the gutter dimmed.
+    fn rejoin(&self, body: String, c: &ExtraColorizers) -> String {
+        if self.gutter.is_empty() { body } else { format!("{}{}{body}", self.indent, c.syn_comment.apply(&self.gutter)) }
+    }
+}
+
 /// A block syntax highlight of a non-diff code body (multi-line tokens colour correctly).
 fn format_syntax_block(lines: &[&str], c: &ExtraColorizers, family: &str) -> Vec<String> {
     let parts: Vec<Gutter> = lines.iter().map(|line| split_gutter(line)).collect();
@@ -345,8 +358,7 @@ fn format_syntax_block(lines: &[&str], c: &ExtraColorizers, family: &str) -> Vec
         .enumerate()
         .map(|(at, part)| {
             let body = if too_long(part) { c.body.apply(&part.body) } else { highlighted.get(at).cloned().unwrap_or_default() };
-            let linked = linkify_urls(&body);
-            if part.gutter.is_empty() { linked } else { format!("{}{}{linked}", part.indent, c.syn_comment.apply(&part.gutter)) }
+            part.rejoin(linkify_urls(&body), c)
         })
         .collect()
 }
@@ -367,8 +379,7 @@ fn format_line(line: &str, c: &ExtraColorizers, mode: &LineMode) -> String {
     }
     let part = split_gutter(line);
     let coloured = highlight_body(&part.body, c, mode);
-    let linked = linkify_urls(&coloured);
-    if part.gutter.is_empty() { linked } else { format!("{}{}{linked}", part.indent, c.syn_comment.apply(&part.gutter)) }
+    part.rejoin(linkify_urls(&coloured), c)
 }
 
 fn highlight_body(body: &str, c: &ExtraColorizers, mode: &LineMode) -> String {
@@ -384,6 +395,22 @@ fn highlight_body(body: &str, c: &ExtraColorizers, mode: &LineMode) -> String {
     match mode.family {
         Some(family) if family != "md" => highlight_code_line(body, Some(family), c),
         _ => c.body.apply(body),
+    }
+}
+
+/// Caps `lines` at [`MAX_EXPANDED_LINES`]: a shell body keeps its newest tail and counts what it dropped in `omitted`, any
+/// other keeps its head and sets `truncated`.
+fn cap_logical_lines<T>(lines: &mut Vec<T>, is_shell: bool, omitted: &mut usize, truncated: &mut bool) {
+    if lines.len() <= MAX_EXPANDED_LINES {
+        return;
+    }
+    if is_shell {
+        let dropped = lines.len() - MAX_EXPANDED_LINES;
+        *omitted += dropped;
+        lines.drain(..dropped);
+    } else {
+        lines.truncate(MAX_EXPANDED_LINES);
+        *truncated = true;
     }
 }
 
@@ -414,15 +441,7 @@ pub fn format_expanded_result(text: &str, path_arg: &str, is_shell: bool) -> Vec
     }
     let mut lines: Vec<&str> = src.split('\n').collect();
     let mut truncated_lines = false;
-    if lines.len() > MAX_EXPANDED_LINES {
-        if is_shell {
-            shell_omitted_lines = lines.len() - MAX_EXPANDED_LINES;
-            lines = lines.split_off(shell_omitted_lines);
-        } else {
-            lines.truncate(MAX_EXPANDED_LINES);
-            truncated_lines = true;
-        }
-    }
+    cap_logical_lines(&mut lines, is_shell, &mut shell_omitted_lines, &mut truncated_lines);
     let styles = styles();
     let c = &styles.extra;
     // A diff body is coloured as a diff whatever its file family.
@@ -431,15 +450,7 @@ pub fn format_expanded_result(text: &str, path_arg: &str, is_shell: bool) -> Vec
 
     let mut out = if should_render_expanded_markdown(&src, &lines, carries_ansi, is_shell, diff_mode, family) {
         let mut rendered = format_expanded_markdown_lines(&src);
-        if rendered.len() > MAX_EXPANDED_LINES {
-            if is_shell {
-                shell_omitted_lines += rendered.len() - MAX_EXPANDED_LINES;
-                rendered = rendered.split_off(rendered.len() - MAX_EXPANDED_LINES);
-            } else {
-                rendered.truncate(MAX_EXPANDED_LINES);
-                truncated_lines = true;
-            }
-        }
+        cap_logical_lines(&mut rendered, is_shell, &mut shell_omitted_lines, &mut truncated_lines);
         rendered
     } else if let Some(family) = family.filter(|family| *family != "md" && !diff_mode && !carries_ansi && !is_shell) {
         format_syntax_block(&lines, c, family)
@@ -670,10 +681,4 @@ mod tests {
         assert_eq!(infer_lang_family("Makefile"), None);
         assert_eq!(infer_lang_family(""), None);
     }
-}
-
-/// [`resolve_max_render_lines`] of this process's environment.
-pub fn max_render_lines_from_env() -> usize {
-    let read = |name: &str| std::env::var(name).ok();
-    resolve_max_render_lines(read("MIXDOG_TUI_TOOL_OUTPUT_MAX_RENDER_LINES").as_deref(), read("MIXDOG_TUI_EXPANDED_MAX_ROWS").as_deref())
 }

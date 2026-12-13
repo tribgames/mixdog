@@ -268,6 +268,7 @@ mod tests {
             self.0.subscribe()
         }
     }
+
     fn without_traits(mut providers: Providers) -> Providers {
         for info in providers.values_mut() {
             info.as_object_mut().unwrap().shift_remove("modelProxy");

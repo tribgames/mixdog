@@ -84,6 +84,7 @@ struct Harness {
     app: AppState,
     clock: Clock,
     calls: Calls,
+    notices: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl Harness {
@@ -98,6 +99,7 @@ fn harness(items: usize, completed: bool, force: bool, answers: Vec<(&str, Resul
 
 fn harness_calling(items: usize, completed: bool, force: bool, answers: Vec<(&str, Result<Value, String>)>, caller: Option<StoreCaller>) -> Harness {
     let calls: Calls = Rc::new(RefCell::new(Vec::new()));
+    let notices = Rc::new(RefCell::new(Vec::new()));
     let clock = Clock::new(1_000);
     let state = json!({ "items": (0..items).map(|n| json!({ "id": format!("u{n}"), "kind": "user", "text": "hi" })).collect::<Vec<_>>(), "cwd": "C:/work" });
     let store = FakeStore {
@@ -105,12 +107,12 @@ fn harness_calling(items: usize, completed: bool, force: bool, answers: Vec<(&st
         answers: answers.into_iter().map(|(name, answer)| (name.to_owned(), answer)).collect(),
         state: Arc::new(state),
         onboarding_completed: completed,
-        notices: Rc::new(RefCell::new(Vec::new())),
+        notices: Rc::clone(&notices),
         caller,
     };
     let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: force, onboarding_completed: Some(completed) };
     let app = AppState::new(Box::new(store), clock.clone(), options);
-    Harness { app, clock, calls }
+    Harness { app, clock, calls, notices }
 }
 
 fn project_panel(app: &AppState) -> Option<(bool, bool)> {
@@ -260,8 +262,11 @@ fn a_setup_open_request_runs_its_command_once_per_sequence_number() {
     // The same request again is history.
     h.app.on_ui_open_request("theme", 1);
     assert_eq!(h.app.surface.epoch().current(), epoch);
-    // A section without a slash command: connection pairing says where it lives.
+    // A section without a slash command: connection pairing says where it lives, once per sequence number.
     h.app.on_ui_open_request("connection", 2);
+    h.app.on_ui_open_request("connection", 2);
+    let pairing = ("Web-app pairing lives in the Desktop app: Settings \u{2192} Connection.".to_owned(), "info".to_owned());
+    assert_eq!(h.notices.borrow().iter().filter(|notice| **notice == pairing).count(), 1, "{:?}", h.notices.borrow());
 }
 
 #[test]

@@ -44,7 +44,7 @@ pub fn retention_state(value: &Value) -> Value {
     }
     let restored: Map<String, Value> = value
         .get("restored")
-        .and_then(jsvalue::object)
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
         .filter_map(|(id, at)| Some((id.clone(), Value::Number(jsvalue::positive(at)?.clone()))))
@@ -83,10 +83,10 @@ fn clock(raw: Option<&Value>, fallback: &str) -> String {
 
 /// `storedPreferences`: each field falls back to the default when missing or invalid.
 fn device_preferences(value: &Value) -> Value {
-    let stored = jsvalue::object(value);
+    let stored = value.as_object();
     let field = |name: &str| stored.and_then(|stored| stored.get(name));
-    let events = field("events").and_then(jsvalue::object);
-    let quiet = field("quietHours").and_then(jsvalue::object);
+    let events = field("events").and_then(Value::as_object);
+    let quiet = field("quietHours").and_then(Value::as_object);
     let quiet_field = |name: &str| quiet.and_then(|quiet| quiet.get(name));
     let choice = |raw: Option<&Value>, allowed: &[&str], fallback: &str| {
         raw.and_then(Value::as_str).filter(|text| allowed.contains(text)).unwrap_or(fallback).to_owned()
@@ -121,14 +121,14 @@ fn is_target_id(text: &str) -> bool {
 
 /// `storedOverride`: an entry the desktop would drop is dropped.
 fn stored_override(value: &Value) -> Option<Value> {
-    let entry = jsvalue::object(value)?;
-    let target = entry.get("target").and_then(jsvalue::object)?;
+    let entry = value.as_object()?;
+    let target = entry.get("target").and_then(Value::as_object)?;
     let kind = target.get("kind").and_then(Value::as_str)?;
     let id = target.get("id").and_then(Value::as_str)?;
     if !matches!(kind, "session" | "agent" | "room") || !is_target_id(id) {
         return None;
     }
-    let setting = entry.get("setting").and_then(jsvalue::object);
+    let setting = entry.get("setting").and_then(Value::as_object);
     let mode = setting.and_then(|setting| setting.get("mode")).and_then(Value::as_str)?;
     let setting = match mode {
         "always" => serde_json::json!({ "mode": "always" }),
@@ -148,12 +148,12 @@ fn stored_override(value: &Value) -> Option<Value> {
 /// `storedDoc` of the notification preferences. Overrides are kept as stored: an
 /// expired mute is pruned by the runtime when it reads them, not here.
 pub fn notifications(value: &Value) -> Result<Value, ApplyError> {
-    let doc = jsvalue::object(value).ok_or_else(|| schema_violation("notification preferences are not an object"))?;
+    let doc = value.as_object().ok_or_else(|| schema_violation("notification preferences are not an object"))?;
     if doc.get("version").and_then(jsvalue::safe_integer) != Some(1) {
         return Err(schema_violation("the notification preferences are not version 1"));
     }
     let devices: Map<String, Value> =
-        doc.get("devices").and_then(jsvalue::object).into_iter().flatten().map(|(id, prefs)| (id.clone(), device_preferences(prefs))).collect();
+        doc.get("devices").and_then(Value::as_object).into_iter().flatten().map(|(id, prefs)| (id.clone(), device_preferences(prefs))).collect();
     let overrides: Vec<Value> = doc.get("overrides").and_then(Value::as_array).into_iter().flatten().filter_map(stored_override).collect();
     let migrated_at = doc.get("migratedAt").and_then(jsvalue::safe_integer).unwrap_or(0);
     Ok(serde_json::json!({
@@ -235,13 +235,18 @@ fn get_path<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
     key.split('.').try_fold(doc, |node, part| node.get(part))
 }
 
+/// `doc` as the bytes of a config file.
+fn document_bytes(doc: &Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec_pretty(doc).expect("a value serializes");
+    bytes.push(b'\n');
+    bytes
+}
+
 /// The config document with `key` set to `value`, as the bytes the item stages.
 fn rewritten(data: &Path, key: &str, value: Value) -> Result<Vec<u8>, ApplyError> {
     let (mut doc, _) = read_config(data)?;
     set_path(&mut doc, key, value, &data.join(CONFIG_FILE))?;
-    let mut bytes = serde_json::to_vec_pretty(&doc).expect("a value serializes");
-    bytes.push(b'\n');
-    Ok(bytes)
+    Ok(document_bytes(&doc))
 }
 
 pub(super) fn stage(cx: &ItemContext<'_>, item: &ManifestItem) -> Step<Staged> {
@@ -287,8 +292,7 @@ pub(super) fn withdraw(cx: &ItemContext<'_>, item: &ManifestItem) -> Step<()> {
         };
         parent = next;
     }
-    let mut bytes = serde_json::to_vec_pretty(&doc).expect("a value serializes");
-    bytes.push(b'\n');
+    let bytes = document_bytes(&doc);
     // The config may hold credentials: it stays owner-only, as `stage` made it.
     let path = cx.roots.data.join(CONFIG_FILE);
     fsio::publish_file_with(&path, &bytes, fsio::Access::OwnerOnly).map_err(|error| ApplyError::io("write", &path, error.source))

@@ -255,6 +255,21 @@ fn declaration_hits_on_node_indexed(node: &Node, name: &str, tok_id: u32, out: &
     out.push(hit);
 }
 
+/// The declarations of `leaf` on `node` whose name path matches `name_path`, each with that path.
+fn path_hits_on_node(graph: &Graph, node: &Node, leaf: &str, name_path: &str, absolute: bool, hits: &mut Vec<Hit>) {
+    let parents = parent_index(&node.symbols);
+    for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
+        let Some(path) = matching_path(graph, node, &parents, i, name_path, absolute) else {
+            continue;
+        };
+        if let Some(mut hit) = native_hit(node, &sym) {
+            hit.needs_content = hit.sig.is_none();
+            hit.name_path = Some(path);
+            hits.push(hit);
+        }
+    }
+}
+
 /// Hits of `symbol` restricted to one file `rel`, avoiding scanning the rest of the graph.
 pub(super) fn find_hits_in_file(graph: &Graph, rel: &str, symbol: &str, language: Option<&str>) -> Vec<Hit> {
     let clean = symbol.trim();
@@ -276,19 +291,8 @@ pub(super) fn find_hits_in_file(graph: &Graph, rel: &str, symbol: &str, language
         return Vec::new();
     }
     if clean.contains('/') {
-        let absolute = clean.starts_with('/');
-        let parents = parent_index(&node.symbols);
         let mut hits = Vec::new();
-        for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
-            let Some(path) = matching_path(graph, node, &parents, i, name_path, absolute) else {
-                continue;
-            };
-            if let Some(mut hit) = native_hit(node, &sym) {
-                hit.needs_content = hit.sig.is_none();
-                hit.name_path = Some(path);
-                hits.push(hit);
-            }
-        }
+        path_hits_on_node(graph, node, leaf, name_path, clean.starts_with('/'), &mut hits);
         return sorted(hits);
     }
     let mut hits = Vec::new();
@@ -341,17 +345,7 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
         };
         let mut hits = Vec::new();
         for node in graph.declaring_nodes(leaf, language).filter(|n| n.has_token_id(tok_id)) {
-            let parents = parent_index(&node.symbols);
-            for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
-                let Some(path) = matching_path(graph, node, &parents, i, name_path, absolute) else {
-                    continue;
-                };
-                if let Some(mut hit) = native_hit(node, &sym) {
-                    hit.needs_content = hit.sig.is_none();
-                    hit.name_path = Some(path);
-                    hits.push(hit);
-                }
-            }
+            path_hits_on_node(graph, node, leaf, name_path, absolute, &mut hits);
         }
         return sorted(hits);
     }
@@ -529,8 +523,7 @@ pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: O
                 continue;
             };
             if let Some(sym) = known.symbols.iter().find(|s| s.name == symbol) {
-                let mut hit = native_hit(known, &sym)?;
-                hit.apply_facts(&sym);
+                let hit = native_hit(known, &sym)?;
                 return Some(Outside { rel: known.rel.clone(), line: sym.start_line, lang: known.lang.to_string(), facts: hit.facts() });
             }
         }

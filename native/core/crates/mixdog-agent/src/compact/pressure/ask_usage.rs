@@ -77,8 +77,12 @@ impl Draft {
 
     /// `None` when no step changed anything.
     fn finish(self) -> Option<HeaderPatch> {
-        (!self.patch.set.is_empty() || !self.patch.unset.is_empty()).then_some(self.patch)
+        non_empty(self.patch)
     }
+}
+
+fn non_empty(patch: HeaderPatch) -> Option<HeaderPatch> {
+    (!patch.set.is_empty() || !patch.unset.is_empty()).then_some(patch)
 }
 
 /// `bumpUsageMetricsTurnId(session)`, at the start of a turn (`whileTurnDispatched`).
@@ -312,25 +316,11 @@ fn status_input<'a>(header: &'a Header, messages: &'a [AgentMessage], tools: &'a
 /// (no token reduction) or done. A done pass that changed the transcript also bumps the usage epoch,
 /// stamps the compaction time, voids the old provider reading and records the post-compact usage snapshot.
 pub fn pass_change(header: &Header, pass: &CompactPass, books: &Books<'_>, now: f64) -> Option<HeaderPatch> {
-    pass_change_borrowed(header, &pass.request, &pass.tools, pass.reactive, pass.trigger.as_str(), &pass.stage, books, now)
-}
-
-#[allow(clippy::too_many_arguments, reason = "borrowed pass fields matching CompactPass without owning clones")]
-fn pass_change_borrowed(
-    header: &Header,
-    request_messages: &[AgentMessage],
-    tools: &[ToolDefinition],
-    reactive: bool,
-    trigger: &str,
-    stage: &PassStage,
-    books: &Books<'_>,
-    now: f64,
-) -> Option<HeaderPatch> {
-    let non_empty = |patch: HeaderPatch| (!patch.set.is_empty() || !patch.unset.is_empty()).then_some(patch);
+    let trigger = pass.trigger.as_str();
     let request = |session: &Header, stage_name: &str, meta: &StageMeta<'_>| {
-        compact_telemetry(&status_input(session, request_messages, tools, books), now, reactive, stage_name, meta)
+        compact_telemetry(&status_input(session, &pass.request, &pass.tools, books), now, pass.reactive, stage_name, meta)
     };
-    match stage {
+    match &pass.stage {
         PassStage::Started => {
             let meta = StageMeta { trigger: Some(trigger), ..StageMeta::default() };
             request(header, "compacting", &meta).and_then(non_empty)
@@ -346,10 +336,10 @@ fn pass_change_borrowed(
             request(header, "overflow_failed", &meta).and_then(non_empty)
         }
         PassStage::Skipped => request(header, "pre_send_check", &StageMeta::default()).and_then(non_empty),
-        PassStage::Done { changed: false, handoff_source, after_tokens, duration_ms, .. } => {
+        PassStage::Done { changed, handoff_source, after_tokens, duration_ms, after } => {
             let meta = StageMeta {
                 after_tokens: Some(*after_tokens as f64),
-                changed: false,
+                changed: *changed,
                 fresh_context: true,
                 fresh_error: Some(None),
                 compact_error: Some(None),
@@ -357,30 +347,20 @@ fn pass_change_borrowed(
                 duration_ms: Some(*duration_ms as f64),
                 ..StageMeta::default()
             };
-            request(header, "pre_send", &meta).and_then(non_empty)
-        }
-        PassStage::Done { changed: true, handoff_source, after_tokens, duration_ms, after } => {
+            if !*changed {
+                return request(header, "pre_send", &meta).and_then(non_empty);
+            }
             let mut draft = Draft::new(header);
             draft.apply(bump_epoch(header));
-            let meta = StageMeta {
-                after_tokens: Some(*after_tokens as f64),
-                changed: true,
-                fresh_context: true,
-                fresh_error: Some(None),
-                compact_error: Some(None),
-                handoff_source: Some(*handoff_source),
-                duration_ms: Some(*duration_ms as f64),
-                ..StageMeta::default()
-            };
             if let Some(patch) = request(&draft.working, "pre_send", &meta) {
                 draft.apply(patch);
             }
             // Read from the header before this pass's own record: the reading of the transcript the pass replaced.
-            let shown_ratio = provider_token_ratio(&status_input(header, request_messages, tools, books));
+            let shown_ratio = provider_token_ratio(&status_input(header, &pass.request, &pass.tools, books));
             draft.apply(invalidate_provider_context_baseline());
             // No fold is marked owed: the run folds the prompt with its compaction (`Run::fold_compacted`), in the
             // request that writes the compacted transcript.
-            let snapshot = post_compact_snapshot(&status_input(&draft.working, after, tools, books), *after_tokens as f64, shown_ratio, now);
+            let snapshot = post_compact_snapshot(&status_input(&draft.working, after, &pass.tools, books), *after_tokens as f64, shown_ratio, now);
             if let Some(patch) = snapshot {
                 draft.apply(patch);
             }

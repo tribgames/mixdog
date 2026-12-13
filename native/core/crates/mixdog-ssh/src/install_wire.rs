@@ -454,10 +454,7 @@ chmod 755 "$WORK/payload/js/node" 2>/dev/null
 exit $?
 "##;
 
-/// POSIX single-quote quoting.
-pub fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
+pub use mixdog_core_api::domain::command::posix_quote as sh_quote;
 
 /// `^[0-9A-Za-z][0-9A-Za-z.+_-]*$`: a path segment that cannot leave its directory.
 pub fn is_safe_segment(value: &str) -> bool {

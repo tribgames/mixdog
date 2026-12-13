@@ -53,16 +53,7 @@ pub fn one_line(value: Option<&Value>) -> String {
     js_trim(&out).to_owned()
 }
 
-/// JavaScript truthiness (`value || …`).
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `Object.hasOwn(value, key)` for a parsed value: an object has its keys, an array its indices.
 pub fn has_own(value: &Value, key: &str) -> bool {

@@ -15,6 +15,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::agents::Agents;
+use crate::files::TextFiles;
 use crate::preset::AgentPreset;
 use crate::preset::BuildSource;
 use crate::preset::Distribution;
@@ -330,45 +331,38 @@ impl Agents {
         // What an install that was ended before it was done left, once nothing of it writes any more.
         for name in files.folders(absolute(folder.clone())?).await.unwrap_or_default() {
             if name.starts_with(STAGING) {
-                let files = files.clone();
                 let target = absolute(folder.join(name))?;
-                let _ = finish_holding(held.clone(), async move { files.remove_folder(target).await }).await;
+                let _ = finish_holding(held.clone(), files, |files| async move { files.remove_folder(target).await }).await;
             }
         }
         let staging = absolute(folder.join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple())))?;
-        {
-            let files = files.clone();
-            let target = staging.clone();
-            finish_holding(held.clone(), async move { files.make_folder(target).await }).await?;
-        }
+        let target = staging.clone();
+        finish_holding(held.clone(), files, |files| async move { files.make_folder(target).await }).await?;
         let placed = async {
             let unpacked = staging.as_path().join("build");
             fetcher.unpack(build, &staging.as_path().join("archive"), &unpacked, held.clone()).await?;
             let version = absolute(folder.join(build.version.to_string()))?;
-            {
-                let files = files.clone();
-                let target = version.clone();
-                finish_holding(held.clone(), async move { files.remove_folder(target).await }).await?;
-            }
-            {
-                let files = files.clone();
-                let from = absolute(unpacked)?;
-                finish_holding(held.clone(), async move { files.rename(from, version).await }).await?;
-            }
+            let target = version.clone();
+            finish_holding(held.clone(), files, |files| async move { files.remove_folder(target).await }).await?;
+            let from = absolute(unpacked)?;
+            finish_holding(held.clone(), files, |files| async move { files.rename(from, version).await }).await?;
             let record = json!({ "version": build.version.to_string(), "cmd": build.cmd, "args": build.args, "sha256": build.sha256 });
-            let files = files.clone();
             let target = absolute(folder.join(INSTALLED))?;
-            finish_holding(held.clone(), async move { files.replace(target, record.to_string()).await }).await
+            finish_holding(held.clone(), files, |files| async move { files.replace(target, record.to_string()).await }).await
         }
         .await;
-        let files = files.clone();
-        let _ = finish_holding(held, async move { files.remove_folder(staging).await }).await;
+        let _ = finish_holding(held, files, |files| async move { files.remove_folder(staging).await }).await;
         placed
     }
 }
 
-/// Runs a file-lane step to its end while keeping `held`, even if the caller's future is dropped mid-flight.
-async fn finish_holding<T: Send + 'static>(held: Unpacking, work: impl std::future::Future<Output = T> + Send + 'static) -> T {
+/// Runs `step` on `files` to its end while keeping `held`, even if the caller's future is dropped mid-flight.
+async fn finish_holding<T, F>(held: Unpacking, files: &Arc<dyn TextFiles>, step: impl FnOnce(Arc<dyn TextFiles>) -> F) -> T
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let work = step(files.clone());
     let (tx, rx) = tokio::sync::oneshot::channel();
     drop(mixdog_rt::spawn("acp.registry.place", TaskClass::Work, async move {
         let _held = held;

@@ -91,15 +91,6 @@ fn below(path: &Path, root: &Path) -> Option<String> {
     path[root.len()..].strip_prefix('/').filter(|_| same).map(str::to_owned)
 }
 
-impl Native {
-    /// Recognized built-ins always use their native implementation. Engine availability is
-    /// checked only when an operation actually needs Office: plain-text source extraction
-    /// needs none. Falling back here would run deleted product code on the user interpreter.
-    pub fn runs_here(self) -> bool {
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use mixdog_fsio::Unlaned;

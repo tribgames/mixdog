@@ -145,6 +145,21 @@ fn download_changed() -> WsError {
     download("file-download:changed", "The file changed on the host.")
 }
 
+fn download_too_large() -> WsError {
+    download("file-download:too-large", "Files larger than 256 MB cannot be downloaded.")
+}
+
+fn file_gone() -> WsError {
+    download("file-download:not-found", "The file no longer exists.")
+}
+
+fn missing(error: std::io::Error) -> WsError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => file_gone(),
+        _ => WsError::from(error),
+    }
+}
+
 /// The conversation a download names has left the host's catalog.
 pub fn unavailable() -> WsError {
     download("file-download:unavailable", "This conversation is not available.")
@@ -721,10 +736,6 @@ impl Transfers {
         drop(gone);
     }
 
-    fn generation(&self, owner: &str, session: &str) -> u64 {
-        self.generations.lock().expect("generations").of(owner, session)
-    }
-
     /// Ends every grant and phone transfer whose time is up (Node's `sweep`: run at the start of every call, and by the sweeper).
     fn sweep_downloads(&self) {
         let _reporting = Reporting(self);
@@ -938,7 +949,7 @@ impl Transfers {
         let metadata = file_version(&file)?;
         let size = metadata.size;
         if size > DOWNLOAD_MAX_BYTES {
-            return Err(download("file-download:too-large", "Files larger than 256 MB cannot be downloaded."));
+            return Err(download_too_large());
         }
         let version = version_string(&metadata);
         let name = sanitized_file_name(&name);
@@ -976,7 +987,7 @@ impl Transfers {
 
     /// The revocation generation of `owner` and `session`, read before the file work of a call that checks it again afterwards.
     pub fn mark(&self, owner: &str, session: &str) -> u64 {
-        self.generation(owner, session)
+        self.generations.lock().expect("generations").of(owner, session)
     }
 
     /// Consumes the grant (once) into one transfer.
@@ -1383,41 +1394,26 @@ impl Transfers {
         if target.exists() {
             return Err(WsError::new(Reason::AlreadyExists, "An entry with that name already exists in the target folder."));
         }
-        let parent = target.parent().ok_or_else(|| WsError::invalid("Path is invalid."))?;
-        std::fs::create_dir_all(parent)?;
-        let id = new_id();
-        let temp = parent.join(format!(".{id}.part"));
-        let file = File::options().write(true).create_new(true).open(&temp)?;
-        self.writes
-            .lock()
-            .expect("transfer writes")
-            .insert(id.clone(), Upload { owner: owner.to_owned(), temp, target, file, size, written: 0, unique: false, writing: false, fed: self.clock.now() });
-        self.armed.notify_one();
-        Ok(id)
+        let parent = target.parent().ok_or_else(|| WsError::invalid("Path is invalid."))?.to_path_buf();
+        self.begin_upload(owner, &parent, target, size, false)
     }
 
     /// `serverUploadBegin(name, size, scope)`: an upload into the staging folder `dir`, published at
     /// commit under `name`, or `name (2).ext`... when that is taken.
     pub fn begin_staged(&self, owner: &str, dir: &Path, name: &str, size: u64) -> WsResult<String> {
         self.sweep_idle();
+        self.begin_upload(owner, dir, dir.join(upload_file_name(name)), size, true)
+    }
+
+    fn begin_upload(&self, owner: &str, dir: &Path, target: PathBuf, size: u64, unique: bool) -> WsResult<String> {
         std::fs::create_dir_all(dir)?;
         let id = new_id();
         let temp = dir.join(format!(".{id}.part"));
         let file = File::options().write(true).create_new(true).open(&temp)?;
-        self.writes.lock().expect("transfer writes").insert(
-            id.clone(),
-            Upload {
-                owner: owner.to_owned(),
-                temp,
-                target: dir.join(upload_file_name(name)),
-                file,
-                size,
-                written: 0,
-                unique: true,
-                writing: false,
-                fed: self.clock.now(),
-            },
-        );
+        self.writes
+            .lock()
+            .expect("transfer writes")
+            .insert(id.clone(), Upload { owner: owner.to_owned(), temp, target, file, size, written: 0, unique, writing: false, fed: self.clock.now() });
         self.armed.notify_one();
         Ok(id)
     }
@@ -1562,8 +1558,6 @@ impl Drop for Reporting<'_> {
         self.0.report();
     }
 }
-
-pub type SharedTransfers = Arc<Transfers>;
 
 fn not_local() -> WsError {
     download("file-download:not-a-file", "Only files on this PC can be downloaded.")
@@ -1750,7 +1744,7 @@ fn prove_opened(file: &File, location: &Path) -> WsResult<()> {
     }
     verify_location(file, location)?;
     if file.metadata()?.len() > DOWNLOAD_MAX_BYTES {
-        return Err(download("file-download:too-large", "Files larger than 256 MB cannot be downloaded."));
+        return Err(download_too_large());
     }
     Ok(())
 }
@@ -1797,10 +1791,6 @@ fn open_read_only(path: &Path) -> std::io::Result<File> {
 /// to be the file at that path (an ancestor swapped for a link between resolving and opening opens another file and is `changed`).
 /// `between` is called after the path is resolved and before it is opened.
 fn open_regular(path: &Path, between: &dyn Fn(&str)) -> WsResult<(PathBuf, File)> {
-    let missing = |error: std::io::Error| match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => download("file-download:not-found", "The file no longer exists."),
-        _ => WsError::from(error),
-    };
     if is_network_path(&path.to_string_lossy()) {
         return Err(not_local());
     }
@@ -1842,7 +1832,7 @@ fn refuse_windows_name(path: &str) -> WsResult<()> {
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0');
     if (last.ends_with('.') && last != "." && last != "..") || device {
-        return Err(download("file-download:not-found", "The file no longer exists."));
+        return Err(file_gone());
     }
     Ok(())
 }
@@ -1895,10 +1885,6 @@ fn left_project(in_project: bool, project: Option<&Path>, real: &Path) -> WsResu
 /// A folder a conversation names (`authorizeFolderZip`, before the zip): absolute, or relative to its folder; it must be a folder, its
 /// real place on this PC, and inside the project it may not leave it. The real folder is what is zipped.
 pub fn phone_folder(path: &str, cwd: &str, project: Option<&Path>, project_given: Option<&Path>) -> WsResult<PathBuf> {
-    let missing = |error: std::io::Error| match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => download("file-download:not-found", "The file no longer exists."),
-        _ => WsError::from(error),
-    };
     let requested = requested_session_path(path, cwd)?;
     if !std::fs::metadata(&requested).map_err(missing)?.is_dir() {
         return Err(download("file-download:not-a-file", "Only a folder can be downloaded as a zip."));

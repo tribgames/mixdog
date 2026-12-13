@@ -29,5 +29,5 @@ pub use prompt::{PromptContext, VocabularyFit, build_prompt_hint, fit_vocabulary
 pub use runtime::{RuntimeManifest, VoiceRuntime, resolve_voice_runtime, voice_runtime_info};
 pub use service::{ProgressHints, SessionPromptSource, VoiceService};
 pub use setup::{Missing, ProgressHint, ToggleResult, VoiceEnabledStore, VoiceInstaller, VoiceSetup, VoiceVocabularyStore};
-pub use setup_action::{set_voice_enabled, voice_feature_status};
+pub use setup_action::voice_feature_status;
 pub use whisper_server::{ProcessAudioTools, WhisperServer};

@@ -31,10 +31,7 @@ pub enum Chars<'a> {
     NoGlyphs,
 }
 
-/// JavaScript truthiness of a number.
-fn truthy(value: f64) -> bool {
-    value != 0.0 && !value.is_nan()
-}
+use mixdog_js::truthy_number as truthy;
 
 /// `a || b` over numbers.
 fn or(a: f64, b: f64) -> f64 {

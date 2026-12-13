@@ -161,6 +161,20 @@ pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+/// One chunk of a command's stream output, base64 when the client asked for raw bytes.
+fn emit_chunk(id: u64, kind: &'static str, bytes: &[u8], raw_output: bool) {
+    if raw_output {
+        emit_output(&json!({
+            "id": id,
+            "event": kind,
+            "dataBase64": encode_base64(bytes),
+        }));
+    } else {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        emit_output(&json!({ "id": id, "event": kind, "text": text }));
+    }
+}
+
 pub(crate) fn pump_pipe(id: u64, kind: &'static str, mut pipe: impl Read, managed: Arc<ManagedProcess>, stream: bool, raw_output: bool) {
     let mut buf = [0u8; 8192];
     loop {
@@ -169,16 +183,7 @@ pub(crate) fn pump_pipe(id: u64, kind: &'static str, mut pipe: impl Read, manage
             Ok(n) => {
                 let exceeded = managed.state.lock().map(|mut state| state.append(kind, &buf[..n])).unwrap_or(false);
                 if stream {
-                    if raw_output {
-                        emit_output(&json!({
-                            "id": id,
-                            "event": kind,
-                            "dataBase64": encode_base64(&buf[..n]),
-                        }));
-                    } else {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        emit_output(&json!({ "id": id, "event": kind, "text": text }));
-                    }
+                    emit_chunk(id, kind, &buf[..n], raw_output);
                 }
                 if exceeded {
                     let mut state = managed.lock_state();

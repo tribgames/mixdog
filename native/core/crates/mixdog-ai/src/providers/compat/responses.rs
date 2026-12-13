@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::{ErrorResponse, ModelRequest, ProviderError, RequestOptions, WireCodec, WireDecoder, WireRequest};
+use mixdog_js::json_number as js_number;
 use mixdog_protocol::{JsonObject, JsonValue, ProviderId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -25,15 +26,10 @@ use crate::providers::openai::profile::{
 use super::chat::{CompatConfig, system_texts};
 use super::error;
 use super::models::{CompatModelInfo, fold_declared_effort};
-use super::profile::{CompatProfile, EffortDialect, ResponsesShape, ToolChoiceSupport};
+use super::profile::{CompatProfile, EffortDialect, MUSE_FIVE_LEVELS, MUSE_SPARK_MAX_OUTPUT, ResponsesShape, ToolChoiceSupport};
 use super::schema::SchemaMemo;
 use super::schema::report_exclusion;
 use super::xai_cache::{LaneBook, Routing};
-
-const MUSE_SPARK_MAX_OUTPUT: u32 = 131_072;
-const MUSE_FIVE_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
-
-use mixdog_js::json_number as js_number;
 
 /// A cache identity as a `prompt_cache_key`: kept up to the 64-unit wire
 /// limit, a bounded hash beyond it (`normalizeCacheKey`).
@@ -214,19 +210,23 @@ impl CompatResponsesCodec {
             && self.profile.chat.effort != EffortDialect::OpenRouter
             && let Some(effort) = self.wire_effort(request, info)
         {
-            let requested = mixdog_js::js_trim(request.options.effort.as_deref().unwrap_or_default()).to_lowercase();
-            profile.reasoning = Some(ReasoningSpec { summary: false, default_effort: None, effort_aliases: vec![(requested, effort)], persistent: false });
+            profile.reasoning = Some(ReasoningSpec {
+                summary: false,
+                default_effort: None,
+                effort_aliases: vec![(Self::requested_effort(request), effort)],
+                persistent: false,
+            });
         }
         profile
     }
 
     /// The requested effort, trimmed and lowercased; empty when none.
-    fn muse_requested(request: &ModelRequest) -> String {
+    fn requested_effort(request: &ModelRequest) -> String {
         mixdog_js::js_trim(request.options.effort.as_deref().unwrap_or_default()).to_lowercase()
     }
 
     fn muse_forced_off(request: &ModelRequest) -> bool {
-        matches!(Self::muse_requested(request).as_str(), "none" | "off")
+        matches!(Self::requested_effort(request).as_str(), "none" | "off")
     }
 
     /// Encrypted reasoning rides along unless reasoning is forced off or the
@@ -245,7 +245,7 @@ impl CompatResponsesCodec {
             body.insert("max_output_tokens".into(), json!(limit.min(u64::from(model_max))));
         }
 
-        let requested = Self::muse_requested(request);
+        let requested = Self::requested_effort(request);
         if Self::muse_forced_off(request) {
             body.insert("reasoning".into(), json!({"effort": "none"}));
         } else if !requested.is_empty() {
@@ -428,22 +428,24 @@ impl WireCodec for CompatResponsesCodec {
 impl CompatResponsesCodec {
     /// Whether a request chained on `previous_response_id` may still carry `instructions` on this wire.
     pub(crate) fn instructions_with_previous_response(&self, request: &ModelRequest) -> bool {
+        self.listed_profile(request).instructions_with_previous_response
+    }
+
+    /// The profile of `request` under its model's listed row.
+    fn listed_profile(&self, request: &ModelRequest) -> ResponsesProfile {
         let info = self.config.models.get(&request.model);
-        self.responses_profile(request, info.as_deref()).instructions_with_previous_response
+        self.responses_profile(request, info.as_deref())
     }
 
     /// The neutral Responses decoder of this wire.
     pub(crate) fn responses_decoder(&self, request: &ModelRequest) -> ResponsesDecoder {
-        let info = self.config.models.get(&request.model);
-        let profile = self.responses_profile(request, info.as_deref());
+        let profile = self.listed_profile(request);
         let known = profile.known_tools(request, Some(&self.schemas));
         self.responses_decoder_with_profile(request, &profile, known)
     }
 
     pub(crate) fn responses_decoder_with_tools(&self, request: &ModelRequest, known: std::collections::HashSet<String>) -> ResponsesDecoder {
-        let info = self.config.models.get(&request.model);
-        let profile = self.responses_profile(request, info.as_deref());
-        self.responses_decoder_with_profile(request, &profile, known)
+        self.responses_decoder_with_profile(request, &self.listed_profile(request), known)
     }
 
     fn responses_decoder_with_profile(&self, request: &ModelRequest, profile: &ResponsesProfile, known: std::collections::HashSet<String>) -> ResponsesDecoder {

@@ -366,8 +366,6 @@ impl Host {
         }
     }
 
-    // --- shared state ------------------------------------------------------
-
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
         let key = self.current.borrow().clone();
         let mut sessions = self.sessions.borrow_mut();
@@ -377,8 +375,6 @@ impl Host {
     fn current_request(&self) -> Req {
         self.request.borrow().clone()
     }
-
-    // --- authorization -----------------------------------------------------
 
     /// The host's grant for this request: an expiry, and when present, the one
     /// window and process identity the input may reach.
@@ -407,8 +403,6 @@ impl Host {
         let req = self.current_request();
         self.authorize(&req, actual)
     }
-
-    // --- windows -------------------------------------------------------------
 
     fn resolve_window(&self, req: &Req) -> Res<WindowInfo> {
         let (title, id) = (req.str("window"), req.str("window_id"));
@@ -483,8 +477,6 @@ impl Host {
         });
     }
 
-    // --- results -------------------------------------------------------------
-
     #[allow(clippy::too_many_arguments)]
     fn action_result(
         &self,
@@ -510,6 +502,10 @@ impl Host {
             "delivery" => delivery,
             "window_id" => window,
         }
+    }
+
+    fn foreground_noop(&self, action: &str, message: &str, code: &str, window: Option<String>) -> Obj {
+        self.action_result(action, "foreground", "suspected_noop", false, message, Some(code), "foreground", window)
     }
 
     fn background_unavailable(&self, action: &str, message: &str, window: Option<String>, code: &str, may_have_executed: bool) -> Obj {
@@ -554,8 +550,6 @@ impl Host {
         Ok(self.background_unavailable(action, &detail, window, code, prior_input || !refused))
     }
 
-    // --- pointer feedback ----------------------------------------------------
-
     fn report_pointer(&self, x: i32, y: i32, held: bool, phase: &str) {
         let mut feedback = self.feedback.borrow_mut();
         if !feedback.enabled {
@@ -599,8 +593,6 @@ impl Host {
     fn last_glide_wait_ms(&self) -> u64 {
         self.feedback.borrow().last_wait_ms
     }
-
-    // --- input observation and guarded dispatch ------------------------------
 
     /// Every input a foreground action sends passes here first: the grant still
     /// holds, the target still has the foreground, and nobody else has touched
@@ -757,17 +749,13 @@ impl Host {
         }
         let level = self.desktop.integrity(holder).filter(|level| level.known() && level.higher())?;
         let title = self.desktop.info(holder).map(|info| info.title).unwrap_or_default();
-        Some(self.action_result(
+        Some(self.foreground_noop(
             action,
-            "foreground",
-            "suspected_noop",
-            false,
             &format!(
                 "the foreground belongs to '{title}', which runs at {} integrity above this host ({}); Windows lets a lower process neither take the foreground from it nor type into it, so no input was sent. Ask the user to switch away from that window.",
                 level.target_name, level.own_name
             ),
-            Some("foreground_unavailable"),
-            "foreground",
+            "foreground_unavailable",
             Some(window_id(target)),
         ))
     }
@@ -821,16 +809,7 @@ impl Host {
     /// and report what can and cannot be known about the result.
     fn foreground_input(&self, target: Wid, action: &str, pointer_may_activate: bool, body: &mut dyn FnMut() -> Res<()>) -> Res<Obj> {
         if !self.is_window(target) {
-            return Ok(self.action_result(
-                action,
-                "foreground",
-                "suspected_noop",
-                false,
-                &format!("{action} target window is invalid"),
-                Some("target_required"),
-                "foreground",
-                None,
-            ));
+            return Ok(self.foreground_noop(action, &format!("{action} target window is invalid"), "target_required", None));
         }
         if let Some(refusal) = self.foreground_refusal(action, target) {
             return Ok(refusal);
@@ -898,22 +877,13 @@ impl Host {
             } else {
                 "the target window could not be activated; no input was sent"
             };
-            return Ok(self.action_result(action, "foreground", "suspected_noop", false, refused, Some("foreground_unavailable"), "foreground", id));
+            return Ok(self.foreground_noop(action, refused, "foreground_unavailable", id));
         }
         if focused && previous != target {
             sleep_ms(120);
         }
         if focused && !self.target_or_owned_in_front(target) {
-            return Ok(self.action_result(
-                action,
-                "foreground",
-                "suspected_noop",
-                false,
-                "foreground changed before input dispatch; no input was sent",
-                Some("foreground_changed"),
-                "foreground",
-                id,
-            ));
+            return Ok(self.foreground_noop(action, "foreground changed before input dispatch; no input was sent", "foreground_changed", id));
         }
         self.dispatch.set(Some(Dispatch { target, ready: focused, holder: (!focused).then(|| self.desktop.foreground()) }));
         mark("activation_ms", &mut phases);

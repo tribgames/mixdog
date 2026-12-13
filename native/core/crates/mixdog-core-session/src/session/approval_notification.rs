@@ -8,6 +8,7 @@
 //! a connector widening, an always-only permission, a sign-in, a takeover, a secret, a question) is not taken and answers
 //! `open`. The answer goes through the thread's one decision path, stamped with the answering connection's device.
 
+use mixdog_ai::service::admin_route::truthy;
 use mixdog_app_protocol::v2::approval::ApprovalNotificationAction;
 use mixdog_app_protocol::v2::approval::ApprovalNotificationOutcome;
 use mixdog_app_protocol::v2::approval::ThreadApprovalAnswerNotificationParams;
@@ -18,6 +19,7 @@ use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
 use mixdog_core_api::call::Caller;
 use mixdog_core_api::call::CoreRequest;
+use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::ServerRequestId;
 use mixdog_core_api::thread::Decision;
 use mixdog_js::js_trim;
@@ -39,17 +41,6 @@ const ONCE_KINDS: [&str; 5] = ["allow_once", "once", "allow_session", "session",
 /// `recordOf`: an object (never an array).
 fn record(value: Option<&Value>) -> Option<&Map<String, Value>> {
     value.and_then(Value::as_object)
-}
-
-/// JavaScript truthiness.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
 }
 
 /// `String(value || fallback)`.
@@ -151,18 +142,24 @@ fn reply(outcome: ApprovalNotificationOutcome) -> Result<Reply, CoreError> {
     Ok(Reply::Value(serde_json::to_value(ThreadApprovalAnswerNotificationResponse { outcome }).expect("protocol types serialize")))
 }
 
+/// The params of an approval answer, its trimmed approval id and the answering connection.
+fn answer_request<P: serde::de::DeserializeOwned>(req: &CoreRequest, approval_id: impl FnOnce(&P) -> &str) -> Result<(P, String, ConnectionId), CoreError> {
+    let params: P =
+        serde_json::from_value(req.params.clone()).map_err(|error| CoreError::InvalidParams { path: "params".into(), expected: error.to_string().into() })?;
+    let id = js_trim(approval_id(&params)).to_owned();
+    if id.is_empty() || mixdog_js::utf16_len(&id) > APPROVAL_ID_UNITS {
+        return Err(mixdog_core_base::support::failed("approval", "approval id is invalid."));
+    }
+    let Caller::Connection(connection) = req.ctx.caller else {
+        return Err(CoreError::InvalidParams { path: "caller".into(), expected: "a client connection".into() });
+    };
+    Ok((params, id, connection))
+}
+
 impl SessionDirectory {
     /// `thread/approval/answerNotification`. A thread that is not loaded shows no approval: Allow is `open`, Deny `settled`.
     pub(super) async fn answer_approval_notification(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
-        let params: ThreadApprovalAnswerNotificationParams = serde_json::from_value(req.params.clone())
-            .map_err(|error| CoreError::InvalidParams { path: "params".into(), expected: error.to_string().into() })?;
-        let id = js_trim(&params.approval_id);
-        if id.is_empty() || mixdog_js::utf16_len(id) > APPROVAL_ID_UNITS {
-            return Err(mixdog_core_base::support::failed("approval", "approval id is invalid."));
-        }
-        let Caller::Connection(connection) = req.ctx.caller else {
-            return Err(CoreError::InvalidParams { path: "caller".into(), expected: "a client connection".into() });
-        };
+        let (params, id, connection) = answer_request(req, |params: &ThreadApprovalAnswerNotificationParams| params.approval_id.as_str())?;
         let handle = self.handle(&params.thread_id);
         // The phone names the approval by the id its card shows (`room_approval::card_id`).
         let shown = handle
@@ -198,15 +195,7 @@ impl SessionDirectory {
     /// once the thread took it. `accepted` false for a thread that is not loaded, an approval it does not wait on, or one another
     /// decision resolved first.
     pub(super) async fn answer_approval(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
-        let params: ThreadApprovalAnswerParams = serde_json::from_value(req.params.clone())
-            .map_err(|error| CoreError::InvalidParams { path: "params".into(), expected: error.to_string().into() })?;
-        let id = js_trim(&params.approval_id);
-        if id.is_empty() || mixdog_js::utf16_len(id) > APPROVAL_ID_UNITS {
-            return Err(mixdog_core_base::support::failed("approval", "approval id is invalid."));
-        }
-        let Caller::Connection(connection) = req.ctx.caller else {
-            return Err(CoreError::InvalidParams { path: "caller".into(), expected: "a client connection".into() });
-        };
+        let (params, id, connection) = answer_request(req, |params: &ThreadApprovalAnswerParams| params.approval_id.as_str())?;
         // An answer that stored a standing grant (`remember` agent/always) tells every client its permissions changed
         // (approval-grant-change.ts): `notifySettingsChanged('permissions')`, issued once the host accepted it and reaching clients
         // after the answer (the reply is queued first, as Node's later-turn operation).

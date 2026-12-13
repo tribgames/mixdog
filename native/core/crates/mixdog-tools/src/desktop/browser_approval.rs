@@ -215,7 +215,7 @@ impl HostApprovalSnapshotCapturer {
 
 /// Pure geometry for cropping a viewport screenshot to 16:9 around an optional target box, scaling down to
 /// at most `SNAPSHOT_MAX_WIDTH`, and mapping the target box into the final image coordinates.
-pub(crate) fn compute_approval_crop(
+fn compute_approval_crop(
     img_w: u32,
     img_h: u32,
     target_rect: Option<BrowserApprovalBox>,
@@ -280,11 +280,7 @@ fn encode_rgb_jpeg_data_url(rgb: &image::RgbImage, quality: u8, max_chars: usize
     (data_url.len() <= max_chars).then_some(data_url)
 }
 
-pub(crate) fn crop_approval_snapshot_bytes(
-    bytes: &[u8],
-    target_rect: Option<BrowserApprovalBox>,
-    viewport: Option<ApprovalViewport>,
-) -> Option<BrowserApprovalSnapshot> {
+fn crop_approval_snapshot_bytes(bytes: &[u8], target_rect: Option<BrowserApprovalBox>, viewport: Option<ApprovalViewport>) -> Option<BrowserApprovalSnapshot> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let (crop, out_w, out_h, target_box) = compute_approval_crop(decoded.width(), decoded.height(), target_rect, viewport)?;
     let cropped = decoded.crop_imm(crop.x, crop.y, crop.width, crop.height);
@@ -303,7 +299,7 @@ impl ApprovalSnapshotPort for HostApprovalSnapshotCapturer {
         let cancel = CancellationToken::new();
         let unsafe_page = mixdog_rt::time::timeout(
             SNAPSHOT_TIMEOUT,
-            page_has_sensitive_snapshot_risk(&*self.host, &prompt.page_id, &prompt.child_sessions, is_certain_payment(prompt), &cancel),
+            page_has_sensitive_snapshot_risk(&*self.host, &prompt.page_id, &prompt.child_sessions, prompt.payment, &cancel),
         )
         .await
         .unwrap_or(true);
@@ -373,7 +369,7 @@ fn encode_upload_thumbnail_bytes(bytes: &[u8]) -> Option<String> {
 
 /// Generates a compact in-memory JPEG thumbnail data URL for an image upload file on the interactive
 /// I/O lane. Never writes to disk; returns `None` for non-images, oversized files, or unreadable files.
-pub(crate) async fn create_upload_image_thumbnail(io: Option<InteractiveIo>, path: PathBuf, size: i64) -> Option<String> {
+async fn create_upload_image_thumbnail(io: Option<InteractiveIo>, path: PathBuf, size: i64) -> Option<String> {
     if size <= 0 || size > UPLOAD_THUMB_MAX_FILE_BYTES || !is_image_upload_path(&path) {
         return None;
     }
@@ -406,7 +402,7 @@ pub(crate) async fn create_upload_image_thumbnail(io: Option<InteractiveIo>, pat
 /// Populates up to `max_files` upload thumbnails with bounded concurrency and a strict total deadline.
 /// Any thumbnail that does not complete within `budget` leaves its no-data slot (`None`) so the ask
 /// is never delayed.
-pub(crate) async fn populate_upload_thumbnails_with<F, Fut>(files: &mut [BrowserApprovalFile], budget: Duration, max_files: usize, concurrency: usize, make: F)
+async fn populate_upload_thumbnails_with<F, Fut>(files: &mut [BrowserApprovalFile], budget: Duration, max_files: usize, concurrency: usize, make: F)
 where
     F: Fn(PathBuf, i64) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Option<String>> + Send + 'static,
@@ -470,7 +466,7 @@ pub struct BrowserApprovals {
 }
 
 /// URL carried by a card prompt: scheme + host[:port] + path only, never query parameters, fragments, or userinfo.
-pub(super) fn card_display_url(raw: &str) -> String {
+fn card_display_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -485,25 +481,21 @@ pub(super) fn card_display_url(raw: &str) -> String {
     redact_url(trimmed.split(['?', '#']).next().unwrap_or(""))
 }
 
-pub(super) fn is_certain_payment(prompt: &BrowserApprovalPrompt) -> bool {
-    prompt.payment
-}
-
 /// Structural DOM risk on a form submission (`Credential`, `Delete`, `Uncertain`):
 /// opts the step out of the plain-submit default-run so it falls through to standing/session grants and asks.
-pub(super) fn has_submit_risk(prompt: &BrowserApprovalPrompt) -> bool {
+fn has_submit_risk(prompt: &BrowserApprovalPrompt) -> bool {
     prompt.kinds.contains(&BrowserApprovalRememberKind::Submit) && prompt.submit_risk != SubmitRisk::Clear
 }
 
 /// Store actions for every kind of the prompt; `None` on a certain payment, when empty, or when any kind is `Confirm`.
 pub(super) fn rememberable_action_kinds(prompt: &BrowserApprovalPrompt) -> Option<Vec<ActionKind>> {
-    if is_certain_payment(prompt) || prompt.kinds.is_empty() {
+    if prompt.payment || prompt.kinds.is_empty() {
         return None;
     }
     prompt.kinds.iter().map(|kind| action_kind_of(*kind)).collect()
 }
 
-/// Rule 6: site grant key = bot + the page's registrable site, applicable ONLY when the receiver (form action,
+/// Site grant key = bot + the page's registrable site, applicable ONLY when the receiver (form action,
 /// default submitter's `formaction`, upload receiver, frame) is confirmed and on the same registrable site as the page.
 /// Uploads use their own `browser_upload_site:<origin>` key separate from submit/post (`browser_site:<origin>`); mixed
 /// submit+upload requests cannot be remembered.
@@ -533,7 +525,7 @@ pub(super) fn site_grant_key(prompt: &BrowserApprovalPrompt) -> Option<GrantKey>
     Some(page_site)
 }
 
-/// Shared block check used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`] (Rule 9):
+/// Shared block check used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`]:
 /// checks each kind against its own grant key and fails closed on store error.
 pub(super) async fn is_kinds_blocked(store: &dyn GrantStore, agent: &str, kinds: &[ActionKind]) -> bool {
     for &kind in kinds {
@@ -545,7 +537,7 @@ pub(super) async fn is_kinds_blocked(store: &dyn GrantStore, agent: &str, kinds:
     false
 }
 
-/// Shared audit helper used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`] (Rule 9).
+/// Shared audit helper used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`].
 pub(super) async fn audit_browser_kinds(store: &dyn GrantStore, agent: &str, kinds: &[ActionKind], decision: &str) {
     for kind in kinds {
         let entry = AuditEntry {
@@ -561,14 +553,14 @@ pub(super) async fn audit_browser_kinds(store: &dyn GrantStore, agent: &str, kin
     }
 }
 
-/// Shared unattended-run decision used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`] (Rule 9):
+/// Shared unattended-run decision used by both [`BrowserApprovals`] and [`super::browser_bridge_run::BridgeApprovals`]:
 /// - Certain payment is always refused unattended.
 /// - Operator `Confirm` steps return `None` (must ask interactively).
 /// - Missing owner refuses (`NO_RUN_OWNER`).
 /// - Owner bot's block on any kind of the step refuses (`BLOCKED_BY_PERMISSION`).
 /// - Otherwise runs unasked (`run-allowed`).
 pub(super) async fn decide_unattended(store: &dyn GrantStore, prompt: &BrowserApprovalPrompt, owner: &str) -> Option<Result<ApprovalAnswer, ToolError>> {
-    if is_certain_payment(prompt) {
+    if prompt.payment {
         return Some(Err(ToolError::new(ToolErrorCode::DeniedByPolicy { rule: "payment_in_run".to_owned() }, PAYMENT_IN_RUN)));
     }
     if prompt.kinds.contains(&BrowserApprovalRememberKind::Confirm) {
@@ -615,7 +607,7 @@ impl ApprovalPort for BrowserApprovals {
         let core_run = !prompt.unattended && facts.run.is_some_and(RunKind::is_granted);
         let owner = if core_run { facts.agent_id.trim().to_owned() } else { String::new() };
         let confirm = prompt.kinds.contains(&BrowserApprovalRememberKind::Confirm);
-        let certain_payment = is_certain_payment(&prompt);
+        let certain_payment = prompt.payment;
         if core_run && let Some(outcome) = decide_unattended(&*self.store, &prompt, &owner).await {
             return outcome;
         }
@@ -1078,7 +1070,7 @@ mod tests {
         assert!(!shown && allowed(&second));
         assert_eq!(rig.decisions(), ["approve", "granted", "remembered"]);
 
-        // Regression test (rule 3): pre-existing per-kind rows saved earlier work again without migration,
+        // Pre-existing per-kind rows saved earlier work again without migration,
         // AND site-key rows already saved on the dev build keep working for their site.
         let site_key = GrantKey::for_browser_url("https://legacy-site.example").unwrap();
         let upload_site_key = GrantKey::for_browser_upload_url("https://upload-site.example").unwrap();
@@ -2026,7 +2018,7 @@ impl BrowserApprovals {
         // allowance, block, or developer option covers it.
         // A step with a kind that always asks (`confirm`) reads no allowance either (only "Allow all actions" reads its blocks).
         let rememberable = !kinds.is_empty() && kinds.len() == prompt.kinds.len();
-        if is_certain_payment(prompt) || (!rememberable && !settings.allow_all_actions) {
+        if prompt.payment || (!rememberable && !settings.allow_all_actions) {
             return Verdict::Ask { remember: vec![ApprovalRemember::Once] };
         }
         let agent = facts.agent_id.as_str();
@@ -2130,7 +2122,7 @@ impl BrowserApprovals {
             receiver_origin: upload.then_some(safe_receiver_origin),
             files: upload.then_some(files),
             remember,
-            payment: is_certain_payment(prompt).then_some(true),
+            payment: prompt.payment.then_some(true),
         }
     }
 
@@ -2157,7 +2149,7 @@ impl BrowserApprovals {
                 None => return Err(unavailable("approvals", NO_APPROVAL_SURFACE)),
             },
         };
-        let grantable = remember.len() > 1 && !is_certain_payment(prompt) && !prompt.receiver_unconfirmed;
+        let grantable = remember.len() > 1 && !prompt.payment && !prompt.receiver_unconfirmed;
         // "For this session" answers as such only where it was offered (the session has a life mark); else it is a single allow.
         let session_offered = grantable && remember.contains(&ApprovalRemember::Session);
         let (requester, media) =
@@ -2174,27 +2166,7 @@ impl BrowserApprovals {
         let id = uuid::Uuid::new_v4().to_string();
         let offer = grantable.then(|| BrowserApprovalRemember { kinds: prompt.kinds.clone(), session: facts.life.is_some().then_some(true) });
         let card = self.card(&id, agent, prompt, &requester, offer, media).await;
-        let mut request_value = serde_json::to_value(card).unwrap_or(Value::Null);
-        if let Value::Object(ref mut map) = request_value {
-            if !prompt.details.is_empty() {
-                map.insert("details".to_owned(), Value::String(prompt.details.clone()));
-            }
-            if !prompt.steps.is_empty()
-                && let Ok(steps_val) = serde_json::to_value(&prompt.steps)
-            {
-                map.insert("steps".to_owned(), steps_val);
-            }
-            let safe_receiver = origin_of_url(&prompt.receiver_origin);
-            if !safe_receiver.is_empty() && !map.contains_key("receiverOrigin") {
-                map.insert("receiverOrigin".to_owned(), Value::String(safe_receiver.clone()));
-            }
-            if !safe_receiver.is_empty() && !map.contains_key("origin") {
-                let page_origin = origin_of_url(&prompt.url);
-                if !page_origin.is_empty() {
-                    map.insert("origin".to_owned(), Value::String(page_origin));
-                }
-            }
-        }
+        let request_value = card_request(card, prompt);
         let ask = ApprovalAsk {
             kind: ApprovalKind::Browser,
             call_id,
@@ -2209,21 +2181,7 @@ impl BrowserApprovals {
         let hold = self.context.hold_card(&id, thread);
         let resolution = gate.request(ask).await;
         drop(hold);
-        let (answer, device) = match resolution {
-            ApprovalResolution::Decided { decision, device, .. } if decision.approved => {
-                let scope = match decision.remember {
-                    Some(ApprovalRemember::Session) if session_offered => Remember::Session,
-                    Some(ApprovalRemember::Agent | ApprovalRemember::Always) if grantable => Remember::Always,
-                    _ => Remember::Once,
-                };
-                (ApprovalAnswer::Allow { remember: scope }, device)
-            }
-            ApprovalResolution::Decided { decision, device, .. } => (ApprovalAnswer::Deny { reason: note_of(decision.reason.as_deref()) }, device),
-            ApprovalResolution::TimedOut { .. } | ApprovalResolution::Withdrawn { .. } => (ApprovalAnswer::Deny { reason: String::new() }, String::new()),
-            ApprovalResolution::Unavailable { .. } => (ApprovalAnswer::Deny { reason: NO_APPROVAL_SURFACE.to_owned() }, String::new()),
-            // The run was stopped while the card waited: nobody answered.
-            ApprovalResolution::Interrupted { .. } | ApprovalResolution::Cancelled { .. } => return Err(cancelled()),
-        };
+        let Some((answer, device)) = answer_of(resolution, grantable, session_offered) else { return Err(cancelled()) };
         if grantable {
             self.settle(thread, agent, (facts, grants), kinds, &answer, &device).await;
         }
@@ -2275,4 +2233,49 @@ impl BrowserApprovals {
             }
         }
     }
+}
+
+/// The card's request as the gate carries it: the card, its step details and summary, and the page and receiver origins of a
+/// step whose receiver is known.
+fn card_request(card: CardPrompt, prompt: &BrowserApprovalPrompt) -> Value {
+    let mut request = serde_json::to_value(card).unwrap_or(Value::Null);
+    let Value::Object(map) = &mut request else { return request };
+    if !prompt.details.is_empty() {
+        map.insert("details".to_owned(), Value::String(prompt.details.clone()));
+    }
+    if !prompt.steps.is_empty()
+        && let Ok(steps_val) = serde_json::to_value(&prompt.steps)
+    {
+        map.insert("steps".to_owned(), steps_val);
+    }
+    let safe_receiver = origin_of_url(&prompt.receiver_origin);
+    if !safe_receiver.is_empty() && !map.contains_key("receiverOrigin") {
+        map.insert("receiverOrigin".to_owned(), Value::String(safe_receiver.clone()));
+    }
+    if !safe_receiver.is_empty() && !map.contains_key("origin") {
+        let page_origin = origin_of_url(&prompt.url);
+        if !page_origin.is_empty() {
+            map.insert("origin".to_owned(), Value::String(page_origin));
+        }
+    }
+    request
+}
+
+/// The answer a card's resolution gives the step and the device that gave it; `None` when the run was stopped while the card
+/// waited: nobody answered.
+fn answer_of(resolution: ApprovalResolution, grantable: bool, session_offered: bool) -> Option<(ApprovalAnswer, String)> {
+    Some(match resolution {
+        ApprovalResolution::Decided { decision, device, .. } if decision.approved => {
+            let scope = match decision.remember {
+                Some(ApprovalRemember::Session) if session_offered => Remember::Session,
+                Some(ApprovalRemember::Agent | ApprovalRemember::Always) if grantable => Remember::Always,
+                _ => Remember::Once,
+            };
+            (ApprovalAnswer::Allow { remember: scope }, device)
+        }
+        ApprovalResolution::Decided { decision, device, .. } => (ApprovalAnswer::Deny { reason: note_of(decision.reason.as_deref()) }, device),
+        ApprovalResolution::TimedOut { .. } | ApprovalResolution::Withdrawn { .. } => (ApprovalAnswer::Deny { reason: String::new() }, String::new()),
+        ApprovalResolution::Unavailable { .. } => (ApprovalAnswer::Deny { reason: NO_APPROVAL_SURFACE.to_owned() }, String::new()),
+        ApprovalResolution::Interrupted { .. } | ApprovalResolution::Cancelled { .. } => return None,
+    })
 }

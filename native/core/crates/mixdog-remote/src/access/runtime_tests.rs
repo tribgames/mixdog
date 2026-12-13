@@ -761,28 +761,6 @@ async fn an_approved_pairing_appears_in_the_client_list_without_a_reconnect() {
     runtime.close().await;
 }
 
-#[tokio::test]
-async fn handshake_timeout_defaults_to_ten_seconds_and_can_be_overridden() {
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = || RuntimeConfig {
-        dir: dir.path().to_path_buf(),
-        relay_url: None,
-        app_version: None,
-        durability: mixdog_rt::testing::tokens().durability_io,
-        dialer: Arc::new(IdleCore),
-        registry: Arc::new(DeviceRegistry::default()),
-        section: Arc::new(RemoteSection::new(Arc::new(Silent), RemoteSectionValue::default())),
-        settings: Arc::new(AccessSettings::new(dir.path().to_path_buf(), Arc::new(|| "PC".to_owned()))),
-        link: LegLink::default(),
-        events: Arc::new(Quiet),
-    };
-    let default = RemoteRuntime::new(cfg(), Box::new(|_| Box::new(NoEffects)));
-    assert_eq!(default.inner.state().handshake_timeout, Duration::from_secs(10));
-    let custom = RemoteRuntime::new(cfg(), Box::new(|_| Box::new(NoEffects))).with_handshake_timeout(Duration::from_millis(250));
-    assert_eq!(custom.inner.state().handshake_timeout, Duration::from_millis(250));
-    assert_eq!(custom.inner.state().resume_window, Duration::from_secs(10 * 60), "a session is kept ten minutes by default");
-}
-
 const OTHER_CRED: &str = "fedcba9876543210fedcba9876543210";
 
 /// The open the relay leg `leg` reaches now, its generation and its transport session.

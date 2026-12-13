@@ -223,7 +223,7 @@ pub trait HostChannel: Send + Sync {
         on_event: &mut (dyn FnMut(Value) + Send),
     ) -> Result<Value, HostError> {
         let _ = (capability, method, params, on_event);
-        Err(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "noClaimant".into() }.into())
+        Err(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: NO_CLAIMANT.into() }.into())
     }
 
     /// [`HostChannel::request_streamed`] whose caller also speaks to the claimant while it works: each value `back` yields
@@ -239,7 +239,7 @@ pub trait HostChannel: Send + Sync {
         back: tokio::sync::mpsc::UnboundedReceiver<Value>,
     ) -> Result<Value, HostError> {
         let _ = (capability, method, params, on_event, back_method, back);
-        Err(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "noClaimant".into() }.into())
+        Err(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: NO_CLAIMANT.into() }.into())
     }
 
     /// One streamed event of request `request` arrived from `from`. `false` when that connection

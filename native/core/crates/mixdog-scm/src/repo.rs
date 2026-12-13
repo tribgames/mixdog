@@ -105,13 +105,7 @@ pub fn index_checksum(identity: &RepoIdentity) -> Result<Option<String>, ScmFail
     Ok(Some(hex(&tail)))
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
+pub use mixdog_js::hex_encode as hex;
 
 /// `(HEAD oid, index checksum, worktree token)`. The token is the generation of the repo's
 /// change evidence, so it moves exactly when the watcher saw the work tree change.

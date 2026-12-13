@@ -421,18 +421,6 @@ impl AttachmentFiles for StoreFiles {
         let bytes = canonical_base64(base64)?;
         let size_bytes = bytes.len() as u64;
         let blobs = self.blobs.clone();
-        if mime_type.starts_with("image/") {
-            // An image is judged by its bytes once, here: the vault keeps the original with its verdict and the rendition a
-            // destination may need; a refused one is not stored as a reference (it stays inline, where egress refuses it by name).
-            let (vault, name) = (mixdog_image_vault::ImageVault::new(blobs, &self.data_dir), filename.to_owned());
-            let manifest = on_lane(self.durability, &CancellationToken::new(), move |lane| {
-                vault.import(lane, &bytes, &name, &mixdog_image_egress::admission::Cancel::default())
-            })
-            .await
-            .ok()?
-            .ok()?;
-            return matches!(manifest.outcome, mixdog_image_egress::Outcome::Accepted { .. }).then(|| StoredFile { reference: manifest.original, size_bytes });
-        }
         let digest = on_lane(self.durability, &CancellationToken::new(), move |lane| blobs.put_with(lane, &bytes, mixdog_store::fsio::Access::Inherit))
             .await
             .ok()?

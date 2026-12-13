@@ -45,6 +45,13 @@ pub struct ReconcileReport {
     pub busy_presets: Vec<String>,
 }
 
+impl ReconcileReport {
+    fn busy(&mut self, preset: String) {
+        self.busy_presets.push(preset.clone());
+        self.skipped_presets.push(preset);
+    }
+}
+
 /// Returns `true` only for a strict canonical 36-byte hyphenated UUID (`8-4-4-4-12` ASCII hex).
 pub fn is_strict_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -186,6 +193,59 @@ struct CandidateEntry {
     path: AbsPath,
 }
 
+/// The entries in `storage`'s folders named for a session id: `(files, dirs)`.
+async fn session_entries(
+    files: &dyn TextFiles,
+    resolved_home: &AbsPath,
+    sign_in: &[PathBuf],
+    storage: &SessionStorage,
+) -> (Vec<CandidateEntry>, Vec<CandidateEntry>) {
+    let mut candidate_files = Vec::new();
+    for file_folder in &storage.files {
+        let Some(resolved_folder) = resolved_storage_folder(files, resolved_home, sign_in, &file_folder.folder).await else {
+            continue;
+        };
+        let Ok(entries) = files.files(resolved_folder.clone()).await else {
+            continue;
+        };
+        for name in entries {
+            if !is_single_normal_component(&name) {
+                continue;
+            }
+            let Some(stem) = file_folder.suffixes.iter().find_map(|suffix| name.strip_suffix(suffix.as_str())) else {
+                continue;
+            };
+            if !is_strict_uuid(stem) {
+                continue;
+            }
+            let Some(path) = AbsPath::new(resolved_folder.as_path().join(&name)) else {
+                continue;
+            };
+            candidate_files.push(CandidateEntry { id_lower: stem.to_ascii_lowercase(), folder: resolved_folder.clone(), path });
+        }
+    }
+
+    let mut candidate_dirs = Vec::new();
+    for dir_rel in &storage.dirs {
+        let Some(resolved_folder) = resolved_storage_folder(files, resolved_home, sign_in, dir_rel).await else {
+            continue;
+        };
+        let Ok(entries) = files.folders(resolved_folder.clone()).await else {
+            continue;
+        };
+        for name in entries {
+            if !is_single_normal_component(&name) || !is_strict_uuid(&name) {
+                continue;
+            }
+            let Some(path) = AbsPath::new(resolved_folder.as_path().join(&name)) else {
+                continue;
+            };
+            candidate_dirs.push(CandidateEntry { id_lower: name.to_ascii_lowercase(), folder: resolved_folder.clone(), path });
+        }
+    }
+    (candidate_files, candidate_dirs)
+}
+
 struct PendingPreset {
     preset_id: String,
     resolved_home: AbsPath,
@@ -311,8 +371,7 @@ impl Agents {
             let file_lock = match files.try_lock_exclusive(lock_path).await {
                 Ok(Some(lock)) => lock,
                 Ok(None) => {
-                    report.busy_presets.push(preset.id.clone());
-                    report.skipped_presets.push(preset.id.clone());
+                    report.busy(preset.id.clone());
                     continue;
                 }
                 Err(err) => {
@@ -324,55 +383,11 @@ impl Agents {
 
             let seq_before = self.session_open_seq.load(Ordering::SeqCst);
             let Some(live_before) = self.live_session_ids_for(&preset.id) else {
-                report.busy_presets.push(preset.id.clone());
-                report.skipped_presets.push(preset.id.clone());
+                report.busy(preset.id.clone());
                 continue;
             };
 
-            let mut candidate_files = Vec::new();
-            for file_folder in &storage.files {
-                let Some(resolved_folder) = resolved_storage_folder(files, &resolved_home, &sign_in, &file_folder.folder).await else {
-                    continue;
-                };
-                let Ok(entries) = files.files(resolved_folder.clone()).await else {
-                    continue;
-                };
-                for name in entries {
-                    if !is_single_normal_component(&name) {
-                        continue;
-                    }
-                    let Some(stem) = file_folder.suffixes.iter().find_map(|suffix| name.strip_suffix(suffix.as_str())) else {
-                        continue;
-                    };
-                    if !is_strict_uuid(stem) {
-                        continue;
-                    }
-                    let Some(path) = AbsPath::new(resolved_folder.as_path().join(&name)) else {
-                        continue;
-                    };
-                    candidate_files.push(CandidateEntry { id_lower: stem.to_ascii_lowercase(), folder: resolved_folder.clone(), path });
-                }
-            }
-
-            let mut candidate_dirs = Vec::new();
-            for dir_rel in &storage.dirs {
-                let Some(resolved_folder) = resolved_storage_folder(files, &resolved_home, &sign_in, dir_rel).await else {
-                    continue;
-                };
-                let Ok(entries) = files.folders(resolved_folder.clone()).await else {
-                    continue;
-                };
-                for name in entries {
-                    if !is_single_normal_component(&name) || !is_strict_uuid(&name) {
-                        continue;
-                    }
-                    let Some(path) = AbsPath::new(resolved_folder.as_path().join(&name)) else {
-                        continue;
-                    };
-                    candidate_dirs.push(CandidateEntry { id_lower: name.to_ascii_lowercase(), folder: resolved_folder.clone(), path });
-                }
-            }
-
+            let (candidate_files, candidate_dirs) = session_entries(files, &resolved_home, &sign_in, storage).await;
             if candidate_files.is_empty() && candidate_dirs.is_empty() {
                 continue;
             }
@@ -397,13 +412,11 @@ impl Agents {
 
         for entry in pending {
             let Some(live_after) = self.live_session_ids_for(&entry.preset_id) else {
-                report.busy_presets.push(entry.preset_id.clone());
-                report.skipped_presets.push(entry.preset_id);
+                report.busy(entry.preset_id);
                 continue;
             };
             if self.session_open_seq.load(Ordering::SeqCst) != entry.seq_before {
-                report.busy_presets.push(entry.preset_id.clone());
-                report.skipped_presets.push(entry.preset_id);
+                report.busy(entry.preset_id);
                 continue;
             }
 

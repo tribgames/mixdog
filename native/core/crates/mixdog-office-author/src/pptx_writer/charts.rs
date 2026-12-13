@@ -300,7 +300,7 @@ fn set_text(value: &Option<String>) -> Option<&str> {
 
 /// A number option that is truthy (not 0, not NaN).
 fn truthy(value: Option<f64>) -> Option<f64> {
-    value.filter(|value| *value != 0.0 && !value.is_nan())
+    value.filter(|value| mixdog_js::truthy_number(*value))
 }
 
 /// `value || value === 0`: a number option that is not NaN.

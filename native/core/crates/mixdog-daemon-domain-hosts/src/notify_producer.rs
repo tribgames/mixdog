@@ -308,8 +308,6 @@ impl Drop for SessionNotifier {
     }
 }
 
-// ---- rows
-
 /// What the producer keeps of a roster row.
 struct Row {
     id: String,
@@ -381,8 +379,6 @@ impl Row {
     }
 }
 
-// ---- which turns just finished
-
 /// What a toast of a finished turn needs of its session.
 struct Completion {
     session_id: String,
@@ -396,8 +392,6 @@ impl Completion {
         Self { session_id: row.id.clone(), title: row.title.clone(), agent_home: row.agent_home.clone(), fields: row.fields.clone() }
     }
 }
-
-// ---- delivery
 
 /// One occurrence of an event. Reusing a goal key or approval ID never revives an old delivery.
 #[derive(Clone)]
@@ -686,8 +680,6 @@ impl Ctx {
     }
 }
 
-// ---- the producer
-
 struct Notifier {
     ctx: Arc<Ctx>,
     /// The turns that ended and whose answers are read.
@@ -763,22 +755,7 @@ impl Notifier {
                     self.on_goal(&session_id, key.as_deref());
                 }
             }
-            Msg::HostAttached => {
-                let ready: Vec<_> = {
-                    let mut pending = self.ctx.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    self.ctx
-                        .env
-                        .engine
-                        .host_attached()
-                        .into_iter()
-                        .filter_map(|toast| pending.remove(&toast.thread_id).map(|delivery| (toast, delivery)))
-                        .collect()
-                };
-                // Do not hold the queue lock while taking a delivery lock: tell takes them in the reverse order.
-                for (toast, delivery) in ready {
-                    delivery.while_current(|| self.ctx.show(&toast));
-                }
-            }
+            Msg::HostAttached => self.on_host_attached(),
             Msg::Watch(wake) => {
                 if let Some(settled) = self.watch.on_wake(wake) {
                     self.settled(settled);
@@ -809,7 +786,16 @@ impl Notifier {
         }
     }
 
-    // -- the roster and final answers
+    fn on_host_attached(&self) {
+        let ready: Vec<_> = {
+            let mut pending = self.ctx.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.ctx.env.engine.host_attached().into_iter().filter_map(|toast| pending.remove(&toast.thread_id).map(|delivery| (toast, delivery))).collect()
+        };
+        // Do not hold the queue lock while taking a delivery lock: tell takes them in the reverse order.
+        for (toast, delivery) in ready {
+            delivery.while_current(|| self.ctx.show(&toast));
+        }
+    }
 
     fn on_row(&mut self, summary: &ThreadSummary) {
         let row = Row::of(summary);
@@ -946,14 +932,8 @@ impl Notifier {
             let delivery = tell.delivery.clone();
             delivery
                 .run(async {
-                    let name = if tell.announce {
-                        Some(match ctx.bot_name(tell.agent_home.as_deref()).await {
-                            Some(name) => name,
-                            None => ctx.toast_title(&fallback),
-                        })
-                    } else {
-                        None
-                    };
+                    let name =
+                        if tell.announce { Some(ctx.bot_name(tell.agent_home.as_deref()).await.unwrap_or_else(|| ctx.toast_title(&fallback))) } else { None };
                     let _ = ctx.wake.send(Msg::WaitNamed { tell: Box::new(tell), name });
                 })
                 .await;

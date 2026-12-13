@@ -13,8 +13,6 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -171,9 +169,7 @@ fn permanent_refusal(status: Option<u16>, body: &[u8]) -> bool {
     status.is_some_and(|s| !(200..300).contains(&s) && (s == 401 || CODES.is_match(&String::from_utf8_lossy(body))))
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 /// The claims object of a JWT (any base64 alphabet, padded or not), if it has one.
 pub(super) fn claims_of(token: &str) -> Option<Value> {

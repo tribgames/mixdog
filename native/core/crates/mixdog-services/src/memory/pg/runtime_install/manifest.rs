@@ -117,15 +117,7 @@ impl Manifest {
     }
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `isUsableAsset`, fail closed: not marked unsupported, a non-empty url, a lowercase 64-hex
 /// sha256 and a positive integer size.

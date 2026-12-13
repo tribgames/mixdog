@@ -11,6 +11,8 @@ use mixdog_js::utf16_len;
 use mixdog_js::value_to_string;
 use serde_json::Value;
 
+use crate::plugin_admin::clean;
+use crate::plugin_admin::truthy;
 use crate::skills::Skill;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,20 +131,6 @@ pub enum ScopeError {
 pub struct ScopeChange {
     pub kind: ScopeKind,
     pub config: Value,
-}
-
-fn clean(value: &Value) -> String {
-    if value.is_null() { String::new() } else { js_trim(&value_to_string(value)).to_owned() }
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
 }
 
 /// `setExtensionScope` up to persisting: validates `kind` and `name`, resolves a plugin's

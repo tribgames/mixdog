@@ -45,23 +45,26 @@ fn fit(mut ctx: CallCtx) -> HandlerResult {
     not_cancelled(&ctx)?;
     match mixdog_imaging::tool_image::fit_tool_image(&bytes, &ext, max_raw_bytes) {
         Ok(image) => {
-            let dimensions = image.dimensions;
-            let mut answer = json!({
+            let answer = json!({
                 "mimeType": image.mime,
                 "recompressed": image.recompressed,
-                "dimensions": {
-                    "originalWidth": dimensions.original_width,
-                    "originalHeight": dimensions.original_height,
-                    "displayWidth": dimensions.display_width,
-                    "displayHeight": dimensions.display_height,
-                },
+                "dimensions": dimensions_value(&image.dimensions),
+                "data": STANDARD.encode(&image.data),
             });
-            answer["data"] = Value::String(STANDARD.encode(&image.data));
             Ok(Outcome::value(json!({ "ok": answer })))
         }
         Err(mixdog_imaging::tool_image::ToolImageRefusal::Unreadable) => Ok(Outcome::value(json!({"error": "invalid"}))),
         Err(mixdog_imaging::tool_image::ToolImageRefusal::TooLarge) => Ok(Outcome::value(json!({"error": "too_large"}))),
     }
+}
+
+fn dimensions_value(dimensions: &mixdog_imaging::Dimensions) -> Value {
+    json!({
+        "originalWidth": dimensions.original_width,
+        "originalHeight": dimensions.original_height,
+        "displayWidth": dimensions.display_width,
+        "displayHeight": dimensions.display_height,
+    })
 }
 
 /// JavaScript's `String(value ?? '')`: a missing or null parameter is the empty string, any other value is coerced.
@@ -173,20 +176,12 @@ fn resize(mut ctx: CallCtx) -> HandlerResult {
     match mixdog_imaging::resize_image_buffer(&bytes, &ext, ResizeOptions { profile, ..ResizeOptions::default() }) {
         Ok(None) => Ok(Outcome::value(json!({"ok": null}))),
         Ok(Some(resized)) => {
-            let dimensions = resized.dimensions;
-            let mut answer = json!({
+            let answer = json!({
                 "mimeType": resized.mime,
-                "dimensions": {
-                    "originalWidth": dimensions.original_width,
-                    "originalHeight": dimensions.original_height,
-                    "displayWidth": dimensions.display_width,
-                    "displayHeight": dimensions.display_height,
-                },
+                "dimensions": dimensions_value(&resized.dimensions),
+                "data": STANDARD.encode(&resized.data),
             });
-            answer["data"] = Value::String(STANDARD.encode(&resized.data));
-            let mut result = serde_json::Map::new();
-            result.insert("ok".to_owned(), answer);
-            Ok(Outcome::value(Value::Object(result)))
+            Ok(Outcome::value(json!({ "ok": answer })))
         }
         Err(error) => Ok(Outcome::value(json!({"error": "invalid", "message": error.message()}))),
     }

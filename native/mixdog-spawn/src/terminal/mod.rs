@@ -170,14 +170,20 @@ pub struct LeaseClockSetting {
     pub dir: PathBuf,
     /// Without a secret no client moves the clock.
     pub secret: Option<String>,
+    /// How long a command may take to arrive once its first byte has.
+    pub line_deadline: std::time::Duration,
 }
 
 #[cfg(feature = "lease-clock")]
 impl LeaseClockSetting {
+    pub fn new(dir: PathBuf, secret: Option<String>) -> Self {
+        Self { dir, secret, line_deadline: clock_control::LINE_DEADLINE }
+    }
+
     pub fn from_env() -> Option<Self> {
         let dir = std::env::var_os("MIXDOG_TERMINAL_LEASE_CLOCK")?;
         let secret = std::env::var(clock_control::SECRET_VAR).ok().filter(|s| !s.is_empty());
-        Some(Self { dir: PathBuf::from(dir), secret })
+        Some(Self::new(PathBuf::from(dir), secret))
     }
 }
 
@@ -386,18 +392,9 @@ struct SpawnGuard {
 }
 
 impl SpawnGuard {
-    fn finish(self, tab: Option<Arc<Tab>>) {
-        let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
-        match tab {
-            Some(tab) => {
-                tabs.insert(self.id.clone(), Slot::Live(tab));
-            }
-            None => {
-                if matches!(tabs.get(&self.id), Some(Slot::Spawning(_))) {
-                    tabs.remove(&self.id);
-                }
-            }
-        }
+    /// Lists the spawned tab; a guard dropped without it frees the slot ([`Drop`]).
+    fn finish(self, tab: Arc<Tab>) {
+        self.tabs.lock().unwrap_or_else(|e| e.into_inner()).insert(self.id.clone(), Slot::Live(tab));
     }
 }
 
@@ -473,7 +470,11 @@ impl TerminalTabs {
             events: Arc::clone(&config.events),
             epoch: AtomicU64::new(0),
             #[cfg(feature = "lease-clock")]
-            manual: config.lease_clock.as_ref().map(|setting| ManualLeaseClock { now: Mutex::new(std::time::Duration::ZERO), secret: setting.secret.clone() }),
+            manual: config.lease_clock.as_ref().map(|setting| ManualLeaseClock {
+                now: Mutex::new(std::time::Duration::ZERO),
+                secret: setting.secret.clone(),
+                line_deadline: setting.line_deadline,
+            }),
             #[cfg(feature = "core-test")]
             gate_waiting: config.gate_waiting.clone(),
         });
@@ -648,18 +649,10 @@ impl TerminalTabs {
                     let _ = rx.changed().await;
                 }
                 Claim::Spawn { guard, prior } => {
-                    let spawned = self.spawn_tab(&tab_id, prior, &request).await;
-                    return match spawned {
-                        Ok(tab) => {
-                            let attached = self.attached(&tab, true);
-                            guard.finish(Some(tab));
-                            Ok(attached)
-                        }
-                        Err(error) => {
-                            guard.finish(None);
-                            Err(error)
-                        }
-                    };
+                    let tab = self.spawn_tab(&tab_id, prior, &request).await?;
+                    let attached = self.attached(&tab, true);
+                    guard.finish(tab);
+                    return Ok(attached);
                 }
             }
         }
@@ -745,7 +738,8 @@ impl TerminalTabs {
         let mut set = plan.env.clone();
         set.retain(|(k, _)| k != "TERM");
         set.push(("TERM".to_owned(), "xterm-256color".to_owned()));
-        let spawn = SpawnRequest {
+        #[allow(unused_mut)]
+        let mut spawn = SpawnRequest {
             handle: handle.clone(),
             command: CommandSpec::Argv { program: plan.path.clone(), args: plan.args.clone() },
             cwd,
@@ -761,8 +755,6 @@ impl TerminalTabs {
             let tab = Arc::clone(&tab);
             Box::new(move |exit| tab.exited(exit))
         };
-        #[allow(unused_mut)]
-        let mut spawn = spawn;
         #[allow(unused_mut)]
         let mut options = SpawnOptions {
             ring_bytes: Some(self.config.replay_limit),

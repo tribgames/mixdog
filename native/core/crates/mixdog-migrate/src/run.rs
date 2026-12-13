@@ -558,6 +558,13 @@ impl Shared<'_> {
         Ok(std::borrow::Cow::Owned(ManifestItem { sources: (*sources).clone(), ..item.clone() }))
     }
 
+    /// The manifest's item of the session `id`.
+    fn session_item(&self, id: &str) -> Option<&ManifestItem> {
+        let key = format!("session/{id}");
+        let at = self.manifest.items.binary_search_by(|item| item.key.as_str().cmp(&key)).ok()?;
+        Some(&self.manifest.items[at])
+    }
+
     fn fault(&self, point: &str) -> Result<()> {
         match self.fault {
             Some(hook) => hook(point),
@@ -889,10 +896,9 @@ impl Migrator {
     /// The next session asked for first that no converter is on, claimed.
     fn asked<'i>(shared: &'i Shared<'_>, waiting: &Waiting) -> Option<&'i ManifestItem> {
         while let Some(id) = waiting.asked() {
-            let key = format!("session/{id}");
-            match shared.manifest.items.binary_search_by(|item| item.key.as_str().cmp(&key)) {
-                Ok(at) => return Some(&shared.manifest.items[at]),
-                Err(_) => waiting.settled(&id, Settled::Removed),
+            match shared.session_item(&id) {
+                Some(item) => return Some(item),
+                None => waiting.settled(&id, Settled::Removed),
             }
         }
         None
@@ -1002,9 +1008,8 @@ impl Migrator {
                 None => verdict(&BTreeSet::new()),
             };
             for id in &expired {
-                let k = format!("session/{id}");
-                let Ok(at) = shared.manifest.items.binary_search_by(|item| item.key.as_str().cmp(&k)) else { continue };
-                shared.record(&format!("expired:{k}"), JournalRecord::Expired(ExpiredEntry { key: key(&shared.manifest.items[at]), judged_at: now }))?;
+                let Some(item) = shared.session_item(id) else { continue };
+                shared.record(&format!("expired:session/{id}"), JournalRecord::Expired(ExpiredEntry { key: key(item), judged_at: now }))?;
             }
             shared.record("judged", JournalRecord::Phase(PhaseEntry { phase: Phase::Judged, at: Some(now) }))?;
             // The judgement is closed: the candidates that waited for it are served now, ahead of the rows' withdrawal.
@@ -1041,10 +1046,9 @@ impl Migrator {
             for _ in 0..self.options.workers.max(1) {
                 scope.spawn(|| {
                     while let Some(id) = waiting.next_asked(&stop) {
-                        let key = format!("session/{id}");
-                        let served = match shared.manifest.items.binary_search_by(|item| item.key.as_str().cmp(&key)) {
-                            Ok(at) => opened(&shared.manifest.items[at]),
-                            Err(_) => {
+                        let served = match shared.session_item(&id) {
+                            Some(item) => opened(item),
+                            None => {
                                 waiting.settled(&id, Settled::Removed);
                                 Ok(())
                             }

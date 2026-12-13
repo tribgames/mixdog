@@ -16,6 +16,9 @@ const RESET_HEADER: &str = "anthropic-ratelimit-unified-reset";
 /// capacity blip or a routing refusal: the account's quota is not exhausted.
 const QUOTA_HEADERS: [&str; 2] = ["anthropic-ratelimit-unified-representative-claim", "anthropic-ratelimit-unified-overage-status"];
 
+fn has_quota_headers(headers: &[(String, String)]) -> bool {
+    QUOTA_HEADERS.iter().any(|name| header(headers, name).is_some_and(|v| !v.is_empty()))
+}
 /// Anthropic's documented error-type enumeration → kind.
 fn kind_for_code(code: &str) -> Option<ErrorKind> {
     Some(match code {
@@ -105,10 +108,7 @@ pub(crate) fn quota_error_text(response: &ErrorResponse, secrets: &[&str]) -> St
     // error cuts it to 200 characters.
     let body = crate::oauth::scrub::scrub_oauth_secrets(&String::from_utf8_lossy(&response.body), secrets);
     let detail = if body.is_empty() { String::new() } else { format!(": {}", mixdog_js::slice_utf16(&body, 200)) };
-    let quota = ["anthropic-ratelimit-unified-representative-claim", "anthropic-ratelimit-unified-overage-status"]
-        .iter()
-        .any(|name| header(&response.headers, name).is_some_and(|v| !v.is_empty()));
-    let kind = if quota { "quota/rate limit" } else { "request rejected" };
+    let kind = if has_quota_headers(&response.headers) { "quota/rate limit" } else { "request rejected" };
     format!("Anthropic OAuth API {} {kind}{retry}{detail}", response.status.unwrap_or(0))
 }
 /// The unified rate-limit window reset (epoch seconds).
@@ -165,8 +165,7 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
     // A 413 is a byte-size refusal, never a prompt-token one.
     let code = if response.status == Some(413) { Some("request_too_large".to_owned()) } else { wire_type };
     let mut kind = code.as_deref().and_then(kind_for_code).or_else(|| response.status.map(kind_for_status)).unwrap_or(ErrorKind::Transient);
-    let quota_headers = QUOTA_HEADERS.iter().any(|name| header(&response.headers, name).is_some_and(|v| !v.is_empty()));
-    if response.status == Some(429) && quota_headers {
+    if response.status == Some(429) && has_quota_headers(&response.headers) {
         kind = ErrorKind::QuotaExhausted;
     }
     let mut err = ProviderError::new(kind, DeliveryState::Accepted);

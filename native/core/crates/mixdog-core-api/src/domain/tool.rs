@@ -26,7 +26,6 @@ use super::process::ProcessManager;
 use crate::turn_review::TurnReviewApi;
 use mixdog_protocol::ToolCallId;
 
-// A private name for the existing callback type; no wrapper or allocation change.
 type ToolNotifyCallback = dyn Fn(&str, &JsonValue) -> bool + Send + Sync;
 
 /// Tool annotations as published in `tool-schemas.json`.

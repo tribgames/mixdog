@@ -667,7 +667,6 @@ impl AgentHomeDelivery {
         let mut omitted = self.queue.omitted(home).await?;
         let owed = self.queue.wakes(home).await?.owes_wake();
         if items.is_empty() && omitted.is_none() && !owed {
-            // Drained: a later wait is a new one, logged again.
             lock(&self.wait_logged).remove(home);
             return Ok(false);
         }
@@ -701,7 +700,6 @@ impl AgentHomeDelivery {
             return Ok(false);
         }
         if self.busy(home) {
-            // A busy thread is there: whatever waited for it is over.
             lock(&self.wait_logged).remove(home);
             self.show_held_live(home, &items).await;
             self.later(home, self.config.busy_retry);

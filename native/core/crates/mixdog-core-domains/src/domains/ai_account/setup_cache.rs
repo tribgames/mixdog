@@ -69,6 +69,13 @@ pub trait SetupHost: Send + Sync {
 
 type Building = Shared<BoxFuture<'static, Result<Value, String>>>;
 
+fn flag_pending(mut setup: Value, pending: bool) -> Value {
+    if let Value::Object(map) = &mut setup {
+        map.insert("pendingSecrets".into(), json!(pending));
+    }
+    setup
+}
+
 #[derive(Default)]
 struct State {
     setup: Option<Value>,
@@ -214,11 +221,7 @@ impl CachedProviderSetup {
                 this.0.keychain.await_prewarm().await;
                 let _ = this.cached(false, false).await;
             });
-            let mut flagged = quick;
-            if let Value::Object(map) = &mut flagged {
-                map.insert("pendingSecrets".into(), json!(!ready));
-            }
-            return Ok(inner.overlays.with_catalog_errors(inner.builder.refresh_hidden_favorites(flagged)));
+            return Ok(inner.overlays.with_catalog_errors(inner.builder.refresh_hidden_favorites(flag_pending(quick, !ready))));
         }
         inner.keychain.await_prewarm().await;
         let recovered = inner.keychain.retry(unlock_keychain).await;
@@ -229,13 +232,7 @@ impl CachedProviderSetup {
             let held = self.state().setup.clone();
             let setup = match held {
                 Some(setup) => setup,
-                None => {
-                    let mut quick = inner.builder.build(SetupOptions { check_secrets: false, detect_local: false }).await?;
-                    if let Value::Object(map) = &mut quick {
-                        map.insert("pendingSecrets".into(), json!(true));
-                    }
-                    quick
-                }
+                None => flag_pending(inner.builder.build(SetupOptions { check_secrets: false, detect_local: false }).await?, true),
             };
             let setup = inner.builder.refresh_hidden_favorites(setup);
             return Ok(inner.overlays.with_catalog_errors(inner.overlays.with_live_keychain(setup)));
@@ -263,12 +260,7 @@ impl ProviderSetup for CachedProviderSetup {
         let overlays = &self.0.overlays;
         match (setup, quick) {
             (Some(setup), _) => Some(overlays.with_catalog_errors(overlays.with_live_keychain(setup))),
-            (None, Some(mut quick)) => {
-                if let Value::Object(map) = &mut quick {
-                    map.insert("pendingSecrets".into(), json!(true));
-                }
-                Some(overlays.with_catalog_errors(quick))
-            }
+            (None, Some(quick)) => Some(overlays.with_catalog_errors(flag_pending(quick, true))),
             // The model-proxy client mode's answer is served as the proxy gave it.
             (None, None) => proxied,
         }

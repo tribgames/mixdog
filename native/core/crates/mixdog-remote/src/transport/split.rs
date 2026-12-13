@@ -395,7 +395,8 @@ impl MessageAssembler {
         }
         let last = partial.next == count - 1;
         // A last piece longer than the others would outgrow the reservation its count made.
-        if if last { bytes.is_empty() || bytes.len() > unit } else { bytes.len() != unit } {
+        let fits = if last { !bytes.is_empty() && bytes.len() <= unit } else { bytes.len() == unit };
+        if !fits {
             return Err(TransportError::invalid("fragment length"));
         }
         partial.bytes += bytes.len();

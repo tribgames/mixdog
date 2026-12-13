@@ -22,6 +22,7 @@ use mixdog_core_api::CoreError;
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::SessionDirectory;
+use mixdog_core_session::session::delete::is_historical_automatic_closure;
 use mixdog_store::blob_gc::BlobReapReport;
 use mixdog_store::blob_gc::BlobReapSkip;
 use mixdog_store::blob_gc::collect_blobs;
@@ -50,8 +51,6 @@ pub trait GuardedSessions: Send + Sync {
     /// closed row about to be deleted, so the header is read for those alone.
     async fn automatic_closure(&self, id: &str) -> Result<bool, String>;
 }
-
-pub use mixdog_core_session::session::delete::is_historical_automatic_closure;
 
 #[async_trait]
 impl GuardedSessions for SessionDirectory {
@@ -342,8 +341,8 @@ impl BlobReaper {
         let ownership = self.ownership.clone();
         let job_cancel = cancel.clone();
         let outcome = mixdog_core_base::support::on_lane(self.lane, cancel, move |lane| collect_blobs(lane, &data, ownership.as_ref(), &job_cancel)).await;
-        let result = match outcome {
-            Ok(result) => result,
+        let report = match outcome {
+            Ok(Ok(report)) => report,
             Err(CoreError::Cancelled { .. }) => return None,
             Err(error) => {
                 // Refused (queue full) or lost (lane wedged / shut down / dropped) job: apply the
@@ -352,40 +351,36 @@ impl BlobReaper {
                 tracing::warn!(%error, "idle sweep: blob reap maintenance job did not run");
                 return None;
             }
-        };
-        match result {
-            Ok(report) => {
-                let finished = Instant::now();
-                let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
-                match report.skipped {
-                    None => {
-                        pacer.record_completed(finished, work_before);
-                        if report.deleted_files > 0 {
-                            tracing::info!(
-                                deleted_files = report.deleted_files,
-                                deleted_bytes = report.deleted_bytes,
-                                skipped_hardlinked = report.skipped_hardlinked,
-                                skipped_non_slot = report.skipped_non_slot,
-                                skipped_active = report.skipped_active,
-                                live_digests = report.live_digests,
-                                "idle sweep: reclaimed unreferenced JSON slot blobs"
-                            );
-                        }
-                    }
-                    Some(BlobReapSkip::ConcurrentMutation) => {
-                        pacer.record_backoff(finished);
-                        tracing::debug!("idle sweep: blob reap deferred (concurrent rewrite or repair)");
-                    }
-                    Some(BlobReapSkip::MigrationIncomplete | BlobReapSkip::OwnershipLost | BlobReapSkip::Cancelled) => {}
-                }
-                Some(report)
-            }
-            Err(error) => {
+            Ok(Err(error)) => {
                 self.pacer.lock().unwrap_or_else(|e| e.into_inner()).record_backoff(Instant::now());
                 tracing::warn!(%error, "idle sweep: blob reap scan failed; deleted nothing");
-                None
+                return None;
             }
+        };
+        let finished = Instant::now();
+        let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
+        match report.skipped {
+            None => {
+                pacer.record_completed(finished, work_before);
+                if report.deleted_files > 0 {
+                    tracing::info!(
+                        deleted_files = report.deleted_files,
+                        deleted_bytes = report.deleted_bytes,
+                        skipped_hardlinked = report.skipped_hardlinked,
+                        skipped_non_slot = report.skipped_non_slot,
+                        skipped_active = report.skipped_active,
+                        live_digests = report.live_digests,
+                        "idle sweep: reclaimed unreferenced JSON slot blobs"
+                    );
+                }
+            }
+            Some(BlobReapSkip::ConcurrentMutation) => {
+                pacer.record_backoff(finished);
+                tracing::debug!("idle sweep: blob reap deferred (concurrent rewrite or repair)");
+            }
+            Some(BlobReapSkip::MigrationIncomplete | BlobReapSkip::OwnershipLost | BlobReapSkip::Cancelled) => {}
         }
+        Some(report)
     }
 }
 

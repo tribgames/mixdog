@@ -159,24 +159,10 @@ fn bash_boot(script: &str) -> String {
     format!("[ -n \"$__mixdog_bash\" ] || {{ __mixdog_bash_boot=1; . '{}'; }}", script.replace('\'', "'\\''"))
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-fn lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+/// `key` as the shell will see it: the profile's own value, else the inherited one; an empty value is unset.
+fn env_value(spawn: &SpawnProfile, base_env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    let own = spawn.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    own.filter(|v| !v.is_empty()).or_else(|| base_env(key).filter(|v| !v.is_empty()))
 }
 
 fn with_env(mut env: Vec<(String, String)>, key: &str, value: String) -> Vec<(String, String)> {
@@ -197,11 +183,12 @@ fn plan_powershell(spawn: &SpawnProfile) -> SpawnPlan {
     if !spawn.args.is_empty() {
         return unchanged(spawn);
     }
+    use base64::Engine;
     // An encoded command is not subject to the script execution policy, and the user's profile still loads before it.
     let utf16: Vec<u8> = POWERSHELL_SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
     SpawnPlan {
         path: spawn.path.clone(),
-        args: vec!["-NoExit".into(), "-EncodedCommand".into(), base64(&utf16)],
+        args: vec!["-NoExit".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(utf16)],
         env: spawn.env.clone(),
         integration: Some(Integration::Powershell),
     }
@@ -211,7 +198,7 @@ fn plan_cmd(spawn: &SpawnProfile, base_env: &dyn Fn(&str) -> Option<String>) -> 
     if !spawn.args.is_empty() {
         return unchanged(spawn);
     }
-    let prompt = lookup(&spawn.env, "PROMPT").map(str::to_owned).or_else(|| base_env("PROMPT").filter(|v| !v.is_empty())).unwrap_or_else(|| "$P$G".to_owned());
+    let prompt = env_value(spawn, base_env, "PROMPT").unwrap_or_else(|| "$P$G".to_owned());
     SpawnPlan {
         path: spawn.path.clone(),
         args: spawn.args.clone(),
@@ -234,8 +221,7 @@ fn plan_bash(spawn: &SpawnProfile, root: &Path, base_env: &dyn Fn(&str) -> Optio
     };
     let script = shell_path(&dir.join("bash").join("mixdog.bash"));
     if args.iter().any(|a| a == "--login" || a == "-l") {
-        let inherited =
-            lookup(&spawn.env, "PROMPT_COMMAND").map(str::to_owned).or_else(|| base_env("PROMPT_COMMAND").filter(|v| !v.is_empty())).unwrap_or_default();
+        let inherited = env_value(spawn, base_env, "PROMPT_COMMAND").unwrap_or_default();
         let boot = bash_boot(&script);
         let value = if inherited.is_empty() { boot } else { format!("{boot}; {inherited}") };
         return SpawnPlan {
@@ -255,7 +241,7 @@ fn plan_zsh(spawn: &SpawnProfile, root: &Path, base_env: &dyn Fn(&str) -> Option
     let Some(dir) = write_shell_files(root) else {
         return unchanged(spawn);
     };
-    let user_dir = lookup(&spawn.env, "ZDOTDIR").map(str::to_owned).or_else(|| base_env("ZDOTDIR").filter(|v| !v.is_empty())).unwrap_or_default();
+    let user_dir = env_value(spawn, base_env, "ZDOTDIR").unwrap_or_default();
     let user = if user_dir.is_empty() { base_env("HOME").unwrap_or_default() } else { user_dir.clone() };
     let mut env = with_env(spawn.env.clone(), "ZDOTDIR", dir.join("zsh").to_string_lossy().into_owned());
     env = with_env(env, "MIXDOG_USER_ZDOTDIR", user);

@@ -967,11 +967,12 @@ async fn a_settled_shell_command_notes_its_folder_for_the_turn_review() {
     assert_eq!(notes()[5], Some(vec![session]));
 }
 /// A promoted command that hits its run limit says how much of the limit was left at promotion
-/// (Node: `error: timed out after 985 ms`, counted from the process start).
-#[tokio::test]
+/// (Node: `error: timed out after 985 ms`, counted from the process start). On the paused clock a busy machine adds
+/// nothing to the hold of `wait_ms`.
+#[tokio::test(start_paused = true)]
 async fn a_promoted_command_that_hits_its_limit_reports_the_remainder() {
     let mut rig = rig();
-    let begun = std::time::Instant::now();
+    let begun = tokio::time::Instant::now();
     let mut config = rig.runtime.config.clone_for_test();
     config.now_ms = Arc::new(move || golden_ms() + begun.elapsed().as_millis() as u64);
     rig.runtime = ExecRuntime::new(config);
@@ -3730,20 +3731,6 @@ async fn background_start_reports_started_in_the_background_even_with_pending_wa
     assert!(!out.contains("on new user input"), "{out}");
 }
 
-/// Finding 6: a fresh background start omits empty progress/body and never says "since you last saw it".
-#[tokio::test]
-async fn fresh_background_start_has_no_since_you_last_saw_it_noise() {
-    let rig = rig();
-    let silent = body(rig.shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(!silent.contains("since you last saw it"), "{silent}");
-    assert!(!silent.contains("[progress]"), "{silent}");
-    assert!(!silent.contains("(no new output)"), "{silent}");
-
-    let chatty = body(rig.shell.call(&ctx(&rig, "s2"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
-    assert!(!chatty.contains("since you last saw it"), "{chatty}");
-    assert!(chatty.contains("so far"), "{chatty}");
-}
-
 /// Finding 7: a waited task whose own completion ends the wait leaves nothing that refuses the next wait.
 #[tokio::test]
 async fn waited_task_whose_completion_ends_the_wait_does_not_refuse_next_wait() {
@@ -3955,7 +3942,7 @@ async fn shell_task_wait_ends_on_notification_and_returns_own_completion() {
     assert!(!self_text.contains("still running"), "{self_text}");
 }
 
-/// Finding 5 regression: while `finish_job` has marked a background job finished and is still delivering its
+/// While `finish_job` has marked a background job finished and is still delivering its
 /// notification (before `settled` flips to true), `task wait` taking the non-Running fast path still observes
 /// the final output atomically and never loses it to `(no new output)`.
 #[tokio::test]

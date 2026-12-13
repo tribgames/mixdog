@@ -93,8 +93,13 @@ pub trait ImageIntake: Send + Sync {
     async fn store_blob(&self, reference: &str, name: &str) -> Option<(String, String)>;
 }
 
+/// Read-like tools bound themselves; shell and task already cap and name their full log on disk.
+fn self_bounded(lower: &str) -> bool {
+    matches!(lower, "read" | "head" | "tail" | "diff" | "skill" | "skill_view" | "skills_list" | "shell" | "task")
+}
+
 pub fn aggregate_excluded(tool: &str) -> bool {
-    matches!(tool.to_lowercase().as_str(), "shell" | "task" | "read" | "head" | "tail" | "diff" | "skill" | "skill_view" | "skills_list")
+    self_bounded(&tool.to_lowercase())
 }
 
 pub fn u16_len(s: &str) -> usize {
@@ -202,7 +207,7 @@ fn offloadable_len(content: &Content) -> usize {
     }
 }
 
-/// Whether the result's own text reads as an error (`classifyResultKind(text) === 'error'`): the convention is read from
+/// Whether the result's own text reads as an error: the convention is read from
 /// the very start of the body, whatever the call's recorded kind says.
 pub fn reads_as_error(text: &str) -> bool {
     classify_result_kind(text, "") == ResultKind::Error
@@ -332,7 +337,7 @@ mod tests {
         assert!(out.ends_with("full output: /art/x.txt]"), "{out}");
         assert!(!out.contains("narrow:") && !out.contains("offset/limit"), "{out}");
     }
-    /// An error is the text that reads as one (`classifyResultKind(text)`): an `Error:` result stays inline over the
+    /// An error is the text that reads as one: an `Error:` result stays inline over the
     /// tool's own limit, other text of the same size does not.
     #[tokio::test]
     async fn an_error_stays_inline_by_its_text() {
@@ -384,11 +389,12 @@ mod tests {
 }
 
 /// Characters a tool's result may keep inline (`usize::MAX`: never offloaded).
-/// Read-like tools bound themselves; shell and task already cap and name
-/// their full log on disk.
 pub fn threshold(tool: &str) -> usize {
-    match tool.to_lowercase().as_str() {
-        "read" | "head" | "tail" | "diff" | "skill" | "skill_view" | "skills_list" | "shell" | "task" => usize::MAX,
+    let tool = tool.to_lowercase();
+    if self_bounded(&tool) {
+        return usize::MAX;
+    }
+    match tool.as_str() {
         "grep" => GREP_THRESHOLD,
         "glob" | "list" | "tree" | "find_files" | "code_graph" => DEFAULT_THRESHOLD,
         "bash_session" | "terminal" => SHELL_SESSION_THRESHOLD,

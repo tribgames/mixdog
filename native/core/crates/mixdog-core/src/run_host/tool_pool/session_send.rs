@@ -1,6 +1,3 @@
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
-type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
-
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -34,14 +31,16 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use super::session_control::NO_SERVICE;
+
+type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
+
 /// `BOT_HOP_LIMIT_ERROR` (`bot-hops.mjs`); the limit itself is the user's `desktop.botHandoffLimit`.
 pub const BOT_HOP_LIMIT_ERROR: &str = "session: Bot-to-bot chain limit reached; ask the user before continuing.";
 /// Why a send from a conversation that is no bot's reports nothing back.
 pub(super) const NOT_BOT_REASON: &str = "only a bot conversation gets session results reported back; check that session for the result";
 /// `TITLE_LIMIT` of a report origin's title.
 const TITLE_LIMIT: usize = 60;
-/// Node's answer without a session service (`getSessionService()` null).
-const NO_SERVICE: &str = "session: session service is unavailable";
 
 /// `chainedHop(hop)`: refused past `limit`, the bot handoff limit in force.
 pub fn chained_hop(hop: u32, limit: u32) -> Result<u32, String> {

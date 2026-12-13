@@ -385,6 +385,11 @@ fn image_matches_inspect(inspect: &WorkspaceInspect, image: &StoredImage) -> boo
     }
 }
 
+/// `inspect` is the regular file `image` describes (never true for an absent image).
+fn regular_image_matches(inspect: &WorkspaceInspect, image: &StoredImage) -> bool {
+    matches!(image, StoredImage::RegularFile { .. }) && image_matches_inspect(inspect, image)
+}
+
 #[derive(Clone, Debug)]
 pub struct SiblingInspect {
     pub rel_path: String,
@@ -407,38 +412,28 @@ fn target_file_id_of(inspect: &WorkspaceInspect) -> Option<OsFileId> {
 }
 
 fn is_install_stage_expected(plan: &PathPlan, evidence: Option<&PathEvidence>, target: &WorkspaceInspect, stage: &WorkspaceInspect) -> bool {
-    match stage {
-        WorkspaceInspect::Absent => true,
-        WorkspaceInspect::Unsafe(_) => false,
-        WorkspaceInspect::RegularFile { file_id, .. } => {
-            let staged_fid = evidence.and_then(|e| e.install_staged_file_id);
-            let target_has_staged = staged_fid.is_some() && target_file_id_of(target) == staged_fid;
-            if target_has_staged {
-                // Our staged file is already at `target`; whatever sits in `install_stage` was
-                // swapped out of `target` and is only expected if it matches `plan.initial`.
-                matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(stage, &plan.initial)
-            } else {
-                let matches_unswapped_stage = staged_fid.is_none_or(|sfid| sfid == *file_id) && image_matches_inspect(stage, &plan.desired);
-                let matches_displaced_initial = matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(stage, &plan.initial);
-                matches_unswapped_stage || matches_displaced_initial
-            }
-        }
-    }
+    is_stage_expected(evidence.and_then(|e| e.install_staged_file_id), &plan.initial, &plan.desired, target, stage)
 }
 
 fn is_rollback_stage_expected(plan: &PathPlan, evidence: Option<&PathEvidence>, target: &WorkspaceInspect, stage: &WorkspaceInspect) -> bool {
+    is_stage_expected(evidence.and_then(|e| e.rollback_staged_file_id), &plan.desired, &plan.initial, target, stage)
+}
+
+/// Whether a stage sibling holds only what a step from `from` to `to` (staged as `staged_fid`) may
+/// leave there.
+fn is_stage_expected(staged_fid: Option<OsFileId>, from: &StoredImage, to: &StoredImage, target: &WorkspaceInspect, stage: &WorkspaceInspect) -> bool {
     match stage {
         WorkspaceInspect::Absent => true,
         WorkspaceInspect::Unsafe(_) => false,
         WorkspaceInspect::RegularFile { file_id, .. } => {
-            let staged_fid = evidence.and_then(|e| e.rollback_staged_file_id);
             let target_has_staged = staged_fid.is_some() && target_file_id_of(target) == staged_fid;
             if target_has_staged {
-                matches!(plan.desired, StoredImage::RegularFile { .. }) && image_matches_inspect(stage, &plan.desired)
+                // Our staged file is already at `target`; whatever sits in the stage was swapped out
+                // of `target` and is only expected if it matches `from`.
+                regular_image_matches(stage, from)
             } else {
-                let matches_unswapped_stage = staged_fid.is_none_or(|sfid| sfid == *file_id) && image_matches_inspect(stage, &plan.initial);
-                let matches_displaced_desired = matches!(plan.desired, StoredImage::RegularFile { .. }) && image_matches_inspect(stage, &plan.desired);
-                matches_unswapped_stage || matches_displaced_desired
+                let matches_unswapped_stage = staged_fid.is_none_or(|sfid| sfid == *file_id) && image_matches_inspect(stage, to);
+                matches_unswapped_stage || regular_image_matches(stage, from)
             }
         }
     }
@@ -456,17 +451,13 @@ pub fn unexpected_displaced_sibling<'a>(
     if !is_install_stage_expected(plan, evidence, target, &siblings.install_stage.state) {
         return Some(&siblings.install_stage.rel_path);
     }
-    if !matches!(siblings.install_disp.state, WorkspaceInspect::Absent)
-        && !(matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.install_disp.state, &plan.initial))
-    {
+    if !matches!(siblings.install_disp.state, WorkspaceInspect::Absent) && !regular_image_matches(&siblings.install_disp.state, &plan.initial) {
         return Some(&siblings.install_disp.rel_path);
     }
     if !is_rollback_stage_expected(plan, evidence, target, &siblings.rollback_stage.state) {
         return Some(&siblings.rollback_stage.rel_path);
     }
-    if !matches!(siblings.rollback_disp.state, WorkspaceInspect::Absent)
-        && !(matches!(plan.desired, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.rollback_disp.state, &plan.desired))
-    {
+    if !matches!(siblings.rollback_disp.state, WorkspaceInspect::Absent) && !regular_image_matches(&siblings.rollback_disp.state, &plan.desired) {
         return Some(&siblings.rollback_disp.rel_path);
     }
     None
@@ -498,18 +489,13 @@ fn has_install_evidence(
                 // crash right after RENAME_EXCHANGE), install evidence holds ONLY if `install_stage`
                 // matches `plan.initial` (never an unverified displaced user edit).
                 if !matches!(install_stage, WorkspaceInspect::Absent) {
-                    return matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(install_stage, &plan.initial);
+                    return regular_image_matches(install_stage, &plan.initial);
                 }
                 return true;
             }
-            if matches!(plan.initial, StoredImage::RegularFile { .. })
-                && (image_matches_inspect(install_disp, &plan.initial) || image_matches_inspect(install_stage, &plan.initial))
-            {
-                return true;
-            }
-            false
+            regular_image_matches(install_disp, &plan.initial) || regular_image_matches(install_stage, &plan.initial)
         }
-        StoredImage::Absent => matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(install_disp, &plan.initial),
+        StoredImage::Absent => regular_image_matches(install_disp, &plan.initial),
     }
 }
 
@@ -526,17 +512,13 @@ pub fn classify_path_state(plan: &PathPlan, evidence: Option<&PathEvidence>, tar
         return UndoPathClass::Neither { detail: detail.clone() };
     }
 
-    if matches!(target, WorkspaceInspect::Absent)
-        && matches!(plan.desired, StoredImage::RegularFile { .. })
-        && image_matches_inspect(&siblings.rollback_disp.state, &plan.desired)
-    {
+    if matches!(target, WorkspaceInspect::Absent) && regular_image_matches(&siblings.rollback_disp.state, &plan.desired) {
         return UndoPathClass::InFlightRollbackDisplaced;
     }
 
     if matches!(target, WorkspaceInspect::Absent)
-        && matches!(plan.initial, StoredImage::RegularFile { .. })
         && matches!(plan.desired, StoredImage::RegularFile { .. })
-        && image_matches_inspect(&siblings.install_disp.state, &plan.initial)
+        && regular_image_matches(&siblings.install_disp.state, &plan.initial)
     {
         return UndoPathClass::InFlightInstallDisplaced;
     }
@@ -706,6 +688,24 @@ fn unsafe_replacement_refused(rel_path: &str, detail: String) -> UndoToPointErro
     }
 }
 
+/// The failure of placing the staged object at `rel_path` with a no-replace rename.
+#[cfg(any(unix, test))]
+fn place_failed(rel_path: &str, e: &io::Error) -> UndoToPointError {
+    if is_already_exists_err(e) {
+        UndoToPointError::Conflict { path: rel_path.to_owned(), detail: "new file arrived during replacement; refusing to overwrite".into() }
+    } else if is_unsupported_err(e) {
+        unsafe_replacement_refused(rel_path, format!("atomic no-replace rename unsupported on {rel_path}: {e}"))
+    } else {
+        UndoToPointError::Io { detail: format!("place {rel_path}: {e}") }
+    }
+}
+
+/// The crash-injection point after an install's or a rollback's first filesystem effect.
+#[cfg(any(unix, test))]
+fn trigger_first_effect(hooks: &UndoTestHooks, is_rollback: bool) -> Result<(), UndoToPointError> {
+    if is_rollback { hooks.trigger_first_rollback_fs_effect() } else { hooks.trigger_first_fs_effect() }
+}
+
 /// Deterministically fold an OS volume UUID/fsid byte slice into a reboot-stable 64-bit volume id.
 #[cfg(unix)]
 pub(crate) fn fold_volume_uuid(bytes: &[u8]) -> u64 {
@@ -786,13 +786,7 @@ pub fn replace_regular_via_exchange<O: DirReplaceOps>(ops: &mut O, p: &ReplaceRe
         }
         if let Err(e) = ops.rename_noreplace(p.stage_name, p.leaf) {
             unlink_verified_stage(ops);
-            return Err(if is_already_exists_err(&e) {
-                UndoToPointError::Conflict { path: p.rel_path.to_owned(), detail: "new file arrived during replacement; refusing to overwrite".into() }
-            } else if is_unsupported_err(&e) {
-                unsafe_replacement_refused(p.rel_path, format!("atomic no-replace rename unsupported on {}: {e}", p.rel_path))
-            } else {
-                UndoToPointError::Io { detail: format!("place {}: {e}", p.rel_path) }
-            });
+            return Err(place_failed(p.rel_path, &e));
         }
         ops.fsync_dir().map_err(|e| UndoToPointError::Io { detail: format!("fsync parent dir after placing {}: {e}", p.rel_path) })?;
         return Ok(disp_fid);
@@ -825,11 +819,7 @@ pub fn replace_regular_via_exchange<O: DirReplaceOps>(ops: &mut O, p: &ReplaceRe
                     }
                 })?;
                 ops.fsync_dir().map_err(|e| UndoToPointError::Io { detail: format!("fsync parent dir after displacing {}: {e}", p.rel_path) })?;
-                if p.is_rollback {
-                    hooks.trigger_first_rollback_fs_effect()?;
-                } else {
-                    hooks.trigger_first_fs_effect()?;
-                }
+                trigger_first_effect(hooks, p.is_rollback)?;
                 return Ok(file_id);
             }
 
@@ -876,11 +866,7 @@ pub fn replace_regular_via_exchange<O: DirReplaceOps>(ops: &mut O, p: &ReplaceRe
                 });
             }
             ops.fsync_dir().map_err(|e| UndoToPointError::Io { detail: format!("fsync parent dir after displacing {}: {e}", p.rel_path) })?;
-            if p.is_rollback {
-                hooks.trigger_first_rollback_fs_effect()?;
-            } else {
-                hooks.trigger_first_fs_effect()?;
-            }
+            trigger_first_effect(hooks, p.is_rollback)?;
             let disp_insp = ops.inspect(p.disp_name, p.disp_rel).map_err(|e| UndoToPointError::Io { detail: format!("{e:?}") })?;
             let Some(disp_fid) = inspect_matches_expected(&disp_insp, p.expected_old_sha, p.expected_old_size, p.expected_old_mode) else {
                 // Put displaced file back (NO-REPLACE) and refuse; never unlink `disp_name` if a
@@ -897,13 +883,7 @@ pub fn replace_regular_via_exchange<O: DirReplaceOps>(ops: &mut O, p: &ReplaceRe
             };
             if let Err(e) = ops.rename_noreplace(p.stage_name, p.leaf) {
                 unlink_verified_stage(ops);
-                return Err(if is_already_exists_err(&e) {
-                    UndoToPointError::Conflict { path: p.rel_path.to_owned(), detail: "new file arrived during replacement; refusing to overwrite".into() }
-                } else if is_unsupported_err(&e) {
-                    unsafe_replacement_refused(p.rel_path, format!("atomic no-replace rename unsupported on {}: {e}", p.rel_path))
-                } else {
-                    UndoToPointError::Io { detail: format!("place {}: {e}", p.rel_path) }
-                });
+                return Err(place_failed(p.rel_path, &e));
             }
             ops.fsync_dir().map_err(|e| UndoToPointError::Io { detail: format!("fsync parent dir after placing {}: {e}", p.rel_path) })?;
             Ok(disp_fid)
@@ -951,17 +931,7 @@ pub fn reclaim_path_artifacts(root: &UndoRootIdentity, op_dir: &Path, op_tag: &s
     let target = inspect_path(root, &plan.rel_path).unwrap_or(WorkspaceInspect::Absent);
     let siblings = inspect_all_siblings(root, op_tag, plan);
 
-    let checks: [(&SiblingInspect, bool); 4] = [
-        (&siblings.install_stage, is_install_stage_expected(plan, evidence.as_ref(), &target, &siblings.install_stage.state)),
-        (&siblings.install_disp, matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.install_disp.state, &plan.initial)),
-        (&siblings.rollback_stage, is_rollback_stage_expected(plan, evidence.as_ref(), &target, &siblings.rollback_stage.state)),
-        (
-            &siblings.rollback_disp,
-            matches!(plan.desired, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.rollback_disp.state, &plan.desired),
-        ),
-    ];
-
-    for (sib, safe_to_remove) in checks {
+    for (sib, safe_to_remove) in sibling_checks(plan, evidence.as_ref(), &target, &siblings) {
         let WorkspaceInspect::RegularFile { file_id, ref sha256, size, .. } = sib.state else {
             if !matches!(sib.state, WorkspaceInspect::Absent) {
                 preserved.push(sib.rel_path.clone());
@@ -984,27 +954,29 @@ pub fn reclaim_path_artifacts(root: &UndoRootIdentity, op_dir: &Path, op_tag: &s
 /// Inspect sibling artifacts for an unsettled path without removing anything, returning any
 /// unexpected siblings that hold non-operation-owned user bytes.
 pub fn collect_unexpected_siblings(root: &UndoRootIdentity, op_dir: &Path, op_tag: &str, plan: &PathPlan) -> Vec<String> {
-    let mut preserved = Vec::new();
     let evidence = load_evidence(op_dir, &plan.slot_id).ok().flatten();
     let target = inspect_path(root, &plan.rel_path).unwrap_or(WorkspaceInspect::Absent);
     let siblings = inspect_all_siblings(root, op_tag, plan);
+    sibling_checks(plan, evidence.as_ref(), &target, &siblings)
+        .into_iter()
+        .filter(|(sib, safe_to_remove)| !matches!(sib.state, WorkspaceInspect::Absent) && !safe_to_remove)
+        .map(|(sib, _)| sib.rel_path.clone())
+        .collect()
+}
 
-    let checks: [(&SiblingInspect, bool); 4] = [
-        (&siblings.install_stage, is_install_stage_expected(plan, evidence.as_ref(), &target, &siblings.install_stage.state)),
-        (&siblings.install_disp, matches!(plan.initial, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.install_disp.state, &plan.initial)),
-        (&siblings.rollback_stage, is_rollback_stage_expected(plan, evidence.as_ref(), &target, &siblings.rollback_stage.state)),
-        (
-            &siblings.rollback_disp,
-            matches!(plan.desired, StoredImage::RegularFile { .. }) && image_matches_inspect(&siblings.rollback_disp.state, &plan.desired),
-        ),
-    ];
-
-    for (sib, safe_to_remove) in checks {
-        if !matches!(sib.state, WorkspaceInspect::Absent) && !safe_to_remove {
-            preserved.push(sib.rel_path.clone());
-        }
-    }
-    preserved
+/// Each stage/displacement sibling with whether it holds only operation-owned content.
+fn sibling_checks<'a>(
+    plan: &PathPlan,
+    evidence: Option<&PathEvidence>,
+    target: &WorkspaceInspect,
+    siblings: &'a SiblingInspects,
+) -> [(&'a SiblingInspect, bool); 4] {
+    [
+        (&siblings.install_stage, is_install_stage_expected(plan, evidence, target, &siblings.install_stage.state)),
+        (&siblings.install_disp, regular_image_matches(&siblings.install_disp.state, &plan.initial)),
+        (&siblings.rollback_stage, is_rollback_stage_expected(plan, evidence, target, &siblings.rollback_stage.state)),
+        (&siblings.rollback_disp, regular_image_matches(&siblings.rollback_disp.state, &plan.desired)),
+    ]
 }
 
 // ── Windows implementation ──────────────────────────────────────────────────
@@ -1595,6 +1567,13 @@ mod platform {
         Ok((f, file_id_from_info(&info)))
     }
 
+    /// Removes this operation's own staging file after its handle closed.
+    fn remove_stage_file(parent_dir: &Path, stage_name: &str) {
+        let stage_path = parent_dir.join(stage_name);
+        clear_readonly_path(&stage_path);
+        let _ = std::fs::remove_file(&stage_path);
+    }
+
     fn verify_and_remove_displaced(parent_dir: &Path, disp_name: &str, expected_sha256: &str, expected_size: u64) {
         let disp_path = parent_dir.join(disp_name);
         if let Ok(mut f) = open_raw(&disp_path, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT) {
@@ -1664,9 +1643,7 @@ mod platform {
                 hooks.run_before_install_place(&plan.rel_path, Path::new(&root.canonical_path));
                 if let Err(e) = rename_handle_in_parent_noreplace(&stage_handle, &parent_dir, leaf) {
                     drop(stage_handle);
-                    let stage_path = parent_dir.join(&stage_name);
-                    clear_readonly_path(&stage_path);
-                    let _ = std::fs::remove_file(&stage_path);
+                    remove_stage_file(&parent_dir, &stage_name);
                     ev.install_staged_file_id = None;
                     let _ = save_evidence(op_dir, &ev);
                     return Err(if is_exists_err(&e) {
@@ -1714,9 +1691,7 @@ mod platform {
                             Ok(pair) => pair,
                             Err(err) => {
                                 drop(stage_handle);
-                                let stage_path = parent_dir.join(&stage_name);
-                                clear_readonly_path(&stage_path);
-                                let _ = std::fs::remove_file(&stage_path);
+                                remove_stage_file(&parent_dir, &stage_name);
                                 ev.install_staged_file_id = None;
                                 let _ = save_evidence(op_dir, &ev);
                                 return Err(err);
@@ -1724,9 +1699,7 @@ mod platform {
                         };
                     if let Err(e) = rename_handle_in_parent_noreplace(&target_handle, &parent_dir, &disp_name) {
                         drop(stage_handle);
-                        let stage_path = parent_dir.join(&stage_name);
-                        clear_readonly_path(&stage_path);
-                        let _ = std::fs::remove_file(&stage_path);
+                        remove_stage_file(&parent_dir, &stage_name);
                         ev.install_staged_file_id = None;
                         let _ = save_evidence(op_dir, &ev);
                         return Err(UndoToPointError::Io { detail: format!("displace {}: {e}", plan.rel_path) });
@@ -1740,9 +1713,7 @@ mod platform {
                 hooks.run_before_install_place(&plan.rel_path, Path::new(&root.canonical_path));
                 if let Err(e) = rename_handle_in_parent_noreplace(&stage_handle, &parent_dir, leaf) {
                     drop(stage_handle);
-                    let stage_path = parent_dir.join(&stage_name);
-                    clear_readonly_path(&stage_path);
-                    let _ = std::fs::remove_file(&stage_path);
+                    remove_stage_file(&parent_dir, &stage_name);
                     // Keep `disp_name` intact so neither user's new arrival nor initial bytes are lost.
                     return Err(if is_exists_err(&e) {
                         UndoToPointError::Conflict {
@@ -1853,9 +1824,7 @@ mod platform {
                 });
             }
             drop(disp_handle);
-            let inst_stage_path = parent_dir.join(&inst_stage_name);
-            clear_readonly_path(&inst_stage_path);
-            let _ = std::fs::remove_file(&inst_stage_path);
+            remove_stage_file(&parent_dir, &inst_stage_name);
             let _ = sync_dir(&parent_dir);
             hooks.trigger_first_rollback_fs_effect()?;
             ev.install_staged_file_id = None;
@@ -1901,9 +1870,7 @@ mod platform {
                 save_evidence(op_dir, &ev)?;
                 if let Err(e) = rename_handle_in_parent_noreplace(&stage_handle, &parent_dir, leaf) {
                     drop(stage_handle);
-                    let stage_path = parent_dir.join(&rb_stage_name);
-                    clear_readonly_path(&stage_path);
-                    let _ = std::fs::remove_file(&stage_path);
+                    remove_stage_file(&parent_dir, &rb_stage_name);
                     return Err(if is_exists_err(&e) {
                         UndoToPointError::Conflict { path: plan.rel_path.clone(), detail: "new file arrived at path; refusing to overwrite on rollback".into() }
                     } else {
@@ -1937,9 +1904,7 @@ mod platform {
                         open_verified_target_exclusive(root, &target_path, &expected_final, &plan.rel_path, des_sha, *des_size, *des_mode)?;
                     if let Err(e) = rename_handle_in_parent_noreplace(&target_handle, &parent_dir, &rb_disp_name) {
                         drop(stage_handle);
-                        let stage_path = parent_dir.join(&rb_stage_name);
-                        clear_readonly_path(&stage_path);
-                        let _ = std::fs::remove_file(&stage_path);
+                        remove_stage_file(&parent_dir, &rb_stage_name);
                         return Err(UndoToPointError::Io { detail: format!("rollback displace {}: {e}", plan.rel_path) });
                     }
                     drop(target_handle);
@@ -1950,9 +1915,7 @@ mod platform {
 
                 if let Err(e) = rename_handle_in_parent_noreplace(&stage_handle, &parent_dir, leaf) {
                     drop(stage_handle);
-                    let stage_path = parent_dir.join(&rb_stage_name);
-                    clear_readonly_path(&stage_path);
-                    let _ = std::fs::remove_file(&stage_path);
+                    remove_stage_file(&parent_dir, &rb_stage_name);
                     return Err(if is_exists_err(&e) {
                         UndoToPointError::Conflict { path: plan.rel_path.clone(), detail: "new file arrived during rollback; refusing to overwrite".into() }
                     } else {

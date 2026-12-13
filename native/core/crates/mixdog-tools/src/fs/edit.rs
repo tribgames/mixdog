@@ -19,7 +19,6 @@ use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_core_api::turn_review::ReviewContent;
-use mixdog_js::js_object_keys;
 use mixdog_protocol::JsonValue;
 
 use super::common::*;
@@ -167,11 +166,7 @@ impl EditTool {
         let shown = display_path(abs.as_path(), &ctx.cwd);
         let full = abs.as_path().display().to_string();
         let locked = lock_edit_target(ctx, &abs).await?;
-        let stat = match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
-            Ok(stat) => stat,
-            Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(&full)),
-            Err(e) => return Err(unreadable(&full, &read_message(&e, abs.as_path()))),
-        };
+        let stat = stat_target(ctx, &abs, &full).await?;
         let pre = FileVersion::of(&stat);
         let (bytes, content, codec) = read_text(ctx, &abs, &full).await?;
         // No view is kept of a larger file, so no result names its lines by number: it is not split into lines for one.
@@ -185,14 +180,7 @@ impl EditTool {
         let cur = std::sync::Arc::new(text_lines(&content));
         let raw = digest_bytes(&bytes);
         let named = edits.view.is_some();
-        let wanted: Vec<(u64, u64)> = edits
-            .ops
-            .iter()
-            .map(|op| match op.kind {
-                super::edit_lines::Kind::Replace { start, end } => (start, end),
-                super::edit_lines::Kind::Insert { anchor, .. } => (anchor, anchor),
-            })
-            .collect();
+        let wanted: Vec<(u64, u64)> = edits.ops.iter().map(|op| op.kind.span()).collect();
         // Without a tag the numbers can only be those a read, a search or an edit's result showed the model, and only where
         // the line shown is still the file's line at that number. The model has received a result only once a later
         // response is made, so a result of this response serves no such edit; a refusal's rows serve only under its tag.
@@ -316,10 +304,7 @@ fn string_args(args: &JsonValue) -> Result<(&str, &str), ToolError> {
         [Some(JsonValue::String(old)), Some(JsonValue::String(new))] => Ok((old, new)),
         // No `old_string` is an empty one: the call creates the file or fills an empty one, and overwrites nothing.
         [None, Some(JsonValue::String(new))] => Ok(("", new)),
-        _ => {
-            let keys = args.as_object().map(|m| js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            Err(invalid("old_string", "required", format!("Error: edit requires string old_string and new_string (got keys: {keys})")))
-        }
+        _ => Err(invalid("old_string", "required", format!("Error: edit requires string old_string and new_string (got keys: {})", given_keys(args)))),
     }
 }
 
@@ -362,8 +347,7 @@ fn op_arg(args: &JsonValue) -> Result<Option<Op>, ToolError> {
     };
     let stray = ["old_string", "old_str", "new_string", "new_str", "replace_all", "to"].into_iter().any(|key| key != takes && present(key));
     if stray || !complete {
-        let keys = args.as_object().map(|m| js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-        return Err(invalid("op", "shape", format!("Error: edit {shape} (got keys: {keys})")));
+        return Err(invalid("op", "shape", format!("Error: edit {shape} (got keys: {})", given_keys(args))));
     }
     Ok(Some(op))
 }
@@ -399,15 +383,22 @@ async fn read_text(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<(Vec<
 async fn version_now(ctx: &ToolContext, abs: &AbsPath) -> Option<FileVersion> {
     ctx.files.stat(ctx.io.interactive, abs.clone()).await.ok().and_then(|stat| FileVersion::of(&stat))
 }
-/// The stat of `abs`, which an op needs to be an existing regular file.
+
+/// The stat of `abs`, refused as `edit` refuses a target it cannot read.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn existing_file(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<FileStat, ToolError> {
+async fn stat_target(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<FileStat, ToolError> {
     match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
-        Ok(stat) if stat.kind == EntryKind::File => Ok(stat),
-        Ok(_) => Err(unreadable(full, "not a regular file")),
+        Ok(stat) => Ok(stat),
         Err(e) if e.kind == FsErrorKind::NotFound => Err(missing_file(full)),
         Err(e) => Err(unreadable(full, &read_message(&e, abs.as_path()))),
     }
+}
+
+/// The stat of `abs`, which an op needs to be an existing regular file.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn existing_file(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<FileStat, ToolError> {
+    let stat = stat_target(ctx, abs, full).await?;
+    if stat.kind == EntryKind::File { Ok(stat) } else { Err(unreadable(full, "not a regular file")) }
 }
 
 impl EditTool {
@@ -458,11 +449,7 @@ impl EditTool {
     /// `new_string` as the whole content of an existing file, committed as an `edit` that matched all of it.
     async fn overwrite(&self, ctx: &ToolContext, abs: AbsPath, shown: String, full: &str, new: &str) -> ToolOutcome {
         let locked = lock_edit_target(ctx, &abs).await?;
-        let stat = match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
-            Ok(stat) => stat,
-            Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(full)),
-            Err(e) => return Err(unreadable(full, &read_message(&e, abs.as_path()))),
-        };
+        let stat = stat_target(ctx, &abs, full).await?;
         let was = FileVersion::of(&stat);
         let pre = self.state.as_ref().and(was);
         let (bytes, content, codec) = read_text(ctx, &abs, full).await?;
@@ -751,10 +738,7 @@ impl Tool for WriteTool {
         // Node tests existence (existsSync), not readability: a target that cannot be read is still "Updated".
         let existed = stat.is_some();
         let size = stat.as_ref().map(|s| s.len);
-        let pre = match &self.state {
-            Some(_) => stat.and_then(|s| FileVersion::of(&s)),
-            None => None,
-        };
+        let pre = self.state.as_ref().and(stat.and_then(|s| FileVersion::of(&s)));
         // A file that exists but could not be read has no pre-image: the review lists it as changed and offers no undo.
         let before = if ctx.review.is_some() {
             match (ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default()).await, size) {
@@ -771,12 +755,9 @@ impl Tool for WriteTool {
             let _ = guarded(ctx, "write", ctx.files.create_dir(ctx.io.durability, parent, true)).await?;
         }
         let request = WriteRequest { path: abs.clone(), content: contents.as_bytes().to_vec(), precondition: WritePrecondition::Unconditional };
-        match write_guarded(ctx, "write", request).await? {
-            Ok(_) => {}
-            Err(e) => {
-                return Err(fs_failure_worded(&e, &full, format!("Error: write failed ({})", write_message(&e, abs.as_path()))));
-            }
-        }
+        write_guarded(ctx, "write", request)
+            .await?
+            .map_err(|e| fs_failure_worded(&e, &full, format!("Error: write failed ({})", write_message(&e, abs.as_path()))))?;
         if let Some(state) = &self.state {
             note_edit(ctx, state, &abs, pre, contents.as_bytes()).await;
         }

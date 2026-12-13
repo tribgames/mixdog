@@ -249,31 +249,6 @@ fn end_status(cancel_requested: bool, killed: Option<KillReason>, code: Option<i
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_first_stop_names_the_end_even_when_a_cancel_was_also_requested() {
-        // The limit killed it first, then the cancel arrived: timed out, whatever the order of
-        // the later signals.
-        assert_eq!(end_status(true, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
-        assert_eq!(end_status(false, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
-        assert_eq!(end_status(true, Some(KillReason::Requested), None), SetupStatus::Cancelled);
-        assert_eq!(end_status(true, None, Some(0)), SetupStatus::Cancelled);
-        assert_eq!(end_status(false, None, Some(0)), SetupStatus::Completed);
-        assert_eq!(end_status(false, None, Some(2)), SetupStatus::Failed);
-    }
-
-    /// A command the system refused to start says so in its output with the program and the system's error.
-    #[test]
-    fn a_refused_start_names_the_program_and_the_system_error() {
-        let refused = ProcessError::PermissionDenied { program: "npm.exe".to_owned(), os_code: Some(5) };
-        let system = std::io::Error::from_raw_os_error(5);
-        assert_eq!(spawn_message(&refused, "npm"), format!("the system refused to start npm.exe: {system}\n"));
-    }
-}
-
 fn spawn_message(error: &ProcessError, file: &str) -> String {
     match error {
         ProcessError::ProgramNotFound { program } => format!("spawn {program} ENOENT\n"),
@@ -306,6 +281,7 @@ fn env_of(overrides: Option<&[(String, Option<String>)]>) -> EnvSpec {
     }
     env
 }
+
 impl SetupRunner {
     pub fn new(processes: Arc<dyn ProcessManager>) -> Self {
         Self { processes, next: AtomicU64::new(0), prefix: format!("worktree-setup-{}", std::process::id()) }
@@ -441,5 +417,30 @@ impl SetupRunner {
             mixdog_core_api::domain::process::ExitStatus::Signal(_) => None,
         };
         step(&output, end_status(cancelled, exit.killed, code), code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_stop_names_the_end_even_when_a_cancel_was_also_requested() {
+        // The limit killed it first, then the cancel arrived: timed out, whatever the order of
+        // the later signals.
+        assert_eq!(end_status(true, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
+        assert_eq!(end_status(false, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
+        assert_eq!(end_status(true, Some(KillReason::Requested), None), SetupStatus::Cancelled);
+        assert_eq!(end_status(true, None, Some(0)), SetupStatus::Cancelled);
+        assert_eq!(end_status(false, None, Some(0)), SetupStatus::Completed);
+        assert_eq!(end_status(false, None, Some(2)), SetupStatus::Failed);
+    }
+
+    /// A command the system refused to start says so in its output with the program and the system's error.
+    #[test]
+    fn a_refused_start_names_the_program_and_the_system_error() {
+        let refused = ProcessError::PermissionDenied { program: "npm.exe".to_owned(), os_code: Some(5) };
+        let system = std::io::Error::from_raw_os_error(5);
+        assert_eq!(spawn_message(&refused, "npm"), format!("the system refused to start npm.exe: {system}\n"));
     }
 }

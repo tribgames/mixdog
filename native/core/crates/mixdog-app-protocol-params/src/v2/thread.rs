@@ -28,15 +28,7 @@ use mixdog_app_wire::v2::feed::ResumeWindow;
 use mixdog_app_wire::v2::feed::Subscription;
 use mixdog_app_wire::v2::feed::ThreadResumePosition;
 
-macro_rules! has_op_id {
-    ($($ty:ty),* $(,)?) => {$(
-        impl mixdog_app_wire::common::HasOpId for $ty {
-            fn op_id(&self) -> &OpId {
-                &self.op_id
-            }
-        }
-    )*};
-}
+use super::params::has_op_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

@@ -118,10 +118,7 @@ impl Inner {
                 return Err(failure);
             }
         }
-        let tx = match mixdog_js::js_trim(tx_id) {
-            "" => new_tx_id(),
-            given => given.to_owned(),
-        };
+        let tx = tx_or_new(tx_id);
         let resolved = self
             .ops
             .resolve_branch(&workspace.project_path, branch, create, start_point, TxScope { session: caller, tx_id: &tx }, confirm_large, cancel)
@@ -147,10 +144,7 @@ impl Inner {
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
         let (workspace, _) = self.session_project(caller, repo_common_dir, cancel).await?;
-        let tx = match mixdog_js::js_trim(tx_id) {
-            "" => new_tx_id(),
-            given => given.to_owned(),
-        };
+        let tx = tx_or_new(tx_id);
         self.ops.wt.create_turn_snapshot(&self.ops.owner(caller), std::path::Path::new(&workspace.project_path), commit, &tx, confirm_large, cancel).await
     }
 

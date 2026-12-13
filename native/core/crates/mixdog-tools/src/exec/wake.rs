@@ -130,20 +130,19 @@ impl WakeHub {
                 if matches!(lock(&waiter.reason).as_ref(), Some(WakeReason::UserInput)) {
                     break;
                 }
-                if let Some(reason) = source.take_queued(thread, waited.as_deref()) {
-                    match reason {
-                        WakeReason::UserInput => {
-                            let waiters: Vec<Arc<Waiter>> = lock(&self.state).waiters.get(thread).cloned().unwrap_or_default();
-                            for active in &waiters {
-                                active.release(WakeReason::UserInput);
-                            }
-                            break;
+                let Some(reason) = source.take_queued(thread, waited.as_deref()) else { continue };
+                match reason {
+                    WakeReason::UserInput => {
+                        let waiters: Vec<Arc<Waiter>> = lock(&self.state).waiters.get(thread).cloned().unwrap_or_default();
+                        for active in &waiters {
+                            active.release(WakeReason::UserInput);
                         }
-                        WakeReason::Notification(id) => {
-                            let id = clean_task_id(id.as_deref());
-                            if waited.is_none() || id != waited {
-                                self.notification(thread, id.as_deref());
-                            }
+                        break;
+                    }
+                    WakeReason::Notification(id) => {
+                        let id = clean_task_id(id.as_deref());
+                        if waited.is_none() || id != waited {
+                            self.notification(thread, id.as_deref());
                         }
                     }
                 }
@@ -395,7 +394,7 @@ mod tests {
         assert_eq!(hub2.begin(&thread).reason(), Some(WakeReason::UserInput));
     }
 
-    /// Finding 4 regression: user input arriving after a notification released an active wait (before the tool reads
+    /// User input arriving after a notification released an active wait (before the tool reads
     /// the wake reason) upgrades the waiter's reason to `UserInput`, and a later notification never downgrades it.
     #[tokio::test]
     async fn user_input_upgrades_an_active_wait_already_released_by_notification() {

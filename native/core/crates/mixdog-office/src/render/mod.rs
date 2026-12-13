@@ -43,7 +43,7 @@ use self::toc_pages::number_docx_table_of_contents;
 use crate::session::registry::lock;
 use crate::session::{Backend, RecalculationCache, SessionHandle};
 
-pub use self::preview::{cached_office_preview, default_render_output, default_render_output_in};
+pub use self::preview::{cached_office_preview, default_render_output_in};
 
 /// What Microsoft Office may take to render a document (`timeoutMs: 300_000` of the render call).
 const OFFICE_RENDER_TIMEOUT: Duration = Duration::from_millis(300_000);
@@ -163,15 +163,13 @@ pub async fn render<E: RenderEngine, P: WriteProof>(
 }
 
 /// Runs `work` on `lane` and waits for its answer.
-async fn lane_job<L, R, F>(lane: L, work: F) -> Result<R, String>
+pub(crate) async fn lane_job<L, R, F>(lane: L, work: F) -> Result<R, String>
 where
     L: LaneToken,
     R: Send + 'static,
     F: FnOnce(&InLane<L>) -> R + Send + 'static,
 {
-    let cancel = CancellationToken::new();
-    let handle = lane.submit_wait(&cancel, work).await.map_err(|error| error.to_string())?;
-    handle.await.map_err(|error| error.to_string())
+    mixdog_office_base::lanes::lane_job(lane, &CancellationToken::new(), work).await
 }
 
 /// Raises a flag when a token is cancelled, for a blocking engine that reads a flag; the watcher ends with the guard.

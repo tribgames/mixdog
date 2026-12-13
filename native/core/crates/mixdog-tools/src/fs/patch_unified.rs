@@ -172,9 +172,7 @@ impl Parser<'_> {
 
     fn parse_file_header(&mut self, file: &mut UFile) {
         let Some(line) = self.line() else { return };
-        let Some(prefix) = ["---", "+++"].into_iter().find(|p| line.strip_prefix(p).and_then(|r| r.chars().next()).is_some_and(is_js_space)) else {
-            return;
-        };
+        let Some(prefix) = ["---", "+++"].into_iter().find(|p| after_marker_space(line, p)) else { return };
         let data = js_trim(&line[3..]);
         let name = data.split('\t').next().unwrap_or("");
         let name = if name.starts_with('"') { unquote_if_quoted(name) } else { name.replace("\\\\", "\\") };

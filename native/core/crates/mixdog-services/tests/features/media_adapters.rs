@@ -482,6 +482,80 @@ async fn a_gateway_video_takes_only_the_pictures_its_model_names_and_sends_nothi
     assert!(quiet.sent().is_empty());
 }
 
+#[tokio::test]
+async fn a_gateway_video_request_that_gets_no_answer_keeps_the_kind_of_failure() {
+    let controls = json!({});
+    let goaway = || Err(HttpFailure::with_code("HTTP/2 connection closed locally (GOAWAY)", "MEDIA_H2_GOAWAY", false));
+    let or_start = Http::with(vec![no_answer("request timed out", true)]);
+    let error = gateway_video::generate_video(
+        &or_start,
+        &Public::default(),
+        &Wait::new(1),
+        &gateway(),
+        "openrouter",
+        ("m", &controls),
+        "a wave",
+        &json!({}),
+        &none(),
+        &cancel(),
+        NOP,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure_of(&error), ("request timed out", Some("MEDIA_TIMEOUT"), None));
+    let or_poll = Http::with(vec![answer(200, json!({"id": "j1"})), goaway()]);
+    let error = gateway_video::generate_video(
+        &or_poll,
+        &Public::default(),
+        &Wait::new(1),
+        &gateway(),
+        "openrouter",
+        ("m", &controls),
+        "a wave",
+        &json!({}),
+        &none(),
+        &cancel(),
+        NOP,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
+    let ng_start = Http::with(vec![goaway()]);
+    let error = gateway_video::generate_video(
+        &ng_start,
+        &Public::default(),
+        &Wait::new(1),
+        &gateway(),
+        "nano-gpt",
+        ("m", &controls),
+        "a wave",
+        &json!({}),
+        &none(),
+        &cancel(),
+        NOP,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
+    let ng_poll = Http::with(vec![answer(200, json!({"runId": "r1"})), no_answer("poll timed out", true)]);
+    let error = gateway_video::generate_video(
+        &ng_poll,
+        &Public::default(),
+        &Wait::new(1),
+        &gateway(),
+        "nano-gpt",
+        ("m", &controls),
+        "a wave",
+        &json!({}),
+        &none(),
+        &cancel(),
+        NOP,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure_of(&error), ("poll timed out", Some("MEDIA_TIMEOUT"), None));
+}
+
 // ---- xAI Imagine ----
 
 fn xai_auth() -> Auth {
@@ -1271,6 +1345,16 @@ async fn lyria_composes_from_words_and_pictures_and_keeps_the_lyrics_it_wrote() 
     let error = gemini_audio::generate_audio(&http, "gk", "lyria-3-clip", "a lullaby", &json!({}), &none(), &cancel()).await.unwrap_err();
     assert_eq!(failure_of(&error), ("Lyria music returned no audio", Some("MEDIA_EMPTY_RESULT"), Some(502)));
     assert_eq!(http.sent()[1].body["input"], "a lullaby", "words alone are the plain input");
+}
+
+#[tokio::test]
+async fn a_gemini_audio_request_that_gets_no_answer_keeps_the_kind_of_failure() {
+    let slow = Http::with(vec![no_answer("request timed out", true)]);
+    let error = gemini_audio::generate_audio(&slow, "gk", "lyria-3-clip", "a lullaby", &json!({}), &none(), &cancel()).await.unwrap_err();
+    assert_eq!(failure_of(&error), ("request timed out", Some("MEDIA_TIMEOUT"), None));
+    let goaway = Http::with(vec![Err(HttpFailure::with_code("HTTP/2 connection closed locally (GOAWAY)", "MEDIA_H2_GOAWAY", false))]);
+    let error = gemini_audio::generate_audio(&goaway, "gk", "gemini-3.8-flash-tts", "Say hi", &json!({}), &none(), &cancel()).await.unwrap_err();
+    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
 }
 
 #[tokio::test]

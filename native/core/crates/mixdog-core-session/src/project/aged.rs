@@ -14,7 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// One key's held answer, loaded by one caller at a time: `gate` serializes the loads (held across the load's awaits) and the answer\n/// itself is read and written in short sections only.
+/// One key's held answer, loaded by one caller at a time: `gate` serializes the loads (held across the load's awaits) and the answer
+/// itself is read and written in short sections only.
 struct Held<V> {
     gate: tokio::sync::Semaphore,
     kept: Mutex<Option<Kept<V>>>,

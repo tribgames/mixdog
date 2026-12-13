@@ -94,8 +94,8 @@ fn bound_api_key(provider: &str) -> Option<String> {
 /// The real process environment.
 pub struct ProcessEnv;
 
-/// `AGENT_PROVIDER_ENV`: the standard variable per provider.
-const AGENT_PROVIDER_ENV: [(&str, &str); 7] = [
+/// `AGENT_PROVIDER_ENV`: the standard variable per provider, in Node's key order.
+pub(super) const AGENT_PROVIDER_ENV: [(&str, &str); 7] = [
     ("openai", "OPENAI_API_KEY"),
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("gemini", "GEMINI_API_KEY"),
@@ -259,17 +259,18 @@ impl ApiKeyStore {
         Ok(self.stored(&api_key_account(id)).await?.filter(|v| !v.is_empty()))
     }
 
+    /// A key the config names a variable for: a headless exec binds the key it read from the variable before scrubbing
+    /// it, so the binding stands in for the variable, which is no longer set.
+    fn named_env_key(&self, provider: &str, env: &str) -> String {
+        bound_api_key(provider.trim()).unwrap_or_else(|| self.read_env(env).unwrap_or_default())
+    }
+
     /// `resolveProviderApiKey`: the config's env variable alone when it names
     /// one, else an explicit config key, else [`Self::get`]. Empty when none.
     /// `Err` when the keychain read never ran: an empty key would read as "not configured".
     pub async fn resolve(&self, provider: &str, config: &KeyConfig) -> Result<String, VaultError> {
         if let Some(env) = config.api_key_env.as_deref().filter(|e| !e.is_empty()) {
-            // A headless exec binds the key it read from the variable before scrubbing it: the binding stands in for
-            // the variable, which is no longer set.
-            if let Some(key) = bound_api_key(provider.trim()) {
-                return Ok(key);
-            }
-            return Ok(self.read_env(env).unwrap_or_default());
+            return Ok(self.named_env_key(provider, env));
         }
         if let Some(key) = config.api_key.as_deref().filter(|k| !k.is_empty()) {
             return Ok(self.configured(provider, key));
@@ -308,10 +309,7 @@ impl ApiKeyStore {
     /// environment key is read first, so a rotated key beats the stale one in config.
     pub async fn reload(&self, provider: &str, config: &KeyConfig) -> Result<String, VaultError> {
         if let Some(env) = config.api_key_env.as_deref().filter(|e| !e.is_empty()) {
-            if let Some(key) = bound_api_key(provider.trim()) {
-                return Ok(key);
-            }
-            return Ok(self.read_env(env).unwrap_or_default());
+            return Ok(self.named_env_key(provider, env));
         }
         if let Some(key) = self.get(provider).await? {
             return Ok(key);

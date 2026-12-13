@@ -28,6 +28,7 @@ pub(super) struct SizeClaim {
 pub(super) struct ManualLeaseClock {
     pub(super) now: Mutex<std::time::Duration>,
     pub(super) secret: Option<String>,
+    pub(super) line_deadline: std::time::Duration,
 }
 
 /// Per tab id, the connections claiming its size, oldest claim first; the newest claim owns.
@@ -104,16 +105,20 @@ impl Claims {
     /// One control connection, served on its own thread: a client that leaves a line unfinished holds only its own connection.
     #[cfg(feature = "lease-clock")]
     pub(super) fn serve_manual_clock_connection(claims: &std::sync::Weak<Self>, stream: std::net::TcpStream) {
-        use clock_control::{Ended, IDLE_DEADLINE, LINE_DEADLINE, WRITE_DEADLINE};
+        use clock_control::{Ended, IDLE_DEADLINE, WRITE_DEADLINE};
         let Ok(reader) = stream.try_clone() else { return };
         let mut stream = stream;
         let mut lines = std::io::BufReader::new(reader);
         // Any local process can reach a loopback port: only a client that knows the run's secret (set by the test that started
         // this core) moves the clock. Without a secret nobody does.
-        let Some(secret) = claims.upgrade().and_then(|claims| claims.manual.as_ref().map(|manual| manual.secret.clone())) else { return };
+        let Some((secret, line_deadline)) =
+            claims.upgrade().and_then(|claims| claims.manual.as_ref().map(|manual| (manual.secret.clone(), manual.line_deadline)))
+        else {
+            return;
+        };
         let mut admitted = false;
         loop {
-            let answer = match clock_control::read_command(&mut lines, IDLE_DEADLINE, LINE_DEADLINE) {
+            let answer = match clock_control::read_command(&mut lines, IDLE_DEADLINE, line_deadline) {
                 Ok(line) if !admitted => {
                     if secret.as_deref().is_some_and(|secret| line.trim_end() == format!("secret {secret}")) {
                         admitted = true;

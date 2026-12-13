@@ -353,16 +353,7 @@ impl mixdog_core_domains::domains::ai_admin::provider_status::QuotaAutoResumeSet
     }
 }
 
-/// JavaScript truthiness of a value that came through JSON.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// The ids `requires` can name that `builtinFeatureActive` decides from the config.
 const CONFIG_FEATURES: [&str; 8] = ["webSearch", "memory", "git", "office", "tidy", "localProvider", "autoEffort", "media"];
@@ -651,14 +642,15 @@ pub fn mcp_services(inputs: McpInputs) -> McpComposed {
     let host: Arc<dyn ExtensionHost> = extension_host.clone();
     let admin = Arc::new(PluginAdmin::new(data_dir.clone(), inputs.git.clone(), inputs.announce.clone()));
     let settings: Arc<dyn SkillSettingsSource> = Arc::new(ConfigSkillSettings::new(ext_config.clone(), env.clone(), inputs.bridges.clone()));
+    let defaults = package_root.join("src").join("defaults");
     let catalog = SkillCatalog::new(
         data_dir.clone(),
         tokens.maintenance_io,
-        McpGlue::skill_roots(admin.clone(), package_root.join("src").join("defaults")),
+        McpGlue::skill_roots(admin.clone(), defaults.clone()),
         settings.clone(),
         &inputs.skills_watch,
     );
-    catalog.watch_roots(inputs.skills_watch.clone(), McpGlue::skill_watch_targets(admin.clone(), package_root.join("src").join("defaults")));
+    catalog.watch_roots(inputs.skills_watch.clone(), McpGlue::skill_watch_targets(admin.clone(), defaults));
     let glue = McpGlue::new(GlueInputs {
         hub: hub.clone(),
         config: ext_config.clone(),

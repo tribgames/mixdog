@@ -223,27 +223,18 @@ impl MarksOnDisk {
         Ok(())
     }
 
-    #[allow(clippy::disallowed_methods, reason = "runs inside a lane job")]
     fn unlink_pending_unsynced(&self, state: &mut State, path: &Path) -> Result<bool, String> {
         #[cfg(test)]
         if let Some(hook) = self.test_hooks.pending_io.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
             hook(path)?;
         }
         state.pending_dir_sync_needed = true;
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("{}: {error}", path.display())),
-        }
+        remove_present(path)
     }
 
     #[allow(clippy::disallowed_methods, reason = "runs inside a lane job")]
     fn remove_checked(&self, path: &Path) -> Result<(), String> {
-        let existed = match std::fs::remove_file(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        };
+        let existed = remove_present(path)?;
         // Retry after an unlink that succeeded before parent-dir sync failed sees `NotFound`:
         // still sync an existing parent directory before reporting durability.
         if let Some(parent) = path.parent()
@@ -443,15 +434,10 @@ impl MarksOnDisk {
     }
 
     /// `session`'s search copy is confirmed gone: its debt leaves the journal (durably), then the set.
-    #[allow(clippy::disallowed_methods, reason = "runs inside a maintenance lane job")]
     pub(crate) fn search_discharged(&self, session: &str) -> Result<(), String> {
         let mut state = self.lock();
         let path = self.dir.join(SEARCH_OWED).join(session);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
+        remove_present(&path)?;
         if let Some(parent) = path.parent() {
             mixdog_store::fsio::sync_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
         }
@@ -712,10 +698,7 @@ impl MarksOnDisk {
             Ok(entries) => Some(entries),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => {
-                let message = format!("{}: {error}", pending_dir.display());
-                for &id in ordered {
-                    blocked.entry(id).or_insert_with(|| message.clone());
-                }
+                block(&mut blocked, ordered.iter().copied(), &format!("{}: {error}", pending_dir.display()));
                 None
             }
         };
@@ -723,10 +706,7 @@ impl MarksOnDisk {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    let message = format!("{}: {error}", pending_dir.display());
-                    for &id in ordered {
-                        blocked.entry(id).or_insert_with(|| message.clone());
-                    }
+                    block(&mut blocked, ordered.iter().copied(), &format!("{}: {error}", pending_dir.display()));
                     break;
                 }
             };
@@ -740,20 +720,14 @@ impl MarksOnDisk {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    let message = format!("{}: {error}", path.display());
-                    for &id in ordered {
-                        blocked.entry(id).or_insert_with(|| message.clone());
-                    }
+                    block(&mut blocked, ordered.iter().copied(), &format!("{}: {error}", path.display()));
                     continue;
                 }
             };
             let disk: PendingMark = match serde_json::from_slice(&bytes) {
                 Ok(disk) => disk,
                 Err(error) => {
-                    let message = format!("{}: {error}", path.display());
-                    for &id in ordered {
-                        blocked.entry(id).or_insert_with(|| message.clone());
-                    }
+                    block(&mut blocked, ordered.iter().copied(), &format!("{}: {error}", path.display()));
                     continue;
                 }
             };
@@ -787,11 +761,7 @@ impl MarksOnDisk {
             if (pending_dir_sync_needed_at_entry && !synced_pending_dir) || (carries_changed && !synced_pending_dir) {
                 if pending_dir.try_exists().unwrap_or(true) {
                     if let Err(error) = self.sync_dir(&pending_dir) {
-                        for &id in ordered {
-                            if prunable.contains(id) {
-                                blocked.entry(id).or_insert_with(|| error.clone());
-                            }
-                        }
+                        block(&mut blocked, prunable.iter().copied(), &error);
                         carries_ready = false;
                     } else {
                         state.pending_dir_sync_needed = false;
@@ -809,11 +779,7 @@ impl MarksOnDisk {
                         *mutated = true;
                     }
                     Err(error) => {
-                        for &id in ordered {
-                            if prunable.contains(id) {
-                                blocked.entry(id).or_insert_with(|| error.clone());
-                            }
-                        }
+                        block(&mut blocked, prunable.iter().copied(), &error);
                         carries_ready = false;
                     }
                 }
@@ -839,6 +805,23 @@ impl MarksOnDisk {
     }
 }
 
+/// Unlinks `path`: `false` when it was already gone.
+#[allow(clippy::disallowed_methods, reason = "runs inside a lane job")]
+fn remove_present(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Each of `ids` not blocked yet is blocked by `error`.
+fn block<'a>(blocked: &mut HashMap<&'a str, String>, ids: impl IntoIterator<Item = &'a str>, error: &str) {
+    for id in ids {
+        blocked.entry(id).or_insert_with(|| error.to_owned());
+    }
+}
+
 fn record_mark_failure<'a>(
     blocked: &mut HashMap<&'a str, String>,
     ordered: &[&'a str],
@@ -850,13 +833,9 @@ fn record_mark_failure<'a>(
 ) {
     let affected = mark_blocked_sessions(record, forgotten, carries, applied_values);
     if affected.is_empty() {
-        for &id in ordered {
-            blocked.entry(id).or_insert_with(|| error.clone());
-        }
+        block(blocked, ordered.iter().copied(), &error);
     } else {
-        for id in affected {
-            blocked.entry(id).or_insert_with(|| error.clone());
-        }
+        block(blocked, affected, &error);
     }
 }
 

@@ -128,34 +128,6 @@ fn failure(message: &str, started_at: Instant) -> Value {
     })
 }
 
-/// `mkdir(dir, { recursive: true })`.
-async fn make_dir(tokens: &LaneTokens, dir: &Path) -> Result<(), String> {
-    let dir = dir.to_path_buf();
-    tokens
-        .durability_io
-        .submit_wait(&CancellationToken::new(), move |lane| mixdog_fsio::create_dir_all(lane, &dir).map_err(|error| format!("{}: {error}", dir.display())))
-        .await
-        .map_err(|full| full.to_string())?
-        .await
-        .map_err(|dropped| dropped.to_string())?
-}
-
-/// `rm(path, { force: true })`: a file that is not there is not an error.
-async fn remove_file(tokens: &LaneTokens, path: &Path) -> Result<(), String> {
-    let target = path.to_path_buf();
-    tokens
-        .durability_io
-        .submit_wait(&CancellationToken::new(), move |lane| match mixdog_fsio::remove_file(lane, &target) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("{}: {error}", target.display())),
-        })
-        .await
-        .map_err(|full| full.to_string())?
-        .await
-        .map_err(|dropped| dropped.to_string())?
-}
-
 async fn read_file(tokens: &LaneTokens, path: &Path) -> Result<Vec<u8>, String> {
     let target = path.to_path_buf();
     tokens
@@ -181,8 +153,7 @@ async fn read_pictures(tokens: &LaneTokens, slides: &[Value]) -> Pictures {
     pictures
 }
 
-/// Where a text item's glyphs are on the HTML canvas: its lines' span across the box's content area, so a framed item is
-/// read inside its own fill rather than as the whole frame.
+/// The name a drawn item of `kind` is reported under; `None` for a kind the drift read does not take.
 fn label_of(kind: &str) -> Option<&'static str> {
     match kind {
         "image" => Some("picture"),
@@ -328,10 +299,7 @@ pub async fn run_pptx_html_authoring(
     let started_at = Instant::now();
     let artifacts = html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
-    if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        make_dir(&tokens, parent).await?;
-    }
-    remove_file(&tokens, output).await?;
+    lanes.clear_output(output).await?;
     let source = artifacts.source();
     let shots = |page: usize| artifacts.shot(picture_folder, page);
     let mut measuring = MeasureOptions::new(&source, &shots);

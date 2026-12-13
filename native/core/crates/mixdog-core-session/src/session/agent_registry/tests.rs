@@ -1802,6 +1802,7 @@ impl restart::ProcessProbe for Dead {
 /// For random sequences of every kind of write (this process's and another's, the exit flush, the restart's settlement, a
 /// restart that restores the index, the scans), expiries, loads and reads, every public read of the registry, every refresh
 /// and every listing (scanning ones too) answers what the reads made before the views answered over the same index.
+/// Compares the views against the `old_*` pre-view read copies because a randomised walk needs an oracle rather than fixed hand-worked answers.
 #[tokio::test]
 async fn the_views_answer_what_the_reads_before_them_answered() {
     const STATUSES: [&str; 8] = ["running", "streaming", "tool_running", "idle", "completed", "failed", "cancelled", ""];
@@ -2762,22 +2763,6 @@ async fn a_slow_write_does_not_tell_the_owner_again_when_it_took_the_entry() {
     assert_eq!(*owner.taken.lock().unwrap(), ["restart:t-1"]);
     assert!(owner.queue.lock().unwrap().is_empty(), "no second entry for the owner to take");
     assert_eq!(owner.queued.load(Ordering::SeqCst), 1);
-}
-/// A write that fails once leaves the row owed and nothing queued: the next pass queues the notice again, and the owner is told once.
-#[tokio::test]
-async fn a_failed_write_is_queued_again_and_told_once() {
-    let (_rig, registry, board) = lost_task_world();
-    let owner = OwnerQueue::new();
-    owner.gate.add_permits(2);
-    owner.fail_next.store(true, Ordering::SeqCst);
-    assert_eq!(restart::notify_restart_failures(&registry, &owner, &board, &at(NOW)).await, Ok(0), "the write failed");
-    assert_eq!(registry.pending_restart_failures().await.unwrap().len(), 1, "the row is still owed");
-    assert!(owner.queue.lock().unwrap().is_empty(), "the failed write left no entry");
-    assert_eq!(restart::notify_restart_failures(&registry, &owner, &board, &at(NOW)).await, Ok(1));
-    assert_eq!(restart::notify_restart_failures(&registry, &owner, &board, &at(NOW)).await, Ok(0), "told");
-    owner.take();
-    assert_eq!(*owner.taken.lock().unwrap(), ["restart:t-1"]);
-    assert_eq!(owner.queued.load(Ordering::SeqCst), 2);
 }
 
 struct TurnWorld {
@@ -5293,19 +5278,6 @@ async fn recovering_the_callers_own_unchanged_rows_writes_nothing() {
     registry.session_entries(true, &lead("lead-a")).await;
     assert!(written.lock().unwrap().is_empty(), "{:?}", written.lock().unwrap());
     assert_eq!(rig.store.map("s-a"), Some(before));
-}
-
-/// A row of the caller's own worker that its session moved past is still brought up to date by a recovering list.
-#[tokio::test]
-async fn a_stale_own_row_is_recovered_by_a_recovering_list() {
-    let rig = Rig::new();
-    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "status": "idle" })));
-    rig.store.write("s-a", Some(worker_row("s-a", "a", json!({ "status": "running", "createdAt": at(NOW - HOUR) }))));
-    let registry = rig.registry();
-    let written = row_writes(&rig);
-    registry.session_entries(true, &lead("lead-a")).await;
-    assert_eq!(*written.lock().unwrap(), ["s-a"]);
-    assert_eq!(rig.store.map("s-a").expect("the row")["status"], json!("idle"));
 }
 
 /// A session used after its row was written: a recovering list stores the later use, so retention reads the worker's

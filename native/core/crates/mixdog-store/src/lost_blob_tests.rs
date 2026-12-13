@@ -502,14 +502,13 @@ async fn a_rebuild_answers_at_once_and_fills_in_behind() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rebuild_cut_off_by_a_stop_is_finished_by_the_next_start() {
     let whole = three_sessions_without_an_index().await;
-    crate::sqlite::reconcile_seam::arm(whole.path());
+    let reached = crate::sqlite::reconcile_seam::arm(whole.path());
     let index = open_reporting(whole.path(), &Arc::new(RebuildProgress::default())).await;
     index.withhold(Vec::new()).await.unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while crate::sqlite::reconcile_seam::armed(whole.path()) {
-        assert!(std::time::Instant::now() < deadline, "a session's projection reaches the stop");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    tokio::task::spawn_blocking(move || reached.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("a session's projection reaches the stop");
     index.close();
     let next = open_reporting(whole.path(), &Arc::new(RebuildProgress::default())).await;
     assert!(next.rebuilding(), "what the stop left is still owed");

@@ -228,16 +228,7 @@ fn rejection(issues: Issues) -> ToolError {
     ToolError::new(ToolErrorCode::InvalidArgs { field, reason }, text)
 }
 
-/// JavaScript truthiness of a value that came through JSON.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 pub(super) struct FetchArgs {
     pub urls: Vec<String>,

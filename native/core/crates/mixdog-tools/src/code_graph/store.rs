@@ -1,5 +1,5 @@
 //! Sectioned binary snapshot (`.cgidx`) and append-only delta log (`.cglog`) for the code graph
-//! disk cache (format version 8).
+//! disk cache (version `FORMAT_VERSION`).
 //!
 //! Layout of `<hash>.cgidx` (single-pass streamed write, seekable sectioned read):
 //! - Header: magic `MDCGIDX\0`, version `u32`, root key, ledger epoch, receipts.
@@ -149,11 +149,82 @@ fn read_receipts(bytes: &[u8], cursor: &mut usize) -> Option<Receipts> {
     let mut receipts = Receipts::with_capacity(count);
     for _ in 0..count {
         let id = read_str(bytes, cursor)?.to_owned();
-        let rev = u64::from_le_bytes(bytes.get(*cursor..*cursor + 8)?.try_into().ok()?);
-        *cursor += 8;
+        let rev = read_u64(bytes, cursor)?;
         receipts.insert(id, rev);
     }
     Some(receipts)
+}
+
+fn read_u64(bytes: &[u8], cursor: &mut usize) -> Option<u64> {
+    let value = u64::from_le_bytes(bytes.get(*cursor..*cursor + 8)?.try_into().ok()?);
+    *cursor += 8;
+    Some(value)
+}
+
+fn encode_header(key: &str, epoch: &str, receipts: &Receipts, out: &mut Vec<u8>) {
+    out.extend_from_slice(MAGIC_IDX);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    write_str(key, out);
+    write_str(epoch, out);
+    write_receipts(receipts, out);
+}
+
+/// The footer: the word table, records, TOC and links sections' `(offset, len)`, then `MAGIC_END`.
+fn encode_footer(sections: [(u64, u64); 4], out: &mut Vec<u8>) {
+    out.clear();
+    for (offset, len) in sections {
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+    out.extend_from_slice(MAGIC_END);
+}
+
+/// The fields a snapshot record and a delta-frame upsert share, ahead of their tokens.
+struct RecordHead {
+    parse_error: String,
+    package_name: String,
+    namespace_name: String,
+    go_package_name: String,
+    calls_bytes: Option<u64>,
+    has_reexports: bool,
+    raw_imports: Vec<String>,
+    top_level_types: Vec<String>,
+    symbols: Symbols,
+}
+
+fn encode_record_head(node: &Node, out: &mut Vec<u8>) {
+    write_str(&node.parse_error, out);
+    write_str(&node.package_name, out);
+    write_str(&node.namespace_name, out);
+    write_str(&node.go_package_name, out);
+    out.push(u8::from(node.calls_bytes.is_some()) | (u8::from(node.has_reexports) << 1));
+    if let Some(b) = node.calls_bytes {
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    write_str_list(&node.raw_imports, out);
+    write_str_list(&node.top_level_types, out);
+    node.symbols.encode(out);
+}
+
+fn decode_record_head(bytes: &[u8], cursor: &mut usize) -> Option<RecordHead> {
+    let parse_error = read_str(bytes, cursor)?.to_owned();
+    let package_name = read_str(bytes, cursor)?.to_owned();
+    let namespace_name = read_str(bytes, cursor)?.to_owned();
+    let go_package_name = read_str(bytes, cursor)?.to_owned();
+    let calls_tag = *bytes.get(*cursor)?;
+    *cursor += 1;
+    let calls_bytes = if (calls_tag & 1) != 0 { Some(read_u64(bytes, cursor)?) } else { None };
+    Some(RecordHead {
+        parse_error,
+        package_name,
+        namespace_name,
+        go_package_name,
+        calls_bytes,
+        has_reexports: (calls_tag & 2) != 0,
+        raw_imports: read_str_list(bytes, cursor)?,
+        top_level_types: read_str_list(bytes, cursor)?,
+        symbols: Symbols::decode(bytes, cursor, intern)?,
+    })
 }
 
 fn write_delta_tokens(ids: &[u32], out: &mut Vec<u8>) {
@@ -202,15 +273,9 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     let mut writer = CountingWrite::new(out);
     let mut buf = Vec::new();
 
-    // 1. Header
-    buf.extend_from_slice(MAGIC_IDX);
-    buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    write_str(key, &mut buf);
-    write_str(epoch, &mut buf);
-    write_receipts(receipts, &mut buf);
+    encode_header(key, epoch, receipts, &mut buf);
     writer.write_all(&buf)?;
 
-    // 2. Shared word table (compacted to only words referenced by this graph's nodes' tokens or calls)
     let words: WordTable = graph.word_table();
     let mut remap: Vec<u32> = vec![u32::MAX; words.slot_count()];
     let mut live_ids: Vec<u32> = Vec::new();
@@ -218,22 +283,12 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
         if node.fingerprint.is_none() {
             continue;
         }
-        for &id in node.tokens.iter() {
+        let calls = node.calls.as_ref().map(|calls| calls.callees()).unwrap_or_default();
+        for &id in node.tokens.iter().chain(calls) {
             let slot = id as usize;
             if remap[slot] == u32::MAX {
-                let dense = live_ids.len() as u32;
-                remap[slot] = dense;
+                remap[slot] = live_ids.len() as u32;
                 live_ids.push(id);
-            }
-        }
-        if let Some(calls) = &node.calls {
-            for &id in calls.callees() {
-                let slot = id as usize;
-                if remap[slot] == u32::MAX {
-                    let dense = live_ids.len() as u32;
-                    remap[slot] = dense;
-                    live_ids.push(id);
-                }
             }
         }
     }
@@ -248,7 +303,6 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     }
     let word_table_len = writer.pos - word_table_offset;
 
-    // 3. Records section (streamed one node at a time)
     let mut rel_to_toc_idx: HashMap<&str, u32> = HashMap::with_capacity(graph.nodes.len());
     let persisted_nodes: Vec<&Node> = graph.nodes.iter().filter(|n| n.fingerprint.is_some()).collect();
     for (idx, node) in persisted_nodes.iter().enumerate() {
@@ -263,18 +317,7 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     for node in &persisted_nodes {
         let Some((size, mtime_ns)) = node.fingerprint else { continue };
         buf.clear();
-        write_str(&node.parse_error, &mut buf);
-        write_str(&node.package_name, &mut buf);
-        write_str(&node.namespace_name, &mut buf);
-        write_str(&node.go_package_name, &mut buf);
-        let calls_tag = u8::from(node.calls_bytes.is_some()) | (u8::from(node.has_reexports) << 1);
-        buf.push(calls_tag);
-        if let Some(b) = node.calls_bytes {
-            buf.extend_from_slice(&b.to_le_bytes());
-        }
-        write_str_list(&node.raw_imports, &mut buf);
-        write_str_list(&node.top_level_types, &mut buf);
-        node.symbols.encode(&mut buf);
+        encode_record_head(node, &mut buf);
         remapped_tokens.clear();
         remapped_tokens.extend(node.tokens.iter().enumerate().map(|(i, &id)| (remap[id as usize], node.token_counts.get(i))));
         remapped_tokens.sort_unstable_by_key(|&(id, _)| id);
@@ -321,7 +364,6 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     }
     let records_len = writer.pos - records_offset;
 
-    // 4. TOC section
     let toc_offset = writer.pos;
     buf.clear();
     write_varint(toc.len() as u64, &mut buf);
@@ -340,7 +382,6 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     }
     let toc_len = writer.pos - toc_offset;
 
-    // 5. Links section (resolver ObservedInputs)
     let links_offset = writer.pos;
     buf.clear();
     let inputs = graph.observed_inputs();
@@ -352,17 +393,7 @@ pub(super) fn write_graph_snapshot(graph: &Graph, key: &str, epoch: &str, receip
     writer.write_all(&buf)?;
     let links_len = writer.pos - links_offset;
 
-    // 6. Fixed 72-byte footer
-    buf.clear();
-    buf.extend_from_slice(&word_table_offset.to_le_bytes());
-    buf.extend_from_slice(&word_table_len.to_le_bytes());
-    buf.extend_from_slice(&records_offset.to_le_bytes());
-    buf.extend_from_slice(&records_len.to_le_bytes());
-    buf.extend_from_slice(&toc_offset.to_le_bytes());
-    buf.extend_from_slice(&toc_len.to_le_bytes());
-    buf.extend_from_slice(&links_offset.to_le_bytes());
-    buf.extend_from_slice(&links_len.to_le_bytes());
-    buf.extend_from_slice(MAGIC_END);
+    encode_footer([(word_table_offset, word_table_len), (records_offset, records_len), (toc_offset, toc_len), (links_offset, links_len)], &mut buf);
     debug_assert_eq!(buf.len() as u64, FOOTER_BYTES);
     writer.write_all(&buf)
 }
@@ -373,11 +404,7 @@ pub(super) fn write_cached_files_snapshot(files: &[CachedFile], key: &str, epoch
     let mut writer = CountingWrite::new(out);
     let mut buf = Vec::new();
 
-    buf.extend_from_slice(MAGIC_IDX);
-    buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    write_str(key, &mut buf);
-    write_str(epoch, &mut buf);
-    write_receipts(receipts, &mut buf);
+    encode_header(key, epoch, receipts, &mut buf);
     writer.write_all(&buf)?;
 
     let mut word_map: HashMap<&str, u32> = HashMap::new();
@@ -469,16 +496,7 @@ pub(super) fn write_cached_files_snapshot(files: &[CachedFile], key: &str, epoch
     writer.write_all(&[0])?;
     let links_len: u64 = 1;
 
-    buf.clear();
-    buf.extend_from_slice(&word_table_offset.to_le_bytes());
-    buf.extend_from_slice(&word_table_len.to_le_bytes());
-    buf.extend_from_slice(&records_offset.to_le_bytes());
-    buf.extend_from_slice(&records_len.to_le_bytes());
-    buf.extend_from_slice(&toc_offset.to_le_bytes());
-    buf.extend_from_slice(&toc_len.to_le_bytes());
-    buf.extend_from_slice(&links_offset.to_le_bytes());
-    buf.extend_from_slice(&links_len.to_le_bytes());
-    buf.extend_from_slice(MAGIC_END);
+    encode_footer([(word_table_offset, word_table_len), (records_offset, records_len), (toc_offset, toc_len), (links_offset, links_len)], &mut buf);
     writer.write_all(&buf)
 }
 
@@ -526,18 +544,7 @@ pub(super) fn encode_delta_frame(
         payload.push(1); // has_digest
         payload.extend_from_slice(&node.digest);
         payload.extend_from_slice(&node.read_at_ms.to_le_bytes());
-        write_str(&node.parse_error, &mut payload);
-        write_str(&node.package_name, &mut payload);
-        write_str(&node.namespace_name, &mut payload);
-        write_str(&node.go_package_name, &mut payload);
-        let calls_tag = u8::from(node.calls_bytes.is_some()) | (u8::from(node.has_reexports) << 1);
-        payload.push(calls_tag);
-        if let Some(b) = node.calls_bytes {
-            payload.extend_from_slice(&b.to_le_bytes());
-        }
-        write_str_list(&node.raw_imports, &mut payload);
-        write_str_list(&node.top_level_types, &mut payload);
-        node.symbols.encode(&mut payload);
+        encode_record_head(node, &mut payload);
         write_varint(node.tokens.len() as u64, &mut payload);
         for &id in node.tokens.iter() {
             write_str(words.get(id), &mut payload);
@@ -694,33 +701,15 @@ fn read_delta_log(log_path: &Path, expected_key: &str) -> Option<DeltaOverlay> {
         }
         for _ in 0..upserted_count {
             let rel = read_str(&payload, &mut cur)?.to_owned();
-            let size = u64::from_le_bytes(payload.get(cur..cur + 8)?.try_into().ok()?);
-            cur += 8;
-            let mtime_ns = u64::from_le_bytes(payload.get(cur..cur + 8)?.try_into().ok()?);
-            cur += 8;
+            let size = read_u64(&payload, &mut cur)?;
+            let mtime_ns = read_u64(&payload, &mut cur)?;
             let has_digest = *payload.get(cur)? != 0;
             cur += 1;
             let digest: [u8; 32] = payload.get(cur..cur + 32)?.try_into().ok()?;
             cur += 32;
-            let read_at_ms = u64::from_le_bytes(payload.get(cur..cur + 8)?.try_into().ok()?);
-            cur += 8;
-            let parse_error = read_str(&payload, &mut cur)?.to_owned();
-            let package_name = read_str(&payload, &mut cur)?.to_owned();
-            let namespace_name = read_str(&payload, &mut cur)?.to_owned();
-            let go_package_name = read_str(&payload, &mut cur)?.to_owned();
-            let calls_tag = *payload.get(cur)?;
-            cur += 1;
-            let has_reexports = (calls_tag & 2) != 0;
-            let calls_bytes = if (calls_tag & 1) != 0 {
-                let b = u64::from_le_bytes(payload.get(cur..cur + 8)?.try_into().ok()?);
-                cur += 8;
-                Some(b)
-            } else {
-                None
-            };
-            let raw_imports = read_str_list(&payload, &mut cur)?;
-            let top_level_types = read_str_list(&payload, &mut cur)?;
-            let symbols = Symbols::decode(&payload, &mut cur, intern)?;
+            let read_at_ms = read_u64(&payload, &mut cur)?;
+            let RecordHead { parse_error, package_name, namespace_name, go_package_name, calls_bytes, has_reexports, raw_imports, top_level_types, symbols } =
+                decode_record_head(&payload, &mut cur)?;
             let tokens = read_str_list(&payload, &mut cur)?;
             let token_counts = TokenCounts::decode(&payload, &mut cur, tokens.len())?;
             let has_calls = *payload.get(cur)?;
@@ -774,7 +763,6 @@ pub(super) fn stream_snapshot(
         return None;
     }
 
-    // 1. Read and validate 72-byte footer
     file.seek(SeekFrom::Start(file_len - FOOTER_BYTES)).ok()?;
     let mut footer = [0u8; FOOTER_BYTES as usize];
     file.read_exact(&mut footer).ok()?;
@@ -800,7 +788,6 @@ pub(super) fn stream_snapshot(
         return None;
     }
 
-    // 2. Read header
     file.seek(SeekFrom::Start(0)).ok()?;
     let header_len = usize::try_from(word_table_offset).ok()?;
     let mut header_bytes = vec![0u8; header_len];
@@ -821,7 +808,6 @@ pub(super) fn stream_snapshot(
     let mut receipts = read_receipts(&header_bytes, &mut cur)?;
     drop(header_bytes);
 
-    // 3. Read TOC section
     file.seek(SeekFrom::Start(toc_offset)).ok()?;
     let mut toc_bytes = vec![0u8; usize::try_from(toc_len).ok()?];
     file.read_exact(&mut toc_bytes).ok()?;
@@ -834,18 +820,14 @@ pub(super) fn stream_snapshot(
     let mut toc: Vec<TocEntry> = Vec::with_capacity(toc_count);
     for _ in 0..toc_count {
         let rel = read_str(&toc_bytes, &mut cur)?.to_owned();
-        let size = u64::from_le_bytes(toc_bytes.get(cur..cur + 8)?.try_into().ok()?);
-        cur += 8;
-        let mtime_ns = u64::from_le_bytes(toc_bytes.get(cur..cur + 8)?.try_into().ok()?);
-        cur += 8;
+        let size = read_u64(&toc_bytes, &mut cur)?;
+        let mtime_ns = read_u64(&toc_bytes, &mut cur)?;
         let has_digest = *toc_bytes.get(cur)? != 0;
         cur += 1;
         let digest: [u8; 32] = toc_bytes.get(cur..cur + 32)?.try_into().ok()?;
         cur += 32;
-        let read_at_ms = u64::from_le_bytes(toc_bytes.get(cur..cur + 8)?.try_into().ok()?);
-        cur += 8;
-        let record_offset = u64::from_le_bytes(toc_bytes.get(cur..cur + 8)?.try_into().ok()?);
-        cur += 8;
+        let read_at_ms = read_u64(&toc_bytes, &mut cur)?;
+        let record_offset = read_u64(&toc_bytes, &mut cur)?;
         let record_len = u32::from_le_bytes(toc_bytes.get(cur..cur + 4)?.try_into().ok()?);
         cur += 4;
         if record_offset < records_offset || record_offset.checked_add(u64::from(record_len))? > records_offset + records_len {
@@ -855,7 +837,6 @@ pub(super) fn stream_snapshot(
     }
     drop(toc_bytes);
 
-    // 4. Overlay `.cglog` if present
     let overlay = read_delta_log(log_path, expected_key);
     let mut links_valid = true;
     let mut removed: HashSet<String> = HashSet::new();
@@ -881,7 +862,6 @@ pub(super) fn stream_snapshot(
     }
     let total_files = live_base_count + upserted.len();
 
-    // 5. Read shared word table once
     file.seek(SeekFrom::Start(word_table_offset)).ok()?;
     let mut word_bytes = vec![0u8; usize::try_from(word_table_len).ok()?];
     file.read_exact(&mut word_bytes).ok()?;
@@ -896,7 +876,6 @@ pub(super) fn stream_snapshot(
     }
     drop(word_bytes);
 
-    // 6. Stream records sequentially with BufReader, skipping unwanted/overlaid entries
     let mut records: HashMap<String, DecodedRecord> = HashMap::with_capacity(total_files);
     let mut reader = BufReader::new(file);
     let mut stream_pos = u64::MAX;
@@ -919,23 +898,8 @@ pub(super) fn stream_snapshot(
         stream_pos += u64::from(entry.record_len);
 
         let mut cur = 0usize;
-        let parse_error = read_str(&rec_buf, &mut cur)?.to_owned();
-        let package_name = read_str(&rec_buf, &mut cur)?.to_owned();
-        let namespace_name = read_str(&rec_buf, &mut cur)?.to_owned();
-        let go_package_name = read_str(&rec_buf, &mut cur)?.to_owned();
-        let calls_tag = *rec_buf.get(cur)?;
-        cur += 1;
-        let has_reexports = (calls_tag & 2) != 0;
-        let calls_bytes = if (calls_tag & 1) != 0 {
-            let b = u64::from_le_bytes(rec_buf.get(cur..cur + 8)?.try_into().ok()?);
-            cur += 8;
-            Some(b)
-        } else {
-            None
-        };
-        let raw_imports = read_str_list(&rec_buf, &mut cur)?;
-        let top_level_types = read_str_list(&rec_buf, &mut cur)?;
-        let symbols = Symbols::decode(&rec_buf, &mut cur, intern)?;
+        let RecordHead { parse_error, package_name, namespace_name, go_package_name, calls_bytes, has_reexports, raw_imports, top_level_types, symbols } =
+            decode_record_head(&rec_buf, &mut cur)?;
         let tokens = read_delta_tokens(&rec_buf, &mut cur, word_count)?;
         let token_counts = TokenCounts::decode(&rec_buf, &mut cur, tokens.len())?;
         let has_calls = *rec_buf.get(cur)?;
@@ -987,7 +951,6 @@ pub(super) fn stream_snapshot(
         records.insert(rel, rec);
     }
 
-    // 7. Read links section if valid
     let mut persisted_inputs = None;
     if links_valid && links_len > 0 {
         let mut file = reader.into_inner();

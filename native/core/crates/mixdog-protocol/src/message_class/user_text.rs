@@ -1,5 +1,5 @@
 //! The text a restored user bubble shows (`transcript-restore/user-text.mjs`
-//! `createUserTextRestore().text`, with `tool-result-text.mjs` `toolResultText`): paste and
+//! `createUserTextRestore().text`): paste and
 //! file chips, `[Image: …]` lines, offloaded prompt bodies within the per-part and per-load
 //! byte caps, and the visualize feedback rewrite.
 
@@ -195,13 +195,11 @@ fn with_visualize_feedback_display(text: String) -> String {
     FEEDBACK_BLOCK.replace_all_with(&text, |caps| render_feedback(&parse_feedback(caps.get(1).unwrap_or_default())))
 }
 
-// ── toolResultText ───────────────────────────────────────────────────────────
-
 fn join_part_texts(parts: &[Value], depth: usize) -> String {
     parts.iter().map(|part| tool_result_part_text(part, depth)).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// `toolResultText(content)`.
+/// Tool-result content flattened to display text.
 pub fn tool_result_text(content: Option<&Value>) -> String {
     let content = match content {
         None | Some(Value::Null) => return String::new(),
@@ -331,8 +329,6 @@ fn tool_result_part_text(part: &Value, depth: usize) -> String {
     }
 }
 
-// ── The user bubble ──────────────────────────────────────────────────────────
-
 enum Entry {
     Text(String),
     /// A stored plain-text prompt part (its hex), read only when the prompt has no other text.
@@ -350,23 +346,29 @@ impl<'a> UserText<'a> {
         Self { blobs, remaining: PASTED_LINE_READ_BUDGET_BYTES }
     }
 
-    /// `offloadedPromptText(part, budget)`.
-    fn offloaded_prompt_text(&mut self, hex: &str) -> String {
+    /// A stored part's text within this load's budget (and the per-part cap): what it read, or an unreadable part's whole
+    /// allowance, is spent.
+    fn read_within_budget(&mut self, hex: &str) -> Option<String> {
         let allowance = PASTED_TEXT_MAX_BYTES.min(self.remaining);
         if allowance == 0 {
-            return String::new();
+            return None;
         }
         match self.blobs.text_within(hex, allowance) {
             Ok(Some(text)) => {
                 self.remaining -= text.len() as u64;
-                text
+                Some(text)
             }
-            Ok(None) | Err(ReadError::Missing) => String::new(),
+            Ok(None) | Err(ReadError::Missing) => None,
             Err(ReadError::Other) => {
                 self.remaining -= allowance;
-                String::new()
+                None
             }
         }
+    }
+
+    /// `offloadedPromptText(part, budget)`.
+    fn offloaded_prompt_text(&mut self, hex: &str) -> String {
+        self.read_within_budget(hex).unwrap_or_default()
     }
 
     /// `storedPasteLines(part, budget)`, formatted as Node prints the number.
@@ -375,23 +377,10 @@ impl<'a> UserText<'a> {
         if let Some(named) = PASTED_LINES.captures(&filename) {
             return Some(number_to_string(string_to_number(named.get(1).unwrap_or_default())));
         }
-        let allowance = PASTED_TEXT_MAX_BYTES.min(self.remaining);
-        if allowance == 0 {
-            return None;
-        }
-        match self.blobs.text_within(hex, allowance) {
-            Ok(Some(read)) => {
-                self.remaining -= read.len() as u64;
-                let value = read.replace("\r\n", "\n").replace('\r', "\n");
-                let value = value.trim_end_matches('\n');
-                Some(if value.is_empty() { 0 } else { value.split('\n').count() }.to_string())
-            }
-            Ok(None) | Err(ReadError::Missing) => None,
-            Err(ReadError::Other) => {
-                self.remaining -= allowance;
-                None
-            }
-        }
+        let read = self.read_within_budget(hex)?;
+        let value = read.replace("\r\n", "\n").replace('\r', "\n");
+        let value = value.trim_end_matches('\n');
+        Some(if value.is_empty() { 0 } else { value.split('\n').count() }.to_string())
     }
 
     /// `storedTextToken(part, number, budget)`.

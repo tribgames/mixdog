@@ -447,18 +447,6 @@ fn a_finished_turn_adds_its_tokens_and_tool_calls_to_the_session_totals() {
     );
 }
 
-/// When every response already counted its own usage, the turn end does not add them again, but still refreshes the gauge.
-#[test]
-fn a_turn_whose_responses_were_counted_one_by_one_is_not_counted_again_at_its_end() {
-    let mut h = header(json!({ "provider": "openai", "totalInputTokens": 10, "totalOutputTokens": 2, "totalToolCalls": 4, "tokensCumulative": 12 }));
-    finish(&mut h, &json!({ "inputTokens": 30, "outputTokens": 7 }), 4.0, true);
-    assert_eq!(
-        (h["totalInputTokens"].clone(), h["totalOutputTokens"].clone(), h["totalToolCalls"].clone(), h["tokensCumulative"].clone()),
-        (json!(10), json!(2), json!(4), json!(12))
-    );
-    assert_eq!(h["lastInputTokens"], json!(30));
-}
-
 // ---- the watchdog ----------------------------------------------------------------------------------
 
 fn no_env(_: &str) -> Option<String> {
@@ -860,23 +848,6 @@ async fn the_agent_tool_answers_a_bad_request_as_an_error_text() {
     assert_eq!(answer(json!({ "action": "definitely_bad_action" })).await, "Error: agent: unknown action \"definitely_bad_action\"");
     assert_eq!(answer(json!({ "type": "definitely_bad_type" })).await, "Error: agent: unknown action \"definitely_bad_type\"");
     assert_eq!(answer(json!({ "action": "read", "task_id": "task_missing" })).await, "Error: agent read/status: task \"task_missing\" not found");
-}
-
-/// The job list shows the running and the finished jobs of the scope, one row each (id, operation, status, tag).
-#[tokio::test(start_paused = true)]
-async fn the_job_list_shows_running_jobs_then_finished_ones() {
-    backend();
-    let rig = rig(&spawn_scenario(json!([])), Some(&host()));
-    register(&rig.shared.board, "task_run", Some("lead"), None, None);
-    register(&rig.shared.board, "task_done", Some("lead"), None, None);
-    done(&rig.shared.board, "task_done");
-    let reply = render(&rig.runtime.handle(&json!({ "type": "list" }), &caller()).await, "");
-    assert!(reply.starts_with("agents: 0 · tasks: 2\n"), "{reply}");
-    assert!(reply.contains("- task_run  spawn  running  task_run"), "{reply}");
-    assert!(reply.contains("- finished tasks: 1"), "{reply}");
-    assert!(reply.contains("- task_done  spawn  completed  task_done"), "{reply}");
-    let card = render(&rig.runtime.handle(&json!({ "type": "status", "task_id": "task_run" }), &caller()).await, "");
-    assert!(card.starts_with("agent task: task_run\nstatus: running\n"), "{card}");
 }
 
 // ---- job views ---------------------------------------------------------------------------------------

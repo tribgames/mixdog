@@ -1,0 +1,307 @@
+use super::*;
+
+impl SessionActor {
+    /// A run's notice, live-only line or notification (`RunPort::notice`, `usage`, `compact_event`).
+    pub(super) fn run_shown(&mut self, turn: TurnId, shown: RunShown) {
+        match shown {
+            RunShown::Notice { text, tone, notice } => {
+                let text = super::super::live_rows::polish_notice_text(&text);
+                if text.is_empty() {
+                    return;
+                }
+                self.notice_with(Some(&turn), &text, tone.as_str(), notice.as_ref());
+            }
+            // A finished thinking row is a record of the turn that is no message of it: it reads the same live, in a
+            // snapshot, in any window and after a reload, and the model's context holds none of it.
+            RunShown::Reasoning(item) => {
+                if let ThreadItem::Reasoning { id, content, .. } = item.as_ref() {
+                    self.show_reasoning(&turn, id.as_str(), content);
+                }
+            }
+            RunShown::TextSettled(item) => {
+                self.settled_texts.push(item.clone());
+                // The streamed text as it stands: the live item the deltas built (none when nothing streamed into it). Whether
+                // it shows is decided at its show (`Change::Settled`): the run hands its rows and its shown events on apart, so
+                // its reply's commit may be ahead of it, and then that commit's row, or its failure, decides. A segment of only
+                // whitespace settles as no row, as at the turn's close: a restore drops it.
+                if let Some(text) = self
+                    .projected
+                    .live
+                    .iter()
+                    .find(|live| live.item.id() == &item)
+                    .filter(
+                        |live| !matches!(&live.item, ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } if text.trim().is_empty()),
+                    )
+                    .map(|live| live.item.clone())
+                {
+                    self.accept_view(Change::Settled { turn, item: text }, Vec::new());
+                }
+            }
+            RunShown::DisplaySettled { segments, reasoning, ack } => {
+                // The draft's message ends first, as at an assistant commit (`mark_committing`), written whole without it: the
+                // rows after it wait for that write (`Effect::Draft` with its ack), so a recovery never takes the attempt's
+                // text into the model's history; a process that dies between them loses the display rows instead. None of it is
+                // an answer: a prompt only its text committed is the user's to take back again.
+                let marks = self.deps.sensitive.clone();
+                let ended = self.run.as_mut().and_then(|run| {
+                    run.prompt.shown_settled();
+                    run.journal.message_committed();
+                    run.journal
+                        .written()
+                        .then(|| super::super::turn_draft::DraftWrite::Append { rid: run.turn.as_str().to_owned(), body: run.journal.reset(&*marks, &self.id) })
+                });
+                match ended {
+                    Some(ended) => self.accept_view_with(Change::Barrier, Vec::new(), vec![Effect::Draft(ended, Some(ack))]),
+                    None => drop(ack.send(Ok(()))),
+                }
+                for (id, text) in segments {
+                    // Blank text is no row, as at a settle before a tool call: its item ends with nothing stored, and a client's
+                    // live row of it ends on its completion, which folds to no row.
+                    if text.trim().is_empty() {
+                        let ended = self.projected.live.iter().find(|live| live.item.id() == &id).map(|live| live.item.clone());
+                        let notes = ended
+                            .map(|item| {
+                                Note::new(
+                                    "item/completed",
+                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None },
+                                )
+                            })
+                            .into_iter()
+                            .collect();
+                        self.accept_view(Change::LiveEnded(id), notes);
+                        continue;
+                    }
+                    self.committed_texts.push(id.clone());
+                    self.show_stored(Some(&turn), id.as_str(), json!({ "kind": "assistant", "id": id.as_str(), "text": text }));
+                }
+                // The thinking it was still showing came after all its text.
+                if let Some((id, text)) = reasoning {
+                    self.show_reasoning(&turn, id.as_str(), &[text]);
+                }
+                self.withdraw_live_tool_calls(&turn);
+            }
+            RunShown::Usage(report) => self.shown_usage(report),
+            RunShown::Call(mark) => self.shown_call(mark),
+            RunShown::Check(check) => {
+                if let Some(books) = self.deps.compaction.books(&self.id, &self.projected.header) {
+                    let change = super::super::usage_books::check_change(&self.projected.header, &check, &books, self.deps.clock.now_ms() as f64);
+                    self.defer_header(change);
+                }
+            }
+            RunShown::Settled(settled) => self.shown_settled(settled),
+            RunShown::SummariesSpent(spends) => self.deps.gateway_usage.record_summaries(&self.projected.header, &spends),
+            RunShown::SearchUsage(usage) => {
+                let note =
+                    Note::new("thread/tokenUsage/updated", &mixdog_app_protocol::v2::thread::TokenUsageUpdatedParams { thread_id: self.id.clone(), usage });
+                self.accept_view(Change::Barrier, vec![note]);
+            }
+            RunShown::Stage { stage, detail } => {
+                // The retained spinner takes the stage; the event stays for its readers (the CLI's exec feed).
+                if let Some(fields) = super::super::spinner::stage_fields(self.spinner(), &stage, detail.as_ref(), self.deps.clock.now_ms()) {
+                    self.patch_spinner(fields);
+                }
+                let note =
+                    Note::new("thread/stage/updated", &mixdog_app_protocol::v2::thread::ThreadStageUpdatedParams { thread_id: self.id.clone(), stage, detail });
+                self.accept_view(Change::Barrier, vec![note]);
+            }
+            RunShown::ModelRequest { request_index, phase, tool_calls } => {
+                let params = mixdog_app_protocol::v2::thread::ModelRequestUpdatedParams {
+                    thread_id: self.id.clone(),
+                    turn_id: turn.clone(),
+                    request_id: format!("model_request_{request_index}"),
+                    request_index,
+                    phase,
+                    duration_ms: None,
+                    usage: None,
+                    tool_calls,
+                };
+                self.accept_view(Change::Barrier, vec![Note::new("thread/modelRequest/updated", &params)]);
+            }
+            RunShown::ToolBatch { request_index, phase, iteration, calls, duration_ms } => {
+                let params = mixdog_app_protocol::v2::thread::ToolBatchUpdatedParams {
+                    thread_id: self.id.clone(),
+                    turn_id: turn.clone(),
+                    batch_id: format!("tool_batch_{request_index}"),
+                    phase,
+                    iteration,
+                    calls,
+                    duration_ms,
+                };
+                self.accept_view(Change::Barrier, vec![Note::new("thread/toolBatch/updated", &params)]);
+            }
+            RunShown::ToolStream => self.stream_heartbeat(),
+            RunShown::CompactUsage(report) => {
+                let now = self.deps.clock.now_ms();
+                let usage = super::super::live_rows::compact_usage_delta(self.id.as_str(), &report, now);
+                // `persistIterationMetrics` marks the turn's usage incremental, as for any call.
+                self.usage_incremental = true;
+                let change = super::super::usage_books::compact_usage_change(&self.projected.header, report.input_excludes_cache, &usage, now as f64);
+                self.accept_header(change);
+                let mut usage = usage;
+                usage["usageMetricsTurnId"] = self.projected.header.get("usageMetricsTurnId").cloned().unwrap_or(json!(0));
+                usage["usageMetricsEpoch"] = self.projected.header.get("usageMetricsEpoch").cloned().unwrap_or(json!(0));
+                let note =
+                    Note::new("thread/tokenUsage/updated", &mixdog_app_protocol::v2::thread::TokenUsageUpdatedParams { thread_id: self.id.clone(), usage });
+                self.accept_view(Change::Barrier, vec![note]);
+            }
+            RunShown::Pass(pass) => {
+                if matches!(pass.stage, mixdog_agent::env::PassStage::Done { changed: true, .. }) {
+                    self.context_compacted();
+                }
+                if let Some(books) = self.deps.compaction.books(&self.id, &self.projected.header) {
+                    let change = super::super::usage_books::pass_change(&self.projected.header, &pass, &books, self.deps.clock.now_ms() as f64);
+                    self.accept_header(change);
+                }
+            }
+            RunShown::Compact(event) => {
+                // A pass that changed the context writes the compaction record, whose divider is the one row it shows.
+                if super::super::live_rows::compact_changed(&event) && !self.agent_mode() {
+                    return;
+                }
+                let label = super::super::live_rows::compact_event_label(&event);
+                match event.status {
+                    // A pass that changed nothing says nothing happened: no client shows it once the pass has ended.
+                    mixdog_agent::env::CompactStatus::Skipped | mixdog_agent::env::CompactStatus::NoChange => return,
+                    // A failed pass is told where it failed, as a record of the turn.
+                    mixdog_agent::env::CompactStatus::Failed => {
+                        let id = new_id();
+                        self.show_stored(Some(&turn), &id, json!({ "kind": "statusdone", "id": id, "label": label }));
+                        return;
+                    }
+                    mixdog_agent::env::CompactStatus::Compacted => {}
+                }
+                let item = super::super::transcript::compact_marker_item(&new_id(), turn.as_str(), label);
+                // A pass that changed the context marks where the turn began: the rows above it
+                // are what the compaction took (`archiveItemsForCompaction`).
+                let before = super::super::live_rows::compact_changed(&event).then(|| self.run.as_ref().map(|run| run.input_item.clone())).flatten();
+                self.show_live(turn, item, before);
+            }
+        }
+    }
+
+    /// An agent's report of its context between model calls: the context's reading follows it, and no usage figure moves.
+    fn shown_context(&mut self, used: u64) {
+        let now = self.deps.clock.now_ms();
+        self.stats.measured(used as f64, now);
+        let set = [("lastContextTokens", json!(used)), ("lastContextTokensUpdatedAt", json!(now)), ("lastContextTokensStaleAfterCompact", json!(false))]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        self.defer_header(Some(HeaderChange { set, unset: Vec::new(), patch: Default::default() }));
+        if let Some(run) = self.run.as_mut() {
+            run.journal.context(Some(used));
+        }
+        self.publish_stats();
+    }
+
+    fn shown_usage(&mut self, report: super::super::run::UsageReport) {
+        let context_only = report.usage.raw.as_ref().filter(|raw| raw.get("context_only") == Some(&Value::Bool(true)));
+        if let Some(used) = context_only.and_then(|raw| raw.get("context_tokens")).and_then(Value::as_u64) {
+            return self.shown_context(used);
+        }
+        if let Some(run) = self.run.as_mut() {
+            run.live.usage(report.usage.output_tokens);
+        }
+        let now = self.deps.clock.now_ms();
+        let usage = super::super::live_rows::usage_delta(self.id.as_str(), &report, now);
+        self.stats.fold(&usage);
+        self.usage_incremental = true;
+        let books = self.deps.compaction.books(&self.id, &self.projected.header);
+        let pressure_usage = mixdog_agent::compact::pressure::with_prompt_cache_evidence(&self.projected.header, &usage, &report.usage);
+        let change = super::super::usage_books::usage_change(
+            &self.projected.header,
+            report.input_excludes_cache,
+            &pressure_usage,
+            &report.outgoing,
+            &report.send_tools,
+            books.as_ref(),
+            (report.sent_at_ms as f64, now as f64),
+        );
+        let change = super::super::usage_books::with_tail_book(change, report.tail_book.as_ref());
+        if let (Some(run), Some(reading)) = (self.run.as_mut(), change.as_ref().and_then(|change| change.set.get("lastContextTokens"))) {
+            if reading.is_null() {
+                run.journal.context(None);
+            } else if let Some(tokens) = reading.as_u64() {
+                run.journal.context(Some(tokens));
+            }
+        }
+        self.defer_header(change);
+        let usage: serde_json::Map<String, Value> =
+            usage.as_object().into_iter().flatten().filter(|(key, _)| *key != "sendTools").map(|(key, value)| (key.clone(), value.clone())).collect();
+        let note = Note::new(
+            "thread/tokenUsage/updated",
+            &mixdog_app_protocol::v2::thread::TokenUsageUpdatedParams { thread_id: self.id.clone(), usage: Value::Object(usage) },
+        );
+        self.accept_view(Change::Barrier, vec![note]);
+        self.publish_stats();
+        let Some(run) = self.run.as_mut() else { return };
+        let had = run.live_call.next();
+        let (input, output) = self.stats.tokens();
+        let (input, output) = (input.saturating_sub(run.tokens_at_start.0), output.saturating_sub(run.tokens_at_start.1));
+        if had {
+            self.patch_spinner([("liveCall", Value::Null)]);
+        }
+        self.patch_spinner([("inputTokens", json!(input)), ("outputTokens", json!(output))]);
+    }
+
+    fn shown_settled(&mut self, settled: super::super::run::Settled) {
+        let books = self.deps.compaction.books(&self.id, &self.projected.header);
+        let now = self.deps.clock.now_ms();
+        let change = super::super::usage_books::settled_change(&self.projected.header, &settled, self.usage_incremental, books.as_ref(), now as f64);
+        self.accept_header(change);
+        let (estimated_tokens, turn_effort) = super::super::usage_books::gateway_facts(&self.projected.header, &settled, books.as_ref());
+        self.deps.gateway_usage.record_ask(&super::super::gateway_usage::Ask {
+            header: &self.projected.header,
+            usage: &settled.chat_usage,
+            response_model: &settled.response_model,
+            tool_calls_total: settled.tool_calls_total,
+            message_count: settled.transcript.len(),
+            estimated_tokens,
+            turn_effort,
+            duration_ms: (now - settled.asked_at_ms) as f64,
+            transport_timing: None,
+        });
+    }
+
+    fn shown_call(&mut self, mark: super::super::run::CallMark) {
+        match mark {
+            super::super::run::CallMark::Streaming => {
+                let thinking = self.spinner().and_then(|spinner| spinner.get("thinking")).and_then(Value::as_bool) == Some(true);
+                let mode = if thinking { "thinking" } else { "responding" };
+                if self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str) != Some(mode) {
+                    self.patch_spinner([("mode", json!(mode))]);
+                }
+            }
+            super::super::run::CallMark::ToolCall => {
+                if self.run.as_mut().is_some_and(|run| run.live_call.withdraw()) {
+                    self.patch_spinner([("liveCall", Value::Null)]);
+                }
+                self.patch_spinner([("mode", json!("tool-use"))]);
+            }
+            super::super::run::CallMark::TaskWait(waiting) => {
+                let mode = self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str);
+                if waiting && mode != Some("task-wait") {
+                    self.patch_spinner([("mode", json!("task-wait"))]);
+                } else if !waiting && mode == Some("task-wait") {
+                    self.patch_spinner([("mode", json!("tool-use"))]);
+                }
+            }
+            super::super::run::CallMark::ToolApproval => {
+                if self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str) != Some("tool-approval") {
+                    self.patch_spinner([("mode", json!("tool-approval"))]);
+                }
+            }
+            super::super::run::CallMark::ToolPhaseCompleted => {
+                // The model takes the turn back: what it streams next is timed afresh, as a call after a usage report is. A
+                // run whose model reports its usage once, at the turn's end (an agent outside the loop), has no report in between.
+                if self.run.as_mut().is_some_and(|run| run.live_call.next()) {
+                    self.patch_spinner([("liveCall", Value::Null)]);
+                }
+                let mode = self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str);
+                if mode.is_some_and(|mode| mode != "requesting") {
+                    self.patch_spinner([("mode", json!("requesting"))]);
+                }
+            }
+        }
+    }
+}

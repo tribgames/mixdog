@@ -1869,15 +1869,7 @@ async fn deliver_fast_stop(
     };
     #[cfg(unix)]
     {
-        // SAFETY: a signal to the proven writer of the data directory's pid file.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0 {
-            return StopDispatch::Dispatched { pid };
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return StopDispatch::AlreadyAbsent;
-        }
-        StopDispatch::Failed(error.to_string())
+        signal_fast_stop(pid)
     }
     #[cfg(windows)]
     {
@@ -1888,6 +1880,20 @@ async fn deliver_fast_stop(
             Err(error) => StopDispatch::Failed(error.message()),
         }
     }
+}
+
+/// PostgreSQL's fast-shutdown request (`SIGINT`) to `pid`.
+#[cfg(unix)]
+fn signal_fast_stop(pid: u32) -> StopDispatch {
+    // SAFETY: a signal to the proven writer of the data directory's pid file.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0 {
+        return StopDispatch::Dispatched { pid };
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return StopDispatch::AlreadyAbsent;
+    }
+    StopDispatch::Failed(error.to_string())
 }
 
 /// What the stop must reach: nothing, a start handed to the OS whose cluster is not known ready, or a cluster attached to or started (its postmaster
@@ -1952,15 +1958,7 @@ fn initiate_fast_stop(runtime: &PgRuntime, data_dir: &Path, known: Option<Postma
     };
     #[cfg(unix)]
     {
-        // SAFETY: a signal to the proven writer of the data directory's pid file.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0 {
-            return Initiated::Done(StopDispatch::Dispatched { pid });
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Initiated::Done(StopDispatch::AlreadyAbsent);
-        }
-        Initiated::Done(StopDispatch::Failed(error.to_string()))
+        Initiated::Done(signal_fast_stop(pid))
     }
     #[cfg(windows)]
     {

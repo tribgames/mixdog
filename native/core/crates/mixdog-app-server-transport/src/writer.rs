@@ -698,7 +698,7 @@ impl ConnectionSink for ConnectionWriter {
 impl ConnectionWriter {
     fn open(&self, sub: SubscriptionId, recovery: Arc<dyn LaneRecovery>, ordered: bool) -> Result<(Arc<dyn Lane>, LaneRelease), SinkClosed> {
         let shared = &self.shared;
-        let replaced = {
+        let (replaced, lane) = {
             let mut state = shared.lock();
             if state.closing.is_some() {
                 return Err(SinkClosed);
@@ -724,7 +724,6 @@ impl ConnectionWriter {
             let lane = WriterLane { shared: Arc::clone(shared), sub: sub.clone(), serial, ordered };
             (replaced, lane)
         };
-        let (replaced, lane) = replaced;
         drop(replaced);
         shared.wake();
         Ok((Arc::new(lane), LaneRelease::new(shared.id, sub)))

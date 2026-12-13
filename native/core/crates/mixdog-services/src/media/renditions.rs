@@ -91,15 +91,18 @@ pub(crate) struct Permit {
     background: bool,
 }
 
-/// Frees one counted slot and starts the next waiting job.
-fn release(scheduler: &Arc<SchedulerInner>, background: bool) {
-    {
-        let mut state = scheduler.state.lock().unwrap();
-        state.active -= 1;
+impl SchedulerState {
+    fn free(&mut self, background: bool) {
+        self.active -= 1;
         if background {
-            state.background_active -= 1;
+            self.background_active -= 1;
         }
     }
+}
+
+/// Frees one counted slot and starts the next waiting job.
+fn release(scheduler: &Arc<SchedulerInner>, background: bool) {
+    scheduler.state.lock().unwrap().free(background);
     pump(scheduler);
 }
 
@@ -166,11 +169,7 @@ fn pump(scheduler: &Arc<SchedulerInner>) {
         };
         // A waiter that already gave up never sees its slot: it goes to the next one.
         if waiter.send(()).is_err() {
-            let mut state = scheduler.state.lock().unwrap();
-            state.active -= 1;
-            if background {
-                state.background_active -= 1;
-            }
+            scheduler.state.lock().unwrap().free(background);
         }
     }
 }
@@ -860,7 +859,6 @@ impl Inner {
 )]
 async fn generate_shared(inner: Arc<Inner>, key: String, request: Request) {
     let permit = inner.scheduler.enqueue(request.priority).permit().await;
-    // A video's poster takes owned values only (the future borrows nothing of `inner` or the request across an await).
     let outcome = if request.video {
         let parts = inner.posters.get().map(|posters| (posters.run.clone(), posters.ffmpeg.clone()));
         match parts {
@@ -972,7 +970,6 @@ async fn poster(
         _ => return Ok(None),
     };
     let seconds = parse_duration_seconds(&ran.stderr);
-    let (cache_dir, id) = (cache_root, id.clone());
-    let written = on_lane(lane, move || write_rendition(&cache_dir, variant, &id, ".jpg", &bytes)).await??;
+    let written = on_lane(lane, move || write_rendition(&cache_root, variant, &id, ".jpg", &bytes)).await??;
     Ok(written.map(|rendition| Rendition { duration_seconds: (seconds != 0).then_some(seconds), ..rendition }))
 }

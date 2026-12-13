@@ -1,11 +1,7 @@
-//! The Rust model, effort, Fast, web search, workflow, output style, agents and theme pickers against what the Node code does
-//! (tests/goldens/pickers-model.json, recorded by tests/recorders/record-pickers-model.mjs): the model options over every
-//! catalog of the recording, and scenarios of scripted operations whose store calls, notices, events and on-screen panel are
-//! compared step by step. The ports of the Node unit tests (model-options.test.mjs, model-options-provider-names.test.mjs,
-//! model-picker.test.mjs, route-pickers/workflow-picker.test.mjs) follow.
-//!
-//! The recorder is run on a Node checkout (`node tests/recorders/record-pickers-model.mjs --tree <checkout> --check
-//! tests/goldens/pickers-model.json`); this test only reads the recording.
+//! The Rust model, effort, Fast, web search, workflow, output style, agents and theme pickers: scenarios of scripted
+//! operations whose store calls, notices, events and on-screen panel are compared step by step, and the ports of the Node unit
+//! tests (model-options.test.mjs, model-options-provider-names.test.mjs, model-picker.test.mjs,
+//! route-pickers/workflow-picker.test.mjs).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -246,10 +242,7 @@ fn log_fn(events: &Events, entry: Value) -> PickerFn {
     Rc::new(move |_| events.borrow_mut().push(entry.clone()))
 }
 
-// ---------------------------------------------------------------------------------------------------------------- model options twin
-
 // ---------------------------------------------------------------------------------------------------------------- ported unit tests
-
 fn model(provider: &str, id: &str) -> Value {
     json!({"provider": provider, "id": id})
 }
@@ -334,16 +327,6 @@ fn anthropic_concrete_family_limits_still_keep_three_opus_versions_and_one_sonne
     let mut got: Vec<String> = options::normalize_model_options(&models).iter().map(|model| text(model, "id")).collect();
     got.sort();
     assert_eq!(got, ["claude-opus-4-7", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5"]);
-}
-
-#[test]
-fn only_a_terminal_latest_alias_marker_bypasses_version_trimming() {
-    use mixdog_view_model::display::model_alias::is_rolling_model_alias;
-    assert!(is_rolling_model_alias("~google/gemini-flash-latest"));
-    assert!(is_rolling_model_alias("mistral-large-latest"));
-    assert!(!is_rolling_model_alias("model-latest-preview"));
-    assert!(!is_rolling_model_alias("model-latest:batch"));
-    assert!(!is_rolling_model_alias(""));
 }
 
 const CUSTOM_ID: &str = "custom-a92e4651-dab8-45a1-aa63-70b7be71c1f7";

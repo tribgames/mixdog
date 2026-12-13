@@ -62,8 +62,9 @@ pub struct ActivityRailPins {
     pub revision: u64,
 }
 
-fn object<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
-    map.get(key).and_then(Value::as_object)
+/// The object at `key`, empty when there is none.
+fn object<'a>(map: &'a Map<String, Value>, key: &str) -> &'a Map<String, Value> {
+    map.get(key).and_then(Value::as_object).unwrap_or(empty())
 }
 
 fn empty() -> &'static Map<String, Value> {
@@ -84,7 +85,7 @@ fn retention_days(desktop: &Map<String, Value>, key: &str, choices: &[i64]) -> O
 }
 
 pub fn session_retention(config: &Map<String, Value>) -> Option<SessionRetention> {
-    let desktop = object(config, "desktop").unwrap_or(empty());
+    let desktop = object(config, "desktop");
     Some(SessionRetention {
         auto_archive_days: retention_days(desktop, "sessionAutoArchiveDays", SESSION_AUTO_ARCHIVE_DAY_CHOICES)?,
         auto_delete_days: retention_days(desktop, "sessionAutoDeleteDays", SESSION_AUTO_DELETE_DAY_CHOICES)?,
@@ -93,7 +94,7 @@ pub fn session_retention(config: &Map<String, Value>) -> Option<SessionRetention
 
 /// Automatic cookie import: on unless the user saved "off"; an empty profile means none is bound.
 pub fn browser_cookie_auto_import(config: &Map<String, Value>) -> (bool, String) {
-    let stored = object(object(config, "desktop").unwrap_or(empty()), "browserCookieAutoImport").unwrap_or(empty());
+    let stored = object(object(config, "desktop"), "browserCookieAutoImport");
     let profile = stored.get("profileId").and_then(Value::as_str).unwrap_or("");
     (stored.get("enabled") != Some(&Value::Bool(false)), profile.to_owned())
 }
@@ -119,14 +120,13 @@ fn choose_computer_backend(stored: Option<&Value>, windows: bool) -> ComputerBac
 
 /// `desktop.computerBackend`, read afresh from the config.
 pub fn computer_backend(config: &Map<String, Value>) -> ComputerBackendChoice {
-    choose_computer_backend(object(config, "desktop").unwrap_or(empty()).get("computerBackend"), cfg!(windows))
+    choose_computer_backend(object(config, "desktop").get("computerBackend"), cfg!(windows))
 }
 
 /// How many bot-to-bot handoffs in a row a chain may make (`desktop.botHandoffLimit`): a missing or out-of-range
 /// stored value is the default.
 pub fn bot_handoff_limit(config: &Map<String, Value>) -> i64 {
     object(config, "desktop")
-        .unwrap_or(empty())
         .get("botHandoffLimit")
         .and_then(super::notifications::safe_integer)
         .filter(|n| (BOT_HANDOFF_LIMIT_MIN..=BOT_HANDOFF_LIMIT_MAX).contains(n))
@@ -134,10 +134,10 @@ pub fn bot_handoff_limit(config: &Map<String, Value>) -> i64 {
 }
 
 pub fn desktop_settings(config: &Map<String, Value>) -> DesktopSettings {
-    let desktop = object(config, "desktop").unwrap_or(empty());
-    let agent = object(config, "agent").unwrap_or(empty());
-    let auto_clear = object(agent, "autoClear").unwrap_or(empty());
-    let compaction = object(agent, "compaction").unwrap_or(empty());
+    let desktop = object(config, "desktop");
+    let agent = object(config, "agent");
+    let auto_clear = object(agent, "autoClear");
+    let compaction = object(agent, "compaction");
     let retention = |key: &str, choices: &[i64], default| desktop.get(key).and_then(Value::as_i64).filter(|days| choices.contains(days)).unwrap_or(default);
     DesktopSettings {
         auto_clear: flag(auto_clear, "enabled", true),

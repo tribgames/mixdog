@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::host::HostNotificationShowParams;
@@ -495,9 +495,7 @@ impl Drop for ServerNotifier {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or(0)
-}
+use mixdog_rt::time::now_ms;
 
 /// `max` characters, the last of them an ellipsis when the text was cut.
 fn clip(text: &str, max: usize) -> String {

@@ -73,13 +73,7 @@ enum Owner {
     Lost,
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
+pub(crate) use mixdog_js::hex_encode as hex;
 
 /// Comparison that does not stop at the first differing byte.
 pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
@@ -95,6 +89,7 @@ pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
 const HOLD_DEFAULT: std::time::Duration = std::time::Duration::from_millis(120_000);
 const HOLD_MIN: std::time::Duration = std::time::Duration::from_millis(1_000);
 const HOLD_MAX: std::time::Duration = std::time::Duration::from_millis(5 * 60_000);
+
 pub struct Machine {
     instance_id: String,
     version: String,
@@ -139,6 +134,7 @@ pub struct Machine {
     release_started: bool,
     effects: Vec<Effect>,
 }
+
 impl Machine {
     pub fn new(instance_id: String, version: String) -> Self {
         Self {
@@ -179,8 +175,6 @@ impl Machine {
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
     }
-
-    // ---- inputs from the running core -------------------------------------------------
 
     pub fn begin_activity(&mut self, info: ActivityInfo) -> u64 {
         self.begin_activity_settling(info, BUSY_WORK_SETTLED)
@@ -318,8 +312,6 @@ impl Machine {
         self.settle(kind.node_text());
     }
 
-    // ---- boot transitions (LR §3) -----------------------------------------------------
-
     pub fn set_blocked(&mut self, blocked: Blocked) -> Result<(), CommandError> {
         self.boot_step(Phase::Blocked(blocked), |phase| matches!(phase, Phase::Booting | Phase::Blocked(_)))
     }
@@ -349,8 +341,6 @@ impl Machine {
         }
         Ok(())
     }
-
-    // ---- the owning app ---------------------------------------------------------------
 
     /// The app process `identity` owns this core, its exit watched by the watch of the generation returned: the app that started the
     /// core (`serve --owner-stdin`), or the one that adopted it.
@@ -465,8 +455,6 @@ impl Machine {
         self.phase = Phase::Stopped;
         self.seq += 1;
     }
-
-    // ---- management commands (LR §6.1) ------------------------------------------------
 
     /// `hold(ttlMs)` of Node's work gate (`daemon-work-gate.mjs`): the running work is read in the same step, and busy leaves (or puts)
     /// admission open while idle keeps it closed until a release, the drain commit, or `ttl` (default 120 s, at least 1 s, at most 5 minutes)
@@ -614,8 +602,6 @@ impl Machine {
         if ct_eq(confirm_token, &self.terminate_token()) { Ok(()) } else { Err(CommandError::ConfirmationInvalid) }
     }
 
-    // ---- views -----------------------------------------------------------------------
-
     pub fn status(&self) -> CoreStatus {
         let (blocked, migration, drain, fenced) = match &self.phase {
             Phase::Blocked(blocked) => (
@@ -671,8 +657,6 @@ impl Machine {
     pub fn starts_closed(&self) -> Option<mixdog_protocol::DrainReason> {
         self.starts_closed
     }
-
-    // ---- internals --------------------------------------------------------------------
 
     fn state_name(&self) -> StateName {
         match self.phase {

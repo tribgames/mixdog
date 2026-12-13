@@ -411,6 +411,11 @@ impl<R> Future for JobHandle<R> {
     }
 }
 
+impl std::error::Error for LaneFull {}
+impl std::error::Error for LaneWedged {}
+impl std::error::Error for SubmitWaitError {}
+impl std::error::Error for JobDropped {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,8 +432,3 @@ mod tests {
         assert_eq!(queued().tool(), None);
     }
 }
-
-impl std::error::Error for LaneFull {}
-impl std::error::Error for LaneWedged {}
-impl std::error::Error for SubmitWaitError {}
-impl std::error::Error for JobDropped {}

@@ -47,11 +47,18 @@ pub(super) struct Answer {
     /// False when the answer is known partial (a federated section failed, or the graph left
     /// unindexed files): Node's `markScopedCacheIncomplete`, so the result is not reused.
     pub complete: bool,
-    /// The whole answer is an error body (`classifyResultKind`). A single call's error does not
+    /// The whole answer is an error body. A single call's error does not
     /// make it incomplete, but a federated parent counts an erroring section as a failed one.
     pub error: bool,
     /// The files the graphs behind the answer held unindexed (`options._parseWarnings`).
     pub warnings: Warnings,
+}
+
+impl Answer {
+    /// An anchor's refusal: an error body that recorded no dependency.
+    fn refused(text: String) -> Self {
+        Answer { text, dependency_roots: None, complete: true, error: true, warnings: Warnings::default() }
+    }
 }
 
 /// What a call knows beyond its arguments: where trusted roots come from, and the session's cwd
@@ -208,7 +215,7 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     {
         if args.files.len() == 1 {
             match resolve_file_anchor_root("code_graph", &args.files[0], &base, explicit)? {
-                FileAnchor::Error(text) => return Ok(Answer { text, dependency_roots: None, complete: true, error: true, warnings: Warnings::default() }),
+                FileAnchor::Error(text) => return Ok(Answer::refused(text)),
                 FileAnchor::Root(Some(anchor_root)) => {
                     root = anchor_root;
                     args.files[0] = abs_from(&base, &args.files[0]).to_string_lossy().into_owned();
@@ -223,13 +230,12 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     }
     if let Some(file) = args.file.as_deref().filter(|_| !has_aggregate) {
         match resolve_file_anchor_root("code_graph", file, &base, explicit)? {
-            FileAnchor::Error(text) => return Ok(Answer { text, dependency_roots: None, complete: true, error: true, warnings: Warnings::default() }),
-            FileAnchor::Root(anchor_root) => {
-                if let Some(anchor_root) = anchor_root {
-                    root = anchor_root;
-                    rerooted = true;
-                }
+            FileAnchor::Error(text) => return Ok(Answer::refused(text)),
+            FileAnchor::Root(Some(anchor_root)) => {
+                root = anchor_root;
+                rerooted = true;
             }
+            FileAnchor::Root(None) => {}
         }
     }
     if !has_file_arg && !explicit && !rerooted {
@@ -346,7 +352,7 @@ impl Section {
     }
 }
 
-/// `classifyResultKind(body) == 'error'`.
+/// Whether `body` reads as an error result.
 pub(super) fn is_error_body(body: &str) -> bool {
     let lower = body.trim_start().to_lowercase();
     if lower.starts_with("[error") {

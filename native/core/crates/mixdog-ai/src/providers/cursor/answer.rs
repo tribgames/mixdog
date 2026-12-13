@@ -418,84 +418,10 @@ fn grep_success(text: &str, args: &GrepArgs) -> Writer {
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .filter(|line| !line.is_empty() && !line.starts_with("[total ") && !line.starts_with("... ["))
         .collect();
-    // The results the search skipped at the request's offset, said where the result kind says it.
-    let offset_applied = |result: &mut Writer, field: u32| {
-        if args.offset > 0 {
-            result.varint(field, args.offset as u64);
-        }
-    };
     let union = match mode {
-        "files_with_matches" => {
-            let files: Vec<&str> = lines.iter().map(|line| line.trim()).filter(|line| !line.starts_with("(no matches)")).collect();
-            let mut result = Writer::new();
-            for file in &files {
-                result.string(1, file);
-            }
-            result.varint(2, files.len() as u64);
-            offset_applied(&mut result, 6);
-            case(2, result)
-        }
-        "count" => {
-            let mut result = Writer::new();
-            let (mut files, mut total) = (0u64, 0u64);
-            for line in &lines {
-                let (file, count) = match count_row(line) {
-                    Some(parsed) => parsed,
-                    None if line.bytes().all(|b| b.is_ascii_digit()) => (args.path.as_str(), line.parse().unwrap_or(0)),
-                    None => continue,
-                };
-                let mut entry = Writer::new();
-                entry.string(1, file);
-                entry.varint(2, count);
-                result.message(1, entry);
-                files += 1;
-                total += count;
-            }
-            result.varint(2, files);
-            result.varint(3, total);
-            offset_applied(&mut result, 7);
-            case(1, result)
-        }
-        _ => {
-            let mut by_file: Vec<(String, Vec<(u64, String)>)> = Vec::new();
-            let mut current = args.path.clone();
-            for line in &lines {
-                let (file, row) = if let Some(caps) = GROUPED_ROW.captures(line) {
-                    (current.clone(), (number(&caps, 1), caps.get(2).map_or("", |m| m.as_str()).to_owned()))
-                } else if let Some(caps) = NUMBERED_ROW.captures(line) {
-                    (current.clone(), (number(&caps, 1), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
-                } else if let Some(caps) = PATH_ROW.captures(line) {
-                    (caps[1].to_owned(), (number(&caps, 2), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
-                } else if let Some(caps) = NUMBER_ROW.captures(line) {
-                    (current.clone(), (number(&caps, 1), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
-                } else {
-                    current = HITS.replace(line, "").into_owned();
-                    continue;
-                };
-                match by_file.iter_mut().find(|(known, _)| *known == file) {
-                    Some((_, rows)) => rows.push(row),
-                    None => by_file.push((file, vec![row])),
-                }
-            }
-            let mut result = Writer::new();
-            let mut matched = 0u64;
-            for (file, rows) in &by_file {
-                let mut entry = Writer::new();
-                entry.string(1, file);
-                for (line_number, content) in rows {
-                    let mut row = Writer::new();
-                    row.varint(1, *line_number);
-                    row.string(2, content);
-                    entry.message(2, row);
-                }
-                matched += rows.len() as u64;
-                result.message(1, entry);
-            }
-            result.varint(2, matched);
-            result.varint(3, matched);
-            offset_applied(&mut result, 7);
-            case(3, result)
-        }
+        "files_with_matches" => files_result(&lines, args),
+        "count" => count_result(&lines, args),
+        _ => content_result(&lines, args),
     };
     let mut success = Writer::new();
     success.string(1, &args.pattern);
@@ -506,6 +432,87 @@ fn grep_success(text: &str, args: &GrepArgs) -> Writer {
     entry.message(2, union);
     success.message(4, entry);
     case(1, success)
+}
+
+/// The results the search skipped at the request's offset, said where the result kind says it.
+fn note_offset(result: &mut Writer, field: u32, args: &GrepArgs) {
+    if args.offset > 0 {
+        result.varint(field, args.offset as u64);
+    }
+}
+
+fn files_result(lines: &[&str], args: &GrepArgs) -> Writer {
+    let files: Vec<&str> = lines.iter().map(|line| line.trim()).filter(|line| !line.starts_with("(no matches)")).collect();
+    let mut result = Writer::new();
+    for file in &files {
+        result.string(1, file);
+    }
+    result.varint(2, files.len() as u64);
+    note_offset(&mut result, 6, args);
+    case(2, result)
+}
+
+fn count_result(lines: &[&str], args: &GrepArgs) -> Writer {
+    let mut result = Writer::new();
+    let (mut files, mut total) = (0u64, 0u64);
+    for line in lines {
+        let (file, count) = match count_row(line) {
+            Some(parsed) => parsed,
+            None if line.bytes().all(|b| b.is_ascii_digit()) => (args.path.as_str(), line.parse().unwrap_or(0)),
+            None => continue,
+        };
+        let mut entry = Writer::new();
+        entry.string(1, file);
+        entry.varint(2, count);
+        result.message(1, entry);
+        files += 1;
+        total += count;
+    }
+    result.varint(2, files);
+    result.varint(3, total);
+    note_offset(&mut result, 7, args);
+    case(1, result)
+}
+
+fn content_result(lines: &[&str], args: &GrepArgs) -> Writer {
+    let mut by_file: Vec<(String, Vec<(u64, String)>)> = Vec::new();
+    let mut current = args.path.clone();
+    for line in lines {
+        let (file, row) = if let Some(caps) = GROUPED_ROW.captures(line) {
+            (current.clone(), (number(&caps, 1), caps.get(2).map_or("", |m| m.as_str()).to_owned()))
+        } else if let Some(caps) = NUMBERED_ROW.captures(line) {
+            (current.clone(), (number(&caps, 1), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
+        } else if let Some(caps) = PATH_ROW.captures(line) {
+            (caps[1].to_owned(), (number(&caps, 2), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
+        } else if let Some(caps) = NUMBER_ROW.captures(line) {
+            (current.clone(), (number(&caps, 1), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
+        } else {
+            current = HITS.replace(line, "").into_owned();
+            continue;
+        };
+        match by_file.iter_mut().find(|(known, _)| *known == file) {
+            Some((_, rows)) => rows.push(row),
+            None => by_file.push((file, vec![row])),
+        }
+    }
+    let mut result = Writer::new();
+    let mut matched = 0u64;
+    for (file, rows) in &by_file {
+        let mut entry = Writer::new();
+        entry.string(1, file);
+        for (line_number, content) in rows {
+            let mut row = Writer::new();
+            row.varint(1, *line_number);
+            row.string(2, content);
+            entry.message(2, row);
+        }
+        matched += rows.len() as u64;
+        result.message(1, entry);
+    }
+    result.varint(2, matched);
+    result.varint(3, matched);
+    note_offset(&mut result, 7, args);
+    case(3, result)
 }
 
 #[cfg(test)]

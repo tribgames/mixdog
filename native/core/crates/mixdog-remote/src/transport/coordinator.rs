@@ -73,8 +73,6 @@ use crate::webrtc::signal::candidate_json;
 use crate::webrtc::signal::ice_servers_json;
 use crate::webrtc::signal::parse_ice_servers;
 
-// ---- what the host provides -------------------------------------------------------------------
-
 /// The result of a host operation: done now, or reported later through a `complete_*` method.
 pub enum Settle<T> {
     Now(T),
@@ -122,6 +120,10 @@ pub enum SealFault {
 }
 
 /// The E2EE channel operations the stream needs.
+#[allow(
+    clippy::result_unit_err,
+    reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
+)]
 pub trait StreamChannel {
     /// Seals one record whose plaintext is already packed (`split::prepare`).
     fn encrypt_binary(&mut self, packed: &[u8]) -> Result<Vec<u8>, SealFault>;
@@ -130,35 +132,11 @@ pub trait StreamChannel {
         RecordFormat::default()
     }
     /// The plaintext of one application box (a JSON document).
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn decrypt_json(&mut self, box_bytes: &[u8]) -> Result<Vec<u8>, ()>;
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn seal_control(&mut self, message: &Value, lane: &ControlLane) -> Result<Vec<u8>, ()>;
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn open_control(&mut self, raw: &[u8], lane: &ControlLane) -> Result<ControlOpen, ()>;
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn register_control_lane(&mut self, lane: &ControlLane) -> Result<(), ()>;
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn activate_control_lane(&mut self, lane: &ControlLane) -> Result<(), ()>;
-    #[allow(
-        clippy::result_unit_err,
-        reason = "This existing boundary intentionally returns an opaque refusal; the coordinator supplies the stable end reason without exposing a new public error type"
-    )]
     fn retire_control_lane(&mut self, lane: &ControlLane) -> Result<(), ()>;
 }
 
@@ -221,8 +199,6 @@ pub trait MediaAdapter {
     fn writable(&mut self);
     fn close(&mut self);
 }
-
-// ---- results ---------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -393,8 +369,6 @@ impl Diagnostics {
     }
 }
 
-// ---- state ------------------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Carrier {
     Relay,
@@ -548,17 +522,21 @@ const fn relay_protocol_name(relay_protocol: RelayProtocol) -> &'static str {
     }
 }
 
+const fn candidate_type_name(candidate_type: CandidateType) -> &'static str {
+    match candidate_type {
+        CandidateType::Host => "host",
+        CandidateType::Srflx => "srflx",
+        CandidateType::Prflx => "prflx",
+        CandidateType::Relay => "relay",
+    }
+}
+
 /// The pair selected at open as the close line names it: this side's candidate type and transport and, for a relay
 /// candidate, the transport of its TURN allocation. `unknown` is a report that named no pair, or no relay transport.
 /// The remote candidate is left out: it does not say how the peer reaches its own TURN server.
 fn selected_at_open(pair: Option<&CandidatePair>) -> String {
     let Some(pair) = pair else { return "unknown".to_owned() };
-    let kind = match pair.local_type {
-        CandidateType::Host => "host",
-        CandidateType::Srflx => "srflx",
-        CandidateType::Prflx => "prflx",
-        CandidateType::Relay => "relay",
-    };
+    let kind = candidate_type_name(pair.local_type);
     let protocol = match pair.protocol {
         Some(TransportProtocol::Udp) => "udp",
         Some(TransportProtocol::Tcp) => "tcp",
@@ -574,6 +552,11 @@ fn selected_at_open(pair: Option<&CandidatePair>) -> String {
 /// A round trip in milliseconds as a close line names it: `-` when none was measured.
 fn rtt_field(ms: Option<f64>) -> String {
     ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.1}"))
+}
+
+/// ` detail=<detail>` for a log line, or nothing for an absent or empty detail.
+fn detail_field(detail: Option<&str>) -> String {
+    detail.filter(|detail| !detail.is_empty()).map(|detail| format!(" detail={detail}")).unwrap_or_default()
 }
 
 /// An ended attempt's close line up to its retry fields, and when it ended.
@@ -873,8 +856,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.closed
     }
 
-    // ---- the job queue --------------------------------------------------------------------------
-
     /// Runs queued continuations until none is left (a microtask drain).
     pub fn settle(&mut self) {
         while let Some(job) = self.jobs.pop_front() {
@@ -945,8 +926,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.wake();
     }
 
-    // ---- completions of operations the host reported `Later` -----------------------------------
-
     /// The relay socket took (or lost) the oldest write on `channel`'s lane the host reported `Later`.
     pub fn complete_relay_send(&mut self, channel: PeerChannel, ok: bool) {
         if let Some((bytes, meter)) = self.relay_pending[channel as usize].pop_front() {
@@ -971,8 +950,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             self.jobs.push_back(Job::AnswerFailed { connection_id: connection_id.to_owned() });
         }
     }
-
-    // ---- carriers -------------------------------------------------------------------------------
 
     fn current_carrier(&self) -> Carrier {
         match (&self.direct, self.current_direct) {
@@ -1007,13 +984,8 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
     fn buffered_of(&mut self, carrier: &Carrier) -> usize {
         match carrier {
             Carrier::Relay => self.relay_in_flight,
-            Carrier::Direct(connection) => {
-                if self.direct.as_ref().is_some_and(|direct| &direct.connection_id == connection && direct.peer) {
-                    self.host.peer_buffered(connection)
-                } else {
-                    0
-                }
-            }
+            Carrier::Direct(connection) if self.carrier_usable(carrier) => self.host.peer_buffered(connection),
+            Carrier::Direct(_) => 0,
         }
     }
 
@@ -1021,9 +993,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
     /// share of a direct peer's, which its drain signal counts.
     fn bulk_buffered_of(&mut self, carrier: &Carrier) -> usize {
         match carrier {
-            Carrier::Direct(connection) if self.direct.as_ref().is_some_and(|direct| &direct.connection_id == connection && direct.peer) => {
-                self.host.peer_app_buffered(connection)
-            }
+            Carrier::Direct(connection) if self.carrier_usable(carrier) => self.host.peer_app_buffered(connection),
             _ => self.buffered_of(carrier),
         }
     }
@@ -1175,8 +1145,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.send_control(&message, carrier);
     }
 
-    // ---- path changes ---------------------------------------------------------------------------
-
     /// The live attempt reached a step now.
     fn reached(&mut self, step: impl FnOnce(&mut Steps) -> &mut Option<u64>) {
         let at = self.host.now();
@@ -1228,7 +1196,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.relay_monitor.reset(at);
         self.clear_pings(RELAY_ID);
         self.reason = Some(why);
-        let tail = detail.filter(|detail| !detail.is_empty()).map(|detail| format!(" detail={detail}")).unwrap_or_default();
+        let tail = detail_field(detail);
         let line = format!("{} path=relay reason={}{tail}", self.label, why.wire_name());
         self.host.log(&line);
         self.receiver.carrier_changed(at);
@@ -1350,7 +1318,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         // path that keeps failing is tried less and less often. Only a restart the client asks
         // for shortens this deadline, and never below one window.
         self.next_attempt_at = at.max(state.started_at + retry_window(self.direct_failures));
-        let tail = detail.filter(|detail| !detail.is_empty()).map(|detail| format!(" detail={detail}")).unwrap_or_default();
+        let tail = detail_field(detail);
         let summary = format!(
             "{} direct-closed reason={}{tail} generation={} opened={} local={} remote={} local-relay={} selected-at-open={} steps-ms={} {} srtt-ms={} pair-rtt-ms={}",
             self.label,
@@ -1384,8 +1352,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         }
         Some(EndedAttempt { summary, at })
     }
-
-    // ---- peer events ----------------------------------------------------------------------------
 
     /// A local ICE candidate (`None`: gathering complete), signaled as is. `relay_protocol` is how a relay candidate's
     /// TURN server is reached; it is counted for the close line and never signaled.
@@ -1423,12 +1389,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             direct.open = true;
             direct.relayed = relayed;
             // The peer's end as this side's stack classed it: a `prflx` one was learned from the peer's own check.
-            let remote = pair.as_ref().map_or("unknown", |pair| match pair.remote_type {
-                CandidateType::Host => "host",
-                CandidateType::Srflx => "srflx",
-                CandidateType::Prflx => "prflx",
-                CandidateType::Relay => "relay",
-            });
+            let remote = pair.as_ref().map_or("unknown", |pair| candidate_type_name(pair.remote_type));
             direct.selected_at_open = Some(format!("{} remote-at-open={remote}", selected_at_open(pair.as_ref())));
             direct.pair_rtt_ms = pair.as_ref().and_then(|pair| pair.current_round_trip_time_ms);
         }
@@ -1503,8 +1464,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             self.close_direct(connection_id, reason, true, None, detail);
         }
     }
-
-    // ---- starting a peer ------------------------------------------------------------------------
 
     fn start_peer(&mut self, at: u64) {
         if !self.host.peer_host_attached() {
@@ -1619,8 +1578,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         }
     }
 
-    // ---- signals --------------------------------------------------------------------------------
-
     fn names_offer(offer: &Option<OfferRef>, connection_id: &str, generation: u64) -> bool {
         offer.as_ref().is_some_and(|offer| offer.connection_id == connection_id && offer.generation == generation)
     }
@@ -1707,8 +1664,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             Signal::Offer { .. } => {}
         }
     }
-
-    // ---- control inbound ------------------------------------------------------------------------
 
     fn match_pong(&mut self, key: &str, id: u64, at: u64) {
         // Only a pong for a locally timed ping still outstanding on THIS carrier, consumed once.
@@ -1824,8 +1779,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         let result = self.channel.open_control(box_bytes, &lane);
         self.jobs.push_back(Job::ControlOpened { key: key.to_owned(), result });
     }
-
-    // ---- application inbound --------------------------------------------------------------------
 
     /// Offers one opened payload to the assembler and, when whole, to the application. The
     /// result reaches `drain_run` as `Job::Assembled` (Node awaits this).
@@ -1990,8 +1943,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         }
         self.drain_inbound();
     }
-
-    // ---- application outbound -------------------------------------------------------------------
 
     fn pump_outbound(&mut self) {
         if self.pumping {
@@ -2370,8 +2321,6 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         &self.label
     }
 
-    // ---- lifecycle ------------------------------------------------------------------------------
-
     fn check_direct_health(&mut self, at: u64) {
         let Some((connection, started_at, open)) = self.direct.as_ref().map(|direct| (direct.connection_id.clone(), direct.started_at, direct.open)) else {
             return;
@@ -2459,11 +2408,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
     }
 
     /// Ends the session from outside (client removed, revoked, replaced).
-    pub fn close(&mut self, reason: EndReason) -> Ended {
-        self.close_inner(reason)
-    }
-
-    fn close_inner(&mut self, end_reason: EndReason) -> Ended {
+    pub fn close(&mut self, end_reason: EndReason) -> Ended {
         if let Some(ended) = &self.ended {
             return ended.clone();
         }
@@ -2519,7 +2464,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         if self.closed {
             return;
         }
-        let ended = self.close_inner(end_reason);
+        let ended = self.close(end_reason);
         self.host.ended(&ended);
     }
 

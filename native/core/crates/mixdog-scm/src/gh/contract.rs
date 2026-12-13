@@ -301,17 +301,13 @@ pub fn validate(input: &Value) -> Result<GithubRequest, ScmFailure> {
     {
         return Err(type_error("Invalid close reason."));
     }
-    if let Some(sha) = object.get("sha") {
-        // `/^[a-f0-9]{40}$/i.test(sha)` reads the value as a string.
-        let sha = mixdog_js::value_to_string(sha);
-        if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err(type_error("sha must be a full commit hash."));
-        }
-    }
-    if let Some(sha) = object.get("head_sha") {
-        let sha = mixdog_js::value_to_string(sha);
-        if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err(type_error("head_sha must be a full commit hash."));
+    for key in ["sha", "head_sha"] {
+        if let Some(sha) = object.get(key) {
+            // `/^[a-f0-9]{40}$/i.test(sha)` reads the value as a string.
+            let sha = mixdog_js::value_to_string(sha);
+            if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err(type_error(format!("{key} must be a full commit hash.")));
+            }
         }
     }
     for key in ["owner", "organization"] {

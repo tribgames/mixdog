@@ -111,6 +111,7 @@ mod tests {
             self.reply.lock().unwrap().take().expect("one question per channel")
         }
     }
+
     fn answer(answer: ProxyAnswer) -> Result<Value, HostError> {
         Ok(serde_json::to_value(ModelProxyResult { result: answer }).unwrap())
     }

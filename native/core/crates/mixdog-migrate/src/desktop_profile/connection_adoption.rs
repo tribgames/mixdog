@@ -172,17 +172,9 @@ fn copy_to_stage(data: &Path, from: &Path, copy: &Copy) -> Result<PathBuf> {
     Ok(stage)
 }
 
-/// One-time repair. Must run under the daemon's migration ownership before connection stores are opened.
-pub fn run(data: &Path) -> Result<()> {
-    run_with(data, &|_| Ok(()))
-}
-
-/// Same fault seam as the profile supplement: tests cut a durable step, then resume the recorded plan.
-pub fn run_with(data: &Path, fault: &dyn Fn(&str) -> Result<()>) -> Result<()> {
-    run_with_progress(data, fault, &|| {})
-}
-
-/// [`run_with`], calling `on_converting` once before adopting earlier-version desktop connection files.
+/// One-time repair. Must run under the daemon's migration ownership before connection stores are opened; `fault` cuts a
+/// durable step so a test can resume the recorded plan, and `on_converting` is called once before adopting earlier-version
+/// desktop connection files.
 pub fn run_with_progress(data: &Path, fault: &dyn Fn(&str) -> Result<()>, on_converting: &dyn Fn()) -> Result<()> {
     let mut journal = match durable::read_optional(&data.join(MARKER))? {
         Some(bytes) => serde_json::from_slice::<Journal>(&bytes).map_err(|error| Blocked::journal(format!("connections-adoption: {error}")))?,

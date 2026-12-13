@@ -267,11 +267,13 @@ impl Standby {
     }
 
     /// A parked standby's handle, for tests.
+    #[cfg(test)]
     pub fn parked(&self) -> Option<ProcessHandle> {
         self.state().parked.first().map(|parked| parked.handle.clone())
     }
 
     /// A parked standby's handle once one is parked, for tests; the caller bounds the wait.
+    #[cfg(test)]
     pub async fn wait_parked(&self) -> ProcessHandle {
         loop {
             let mut signal = std::pin::pin!(self.parked_signal.notified());

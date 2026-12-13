@@ -10,12 +10,12 @@ pub const TRANSPORT_CONTROL_CHANNEL_LABEL: &str = "mixdog-transport-control";
 /// Phone → desktop live-view input channel (text messages).
 pub const INPUT_CHANNEL_LABEL: &str = "mixdog-input";
 /// A carrier drain to this many buffered bytes is reported as `Buffered`.
-pub const BUFFER_LOW_BYTES: u32 = 1024 * 1024;
+pub const BUFFER_LOW_BYTES: u32 = crate::transport::consts::BUFFER_LOW_BYTES as u32;
 /// Messages that arrive before `Open` are held up to this many bytes; the receiver repairs
 /// anything beyond it.
-pub const BUFFER_HIGH_BYTES: usize = 8 * 1024 * 1024;
+pub const BUFFER_HIGH_BYTES: usize = crate::transport::consts::BUFFER_HIGH_BYTES;
 /// Longest failure detail forwarded to the owner.
-pub const MAX_DETAIL_CHARS: usize = 200;
+pub const MAX_DETAIL_CHARS: usize = crate::transport::consts::MAX_DETAIL_CHARS;
 pub const MAX_ICE_SERVERS: usize = 16;
 pub const MAX_ICE_URLS: usize = 16;
 
@@ -276,6 +276,8 @@ impl std::fmt::Display for PeerFault {
     }
 }
 
+impl std::error::Error for PeerFault {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +312,3 @@ mod tests {
         assert!(PeerConfig::new(vec![empty]).validate().is_err());
     }
 }
-
-impl std::error::Error for PeerFault {}

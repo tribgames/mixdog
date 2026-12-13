@@ -11,20 +11,27 @@ use crate::manager::LocalProcessManager;
 use crate::terminal::SpawnProfile;
 use crate::terminal::TerminalTabs;
 
+/// Windows PowerShell running `script`, passed encoded so no quoting of the command line reaches it.
+#[cfg(windows)]
+fn encoded_powershell(script: &str) -> SpawnProfile {
+    use base64::Engine;
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    SpawnProfile {
+        id: None,
+        path: "powershell.exe".into(),
+        args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(utf16)],
+        env: Vec::new(),
+    }
+}
+
 /// The scripted shell. With arguments, so the tab layer adds no shell integration of its own; on Windows it is PowerShell, so
 /// the tab's label is the one Node recorded.
 pub fn profile() -> SpawnProfile {
     #[cfg(windows)]
     {
-        use base64::Engine;
-        let script = "$in = [Console]::In; $out = [Console]::Out; while ($null -ne ($l = $in.ReadLine())) { if ($l -match '^@exit (\\d+)$') { exit [int]$Matches[1] }; $out.Write($l + [char]13 + [char]10); $out.Flush() }";
-        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        SpawnProfile {
-            id: None,
-            path: "powershell.exe".into(),
-            args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(utf16)],
-            env: Vec::new(),
-        }
+        encoded_powershell(
+            "$in = [Console]::In; $out = [Console]::Out; while ($null -ne ($l = $in.ReadLine())) { if ($l -match '^@exit (\\d+)$') { exit [int]$Matches[1] }; $out.Write($l + [char]13 + [char]10); $out.Flush() }",
+        )
     }
     #[cfg(not(windows))]
     SpawnProfile {
@@ -71,15 +78,9 @@ const HEADER_MAX: usize = {
 pub fn framed_profile() -> SpawnProfile {
     #[cfg(windows)]
     {
-        use base64::Engine;
-        let script = "$in = [Console]::In; $out = [Console]::OpenStandardOutput(); $utf8 = [Text.Encoding]::UTF8; $nl = [string][char]13 + [char]10; $esc = [string][char]27; $bel = [string][char]7; while ($null -ne ($l = $in.ReadLine())) { if ($l -match '^@exit (\\d+)$') { exit [int]$Matches[1] }; if ($l -match '^@bytes (.*)$') { foreach ($x in $Matches[1].Split('|')) { $b = [byte[]]::new([int]($x.Length / 2)); for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($x.Substring(2 * $i, 2), 16) }; $h = [Text.Encoding]::ASCII.GetBytes([string]$b.Length + ':'); $out.Write($h, 0, $h.Length); $out.Write($b, 0, $b.Length); $out.Flush() }; continue }; if ($l -match '^@fill (\\d+)$') { $n = [int]$Matches[1]; $chunks = @(('0123456789abcdef' * ($n / 16 + 1)).Substring(0, $n)) } elseif ($l -match '^@chunks (.*)$') { $chunks = $Matches[1].Split('|') } else { $chunks = @($l + '\\n') }; foreach ($c in $chunks) { $t = [regex]::Replace($c.Replace('\\n', $nl).Replace('\\e', $esc).Replace('\\a', $bel), '\\\\x([0-9a-f]{2})', { [string][char][Convert]::ToInt32($args[0].Groups[1].Value, 16) }); $b = $utf8.GetBytes($t); $h = [Text.Encoding]::ASCII.GetBytes([string]$b.Length + ':'); $out.Write($h, 0, $h.Length); $out.Write($b, 0, $b.Length); $out.Flush() } }";
-        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        SpawnProfile {
-            id: None,
-            path: "powershell.exe".into(),
-            args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(utf16)],
-            env: Vec::new(),
-        }
+        encoded_powershell(
+            "$in = [Console]::In; $out = [Console]::OpenStandardOutput(); $utf8 = [Text.Encoding]::UTF8; $nl = [string][char]13 + [char]10; $esc = [string][char]27; $bel = [string][char]7; while ($null -ne ($l = $in.ReadLine())) { if ($l -match '^@exit (\\d+)$') { exit [int]$Matches[1] }; if ($l -match '^@bytes (.*)$') { foreach ($x in $Matches[1].Split('|')) { $b = [byte[]]::new([int]($x.Length / 2)); for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($x.Substring(2 * $i, 2), 16) }; $h = [Text.Encoding]::ASCII.GetBytes([string]$b.Length + ':'); $out.Write($h, 0, $h.Length); $out.Write($b, 0, $b.Length); $out.Flush() }; continue }; if ($l -match '^@fill (\\d+)$') { $n = [int]$Matches[1]; $chunks = @(('0123456789abcdef' * ($n / 16 + 1)).Substring(0, $n)) } elseif ($l -match '^@chunks (.*)$') { $chunks = $Matches[1].Split('|') } else { $chunks = @($l + '\\n') }; foreach ($c in $chunks) { $t = [regex]::Replace($c.Replace('\\n', $nl).Replace('\\e', $esc).Replace('\\a', $bel), '\\\\x([0-9a-f]{2})', { [string][char][Convert]::ToInt32($args[0].Groups[1].Value, 16) }); $b = $utf8.GetBytes($t); $h = [Text.Encoding]::ASCII.GetBytes([string]$b.Length + ':'); $out.Write($h, 0, $h.Length); $out.Write($b, 0, $b.Length); $out.Flush() } }",
+        )
     }
     // `length` counts bytes in the C locale.
     #[cfg(not(windows))]

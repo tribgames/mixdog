@@ -47,8 +47,6 @@ pub trait RemoteFileReader: Send + Sync {
     async fn read_range(&self, root: &str, rel: &str, offset: u64, length: u64) -> WsResult<serde_json::Value>;
 }
 
-// ── Server answers ──────────────────────────────────────────────────────────
-
 fn bad(what: impl std::fmt::Display) -> WsError {
     WsError::plain(format!("The server sent an invalid response: {what}."))
 }
@@ -138,8 +136,6 @@ pub fn server_read_range(value: &serde_json::Value, offset: u64, requested: u64)
     Ok((server_chunk_bytes(chunk.get("data"), requested)?, size, mtime))
 }
 
-// ── Local names ─────────────────────────────────────────────────────────────
-
 /// JS `\s`: Unicode White_Space without U+0085, plus U+FEFF.
 fn js_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
@@ -196,8 +192,6 @@ fn posix_basename(rel: &str) -> &str {
     rel.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
-// ── The machine ─────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 pub struct Begun {
     pub download_id: String,
@@ -228,22 +222,11 @@ struct Download {
     armed: u64,
 }
 
-#[cfg(unix)]
 fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> std::io::Result<()> {
     while !bytes.is_empty() {
+        #[cfg(unix)]
         let n = std::os::unix::fs::FileExt::write_at(file, bytes, offset)?;
-        if n == 0 {
-            return Err(std::io::ErrorKind::WriteZero.into());
-        }
-        bytes = &bytes[n..];
-        offset += n as u64;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> std::io::Result<()> {
-    while !bytes.is_empty() {
+        #[cfg(windows)]
         let n = std::os::windows::fs::FileExt::seek_write(file, bytes, offset)?;
         if n == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());

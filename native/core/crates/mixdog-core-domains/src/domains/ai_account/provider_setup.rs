@@ -23,19 +23,9 @@ const API_PROVIDERS: [ApiProvider; 8] = [
     ApiProvider { id: "stepfun", name: "StepFun", env: Some("STEPFUN_API_KEY"), url: Some("https://platform.stepfun.ai/interface-key") },
 ];
 
-/// `AGENT_PROVIDER_ENV` (`shared/provider-api-key.mjs`): the variable each key-based provider
-/// declares; Vertex AI declares none.
-fn declared_env(id: &str) -> Option<&'static str> {
-    match id {
-        "openai" => Some("OPENAI_API_KEY"),
-        "anthropic" => Some("ANTHROPIC_API_KEY"),
-        "gemini" => Some("GEMINI_API_KEY"),
-        "deepseek" => Some("DEEPSEEK_API_KEY"),
-        "xai" => Some("XAI_API_KEY"),
-        "openrouter" => Some("OPENROUTER_API_KEY"),
-        "stepfun" => Some("STEPFUN_API_KEY"),
-        _ => None,
-    }
+/// The API providers' ids, in setup order.
+pub(super) fn api_provider_ids() -> impl Iterator<Item = &'static str> {
+    API_PROVIDERS.iter().map(|p| p.id)
 }
 
 /// `OAUTH_PROVIDERS`: id, name and description, in the order the setup lists them.
@@ -112,16 +102,7 @@ impl Default for SetupOptions {
     }
 }
 
-/// JavaScript truthiness of a config value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `String(value)` for the scalars a config can hold; `None` for what is not truthy.
 fn text(value: Option<&Value>) -> Option<String> {
@@ -271,9 +252,8 @@ struct ApiCredential {
 /// its row says of it.
 fn api_credential(world: &dyn SetupWorld, p: &ApiProvider, configured_enabled: bool, check_secrets: bool) -> ApiCredential {
     let resolved_env = world.resolved_env_name(p.id);
-    let declared = declared_env(p.id).or(p.env);
-    let env_name = resolved_env.clone().or_else(|| declared.map(str::to_owned));
-    let env = resolved_env.is_some() || declared.is_some_and(|name| world.env(name).is_some_and(|value| !value.is_empty()));
+    let env_name = resolved_env.clone().or_else(|| p.env.map(str::to_owned));
+    let env = resolved_env.is_some() || p.env.is_some_and(|name| world.env(name).is_some_and(|value| !value.is_empty()));
     let account = format!("agent.{}.apiKey", p.id);
     let stored = check_secrets && world.has_stored_secret(&account);
     let authenticated = env || stored || if check_secrets { world.has_agent_api_key(p.id) } else { configured_enabled };

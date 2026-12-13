@@ -14,8 +14,6 @@ pub(crate) mod tests;
 
 use std::io;
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_rt::InLane;
@@ -268,9 +266,7 @@ impl Drop for HeldClaim {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
+use mixdog_rt::time::now_ms_u64 as now_ms;
 
 fn hex16() -> String {
     format!("{:016x}", rand::random::<u64>())

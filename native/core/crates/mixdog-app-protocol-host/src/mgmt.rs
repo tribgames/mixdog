@@ -50,6 +50,11 @@ impl StopReason {
             StopReason::NoClients => DrainReason::NoClients,
         }
     }
+
+    /// Whether the stop is a replacement by another build (its request names the build).
+    pub fn is_replacement(self) -> bool {
+        matches!(self, StopReason::Update | StopReason::Restart | StopReason::FastDeploy | StopReason::SshReplace)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,13 +217,6 @@ pub struct ReplacementBuild {
     /// Node compares for compatibility, which no Rust build carries.
     pub revision: String,
     pub version: String,
-}
-
-impl StopReason {
-    /// Whether the stop is a replacement by another build (its request names the build).
-    pub fn is_replacement(self) -> bool {
-        matches!(self, StopReason::Update | StopReason::Restart | StopReason::FastDeploy | StopReason::SshReplace)
-    }
 }
 
 impl ReplacementBuild {

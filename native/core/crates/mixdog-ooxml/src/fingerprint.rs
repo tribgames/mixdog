@@ -16,9 +16,7 @@ use crate::zipio::Package;
 
 const VOLATILE_PARTS: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
 
-fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 /// The fingerprint of a document's bytes. An error (jszip's reason) when a package cannot be opened as an archive.
 pub fn document_fingerprint_bytes(buffer: &[u8], format: &str) -> Result<String, String> {

@@ -66,7 +66,6 @@ impl ExecSpec {
             args: Vec::new(),
             cwd: cwd.into(),
             env_set: Vec::new(),
-            // Node's `childEnvironment` (env-scrub.mjs `scrubRuntimeRootVars`): the host's own identity never reaches a child.
             env_remove: child_env_removed(),
             stdin: None,
             time_limit: None,

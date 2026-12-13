@@ -1,4 +1,3 @@
-// Private names for existing callback/result shapes; representations are unchanged.
 type SettingLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 use crate::transport::deadlines::GEMINI_MODELS;
@@ -201,14 +200,14 @@ impl GoogleAdapter {
         self
     }
 
-    /// Warms the Gemini API now, as `GeminiProvider`'s constructor does (`gemini.mjs:291`), and again before each send
-    /// (`send`, `gemini.mjs:651`).
     /// The settings the adapter reads (its first-byte and idle windows) from `var` instead of the process environment.
     pub fn with_settings(mut self, var: Arc<SettingLookup>) -> Self {
         self.var = var;
         self
     }
 
+    /// Warms the Gemini API now, as `GeminiProvider`'s constructor does (`gemini.mjs:291`), and again before each send
+    /// (`send`, `gemini.mjs:651`).
     pub fn with_preconnect(mut self, preconnect: Preconnect) -> Self {
         preconnect.warm(super::codec::GEMINI_ORIGIN);
         self.preconnect = Some(preconnect);
@@ -309,6 +308,14 @@ impl GoogleAdapter {
         Err(err)
     }
 
+    /// `authorization` once it is this account's, its credential remembered for redaction.
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    fn admitted(&self, authorization: Authorization) -> Result<Authorization, ProviderError> {
+        self.check_identity(&authorization)?;
+        self.note_carried(&authorization);
+        Ok(authorization)
+    }
+
     fn authorized(wire: &WireRequest, authorization: &Authorization) -> WireRequest {
         let mut request = wire.clone();
         // A header the codec gave a slot keeps its place in the head; any other goes last.
@@ -396,9 +403,7 @@ impl GoogleAdapter {
         let Some(key) = key else {
             return self.dispatch_on(&self.driver, request, wire, recovery).await;
         };
-        let authorization = ApiKeyAuth::authorization(key.to_owned())?;
-        self.check_identity(&authorization)?;
-        self.note_carried(&authorization);
+        let authorization = self.admitted(ApiKeyAuth::authorization(key.to_owned())?)?;
         self.send_authorized(&self.driver, request, wire, &authorization, recovery).await
     }
 
@@ -410,14 +415,10 @@ impl GoogleAdapter {
         wire: &WireRequest,
         recovery: bool,
     ) -> Result<(HttpResponse, AttemptHandle), ProviderError> {
-        let mut authorization = self.auth.authorize().await?;
-        self.check_identity(&authorization)?;
-        self.note_carried(&authorization);
+        let mut authorization = self.admitted(self.auth.authorize().await?)?;
         let mut sent = self.send_authorized(driver, request, wire, &authorization, recovery).await?;
         if sent.0.status == 401 && !crate::providers::compat::login::opencode_go::gateway_owns_auth_recovery() && self.auth.rejected(&authorization).await {
-            authorization = self.auth.authorize().await?;
-            self.check_identity(&authorization)?;
-            self.note_carried(&authorization);
+            authorization = self.admitted(self.auth.authorize().await?)?;
             sent = self.send_authorized(driver, request, wire, &authorization, recovery).await?;
         }
         Ok(sent)
@@ -455,9 +456,7 @@ impl GoogleAdapter {
     /// calls take whatever credential is current and report what comes back.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn fetch_listing(&self, wire: &WireRequest) -> Result<Vec<u8>, ProviderError> {
-        let authorization = self.auth.authorize().await?;
-        self.check_identity(&authorization)?;
-        self.note_carried(&authorization);
+        let authorization = self.admitted(self.auth.authorize().await?)?;
         let response = self.driver.aux().send(Self::authorized(wire, &authorization), GEMINI_MODELS).await?;
         let succeeded = response.is_success();
         let read = response.read_all().await?;
@@ -492,6 +491,11 @@ enum PublisherEnd {
     RepeatedToken,
 }
 
+/// The nouns of a listing's progress line: `pages` pages, `models` models.
+fn counted_words(pages: usize, models: usize) -> (&'static str, &'static str) {
+    (if pages == 1 { "page" } else { "pages" }, if models == 1 { "model" } else { "models" })
+}
+
 impl GoogleAdapter {
     /// The fixed table plus what the publisher listings add, whether every publisher answered, and the failure that left one
     /// unanswered.
@@ -516,8 +520,7 @@ impl GoogleAdapter {
             let outcome = match listed {
                 Some(Ok(PublisherEnd::Complete)) => Outcome::Complete(items),
                 Some(Ok(PublisherEnd::RepeatedToken)) => {
-                    let page_word = if pages == 1 { "page" } else { "pages" };
-                    let model_word = if items.len() == 1 { "model" } else { "models" };
+                    let (page_word, model_word) = counted_words(pages, items.len());
                     mixdog_rt::node_stderr!(
                         "[vertex-ai] publisher {publisher} model listing repeated page token after {pages} {page_word} ({} {model_word} arrived)",
                         items.len()
@@ -539,8 +542,7 @@ impl GoogleAdapter {
                     }
                 }
                 None => {
-                    let page_word = if pages == 1 { "page" } else { "pages" };
-                    let model_word = if items.len() == 1 { "model" } else { "models" };
+                    let (page_word, model_word) = counted_words(pages, items.len());
                     mixdog_rt::node_stderr!(
                         "[vertex-ai] publisher {publisher} model listing timed out after {}ms ({pages} {page_word}, {} {model_word} arrived)",
                         VERTEX_DISCOVERY_BUDGET.as_millis(),
@@ -898,8 +900,8 @@ impl ProviderAdapter for GoogleAdapter {
 
     fn first_response_budget(&self, model: &str, parameters: Option<&mixdog_protocol::JsonValue>) -> Option<FirstResponseBudget> {
         match self.codec.target() {
-            // The Gemini API waits its one long window on each attempt of its request ladder.
-            Target::Gemini { .. } => Some(attempt_budget(&self.first_byte_policy(model)?)),
+            // The Gemini API and Antigravity wait their one long window on each attempt of their request ladder.
+            Target::Gemini { .. } | Target::Antigravity { .. } => Some(attempt_budget(&self.first_byte_policy(model)?)),
             // A Vertex AI send waits the same window for its first chunk (a Flex route its own longer one); the head is not
             // marked, so the transport deadline covers both waits. Claude and open models stream through other consumers.
             Target::Vertex { .. } => {
@@ -915,11 +917,6 @@ impl ProviderAdapter for GoogleAdapter {
                         super::cache::policy::gemini_first_byte_ms(|name| (self.var)(name)) as i64,
                     ))
                 }
-            }
-            Target::Antigravity { .. } => {
-                let model = if model.is_empty() { models::DEFAULT_ANTIGRAVITY_MODEL } else { model };
-                let family = models::antigravity_family(&self.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner), model);
-                Some(attempt_budget(&self.first_byte.antigravity_policy(family.as_deref())))
             }
         }
     }
@@ -1717,6 +1714,7 @@ impl ModelStream for GoogleStream {
                         err.message = crate::transport::link::TERMINATED.to_owned();
                         err.exposure = exposure;
                         err.connection = self.body.connection();
+                        err.h2_end = self.body.h2_end().map(Box::new);
                         err
                     });
                     self.failed(err).await;

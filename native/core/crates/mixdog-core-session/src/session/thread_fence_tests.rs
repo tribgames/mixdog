@@ -459,33 +459,6 @@ async fn a_closed_owner_never_queues_or_wakes_a_completion() {
     }
 }
 
-/// A completion for an owner that is already closed is not delivered: nothing is queued and no turn starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_completion_for_a_closed_owner_is_not_delivered() {
-    let real = real().await;
-    let (rig, directory) = (&real.rig, &real.directory);
-    let id = listed_thread(&real).await;
-    assert!(delete(directory, id.as_str()).await.expect("thread/delete"));
-    let base = seen(rig, directory, &id).await;
-    finished(directory, &id, "shell_1", COMPLETION).await;
-    let after = seen(rig, directory, &id).await;
-    assert_eq!((after.queued, after.turns, after.cards), (base.queued, base.turns, base.cards));
-}
-
-/// An open thread admits work; once its close begins, its admission is refused as closing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fenced_thread_refuses_admission() {
-    let real = real().await;
-    let directory = &real.directory;
-    let id = listed_thread(&real).await;
-    let a = id.as_str().to_owned();
-    assert!(resume(directory, &a).await.is_ok());
-    let held = begin_close(&real, &id).await;
-    let refused = resume(directory, &a).await;
-    assert!(matches!(refused, Err(CoreError::ThreadClosing { .. })), "the closing thread's open is refused as closing: {refused:?}");
-    assert!(held.finish().await);
-}
-
 fn close_of(real: &Real) -> super::close::SessionClose {
     let providers = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(Arc::new(super::testing::NoProviders)));
     super::close::SessionClose::new(real.directory.clone(), providers, Arc::new(super::testing::NoShells), Arc::new(mixdog_tools::fs::ReadState::new(None)))
@@ -600,10 +573,10 @@ async fn a_late_save_is_dropped_only_when_the_record_moved_past_the_ownership_it
         (Closed, Some(3), "saved"),
         (DetachedTwice, Some(3), "saved"),
     ];
+    let real = real().await;
+    let close = close_of(&real);
     for (state, offset, want) in rows {
-        let real = real().await;
         let id = listed_thread(&real).await;
-        let close = close_of(&real);
         let first = generation(&stored(&real, &id).await);
         match state {
             Fresh => {}

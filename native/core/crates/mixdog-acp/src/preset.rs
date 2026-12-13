@@ -213,10 +213,7 @@ impl Quirks {
 
     /// Caps a server-reported context window size by [`Self::context_window_cap`].
     pub fn effective_context_window(&self, model: &str, reported: u64) -> u64 {
-        if reported == 0 {
-            return 0;
-        }
-        self.context_window_cap(model).map_or(reported, |cap| reported.min(cap))
+        self.effective_context_window_for(model, None, reported)
     }
 
     /// Caps a server-reported context window size using the active session model when available, falling back to the
@@ -225,10 +222,7 @@ impl Quirks {
         if reported == 0 {
             return 0;
         }
-        let cap = active_model
-            .and_then(|model| self.context_window_cap(model))
-            .or_else(|| self.context_window_cap(route_model))
-            .or_else(|| route_model.trim().eq_ignore_ascii_case(crate::agents::DEFAULT_MODEL).then_some(self.default_context_window_cap).flatten());
+        let cap = active_model.and_then(|model| self.context_window_cap(model)).or_else(|| self.context_window_cap(route_model));
         cap.map_or(reported, |cap| reported.min(cap))
     }
 }

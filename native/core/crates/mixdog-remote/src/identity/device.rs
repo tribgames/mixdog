@@ -40,13 +40,7 @@ impl DeviceIdentity {
     }
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
+pub(crate) use mixdog_js::hex_encode as hex;
 
 /// What the revocation queue file holds: a list, or damage (which is not an empty list).
 #[derive(Debug, thiserror::Error)]

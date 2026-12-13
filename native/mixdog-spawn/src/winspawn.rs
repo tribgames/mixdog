@@ -480,38 +480,8 @@ pub(crate) fn spawn_observed_until(
 
     let environment = spec.env.map(environment_block);
     let directory = spec.cwd.map(wide);
-    let (info, joined_at_creation) = match join {
-        Join::AtCreation => (
-            create_process(
-                &application,
-                spec.command_line,
-                environment.as_deref(),
-                directory.as_deref(),
-                &spec.stdio,
-                duplicates.as_ref(),
-                flags,
-                inherit,
-                job,
-                true,
-            )?,
-            true,
-        ),
-        Join::BeforeRun => (
-            create_process(
-                &application,
-                spec.command_line,
-                environment.as_deref(),
-                directory.as_deref(),
-                &spec.stdio,
-                duplicates.as_ref(),
-                flags,
-                inherit,
-                job,
-                false,
-            )?,
-            false,
-        ),
-        Join::AtCreationOrBeforeRun => match create_process(
+    let create = |at_creation: bool| {
+        create_process(
             &application,
             spec.command_line,
             environment.as_deref(),
@@ -521,24 +491,15 @@ pub(crate) fn spawn_observed_until(
             flags,
             inherit,
             job,
-            true,
-        ) {
+            at_creation,
+        )
+    };
+    let (info, joined_at_creation) = match join {
+        Join::AtCreation => (create(true)?, true),
+        Join::BeforeRun => (create(false)?, false),
+        Join::AtCreationOrBeforeRun => match create(true) {
             Ok(info) => (info, true),
-            Err(error) if is_msix_job_list_access_denied(&error) => (
-                create_process(
-                    &application,
-                    spec.command_line,
-                    environment.as_deref(),
-                    directory.as_deref(),
-                    &spec.stdio,
-                    duplicates.as_ref(),
-                    flags,
-                    inherit,
-                    job,
-                    false,
-                )?,
-                false,
-            ),
+            Err(error) if is_msix_job_list_access_denied(&error) => (create(false)?, false),
             Err(error) => return Err(error),
         },
     };

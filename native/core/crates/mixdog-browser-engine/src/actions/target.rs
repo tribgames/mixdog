@@ -71,6 +71,8 @@ impl fmt::Display for ActionError {
     }
 }
 
+impl std::error::Error for ActionError {}
+
 impl From<HostCallError> for ActionError {
     fn from(error: HostCallError) -> Self {
         Self::Host(error)
@@ -207,16 +209,7 @@ pub struct ActionOutput {
     pub input: Vec<BrowserInputTiming>,
 }
 
-/// JavaScript truthiness of a command field.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `String(value || '')`.
 pub fn text_of(value: Option<&Value>) -> String {
@@ -706,5 +699,3 @@ mod tests {
         assert_eq!(page.get(|state| state.dropped_grounding), 1);
     }
 }
-
-impl std::error::Error for ActionError {}

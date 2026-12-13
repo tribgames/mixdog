@@ -121,20 +121,10 @@ pub const MAX_TAG_TOMBSTONES: usize = 500;
 pub const SETTLED_ROW_RETENTION_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 /// `CLOSE_PROVENANCE_VERSION`.
 pub const CLOSE_PROVENANCE_VERSION: f64 = 1.0;
-/// `PROCESS_RESTART_FAILURE`.
-const PROCESS_RESTART_FAILURE: &str = "process-restart";
 /// `ACTIVE_STAGES` (`tool-def.mjs`).
 pub const ACTIVE_STAGES: [&str; 6] = ["connecting", "requesting", "streaming", "tool_running", "running", "cancelling"];
 
-/// JavaScript truthiness of a JSON value (`undefined` is `None`).
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `row.a || row.b`.
 pub fn either<'a>(row: &'a Row, a: &str, b: &str) -> Option<&'a Value> {
@@ -454,16 +444,6 @@ pub fn session_facts(session: &Row) -> SessionFacts {
     }
 }
 
-/// `isUnnotifiedRestartFailure`.
-pub fn is_unnotified_restart_failure(row: &Row) -> bool {
-    row.get("status").and_then(Value::as_str) == Some("failed")
-        && row.get("failureReason").and_then(Value::as_str) == Some(PROCESS_RESTART_FAILURE)
-        && !clean(row.get("ownerSessionId")).is_empty()
-        && !truthy(row.get("restartNotified"))
-}
-
-// ---- tombstones ------------------------------------------------------------------------
-
 /// `tagTombstoneKey`.
 pub fn tombstone_key(row: &Row) -> String {
     #[cfg(any(test, feature = "test-support"))]
@@ -613,8 +593,6 @@ pub fn resumable_after_reap(record: &Row) -> bool {
     let closed_at = stamp_ms(record.get("ownerClosedAt"));
     !(closed_at > 0.0 && closed_at >= stamp_ms(record.get("lastTurnCompletedAt")))
 }
-// ---- retention -------------------------------------------------------------------------
-
 /// `sessionActivityAt`.
 pub fn session_activity_at(record: &Row) -> f64 {
     ["updatedAt", "finishedAt", "lastUsedAt", "createdAt"].into_iter().map(|k| stamp_ms(record.get(k))).fold(0.0, f64::max)

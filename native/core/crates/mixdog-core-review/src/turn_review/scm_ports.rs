@@ -9,7 +9,6 @@ use mixdog_rt::LaneTokens;
 use mixdog_scm::engine::Scm;
 use mixdog_scm::git::RunOptions;
 use mixdog_scm::worktree::review_bases::CapturedBases;
-use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::disk::LaneDisk;
@@ -105,10 +104,6 @@ impl ScmWorktrees {
     }
 }
 
-fn scope_paths(scope: &ResumeScope) -> (&[String], &[Value]) {
-    (&scope.paths, &scope.baseline_files)
-}
-
 #[async_trait]
 impl ReviewWorktrees for ScmWorktrees {
     async fn create(&self, worktree: &str) -> Option<Arc<dyn WorktreeBase>> {
@@ -116,13 +111,11 @@ impl ReviewWorktrees for ScmWorktrees {
     }
 
     async fn resume(&self, worktree: &str, baseline_tree: &str, scope: &ResumeScope) -> Option<Arc<dyn WorktreeBase>> {
-        let (paths, files) = scope_paths(scope);
-        Some(ShadowSnapshot::resume(&self.shadow, worktree, baseline_tree, paths, files).await? as Arc<dyn WorktreeBase>)
+        Some(ShadowSnapshot::resume(&self.shadow, worktree, baseline_tree, &scope.paths, &scope.baseline_files).await? as Arc<dyn WorktreeBase>)
     }
 
     async fn resume_file_patch(&self, worktree: &str, baseline_tree: &str, scope: &ResumeScope, path: &str, old_path: &str, max_bytes: usize) -> Option<Obj> {
-        let (paths, files) = scope_paths(scope);
-        ShadowSnapshot::resume_file_patch(&self.shadow, worktree, baseline_tree, paths, files, path, old_path, max_bytes).await
+        ShadowSnapshot::resume_file_patch(&self.shadow, worktree, baseline_tree, &scope.paths, &scope.baseline_files, path, old_path, max_bytes).await
     }
 
     async fn forget_root(&self, root: &str) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {

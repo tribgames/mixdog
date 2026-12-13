@@ -25,6 +25,8 @@ use serde_json::{Map, Value, json};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::orch::util::PortError;
 
+use super::agent_registry::rows::truthy;
+
 /// `attemptLimit` default: the sessions each stage remembers having tried.
 const ATTEMPT_LIMIT: usize = 2048;
 
@@ -49,17 +51,6 @@ static MEDIA_MARKER: LazyLock<regex::Regex> =
 static MEDIA_PLACEHOLDER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^\[(?:image|video|file)\]$").expect("media placeholder pattern"));
 static UNTITLED_PLACEHOLDER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^untitled(?:\s+session)?$").expect("untitled pattern"));
 static REFERENCE_FILES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^\s*reference files:").expect("reference files pattern"));
-
-/// JavaScript truthiness of a stored value: `null`, `false`, `""`, `0` and `-0` are falsy; anything else is truthy.
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
 
 /// `isUsableTitle` (`session-fallback-title.mjs`).
 fn is_usable_title(title: &str) -> bool {
@@ -99,7 +90,7 @@ fn is_human_authored_turn(message: &Value) -> bool {
             return false;
         }
         // `IMPORTED_MESSAGE_SOURCE`: an imported turn was typed by a human elsewhere.
-        if meta.get("source").is_some_and(|source| js_truthy(source) && source.as_str() != Some("import")) {
+        if meta.get("source").is_some_and(|source| truthy(Some(source)) && source.as_str() != Some("import")) {
             return false;
         }
     }
@@ -117,10 +108,10 @@ pub fn fallback_title_change(
     now: i64,
 ) -> Option<mixdog_store::schema::record::HeaderChange> {
     // `isUsableTitle(session.title)`: `String(title || '')`, so a stored number is its text.
-    if header.get("title").is_some_and(|title| js_truthy(title) && is_usable_title(&mixdog_js::value_to_string(title))) {
+    if header.get("title").is_some_and(|title| truthy(Some(title)) && is_usable_title(&mixdog_js::value_to_string(title))) {
         return None;
     }
-    if header.get("titleLocked") == Some(&Value::Bool(true)) || header.get("generatedTitleStage").is_some_and(js_truthy) {
+    if header.get("titleLocked") == Some(&Value::Bool(true)) || truthy(header.get("generatedTitleStage")) {
         return None;
     }
     let title = history
@@ -300,10 +291,6 @@ pub struct SessionTitles {
     state: Mutex<State>,
 }
 
-fn has_text(value: &str) -> bool {
-    meaningful(value)
-}
-
 fn strip_think(text: &str) -> String {
     THINK.replace_all_with(text, |_| String::new())
 }
@@ -320,7 +307,7 @@ fn message_text(message: &Value, role: &str) -> String {
         return String::new();
     }
     let visible = clean_session_preview(&strip_think(&raw), 4_000);
-    if has_text(&visible) { visible } else { String::new() }
+    if meaningful(&visible) { visible } else { String::new() }
 }
 
 /// `firstTurnTitleSource(prompt)`.
@@ -330,7 +317,7 @@ fn first_source(prompt: &Value) -> String {
         return String::new();
     }
     let visible = clean_session_preview(&raw, 4_000);
-    if has_text(&visible) { visible } else { String::new() }
+    if meaningful(&visible) { visible } else { String::new() }
 }
 
 /// Whether `messages` hold a user turn with text: the session is past its first prompt.
@@ -461,25 +448,19 @@ impl SessionTitles {
         self.log(&format!("start id={id} stage={} chars={}", stage.name(), utf16_len(&source)));
         let (titles, id) = (self.clone(), id.to_owned());
         mixdog_rt::spawn("session-title", TaskClass::Work, async move {
-            match titles.generate(&id, &source, stage, &session).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    titles.state().forget(stage, &id);
-                    titles.dropped(&id, stage);
-                }
-                Err(_) if session.is_cancelled() => {
-                    titles.state().forget(stage, &id);
-                    titles.dropped(&id, stage);
-                }
-                Err(TitleError::RouteUnresolved) => {
-                    titles.state().forget(stage, &id);
-                    titles.say_unrouted(&id, stage);
-                }
-                Err(TitleError::Failed(text)) => {
-                    // A timed-out or failed generation may retry on the next trigger.
-                    titles.state().forget(stage, &id);
-                    titles.log(&format!("failed id={id} stage={} error={text}", stage.name()));
-                }
+            let outcome = titles.generate(&id, &source, stage, &session).await;
+            if matches!(outcome, Ok(true)) {
+                return;
+            }
+            // Read before the attempt is forgotten: a disposal that cancels under that lock afterwards does not rename the failure.
+            let cancelled = outcome.is_err() && session.is_cancelled();
+            // A dropped, unrouted, timed-out or failed generation may run again on the next trigger.
+            titles.state().forget(stage, &id);
+            match outcome {
+                Ok(_) => titles.dropped(&id, stage),
+                Err(_) if cancelled => titles.dropped(&id, stage),
+                Err(TitleError::RouteUnresolved) => titles.say_unrouted(&id, stage),
+                Err(TitleError::Failed(text)) => titles.log(&format!("failed id={id} stage={} error={text}", stage.name())),
             }
         });
     }
@@ -728,12 +709,7 @@ impl StoredTitles {
         let thread = ThreadId::from(id);
         let header = self.threads.header(&thread).await.ok()?;
         let messages = self.messages.messages(&thread).await.unwrap_or_default();
-        Some(TitleSession {
-            id: id.to_owned(),
-            title_locked: header.get("titleLocked") == Some(&Value::Bool(true)),
-            stage: header.get("generatedTitleStage").and_then(Value::as_str).map(str::to_owned),
-            messages,
-        })
+        Some(TitleSession { messages, ..header_session(id, &header) })
     }
 }
 

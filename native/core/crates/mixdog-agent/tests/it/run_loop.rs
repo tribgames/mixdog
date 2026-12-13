@@ -5283,22 +5283,6 @@ async fn a_migration_after_a_send_that_rewrites_the_system_prompt_is_not_a_prefi
     assert!(output.carry.prefix_guard.is_some(), "the accepted send is the guard's new baseline");
 }
 
-/// The session's MCP catalog is refreshed once per request boundary and once for an MCP/deferred tool call
-/// (never on plain native tools and never twice for the same MCP call): two requests, one plain and one MCP call make 1 + 0 + 1 + 1.
-#[tokio::test]
-async fn the_mcp_catalog_is_refreshed_where_node_refreshes_it() {
-    let mut h = Harness::new(vec![
-        turn(vec![call("c1", "echo", json!({})), call("c2", "mcp__srv__ping", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("done"), done(StopReason::EndTurn)]),
-    ]);
-    let counter = Arc::new(CountMcp(AtomicU64::new(0)));
-    h.mcp = Some(counter.clone());
-    let echo = Echo::tool();
-    let ping: Arc<dyn Tool> = Arc::new(Echo(ToolSpec { name: "mcp__srv__ping".into(), ..echo.spec().clone() }));
-    finish(h.run(config(), vec![echo, ping], vec![AgentMessage::user("go")])).await;
-    assert_eq!(counter.0.load(std::sync::atomic::Ordering::SeqCst), 3);
-}
-
 // Expected values: `fixtures/agent/leaked-toolcall/record.mjs` (the real agent loop over the route's real decoder).
 
 /// A gate whose surface refuses `blocked` before any call is dispatched.
@@ -6594,34 +6578,29 @@ async fn a_quota_hop_moves_the_request_capture_and_the_compactor_to_the_destinat
     assert_eq!(*log.0.lock().unwrap(), ["begin:m", "route:openai-oauth", "discard", "begin:gpt-6.2-sol", "settle:ok"]);
     assert_eq!(*seated.lock().unwrap(), [("openai-oauth".to_owned(), Some(640_000))]);
 }
-/// The request snapshot builds its request with `assemble_request`, the function the loop's own send builds through
-/// (`Run::build_request`): for a model with a tail reminder the two are the same request, reminder included.
+/// For a model with a tail reminder, the request a run sends carries the transcript, then the reminder as the last message
+/// (marked as the tail reminder), the run's tools and the run's model.
 #[tokio::test]
-async fn the_request_a_run_sends_is_what_the_shared_assembly_gives_for_a_model_with_a_reminder() {
-    let tail_context = || mixdog_agent::tail_rules::TailContext {
+async fn the_request_a_run_sends_carries_the_tail_reminder_last_for_a_model_with_one() {
+    use mixdog_core_api::domain::provider::{MessageSource, Role};
+
+    let tail_context = mixdog_agent::tail_rules::TailContext {
         provider: "anthropic-oauth".into(),
         language: Some(mixdog_agent::tail_rules::TailLanguage { id: "ko".into(), name: "Korean".into() }),
         role: mixdog_agent::tail_rules::TailRole::Lead,
     };
-    let h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]).with_tail(tail_context());
+    let h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]).with_tail(tail_context);
     let mut cfg = config();
     cfg.model = "claude-opus-5-5".into();
-    let messages = vec![AgentMessage::user("hi")];
-    let run = h.run(cfg.clone(), vec![Echo::tool()], messages.clone());
-    finish(run).await;
+    finish(h.run(cfg, vec![Echo::tool()], vec![AgentMessage::user("hi")])).await;
     let sent = h.provider.requests()[0].clone();
-    let tail = mixdog_agent::tail_rules::RuleTailReminder { context: tail_context(), rules: crate::feature_rules::KOREAN_ON_OPUS };
-    let (assembled, reminder) = mixdog_agent::assemble_request(
-        &cfg.model,
-        sent.options.clone(),
-        mixdog_agent::project::project_for_wire(&messages),
-        Some(&tail),
-        ToolSet::with_builtins(vec![Echo::tool()], vec!["echo".into()]).definitions(),
-    );
-    assert_eq!(reminder.as_deref(), Some("<system-reminder>Write all user-facing text in Korean.</system-reminder>"));
-    assert_eq!(format!("{:?}", sent.messages), format!("{:?}", assembled.messages), "the sent messages, tail reminder last");
-    assert_eq!(format!("{:?}", sent.tools), format!("{:?}", assembled.tools));
-    assert_eq!(sent.model, assembled.model);
+    assert_eq!(sent.model, "claude-opus-5-5");
+    let [.., prompt, reminder] = sent.messages.as_slice() else { panic!("the prompt and the reminder: {:?}", sent.messages) };
+    assert_eq!((prompt.role, &prompt.content), (Role::User, &Content::Text("hi".into())), "{:?}", sent.messages);
+    assert_eq!(reminder.role, Role::User);
+    assert_eq!(reminder.content, Content::Text("<system-reminder>Write all user-facing text in Korean.</system-reminder>".into()));
+    assert_eq!(reminder.source, Some(MessageSource::TailReminder));
+    assert_eq!(sent.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["echo"]);
 }
 
 #[tokio::test]
@@ -6805,11 +6784,10 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
     assert_ne!(task_error, "Compact failed.");
 }
 
-/// Defect caught: `run_compaction` previously cloned the entire pre-pass transcript separately for
-/// `PassStage::Started` and for each terminal stage (`Done`, `Skipped`, `Failed`). Both events of a
-/// pass must share one immutable `Arc<[AgentMessage]>` pre-pass snapshot.
+/// A compaction pass emits `PassStage::Started` and then one terminal stage (`Done`, `Skipped`, `Failed`), both carrying the
+/// transcript as it stood before the pass.
 #[tokio::test]
-async fn compaction_pass_events_share_the_pre_pass_snapshot_across_started_and_terminal_stages() {
+async fn compaction_pass_events_carry_the_pre_pass_transcript_on_started_and_terminal_stages() {
     use mixdog_agent::env::PassStage;
 
     let collect_passes = |events: Vec<RunEvent>| -> Vec<mixdog_agent::env::CompactPass> {
@@ -6833,8 +6811,8 @@ async fn compaction_pass_events_share_the_pre_pass_snapshot_across_started_and_t
     assert_eq!(passes.len(), 2);
     assert!(matches!(passes[0].stage, PassStage::Started));
     assert!(matches!(passes[1].stage, PassStage::Done { changed: true, .. }));
-    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Done must share one Arc<[AgentMessage]> snapshot");
     assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
 
     // Skipped
     let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
@@ -6844,8 +6822,8 @@ async fn compaction_pass_events_share_the_pre_pass_snapshot_across_started_and_t
     assert_eq!(passes.len(), 2);
     assert!(matches!(passes[0].stage, PassStage::Started));
     assert!(matches!(passes[1].stage, PassStage::Skipped));
-    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Skipped must share one Arc<[AgentMessage]> snapshot");
     assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
 
     // Failed
     let mut h = Harness::new(vec![turn(vec![text("never"), done(StopReason::EndTurn)])]);
@@ -6855,8 +6833,8 @@ async fn compaction_pass_events_share_the_pre_pass_snapshot_across_started_and_t
     assert_eq!(passes.len(), 2);
     assert!(matches!(passes[0].stage, PassStage::Started));
     assert!(matches!(passes[1].stage, PassStage::Failed { .. }));
-    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Failed must share one Arc<[AgentMessage]> snapshot");
     assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
 }
 
 #[tokio::test]

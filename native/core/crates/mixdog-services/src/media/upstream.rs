@@ -15,6 +15,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::download::AdapterError;
+use super::image_api::truthy;
 use super::lanes::LaneError;
 
 pub const MAX_GENERATED_MEDIA_BYTES: usize = 256 * 1024 * 1024;
@@ -39,16 +40,6 @@ fn rx(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a static pattern")
 }
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
-
 fn unwrap_json_root(parsed: &Value) -> &Value {
     match parsed {
         Value::Array(items) => items.first().unwrap_or(parsed),
@@ -69,6 +60,12 @@ fn reason(text: &str) -> String {
 fn raw_detail(text: &str) -> String {
     let raw = js_trim(text);
     if raw.is_empty() || raw.starts_with('<') { String::new() } else { slice_utf16(raw, 300) }
+}
+
+/// The provider's own sentence, else the short plain-text body.
+fn detail_of(text: &str) -> String {
+    let detail = reason(text);
+    if detail.is_empty() { raw_detail(text) } else { detail }
 }
 
 #[derive(Default)]
@@ -92,6 +89,11 @@ impl GoogleErrorMeta {
     pub(super) fn is_google_quota_or_retry(&self) -> bool {
         !self.billing_disabled
             && (self.has_structured_quota || self.has_retry_info || self.is_resource_exhausted || self.delay.is_some() || self.reset_at_ts.is_some())
+    }
+
+    fn mark_quota(&mut self) {
+        self.quota_hint = true;
+        self.has_structured_quota = true;
     }
 }
 
@@ -258,8 +260,7 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
                 }
             }
             if kind.ends_with(".QuotaFailure") || entry.get("violations").is_some_and(Value::is_array) {
-                meta.quota_hint = true;
-                meta.has_structured_quota = true;
+                meta.mark_quota();
             }
             for violation in entry.get("violations").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
                 let named: Vec<&str> = ["quotaId", "quotaMetric"].into_iter().filter_map(|key| violation.get(key).and_then(Value::as_str)).collect();
@@ -275,8 +276,7 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
                 || typed_reason.eq_ignore_ascii_case("RATE_LIMIT_EXCEEDED")
                 || typed_reason.eq_ignore_ascii_case("INSUFFICIENT_G1_CREDITS_BALANCE")
             {
-                meta.quota_hint = true;
-                meta.has_structured_quota = true;
+                meta.mark_quota();
             }
             if typed_reason.eq_ignore_ascii_case("BILLING_DISABLED")
                 || typed_reason.eq_ignore_ascii_case("BILLING_NOT_ACTIVE")
@@ -286,15 +286,13 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
             }
             if let Some(metadata) = entry.get("metadata").and_then(Value::as_object) {
                 if let Some(delay_val) = metadata.get("quotaResetDelay") {
-                    meta.quota_hint = true;
-                    meta.has_structured_quota = true;
+                    meta.mark_quota();
                     if meta.delay.is_none() {
                         meta.delay = delay_label(delay_val);
                     }
                 }
                 if let Some(stamp_str) = metadata.get("quotaResetTimeStamp").and_then(Value::as_str) {
-                    meta.quota_hint = true;
-                    meta.has_structured_quota = true;
+                    meta.mark_quota();
                     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(js_trim(stamp_str)) {
                         meta.set_reset_at(dt.with_timezone(&chrono::Utc));
                     }
@@ -322,11 +320,7 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
 }
 
 pub(super) fn google_error_meta(text: &str) -> GoogleErrorMeta {
-    let mut detail = reason(text);
-    if detail.is_empty() {
-        detail = raw_detail(text);
-    }
-    parse_google_error_meta(text, &detail, &Headers(&[]))
+    parse_google_error_meta(text, &detail_of(text), &Headers(&[]))
 }
 
 /// `window`: the lane's documented quota window, used when a 429 names no time and no per-day quota.
@@ -338,14 +332,9 @@ fn upstream_error_inner(
     window: Option<Duration>,
 ) -> (LaneError, Option<String>, Option<ProviderWait>) {
     static CREDIT_HINTS: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)credit|spending limit|billing|quota|insufficient|payment|account suspended"));
-    static BILLING_429_HINTS: LazyLock<Regex> =
-        LazyLock::new(|| rx(r"(?i)credit|spending limit|billing|insufficient_quota|payment|usable balance|account suspended"));
     static OVERLOAD_TEXT: LazyLock<Regex> =
         LazyLock::new(|| rx(r"(?i)overload|no capacity|capacity|high demand|temporarily unavailable|service unavailable|unavailable"));
-    let mut detail = reason(text);
-    if detail.is_empty() {
-        detail = raw_detail(text);
-    }
+    let detail = detail_of(text);
     let meta = parse_google_error_meta(text, &detail, headers);
     let credit = CREDIT_HINTS.is_match(&detail);
     if status == 401 || status == 403 {
@@ -373,43 +362,7 @@ fn upstream_error_inner(
         return (media_error(format!("{label}: {subject} — {when}"), "MEDIA_CAPACITY_EXHAUSTED", status), meta.reset_at_iso, None);
     }
     if status == 429 {
-        if !meta.is_google_quota_or_retry() && (meta.billing_disabled || BILLING_429_HINTS.is_match(&detail) || BILLING_429_HINTS.is_match(text)) {
-            return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", 429), None, None);
-        }
-        let now = chrono::Utc::now();
-        let reset_ms = meta.reset_at_ts.and_then(|ts| u64::try_from(ts * 1_000 - now.timestamp_millis()).ok()).filter(|ms| *ms > 0);
-        // A short retry hint does not undo a later reset the same answer names.
-        let clears_ms = stated_ms.max(reset_ms);
-        let wait = match clears_ms {
-            _ if meta.daily => None,
-            Some(ms) => Some(ProviderWait::For(Duration::from_millis(ms))),
-            None if meta.per_minute => Some(ProviderWait::For(MINUTE_WINDOW)),
-            None => window.map(ProviderWait::For),
-        };
-        let resets_at = meta
-            .reset_at_iso
-            .clone()
-            .or_else(|| clears_ms.map(|ms| (now + chrono::Duration::milliseconds(ms as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
-        let delay = meta.delay.as_deref().filter(|_| !(meta.daily && meta.reset_at_ts.is_some()));
-        let reset = match (delay, meta.reset_at_ts) {
-            (Some(delay), Some(ts)) => Some(format!("resets in {delay} ({})", format_reset_at(ts))),
-            (None, Some(ts)) => Some(format!("resets {}", format_reset_at(ts))),
-            (Some(delay), None) => Some(if meta.quota_hint { format!("resets in {delay}") } else { format!("retry in {delay}") }),
-            (None, None) => None,
-        };
-        let message = if meta.quota_hint {
-            match reset {
-                Some(when) => format!("{label}: quota limit reached — {when}"),
-                None if !detail.is_empty() => format!("{label}: quota limit reached — {detail}"),
-                None => format!("{label}: quota limit reached — try again later"),
-            }
-        } else {
-            match reset {
-                Some(when) => format!("{label}: rate limited — {when}"),
-                None => format!("{label}: rate limited — retry in a moment"),
-            }
-        };
-        return (media_error(message, "MEDIA_RATE_LIMITED", 429), resets_at, wait);
+        return rate_limit_error(label, text, &detail, &meta, stated_ms, window);
     }
     if status == 402 && in_flight_budget(text) {
         let wait = stated_ms.map_or(ProviderWait::InFlight, |ms| ProviderWait::For(Duration::from_millis(ms)));
@@ -424,6 +377,56 @@ fn upstream_error_inner(
     }
     let tail = if detail.is_empty() { String::new() } else { format!(": {detail}") };
     (media_error(format!("{label} failed ({status}){tail}"), "MEDIA_UPSTREAM_FAILED", status), None, None)
+}
+
+/// A 429: no usable balance, else a quota or rate limit with the wait it names (`window` when it names none).
+fn rate_limit_error(
+    label: &str,
+    text: &str,
+    detail: &str,
+    meta: &GoogleErrorMeta,
+    stated_ms: Option<u64>,
+    window: Option<Duration>,
+) -> (LaneError, Option<String>, Option<ProviderWait>) {
+    static BILLING_429_HINTS: LazyLock<Regex> =
+        LazyLock::new(|| rx(r"(?i)credit|spending limit|billing|insufficient_quota|payment|usable balance|account suspended"));
+    if !meta.is_google_quota_or_retry() && (meta.billing_disabled || BILLING_429_HINTS.is_match(detail) || BILLING_429_HINTS.is_match(text)) {
+        return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", 429), None, None);
+    }
+    let now = chrono::Utc::now();
+    let reset_ms = meta.reset_at_ts.and_then(|ts| u64::try_from(ts * 1_000 - now.timestamp_millis()).ok()).filter(|ms| *ms > 0);
+    // A short retry hint does not undo a later reset the same answer names.
+    let clears_ms = stated_ms.max(reset_ms);
+    let wait = match clears_ms {
+        _ if meta.daily => None,
+        Some(ms) => Some(ProviderWait::For(Duration::from_millis(ms))),
+        None if meta.per_minute => Some(ProviderWait::For(MINUTE_WINDOW)),
+        None => window.map(ProviderWait::For),
+    };
+    let resets_at = meta
+        .reset_at_iso
+        .clone()
+        .or_else(|| clears_ms.map(|ms| (now + chrono::Duration::milliseconds(ms as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+    let delay = meta.delay.as_deref().filter(|_| !(meta.daily && meta.reset_at_ts.is_some()));
+    let reset = match (delay, meta.reset_at_ts) {
+        (Some(delay), Some(ts)) => Some(format!("resets in {delay} ({})", format_reset_at(ts))),
+        (None, Some(ts)) => Some(format!("resets {}", format_reset_at(ts))),
+        (Some(delay), None) => Some(if meta.quota_hint { format!("resets in {delay}") } else { format!("retry in {delay}") }),
+        (None, None) => None,
+    };
+    let message = if meta.quota_hint {
+        match reset {
+            Some(when) => format!("{label}: quota limit reached — {when}"),
+            None if !detail.is_empty() => format!("{label}: quota limit reached — {detail}"),
+            None => format!("{label}: quota limit reached — try again later"),
+        }
+    } else {
+        match reset {
+            Some(when) => format!("{label}: rate limited — {when}"),
+            None => format!("{label}: rate limited — retry in a moment"),
+        }
+    };
+    (media_error(message, "MEDIA_RATE_LIMITED", 429), resets_at, wait)
 }
 
 /// `upstreamError(label, status, text)`: the error a lane throws for a non-OK upstream response.

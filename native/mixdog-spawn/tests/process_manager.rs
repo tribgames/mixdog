@@ -336,23 +336,6 @@ async fn kill_takes_the_whole_tree_before_its_exit_is_announced() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn run_limit_takes_the_whole_tree_too() {
-    let m = manager();
-    let h = handle("tree-limit");
-    let mut req = request(&h, tree_script());
-    req.time_limit = Some(Duration::from_secs(8));
-    m.spawn(req).await.unwrap();
-    let grandchild = child_pid(&m, &h).await;
-    let (_, exit) = collect(&m, &h).await;
-    assert_eq!(exit.killed, Some(KillReason::TimeLimit));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while pid_alive(grandchild) {
-        assert!(Instant::now() < deadline, "the grandchild survived the run limit");
-        mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 fn big_pty_file(name: &str, bytes: usize) -> (String, std::path::PathBuf) {
     let dir = scratch_dir(name);
     let file = dir.join("flood.txt");

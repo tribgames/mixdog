@@ -1,10 +1,6 @@
-//! The Rust handlers against what the Node code does (tests/goldens/handlers.json, recorded by
-//! tests/recorders/record-handlers.mjs): the approval keys, the grid-selection chords, history navigation, the paste pipeline,
+//! The Rust handlers: the approval keys, the grid-selection chords, history navigation, the paste pipeline,
 //! the keystroke-time draft sync, the queued-message restore, the history scan and the history file layout; and the ports of
 //! `use-prompt-handlers.test.mjs`, `use-prompt-draft-flow.test.mjs` and the global key input over a recording host.
-//!
-//! The recorder is run on a Node checkout (`node tests/recorders/record-handlers.mjs --tree <checkout> --check
-//! tests/goldens/handlers.json`); this test only reads the recording.
 
 mod slash_support;
 

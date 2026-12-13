@@ -100,6 +100,10 @@ impl BodyStream for Tapped {
     fn connection(&self) -> Option<mixdog_core_api::domain::provider::ConnectionInfo> {
         self.body.connection()
     }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.body.h2_end()
+    }
 }
 
 impl Drop for Tapped {

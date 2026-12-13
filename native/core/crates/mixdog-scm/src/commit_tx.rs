@@ -206,11 +206,34 @@ fn listed(paths: &[String]) -> String {
 /// The scratch directory, removed when the transaction ends however it ends.
 struct Scratch(PathBuf);
 
+impl Scratch {
+    /// `mkdtemp(<root>/mixdog-commit-<pid>-XXXXXX)`: named for its owner from the moment it
+    /// exists, so a later commit's sweep can tell when the owner is gone.
+    fn create(root: &Path) -> Result<Self, ScmFailure> {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let mut hash = Sha256::new();
+            hash.update(nanos.to_le_bytes());
+            hash.update(NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+            let suffix: String = hash.finalize().iter().take(6).map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()])).collect();
+            let path = root.join(format!("{COMMIT_SCRATCH_PREFIX}{}-{suffix}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
 fn not_in_repository(paths: &[String]) -> ScmFailure {
     ScmFailure::refused("PATH_UNKNOWN", format!("Not in this repository: {}. Refresh Source Control and try again.", listed(paths)))
 }
@@ -408,6 +431,7 @@ impl Repo {
         }
         Ok(absolute.exists())
     }
+
     /// Commits `paths` with `message`; the result is git's one-line summary.
     pub async fn commit_paths(&self, message: &str, paths: &[String]) -> Result<String, ScmFailure> {
         if message.trim().is_empty() {
@@ -420,13 +444,7 @@ impl Repo {
         for path in &requested {
             assert_commit_path(path)?;
         }
-        // git reports the worktree by its real path, so the selection is resolved from the real cwd too
-        // (`realpath(resolve(cwd))`, git-commit-transaction.ts:1288); a spelling the OS resolves differently would place every
-        // selected file outside the repository. An unresolvable cwd stays as given, as Node's `.catch`.
-        let place = self.cwd.clone();
-        let real = on_lane(self.scm.lane, &self.cancel, move || std::fs::canonicalize(&place).ok().map(plain_path)).await?;
-        let at = Repo { cwd: real.unwrap_or_else(|| self.cwd.clone()), ..self.clone() };
-        at.commit_paths_at(message, paths).await
+        self.at_real_cwd().await?.commit_paths_at(message, paths).await
     }
 
     /// Amends HEAD with the work-tree content of `paths` (assembled in the scratch index so checked-but-unstaged edits go in
@@ -436,10 +454,16 @@ impl Repo {
         for path in &requested {
             assert_commit_path(path)?;
         }
+        self.at_real_cwd().await?.amend_paths_at(message, paths, expected_head).await
+    }
+
+    /// This repository at its real cwd: git reports the worktree by its real path, so the selection is resolved from the real
+    /// cwd too (`realpath(resolve(cwd))`, git-commit-transaction.ts:1288); a spelling the OS resolves differently would place
+    /// every selected file outside the repository. An unresolvable cwd stays as given, as Node's `.catch`.
+    async fn at_real_cwd(&self) -> Result<Repo, ScmFailure> {
         let place = self.cwd.clone();
         let real = on_lane(self.scm.lane, &self.cancel, move || std::fs::canonicalize(&place).ok().map(plain_path)).await?;
-        let at = Repo { cwd: real.unwrap_or_else(|| self.cwd.clone()), ..self.clone() };
-        at.amend_paths_at(message, paths, expected_head).await
+        Ok(Repo { cwd: real.unwrap_or_else(|| self.cwd.clone()), ..self.clone() })
     }
 
     async fn ensure_repository_identity(&self) -> Result<(), ScmFailure> {
@@ -731,32 +755,7 @@ impl Repo {
         }
         let tree = git.text(&self.cancel, &root, &["write-tree"], &scratch_options).await?.trim().to_owned();
         let changed = self.committed_paths(head.as_deref(), &tree).await?;
-        if !amend && changed.is_empty() {
-            return Err(ScmFailure::refused(
-                "NOTHING_TO_COMMIT",
-                "Nothing to commit: the selected files already match the last commit. Refresh Source Control and try again.",
-            ));
-        }
-        if amend && changed.is_empty() && reuse_message {
-            return Err(ScmFailure::refused(
-                "NOTHING_TO_COMMIT",
-                "Nothing to amend: the selected files already match the last commit, and no new commit message was given.",
-            ));
-        }
-        let strays = outside(&prefixes, changed.iter().cloned());
-        if !strays.is_empty() {
-            return Err(ScmFailure::refused(
-                "HOOK_STAGED_OTHERS",
-                format!("A commit hook staged {}, which was not selected. Nothing was committed.", listed(&strays)),
-            ));
-        }
-        let collisions = colliding_staged_paths(specs, &changed, &index_before);
-        if !collisions.is_empty() {
-            return Err(ScmFailure::refused(
-                "STAGED_PATH_CONFLICT",
-                format!("Cannot include the selected paths without removing unchecked staged entry {}. Include or unstage it first.", listed(&collisions)),
-            ));
-        }
+        refuse_commit_reach(amend, reuse_message, &changed, &prefixes, specs, &index_before)?;
         // `commit-tree` signs only when asked, so `commit.gpgsign` is read here; a malformed
         // value fails exactly as it fails for `git commit`.
         let signed = git.run(&self.cancel, &root, &["config", "--bool", "--default", "false", "--get", "commit.gpgsign"]).await?.trim() == "true";
@@ -1016,24 +1015,41 @@ fn refuse_hook_index_writes(prefixes: &[String], before: &HashMap<String, String
     ))
 }
 
-impl Scratch {
-    /// `mkdtemp(<root>/mixdog-commit-<pid>-XXXXXX)`: named for its owner from the moment it
-    /// exists, so a later commit's sweep can tell when the owner is gone.
-    fn create(root: &Path) -> Result<Self, ScmFailure> {
-        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let mut hash = Sha256::new();
-            hash.update(nanos.to_le_bytes());
-            hash.update(NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-            let suffix: String = hash.finalize().iter().take(6).map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()])).collect();
-            let path = root.join(format!("{COMMIT_SCRATCH_PREFIX}{}-{suffix}", std::process::id()));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
+/// What the commit's tree may change: something unless amending with a new message, nothing outside the selection, and no
+/// staged entry the selection would remove.
+fn refuse_commit_reach(
+    amend: bool,
+    reuse_message: bool,
+    changed: &[String],
+    prefixes: &[String],
+    specs: &[String],
+    index_before: &HashMap<String, String>,
+) -> Result<(), ScmFailure> {
+    if !amend && changed.is_empty() {
+        return Err(ScmFailure::refused(
+            "NOTHING_TO_COMMIT",
+            "Nothing to commit: the selected files already match the last commit. Refresh Source Control and try again.",
+        ));
     }
+    if amend && changed.is_empty() && reuse_message {
+        return Err(ScmFailure::refused(
+            "NOTHING_TO_COMMIT",
+            "Nothing to amend: the selected files already match the last commit, and no new commit message was given.",
+        ));
+    }
+    let strays = outside(prefixes, changed.iter().cloned());
+    if !strays.is_empty() {
+        return Err(ScmFailure::refused(
+            "HOOK_STAGED_OTHERS",
+            format!("A commit hook staged {}, which was not selected. Nothing was committed.", listed(&strays)),
+        ));
+    }
+    let collisions = colliding_staged_paths(specs, changed, index_before);
+    if !collisions.is_empty() {
+        return Err(ScmFailure::refused(
+            "STAGED_PATH_CONFLICT",
+            format!("Cannot include the selected paths without removing unchecked staged entry {}. Include or unstage it first.", listed(&collisions)),
+        ));
+    }
+    Ok(())
 }

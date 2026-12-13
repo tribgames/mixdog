@@ -37,6 +37,7 @@ const ACTIONS: &[&str] = &["create_definition", "save_definition", "delete_defin
 /// The keys of `SETUP_EXTENDED_PROPERTIES.definition`, in order: what an edit keeps of the stored
 /// definition.
 const DEFINITION_KEYS: [&str; 8] = ["id", "originalName", "name", "description", "body", "kind", "whenToUse", "toolDependencies"];
+
 /// The message of a failed call, as Node's `Error.message`.
 fn message_of(error: CoreError) -> String {
     match error {
@@ -145,7 +146,7 @@ impl DefinitionSetup {
         }
         let stored = next.clone();
         next.extend(input.clone());
-        if !truthy(next.get("body")) || mixdog_core_config::workflow::ids::clean(next.get("body")).is_empty() {
+        if !truthy(next.get("body")) || clean(next.get("body")).is_empty() {
             return Err("definition.body must not be empty".into());
         }
         if kind == "workflow" {

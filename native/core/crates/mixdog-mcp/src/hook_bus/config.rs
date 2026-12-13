@@ -112,13 +112,7 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn hex_digest(digest: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    mixdog_js::hex_encode(digest)
 }
 
 /// A file's size and mtime (plus content digest inside the racy-clean window), `None` without a
@@ -480,6 +474,150 @@ fn fold_document(config: &mut HookConfig, entry: &HookConfigEntry, parsed: &Valu
     }
 }
 
+/// How a load reads its files: on the hooks I/O pool without writing anything, where a damaged rules file a `.bak` could
+/// restore stops the load ([`NeedsRecovery`]), or on a maintenance lane, which restores it in place.
+trait LoadReads {
+    /// What stops a load before it ends.
+    type Stop;
+    fn linked(&self, data_dir: &Path, path: &Path) -> bool;
+    fn merges(&self, path: &Path) -> Merges;
+    /// The rules file: read where it is when it is reached through a link, else repaired.
+    fn rules(&self, path: &Path, linked: bool) -> Result<Result<Option<Value>, Unreadable>, Self::Stop>;
+    fn document(&self, path: &Path) -> Result<Option<Value>, Unreadable>;
+}
+
+struct PoolReads;
+
+impl LoadReads for PoolReads {
+    type Stop = NeedsRecovery;
+
+    fn linked(&self, data_dir: &Path, path: &Path) -> bool {
+        link_below_fast(data_dir, path).is_some()
+    }
+
+    fn merges(&self, path: &Path) -> Merges {
+        read_merges_fast(path)
+    }
+
+    fn rules(&self, path: &Path, linked: bool) -> Result<Result<Option<Value>, Unreadable>, NeedsRecovery> {
+        if linked { Ok(read_in_place_fast(path)) } else { read_document_fast(path, true) }
+    }
+
+    fn document(&self, path: &Path) -> Result<Option<Value>, Unreadable> {
+        read_document_fast(path, false).expect("restore=false never requires recovery")
+    }
+}
+
+struct LaneReads<'l>(&'l InLane<MaintenanceIo>);
+
+impl LoadReads for LaneReads<'_> {
+    type Stop = std::convert::Infallible;
+
+    fn linked(&self, data_dir: &Path, path: &Path) -> bool {
+        mixdog_statefile::link_below(self.0, data_dir, path).is_some()
+    }
+
+    fn merges(&self, path: &Path) -> Merges {
+        connector_merges::read_merges(self.0, path)
+    }
+
+    fn rules(&self, path: &Path, linked: bool) -> Result<Result<Option<Value>, Unreadable>, Self::Stop> {
+        Ok(if linked { read_in_place(self.0, path) } else { read_document(self.0, path, true) })
+    }
+
+    fn document(&self, path: &Path) -> Result<Option<Value>, Unreadable> {
+        read_document(self.0, path, false)
+    }
+}
+
+/// The configuration `entries` make, reusing `previous` while no file changed (see [`load_config`]).
+fn load_entries<R: LoadReads>(
+    reads: &R,
+    entries: &[HookConfigEntry],
+    data_dir: &Path,
+    env_file: Option<&Path>,
+    project_exists: bool,
+    previous: Option<Arc<HookConfig>>,
+) -> Result<Loaded, R::Stop> {
+    let linked: Vec<bool> = entries.iter().map(|entry| entry.source_type == SourceType::Data && reads.linked(data_dir, &entry.path)).collect();
+    let merges = linked.contains(&true).then(|| data_dir.join(connector_merges::PENDING_FILE));
+    let held = previous.as_ref().is_some_and(|previous| previous.connectors_denied.is_some());
+    let (mut key, mut cacheable) = cache_key(entries);
+    if let Some(merges) = &merges {
+        match stamp(merges) {
+            Ok(found) => key.push_str(&format!("\n{}|{}", merges.display(), found.unwrap_or_default())),
+            Err(()) => cacheable = false,
+        }
+    }
+    if cacheable && let Some(previous) = previous.filter(|p| p.key == key) {
+        // A record that did not read is read again each time, until it does.
+        let unread = |merges: &PathBuf| reads.merges(merges) == Merges::Unreadable;
+        if previous.connectors_denied.is_none() || merges.as_ref().is_some_and(unread) {
+            return Ok(Loaded { config: previous, project_exists, fresh: false });
+        }
+    }
+    let mut config = HookConfig::default();
+    let renames = match merges.as_ref().map(|merges| (merges, reads.merges(merges))) {
+        None => Vec::new(),
+        Some((_, Merges::Groups(groups))) => connector_merges::renames(&groups),
+        Some((merges, Merges::Unreadable)) => {
+            let file = entries.iter().zip(&linked).find(|(_, linked)| **linked).map(|(entry, _)| entry.path.display().to_string()).unwrap_or_default();
+            config.connectors_denied = Some(format!(
+                "connector tools are unavailable: {} does not read, so the hooks in {file}, kept through a link, may name a connector merged since and cannot be judged; repair that record",
+                merges.display()
+            ));
+            if !held {
+                config.partial(merges, "the connector merge record does not read: connector tool calls are denied until it does".to_owned());
+            }
+            Vec::new()
+        }
+    };
+    let rules_path = env_file.map_or_else(|| data_dir.join("hooks.json"), Path::to_path_buf);
+    let rules_linked = reads.linked(data_dir, &rules_path);
+    let rules_path = std::path::absolute(&rules_path).unwrap_or(rules_path);
+    let mut rules_visited = false;
+    let mut rules_fallback: Option<Vec<Value>> = None;
+    for (entry, linked) in entries.iter().zip(&linked) {
+        let is_rules = entry.path == rules_path;
+        let read = if is_rules {
+            rules_visited = true;
+            reads.rules(&entry.path, rules_linked)?
+        } else {
+            reads.document(&entry.path)
+        };
+        let mut parsed = match read {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => continue,
+            Err(unreadable) => {
+                cacheable &= !matches!(unreadable, Unreadable::Io(_));
+                config.unread(&entry.path, unreadable);
+                continue;
+            }
+        };
+        if *linked {
+            connector_merges::rename_in_hooks(&mut parsed, &renames);
+        }
+        if is_rules {
+            rules_fallback = Some(normalize_rules(&parsed));
+        }
+        fold_document(&mut config, entry, &parsed);
+    }
+    let fallback = if rules_visited {
+        rules_fallback
+    } else {
+        reads.rules(&rules_path, rules_linked)?.ok().flatten().map(|mut document| {
+            if env_file.is_none() && rules_linked {
+                connector_merges::rename_in_hooks(&mut document, &renames);
+            }
+            normalize_rules(&document)
+        })
+    };
+    config.fallback_rules = fallback.unwrap_or_default();
+    config.standard = !config.events.is_empty();
+    config.key = if cacheable { key } else { String::new() };
+    Ok(Loaded { config: Arc::new(config), project_exists, fresh: true })
+}
+
 /// Fast, read-only configuration loader for the dedicated hooks I/O pool. Caches `config.json` and
 /// `settings.json` by content hash and `plugins/registry.json` by racy-safe metadata fingerprint,
 /// returning [`FastLoad::NeedsRecovery`] only when a damaged state file actually needs `.bak`
@@ -504,92 +642,10 @@ pub(crate) fn load_config_fast(
     };
     let entries = config_entries(&HookSources { env_file, data_dir, project_dir: cwd, trusted_projects: &trusted, plugins: &plugins });
     let project_exists = path_exists(cwd);
-    let linked: Vec<bool> = entries.iter().map(|entry| entry.source_type == SourceType::Data && link_below_fast(data_dir, &entry.path).is_some()).collect();
-    let merges = linked.contains(&true).then(|| data_dir.join(connector_merges::PENDING_FILE));
-    let held = previous.as_ref().is_some_and(|previous| previous.connectors_denied.is_some());
-    let (mut key, mut cacheable) = cache_key(&entries);
-    if let Some(merges) = &merges {
-        match stamp(merges) {
-            Ok(found) => key.push_str(&format!("\n{}|{}", merges.display(), found.unwrap_or_default())),
-            Err(()) => cacheable = false,
-        }
+    match load_entries(&PoolReads, &entries, data_dir, env_file, project_exists, previous) {
+        Ok(loaded) => FastLoad::Ready(loaded),
+        Err(NeedsRecovery(path)) => FastLoad::NeedsRecovery(path),
     }
-    if cacheable && let Some(previous) = previous.filter(|p| p.key == key) {
-        let unread = |merges: &PathBuf| read_merges_fast(merges) == Merges::Unreadable;
-        if previous.connectors_denied.is_none() || merges.as_ref().is_some_and(unread) {
-            return FastLoad::Ready(Loaded { config: previous, project_exists, fresh: false });
-        }
-    }
-    let mut config = HookConfig::default();
-    let renames = match merges.as_ref().map(|merges| (merges, read_merges_fast(merges))) {
-        None => Vec::new(),
-        Some((_, Merges::Groups(groups))) => connector_merges::renames(&groups),
-        Some((merges, Merges::Unreadable)) => {
-            let file = entries.iter().zip(&linked).find(|(_, linked)| **linked).map(|(entry, _)| entry.path.display().to_string()).unwrap_or_default();
-            config.connectors_denied = Some(format!(
-                "connector tools are unavailable: {} does not read, so the hooks in {file}, kept through a link, may name a connector merged since and cannot be judged; repair that record",
-                merges.display()
-            ));
-            if !held {
-                config.partial(merges, "the connector merge record does not read: connector tool calls are denied until it does".to_owned());
-            }
-            Vec::new()
-        }
-    };
-    let rules_path = env_file.map_or_else(|| data_dir.join("hooks.json"), Path::to_path_buf);
-    let rules_linked = link_below_fast(data_dir, &rules_path).is_some();
-    let rules_path = std::path::absolute(&rules_path).unwrap_or(rules_path);
-    let read_rules = |path: &Path| {
-        if rules_linked { Ok(read_in_place_fast(path)) } else { read_document_fast(path, true) }
-    };
-    let mut rules_visited = false;
-    let mut rules_fallback: Option<Vec<Value>> = None;
-    for (entry, linked) in entries.iter().zip(&linked) {
-        let is_rules = entry.path == rules_path;
-        let read = if is_rules {
-            rules_visited = true;
-            match read_rules(&entry.path) {
-                Ok(read) => read,
-                Err(NeedsRecovery(path)) => return FastLoad::NeedsRecovery(path),
-            }
-        } else {
-            read_document_fast(&entry.path, false).expect("restore=false never requires recovery")
-        };
-        let mut parsed = match read {
-            Ok(Some(parsed)) => parsed,
-            Ok(None) => continue,
-            Err(unreadable) => {
-                cacheable &= !matches!(unreadable, Unreadable::Io(_));
-                config.unread(&entry.path, unreadable);
-                continue;
-            }
-        };
-        if *linked {
-            connector_merges::rename_in_hooks(&mut parsed, &renames);
-        }
-        if is_rules {
-            rules_fallback = Some(normalize_rules(&parsed));
-        }
-        fold_document(&mut config, entry, &parsed);
-    }
-    let fallback = if rules_visited {
-        rules_fallback
-    } else {
-        match read_rules(&rules_path) {
-            Ok(Ok(Some(mut document))) => {
-                if env_file.is_none() && rules_linked {
-                    connector_merges::rename_in_hooks(&mut document, &renames);
-                }
-                Some(normalize_rules(&document))
-            }
-            Ok(_) => None,
-            Err(NeedsRecovery(path)) => return FastLoad::NeedsRecovery(path),
-        }
-    };
-    config.fallback_rules = fallback.unwrap_or_default();
-    config.standard = !config.events.is_empty();
-    config.key = if cacheable { key } else { String::new() };
-    FastLoad::Ready(Loaded { config: Arc::new(config), project_exists, fresh: true })
 }
 
 /// What a load at `cwd` finds, read without writing anything: the hooks files in scope, and the configuration they make, or
@@ -627,83 +683,8 @@ pub fn load_config(lane: &InLane<MaintenanceIo>, data_dir: &Path, cwd: &Path, en
     let entries = config_entries(&HookSources { env_file, data_dir, project_dir: cwd, trusted_projects: &trusted, plugins: &plugins });
     #[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
     let project_exists = cwd.exists();
-    let linked: Vec<bool> =
-        entries.iter().map(|entry| entry.source_type == SourceType::Data && mixdog_statefile::link_below(lane, data_dir, &entry.path).is_some()).collect();
-    let merges = linked.contains(&true).then(|| data_dir.join(connector_merges::PENDING_FILE));
-    let held = previous.as_ref().is_some_and(|previous| previous.connectors_denied.is_some());
-    let (mut key, mut cacheable) = cache_key(&entries);
-    if let Some(merges) = &merges {
-        match stamp(merges) {
-            Ok(found) => key.push_str(&format!("\n{}|{}", merges.display(), found.unwrap_or_default())),
-            Err(()) => cacheable = false,
-        }
+    match load_entries(&LaneReads(lane), &entries, data_dir, env_file, project_exists, previous) {
+        Ok(loaded) => loaded,
+        Err(never) => match never {},
     }
-    if cacheable && let Some(previous) = previous.filter(|p| p.key == key) {
-        // A record that did not read is read again each time, until it does.
-        let unread = |merges: &PathBuf| connector_merges::read_merges(lane, merges) == Merges::Unreadable;
-        if previous.connectors_denied.is_none() || merges.as_ref().is_some_and(unread) {
-            return Loaded { config: previous, project_exists, fresh: false };
-        }
-    }
-    let mut config = HookConfig::default();
-    let renames = match merges.as_ref().map(|merges| (merges, connector_merges::read_merges(lane, merges))) {
-        None => Vec::new(),
-        Some((_, Merges::Groups(groups))) => connector_merges::renames(&groups),
-        Some((merges, Merges::Unreadable)) => {
-            let file = entries.iter().zip(&linked).find(|(_, linked)| **linked).map(|(entry, _)| entry.path.display().to_string()).unwrap_or_default();
-            config.connectors_denied = Some(format!(
-                "connector tools are unavailable: {} does not read, so the hooks in {file}, kept through a link, may name a connector merged since and cannot be judged; repair that record",
-                merges.display()
-            ));
-            if !held {
-                config.partial(merges, "the connector merge record does not read: connector tool calls are denied until it does".to_owned());
-            }
-            Vec::new()
-        }
-    };
-    let rules_path = env_file.map_or_else(|| data_dir.join("hooks.json"), Path::to_path_buf);
-    let rules_linked = mixdog_statefile::link_below(lane, data_dir, &rules_path).is_some();
-    let rules_path = std::path::absolute(&rules_path).unwrap_or(rules_path);
-    let read_rules = |path: &Path| if rules_linked { read_in_place(lane, path) } else { read_document(lane, path, true) };
-    let mut rules_visited = false;
-    let mut rules_fallback: Option<Vec<Value>> = None;
-    for (entry, linked) in entries.iter().zip(&linked) {
-        let is_rules = entry.path == rules_path;
-        let read = if is_rules {
-            rules_visited = true;
-            read_rules(&entry.path)
-        } else {
-            read_document(lane, &entry.path, false)
-        };
-        let mut parsed = match read {
-            Ok(Some(parsed)) => parsed,
-            Ok(None) => continue,
-            Err(unreadable) => {
-                cacheable &= !matches!(unreadable, Unreadable::Io(_));
-                config.unread(&entry.path, unreadable);
-                continue;
-            }
-        };
-        if *linked {
-            connector_merges::rename_in_hooks(&mut parsed, &renames);
-        }
-        if is_rules {
-            rules_fallback = Some(normalize_rules(&parsed));
-        }
-        fold_document(&mut config, entry, &parsed);
-    }
-    let fallback = if rules_visited {
-        rules_fallback
-    } else {
-        read_rules(&rules_path).ok().flatten().map(|mut document| {
-            if env_file.is_none() && rules_linked {
-                connector_merges::rename_in_hooks(&mut document, &renames);
-            }
-            normalize_rules(&document)
-        })
-    };
-    config.fallback_rules = fallback.unwrap_or_default();
-    config.standard = !config.events.is_empty();
-    config.key = if cacheable { key } else { String::new() };
-    Loaded { config: Arc::new(config), project_exists, fresh: true }
 }

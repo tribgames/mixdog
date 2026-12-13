@@ -629,6 +629,7 @@ async fn drive(server: AppServer, accepted: AcceptedConnection) {
     }
     server.log_connection(&close_line(id.0, &kind, sink.close_code(), opened.elapsed(), handle.subscription_count()));
 }
+
 /// `code` is the one this side closed with (`ConnectionWriter::close_code`), `None` when the peer closed first or the socket failed.
 fn close_line(id: u64, kind: &str, code: Option<CloseCode>, lived: std::time::Duration, subscriptions_dropped: usize) -> String {
     let reason = match code {
@@ -643,6 +644,7 @@ fn close_line(id: u64, kind: &str, code: Option<CloseCode>, lived: std::time::Du
     let code = code.map_or_else(|| "none".to_owned(), |code| code.code().to_string());
     format!("connection close id={id} {kind} reason={reason} code={code} openMs={} subscriptionsDropped={subscriptions_dropped}", lived.as_millis())
 }
+
 /// The ordered stop of the in-process server; the same procedure the daemon runs.
 #[derive(Clone)]
 pub struct Shutdown {
@@ -650,6 +652,7 @@ pub struct Shutdown {
     refusing: Arc<AtomicBool>,
     core: Arc<ComposedCore>,
 }
+
 impl Shutdown {
     /// Refuses new connections, closes the open ones with 1001, then runs the stop of
     /// [`ComposedCore::stop`] as the daemon's release does: the extension host close and the
@@ -670,6 +673,7 @@ impl Shutdown {
         supervise_async("stopSteps", budgets.close_data_handles, async move { core.run_stop_steps().await }).await;
     }
 }
+
 /// Serves `core` to clients of this process: the connector opens in-process connections (scoped
 /// as `Origin::Local`, see `ConnectionOrigin::InProcess`), and `Shutdown::run` stops the core.
 pub fn serve_in_process(core: Arc<ComposedCore>, outgoing: Arc<Outgoing>) -> Result<(Arc<dyn Connector>, Shutdown), LimitsViolation> {

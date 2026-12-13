@@ -17,8 +17,8 @@ use serde_json::{Map, Value};
 
 pub use self::pptx_session::AuthorError;
 pub use self::system::SystemAuthor;
-use crate::session::SessionHandle;
 use crate::session::registry::lock;
+use crate::session::{Session, SessionHandle};
 
 /// What one call of the action carries beside its arguments: the folder relative paths are taken against and the call's
 /// cancellation (`{ cwd, dataDir, signal }`; the data directory is the host's).
@@ -206,6 +206,73 @@ pub(crate) fn replaced_edits_of(held: Option<&SessionHandle>) -> Option<Value> {
         HtmlSource { source: session.authored.html_source.clone(), edits: session.authored.html_source_edits as f64 }
     });
     edits_replaced_by_author(source.as_ref())
+}
+
+/// The refusal of a target that is already there and was not named for replacement.
+fn target_exists(target: &str) -> AuthorError {
+    AuthorError::Failed(format!("author target already exists: {target}; pass overwrite:true to replace it"))
+}
+
+/// `{ ...args, mode }`: the arguments the authored session is opened with.
+fn with_mode(args: &Value, mode: &str) -> Value {
+    let mut session_args = args.clone();
+    if let Value::Object(fields) = &mut session_args {
+        fields.insert("mode".into(), Value::String(mode.to_owned()));
+    }
+    session_args
+}
+
+const HTML_FAILED_NEXT_ACTION: &str = "Fix the HTML the error names and call author again.";
+
+/// The answer of an HTML run that did not finish: nothing landed.
+fn html_failed_result(target: &str, html_source: Option<&str>, error: Option<&Value>, elapsed: Option<&Value>) -> Value {
+    let mut result = Map::new();
+    result.insert("ok".into(), Value::Bool(false));
+    result.insert("reason".into(), Value::from("html_failed"));
+    result.insert("output".into(), Value::from(target));
+    if let Some(source) = html_source {
+        result.insert("htmlSource".into(), Value::from(source));
+    }
+    if let Some(error) = error {
+        result.insert("error".into(), error.clone());
+    }
+    if let Some(elapsed) = elapsed {
+        result.insert("elapsedMs".into(), elapsed.clone());
+    }
+    result.insert("nextAction".into(), Value::from(HTML_FAILED_NEXT_ACTION));
+    Value::Object(result)
+}
+
+/// The head of a landed document's answer: the session that holds it.
+fn session_result(session: &Session) -> Map<String, Value> {
+    let mut result = Map::new();
+    result.insert("ok".into(), Value::Bool(true));
+    result.insert("session".into(), Value::from(session.id.clone()));
+    result.insert("mode".into(), Value::from(session.mode.as_str()));
+    result.insert("backend".into(), Value::from(session.backend.as_str()));
+    result
+}
+
+/// The page images of a render, with their pixels (`_images`), as the tool layer attaches them.
+fn render_images(rendered: &Value) -> Value {
+    match rendered.get("_images") {
+        Some(Value::Array(images)) => Value::Array(images.clone()),
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+/// The inline audit failed: its own next step comes before any other.
+fn audit_failed(audit: Option<&Value>) -> bool {
+    audit.and_then(|audit| audit.get("status")).and_then(Value::as_str) == Some("fail")
+}
+
+fn audit_next_action(audit: Option<&Value>) -> String {
+    audit.and_then(|audit| audit.get("nextAction")).map(value_to_string).unwrap_or_default()
+}
+
+/// The next step of a render whose audit failed.
+fn failed_audit_after_render(audit: Option<&Value>) -> String {
+    format!("{} The rendered pages are attached; the visual read starts once the audit passes.", audit_next_action(audit))
 }
 
 /// Which route a target takes (`authorAction`): by its extension, a PDF, a Word or Excel document from HTML, and anything else

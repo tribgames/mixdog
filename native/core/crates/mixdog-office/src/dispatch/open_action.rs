@@ -75,17 +75,7 @@ fn with_operations(args: &Value, operations: &[Value]) -> Value {
 
 impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Machine<'_, P, H, C, R, B> {
     pub(crate) fn call_env<'e>(&'e self, signal: Option<&'e CancellationToken>) -> SessionEnv<'e, P, H> {
-        let env = &self.author.env;
-        SessionEnv {
-            design: env.design,
-            note: env.note,
-            registry: env.registry,
-            host: env.host,
-            legacy: env.legacy,
-            data_dir: env.data_dir,
-            cwd: env.cwd,
-            cancel: signal,
-        }
+        self.author.env.with_cancel(signal)
     }
 
     /// `discardFailedOfficeSession(session, { action, initialEditSettled })`.

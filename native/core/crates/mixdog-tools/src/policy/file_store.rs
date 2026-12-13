@@ -19,8 +19,6 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use mixdog_protocol::ApprovalRemember;
@@ -67,9 +65,7 @@ struct GrantsDoc<'a> {
     grants: Vec<GrantRow<'a>>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+use mixdog_rt::time::now_ms;
 
 fn cancelled() -> StoreError {
     StoreError("the grant store is closing".into())

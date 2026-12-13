@@ -467,7 +467,7 @@ pub fn info(handle: Wid, with_app: bool) -> Option<WindowInfo> {
 }
 
 fn is_shown(info: &WindowInfo, handle: Wid) -> bool {
-    unsafe { IsWindowVisible(hwnd(handle)) }.as_bool() && !is_cloaked(handle) && info.width > 0 && info.height > 0
+    is_visible(handle) && !is_cloaked(handle) && info.width > 0 && info.height > 0
 }
 
 fn enumerate(mut visit: impl FnMut(Wid)) {
@@ -485,7 +485,7 @@ fn enumerate(mut visit: impl FnMut(Wid)) {
 pub fn shown_windows(with_app: bool) -> Vec<WindowInfo> {
     let mut handles = Vec::new();
     enumerate(|handle| handles.push(handle));
-    let mut apps: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+    let mut apps: HashMap<i64, String> = HashMap::new();
     let mut shown = Vec::new();
     for handle in handles {
         let Some(mut window) = info(handle, false) else {
@@ -524,7 +524,7 @@ pub fn related_windows(target: Wid) -> Vec<Wid> {
     }
     let mut related = Vec::new();
     enumerate(|handle| {
-        if handle != target && unsafe { IsWindowVisible(hwnd(handle)) }.as_bool() && !is_cloaked(handle) && is_owned_by(handle, target) {
+        if handle != target && is_visible(handle) && !is_cloaked(handle) && is_owned_by(handle, target) {
             related.push(handle);
         }
     });

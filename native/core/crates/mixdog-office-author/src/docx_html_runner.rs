@@ -145,27 +145,6 @@ fn logs_of(notes: &[String], chart_warnings: &[Value]) -> Vec<Value> {
     notes.chain(warnings).collect()
 }
 
-/// `mkdir(dirname(output), { recursive: true })` and `rm(output, { force: true })`.
-async fn clear_output(tokens: &LaneTokens, output: &Path) -> Result<(), String> {
-    let (parent, target) = (output.parent().filter(|parent| !parent.as_os_str().is_empty()).map(Path::to_path_buf), output.to_path_buf());
-    tokens
-        .durability_io
-        .submit_wait(&CancellationToken::new(), move |lane| {
-            if let Some(parent) = &parent {
-                mixdog_fsio::create_dir_all(lane, parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-            }
-            match mixdog_fsio::remove_file(lane, &target) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(format!("{}: {error}", target.display())),
-            }
-        })
-        .await
-        .map_err(|full| full.to_string())?
-        .await
-        .map_err(|dropped| dropped.to_string())?
-}
-
 /// Lays an HTML document out in the shared render browser, writes it to `output` as a native Word document and keeps the
 /// HTML source and the browser's print of it beside `options.target`.
 ///
@@ -185,7 +164,7 @@ pub async fn run_docx_html_authoring(
     let started_at = Instant::now();
     let artifacts = docx_html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
-    clear_output(&tokens, output).await?;
+    lanes.clear_output(output).await?;
     let (source, print) = (artifacts.source(), artifacts.print());
     let scratch = lanes.make_scratch_dir("mixdog-docx-captures-").await?;
     let measuring = DocxMeasureOptions { source_path: &source, print_path: &print, scratch: &scratch, timeout, cancel };

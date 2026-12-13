@@ -36,7 +36,6 @@ pub use config::ServerConfig;
 pub use config::VersionGate;
 pub use config::VersionOrder;
 pub use error::error_data;
-pub use error::precondition_values;
 pub use frame::error_frame;
 pub use frame::error_notification_frame;
 pub use frame::response_frame;

@@ -50,13 +50,7 @@ impl std::fmt::Display for RouteReadUnavailable {
 const LEAF_FIELDS: [&str; 7] = ["effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
 
 fn truthy(v: Option<&Value>) -> Option<&Value> {
-    v.filter(|x| match x {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        _ => true,
-    })
+    v.filter(|x| mixdog_js::truthy(x))
 }
 
 /// `String(value ?? undefined)`.
@@ -230,50 +224,122 @@ pub async fn owner_route_fallbacks(
     })
 }
 
-/// `sessionChainSource`: the stored route the session's chain comes from, read now; `None` when
-/// it has no readable source (it then keeps its own chain).
-pub async fn session_chain_source(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Option<Value>, RouteReadUnavailable> {
+enum ChainSource {
+    /// Owner route for Lead/Bot sessions: only applies while the session stays on that primary, so
+    /// manual per-session model overrides do not inherit settings fallbacks.
+    Owner(Value),
+    /// Explicit `routeFallbackSource` (`agent` or `preset`) on a delegated session.
+    Bound(Value),
+}
+
+impl ChainSource {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Owner(value) | Self::Bound(value) => value,
+        }
+    }
+}
+
+async fn session_chain_source_kind(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Option<ChainSource>, RouteReadUnavailable> {
     let (mode, agent_id) = resolve_session_mode(session);
     if !agent_id.is_empty() {
-        return owner_configured_route(mode, &agent_id, config, bots).await;
+        return Ok(owner_configured_route(mode, &agent_id, config, bots).await?.map(ChainSource::Owner));
     }
     let source = session.get("routeFallbackSource");
     if let Some(agent) = truthy(source.and_then(|s| s.get("agent"))) {
         // As the spawn resolved it: the agent's own route, else Main's.
         let own = route_candidates(config, &value_to_string(agent), bots).await?.iter().map(normalized_or_null).find(Option::is_some).flatten();
-        return Ok(own.or_else(|| find_preset(config, config.get("default")).and_then(normalized_or_null)));
+        return Ok(own.or_else(|| find_preset(config, config.get("default")).and_then(normalized_or_null)).map(ChainSource::Bound));
     }
     if let Some(preset) = truthy(source.and_then(|s| s.get("preset"))) {
-        return Ok(find_preset(config, Some(preset)).and_then(normalized_or_null));
+        return Ok(find_preset(config, Some(preset)).and_then(normalized_or_null).map(ChainSource::Bound));
     }
     Ok(None)
 }
 
-/// `liveRouteFallbacks`: `(chain, fromSettings)`, the fallback routes the session follows now.
-pub async fn live_route_fallbacks(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool), RouteReadUnavailable> {
-    let Some(source) = session_chain_source(session, config, bots).await? else {
-        return Ok((session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default(), false));
-    };
-    let on_source_primary = same_route_model(Some(&source), Some(&session_route_primary(session)));
-    Ok((if on_source_primary { execution_fallbacks(&source).unwrap_or_default() } else { Vec::new() }, true))
+/// `sessionChainSource`: the stored route the session's chain comes from, read now; `None` when
+/// it has no readable source (it then keeps its own chain).
+pub async fn session_chain_source(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Option<Value>, RouteReadUnavailable> {
+    Ok(session_chain_source_kind(session, config, bots).await?.map(ChainSource::into_value))
 }
 
-/// `nextRouteFallbackIndex`: the index in `chain` of the next route to try — the first after the
-/// session's current model that it has not already run; `chain.len()` when none is left.
-pub fn next_route_fallback_index(session: &Value, chain: &[Value]) -> usize {
+fn bound_fallback_chain(source: &Value, session_primary: &Value) -> Vec<Value> {
+    let mut chain = Vec::new();
+    let mut push_unique = |route: Value| {
+        if truthy(route.get("provider")).is_none() || truthy(route.get("model")).is_none() {
+            return;
+        }
+        if same_route_model(Some(&route), Some(session_primary)) {
+            return;
+        }
+        if chain.iter().any(|existing| same_route_model(Some(existing), Some(&route))) {
+            return;
+        }
+        chain.push(route);
+    };
+    push_unique(Value::Object(route_leaf(Some(source))));
+    for fallback in execution_fallbacks(source).unwrap_or_default() {
+        push_unique(fallback);
+    }
+    chain
+}
+
+/// `liveRouteFallbacksInfo`: `(chain, fromSettings, primaryChanged)`, the fallback routes the
+/// session follows now and whether a bound settings source changed its primary away from the
+/// session's primary.
+pub async fn live_route_fallbacks_info(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool, bool), RouteReadUnavailable> {
+    let Some(source) = session_chain_source_kind(session, config, bots).await? else {
+        return Ok((session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default(), false, false));
+    };
+    let primary = session_route_primary(session);
+    let (chain, primary_changed) = match source {
+        ChainSource::Owner(source) => {
+            if same_route_model(Some(&source), Some(&primary)) {
+                (execution_fallbacks(&source).unwrap_or_default(), false)
+            } else {
+                (Vec::new(), false)
+            }
+        }
+        ChainSource::Bound(source) => {
+            if same_route_model(Some(&source), Some(&primary)) {
+                (execution_fallbacks(&source).unwrap_or_default(), false)
+            } else {
+                (bound_fallback_chain(&source, &primary), true)
+            }
+        }
+    };
+    Ok((chain, true, primary_changed))
+}
+
+/// `liveRouteFallbacks`: `(chain, fromSettings)`, the fallback routes the session follows now.
+pub async fn live_route_fallbacks(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool), RouteReadUnavailable> {
+    let (chain, from_settings, _) = live_route_fallbacks_info(session, config, bots).await?;
+    Ok((chain, from_settings))
+}
+
+/// Like [`next_route_fallback_index`], optionally scanning from index 0 when the live settings
+/// primary moved ahead of the session's current fallback route so untried routes before it are not
+/// skipped.
+pub fn next_route_fallback_index_from_start(session: &Value, chain: &[Value], from_start: bool) -> usize {
     let mut tried = vec![session_route_primary(session)];
     if let Some(failures) = session.get("routeFallbackFailures").and_then(Value::as_array) {
         tried.extend(failures.iter().cloned());
     }
     tried.push(session.clone());
-    let start = chain.iter().position(|entry| same_route_model(Some(entry), Some(session))).map_or(0, |at| at + 1);
+    let start = if from_start { 0 } else { chain.iter().position(|entry| same_route_model(Some(entry), Some(session))).map_or(0, |at| at + 1) };
     (start..chain.len()).find(|&i| !tried.iter().any(|route| same_route_model(chain.get(i), Some(route)))).unwrap_or(chain.len())
+}
+
+/// `nextRouteFallbackIndex`: the index in `chain` of the next route to try — the first after the
+/// session's current model that it has not already run; `chain.len()` when none is left.
+pub fn next_route_fallback_index(session: &Value, chain: &[Value]) -> usize {
+    next_route_fallback_index_from_start(session, chain, false)
 }
 
 /// `routeFallbackPosition`: the public fallback position of one session.
 pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Value, RouteReadUnavailable> {
-    let (chain, from_settings) = live_route_fallbacks(session, config, bots).await?;
-    let next = chain.get(next_route_fallback_index(session, &chain));
+    let (chain, from_settings, primary_changed) = live_route_fallbacks_info(session, config, bots).await?;
+    let next = chain.get(next_route_fallback_index_from_start(session, &chain, primary_changed));
     let primary = session_route_primary(session);
     let (mode, agent_id) = resolve_session_mode(session);
     let kind = if agent_id.is_empty() {
@@ -291,8 +357,8 @@ pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn B
             f.iter()
                 .map(|row| {
                     let mut out = Obj::new();
-                    for (key, from) in [("provider", "provider"), ("model", "model"), ("kind", "kind"), ("error", "error")] {
-                        if let Some(v) = row.get(from) {
+                    for key in ["provider", "model", "kind", "error"] {
+                        if let Some(v) = row.get(key) {
                             out.insert(key.to_owned(), v.clone());
                         }
                     }
@@ -401,6 +467,250 @@ mod tests {
         let (upper_fallbacks, upper_from_settings) = live_route_fallbacks(&upper_session, &config, &NoBots).await.unwrap();
         assert!(upper_from_settings);
         assert_eq!(upper_fallbacks, vec![json!({ "provider": "anthropic", "model": "claude-upper" })]);
+    }
+
+    #[tokio::test]
+    async fn bound_fallback_source_includes_changed_primary_and_deduplicates_old_primary() {
+        let worker_session = json!({
+            "id": "sess_worker_old",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "anthropic-oauth",
+            "model": "claude-opus-5-5",
+            "routeFallbackSource": { "agent": "worker" }
+        });
+
+        let swapped_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "effort": "high",
+                    "fallbacks": [
+                        { "provider": "anthropic-oauth", "model": "claude-opus-5-5" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let (chain, from_settings) = live_route_fallbacks(&worker_session, &swapped_config, &NoBots).await.unwrap();
+        assert!(from_settings);
+        assert_eq!(chain, vec![json!({ "provider": "acp-antigravity", "model": "gemini-4-neon", "effort": "high" })]);
+        let position = route_fallback_position(&worker_session, &swapped_config, &NoBots).await.unwrap();
+        assert_eq!(position["chainFrom"], json!("settings"));
+        assert_eq!(position["fallbacks"], json!([{ "provider": "acp-antigravity", "model": "gemini-4-neon" }]));
+        assert_eq!(position["next"], json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }));
+
+        let hopped_session = json!({
+            "id": "sess_worker_old",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "acp-antigravity",
+            "model": "gemini-4-neon",
+            "routeFallbackSource": { "agent": "worker" },
+            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "claude-opus-5-5" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "claude-opus-5-5", "kind": "quota_exhausted", "error": "limit" }]
+        });
+        let (hopped_chain, _) = live_route_fallbacks(&hopped_session, &swapped_config, &NoBots).await.unwrap();
+        assert_eq!(next_route_fallback_index(&hopped_session, &hopped_chain), hopped_chain.len());
+
+        let with_other_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [
+                        { "provider": "openai-oauth", "model": "gpt-6" },
+                        { "provider": "anthropic-oauth", "model": "claude-opus-5-5" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let (other_chain, other_from_settings) = live_route_fallbacks(&worker_session, &with_other_config, &NoBots).await.unwrap();
+        assert!(other_from_settings);
+        assert_eq!(
+            other_chain,
+            vec![json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }), json!({ "provider": "openai-oauth", "model": "gpt-6" })]
+        );
+        assert_eq!(next_route_fallback_index(&hopped_session, &other_chain), 1);
+
+        let empty_fallbacks_config: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": []
+                }
+            }
+        }))
+        .unwrap();
+        let (empty_chain, empty_from_settings) = live_route_fallbacks(&worker_session, &empty_fallbacks_config, &NoBots).await.unwrap();
+        assert!(empty_from_settings);
+        assert_eq!(empty_chain, vec![json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" })]);
+
+        let preset_config: Obj = serde_json::from_value(json!({
+            "presets": [{
+                "id": "worker-preset",
+                "provider": "acp-antigravity",
+                "model": "gemini-4-neon",
+                "fallbacks": [
+                    { "provider": "anthropic-oauth", "model": "claude-opus-5-5" },
+                    { "provider": "openai-oauth", "model": "gpt-6" }
+                ]
+            }]
+        }))
+        .unwrap();
+        let preset_session = json!({
+            "id": "sess_preset_old",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "anthropic-oauth",
+            "model": "claude-opus-5-5",
+            "routeFallbackSource": { "preset": "worker-preset" }
+        });
+        let (preset_chain, preset_from_settings) = live_route_fallbacks(&preset_session, &preset_config, &NoBots).await.unwrap();
+        assert!(preset_from_settings);
+        assert_eq!(
+            preset_chain,
+            vec![json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }), json!({ "provider": "openai-oauth", "model": "gpt-6" })]
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_model_overrides_without_bound_source_do_not_inherit_settings_chain() {
+        let config: Obj = serde_json::from_value(json!({
+            "default": "workflow-lead",
+            "presets": [{
+                "id": "workflow-lead",
+                "provider": "acp-antigravity",
+                "model": "gemini-4-neon",
+                "fallbacks": [{ "provider": "openai-oauth", "model": "gpt-6" }]
+            }],
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [{ "provider": "openai-oauth", "model": "gpt-6" }]
+                },
+                "botty": {
+                    "provider": "acp-antigravity",
+                    "model": "gemini-4-neon",
+                    "fallbacks": [{ "provider": "openai-oauth", "model": "gpt-6" }]
+                }
+            }
+        }))
+        .unwrap();
+
+        let pinned_worker = json!({
+            "id": "sess_worker_pinned",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "anthropic-oauth",
+            "model": "claude-opus-5-5",
+            "routeFallbacks": [{ "provider": "google", "model": "own-fb" }]
+        });
+        let (worker_chain, worker_from_settings) = live_route_fallbacks(&pinned_worker, &config, &NoBots).await.unwrap();
+        assert!(!worker_from_settings);
+        assert_eq!(worker_chain, vec![json!({ "provider": "google", "model": "own-fb" })]);
+
+        let manual_lead = json!({
+            "id": "sess_lead_custom",
+            "owner": "user",
+            "agent": "mixy",
+            "provider": "anthropic-oauth",
+            "model": "custom-model"
+        });
+        let (lead_chain, lead_from_settings) = live_route_fallbacks(&manual_lead, &config, &NoBots).await.unwrap();
+        assert!(lead_from_settings);
+        assert!(lead_chain.is_empty());
+
+        let manual_bot = json!({
+            "id": "sess_home_botty",
+            "owner": "user",
+            "agent": "botty",
+            "provider": "anthropic-oauth",
+            "model": "custom-model"
+        });
+        let (bot_chain, bot_from_settings) = live_route_fallbacks(&manual_bot, &config, &NoBots).await.unwrap();
+        assert!(bot_from_settings);
+        assert!(bot_chain.is_empty());
+    }
+
+    #[tokio::test]
+    async fn bound_session_on_existing_fallback_does_not_skip_changed_settings_primary() {
+        let hopped_to_x = json!({
+            "id": "sess_worker_on_x",
+            "owner": "agent",
+            "agent": "worker",
+            "provider": "openai-oauth",
+            "model": "model-x",
+            "routeFallbackSource": { "agent": "worker" },
+            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }]
+        });
+
+        let with_x_and_c: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "openai-oauth", "model": "model-x" },
+                        { "provider": "google", "model": "model-c" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let (chain, from_settings, primary_changed) = live_route_fallbacks_info(&hopped_to_x, &with_x_and_c, &NoBots).await.unwrap();
+        assert!(from_settings);
+        assert!(primary_changed);
+        assert_eq!(
+            chain,
+            vec![
+                json!({ "provider": "acp-antigravity", "model": "model-b" }),
+                json!({ "provider": "openai-oauth", "model": "model-x" }),
+                json!({ "provider": "google", "model": "model-c" }),
+            ]
+        );
+        let position = route_fallback_position(&hopped_to_x, &with_x_and_c, &NoBots).await.unwrap();
+        assert_eq!(position["next"], json!({ "provider": "acp-antigravity", "model": "model-b" }));
+
+        let with_only_x: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "acp-antigravity",
+                    "model": "model-b",
+                    "fallbacks": [
+                        { "provider": "openai-oauth", "model": "model-x" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let position_only_x = route_fallback_position(&hopped_to_x, &with_only_x, &NoBots).await.unwrap();
+        assert_eq!(position_only_x["next"], json!({ "provider": "acp-antigravity", "model": "model-b" }));
+
+        // On an unchanged primary, cursor semantics after the current route stay intact.
+        let unchanged_primary: Obj = serde_json::from_value(json!({
+            "agents": {
+                "worker": {
+                    "provider": "anthropic-oauth",
+                    "model": "model-a",
+                    "fallbacks": [
+                        { "provider": "google", "model": "model-y" },
+                        { "provider": "openai-oauth", "model": "model-x" },
+                        { "provider": "google", "model": "model-c" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let unchanged_position = route_fallback_position(&hopped_to_x, &unchanged_primary, &NoBots).await.unwrap();
+        assert_eq!(unchanged_position["next"], json!({ "provider": "google", "model": "model-c" }));
     }
 }
 

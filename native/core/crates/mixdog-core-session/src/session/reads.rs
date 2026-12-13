@@ -275,7 +275,7 @@ pub(super) async fn page(
     records: usize,
     ctl: &ReadCtl,
 ) -> Result<Option<Window>, CoreError> {
-    page_shown(store, transcript, lanes, id, at, records, false, false, ctl).await
+    page_shown(store, transcript, lanes, id, at, records, false, ctl).await
 }
 
 /// The position of the record `iid`: the one position its occurrence has, whichever of its rows a reader holds.
@@ -349,7 +349,7 @@ pub(super) async fn transcript_units(
     records: usize,
     ctl: &ReadCtl,
 ) -> Result<Option<Units>, CoreError> {
-    let Some(mut read) = page_shown(store, transcript, lanes, id, at, records, true, true, ctl).await? else { return Ok(None) };
+    let Some(mut read) = page_shown(store, transcript, lanes, id, at, records, true, ctl).await? else { return Ok(None) };
     // The calls the page shows without a result, each with the ordinal of the record that shows it.
     let open: Vec<(u64, String)> = read
         .units
@@ -373,18 +373,13 @@ pub(super) async fn transcript_units(
                 let mut updates = Vec::new();
                 for record in &records {
                     job.check()?;
-                    updates.extend(transcript.items(lane, record).into_iter().filter_map(|shown| match shown {
-                        super::seams::Shown::Update(update) => Some(update),
-                        super::seams::Shown::Item(_) => None,
-                    }));
+                    updates.extend(updates_of(transcript.items(lane, record)));
                 }
                 Ok::<_, CoreError>(updates)
             })
             .await??;
             for update in &updates {
-                if let Some((row, _)) = read.rows.iter_mut().find(|(row, _)| super::seams::updates(row, update)) {
-                    merge_stored_update(row, update);
-                }
+                fold_update(&mut read.rows, update);
             }
         }
     }
@@ -409,19 +404,33 @@ pub(super) async fn transcript_units(
     Ok(Some(sized.await??))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn page_shown(
+/// The updates among the items a record shows: facts for rows an earlier record showed.
+fn updates_of(shown: Vec<super::seams::Shown>) -> impl Iterator<Item = ThreadItem> {
+    shown.into_iter().filter_map(|shown| match shown {
+        super::seams::Shown::Update(update) => Some(update),
+        super::seams::Shown::Item(_) => None,
+    })
+}
+
+/// `update` merged into the row of `rows` it is for, when one is there.
+fn fold_update(rows: &mut [(ThreadItem, usize)], update: &ThreadItem) {
+    if let Some((row, _)) = rows.iter_mut().find(|(row, _)| super::seams::updates(row, update)) {
+        merge_stored_update(row, update);
+    }
+}
+
+/// The stored records of the page at `at`, or of its occurrences, or `None` when the store cannot place it. The wait for
+/// the index and for a rewrite is made off the lanes: a job that would have waited gives its worker back and is asked
+/// again.
+async fn stored_page(
     store: &Arc<dyn ThreadStore>,
-    transcript: &Arc<dyn Transcript>,
     lanes: SessionLanes,
     id: &ThreadId,
-    at: PageAt,
+    at: &PageAt,
     records: usize,
-    fold: bool,
     occurrences: bool,
     ctl: &ReadCtl,
-) -> Result<Option<Window>, CoreError> {
-    ctl.trace.fetch(records);
+) -> Result<Option<super::seams::PageRows>, CoreError> {
     // A wait off the lanes ends with the request too.
     let waited = |wait: futures::future::BoxFuture<'static, Result<(), CoreError>>| async move {
         tokio::select! {
@@ -430,7 +439,7 @@ async fn page_shown(
             waited = wait => waited,
         }
     };
-    let read = loop {
+    loop {
         ctl.trace.enter(Stage::Wait);
         ctl.trace.waiting(waited(store.page_ready(id))).await?;
         ctl.trace.enter(Stage::Queue);
@@ -444,7 +453,7 @@ async fn page_shown(
         })
         .await??;
         match read {
-            PageRead::Rows(read) => break read,
+            PageRead::Rows(read) => return Ok(Some(read)),
             PageRead::Unplaced => return Ok(None),
             PageRead::Held(by) => {
                 ctl.trace.held();
@@ -452,7 +461,24 @@ async fn page_shown(
                 ctl.trace.waiting(waited(store.page_held(&by))).await?;
             }
         }
-    };
+    }
+}
+
+/// [`stored_page`] with its records shown as rows; on a page of `occurrences`, each row carries the updates its own
+/// record stores.
+#[allow(clippy::too_many_arguments)]
+async fn page_shown(
+    store: &Arc<dyn ThreadStore>,
+    transcript: &Arc<dyn Transcript>,
+    lanes: SessionLanes,
+    id: &ThreadId,
+    at: PageAt,
+    records: usize,
+    occurrences: bool,
+    ctl: &ReadCtl,
+) -> Result<Option<Window>, CoreError> {
+    ctl.trace.fetch(records);
+    let Some(read) = stored_page(store, lanes, id, &at, records, occurrences, ctl).await? else { return Ok(None) };
     let (transcript, job) = (transcript.clone(), ctl.clone());
     let back = matches!(at, PageAt::Before(_));
     let named = matches!(at, PageAt::Before(_) | PageAt::After(_));
@@ -501,14 +527,9 @@ async fn page_shown(
             if named && at == if back { last } else { 0 } {
                 named_rows = from..rows.len();
             }
-            if fold {
-                for update in transcript.items(lane, record).into_iter().filter_map(|shown| match shown {
-                    super::seams::Shown::Update(update) => Some(update),
-                    super::seams::Shown::Item(_) => None,
-                }) {
-                    if let Some((row, _)) = rows.iter_mut().find(|(row, _)| super::seams::updates(row, &update)) {
-                        merge_stored_update(row, &update);
-                    }
+            if occurrences {
+                for update in updates_of(transcript.items(lane, record)) {
+                    fold_update(&mut rows, &update);
                 }
             }
         }
@@ -1386,16 +1407,6 @@ async fn read_turn_metadata(deps: &SessionDeps, id: &ThreadId, cancel: &Cancella
     }
 }
 
-/// JS truthiness of a JSON value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(_) => true,
-    }
-}
-
 /// `attachmentHistoryRows(items)` over display rows: the rows that name attachments, reduced
 /// to the row kind (and a notice's routine / room kind) and each attachment's id, name, type
 /// and size.
@@ -1424,7 +1435,7 @@ pub(super) fn attachment_rows(rows: &[Value]) -> Vec<Value> {
             reduced.insert("kind".into(), kind.clone());
         }
         for key in ["routine", "room"] {
-            if let Some(kind) = row.get(key).and_then(|v| v.get("kind")).filter(|k| truthy(Some(k))) {
+            if let Some(kind) = row.get(key).and_then(|v| v.get("kind")).filter(|k| super::agent_registry::rows::truthy(Some(k))) {
                 reduced.insert(key.into(), json!({ "kind": kind }));
             }
         }

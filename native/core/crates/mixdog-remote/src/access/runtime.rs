@@ -773,17 +773,19 @@ fn registered_at_ms() -> u64 {
     }
     now_ms()
 }
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
+
+use mixdog_rt::time::now_ms_u64 as now_ms;
+
 /// [`now_ms`] as the device book records it.
 fn book_time() -> i64 {
     i64::try_from(now_ms()).unwrap_or(i64::MAX)
 }
+
 /// The first characters of a credential id, as the daemon log names a device.
 fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
+
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
@@ -1090,6 +1092,7 @@ impl RemoteRuntime {
             let _ = self.list_clients().await;
         }
     }
+
     /// The whole value of the `remote` section as last published (`remoteAccess/state`).
     pub fn section_value(&self) -> crate::section::RemoteSectionValue {
         self.inner.cfg.section.snapshot()
@@ -2096,17 +2099,14 @@ impl RemoteRuntime {
     async fn on_inbound(&self, live: &Arc<Live>, inbound: Inbound) {
         match inbound {
             Inbound::Capabilities(envelope) => {
-                let (update, bindings) = {
+                let bindings = {
                     let mut state = self.inner.state();
-                    let update = state.caps.handle(&envelope);
-                    let bindings: Vec<Value> = if update.rebind_native_push {
+                    if state.caps.handle(&envelope).rebind_native_push {
                         state.native.as_ref().map(|s| lock(s).list().iter().filter_map(|row| bind_envelope(row, &state.caps)).collect()).unwrap_or_default()
                     } else {
                         Vec::new()
-                    };
-                    (update, bindings)
+                    }
                 };
-                let _ = update;
                 for envelope in bindings {
                     self.inner.cfg.link.send(&envelope);
                 }

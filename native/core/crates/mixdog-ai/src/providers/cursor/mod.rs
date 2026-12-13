@@ -1247,26 +1247,40 @@ impl CursorStream {
         }
     }
 
+    /// What the decoder answered a read of the open run: its events, or its failure once the replies it owes are written.
+    async fn take_fed(&mut self, result: Result<Vec<StreamEvent>, ProviderError>) {
+        match result {
+            Ok(events) => self.push(Ok(events), true),
+            Err(err) => {
+                self.flush_outbound();
+                self.handle_error(err).await;
+            }
+        }
+    }
+
+    /// What the decoder answered the end of the run's body: its last events end the stream.
+    async fn take_finished(&mut self, result: Result<Vec<StreamEvent>, ProviderError>) {
+        match result {
+            Ok(events) => {
+                self.push(Ok(events), false);
+                self.ended = true;
+                self.live = None;
+            }
+            Err(err) => {
+                self.flush_outbound();
+                self.handle_error(err).await;
+            }
+        }
+    }
+
     async fn step(&mut self) {
         if self.live().decoder.has_waiting() {
             let result = self.live().decoder.feed(&[]);
-            return match result {
-                Ok(events) => self.push(Ok(events), true),
-                Err(err) => {
-                    self.flush_outbound();
-                    self.handle_error(err).await;
-                }
-            };
+            return self.take_fed(result).await;
         }
         if let Some(bytes) = self.replay.pop_front() {
             let result = self.live().decoder.feed(&bytes);
-            return match result {
-                Ok(events) => self.push(Ok(events), true),
-                Err(err) => {
-                    self.flush_outbound();
-                    self.handle_error(err).await;
-                }
-            };
+            return self.take_fed(result).await;
         }
         self.live().decoder.caught_up();
         enum Woke {
@@ -1302,49 +1316,24 @@ impl CursorStream {
         match chunk {
             Some(Ok(bytes)) => {
                 let result = self.live().decoder.feed(&bytes);
-                match result {
-                    Ok(events) => self.push(Ok(events), true),
-                    Err(err) => {
-                        self.flush_outbound();
-                        self.handle_error(err).await;
-                    }
-                }
+                self.take_fed(result).await;
             }
             Some(Err(fault)) => {
                 if self.live().decoder.can_complete_on_cut() {
                     let result = self.live().decoder.finish();
-                    match result {
-                        Ok(events) => {
-                            self.push(Ok(events), false);
-                            self.ended = true;
-                            self.live = None;
-                        }
-                        Err(err) => {
-                            self.flush_outbound();
-                            self.handle_error(err).await;
-                        }
-                    }
-                    return;
+                    return self.take_finished(result).await;
                 }
                 let live = self.live();
                 let mut err = ProviderError::transport(fault, DeliveryState::Accepted);
                 err.exposure = live.decoder.exposure();
+                err.unsafe_to_retry |= err.exposure.tool_dispatched;
                 err.connection = live.body.connection();
+                err.h2_end = live.body.h2_end().map(Box::new);
                 self.handle_error(err).await;
             }
             None => {
                 let result = self.live().decoder.finish();
-                match result {
-                    Ok(events) => {
-                        self.push(Ok(events), false);
-                        self.ended = true;
-                        self.live = None;
-                    }
-                    Err(err) => {
-                        self.flush_outbound();
-                        self.handle_error(err).await;
-                    }
-                }
+                self.take_finished(result).await;
             }
         }
     }

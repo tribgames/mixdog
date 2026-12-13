@@ -22,6 +22,7 @@ use crate::git::nul_records;
 use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::now_ms;
 
 /// The least free-space margin kept over the checkout (`disk.mjs:12` `MARGIN_MIN_BYTES`).
 pub const MARGIN_MIN_BYTES: u64 = 64 * 1024 * 1024;
@@ -458,9 +459,6 @@ mod tests {
     }
 }
 
-fn epoch_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
 impl SizeCache {
     pub fn forget(&self, path: &Path) {
         if !path.as_os_str().is_empty() {
@@ -499,7 +497,7 @@ impl SizeCache {
                 measure(&folder)
             };
             let walked = on_lane(lane, &CancellationToken::new(), walk).await;
-            let result = walked.map(|(bytes, complete)| Measured { bytes, complete, at: epoch_ms() });
+            let result = walked.map(|(bytes, complete)| Measured { bytes, complete, at: now_ms() });
             cache.finish(&key, token, result.as_ref().ok().copied());
             flight.send_replace(Some(result));
         };
@@ -525,7 +523,7 @@ impl SizeCache {
             let mut slots = self.slots.lock().expect("size cache");
             match slots.get_mut(&key) {
                 Some(Slot { measured: Some(measured), refresh, flight }) => {
-                    let expired = refresh.is_none() && epoch_ms() - measured.at >= ttl.as_millis() as i64;
+                    let expired = refresh.is_none() && now_ms() - measured.at >= ttl.as_millis() as i64;
                     // Only the read that takes the one refresh turn starts a walk.
                     let turn = expired.then(|| RefreshTurn::take(&self.refreshing)).flatten();
                     let stale = turn.is_some();

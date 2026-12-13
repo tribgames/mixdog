@@ -310,20 +310,31 @@ impl SpawnFlowImpl {
         Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt, isolated })
     }
 
-    /// Workers share their Lead's execution root. While the Lead runs in its worktree that
-    /// root is locked: neither `args.cwd` nor an inherited cwd can send a worker elsewhere.
-    fn worker_cwd(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> String {
+    /// The Lead's execution root for `context`, and whether the Lead's worktree locks it.
+    fn lead_root(&self, caller_cwd: Option<&str>, context: &SpawnContext) -> (String, bool) {
         let owners = [context.owner_id(), context.caller_id()];
         let locked = self.admission.workspace_cwd_lock(&owners).filter(|l| !l.is_empty());
         let current = self.env.current_dir();
+        let is_locked = locked.is_some();
         let base_source = locked
-            .clone()
             .or_else(|| caller_cwd.filter(|c| !c.is_empty()).map(str::to_owned))
             .or_else(|| Some(self.default_cwd.clone()).filter(|d| !d.is_empty()))
             .unwrap_or_else(|| current.clone());
-        let base_cwd = resolve_path(&current, &base_source);
+        (resolve_path(&current, &base_source), is_locked)
+    }
+
+    /// Workers share their Lead's execution root. While the Lead runs in its worktree that
+    /// root is locked: neither `args.cwd` nor an inherited cwd can send a worker elsewhere.
+    fn worker_cwd(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> String {
+        let (base_cwd, locked) = self.lead_root(caller_cwd, context);
         let requested = clean(args.get("cwd"));
-        if locked.is_none() && !requested.is_empty() { resolve_path(&base_cwd, &requested) } else { base_cwd }
+        if !locked && !requested.is_empty() { resolve_path(&base_cwd, &requested) } else { base_cwd }
+    }
+
+    async fn remove_copy(&self, worker_id: Option<&str>) {
+        if let (Some(worker_id), Some(iso)) = (worker_id, self.isolation.as_ref()) {
+            let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
+        }
     }
 
     /// `spawnSessionSpec`: the normalized in-process agent session spec.
@@ -523,16 +534,7 @@ impl SpawnFlowImpl {
         let resolved_cfg = if missing("model") || missing("provider") { Some(self.resolve_spawn_config(args).await) } else { None };
         let resolved = resolved_cfg.as_ref().and_then(|cfg| cfg.preset.as_ref()).and_then(|res| res.as_ref().ok()).map(|s| &s.preset);
         let meta = pending_spawn_meta(args, resolved, options.respawned);
-        let start = StartContext {
-            caller_session_id: Some(notify.caller_id()).filter(|c| !c.is_empty()),
-            owner_session_id: Some(notify.owner_id()).filter(|c| !c.is_empty()),
-            client_host_pid: notify.client_host_pid,
-            hop: (notify.hop > 0).then(|| serde_json::json!(notify.hop)),
-            tool_call_id: notify.tool_call_id.clone(),
-            turn_id: notify.turn_id.clone(),
-            parent_task_id: notify.parent_task_id.clone(),
-            owns_worker_session: true,
-        };
+        let start = StartContext::of(notify, true);
         let (flow, args, caller_cwd, context) = (self.clone(), args.clone(), caller_cwd.to_owned(), context.clone());
         let respawned = options.respawned;
         let isolated = options.isolated;
@@ -542,9 +544,7 @@ impl SpawnFlowImpl {
             .start_job_admitted("spawn", meta, start, move |job, owner_context| async move {
                 let _copy_guard = copy_guard;
                 if job.is_cancelled() {
-                    if let (Some(worker_id), Some(iso)) = (&cleanup_worker, flow.isolation.as_ref()) {
-                        let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
-                    }
+                    flow.remove_copy(cleanup_worker.as_deref()).await;
                     return Ok(None);
                 }
                 let prepared = {
@@ -559,9 +559,7 @@ impl SpawnFlowImpl {
                     {
                         Ok(prepared) => prepared,
                         Err(err) => {
-                            if let (Some(worker_id), Some(iso)) = (&cleanup_worker, flow.isolation.as_ref()) {
-                                let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
-                            }
+                            flow.remove_copy(cleanup_worker.as_deref()).await;
                             return Err(err);
                         }
                     }
@@ -686,15 +684,7 @@ impl SpawnFlow for Arc<SpawnFlowImpl> {
     }
 
     fn active_lead_cwd(&self, caller_cwd: &str, caller: &Caller) -> String {
-        let ctx: SpawnContext = caller.into();
-        let owners = [ctx.owner_id(), ctx.caller_id()];
-        let locked = self.admission.workspace_cwd_lock(&owners).filter(|l| !l.is_empty());
-        let current = self.env.current_dir();
-        let base_source = locked
-            .or_else(|| (!caller_cwd.is_empty()).then(|| caller_cwd.to_owned()))
-            .or_else(|| (!self.default_cwd.is_empty()).then(|| self.default_cwd.clone()))
-            .unwrap_or_else(|| current.clone());
-        resolve_path(&current, &base_source)
+        self.lead_root(Some(caller_cwd), &caller.into()).0
     }
 }
 

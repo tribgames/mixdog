@@ -78,16 +78,7 @@ fn failure(error: &InspectError) -> CodedError {
     }
 }
 
-/// JavaScript truthiness of a parameter.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `maxPages`: the default for a missing one, else `Number.isFinite(Number(maxPages)) ? Math.max(1, Math.floor(...)) : Infinity`
 /// (the read tool's `"unlimited"` is not a number, so it is no limit).
@@ -97,13 +88,18 @@ fn max_pages(value: Option<&Value>) -> Option<u64> {
     number.is_finite().then(|| number.floor().max(1.0) as u64)
 }
 
+/// The inspection's cancel check: whether `cancel` has fired.
+fn cancel_check(cancel: &tokio_util::sync::CancellationToken) -> Option<mixdog_pdf::CancelCheck> {
+    let token = cancel.clone();
+    Some(Arc::new(move || token.is_cancelled()))
+}
+
 /// The options of an inspection as `pdf.inspect` passes them through.
 fn inspect_options(params: &Value, cancel: &tokio_util::sync::CancellationToken) -> InspectOptions {
     let range = match params.get("pageRange") {
         Some(Value::Object(range)) => Some(PageRange { from: mixdog_js::to_number_of(range.get("from")), to: mixdog_js::to_number_of(range.get("to")) }),
         _ => None,
     };
-    let token = cancel.clone();
     InspectOptions {
         extract_text: truthy(params.get("extractText")),
         measure_text: truthy(params.get("measureText")),
@@ -114,7 +110,7 @@ fn inspect_options(params: &Value, cancel: &tokio_util::sync::CancellationToken)
         pages: None,
         password: truthy(params.get("password")).then(|| js_string(params.get("password"))),
         timeout_ms: Some(mixdog_js::to_number_of(params.get("timeoutMs"))).filter(|ms| *ms > 0.0),
-        cancel: Some(Arc::new(move || token.is_cancelled())),
+        cancel: cancel_check(cancel),
     }
 }
 
@@ -198,13 +194,12 @@ fn extract_pdf_text(bytes: Vec<u8>, cancel: &tokio_util::sync::CancellationToken
     if let Some(text) = PDF_TEXT_MEMO.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return Ok(text);
     }
-    let token = cancel.clone();
     let options = InspectOptions {
         extract_text: true,
         max_pages: None,
         page_range: Some(PageRange { from: 1.0, to: MAX_PDF_PAGES as f64 }),
         max_output_bytes: PDF_TEXT_MAX_BYTES,
-        cancel: Some(Arc::new(move || token.is_cancelled())),
+        cancel: cancel_check(cancel),
         ..InspectOptions::default()
     };
     let text = match inspect_pdf_input(bytes, &options, true) {
@@ -227,12 +222,11 @@ fn pdf_text(ctx: CallCtx) -> HandlerResult {
 /// answer `rejected`, the parser's own message; the intake timeout fails the call, as it fails the intake in Node.
 fn pdf_counts(ctx: CallCtx) -> HandlerResult {
     let bytes = data_bytes(&ctx.params)?;
-    let token = ctx.cancel.clone();
     let options = InspectOptions {
         measure_text: true,
         max_pages: None,
         timeout_ms: Some(PDF_INTAKE_TIMEOUT_MS),
-        cancel: Some(Arc::new(move || token.is_cancelled())),
+        cancel: cancel_check(&ctx.cancel),
         ..InspectOptions::default()
     };
     match inspect_pdf_input(bytes, &options, false) {

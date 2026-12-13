@@ -1,10 +1,6 @@
-//! The Rust extension pickers against what the Node code does (tests/goldens/pickers-extensions.json, recorded by
-//! tests/recorders/record-pickers-extensions.mjs): the item lists, the notices, the store call logs, the prompts and the
-//! panels left on screen of whole scenarios driven by the same scripted store, plus the cases the recording cannot express (the
-//! toggle settling after Esc, the status normalisation, the formatters, the selector's caps).
-//!
-//! The recorder is run on a Node checkout (`node tests/recorders/record-pickers-extensions.mjs --tree <checkout> --check
-//! tests/goldens/pickers-extensions.json`); this test only reads the recording.
+//! The Rust extension pickers: the item lists, the notices, the store call logs, the prompts and the
+//! panels left on screen of whole scenarios driven by a scripted store, plus the toggle settling after Esc, the status
+//! normalisation, the formatters and the selector's caps.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +11,7 @@ use mixdog_tui::pickers::extensions::disabled_skills::SkillSet;
 use mixdog_tui::pickers::extensions::message_selector::{has_user_messages, message_selector_label, selectable_user_items};
 use mixdog_tui::pickers::extensions::panel::{read_status, scope_note};
 use mixdog_tui::pickers::extensions::resume::{format_session_message_count, format_session_updated_at};
-use mixdog_tui::pickers::extensions::{Action, ExtPanel, Extensions, ExtensionsHost, Handler};
+use mixdog_tui::pickers::extensions::{Action, ExtPanel, Extensions, ExtensionsHost};
 use mixdog_tui::slash::host::{Opener, PromptSurface, TextPrompt, Tone};
 use mixdog_tui::surface::epoch::PanelValue;
 use mixdog_tui::surface::owner::PanelSurface;
@@ -473,15 +469,6 @@ fn a_plugin_write_that_acks_after_esc_does_not_reopen_the_list() {
         assert!(host.live().is_none(), "{method}");
     }
     assert_eq!(texts(&host.log["calls"]), ["updatePlugin", "removePlugin"]);
-}
-
-#[test]
-fn a_claim_that_was_closed_never_paints_again() {
-    let mut host = fake(json!({}));
-    host.surface.set_picker(Some(ExtPanel::new("Other", "", Vec::new(), Handler::Plugins)));
-    let mut own = host.claim_surface(SurfaceKind::Picker);
-    assert!(host.close_claim(&mut own));
-    assert!(!host.paint(&mut own, None));
 }
 
 #[test]

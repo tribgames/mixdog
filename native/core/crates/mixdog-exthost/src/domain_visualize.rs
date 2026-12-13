@@ -39,8 +39,6 @@ const MAX_SESSION_ID: usize = 256;
 const THUMBNAIL_PREFIX: &str = "data:image/png;base64,";
 const THUMBNAIL_MAX_BYTES: usize = 60 * 1024;
 
-/// A rejected command; the text is the one the desktop's `TypeError` carried.
-type Invalid = &'static str;
 type Checked<T> = Result<T, String>;
 
 /// `Number.isInteger` on a JSON value.
@@ -102,17 +100,14 @@ pub fn required_tab_command(value: &Value) -> Checked<Map<String, Value>> {
     };
     let mut out = Map::new();
     let session = required_session_id(command.get("sessionId"))?;
-    if action == "history" {
-        out.insert("sessionId".into(), json!(session));
-        out.insert("tabId".into(), json!(""));
-        out.insert("action".into(), json!(action));
-        out.insert("entry".into(), json!(required_string(command.get("entry"), "visualize history entry", 64)?));
-        return Ok(out);
-    }
+    let tab = if action == "history" { String::new() } else { required_string(command.get("tabId"), "visualize tab id", 64)? };
     out.insert("sessionId".into(), json!(session));
-    out.insert("tabId".into(), json!(required_string(command.get("tabId"), "visualize tab id", 64)?));
+    out.insert("tabId".into(), json!(tab));
     out.insert("action".into(), json!(action));
     match action {
+        "history" => {
+            out.insert("entry".into(), json!(required_string(command.get("entry"), "visualize history entry", 64)?));
+        }
         "export" => {
             let format = command.get("format").and_then(Value::as_str);
             if !matches!(format, Some("png" | "pdf" | "project")) {
@@ -263,20 +258,19 @@ impl VisualizeService {
         // The page registers or drops the visualize lane (Node's `setRemoteLanes`): it then receives the changes as notifications.
         if action == "lane" {
             let mixdog_core_api::call::Caller::Connection(connection) = &req.ctx.caller else { return Err(unavailable()) };
-            let on = fields.get("on").and_then(Value::as_bool).ok_or_else(|| CoreError::InvalidParams { path: "params".into(), expected: "on".into() })?;
+            let on = fields.get("on").and_then(Value::as_bool).ok_or_else(|| invalid("on"))?;
             panes.set_lane(*connection, on).then_some(()).ok_or_else(unavailable)?;
             return Ok(Reply::Value(json!({})));
         }
         if action == "state" {
             return Ok(Reply::Value(Value::Array(panes.remote_states())));
         }
-        let bad = |message: String| CoreError::InvalidParams { path: "params".into(), expected: message.into() };
-        let session = required_session_id(fields.get("sessionId")).map_err(bad)?;
-        let tab = required_string(fields.get("tabId"), "visualize tab id", 64).map_err(bad)?;
+        let session = required_session_id(fields.get("sessionId")).map_err(invalid)?;
+        let tab = required_string(fields.get("tabId"), "visualize tab id", 64).map_err(invalid)?;
         // `tabOf`: the tab must be open before anything else is read.
         panes.scope(&session, &tab, None).map_err(refused)?;
         let index = |value: Option<&Value>| -> Result<usize, CoreError> {
-            value.and_then(integer).and_then(|n| usize::try_from(n).ok()).filter(|n| *n < MAX_PANES).ok_or_else(|| bad("pane index is invalid.".to_owned()))
+            value.and_then(integer).and_then(|n| usize::try_from(n).ok()).filter(|n| *n < MAX_PANES).ok_or_else(|| invalid("pane index is invalid."))
         };
         let value = match action {
             "paneInline" => panes.inline(&session, &tab, index(fields.get("pane"))?).map_err(refused)?,
@@ -311,9 +305,9 @@ impl VisualizeService {
                     other => Some(index(other)?),
                 };
                 let scope = panes.scope(&session, &tab, scoped).map_err(refused)?;
-                let rel = required_string(fields.get("rel"), "relPath", 4_096).map_err(bad)?;
-                let offset = fields.get("offset").and_then(Value::as_u64).ok_or_else(|| bad("offset is invalid.".to_owned()))?;
-                let length = fields.get("length").and_then(Value::as_u64).ok_or_else(|| bad("length is invalid.".to_owned()))?;
+                let rel = required_string(fields.get("rel"), "relPath", 4_096).map_err(invalid)?;
+                let offset = fields.get("offset").and_then(Value::as_u64).ok_or_else(|| invalid("offset is invalid."))?;
+                let length = fields.get("length").and_then(Value::as_u64).ok_or_else(|| invalid("length is invalid."))?;
                 let rel = rel.replace('\\', "/");
                 match VisualizePanes::document_pane(&scope, &rel) {
                     Some(pane) => {
@@ -330,7 +324,7 @@ impl VisualizeService {
                 let sent = json!({ "pages": options.get("pages").cloned(), "maxWidth": options.get("maxWidth").cloned() });
                 pages.pages(req, root, rel, sent).await?
             }
-            _ => return Err(bad(ACTIONS.to_owned())),
+            _ => return Err(invalid(ACTIONS)),
         };
         Ok(Reply::Value(value))
     }
@@ -359,7 +353,7 @@ fn refused(message: String) -> CoreError {
     CoreError::DomainError { domain: "visualize".into(), code: None, message: Some(message.into()), detail: None }
 }
 
-fn invalid(message: Invalid) -> CoreError {
+fn invalid(message: impl Into<Arc<str>>) -> CoreError {
     CoreError::InvalidParams { path: "params".into(), expected: message.into() }
 }
 
@@ -376,8 +370,7 @@ impl DomainService for VisualizeService {
         }
         let mut fields = req.params.get("input").and_then(Value::as_object).cloned().unwrap_or_default();
         fields.insert("action".into(), json!(action));
-        let valid =
-            required_tab_command(&Value::Object(fields)).map_err(|message| CoreError::InvalidParams { path: "params".into(), expected: message.into() })?;
+        let valid = required_tab_command(&Value::Object(fields)).map_err(invalid)?;
         let relay = req.ctx.origin == Origin::Relay;
         // Outside network for a page is the desktop user's decision alone.
         if relay && action == "network" {

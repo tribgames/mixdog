@@ -275,17 +275,61 @@ fn send_identity(session: &Value, id: &str, tag: &str) -> Map<String, Value> {
     identity
 }
 
-fn send_start_context(notify: &SpawnContext) -> StartContext {
-    StartContext {
-        caller_session_id: Some(notify.caller_id()).filter(|c| !c.is_empty()),
-        owner_session_id: Some(notify.owner_id()).filter(|c| !c.is_empty()),
-        client_host_pid: notify.client_host_pid,
-        hop: (notify.hop > 0).then(|| serde_json::json!(notify.hop)),
+use mixdog_rt::time::now_ms_u64 as now_epoch_ms;
+
+/// The durable launch record of a send queued behind the worker's running turn, admitted: its task id and lease.
+async fn admit_queued_send(
+    prov: &dyn mixdog_core_api::work_provenance::WorkProvenance,
+    origin: &str,
+    prepared: &Prepared,
+    session: &Value,
+    tag: Option<&str>,
+    notify: &SpawnContext,
+) -> Result<(String, mixdog_core_api::work_provenance::WorkLease), String> {
+    let suffix = notify
+        .tool_call_id
+        .as_deref()
+        .map(clean_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| mixdog_ai::registry::accounting::random_uuid().replace('-', ""));
+    let queued_task_id = format!("queued-send-{suffix}");
+    let turn_id = notify.turn_id.as_deref().map(clean_str).filter(|s| !s.is_empty());
+    let parent_task_id = notify
+        .parent_task_id
+        .as_deref()
+        .map(clean_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| turn_id.as_deref().and_then(|t| prov.parent_task_for_turn(origin, t)));
+    let agent_label = text(session, "agent")
+        .or_else(|| {
+            let normalized = normalize_agent_name(&clean(prepared.args.get("agent")));
+            (!normalized.is_empty()).then_some(normalized)
+        })
+        .or_else(|| tag.filter(|t| !t.is_empty()).map(str::to_owned));
+    let record = mixdog_core_api::work_provenance::LaunchProvenance {
+        task_id: queued_task_id.clone(),
+        kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
+        origin_thread: origin.to_owned(),
+        turn_id,
         tool_call_id: notify.tool_call_id.clone(),
-        turn_id: notify.turn_id.clone(),
-        parent_task_id: notify.parent_task_id.clone(),
+        parent_task_id,
+        operation: Some("queued-send".to_owned()),
+        label: agent_label,
+        worker_session_id: Some(prepared.session_id.clone()),
+        worker_turn_id: None,
+        queued_id: None,
         owns_worker_session: false,
-    }
+        promoted: false,
+        has_survivors: false,
+        host_pid: std::process::id(),
+        runtime_id: prov.runtime_id().to_owned(),
+        state: mixdog_core_api::work_provenance::WorkState::Admitted,
+        admitted_at_ms: now_epoch_ms(),
+        settled_at_ms: None,
+        completion_qid: None,
+    };
+    let lease = prov.admit(record).await.map_err(|error| error.to_string())?;
+    Ok((queued_task_id, lease))
 }
 
 pub struct SendFlowDeps {
@@ -525,52 +569,9 @@ impl SendFlowImpl {
             let owner = Some(notify.owner_id()).filter(|c| !c.is_empty()).or_else(|| caller.clone());
             let origin_thread = caller.clone().or_else(|| owner.clone());
             if let (Some(prov), Some(origin)) = (self.starter.provenance(), origin_thread.as_deref()) {
-                let suffix = notify
-                    .tool_call_id
-                    .as_deref()
-                    .map(clean_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| mixdog_ai::registry::accounting::random_uuid().replace('-', ""));
-                let queued_task_id = format!("queued-send-{suffix}");
-                let turn_id = notify.turn_id.as_deref().map(clean_str).filter(|s| !s.is_empty());
-                let parent_task_id = notify
-                    .parent_task_id
-                    .as_deref()
-                    .map(clean_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| turn_id.as_deref().and_then(|t| prov.parent_task_for_turn(origin, t)));
-                let agent_label = text(&session, "agent")
-                    .or_else(|| {
-                        let normalized = normalize_agent_name(&clean(prepared.args.get("agent")));
-                        (!normalized.is_empty()).then_some(normalized)
-                    })
-                    .or_else(|| tag.clone().filter(|t| !t.is_empty()));
-                let record = mixdog_core_api::work_provenance::LaunchProvenance {
-                    task_id: queued_task_id.clone(),
-                    kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
-                    origin_thread: origin.to_owned(),
-                    turn_id,
-                    tool_call_id: notify.tool_call_id.clone(),
-                    parent_task_id,
-                    operation: Some("queued-send".to_owned()),
-                    label: agent_label,
-                    worker_session_id: Some(id.clone()),
-                    worker_turn_id: None,
-                    queued_id: None,
-                    owns_worker_session: false,
-                    promoted: false,
-                    has_survivors: false,
-                    host_pid: std::process::id(),
-                    runtime_id: prov.runtime_id().to_owned(),
-                    state: mixdog_core_api::work_provenance::WorkState::Admitted,
-                    admitted_at_ms: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-                    settled_at_ms: None,
-                    completion_qid: None,
-                };
+                let (queued_task_id, lease) = admit_queued_send(&*prov, origin, prepared, &session, tag.as_deref(), notify).await?;
                 // The watch below owns it: a send the worker refuses, or one that runs as a job instead, ends it with the watch.
-                queued_lease = Some(Arc::new(prov.admit(record).await.map_err(|error| error.to_string())?));
+                queued_lease = Some(Arc::new(lease));
                 admitted_queued_task_id = Some(queued_task_id);
             }
             let agent = text(&session, "agent").unwrap_or_else(|| normalize_agent_name(&clean(prepared.args.get("agent"))));
@@ -640,8 +641,7 @@ impl SendFlowImpl {
         }
         drop(queued_watch);
         if let (Some(prov), Some(qt)) = (self.starter.provenance(), admitted_queued_task_id.as_deref()) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            prov.mark_settled(qt, mixdog_core_api::work_provenance::WorkState::Cancelled, now).await;
+            prov.mark_settled(qt, mixdog_core_api::work_provenance::WorkState::Cancelled, now_epoch_ms()).await;
         }
         if let Some(refused) = refused {
             return Err(refused);
@@ -671,7 +671,7 @@ impl SendFlowImpl {
         let meta = send_job_meta(session, &prepared.session_id, tag, reused, resumed, continues_task_id);
         let (flow, prepared) = (self.clone(), prepared.clone());
         self.starter
-            .start_job_admitted("send", meta, send_start_context(notify), move |job, owner_context| async move {
+            .start_job_admitted("send", meta, StartContext::of(notify, false), move |job, owner_context| async move {
                 let _held = held;
                 let plan = TurnPlan { kind, ..flow.turn_plan(&prepared).await };
                 let value: WorkerResult = flow.runner.run(plan, Some(owner_context), Some(job)).await?;

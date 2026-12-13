@@ -1047,11 +1047,6 @@ pub fn summarize_agent_surface_brief(name: &str, args: &Value, result_text: &str
     String::new()
 }
 
-/// `isMemorySurface`.
-pub fn is_memory_surface(label: &str) -> bool {
-    label == "Memory"
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1180,6 +1175,5 @@ mod tests {
             summarize_agent_surface_brief("agent", &json!({}), "status: done\n**All** good", AgentBriefOptions { is_error: false, is_response: true }),
             "All good"
         );
-        assert!(is_memory_surface("Memory"));
     }
 }

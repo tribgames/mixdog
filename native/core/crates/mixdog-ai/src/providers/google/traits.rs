@@ -2,6 +2,8 @@ use std::sync::LazyLock;
 
 use mixdog_js::JsRegex;
 
+use super::cache::policy::bare_model_id;
+
 /// `GEMINI_FAMILY`.
 static GEMINI_FAMILY: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"(?:^|/)gemini-", "i"));
 
@@ -39,14 +41,6 @@ pub trait ModelTraits: Send + Sync {
     fn thinking(&self, model: &str) -> ThinkingControl;
 }
 
-/// The wire id of a bare model (`/^models\//i` removed).
-fn bare(model: &str) -> &str {
-    match model.get(..7) {
-        Some(head) if head.eq_ignore_ascii_case("models/") => &model[7..],
-        _ => model,
-    }
-}
-
 /// Whether `model` is a Gemini 2.5 budget-only model (`thinkingBudget` only, no `thinkingLevel`).
 pub fn is_budget_only_model(model: &str) -> bool {
     budget_spec(model).is_some()
@@ -56,7 +50,7 @@ pub fn is_budget_only_model(model: &str) -> bool {
 /// Documented ranges: 2.5 Pro 128-32768 (cannot disable), 2.5 Flash 0-24576, 2.5 Flash-Lite
 /// 0 or 512-24576; -1 is dynamic thinking for all of them.
 fn budget_spec(model: &str) -> Option<BudgetSpec> {
-    let id = bare(model).to_lowercase();
+    let id = bare_model_id(model).to_lowercase();
     let tail = id.strip_prefix("gemini-2.5")?;
     if !(tail.is_empty() || tail.starts_with('-')) {
         return None;
@@ -100,12 +94,9 @@ impl ModelTraits for CatalogGoogleTraits {
         if let Some(spec) = budget_spec(model) {
             return ThinkingControl::Budget(spec);
         }
-        match self.0.iter().map(|t| t.thinking(bare(model))).find(|t| matches!(t, Thinking::Levels(_))) {
+        match self.0.iter().map(|t| t.thinking(bare_model_id(model))).find(|t| matches!(t, Thinking::Levels(_))) {
             Some(Thinking::Levels(levels)) => ThinkingControl::Levels(levels),
             _ => ThinkingControl::Unspecified,
         }
     }
 }
-
-#[cfg(test)]
-mod tests {}

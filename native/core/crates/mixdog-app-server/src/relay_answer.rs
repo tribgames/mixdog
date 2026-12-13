@@ -72,6 +72,14 @@ impl RelayAnswer {
         origin.is_none_or(|origin| origin == Origin::Relay).then(|| Self { secrets: Vec::new(), withhold_message: true })
     }
 
+    /// `error` as a connection of `origin` is told it without its call in hand ([`Self::stored`]).
+    pub(crate) fn stored_error(origin: Option<Origin>, error: CoreError) -> CoreError {
+        match Self::stored(origin) {
+            Some(answer) => answer.error(error),
+            None => error,
+        }
+    }
+
     pub(crate) fn outcome(&self, outcome: Result<Reply, CoreError>) -> Result<Reply, CoreError> {
         outcome.map_err(|error| self.error(error))
     }

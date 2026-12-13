@@ -35,6 +35,16 @@ fn text_field<'a>(model: &'a Value, key: &str) -> Option<&'a str> {
     model.get(key).and_then(Value::as_str).filter(|text| !text.is_empty())
 }
 
+/// The parameters a model offers (`modelParameterOptions`).
+fn parameter_options(model: &Value) -> impl Iterator<Item = &Value> {
+    model.get("modelParameterOptions").and_then(Value::as_array).into_iter().flatten()
+}
+
+/// The options of one offered parameter.
+fn options_of(parameter: &Value) -> &[Value] {
+    parameter.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+}
+
 /// `catalogDefaultEffort(model)`: the saved choice, else the core-resolved default (including
 /// explicit `null` for models like Gemini 2.5 budget-only where no default effort is sent),
 /// else `high` clamped to the nearest offered level.
@@ -101,15 +111,15 @@ impl RouteSelection {
             return None;
         }
         let has = |effort: &str| values.iter().any(|value| value == effort);
-        if self.is_current_route(model) {
-            if let Some(effort) = self.current_route.as_ref().and_then(|route| text_field(route, "effort")).filter(|effort| has(effort)) {
-                return Some(effort.to_owned());
-            }
+        if self.is_current_route(model)
+            && let Some(effort) = self.current_route.as_ref().and_then(|route| text_field(route, "effort")).filter(|effort| has(effort))
+        {
+            return Some(effort.to_owned());
         }
-        if self.is_state_route(model) {
-            if let Some(effort) = self.state.effort.as_deref().filter(|effort| !effort.is_empty() && has(effort)) {
-                return Some(effort.to_owned());
-            }
+        if self.is_state_route(model)
+            && let Some(effort) = self.state.effort.as_deref().filter(|effort| !effort.is_empty() && has(effort))
+        {
+            return Some(effort.to_owned());
         }
         catalog_default_effort(model)
     }
@@ -187,9 +197,9 @@ impl RouteSelection {
         defaults.extend(object(model.get("savedModelParameters")));
         defaults.extend(current);
         let mut values = Map::new();
-        for parameter in model.get("modelParameterOptions").and_then(Value::as_array).into_iter().flatten() {
+        for parameter in parameter_options(model) {
             let id = parameter.get("id").and_then(Value::as_str).unwrap_or_default();
-            let options = parameter.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            let options = options_of(parameter);
             let wanted = defaults.get(id);
             let selected = if wanted.is_some() && options.iter().any(|option| option.get("value") == wanted) {
                 wanted.cloned()
@@ -239,15 +249,15 @@ impl RouteSelection {
         if !self.fast_available_at_selected(model) {
             return false;
         }
-        if self.is_current_route(model) {
-            if let Some(fast) = self.current_route.as_ref().and_then(|route| route.get("fast")).and_then(Value::as_bool) {
-                return fast;
-            }
+        if self.is_current_route(model)
+            && let Some(fast) = self.current_route.as_ref().and_then(|route| route.get("fast")).and_then(Value::as_bool)
+        {
+            return fast;
         }
-        if self.is_state_route(model) {
-            if let Some(fast) = self.state.fast {
-                return fast;
-            }
+        if self.is_state_route(model)
+            && let Some(fast) = self.state.fast
+        {
+            return fast;
         }
         if let Some(saved) = model.get("savedFast").and_then(Value::as_bool) {
             return saved;
@@ -270,14 +280,9 @@ impl RouteSelection {
     }
 
     fn ultrafast_offered(model: &Value) -> bool {
-        model.get("modelParameterOptions").and_then(Value::as_array).into_iter().flatten().any(|parameter| {
+        parameter_options(model).any(|parameter| {
             parameter.get("id").and_then(Value::as_str) == Some("serviceTier")
-                && parameter
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .any(|option| option.get("value").and_then(Value::as_str) == Some("ultrafast"))
+                && options_of(parameter).iter().any(|option| option.get("value").and_then(Value::as_str) == Some("ultrafast"))
         })
     }
 
@@ -319,14 +324,9 @@ impl RouteSelection {
     /// Cycles one parameter to its next option; false when the model does not offer it. Fast is dropped when the new
     /// parameters rule it out.
     fn cycle_parameter(&mut self, model: &Value, ids: &[&str]) -> bool {
-        let definition = model
-            .get("modelParameterOptions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|parameter| parameter.get("id").and_then(Value::as_str).is_some_and(|id| ids.contains(&id)));
+        let definition = parameter_options(model).find(|parameter| parameter.get("id").and_then(Value::as_str).is_some_and(|id| ids.contains(&id)));
         let Some(definition) = definition else { return false };
-        let options = definition.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let options = options_of(definition);
         if options.is_empty() {
             return false;
         }

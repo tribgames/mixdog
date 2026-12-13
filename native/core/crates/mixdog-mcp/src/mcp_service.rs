@@ -44,10 +44,12 @@ use crate::connectors::connector;
 use crate::extension_service::ExtensionConfig;
 use crate::extension_service::ExtensionHost;
 use crate::extension_service::decorate_mcp;
+use crate::extension_service::field;
 use crate::extension_service::find_registered_plugin;
 use crate::mcp_error_codes::McpErrorCode;
 use crate::mcp_error_codes::McpFailure;
 use crate::mcp_secrets::McpServerSecrets;
+use crate::mcp_secrets::Release;
 use crate::mcp_secrets::oauth_credential_of;
 use crate::mcp_server_input::TIMEOUT_FIELD_GROUPS;
 use crate::mcp_server_input::merge_mcp_server_config;
@@ -183,10 +185,6 @@ const RUNTIME_DISPOSED: &str = "session runtime is disposed";
 
 type Failure = McpFailure;
 
-fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
-}
-
 fn domain_error(failure: impl Into<McpFailure>) -> CoreError {
     let failure = failure.into();
     CoreError::DomainError { domain: "mcp".into(), code: failure.code.map(|code| code.as_str().into()), message: Some(failure.message.into()), detail: None }
@@ -213,10 +211,6 @@ fn plugin_server(catalog: &Catalog, name: &str) -> Option<PluginServer> {
 
 fn enabled_flag(cfg: &Value) -> bool {
     cfg.get("enabled") != Some(&Value::Bool(false))
-}
-
-fn text(value: &Value) -> String {
-    clean(value)
 }
 
 pub struct McpService {
@@ -312,8 +306,10 @@ impl McpService {
     /// A name no server, plugin server or account has yet: `base`, else `base-2`…
     async fn free_name(&self, servers: &Map<String, Value>, base: &str) -> String {
         let catalog = self.runtime.catalog().await;
-        let taken: Vec<String> =
-            servers.iter().flat_map(|(name, cfg)| std::iter::once(name.clone()).chain(accounts_of(cfg).into_iter().map(|a| text(field(&a, "name"))))).collect();
+        let taken: Vec<String> = servers
+            .iter()
+            .flat_map(|(name, cfg)| std::iter::once(name.clone()).chain(accounts_of(cfg).into_iter().map(|a| clean(field(&a, "name")))))
+            .collect();
         let free = |name: &str| !taken.iter().any(|t| t == name) && plugin_server(&catalog, name).is_none();
         if free(base) {
             return base.to_owned();
@@ -377,13 +373,11 @@ impl McpService {
         Ok(status)
     }
 
-    // ── Adding ────────────────────────────────────────────────────────────────────────────
-
     /// `Err(GateCancelled)`: `cancel` fired while the addition waited for, or held, its
     /// connector's turn.
     async fn add_mcp_server(&self, input: &Value, cancel: &mixdog_rt::CancellationToken) -> Result<Result<Value, Failure>, mixdog_rt::GateCancelled> {
         // A catalog connector's account (as its own server config) joins that connector's one server.
-        let connector = text(field(input, "connector"));
+        let connector = clean(field(input, "connector"));
         if !connector.is_empty() && !field(input, "accounts").is_array() {
             return self.adds.run(&connector, cancel, self.add_server_now(input)).await;
         }
@@ -396,7 +390,7 @@ impl McpService {
     /// The account gets a free name (`notion`, `notion-2`…) and joins the connector's one server,
     /// which is made when there is none. Resolves `{ name, account, status }`.
     async fn add_connector_account(&self, input: &Value, cancel: &mixdog_rt::CancellationToken) -> Result<Result<Value, Failure>, mixdog_rt::GateCancelled> {
-        let wanted = text(field(input, "connector"));
+        let wanted = clean(field(input, "connector"));
         let Some(entry) = connector(&wanted) else {
             return Ok(Err(McpFailure::coded(McpErrorCode::UnknownConnector, format!("Unknown connector: {wanted}"))));
         };
@@ -409,7 +403,7 @@ impl McpService {
                 } else {
                     connector_server_input(entry, &name, field(input, "key"))?
                 };
-                let own_client = text(field(input, "oauthClientId"));
+                let own_client = clean(field(input, "oauthClientId"));
                 if !own_client.is_empty() {
                     account["oauthClientId"] = json!(own_client);
                     account["oauthClientSecret"] = field(input, "oauthClientSecret").clone();
@@ -449,7 +443,7 @@ impl McpService {
         let cwd = self.host.current_cwd(None).await?;
         let (name, mut server_config) = normalize_mcp_server_input(input, &cwd, &self.home)?;
         // A catalog connector's server keeps its catalog id.
-        let connector_id = text(field(input, "connector"));
+        let connector_id = clean(field(input, "connector"));
         if !connector_id.is_empty() {
             if connector(&connector_id).is_none() {
                 return Err(McpFailure::coded(McpErrorCode::UnknownConnector, format!("Unknown connector: {connector_id}")));
@@ -562,12 +556,10 @@ impl McpService {
         Ok(json!({"name": target, "account": account_name, "status": status}))
     }
 
-    // ── Editing ───────────────────────────────────────────────────────────────────────────
-
     /// Whether `input` edits the server `target` belongs to rather than the account: the account
     /// carries the server's name and the input the server's own address.
     fn edits_server_itself(target: &AccountTarget, input: &Value) -> bool {
-        if target.server_name != text(field(&target.account, "name")) || text(field(input, "url")).is_empty() {
+        if target.server_name != clean(field(&target.account, "name")) || clean(field(input, "url")).is_empty() {
             return false;
         }
         let env = process_env();
@@ -616,8 +608,8 @@ impl McpService {
         let mut servers = self.user_servers().await;
         // A name of a multi-account connector's account edits that account.
         let wanted = {
-            let o = text(field(input, "originalName"));
-            if o.is_empty() { text(field(input, "name")) } else { o }
+            let o = clean(field(input, "originalName"));
+            if o.is_empty() { clean(field(input, "name")) } else { o }
         };
         if let Some(account_of) = account_target(&servers, &wanted)
             && !Self::edits_server_itself(&account_of, input)
@@ -626,12 +618,12 @@ impl McpService {
         }
         // An explicit originalName must exist; a bare name edits a matching server and otherwise
         // creates a new one. Plugin servers are never edited, renamed or shadowed here.
-        let explicit = text(field(input, "originalName"));
+        let explicit = clean(field(input, "originalName"));
         if !explicit.is_empty() && !servers.contains_key(&explicit) {
             self.refuse_plugin_server(&explicit).await?;
             return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {explicit}")));
         }
-        let bare = text(field(input, "name"));
+        let bare = clean(field(input, "name"));
         if explicit.is_empty() && !servers.contains_key(&bare) {
             self.refuse_plugin_server(&bare).await?;
         }
@@ -645,7 +637,7 @@ impl McpService {
         let existing = if original.is_empty() { json!({}) } else { servers[&original].clone() };
         let cwd = self.host.current_cwd(None).await?;
         let (normalized_name, normalized_config) = normalize_mcp_server_input(&merged_server_input(input, &existing, &original), &cwd, &self.home)?;
-        let name = if !original.is_empty() && text(field(input, "name")) == original { original.clone() } else { normalized_name };
+        let name = if !original.is_empty() && clean(field(input, "name")) == original { original.clone() } else { normalized_name };
         if name != original
             && (servers.contains_key(&name) || plugin_server(&self.runtime.catalog().await, &name).is_some() || account_target(&servers, &name).is_some())
         {
@@ -668,7 +660,7 @@ impl McpService {
     /// one-account server was.
     async fn save_connector_account(&self, mut servers: Map<String, Value>, target: AccountTarget, input: &Value) -> Result<Value, Failure> {
         let AccountTarget { server_name, cfg, account, account_cfg } = target;
-        let account_name = text(field(&account, "name"));
+        let account_name = clean(field(&account, "name"));
         let cwd = self.host.current_cwd(None).await?;
         let mut patch = input.as_object().cloned().unwrap_or_default();
         patch.insert("name".to_owned(), json!(account_name));
@@ -689,7 +681,7 @@ impl McpService {
         let accounts: Vec<Value> = accounts_of(&cfg)
             .into_iter()
             .map(|entry| {
-                if text(field(&entry, "name")) != account_name {
+                if clean(field(&entry, "name")) != account_name {
                     return entry;
                 }
                 let mut out = account_entry(&account_name, &next).as_object().cloned().unwrap_or_default();
@@ -712,10 +704,8 @@ impl McpService {
         Ok(json!({"name": server_name, "account": account_name, "source": "config", "status": status}))
     }
 
-    // ── Removing ──────────────────────────────────────────────────────────────────────────
-
     async fn remove_mcp_server(&self, name: &str) -> Result<Value, Failure> {
-        let server_name = text(&json!(name));
+        let server_name = clean(&json!(name));
         if server_name.is_empty() {
             return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
@@ -735,7 +725,7 @@ impl McpService {
 
     /// Removes the account `account_name` of a multi-account connector; the server goes with its last one.
     async fn remove_connector_account(&self, mut servers: Map<String, Value>, target: AccountTarget, account_name: &str) -> Result<Value, Failure> {
-        let rest: Vec<Value> = accounts_of(&target.cfg).into_iter().filter(|e| text(field(e, "name")) != account_name).collect();
+        let rest: Vec<Value> = accounts_of(&target.cfg).into_iter().filter(|e| clean(field(e, "name")) != account_name).collect();
         if rest.is_empty() {
             servers.shift_remove(&target.server_name);
         } else {
@@ -750,7 +740,7 @@ impl McpService {
             self.host.reconnect_mcp_and_announce(Some(&target.server_name), enabled_flag(&target.cfg), &[]).await
         };
         let released = self.secrets.release_account(&target.account_cfg).await?;
-        Ok(with_release(status, released.into_iter().collect()))
+        Ok(with_release(status, released))
     }
 
     /// Releases the sign-ins a removed server held that no other server shares: every account's, or the app password's,
@@ -771,27 +761,17 @@ impl McpService {
             while let Some(outcome) = futures::StreamExt::next(&mut pending).await {
                 released.extend(outcome.map_err(|e| e.to_string())??);
             }
-            if released.is_empty() {
-                return Ok(status);
-            }
-            let mut out = status.as_object().cloned().unwrap_or_default();
-            out.insert("signIn".to_owned(), json!(if released.iter().all(|r| r.removed) { "removed" } else { "shared" }));
-            out.insert("revoked".to_owned(), json!(released.iter().all(|r| r.revoked)));
-            return Ok(Value::Object(out));
+            let combined = (!released.is_empty()).then(|| Release { removed: released.iter().all(|r| r.removed), revoked: released.iter().all(|r| r.revoked) });
+            return Ok(with_release(status, combined));
         }
         let account = gmail_app_password_account(removed);
         if !account.is_empty() {
             let forgotten = self.secrets.forget_unused_gmail_app_password(&account).await?;
-            let mut out = status.as_object().cloned().unwrap_or_default();
-            out.insert("signIn".to_owned(), json!(if forgotten { "removed" } else { "shared" }));
-            out.insert("revoked".to_owned(), json!(false));
-            return Ok(Value::Object(out));
+            return Ok(with_release(status, Some(Release { removed: forgotten, revoked: false })));
         }
         let released = self.secrets.release_oauth(removed).await?;
-        Ok(with_release(status, released.into_iter().collect()))
+        Ok(with_release(status, released))
     }
-
-    // ── Toggling ──────────────────────────────────────────────────────────────────────────
 
     /// Stores the user's choice for a plugin's server. It is server intent only: the effective state still requires the
     /// plugin, and only a choice that differs from the declared default is stored.
@@ -817,7 +797,7 @@ impl McpService {
     async fn set_mcp_server_enabled(&self, name: &str, enabled: &Value) -> Result<Value, Failure> {
         // A name a multi-account connector holds as an account switches that account (and, on, its
         // server) rather than the whole server.
-        let requested = text(&json!(name));
+        let requested = clean(&json!(name));
         let mut servers = self.user_servers().await;
         let held = account_target(&servers, &requested);
         let server_name = held.as_ref().map_or(requested.clone(), |h| h.server_name.clone());
@@ -846,11 +826,12 @@ impl McpService {
         if let Some(held) = &held
             && (want || server_name != requested)
         {
-            let next = with_account_enabled(&held.cfg, &text(field(&held.account, "name")), want);
+            let account_name = clean(field(&held.account, "name"));
+            let next = with_account_enabled(&held.cfg, &account_name, want);
             let server_on = enabled_flag(&next);
             servers.insert(held.server_name.clone(), next);
             self.save_servers(servers).await?;
-            self.runtime.forget_account_health(&text(field(&held.account, "name")));
+            self.runtime.forget_account_health(&account_name);
             let status = self.host.schedule_mcp_toggle(&held.server_name, server_on).await;
             self.host.publish_mcp_changes(&[(held.server_name.clone(), server_on)]).await;
             return Ok(status);
@@ -870,7 +851,7 @@ impl McpService {
     async fn enable_plugin_mcp(&self, plugin: &Value) -> Result<Value, Failure> {
         let status = self.runtime.plugins_status().await;
         let registered = find_registered_plugin(&status, plugin)?.cloned().unwrap_or_else(|| plugin.clone());
-        let id = text(if truthy(field(&registered, "id")) { field(&registered, "id") } else { field(&registered, "name") });
+        let id = clean(if truthy(field(&registered, "id")) { field(&registered, "id") } else { field(&registered, "name") });
         let catalog = self.runtime.catalog().await;
         let Some(row) = catalog.plugins.get(&id) else {
             let shown = clean(if truthy(field(plugin, "id")) {
@@ -882,9 +863,9 @@ impl McpService {
             });
             return Err(McpFailure::coded(McpErrorCode::PluginNotRegistered, format!("plugin not registered: {}", if shown.is_empty() { id } else { shown })));
         };
-        let servers: Vec<String> = field(row, "servers").as_array().map(|l| l.iter().map(text).collect()).unwrap_or_default();
+        let servers: Vec<String> = field(row, "servers").as_array().map(|l| l.iter().map(clean).collect()).unwrap_or_default();
         if servers.is_empty() {
-            let detail: Vec<String> = field(row, "errors").as_array().map(|l| l.iter().map(|e| text(field(e, "message"))).collect()).unwrap_or_default();
+            let detail: Vec<String> = field(row, "errors").as_array().map(|l| l.iter().map(|e| clean(field(e, "message"))).collect()).unwrap_or_default();
             let detail = detail.join("; ");
             return Err(McpFailure::coded(
                 McpErrorCode::PluginNoServers,
@@ -894,7 +875,7 @@ impl McpService {
         let mut next = with_adopted_copies(&self.agent(), catalog.adoption.as_ref());
         for name in &servers {
             let entry = catalog.entries.get(name).cloned().unwrap_or(Value::Null);
-            let owner_key = text(field(field(&entry, "owner"), "key"));
+            let owner_key = clean(field(field(&entry, "owner"), "key"));
             let declared_off = field(&entry, "declaredEnabled") == &Value::Bool(false);
             next = with_plugin_server_intent(&next, &id, &owner_key, |mut intent| {
                 if declared_off {
@@ -918,11 +899,9 @@ impl McpService {
         Ok(json!({"serverName": servers[0], "serverNames": servers, "status": last}))
     }
 
-    // ── Sign-in and sign-out ──────────────────────────────────────────────────────────────
-
     /// The effective config of a server that signs in with MCP OAuth.
     async fn oauth_server_config(&self, name: &str) -> Result<(String, Value), Failure> {
-        let server_name = text(&json!(name));
+        let server_name = clean(&json!(name));
         if server_name.is_empty() {
             return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
@@ -941,7 +920,7 @@ impl McpService {
     /// The sign-in account `name` addresses on a multi-account connector server (`every`: all of
     /// them, for a sign-out); `None` for any other server.
     async fn sign_in_account(&self, name: &str, every: bool) -> Result<Option<SignIn>, Failure> {
-        let wanted = text(&json!(name));
+        let wanted = clean(&json!(name));
         if wanted.is_empty() {
             return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
@@ -985,7 +964,7 @@ impl McpService {
             if account.cfg.get("enabled") == Some(&Value::Bool(false)) {
                 return Err(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {}", account.server_name)));
             }
-            let account_name = account.account.as_ref().map(|a| text(field(a, "name"))).unwrap_or_default();
+            let account_name = account.account.as_ref().map(|a| clean(field(a, "name"))).unwrap_or_default();
             // A switched-off account is neither connected nor signed in (`connectorLiveAccountServers`).
             if account.account.as_ref().is_some_and(|a| !crate::connector_model::account_enabled(a)) {
                 return Err(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {account_name}")));
@@ -1010,11 +989,11 @@ impl McpService {
     /// URL) and reconnect without a login, so it reports sign-in required.
     async fn sign_out_mcp_server(&self, name: &str) -> Result<Value, Failure> {
         if let Some(account) = self.sign_in_account(name, true).await? {
-            let account_name = account.account.as_ref().map(|a| text(field(a, "name"))).filter(|n| !n.is_empty()).unwrap_or_else(|| text(&json!(name)));
+            let account_name = account.account.as_ref().map(|a| clean(field(a, "name"))).filter(|n| !n.is_empty()).unwrap_or_else(|| clean(&json!(name)));
             let _guard = self.runtime.guard_sign_out(&account_name).await;
             let mut revoked = true;
             for account_cfg in &account.sign_out {
-                self.runtime.forget_account_health(&text(field(account_cfg, "name")));
+                self.runtime.forget_account_health(&clean(field(account_cfg, "name")));
                 revoked = self.runtime.clear_oauth(account_cfg).await? && revoked;
             }
             let status = self.host.reconnect_mcp_and_announce(Some(&account.server_name), enabled_flag(&account.cfg), &[]).await;
@@ -1052,8 +1031,8 @@ struct SignIn {
 }
 
 /// `{ ...status, ...released }`.
-fn with_release(status: Value, released: Vec<crate::mcp_secrets::Release>) -> Value {
-    match released.first() {
+fn with_release(status: Value, released: Option<Release>) -> Value {
+    match released {
         Some(release) => {
             let mut out = status.as_object().cloned().unwrap_or_default();
             out.extend(release.to_value().as_object().cloned().unwrap_or_default());
@@ -1110,12 +1089,12 @@ impl McpService {
         let cancelled = || CoreError::Cancelled { by: "caller".into() };
         let value = match req.method.as_str() {
             "mcp/mcpStatus" => self.mcp_status(p).await,
-            "mcp/getMcpServerConfig" => self.runtime.server_config(&text(field(p, "name"))).await,
+            "mcp/getMcpServerConfig" => self.runtime.server_config(&clean(field(p, "name"))).await,
             "mcp/reconnectMcp" => unreachable!("handled before scope resolution in DomainService::call"),
             "mcp/addMcpServer" => self.add_mcp_server(field(p, "input"), &req.ctx.cancel).await.map_err(|_| cancelled())?,
             "mcp/saveMcpServer" => self.save_mcp_server(field(p, "input")).await,
-            "mcp/removeMcpServer" => self.remove_mcp_server(&text(field(p, "name"))).await,
-            "mcp/setMcpServerEnabled" => self.set_mcp_server_enabled(&text(field(p, "name")), field(p, "enabled")).await,
+            "mcp/removeMcpServer" => self.remove_mcp_server(&clean(field(p, "name"))).await,
+            "mcp/setMcpServerEnabled" => self.set_mcp_server_enabled(&clean(field(p, "name")), field(p, "enabled")).await,
             "mcp/enablePluginMcp" => self.enable_plugin_mcp(field(p, "plugin")).await,
             // Only a start that waits for the browser is announced; one that stored tokens settled, or that failed, is not.
             "mcp/beginMcpOAuthLogin" => {
@@ -1126,22 +1105,22 @@ impl McpService {
                         (format!("mcp sign-in started: {name}"), payload)
                     })
                 };
-                self.announced(p, self.begin_oauth_login(&text(field(p, "name")), field(p, "options")), started).await
+                self.announced(p, self.begin_oauth_login(&clean(field(p, "name")), field(p, "options")), started).await
             }
-            "mcp/getMcpOAuthLoginStatus" => self.runtime.login_status(&text(field(p, "flowId")), field(p, "options")).await,
-            "mcp/cancelMcpOAuthLogin" => self.runtime.cancel_login(&text(field(p, "flowId"))).await,
-            "mcp/completeMcpOAuthLogin" => self.runtime.complete_login(&text(field(p, "flowId")), &text(field(p, "callbackUrl"))).await,
+            "mcp/getMcpOAuthLoginStatus" => self.runtime.login_status(&clean(field(p, "flowId")), field(p, "options")).await,
+            "mcp/cancelMcpOAuthLogin" => self.runtime.cancel_login(&clean(field(p, "flowId"))).await,
+            "mcp/completeMcpOAuthLogin" => self.runtime.complete_login(&clean(field(p, "flowId")), &clean(field(p, "callbackUrl"))).await,
             "mcp/signOutMcpServer" => {
                 let signed_out = |_: &Value| {
                     let name = mixdog_js::value_to_string(field(p, "name"));
                     let payload = mixdog_core_api::domain::provider::NoticePayload::new("mcp-signed-out").param("name", &name);
                     Some((format!("mcp signed out: {name}"), payload))
                 };
-                self.announced(p, self.sign_out_mcp_server(&text(field(p, "name"))), signed_out).await
+                self.announced(p, self.sign_out_mcp_server(&clean(field(p, "name"))), signed_out).await
             }
             "mcp/probeMcpServerAuth" => self.probe_mcp_server_auth(field(p, "cfg")).await,
             "connector/addConnectorAccount" => self.add_connector_account(field(p, "input"), &req.ctx.cancel).await.map_err(|_| cancelled())?,
-            "connector/listConnectorTools" => Ok(self.list_connector_tools(&text(field(p, "connectorId")))),
+            "connector/listConnectorTools" => Ok(self.list_connector_tools(&clean(field(p, "connectorId")))),
             other => {
                 return Err(CoreError::CapabilityUnavailable { capability: other.into(), detail: "not served by the MCP service".into() });
             }

@@ -322,8 +322,6 @@ pub(crate) fn is_blocking(pending: &PendingUndoState) -> bool {
     pending.receipt.is_none() || pending.phase == PendingUndoPhase::NeedsAttention
 }
 
-// ── Per-device `restoredPrompt` scoping (item 9) ───────────────────────────
-
 /// Keep `restored_prompt` only for the device that executed the undo.
 pub(crate) fn scope_response_for_device(mut resp: ThreadUndoResponse, viewer_device: Option<&str>) -> ThreadUndoResponse {
     if let Some(offer) = &resp.restored_prompt
@@ -333,6 +331,15 @@ pub(crate) fn scope_response_for_device(mut resp: ThreadUndoResponse, viewer_dev
         resp.restored_prompt = None;
     }
     resp
+}
+
+fn reply_of(resp: ThreadUndoResponse) -> Reply {
+    Reply::Value(serde_json::to_value(resp).expect("ThreadUndoResponse serializes"))
+}
+
+/// `resp` as the reply to `viewer_device` ([`scope_response_for_device`]).
+fn scoped_reply(resp: ThreadUndoResponse, viewer_device: Option<&str>) -> Reply {
+    reply_of(scope_response_for_device(resp, viewer_device))
 }
 
 fn strip_receipt_restored_prompt_if_not_owner(receipt: &mut Value, viewer_device: Option<&str>) -> bool {
@@ -348,10 +355,8 @@ fn strip_receipt_restored_prompt_if_not_owner(receipt: &mut Value, viewer_device
     };
     if should_strip {
         obj.shift_remove("restoredPrompt");
-        true
-    } else {
-        false
     }
+    should_strip
 }
 
 /// Strip `state.pendingUndo.receipt.restoredPrompt` from a `thread/read` reply when the reader is not the owning device.
@@ -453,8 +458,6 @@ impl Lane for UndoScopedLane {
     }
 }
 
-// ── Test-only crash injection ──────────────────────────────────────────────
-
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UndoCrashPoint {
@@ -517,8 +520,6 @@ fn check_crash(thread_id: &str, op_id: &str, point: UndoCrashPoint) -> Result<()
     }
     Ok(())
 }
-
-// ── Preview fingerprint & protocol mapping ─────────────────────────────────
 
 fn put_text(h: &mut sha2::Sha256, s: &str) {
     use sha2::Digest;
@@ -605,6 +606,16 @@ fn is_whole_op_refusal(r: &UndoToPointRefusal) -> bool {
         | UndoToPointRefusalReason::PatchMismatch
         | UndoToPointRefusalReason::RenameDestinationExists => false,
     }
+}
+
+/// A whole-operation refusal that blocks a file undo; a running turn's unsealed review is not one, as the stop seals it.
+fn is_hard_refusal(r: &UndoToPointRefusal, turn_running: bool) -> bool {
+    is_whole_op_refusal(r) && !(r.reason == UndoToPointRefusalReason::ReviewUnsealed && turn_running)
+}
+
+/// The running turn when the undo's scope does not hold it: the undo removes it too.
+fn running_turn_outside<'a>(scope: &UndoScope, running_turn: Option<&'a TurnId>) -> Option<&'a TurnId> {
+    running_turn.filter(|rt| !scope.turns.iter().any(|t| t.turn_id == **rt))
 }
 
 fn collect_prepared_excluded_paths(excluded: &[UndoToPointRefusal]) -> Vec<String> {
@@ -996,9 +1007,7 @@ fn build_preview_response(
     }
 
     let mut removed_turns = scope.turns.len() as u32;
-    if let Some(rt) = &actor.running_turn
-        && !scope.turns.iter().any(|t| t.turn_id == *rt)
-    {
+    if let Some(rt) = running_turn_outside(scope, actor.running_turn.as_ref()) {
         removed_turns = removed_turns.saturating_add(1);
         let ordinal = Some(removed_turns);
         let has_unsealed = review.refusals.iter().any(|r| r.reason == UndoToPointRefusalReason::ReviewUnsealed);
@@ -1012,11 +1021,7 @@ fn build_preview_response(
         UndoChoiceAvailability { mode: UndoMode::ConversationOnly, available: true, reasons: Vec::new() }
     };
 
-    let hard_refusals: Vec<&UndoToPointRefusal> = review
-        .refusals
-        .iter()
-        .filter(|r| is_whole_op_refusal(r) && !(r.reason == UndoToPointRefusalReason::ReviewUnsealed && actor.running_turn.is_some()))
-        .collect();
+    let hard_refusals: Vec<&UndoToPointRefusal> = review.refusals.iter().filter(|r| is_hard_refusal(r, actor.running_turn.is_some())).collect();
     let has_excluded_refusals = review.refusals.iter().any(|r| !is_whole_op_refusal(r));
 
     let files_choice = if pending_blocking {
@@ -1208,8 +1213,7 @@ impl SessionHandle {
                 && !is_blocking(&existing.public)
                 && let Some(receipt) = &existing.public.receipt
             {
-                let scoped = scope_response_for_device(receipt.clone(), viewer_device.as_deref());
-                return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
+                return Ok(scoped_reply(receipt.clone(), viewer_device.as_deref()));
             }
             if existing.public.op_id == params.op_id && existing.public.phase == PendingUndoPhase::NeedsAttention {
                 let (tx, rx) = oneshot::channel();
@@ -1221,14 +1225,10 @@ impl SessionHandle {
                     UndoBeginOutcome::Retry { durable, cancel, _clear_hold, _flight } => {
                         let resp = drive_undo(&self.id, &self.deps, &self.directory, &self.inbox, durable, DriveMode::Retry, cancel).await?;
                         drop((_clear_hold, _flight));
-                        let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                        Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")))
+                        Ok(scoped_reply(resp, viewer_device.as_deref()))
                     }
-                    UndoBeginOutcome::AlreadySettled(resp) => {
-                        let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                        Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")))
-                    }
-                    UndoBeginOutcome::ScopeChanged => Ok(Reply::Value(serde_json::to_value(scope_changed_response()).expect("ThreadUndoResponse serializes"))),
+                    UndoBeginOutcome::AlreadySettled(resp) => Ok(scoped_reply(resp, viewer_device.as_deref())),
+                    UndoBeginOutcome::ScopeChanged => Ok(reply_of(scope_changed_response())),
                     UndoBeginOutcome::Started { .. } => unreachable!("fresh was None"),
                 };
             }
@@ -1242,8 +1242,7 @@ impl SessionHandle {
 
         // 1b. Same-`opId` replay after a settled receipt was cleared from the header by later work.
         if let Some(resp) = self.lookup_committed_undo_op(&params.op_id, &req.ctx.cancel).await? {
-            let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-            return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
+            return Ok(scoped_reply(resp, viewer_device.as_deref()));
         }
 
         // 2. Fresh undo requires `position`, `previewToken`, and `mode`.
@@ -1257,7 +1256,7 @@ impl SessionHandle {
 
         let computed = self.compute_undo_preview(&position, &req.ctx.cancel).await?;
         if computed.actor.has_unsaved_history || computed.actor.history_rev != computed.scope.history_rev || computed.preview_token != preview_token {
-            return Ok(Reply::Value(serde_json::to_value(scope_changed_response()).expect("ThreadUndoResponse serializes")));
+            return Ok(reply_of(scope_changed_response()));
         }
 
         // 3. In `conversationAndFiles` mode, refuse immediately if preview already shows a
@@ -1276,18 +1275,11 @@ impl SessionHandle {
             f.force_restorable && (params.force_all_modified || force_keys.contains(&mixdog_core_api::turn_review::exact_path_key(&f.path)))
         };
         if mode == UndoMode::ConversationAndFiles {
-            let hard_refusals: Vec<UndoToPointRefusal> = computed
-                .review
-                .refusals
-                .iter()
-                .filter(|r| is_whole_op_refusal(r) && !(r.reason == UndoToPointRefusalReason::ReviewUnsealed && computed.actor.running_turn.is_some()))
-                .cloned()
-                .collect();
+            let hard_refusals: Vec<UndoToPointRefusal> =
+                computed.review.refusals.iter().filter(|r| is_hard_refusal(r, computed.actor.running_turn.is_some())).cloned().collect();
             if !hard_refusals.is_empty() {
                 let (reason, detail, paths, refusals) = abandon_reason_for_refusals(&hard_refusals);
-                return Ok(Reply::Value(
-                    serde_json::to_value(abandoned_response(reason, detail, paths, refusals, Vec::new())).expect("ThreadUndoResponse serializes"),
-                ));
+                return Ok(reply_of(abandoned_response(reason, detail, paths, refusals, Vec::new())));
             }
             let has_selected_forceable = computed.review.checkpoints.iter().any(|cp| cp.files.iter().any(&is_selected_forceable));
             if computed.actor.running_turn.is_none()
@@ -1296,14 +1288,10 @@ impl SessionHandle {
                 let excluded: Vec<UndoToPointRefusal> = computed.review.refusals.iter().filter(|r| !is_whole_op_refusal(r)).cloned().collect();
                 if !excluded.is_empty() {
                     let (reason, detail, paths, refusals) = abandon_reason_for_refusals(&excluded);
-                    return Ok(Reply::Value(
-                        serde_json::to_value(abandoned_response(reason, detail, paths, refusals, Vec::new())).expect("ThreadUndoResponse serializes"),
-                    ));
+                    return Ok(reply_of(abandoned_response(reason, detail, paths, refusals, Vec::new())));
                 }
                 let reason = if !computed.review.has_file_changes { UndoAbandonReason::NoFileChanges } else { UndoAbandonReason::NoRevertableFiles };
-                return Ok(Reply::Value(
-                    serde_json::to_value(abandoned_response(reason, None, Vec::new(), Vec::new(), Vec::new())).expect("ThreadUndoResponse serializes"),
-                ));
+                return Ok(reply_of(abandoned_response(reason, None, Vec::new(), Vec::new(), Vec::new())));
             }
         }
 
@@ -1317,12 +1305,8 @@ impl SessionHandle {
             None => (None, None),
         };
 
-        let mut removed_turns = computed.scope.turns.len() as u32;
-        if let Some(rt) = &computed.actor.running_turn
-            && !computed.scope.turns.iter().any(|t| t.turn_id == *rt)
-        {
-            removed_turns = removed_turns.saturating_add(1);
-        }
+        let removed_turns = (computed.scope.turns.len() as u32)
+            .saturating_add(u32::from(running_turn_outside(&computed.scope, computed.actor.running_turn.as_ref()).is_some()));
 
         let affected_paths = if mode == UndoMode::ConversationAndFiles {
             let mut seen = std::collections::HashSet::new();
@@ -1416,14 +1400,10 @@ impl SessionHandle {
             UndoBeginOutcome::Started { durable, cancel, _clear_hold, _flight } => {
                 let resp = drive_undo(&self.id, &self.deps, &self.directory, &self.inbox, durable, DriveMode::Fresh, cancel).await?;
                 drop((_clear_hold, _flight));
-                let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")))
+                Ok(scoped_reply(resp, viewer_device.as_deref()))
             }
-            UndoBeginOutcome::AlreadySettled(resp) => {
-                let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")))
-            }
-            UndoBeginOutcome::ScopeChanged => Ok(Reply::Value(serde_json::to_value(scope_changed_response()).expect("ThreadUndoResponse serializes"))),
+            UndoBeginOutcome::AlreadySettled(resp) => Ok(scoped_reply(resp, viewer_device.as_deref())),
+            UndoBeginOutcome::ScopeChanged => Ok(reply_of(scope_changed_response())),
             UndoBeginOutcome::Retry { .. } => unreachable!("fresh was Some"),
         }
     }
@@ -1449,28 +1429,23 @@ impl SessionHandle {
                     let _ = wait.await;
                 }
                 UndoAbandonBeginOutcome::AlreadySettled(resp) => {
-                    let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                    return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
+                    return Ok(scoped_reply(resp, viewer_device.as_deref()));
                 }
                 UndoAbandonBeginOutcome::NotPending => {
                     if let Some(resp) = self.lookup_committed_undo_op(&params.op_id, &req.ctx.cancel).await? {
-                        let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                        return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
+                        return Ok(scoped_reply(resp, viewer_device.as_deref()));
                     }
                     return Err(undo_error(UndoErrorCode::UndoNotPending, "No pending undo operation matches this opId."));
                 }
                 UndoAbandonBeginOutcome::Claimed { mut durable, _clear_hold, _flight } => {
                     let resp = abandon_explicit(&self.id, &self.deps, &self.inbox, &mut durable).await?;
                     drop((_clear_hold, _flight));
-                    let scoped = scope_response_for_device(resp, viewer_device.as_deref());
-                    return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
+                    return Ok(scoped_reply(resp, viewer_device.as_deref()));
                 }
             }
         }
     }
 }
-
-// ── State machine driver (Execute, Retry, Abandon, and Crash Recovery) ─────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DriveMode {
@@ -1830,38 +1805,35 @@ async fn unlock_post_cut_needs_attention(
     };
     if durable.public.mode == UndoMode::ConversationAndFiles && (durable.files_prepared || !durable.affected_paths.is_empty()) {
         match deps.turn_review.classify_undo_to_point(thread_id.as_str(), &op_id).await {
+            Ok(class) if !class.root_matches => {
+                files_state_unknown = true;
+                for p in &class.paths {
+                    push_unique(&mut unreverted_paths, &p.path);
+                }
+                for p in &durable.affected_paths {
+                    push_unique(&mut unreverted_paths, p);
+                }
+                for p in attention_receipt_paths(durable) {
+                    push_unique(&mut unreverted_paths, &p);
+                }
+            }
             Ok(class) => {
-                if !class.root_matches {
-                    files_state_unknown = true;
-                    for p in &class.paths {
-                        push_unique(&mut unreverted_paths, &p.path);
+                let mut settled_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+                for p in class.paths {
+                    match p.class {
+                        UndoPathClass::Desired => {
+                            reverted_files = reverted_files.saturating_add(1);
+                            settled_keys.insert(mixdog_core_api::turn_review::exact_path_key(&p.path));
+                        }
+                        UndoPathClass::NoOp => {
+                            settled_keys.insert(mixdog_core_api::turn_review::exact_path_key(&p.path));
+                        }
+                        _ => push_unique(&mut unreverted_paths, &p.path),
                     }
-                    for p in &durable.affected_paths {
-                        push_unique(&mut unreverted_paths, p);
-                    }
-                    for p in attention_receipt_paths(durable) {
+                }
+                for p in attention_receipt_paths(durable) {
+                    if !settled_keys.contains(&mixdog_core_api::turn_review::exact_path_key(&p)) {
                         push_unique(&mut unreverted_paths, &p);
-                    }
-                } else {
-                    let mut settled_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-                    for p in class.paths {
-                        match p.class {
-                            UndoPathClass::Desired => {
-                                reverted_files = reverted_files.saturating_add(1);
-                                settled_keys.insert(mixdog_core_api::turn_review::exact_path_key(&p.path));
-                            }
-                            UndoPathClass::NoOp => {
-                                settled_keys.insert(mixdog_core_api::turn_review::exact_path_key(&p.path));
-                            }
-                            _ => {
-                                push_unique(&mut unreverted_paths, &p.path);
-                            }
-                        }
-                    }
-                    for p in attention_receipt_paths(durable) {
-                        if !settled_keys.contains(&mixdog_core_api::turn_review::exact_path_key(&p)) {
-                            push_unique(&mut unreverted_paths, &p);
-                        }
                     }
                 }
             }
@@ -1940,8 +1912,7 @@ async fn abandon_explicit(
     if durable.public.mode == UndoMode::ConversationAndFiles {
         match deps.turn_review.rollback_undo_to_point(thread_id.as_str(), &op_id).await {
             Ok(outcome) => {
-                let stuck: Vec<String> =
-                    outcome.paths.iter().filter(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })).map(|p| p.path.clone()).collect();
+                let stuck = stuck_paths(&outcome);
                 if outcome.clean && stuck.is_empty() {
                     let resp = persist_abandoned_receipt(inbox, durable, UndoAbandonReason::UserAbandoned, None, Vec::new(), Vec::new()).await?;
                     match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, UndoReclaimTarget::Restored).await {
@@ -1949,11 +1920,7 @@ async fn abandon_explicit(
                             return Ok(resp);
                         }
                         Ok(reclaimed) => {
-                            let paths = if !reclaimed.preserved_artifacts.is_empty() {
-                                reclaimed.preserved_artifacts
-                            } else {
-                                collect_classified_paths(thread_id, deps, &op_id).await
-                            };
+                            let paths = preserved_or_classified(thread_id, deps, &op_id, reclaimed.preserved_artifacts).await;
                             let updated = abandoned_response(
                                 UndoAbandonReason::UserAbandoned,
                                 Some("workspace could not be verified restored; recovery data preserved".to_owned()),
@@ -1966,23 +1933,10 @@ async fn abandon_explicit(
                             persist_state(inbox, Some(durable.clone()), None).await?;
                             return Ok(updated);
                         }
-                        Err(err) => {
-                            let (reason, mut paths, refusals, detail) = attention_for_error(&err);
-                            if paths.is_empty() {
-                                paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                            }
-                            return set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await;
-                        }
+                        Err(err) => return attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await,
                     }
                 }
-                let detail = outcome
-                    .paths
-                    .iter()
-                    .find_map(|p| match &p.status {
-                        UndoRollbackPathStatus::SkippedThirdVersion { detail } => Some(detail.clone()),
-                        _ => None,
-                    })
-                    .or_else(|| Some("rollback could not restore every file without overwriting external changes".to_owned()));
+                let detail = rollback_detail(&outcome);
                 // Skip reclaim so the operation directory stays on disk while the workspace is not verified restored.
                 return persist_abandoned_receipt(inbox, durable, UndoAbandonReason::UserAbandoned, detail, stuck, Vec::new()).await;
             }
@@ -2003,13 +1957,7 @@ async fn abandon_explicit(
                 )
                 .await;
             }
-            Err(err) => {
-                let (reason, mut paths, refusals, detail) = attention_for_error(&err);
-                if paths.is_empty() {
-                    paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                }
-                return set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await;
-            }
+            Err(err) => return attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await,
         }
     }
 
@@ -2042,8 +1990,7 @@ async fn abandon_with_rollback(
     if durable.public.mode == UndoMode::ConversationAndFiles {
         match deps.turn_review.rollback_undo_to_point(thread_id.as_str(), &op_id).await {
             Ok(outcome) => {
-                let stuck: Vec<String> =
-                    outcome.paths.iter().filter(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })).map(|p| p.path.clone()).collect();
+                let stuck = stuck_paths(&outcome);
                 if outcome.clean && stuck.is_empty() {
                     maybe_crash_drive!(thread_id.as_str(), &op_id, AfterRollbackBeforeAbandonedReceipt);
                     let resp = persist_abandoned_receipt(inbox, durable, reason, detail, paths, refusals).await?;
@@ -2053,11 +2000,7 @@ async fn abandon_with_rollback(
                             return Ok(resp);
                         }
                         Ok(reclaimed) => {
-                            let attn_paths = if !reclaimed.preserved_artifacts.is_empty() {
-                                reclaimed.preserved_artifacts
-                            } else {
-                                collect_classified_paths(thread_id, deps, &op_id).await
-                            };
+                            let attn_paths = preserved_or_classified(thread_id, deps, &op_id, reclaimed.preserved_artifacts).await;
                             return Ok(set_needs_attention(
                                 inbox,
                                 durable,
@@ -2069,23 +2012,10 @@ async fn abandon_with_rollback(
                             )
                             .await?);
                         }
-                        Err(err) => {
-                            let (attn_reason, mut attn_paths, attn_refusals, attn_detail) = attention_for_error(&err);
-                            if attn_paths.is_empty() {
-                                attn_paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                            }
-                            return Ok(set_needs_attention(inbox, durable, attn_reason, attn_paths, attn_refusals, Vec::new(), Some(attn_detail)).await?);
-                        }
+                        Err(err) => return Ok(attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await?),
                     }
                 }
-                let detail = outcome
-                    .paths
-                    .iter()
-                    .find_map(|p| match &p.status {
-                        UndoRollbackPathStatus::SkippedThirdVersion { detail } => Some(detail.clone()),
-                        _ => None,
-                    })
-                    .or_else(|| Some("rollback could not restore every file without overwriting external changes".to_owned()));
+                let detail = rollback_detail(&outcome);
                 return Ok(set_needs_attention(inbox, durable, UndoAttentionReason::RollbackConflict, stuck, Vec::new(), Vec::new(), detail).await?);
             }
             Err(UndoToPointError::NotFound { .. }) => {
@@ -2105,13 +2035,7 @@ async fn abandon_with_rollback(
                 )
                 .await?);
             }
-            Err(err) => {
-                let (attn_reason, mut attn_paths, attn_refusals, attn_detail) = attention_for_error(&err);
-                if attn_paths.is_empty() {
-                    attn_paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                }
-                return Ok(set_needs_attention(inbox, durable, attn_reason, attn_paths, attn_refusals, Vec::new(), Some(attn_detail)).await?);
-            }
+            Err(err) => return Ok(attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await?),
         }
     }
 
@@ -2127,6 +2051,87 @@ async fn collect_classified_paths(thread_id: &ThreadId, deps: &Arc<SessionDeps>,
         return neither;
     }
     class.paths.into_iter().map(|p| p.path).collect()
+}
+
+/// The paths a reclaim that could not verify the workspace names: the artifacts it preserved, else the classified paths.
+async fn preserved_or_classified(thread_id: &ThreadId, deps: &Arc<SessionDeps>, op_id: &str, preserved: Vec<String>) -> Vec<String> {
+    if !preserved.is_empty() {
+        return preserved;
+    }
+    collect_classified_paths(thread_id, deps, op_id).await
+}
+
+/// `NeedsAttention` for an operation error, naming the classified paths when the error names none.
+async fn attention_for_failure(
+    thread_id: &ThreadId,
+    deps: &Arc<SessionDeps>,
+    inbox: &mpsc::Sender<Inbox>,
+    durable: &mut DurablePendingUndo,
+    op_id: &str,
+    err: &UndoToPointError,
+) -> Result<ThreadUndoResponse, CoreError> {
+    let (reason, mut paths, refusals, detail) = attention_for_error(err);
+    if paths.is_empty() {
+        paths = collect_classified_paths(thread_id, deps, op_id).await;
+    }
+    set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await
+}
+
+/// The files a rollback left alone because they changed outside the undo.
+fn stuck_paths(outcome: &mixdog_core_api::turn_review::UndoRollbackOutcome) -> Vec<String> {
+    outcome.paths.iter().filter(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })).map(|p| p.path.clone()).collect()
+}
+
+/// Why a rollback could not restore every file.
+fn rollback_detail(outcome: &mixdog_core_api::turn_review::UndoRollbackOutcome) -> Option<String> {
+    outcome
+        .paths
+        .iter()
+        .find_map(|p| match &p.status {
+            UndoRollbackPathStatus::SkippedThirdVersion { detail } => Some(detail.clone()),
+            _ => None,
+        })
+        .or_else(|| Some("rollback could not restore every file without overwriting external changes".to_owned()))
+}
+
+/// Commits the conversation cut with its `Committed` receipt, as `durable` stands.
+async fn commit_cut(inbox: &mpsc::Sender<Inbox>, durable: &mut DurablePendingUndo, skip_rewind: bool) -> Result<ThreadUndoResponse, CoreError> {
+    let response = committed_response(durable);
+    let mut committing = durable.clone();
+    committing.conversation_cut = true;
+    committing.public.receipt = Some(response.clone());
+    commit_cut_and_receipt(inbox, committing.clone(), skip_rewind).await?;
+    *durable = committing;
+    Ok(response)
+}
+
+/// A cut conversation whose manifest is gone: the cut is committed from `Installing`, then the operation is reclaimed.
+async fn commit_without_manifest(
+    thread_id: &ThreadId,
+    deps: &Arc<SessionDeps>,
+    inbox: &mpsc::Sender<Inbox>,
+    durable: &mut DurablePendingUndo,
+    op_id: &str,
+) -> Result<ThreadUndoResponse, DriveFailure> {
+    durable.public.phase = PendingUndoPhase::Installing;
+    let response = commit_cut(inbox, durable, true).await?;
+    match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), op_id, UndoReclaimTarget::Committed).await {
+        Ok(reclaimed) if reclaimed.workspace_verified && reclaimed.preserved_artifacts.is_empty() => Ok(response),
+        Ok(reclaimed) => Ok(set_needs_attention(
+            inbox,
+            durable,
+            UndoAttentionReason::ManifestMissing,
+            reclaimed.preserved_artifacts,
+            Vec::new(),
+            Vec::new(),
+            Some("undo manifest is missing; workspace could not be verified settled after commit".to_owned()),
+        )
+        .await?),
+        Err(err) => {
+            let (reason, paths, refusals, detail) = attention_for_error(&err);
+            Ok(set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await?)
+        }
+    }
 }
 
 /// Core state machine driving an undo from its current durable phase to terminal settlement.
@@ -2171,12 +2176,10 @@ async fn drive_undo_inner(
 ) -> Result<ThreadUndoResponse, DriveFailure> {
     let op_id = durable.public.op_id.as_str().to_owned();
 
-    // ── Crash-recovery classification before taking action ──────────────────
     if mode == DriveMode::CrashRecovery {
         return recover_from_phase(thread_id, deps, directory, inbox, durable, cancel).await;
     }
 
-    // ── Retry of NeedsAttention: inspect disk evidence to decide phase ──────
     if mode == DriveMode::Retry {
         if durable.public.mode == UndoMode::ConversationAndFiles && manifest_was_known(durable) {
             return retry_prepared_files(thread_id, deps, directory, inbox, durable, cancel).await;
@@ -2187,7 +2190,6 @@ async fn drive_undo_inner(
         persist_state(inbox, Some(durable.clone()), None).await?;
     }
 
-    // ── Phase 1: Stopping ───────────────────────────────────────────────────
     maybe_crash_drive!(thread_id.as_str(), &op_id, AfterStoppingPersisted);
     if let Some(attention) = run_stopping_phase(thread_id, deps, directory, inbox, durable, cancel).await? {
         return Ok(attention);
@@ -2196,7 +2198,6 @@ async fn drive_undo_inner(
         return Err(DriveFailure::CancelledByAbandon);
     }
 
-    // ── Phase 2: Prepared ───────────────────────────────────────────────────
     if durable.public.mode == UndoMode::ConversationAndFiles && !durable.files_prepared {
         if durable.checkpoints.is_empty() {
             return abandon_with_rollback(thread_id, deps, inbox, durable, UndoAbandonReason::NoFileChanges, None, Vec::new(), Vec::new(), false).await;
@@ -2299,7 +2300,6 @@ async fn drive_undo_inner(
         return Err(DriveFailure::CancelledByAbandon);
     }
 
-    // ── Phase 3 & 4: Installing → Committed ────────────────────────────────
     run_install_and_commit(thread_id, deps, inbox, durable, cancel).await
 }
 
@@ -2519,34 +2519,19 @@ async fn run_install_and_commit(
                 let (reason, detail, paths, wire_refusals) = abandon_reason_for_refusals(&refusals);
                 return abandon_with_rollback(thread_id, deps, inbox, durable, reason, detail, paths, wire_refusals, false).await;
             }
-            Err(err) => {
-                let (reason, mut paths, refusals, detail) = attention_for_error(&err);
-                if paths.is_empty() {
-                    paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                }
-                return Ok(set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await?);
-            }
+            Err(err) => return Ok(attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await?),
         }
     }
     maybe_crash_drive!(thread_id.as_str(), &op_id, AfterFilesInstalledBeforeCut);
 
-    let response = committed_response(durable);
-    let mut committing = durable.clone();
-    committing.conversation_cut = true;
-    committing.public.receipt = Some(response.clone());
-    commit_cut_and_receipt(inbox, committing.clone(), already_cut).await?;
-    *durable = committing;
+    let response = commit_cut(inbox, durable, already_cut).await?;
     maybe_crash_drive!(thread_id.as_str(), &op_id, AfterCutBeforeReclaim);
 
     if durable.public.mode == UndoMode::ConversationAndFiles && durable.files_prepared {
         match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, UndoReclaimTarget::Committed).await {
             Ok(reclaimed) if reclaimed.workspace_verified && reclaimed.preserved_artifacts.is_empty() => {}
             Ok(reclaimed) => {
-                let paths = if !reclaimed.preserved_artifacts.is_empty() {
-                    reclaimed.preserved_artifacts
-                } else {
-                    collect_classified_paths(thread_id, deps, &op_id).await
-                };
+                let paths = preserved_or_classified(thread_id, deps, &op_id, reclaimed.preserved_artifacts).await;
                 return Ok(set_needs_attention(
                     inbox,
                     durable,
@@ -2558,13 +2543,7 @@ async fn run_install_and_commit(
                 )
                 .await?);
             }
-            Err(err) => {
-                let (reason, mut paths, refusals, detail) = attention_for_error(&err);
-                if paths.is_empty() {
-                    paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                }
-                return Ok(set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await?);
-            }
+            Err(err) => return Ok(attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await?),
         }
     }
     Ok(response)
@@ -2581,69 +2560,10 @@ async fn retry_prepared_files(
     let op_id = durable.public.op_id.as_str().to_owned();
     let already_cut = target_already_cut(deps, thread_id, durable).await?;
     match deps.turn_review.classify_undo_to_point(thread_id.as_str(), &op_id).await {
-        Ok(class) => {
-            if !class.root_matches {
-                let paths = class.paths.into_iter().map(|p| p.path).collect();
-                return Ok(set_needs_attention(inbox, durable, UndoAttentionReason::RootChanged, paths, Vec::new(), Vec::new(), class.root_detail).await?);
-            }
-            if class.paths.iter().any(|p| matches!(p.class, UndoPathClass::InFlightRollbackDisplaced)) {
-                return abandon_with_rollback(
-                    thread_id,
-                    deps,
-                    inbox,
-                    durable,
-                    UndoAbandonReason::InterruptedRolledBack,
-                    Some("finishing interrupted rollback".to_owned()),
-                    Vec::new(),
-                    Vec::new(),
-                    false,
-                )
-                .await;
-            }
-            let neither: Vec<(String, String)> = class
-                .paths
-                .iter()
-                .filter_map(|p| match &p.class {
-                    UndoPathClass::Neither { detail } => Some((p.path.clone(), detail.clone())),
-                    _ => None,
-                })
-                .collect();
-            if !neither.is_empty() {
-                let paths = neither.iter().map(|(p, _)| p.clone()).collect();
-                let detail = neither.first().map(|(_, d)| d.clone());
-                return Ok(set_needs_attention(inbox, durable, UndoAttentionReason::UnexpectedFileState, paths, Vec::new(), Vec::new(), detail).await?);
-            }
-            run_install_and_commit(thread_id, deps, inbox, durable, cancel).await
-        }
+        Ok(class) => recover_from_classification(thread_id, deps, inbox, durable, class, true, cancel).await,
         Err(UndoToPointError::NotFound { .. }) => {
             if already_cut {
-                let response = committed_response(durable);
-                let mut committing = durable.clone();
-                committing.conversation_cut = true;
-                committing.public.phase = PendingUndoPhase::Installing;
-                committing.public.receipt = Some(response.clone());
-                commit_cut_and_receipt(inbox, committing.clone(), true).await?;
-                *durable = committing;
-                match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, UndoReclaimTarget::Committed).await {
-                    Ok(reclaimed) if reclaimed.workspace_verified && reclaimed.preserved_artifacts.is_empty() => Ok(response),
-                    Ok(reclaimed) => {
-                        let paths = reclaimed.preserved_artifacts;
-                        Ok(set_needs_attention(
-                            inbox,
-                            durable,
-                            UndoAttentionReason::ManifestMissing,
-                            paths,
-                            Vec::new(),
-                            Vec::new(),
-                            Some("undo manifest is missing; workspace could not be verified settled after commit".to_owned()),
-                        )
-                        .await?)
-                    }
-                    Err(err) => {
-                        let (reason, paths, refusals, detail) = attention_for_error(&err);
-                        Ok(set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await?)
-                    }
-                }
+                commit_without_manifest(thread_id, deps, inbox, durable, &op_id).await
             } else {
                 // Missing manifest never downgrades to "never prepared": keep `files_prepared`
                 // intact and stay in `NeedsAttention(ManifestMissing)` until workspace is verified.
@@ -2743,41 +2663,13 @@ async fn recover_from_phase(
         PendingUndoPhase::Installing => {
             let already_cut = target_already_cut(deps, thread_id, durable).await?;
             if durable.public.mode == UndoMode::ConversationOnly || !durable.files_prepared {
-                let response = committed_response(durable);
-                let mut committing = durable.clone();
-                committing.conversation_cut = true;
-                committing.public.receipt = Some(response.clone());
-                commit_cut_and_receipt(inbox, committing.clone(), already_cut).await?;
-                *durable = committing;
-                return Ok(response);
+                return Ok(commit_cut(inbox, durable, already_cut).await?);
             }
             match deps.turn_review.classify_undo_to_point(thread_id.as_str(), &op_id).await {
                 Ok(class) => recover_from_classification(thread_id, deps, inbox, durable, class, true, cancel).await,
                 Err(UndoToPointError::NotFound { .. }) => {
                     if already_cut {
-                        let response = committed_response(durable);
-                        let mut committing = durable.clone();
-                        committing.conversation_cut = true;
-                        committing.public.receipt = Some(response.clone());
-                        commit_cut_and_receipt(inbox, committing.clone(), true).await?;
-                        *durable = committing;
-                        match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, UndoReclaimTarget::Committed).await {
-                            Ok(reclaimed) if reclaimed.workspace_verified && reclaimed.preserved_artifacts.is_empty() => Ok(response),
-                            Ok(reclaimed) => Ok(set_needs_attention(
-                                inbox,
-                                durable,
-                                UndoAttentionReason::ManifestMissing,
-                                reclaimed.preserved_artifacts,
-                                Vec::new(),
-                                Vec::new(),
-                                Some("undo manifest is missing; workspace could not be verified settled after commit".to_owned()),
-                            )
-                            .await?),
-                            Err(err) => {
-                                let (reason, paths, refusals, detail) = attention_for_error(&err);
-                                Ok(set_needs_attention(inbox, durable, reason, paths, refusals, Vec::new(), Some(detail)).await?)
-                            }
-                        }
+                        commit_without_manifest(thread_id, deps, inbox, durable, &op_id).await
                     } else {
                         Ok(set_needs_attention(
                             inbox,
@@ -2871,11 +2763,7 @@ async fn recover_from_classification(
                     return Ok(resp);
                 }
                 Ok(reclaimed) => {
-                    let attn_paths = if !reclaimed.preserved_artifacts.is_empty() {
-                        reclaimed.preserved_artifacts
-                    } else {
-                        collect_classified_paths(thread_id, deps, &op_id).await
-                    };
+                    let attn_paths = preserved_or_classified(thread_id, deps, &op_id, reclaimed.preserved_artifacts).await;
                     return Ok(set_needs_attention(
                         inbox,
                         durable,
@@ -2887,13 +2775,7 @@ async fn recover_from_classification(
                     )
                     .await?);
                 }
-                Err(err) => {
-                    let (reason, mut attn_paths, refusals, detail) = attention_for_error(&err);
-                    if attn_paths.is_empty() {
-                        attn_paths = collect_classified_paths(thread_id, deps, &op_id).await;
-                    }
-                    return Ok(set_needs_attention(inbox, durable, reason, attn_paths, refusals, Vec::new(), Some(detail)).await?);
-                }
+                Err(err) => return Ok(attention_for_failure(thread_id, deps, inbox, durable, &op_id, &err).await?),
             }
         }
         return abandon_with_rollback(
@@ -2943,11 +2825,7 @@ pub(crate) fn spawn_settled_reclaim(
         match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, target).await {
             Ok(reclaimed) if reclaimed.workspace_verified && reclaimed.preserved_artifacts.is_empty() => {}
             Ok(reclaimed) => {
-                let paths = if !reclaimed.preserved_artifacts.is_empty() {
-                    reclaimed.preserved_artifacts
-                } else {
-                    collect_classified_paths(&thread_id, &deps, &op_id).await
-                };
+                let paths = preserved_or_classified(&thread_id, &deps, &op_id, reclaimed.preserved_artifacts).await;
                 let (reason, detail) = match target {
                     UndoReclaimTarget::Committed => {
                         (UndoAttentionReason::UnexpectedFileState, "workspace could not be verified settled after commit; recovery data preserved")

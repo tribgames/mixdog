@@ -73,15 +73,7 @@ fn js_text(value: Option<&Value>) -> String {
     }
 }
 
-/// JavaScript truthiness of a host's `error` member.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// An engine's error text may echo what it was given; the password never leaves in it.
 fn without_password(text: &str, password: &str) -> String {

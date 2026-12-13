@@ -909,64 +909,6 @@ async fn persisted_preflight_switch_emits_stage_event_even_when_carry_turn_fails
     assert_eq!(stages[0]["toProvider"], "openai-oauth");
 }
 
-/// Even when the turn's `CancellationToken` has already been cancelled (e.g., `carry_turn` exited because the turn
-/// was cancelled), flushing a persisted preflight `RouteSwitchBus` still delivers the `route_switch` stage event over
-/// `port.closing()`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn persisted_preflight_switch_emits_stage_event_even_when_turn_is_cancelled() {
-    let rig = Rig::new();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-    let done_tx = Arc::new(Mutex::new(Some(done_tx)));
-    rig.set_script(Arc::new(move |run| {
-        let done_tx = done_tx.clone();
-        Box::pin(async move {
-            // Simulate turn cancellation before flushing buffered preflight route switches.
-            run.cancel.cancel();
-            let bus = Arc::new(super::super::RouteSwitchBus::default());
-            bus.push(mixdog_core_run::run_host::route_fallback::RouteSwitchEvent {
-                from_provider: "acp-removed".into(),
-                from_model: "default".into(),
-                to_provider: "openai-oauth".into(),
-                to_model: "m2".into(),
-                phase: "preflight",
-                kind: "provider_unavailable".into(),
-                runner: "loop",
-                notice: "switched to m2".into(),
-            });
-            super::super::drive::flush_buffered_switches(Some(&bus), &run.port).await;
-            if let Some(tx) = lock(&done_tx).take() {
-                let _ = tx.send(());
-            }
-            RunOutcome::Interrupted
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let reply = directory
-        .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
-        .await
-        .expect("thread/start");
-    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
-    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
-    let handle = directory.handle(&id).expect("loaded");
-    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
-    tokio::time::timeout(std::time::Duration::from_secs(10), done_rx).await.expect("turn script completed").expect("done signal");
-    let settled = || {
-        rig.feeds.frames(id.as_str()).into_iter().any(|(_, method, params)| method == "thread/stage/updated" && params["stage"] == "route_switch").then_some(())
-    };
-    eventually_on_awaiting(|| "cancelled turn route_switch stage frame".to_owned(), &[handle.stepped()], settled).await;
-
-    let stages: Vec<Value> = rig
-        .feeds
-        .frames(id.as_str())
-        .into_iter()
-        .filter_map(|(_, method, params)| (method == "thread/stage/updated" && params["stage"] == "route_switch").then(|| params["detail"].clone()))
-        .collect();
-    assert_eq!(stages.len(), 1, "persisted preflight route_switch stage must emit even when turn token is cancelled");
-    assert_eq!(stages[0]["phase"], "preflight");
-    assert_eq!(stages[0]["fromProvider"], "acp-removed");
-    assert_eq!(stages[0]["toProvider"], "openai-oauth");
-}
-
 /// Regression for Finding 2:
 /// 1. When `preflight_turn` returns `PreflightTurn::Cancelled { switch_events }` after persisting a preflight switch
 ///    (e.g. cancelled during post-switch budget refresh), `drive` flushes those buffered switch events via

@@ -726,9 +726,7 @@ impl ScopeRuntime {
             })
         };
         if let Some((cell, servers)) = retired {
-            cell.ready.send_replace(true);
-            cell.pending.send_modify(|_| {});
-            drop(mixdog_rt::spawn("mcp.scope.release", TaskClass::Work, close_retired(servers)));
+            Self::settle_retired(&cell, servers);
         }
     }
 
@@ -748,9 +746,14 @@ impl ScopeRuntime {
                 .collect()
         };
         for (cell, servers) in retired {
-            cell.ready.send_replace(true);
-            cell.pending.send_modify(|_| {});
-            drop(mixdog_rt::spawn("mcp.scope.release", TaskClass::Work, close_retired(servers)));
+            Self::settle_retired(&cell, servers);
         }
+    }
+
+    /// Wakes everyone waiting on a retired scope and closes its servers in the background.
+    fn settle_retired(cell: &Cell, servers: Vec<Arc<McpServer>>) {
+        cell.ready.send_replace(true);
+        cell.pending.send_modify(|_| {});
+        drop(mixdog_rt::spawn("mcp.scope.release", TaskClass::Work, close_retired(servers)));
     }
 }

@@ -257,11 +257,11 @@ impl StepCell {
     }
 
     pub(super) fn set(&self, step: Step) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = step;
+        *lock(&self.0) = step;
     }
 
     fn get(&self) -> Step {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *lock(&self.0)
     }
 }
 
@@ -289,7 +289,7 @@ pub fn signed_request(params: &Value, started: &ThreadStartParams) -> (String, V
     options.shift_remove("submittedAt");
     let mut draft = started.draft.as_ref().and_then(|draft| serde_json::to_value(draft).ok()).unwrap_or_else(|| Value::Object(Default::default()));
     if let Some(draft) = draft.as_object_mut()
-        && draft.get("worktree").is_some_and(truthy)
+        && draft.get("worktree").is_some_and(super::live_end::truthy)
     {
         draft.insert("worktree".into(), Value::Object(Default::default()));
     }
@@ -307,17 +307,6 @@ pub fn normalised(mut params: ThreadStartParams) -> ThreadStartParams {
         normalize::new_task_draft(draft);
     }
     params
-}
-
-/// JavaScript truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 #[cfg(test)]

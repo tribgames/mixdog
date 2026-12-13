@@ -352,7 +352,6 @@ fn admit_or_decode(bytes: &[u8], bounds: Bounds, decode: bool) -> Result<Option<
     if bytes.is_empty() {
         return Err(ImagingError::invalid(EMPTY_BUFFER));
     }
-    let pixel_limit = bounds.pixel_limit;
     match Format::sniff(bytes) {
         None => Err(ImagingError::invalid(UNSUPPORTED_FORMAT)),
         Some(Format::Jpeg) => decode_jpeg(bytes, bounds, decode),
@@ -364,49 +363,53 @@ fn admit_or_decode(bytes: &[u8], bounds: Bounds, decode: bool) -> Result<Option<
             within(metadata, bounds.budget)?;
             decode_with(GifDecoder::new(Cursor::new(bytes)), Format::Gif, bounds, frame.saturating_add(metadata), None, decode)
         }
-        Some(Format::Webp) => {
-            // Read before the decoder, whose constructor walks every frame's header: an animation past the frames import counts is
-            // shown to it only up to the end of its first frame, and one that cannot be read is refused without it, a canvas beyond
-            // the limit first as the decoder would refuse it.
-            let hold = match webp_hold(bytes, bounds.budget, false) {
-                Ok(hold) => hold,
-                Err(error) => {
-                    if let Some((width, height)) = webp_canvas(bytes) {
-                        check_pixels(width, height, pixel_limit)?;
-                    }
-                    return Err(error);
-                }
-            };
-            let canvas = WebPDecoder::new(WebpView::of(bytes, hold.cut)).map_err(|error| image_error(Format::Webp, Stage::Header, &error))?.dimensions();
-            check_pixels(canvas.0, canvas.1, pixel_limit)?;
-            // The profile and the orientation come from the chunks counted, never from the decoder: it allocates whatever range it
-            // has filed under their kinds, and its walk can file one the bytes do not hold.
-            let whole = |chunk: Option<(u64, u64)>| chunk.and_then(|(at, size)| bytes.get(at as usize..(at + size) as usize));
-            let orientation = whole(hold.exif).and_then(Orientation::from_exif_chunk).map_or(1, Orientation::to_exif);
-            decode_with(WebPDecoder::new(WebpView::of(bytes, hold.cut)), Format::Webp, bounds, hold.first, Some((whole(hold.icc), orientation)), decode)
-        }
+        Some(Format::Webp) => decode_webp(bytes, bounds, decode),
         Some(Format::Tiff) => decode_tiff(bytes, bounds, decode),
         Some(Format::Svg) => {
-            let decoded = rasterize_svg(bytes, pixel_limit, None)?;
+            let decoded = rasterize_svg(bytes, bounds.pixel_limit, None)?;
             bounds.hold_decoded(&decoded)?;
             Ok(Some(decoded))
         }
-        Some(Format::Avif) => {
-            // The container parse charged and the primary picture held to v1.5.5's admission estimate before either runs; the
-            // picture answered beside what is allocated with it either way round, as a quarter turn of the container leaves it.
-            let plan = crate::avif::plan_avif(bytes, pixel_limit, bounds.budget)?;
-            let channels = if plan.has_alpha { 4 } else { 3 };
-            bounds.hold(0, plan.width, plan.height, channels)?;
-            bounds.hold(0, plan.height, plan.width, channels)?;
-            if !decode {
-                return Ok(None);
-            }
-            let image = plan.decode()?;
-            let decoded = Decoded { format: Format::Avif, width: image.width, height: image.height, orientation: 1, raster: image.raster };
-            bounds.hold_decoded(&decoded)?;
-            Ok(Some(decoded))
-        }
+        Some(Format::Avif) => decode_heif(bytes, bounds, decode),
     }
+}
+
+/// A WebP, its chunks read before the decoder, whose constructor walks every frame's header: an animation past the frames import
+/// counts is shown to it only up to the end of its first frame, and one that cannot be read is refused without it, a canvas beyond
+/// the limit first as the decoder would refuse it.
+fn decode_webp(bytes: &[u8], bounds: Bounds, decode: bool) -> Result<Option<Decoded>, ImagingError> {
+    let hold = match webp_hold(bytes, bounds.budget, false) {
+        Ok(hold) => hold,
+        Err(error) => {
+            if let Some((width, height)) = webp_canvas(bytes) {
+                check_pixels(width, height, bounds.pixel_limit)?;
+            }
+            return Err(error);
+        }
+    };
+    let canvas = WebPDecoder::new(WebpView::of(bytes, hold.cut)).map_err(|error| image_error(Format::Webp, Stage::Header, &error))?.dimensions();
+    check_pixels(canvas.0, canvas.1, bounds.pixel_limit)?;
+    // The profile and the orientation come from the chunks counted, never from the decoder: it allocates whatever range it has filed
+    // under their kinds, and its walk can file one the bytes do not hold.
+    let whole = |chunk: Option<(u64, u64)>| chunk.and_then(|(at, size)| bytes.get(at as usize..(at + size) as usize));
+    let orientation = whole(hold.exif).and_then(Orientation::from_exif_chunk).map_or(1, Orientation::to_exif);
+    decode_with(WebPDecoder::new(WebpView::of(bytes, hold.cut)), Format::Webp, bounds, hold.first, Some((whole(hold.icc), orientation)), decode)
+}
+
+/// A HEIF file: the container parse charged and the primary picture held to v1.5.5's admission estimate before either runs; the
+/// picture answered beside what is allocated with it either way round, as a quarter turn of the container leaves it.
+fn decode_heif(bytes: &[u8], bounds: Bounds, decode: bool) -> Result<Option<Decoded>, ImagingError> {
+    let plan = crate::avif::plan_avif(bytes, bounds.pixel_limit, bounds.budget)?;
+    let channels = if plan.has_alpha { 4 } else { 3 };
+    bounds.hold(0, plan.width, plan.height, channels)?;
+    bounds.hold(0, plan.height, plan.width, channels)?;
+    if !decode {
+        return Ok(None);
+    }
+    let image = plan.decode()?;
+    let decoded = Decoded { format: Format::Avif, width: image.width, height: image.height, orientation: 1, raster: image.raster };
+    bounds.hold_decoded(&decoded)?;
+    Ok(Some(decoded))
 }
 
 /// Fails with the pixel-limit sentence when `peak` bytes are more than `budget`.
@@ -1370,30 +1373,52 @@ fn webp_extended(bytes: &[u8], start: u64, size: u64, riff: u64, budget: u64, ev
     let (icc, exif) = (found(b"ICCP"), found(b"EXIF"));
     let metadata = icc.map_or(0, |(_, size)| size) + exif.map_or(0, |(_, size)| size);
     if !animated {
-        let first = if let Some((at, size)) = found(b"VP8L") {
-            lossless_stream(width, height, riff_data(bytes, at, size), true, budget)? + if alpha { 0 } else { canvas * 4 }
-        } else {
-            let (at, size) = found(b"VP8 ")?;
-            let payload = riff_data(bytes, at, size);
-            if vp8_size(payload)? != (width, height) {
-                return None;
-            }
-            let (planes, transient) = vp8_hold(width, height, payload.len());
-            let alpha = match (alpha, found(b"ALPH")) {
-                (false, _) => 0,
-                (true, Some((at, size))) => alpha_hold(width, height, riff_data(bytes, at, size), budget)?,
-                (true, None) => alpha_hold(width, height, &[], budget)?,
-            };
-            planes + transient.max(alpha)
-        };
+        let first = still_hold(bytes, found, width, height, alpha, budget)?;
         return Some(WebpHold { first: metadata + first, frames: 0, icc, exif, cut: None });
     }
     // Frames one after the other from the first, each the decoder's way: a frame it refuses before allocating ends the count. All
     // of them only when asked (fewer than the validator refuses at, by the walk above).
     let (first_at, first_size) = found(b"ANMF")?;
-    let mut next = first_at - 8;
+    let (first, most) = frame_holds(bytes, first_at - 8, if every_frame { frames } else { 1 }, width, height, budget)?;
+    // The canvas the frames are drawn on, and the RGB(A) picture of it `image` hands out (made RGBA when it is RGB).
+    let output = canvas * if alpha { 4 } else { 3 };
+    let frames = if past {
+        u64::MAX
+    } else if every_frame {
+        canvas * 4 + output + most + if alpha { 0 } else { canvas * 4 }
+    } else {
+        0
+    };
+    let cut = past.then(|| (first_at + riff_rounded(first_size)).min(bytes.len() as u64));
+    Some(WebpHold { first: metadata + canvas * 4 + first, frames, icc, exif, cut })
+}
+
+/// What a still extended WebP's frame decode holds, its chunks found by `found`: the lossless stream (and its RGBA when the canvas
+/// has no alpha), or the lossy frame's planes beside the larger of its partitions and its alpha.
+fn still_hold(bytes: &[u8], found: impl Fn(&[u8; 4]) -> Option<(u64, u64)>, width: u32, height: u32, alpha: bool, budget: u64) -> Option<u64> {
+    if let Some((at, size)) = found(b"VP8L") {
+        let rgba = if alpha { 0 } else { u64::from(width) * u64::from(height) * 4 };
+        return Some(lossless_stream(width, height, riff_data(bytes, at, size), true, budget)? + rgba);
+    }
+    let (at, size) = found(b"VP8 ")?;
+    let payload = riff_data(bytes, at, size);
+    if vp8_size(payload)? != (width, height) {
+        return None;
+    }
+    let (planes, transient) = vp8_hold(width, height, payload.len());
+    let alpha = match (alpha, found(b"ALPH")) {
+        (false, _) => 0,
+        (true, Some((at, size))) => alpha_hold(width, height, riff_data(bytes, at, size), budget)?,
+        (true, None) => alpha_hold(width, height, &[], budget)?,
+    };
+    Some(planes + transient.max(alpha))
+}
+
+/// What decoding each of up to `count` animation frames holds, from the `ANMF` chunk whose header is at `next` on, on a `width` x
+/// `height` canvas: the first frame's and the most of any. A frame the decoder refuses before allocating ends the count.
+fn frame_holds(bytes: &[u8], mut next: u64, count: u32, width: u32, height: u32, budget: u64) -> Option<(u64, u64)> {
     let (mut first, mut most) = (None, 0);
-    for _ in 0..if every_frame { frames } else { 1 } {
+    for _ in 0..count {
         let Some((kind, anmf)) = riff_chunk(bytes, next) else { break };
         if &kind != b"ANMF" || anmf < 32 {
             break;
@@ -1443,18 +1468,7 @@ fn webp_extended(bytes: &[u8], start: u64, size: u64, riff: u64, budget: u64, ev
         first.get_or_insert(hold);
         most = most.max(hold);
     }
-    let first = first.unwrap_or(0);
-    // The canvas the frames are drawn on, and the RGB(A) picture of it `image` hands out (made RGBA when it is RGB).
-    let output = canvas * if alpha { 4 } else { 3 };
-    let frames = if past {
-        u64::MAX
-    } else if every_frame {
-        canvas * 4 + output + most + if alpha { 0 } else { canvas * 4 }
-    } else {
-        0
-    };
-    let cut = past.then(|| (first_at + riff_rounded(first_size)).min(bytes.len() as u64));
-    Some(WebpHold { first: metadata + canvas * 4 + first, frames, icc, exif, cut })
+    Some((first.unwrap_or(0), most))
 }
 
 /// 8-bit RGB or RGBA from what a decoder read: grey is spread over the three channels and 16-bit samples keep their
@@ -2040,7 +2054,6 @@ mod tests {
         let thumbnail = crate::tool_jpeg::encode_attachment_thumbnail(&bytes, 320, 82).unwrap();
         assert_eq!((thumbnail.width, thumbnail.height), (320, 320));
         assert!(WALKED.with(std::cell::Cell::get) <= 1 + u64::from(MAX_FRAMES) + 1);
-        // Import and the original-bytes fallback refuse it, as before.
         let validated = crate::validate::validate(&bytes, mixdog_image_egress::admission::global(), &Default::default());
         assert_eq!(validated, Err(crate::validate::Reject::TooLarge));
         assert!(!crate::tool_jpeg::attachment_thumbnail_admitted(&bytes));

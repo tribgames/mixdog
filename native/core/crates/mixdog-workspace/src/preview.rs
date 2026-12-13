@@ -19,26 +19,17 @@ use crate::ident::handle_stat_with_version;
 use crate::ident::mtime_ms;
 use crate::inplace::open_authorized_ro;
 use crate::nodeerr::AtPath;
-use crate::pathguard::is_within;
+use crate::pageserver::policy::file_extension;
+use crate::pageserver::policy::page_asset_type;
 use crate::pathguard::project_entry_path;
 
 /// `REMOTE_PREVIEW_MAX_READ_BYTES`.
 pub const RANGE_MAX: u64 = 4 * 1024 * 1024;
 const UNSUPPORTED: &str = "This file type does not support an in-app preview.";
 
-/// `fileExtension`: the text after the last dot of the last path segment, lower case; none when the dot ends the name.
-fn extension(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
-    match name.rfind('.') {
-        Some(dot) if dot + 1 < name.len() => name[dot + 1..].to_lowercase(),
-        _ => String::new(),
-    }
-}
-
 /// `FILE_PREVIEW_TYPES` (`shared/file-preview.ts`): the kind and mime of a browser-native preview.
 pub fn file_preview_type(path: &Path) -> Option<(&'static str, &'static str)> {
-    let extension = extension(path);
+    let extension = file_extension(path);
     if let Some(media_type) = mixdog_imaging::Format::browser_media_type(&extension) {
         return Some(("image", media_type));
     }
@@ -61,52 +52,6 @@ pub fn file_preview_type(path: &Path) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// `pageAssetType` (`local-page-server.ts`) with the data root equal to the root: the mime of a web asset or data file under `root`,
-/// none when the file is outside it, below a hidden folder, or not a web asset.
-fn page_asset_type(root: &Path, file: &Path) -> Option<&'static str> {
-    if !is_within(root, file) {
-        return None;
-    }
-    let relative = file.strip_prefix(root).ok()?;
-    if relative.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')) {
-        return None;
-    }
-    let extension = extension(file);
-    if let Some(media_type) = mixdog_imaging::Format::browser_media_type(&extension) {
-        return Some(media_type);
-    }
-    Some(match extension.as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "map" => "application/json; charset=utf-8",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        "woff" => "font/woff",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "m4a" => "audio/mp4",
-        "wasm" => "application/wasm",
-        "gltf" => "model/gltf+json",
-        "glb" => "model/gltf-binary",
-        "json" => "application/json; charset=utf-8",
-        "csv" => "text/csv; charset=utf-8",
-        "txt" => "text/plain; charset=utf-8",
-        "md" => "text/markdown; charset=utf-8",
-        "xml" => "application/xml; charset=utf-8",
-        "webmanifest" => "application/manifest+json; charset=utf-8",
-        "pdf" => "application/pdf",
-        "bin" => "application/octet-stream",
-        _ => return None,
-    })
-}
-
 /// `previewProjectFile`: what the file is for a preview, its size and time.
 pub fn preview_file(root: &Path, rel: &str) -> WsResult<Value> {
     let absolute = project_entry_path(root, rel)?;
@@ -121,7 +66,8 @@ pub fn preview_range(root: &Path, rel: &str, offset: u64, length: u64) -> WsResu
     let absolute = project_entry_path(root, rel)?;
     let mime = match file_preview_type(&absolute) {
         Some((_, mime)) => mime,
-        None => page_asset_type(root, &absolute).ok_or_else(|| WsError::plain(UNSUPPORTED))?,
+        // A preview's path must also start with `root` exactly as written, not only case-folded.
+        None => page_asset_type(root, &absolute, None).filter(|_| absolute.strip_prefix(root).is_ok()).ok_or_else(|| WsError::plain(UNSUPPORTED))?,
     };
     let mut opened = open_authorized_ro(&absolute, root)?;
     read_window(&mut opened.file, &absolute, mime, offset, length)

@@ -517,6 +517,61 @@ fn flatten_acp_citations(citations: &[NativeSource], calls: &[SearchCall]) -> Ve
     out
 }
 
+/// What a candidate answered, its citations flattened.
+struct Answered {
+    answer: String,
+    model: Option<String>,
+    usage: Option<Value>,
+    citations: Vec<NativeSource>,
+    calls: Vec<SearchCall>,
+}
+
+impl HostedWebSearch {
+    /// Asks an ACP agent preset's search-only session.
+    async fn ask_acp(&self, request: &NativeSearchRequest, candidate: &SearchCandidate, cancel: &CancellationToken) -> Result<Answered, HostedSearchError> {
+        let call = AcpSearchCall {
+            thread: request.thread.clone(),
+            candidate: candidate.clone(),
+            request: AcpSearchRequest {
+                provider: candidate.provider.clone(),
+                model: candidate.model.clone(),
+                effort: candidate.effort.clone(),
+                query: request.query.clone(),
+                site: request.site.clone(),
+                locale: request.locale.clone(),
+                max_results: request.max_results,
+                context_size: request.context_size.clone(),
+            },
+        };
+        let reply = self.sender.send_acp(call, cancel).await?;
+        let citations = flatten_acp_citations(&reply.citations, &reply.calls);
+        Ok(Answered { answer: reply.answer, model: reply.model, usage: reply.usage, citations, calls: reply.calls })
+    }
+
+    /// Asks a provider with its hosted search tool `tool_type` attached.
+    async fn ask_hosted(
+        &self,
+        request: &NativeSearchRequest,
+        candidate: &SearchCandidate,
+        tool_type: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Answered, HostedSearchError> {
+        let call = HostedSearchCall {
+            thread: request.thread.clone(),
+            tool: hosted_tool(request, tool_type, candidate.family),
+            include: if candidate.family == SearchFamily::Openai { vec!["web_search_call.action.sources".to_string()] } else { Vec::new() },
+            tool_choice: if candidate.family == SearchFamily::Gemini { "auto" } else { "required" },
+            system: SYSTEM_PROMPT.to_string(),
+            user: request.prompt.clone(),
+            candidate: candidate.clone(),
+        };
+        let reply = self.sender.send(call, cancel).await?;
+        let citations = flatten_citations(&reply.citations, &reply.web_search_calls);
+        let calls = reply.web_search_calls.iter().map(search_call).collect();
+        Ok(Answered { answer: reply.content, model: reply.model, usage: reply.usage, citations, calls })
+    }
+}
+
 #[async_trait]
 impl NativeWebSearch for HostedWebSearch {
     async fn honours_context_size(&self, thread: &ThreadId) -> bool {
@@ -536,71 +591,22 @@ impl NativeWebSearch for HostedWebSearch {
         let mut errors: Vec<String> = Vec::new();
         let mut unavailable: Vec<String> = Vec::new();
         for candidate in candidates {
-            if candidate.family == SearchFamily::Acp {
-                let call = AcpSearchCall {
-                    thread: request.thread.clone(),
-                    candidate: candidate.clone(),
-                    request: AcpSearchRequest {
-                        provider: candidate.provider.clone(),
-                        model: candidate.model.clone(),
-                        effort: candidate.effort.clone(),
-                        query: request.query.clone(),
-                        site: request.site.clone(),
-                        locale: request.locale.clone(),
-                        max_results: request.max_results,
-                        context_size: request.context_size.clone(),
-                    },
-                };
-                match self.sender.send_acp(call, &cancel).await {
-                    Ok(reply) => {
-                        let mut citations = flatten_acp_citations(&reply.citations, &reply.calls);
-                        let mut calls = reply.calls;
-                        filter_result_by_domains(&mut citations, &mut calls, &domains);
-                        return Ok(NativeSearchResult {
-                            provider: candidate.provider,
-                            answer: js_trim(&reply.answer).to_string(),
-                            citations,
-                            calls,
-                            model: reply.model.filter(|model| !model.is_empty()).or_else(|| Some(candidate.model).filter(|model| !model.is_empty())),
-                            usage: reply.usage,
-                        });
-                    }
-                    Err(error) => {
-                        if error.unavailable && !cancel.is_cancelled() {
-                            unavailable.push(error.message);
-                            continue;
-                        }
-                        if !error.capacity || cancel.is_cancelled() {
-                            return Err(NativeSearchError::Failed(error.message));
-                        }
-                        let model = if candidate.model.is_empty() { String::new() } else { format!("/{}", candidate.model) };
-                        errors.push(format!("{}{model}/search_web: {}", candidate.provider, error.message));
-                    }
-                }
-                continue;
-            }
-            let tool_type = tool_types(&candidate).remove(0);
-            let call = HostedSearchCall {
-                thread: request.thread.clone(),
-                tool: hosted_tool(&request, &tool_type, candidate.family),
-                include: if candidate.family == SearchFamily::Openai { vec!["web_search_call.action.sources".to_string()] } else { Vec::new() },
-                tool_choice: if candidate.family == SearchFamily::Gemini { "auto" } else { "required" },
-                system: SYSTEM_PROMPT.to_string(),
-                user: request.prompt.clone(),
-                candidate: candidate.clone(),
+            let (sent, tool) = if candidate.family == SearchFamily::Acp {
+                (self.ask_acp(&request, &candidate, &cancel).await, "search_web".to_owned())
+            } else {
+                let tool_type = tool_types(&candidate).remove(0);
+                (self.ask_hosted(&request, &candidate, &tool_type, &cancel).await, tool_type)
             };
-            match self.sender.send(call, &cancel).await {
-                Ok(reply) => {
-                    let mut citations = flatten_citations(&reply.citations, &reply.web_search_calls);
-                    let mut calls: Vec<SearchCall> = reply.web_search_calls.iter().map(search_call).collect();
-                    filter_result_by_domains(&mut citations, &mut calls, &domains);
+            match sent {
+                Ok(mut found) => {
+                    filter_result_by_domains(&mut found.citations, &mut found.calls, &domains);
                     return Ok(NativeSearchResult {
                         provider: candidate.provider,
-                        answer: js_trim(&reply.content).to_string(),
-                        citations,
-                        calls,
-                        model: reply.model.filter(|model| !model.is_empty()).or_else(|| Some(candidate.model).filter(|model| !model.is_empty())),
-                        usage: reply.usage,
+                        answer: js_trim(&found.answer).to_string(),
+                        citations: found.citations,
+                        calls: found.calls,
+                        model: found.model.filter(|model| !model.is_empty()).or_else(|| Some(candidate.model).filter(|model| !model.is_empty())),
+                        usage: found.usage,
                     });
                 }
                 Err(error) => {
@@ -612,7 +618,7 @@ impl NativeWebSearch for HostedWebSearch {
                         return Err(NativeSearchError::Failed(error.message));
                     }
                     let model = if candidate.model.is_empty() { String::new() } else { format!("/{}", candidate.model) };
-                    errors.push(format!("{}{model}/{tool_type}: {}", candidate.provider, error.message));
+                    errors.push(format!("{}{model}/{tool}: {}", candidate.provider, error.message));
                 }
             }
         }

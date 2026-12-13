@@ -52,6 +52,8 @@ use super::computer_backend::is_lifecycle;
 use super::computer_command::host_command;
 use super::computer_command::text;
 use super::computer_command::validate;
+use super::computer_frames::has;
+use super::computer_frames::int;
 use super::computer_frames::normalized_to_pixel;
 use super::computer_frames::project_box_in_space;
 use super::computer_frames::project_point_in_space;
@@ -265,17 +267,12 @@ fn read_failed(progress: &Map<String, Value>) -> Value {
     ))
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
-// ---- The reply as the model reads it (`result-canonical.mjs`) ----
+/// A clipboard read's reply is the clipboard text itself, never a result to reshape or judge.
+fn is_clipboard_read(action: &str, input: &Value) -> bool {
+    action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read")
+}
 
 /// `canonicalComputerResultText`: the reply text with the call's own action and mode, the act steps in the tool's names, the host's
 /// diagnostics left out, elements and OCR text one line each and a recovery for a failure that names a code.
@@ -295,8 +292,7 @@ fn canonical_text_in_space(
     image_dims: Option<(i64, i64)>,
     frames: Option<&Mutex<HostFrameCache>>,
 ) -> String {
-    let operation = input.get("operation");
-    if action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read") {
+    if is_clipboard_read(action, input) {
         return reply.to_owned();
     }
     let Ok(Value::Object(mut value)) = serde_json::from_str::<Value>(reply) else {
@@ -313,7 +309,7 @@ fn canonical_text_in_space(
             let mode = input.get("mode").filter(|mode| truthy(mode)).cloned().unwrap_or(json!("state"));
             value.insert("mode".into(), mode);
         }
-        "window" | "clipboard" => set(&mut value, "operation", operation.cloned()),
+        "window" | "clipboard" => set(&mut value, "operation", input.get("operation").cloned()),
         _ => {}
     }
     if action == "act" {
@@ -568,7 +564,7 @@ fn result_recovery(result: &Map<String, Value>, action: &str, input: &Value) -> 
 
 /// `canonicalComputerResultIsError`.
 fn canonical_is_error(reply: &str, action: &str, input: &Value) -> bool {
-    if action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read") {
+    if is_clipboard_read(action, input) {
         return false;
     }
     let value = payload(reply);
@@ -618,15 +614,6 @@ fn tool_result(
     Ok(parts)
 }
 
-fn exact_int(value: Option<&Value>) -> Option<i64> {
-    let value = value?;
-    value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64))
-}
-
-fn has_non_null(map: &Map<String, Value>, key: &str) -> bool {
-    map.get(key).is_some_and(|v| !v.is_null())
-}
-
 fn remember_host_frame(frames: Option<&Mutex<HostFrameCache>>, id: &str, width: i64, height: i64, space: CoordinateSpace, window_id: Option<&str>) {
     if let Some(slot) = frames
         && !id.is_empty()
@@ -647,6 +634,43 @@ fn forget_host_frame(frames: Option<&Mutex<HostFrameCache>>, id: &str, space: Co
     if let Some(slot) = frames {
         slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget(id, space);
     }
+}
+
+/// Rewrites a zoom's `region`, given in normalized 0..999 with exclusive far edges up to 1000, as `frame`'s pixels for the host;
+/// the answer is the region as the model gave it, which the reply's text is written back in.
+fn zoom_region_in_pixels(command: &mut Map<String, Value>, frame: &HostFrame) -> Result<[i64; 4], OutgoingError> {
+    const MIN_REGION_EDGE: i64 = 8;
+    let invalid = || {
+        OutgoingError::Computer(ComputerError::InvalidInput {
+            reason: "zoom requires region [x0,y0,x1,y1] in normalized 0..999 coordinates (exclusive far edges x1,y1 up to 1000)".into(),
+        })
+    };
+    let items = command.get("region").and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(invalid)?;
+    let mut region = [0i64; 4];
+    for (slot, item) in region.iter_mut().zip(items) {
+        *slot = int(Some(item)).ok_or_else(invalid)?;
+    }
+    let [x0, y0, x1, y1] = region;
+    let bad_region = || {
+        OutgoingError::Computer(ComputerError::InvalidInput {
+            reason: format!(
+                "zoom region [x0,y0,x1,y1] must use normalized 0..999 near edges with exclusive far edges up to 1000 (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
+            ),
+        })
+    };
+    if x0 < 0 || y0 < 0 || x0 >= 1000 || y0 >= 1000 || x1 > 1000 || y1 > 1000 || x0 >= x1 || y0 >= y1 {
+        return Err(bad_region());
+    }
+    let scaled = |v: i64, size: i64| {
+        let value = (2 * i128::from(v) * i128::from(size) + 1000).div_euclid(2000);
+        i64::try_from(value).unwrap_or(i64::MAX)
+    };
+    let (fx0, fy0, fx1, fy1) = (scaled(x0, frame.width), scaled(y0, frame.height), scaled(x1, frame.width), scaled(y1, frame.height));
+    if fx1 - fx0 < MIN_REGION_EDGE || fy1 - fy0 < MIN_REGION_EDGE {
+        return Err(bad_region());
+    }
+    command.insert("region".into(), json!([fx0, fy0, fx1, fy1]));
+    Ok(region)
 }
 
 fn project_host_element_bounds(row: &mut Value, frame_w: i64, frame_h: i64) {
@@ -714,8 +738,8 @@ fn process_frame_object(
     if frame_id.is_empty() && frame.get("coordinate_space").and_then(Value::as_str) != Some("frame") {
         return;
     }
-    let width = exact_int(frame.get("width")).filter(|w| *w > 0).or_else(|| reply_frame.map(|f| f.width).filter(|w| *w > 0));
-    let height = exact_int(frame.get("height")).filter(|h| *h > 0).or_else(|| reply_frame.map(|f| f.height).filter(|h| *h > 0));
+    let width = int(frame.get("width")).filter(|w| *w > 0).or_else(|| reply_frame.map(|f| f.width).filter(|w| *w > 0));
+    let height = int(frame.get("height")).filter(|h| *h > 0).or_else(|| reply_frame.map(|f| f.height).filter(|h| *h > 0));
     let (Some(width), Some(height)) = (width, height) else {
         if !frame_id.is_empty() {
             forget_host_frame(frames, frame_id, space);
@@ -1774,67 +1798,19 @@ impl DesktopHostBackend {
         space: CoordinateSpace,
         request_window: Option<&str>,
     ) -> Result<Option<[i64; 4]>, OutgoingError> {
-        const MIN_REGION_EDGE: i64 = 8;
         let refused_point = || {
             OutgoingError::Computer(ComputerError::Failed {
                 code: "computer_failed".into(),
                 message: "normalized 0..999 coordinates must be inside 0..999,0..999".into(),
             })
         };
-        let check_point = |value: Option<&Value>| exact_int(value).filter(|v| (0..1000).contains(v)).ok_or_else(refused_point);
+        let check_point = |value: Option<&Value>| int(value).filter(|v| (0..1000).contains(v)).ok_or_else(refused_point);
         match text(command, "action") {
             "zoom" => {
                 let frame_id = command.get("frame_id").and_then(Value::as_str);
-                let Some(frame) = self.known_frame(frame_id) else {
-                    if space == CoordinateSpace::FramePixels && !self.has_seen_non_pixel_space() {
-                        return Ok(None);
-                    }
-                    let message = match frame_id.filter(|id| !id.is_empty()) {
-                        Some(id) => format!("stale_frame: unknown frame_id {id} in this session"),
-                        None => "stale_frame: frame_id is required for zoom; capture with pixels first".into(),
-                    };
-                    return Err(OutgoingError::StaleFrame { message, window_id: request_window.map(str::to_owned) });
-                };
-                if frame.space != space {
-                    return Err(OutgoingError::StaleFrame {
-                        message: space_mismatch_message(&frame.id, frame.space, space),
-                        window_id: request_window.map(str::to_owned).or(frame.window_id),
-                    });
-                }
-                if space != CoordinateSpace::Normalized1000 {
-                    return Ok(None);
-                }
-                let invalid = || {
-                    OutgoingError::Computer(ComputerError::InvalidInput {
-                        reason: "zoom requires region [x0,y0,x1,y1] in normalized 0..999 coordinates (exclusive far edges x1,y1 up to 1000)".into(),
-                    })
-                };
-                let items = command.get("region").and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(invalid)?;
-                let mut region = [0i64; 4];
-                for (slot, item) in region.iter_mut().zip(items) {
-                    *slot = exact_int(Some(item)).ok_or_else(invalid)?;
-                }
-                let [x0, y0, x1, y1] = region;
-                let bad_region = || {
-                    OutgoingError::Computer(ComputerError::InvalidInput {
-                        reason: format!(
-                            "zoom region [x0,y0,x1,y1] must use normalized 0..999 near edges with exclusive far edges up to 1000 (at least 8x8 frame pixels); received [{x0},{y0},{x1},{y1}]"
-                        ),
-                    })
-                };
-                if x0 < 0 || y0 < 0 || x0 >= 1000 || y0 >= 1000 || x1 > 1000 || y1 > 1000 || x0 >= x1 || y0 >= y1 {
-                    return Err(bad_region());
-                }
-                let scaled = |v: i64, size: i64| {
-                    let value = (2 * i128::from(v) * i128::from(size) + 1000).div_euclid(2000);
-                    i64::try_from(value).unwrap_or(i64::MAX)
-                };
-                let (fx0, fy0, fx1, fy1) = (scaled(x0, frame.width), scaled(y0, frame.height), scaled(x1, frame.width), scaled(y1, frame.height));
-                if fx1 - fx0 < MIN_REGION_EDGE || fy1 - fy0 < MIN_REGION_EDGE {
-                    return Err(bad_region());
-                }
-                command.insert("region".into(), json!([fx0, fy0, fx1, fy1]));
-                Ok(Some(region))
+                let required = "stale_frame: frame_id is required for zoom; capture with pixels first";
+                let Some(frame) = self.mapping_frame(frame_id, space, request_window, required)? else { return Ok(None) };
+                zoom_region_in_pixels(command, &frame).map(Some)
             }
             "sequence" => {
                 let fallback_frame = command.get("frame_id").and_then(Value::as_str).map(str::to_owned);
@@ -1842,34 +1818,14 @@ impl DesktopHostBackend {
                 for step in steps.iter_mut().filter_map(Value::as_object_mut) {
                     let action = step.get("action").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let has_waypoints = action == "drag" && step.get("waypoints").and_then(Value::as_array).is_some();
-                    let has_source = !has_non_null(step, "ref") && !has_non_null(step, "element") && (has_non_null(step, "x") || has_non_null(step, "y"));
-                    let has_dest = action == "drag"
-                        && !has_non_null(step, "to")
-                        && !has_non_null(step, "to_element")
-                        && (has_non_null(step, "to_x") || has_non_null(step, "to_y"));
+                    let has_source = !has(step, "ref") && !has(step, "element") && (has(step, "x") || has(step, "y"));
+                    let has_dest = action == "drag" && !has(step, "to") && !has(step, "to_element") && (has(step, "to_x") || has(step, "to_y"));
                     if !has_waypoints && !has_source && !has_dest {
                         continue;
                     }
                     let frame_id = step.get("frame_id").and_then(Value::as_str).or(fallback_frame.as_deref());
-                    let Some(frame) = self.known_frame(frame_id) else {
-                        if space == CoordinateSpace::FramePixels && !self.has_seen_non_pixel_space() {
-                            continue;
-                        }
-                        let message = match frame_id.filter(|id| !id.is_empty()) {
-                            Some(id) => format!("stale_frame: unknown frame_id {id} in this session"),
-                            None => "stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first".into(),
-                        };
-                        return Err(OutgoingError::StaleFrame { message, window_id: request_window.map(str::to_owned) });
-                    };
-                    if frame.space != space {
-                        return Err(OutgoingError::StaleFrame {
-                            message: space_mismatch_message(&frame.id, frame.space, space),
-                            window_id: request_window.map(str::to_owned).or(frame.window_id),
-                        });
-                    }
-                    if space != CoordinateSpace::Normalized1000 {
-                        continue;
-                    }
+                    let required = "stale_frame: frame_id is required for pixel coordinates; capture with pixels (state, som, or vision) first";
+                    let Some(frame) = self.mapping_frame(frame_id, space, request_window, required)? else { continue };
                     if has_waypoints && let Some(Value::Array(points)) = step.get_mut("waypoints") {
                         for point in points.iter_mut().filter_map(Value::as_object_mut) {
                             let x = check_point(point.get("x"))?;
@@ -1898,6 +1854,35 @@ impl DesktopHostBackend {
         }
     }
 
+    /// The cached frame `frame_id` names, for `Normalized1000` coordinates to be mapped into; `None` when nothing is mapped (a
+    /// frame-pixel space, or a frame-pixel model that never changed space naming a frame not cached here). An unknown frame, or one
+    /// issued in another space, is a stale frame; `required` is the refusal when no frame is named.
+    fn mapping_frame(
+        &self,
+        frame_id: Option<&str>,
+        space: CoordinateSpace,
+        request_window: Option<&str>,
+        required: &str,
+    ) -> Result<Option<HostFrame>, OutgoingError> {
+        let Some(frame) = self.known_frame(frame_id) else {
+            if space == CoordinateSpace::FramePixels && !self.has_seen_non_pixel_space() {
+                return Ok(None);
+            }
+            let message = match frame_id.filter(|id| !id.is_empty()) {
+                Some(id) => format!("stale_frame: unknown frame_id {id} in this session"),
+                None => required.to_owned(),
+            };
+            return Err(OutgoingError::StaleFrame { message, window_id: request_window.map(str::to_owned) });
+        };
+        if frame.space != space {
+            return Err(OutgoingError::StaleFrame {
+                message: space_mismatch_message(&frame.id, frame.space, space),
+                window_id: request_window.map(str::to_owned).or(frame.window_id),
+            });
+        }
+        Ok((space == CoordinateSpace::Normalized1000).then_some(frame))
+    }
+
     async fn refused_stale(
         &self,
         message: String,
@@ -1905,13 +1890,19 @@ impl DesktopHostBackend {
         space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Vec<ToolPart>, ComputerError> {
-        if let Some(window) = window_id.filter(|w| !w.is_empty()) {
-            let capture = ComputerRequest { action: mixdog_core_api::domain::computer::ComputerAction::Capture, input: json!({ "window_id": window.clone() }) };
-            if let Ok(parts) = self.run_in_space(capture, space, cancel.clone()).await {
-                return Ok(refusal_with_capture(&message, &window, parts));
-            }
+        if let Some(window) = window_id.filter(|w| !w.is_empty())
+            && let Some(parts) = self.recaptured(&message, &window, space, cancel).await
+        {
+            return Ok(parts);
         }
         Err(stale_frame_error(message))
+    }
+
+    /// The refusal with a fresh capture of `window` (`refusalWithRecapture`), or `None` when that capture fails.
+    async fn recaptured(&self, message: &str, window: &str, space: CoordinateSpace, cancel: &CancellationToken) -> Option<Vec<ToolPart>> {
+        let capture = ComputerRequest { action: mixdog_core_api::domain::computer::ComputerAction::Capture, input: json!({ "window_id": window }) };
+        let parts = self.run_in_space(capture, space, cancel.clone()).await.ok()?;
+        Some(refusal_with_capture(message, window, parts))
     }
 
     /// Hands commands to the desktop's host only under `authority`.
@@ -2027,8 +2018,8 @@ impl DesktopHostBackend {
         };
         let frame = body.get("frame").and_then(Value::as_object).and_then(|meta| {
             let id = meta.get("id").or_else(|| meta.get("frameId")).or_else(|| meta.get("frame_id")).and_then(Value::as_str).filter(|id| !id.is_empty())?;
-            let width = exact_int(meta.get("width").or_else(|| meta.get("captureWidth")).or_else(|| meta.get("capture_width"))).filter(|w| *w > 0)?;
-            let height = exact_int(meta.get("height").or_else(|| meta.get("captureHeight")).or_else(|| meta.get("capture_height"))).filter(|h| *h > 0)?;
+            let width = int(meta.get("width").or_else(|| meta.get("captureWidth")).or_else(|| meta.get("capture_width"))).filter(|w| *w > 0)?;
+            let height = int(meta.get("height").or_else(|| meta.get("captureHeight")).or_else(|| meta.get("capture_height"))).filter(|h| *h > 0)?;
             let window_id = meta.get("windowId").or_else(|| meta.get("window_id")).and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_owned);
             Some(HostFrameMeta { id: id.to_owned(), width, height, window_id })
         });
@@ -2071,11 +2062,10 @@ impl DesktopHostBackend {
         space: CoordinateSpace,
         cancel: &CancellationToken,
     ) -> Result<Vec<ToolPart>, ComputerError> {
-        if let Some(window) = recapture_window(request.action.wire_name(), &request.input, &message) {
-            let capture = ComputerRequest { action: mixdog_core_api::domain::computer::ComputerAction::Capture, input: json!({ "window_id": window.clone() }) };
-            if let Ok(parts) = self.run_in_space(capture, space, cancel.clone()).await {
-                return Ok(refusal_with_capture(&message, &window, parts));
-            }
+        if let Some(window) = recapture_window(request.action.wire_name(), &request.input, &message)
+            && let Some(parts) = self.recaptured(&message, &window, space, cancel).await
+        {
+            return Ok(parts);
         }
         Err(host_error(&message))
     }

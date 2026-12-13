@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use mixdog_js::value_to_string;
 use mixdog_office_author::brief::{html_brief_script, parse_authoring_brief};
 use mixdog_office_author::html_browser::call_picture;
 use mixdog_office_base::formats::document_format;
@@ -10,7 +9,8 @@ use serde_json::{Map, Value, json};
 
 use super::pptx_session::{AuthorError, land_staged_deck, release_existing_session, release_staging_target, staging_target, throw_if_authoring_cancelled};
 use super::{
-    AuthorCall, AuthorHost, flag_is, mark_authored_from_html, opens_with_markup, pick, render_args, replaced_edits_of, requested_path, script_of, script_source,
+    AuthorCall, AuthorHost, audit_failed, audit_next_action, failed_audit_after_render, flag_is, html_failed_result, mark_authored_from_html,
+    opens_with_markup, pick, render_args, render_images, replaced_edits_of, requested_path, script_of, script_source, session_result, target_exists, with_mode,
 };
 use crate::session::mode::validate_author_mode;
 use crate::session::registry::lock;
@@ -122,23 +122,6 @@ async fn write_comparisons<H: AuthorHost>(
     Ok(pairs)
 }
 
-async fn run_kind<H: AuthorHost>(
-    host: &H,
-    format: &str,
-    html: &str,
-    staging: &Path,
-    target: &Path,
-    pictures: &Path,
-    call: &AuthorCall<'_>,
-) -> Result<Value, AuthorError> {
-    let run = if format == "docx" {
-        host.run_docx_html(html, staging, target, pictures, call.signal).await
-    } else {
-        host.run_xlsx_html(html, staging, target, pictures, call.signal).await
-    };
-    Ok(run?)
-}
-
 fn written_result(
     session: &crate::session::SessionHandle,
     target: &str,
@@ -147,14 +130,7 @@ fn written_result(
     replaced_edits: Option<Value>,
     audit: Option<&Value>,
 ) -> Map<String, Value> {
-    let mut result = Map::new();
-    {
-        let held_session = lock(session);
-        result.insert("ok".into(), json!(true));
-        result.insert("session".into(), json!(held_session.id));
-        result.insert("mode".into(), json!(held_session.mode.as_str()));
-        result.insert("backend".into(), json!(held_session.backend.as_str()));
-    }
+    let mut result = session_result(&lock(session));
     result.insert("output".into(), json!(target));
     if let Some(bytes) = run.get("bytes") {
         result.insert("bytes".into(), bytes.clone());
@@ -196,7 +172,7 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
     let held = host.session_for_document(&target);
     let replaced_edits = replaced_edits_of(held.as_ref());
     if host.exists(Path::new(&target)).await && held.is_none() && !from_source && !flag_is(args, "overwrite", true) {
-        return Err(AuthorError::Failed(format!("author target already exists: {target}; pass overwrite:true to replace it")));
+        return Err(target_exists(&target));
     }
     let staging = staging_target(host, Path::new(&target)).await?;
     let landed = stage_and_land(host, args, call, &html, format, &mode, &target, &staging, &source_path, pictures).await;
@@ -212,11 +188,9 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
     }
     let audit = if flag_is(args, "audit", false) { None } else { host.inline_audit(&session, &[]).await };
     let mut result = written_result(&session, &target, &source_path, &run, replaced_edits, audit.as_ref());
-    let audit_failed = audit.as_ref().and_then(|audit| audit.get("status")).and_then(Value::as_str) == Some("fail");
-    let audit_next = audit.as_ref().and_then(|audit| audit.get("nextAction")).map(value_to_string).unwrap_or_default();
     if flag_is(args, "render", false) {
-        let next = if audit_failed {
-            audit_next
+        let next = if audit_failed(audit.as_ref()) {
+            audit_next_action(audit.as_ref())
         } else {
             "Written and measured, not visually reviewed: call action:render on this session for the page images and reviewToken, then inspect every page before finalizing.".to_owned()
         };
@@ -229,8 +203,8 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
     let (render, images) = rendered?;
     result.insert("render".into(), Value::Object(render));
     result.insert("_images".into(), images);
-    let next = if audit_failed {
-        format!("{audit_next} The rendered pages are attached; the visual read starts once the audit passes.")
+    let next = if audit_failed(audit.as_ref()) {
+        failed_audit_after_render(audit.as_ref())
     } else {
         format!(
             "Inspect every rendered page beside its compare pair ({} on the left, the Office render on the right): {}. Fix the HTML (edit {source_path} and call author with no script) for a material difference, or finalize with design: {{ reviewed: true, reviewToken, critique }}.",
@@ -253,10 +227,7 @@ async fn render_and_compare<H: AuthorHost>(
 ) -> Result<(Map<String, Value>, Value), AuthorError> {
     let rendered = host.render(session, &render_args(args), Path::new(cwd)).await?;
     let mut render = pick(&rendered, &["output", "pageCount", "visualCoverage", "images", "reviewToken"]);
-    let images = match rendered.get("_images") {
-        Some(Value::Array(images)) => Value::Array(images.clone()),
-        _ => json!([]),
-    };
+    let images = render_images(&rendered);
     if let Some(html_pages) = run.get("htmlPages").and_then(Value::as_array).filter(|pages| !pages.is_empty()) {
         let office: Vec<Value> = rendered.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
         let pairs = write_comparisons(host, target, pictures, html_pages, &office).await?;
@@ -289,32 +260,19 @@ async fn stage_and_land<H: AuthorHost>(
 ) -> Result<Landed, AuthorError> {
     let signal = call.signal;
     throw_if_authoring_cancelled(signal, None)?;
-    let run = run_kind(host, format, html, staging, Path::new(target), pictures, call).await?;
+    let run = if format == "docx" {
+        host.run_docx_html(html, staging, Path::new(target), pictures, signal).await
+    } else {
+        host.run_xlsx_html(html, staging, Path::new(target), pictures, signal).await
+    }?;
     throw_if_authoring_cancelled(signal, None)?;
     if run.get("ok").is_none_or(|ok| !truthy(ok)) {
-        let mut answer = Map::new();
-        answer.insert("ok".into(), json!(false));
-        answer.insert("reason".into(), json!("html_failed"));
-        answer.insert("output".into(), json!(target));
-        if host.exists(Path::new(source_path)).await {
-            answer.insert("htmlSource".into(), json!(source_path));
-        }
-        if let Some(error) = run.get("error") {
-            answer.insert("error".into(), error.clone());
-        }
-        if let Some(elapsed) = run.get("elapsedMs") {
-            answer.insert("elapsedMs".into(), elapsed.clone());
-        }
-        answer.insert("nextAction".into(), json!("Fix the HTML the error names and call author again."));
-        return Ok(Landed::Refused(Value::Object(answer)));
+        let html_source = host.exists(Path::new(source_path)).await.then_some(source_path);
+        return Ok(Landed::Refused(html_failed_result(target, html_source, run.get("error"), run.get("elapsedMs"))));
     }
     release_existing_session(host, target, signal).await?;
     land_staged_deck(host, staging, Path::new(target), signal).await?;
-    let mut session_args = args.clone();
-    if let Value::Object(fields) = &mut session_args {
-        fields.insert("mode".into(), Value::String(mode.to_owned()));
-    }
-    let session = host.create_authored_session(&session_args, target, signal).await?;
+    let session = host.create_authored_session(&with_mode(args, mode), target, signal).await?;
     Ok(Landed::Opened { run, session })
 }
 

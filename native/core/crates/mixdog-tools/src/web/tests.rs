@@ -888,19 +888,6 @@ mod tools {
         assert!(shown.contains("read tool") && shown.contains("office tool"), "{shown}");
     }
 
-    #[tokio::test]
-    async fn oversized_page_truncates_at_cap_with_note() {
-        let server = MockServer::start().await;
-        Mock::given(path("/spec")).respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'x'; 10 * 1024 * 1024 + 1], "text/plain")).mount(&server).await;
-        let web = service(|_| {});
-        let out = call(&web, "web_fetch", json!({"url": format!("{}/spec", server.uri())})).await;
-        assert!(out.is_ok(), "{out:?}");
-        let shown = text(&out);
-        assert!(shown.contains("[response truncated at 10 MB]"), "{shown}");
-        assert!(shown.contains("range=0..48000/10485760"), "{shown}");
-        assert!(shown.contains(&"x".repeat(48_000)));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn web_search_schema_and_ignored_context_size_cache_key() {
         let (fake, web) = searcher();

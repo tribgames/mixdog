@@ -36,8 +36,7 @@ struct Registered(Arc<HashMap<String, Value>>);
 
 impl jsonschema::Retrieve for Registered {
     fn retrieve(&self, uri: &jsonschema::Uri<String>) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-        let address = uri.as_str();
-        let address = address.split_once('#').map_or(address, |(base, _)| base);
+        let address = base_of(uri.as_str());
         let resource = self.0.get(address).ok_or_else(|| format!("can't resolve reference {address}"))?;
         Ok(for_engine(resource)?)
     }
@@ -520,10 +519,7 @@ fn order_key(schema: &Value, error: &ValidationError<'_>) -> Vec<usize> {
         node = match (keyword.as_ref(), child) {
             ("properties" | "patternProperties" | "dependencies" | "definitions" | "$defs", Some(Value::Object(map))) => {
                 let Some(name) = segments.next() else { break };
-                let name = match name {
-                    LocationSegment::Property(name) => name.into_owned(),
-                    LocationSegment::Index(index) => index.to_string(),
-                };
+                let name = segment_text(name);
                 key.push(map.keys().position(|k| *k == name).unwrap_or(usize::MAX));
                 map.get(&name)
             }

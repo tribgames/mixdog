@@ -10,6 +10,7 @@ use mixdog_store::schema::migration::QuarantineCode;
 use mixdog_store::schema::migration::StateTable;
 use mixdog_store::schema::sql::STATE_DDL;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
 use rusqlite::params;
 use serde::Deserialize;
@@ -20,7 +21,6 @@ use super::Staged;
 use super::error::ApplyError;
 use super::error::Step;
 use super::fsx;
-use super::jsvalue;
 use super::source;
 use super::source::Parsed;
 use crate::durable;
@@ -61,9 +61,9 @@ fn schema_violation(detail: &str) -> ApplyError {
 
 /// `readProjectPreferences`: aliases and hidden paths clamped as the desktop clamps them.
 pub fn project_rows(value: &Value) -> Result<Vec<ProjectRow>, ApplyError> {
-    let root = jsvalue::object(value).ok_or_else(|| schema_violation("project preferences are not an object"))?;
+    let root = value.as_object().ok_or_else(|| schema_violation("project preferences are not an object"))?;
     let mut rows = std::collections::BTreeMap::<String, ProjectRow>::new();
-    let aliases = root.get("aliases").and_then(jsvalue::object).into_iter().flatten();
+    let aliases = root.get("aliases").and_then(Value::as_object).into_iter().flatten();
     let aliases = aliases
         .filter_map(|(path, alias)| {
             let alias = alias.as_str()?;
@@ -96,8 +96,8 @@ pub fn project_rows(value: &Value) -> Result<Vec<ProjectRow>, ApplyError> {
 /// A round that was in flight is no longer running. Leave its timestamp for
 /// startup to post the interruption without ever resuming the exchange.
 pub fn room_rows(value: &Value) -> Result<Vec<RoomRow>, ApplyError> {
-    let root = jsvalue::object(value).ok_or_else(|| schema_violation("room records are not an object"))?;
-    let Some(rooms) = root.get("rooms").and_then(jsvalue::object) else {
+    let root = value.as_object().ok_or_else(|| schema_violation("room records are not an object"))?;
+    let Some(rooms) = root.get("rooms").and_then(Value::as_object) else {
         return Ok(Vec::new());
     };
     let mut rows = Vec::with_capacity(rooms.len());
@@ -171,14 +171,7 @@ pub(super) fn publish(cx: &ItemContext<'_>, item: &ManifestItem) -> Step<()> {
     let mut connection = open_state(data)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(blocked)?;
     let key = meta_key(item);
-    let published: Option<String> = transaction
-        .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| row.get(0))
-        .map(Some)
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
-        .map_err(blocked)?;
+    let published: Option<String> = transaction.query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| row.get(0)).optional().map_err(blocked)?;
     if published.as_deref() == Some(manifest_sha256) {
         return Ok(());
     }
@@ -224,11 +217,7 @@ fn kept_key(item: &ManifestItem) -> String {
 
 /// The keys of the source rows that were already in the table when they were published.
 fn kept_keys(connection: &Connection, item: &ManifestItem) -> Result<std::collections::BTreeSet<String>, rusqlite::Error> {
-    let text: Option<String> =
-        connection.query_row("SELECT value FROM meta WHERE key = ?1", [kept_key(item)], |row| row.get(0)).map(Some).or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })?;
+    let text: Option<String> = connection.query_row("SELECT value FROM meta WHERE key = ?1", [kept_key(item)], |row| row.get(0)).optional()?;
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
@@ -267,11 +256,7 @@ pub(super) fn get_meta(cx: &ItemContext<'_>, key: &str) -> Step<Option<String>> 
     let path = state_path(&cx.roots.data);
     open_state(&cx.roots.data)?
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))
-        .map(Some)
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
+        .optional()
         .map_err(|error| ApplyError::blocked("sqlite", &path, error))
 }
 
@@ -297,14 +282,7 @@ pub(super) fn withdraw(cx: &ItemContext<'_>, item: &ManifestItem) -> Step<()> {
     let mut connection = open_state(&cx.roots.data)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(blocked)?;
     // Only rows this item inserted go: the table may hold the core's own rows under the same keys.
-    let published = transaction
-        .query_row("SELECT 1 FROM meta WHERE key = ?1", [meta_key(item)], |_| Ok(()))
-        .map(|()| true)
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(false),
-            other => Err(other),
-        })
-        .map_err(blocked)?;
+    let published = transaction.query_row("SELECT 1 FROM meta WHERE key = ?1", [meta_key(item)], |_| Ok(())).optional().map_err(blocked)?.is_some();
     let kept = kept_keys(&transaction, item).map_err(blocked)?;
     match rows.filter(|_| published).map(|rows| rows.without(&kept)) {
         Some(Rows::Projects(rows)) => {

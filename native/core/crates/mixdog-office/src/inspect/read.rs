@@ -38,10 +38,7 @@ pub async fn get_office_element<P: WriteProof, H: ComHost>(cx: &InspectContext<'
     if target.is_empty() {
         return Err("get requires target".to_owned());
     }
-    let mut request = match args {
-        Value::Object(map) => map.clone(),
-        _ => Map::new(),
-    };
+    let mut request = args.as_object().cloned().unwrap_or_default();
     spread(&mut request, &snapshot_selection_for_target(&facts.format, &target));
     request.insert("target".to_owned(), json!(target));
     // One leaf is read as one item.
@@ -147,6 +144,35 @@ fn layout_cursor(session_id: &str, offset: usize, item_offset: usize) -> Value {
     })))
 }
 
+/// The entries from `skip` on that fit in `budget` beside the `used` characters already spent (each counted as its JSON and a
+/// separator), at least one of them; and the index of the first one left out.
+fn take_within_budget(entries: &[Value], skip: usize, budget: usize, used: &mut usize) -> (Vec<Value>, Option<usize>) {
+    let mut kept = Vec::new();
+    for (idx, entry) in entries.iter().enumerate().skip(skip) {
+        let len = json_stringify(entry).chars().count() + 1;
+        if !kept.is_empty() && *used + len > budget {
+            return (kept, Some(idx));
+        }
+        *used += len;
+        kept.push(entry.clone());
+    }
+    (kept, None)
+}
+
+/// The leading entries that fit in `budget` beside the `used` characters already spent; none at all when the first does not.
+fn take_fitting(entries: Vec<Value>, budget: usize, used: &mut usize) -> Vec<Value> {
+    let mut kept = Vec::new();
+    for entry in entries {
+        let len = json_stringify(&entry).chars().count() + 1;
+        if *used + len > budget {
+            break;
+        }
+        *used += len;
+        kept.push(entry);
+    }
+    kept
+}
+
 fn trim_layout_page(page: &Value, item_offset: usize, budget: usize) -> (Value, Option<usize>) {
     let Value::Object(fields) = page else { return (page.clone(), None) };
     let mut base = fields.clone();
@@ -165,31 +191,12 @@ fn trim_layout_page(page: &Value, item_offset: usize, budget: usize) -> (Value, 
         base.insert("boxes".to_owned(), Value::Array(Vec::new()));
     }
     let mut used = json_stringify(&Value::Object(base.clone())).chars().count();
-    let mut kept_items = Vec::new();
-    let mut next_item: Option<usize> = None;
-    for (idx, item) in items.iter().enumerate().skip(item_offset) {
-        let len = json_stringify(item).chars().count() + 1;
-        if !kept_items.is_empty() && used + len > budget {
-            next_item = Some(idx);
-            break;
-        }
-        used += len;
-        kept_items.push(item.clone());
-    }
+    let (kept_items, next_item) = take_within_budget(&items, item_offset, budget, &mut used);
     base.insert("items".to_owned(), Value::Array(kept_items));
     if next_item.is_none() {
         for (key, entries) in [("links", links), ("lines", lines), ("boxes", boxes)] {
             if let Some(entries) = entries {
-                let mut kept = Vec::new();
-                for entry in entries {
-                    let len = json_stringify(&entry).chars().count() + 1;
-                    if used + len > budget {
-                        break;
-                    }
-                    used += len;
-                    kept.push(entry);
-                }
-                base.insert(key.to_owned(), Value::Array(kept));
+                base.insert(key.to_owned(), Value::Array(take_fitting(entries, budget, &mut used)));
             }
         }
     }
@@ -227,99 +234,98 @@ fn query_pdf_layout<P: WriteProof, H>(cx: &InspectContext<'_, P, H>, facts: &Fac
     answer.insert("session".to_owned(), json!(facts.id));
     answer.insert("queryKind".to_owned(), json!("pdf-layout"));
     let pages = layout_json.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let budget = max_chars.saturating_sub(320);
     if searching {
         // A search answers with the boxes alone: the caller wants where a phrase sits, not every run on the page.
         let found = find_pdf_text(&layout, &needle, &SearchOptions { limit: count_arg(args, "limit", 200.0), whole_word: false, regex: false })
             .map_err(|error| error.message)?;
         answer.insert("pageCount".to_owned(), layout_json["pageCount"].clone());
-        let found_json = found.to_json();
-        let all_matches = found_json.get("matches").and_then(Value::as_array).cloned().unwrap_or_default();
-        let total = all_matches.len();
-        let budget = max_chars.saturating_sub(320);
-        let mut used = 0usize;
-        let mut kept_matches = Vec::new();
-        let mut next_offset: Option<usize> = None;
-        for (idx, entry) in all_matches.iter().enumerate().skip(start_offset) {
-            let entry_len = json_stringify(entry).chars().count() + 1;
-            if !kept_matches.is_empty() && used + entry_len > budget {
-                next_offset = Some(idx);
-                break;
-            }
-            used += entry_len;
-            kept_matches.push(entry.clone());
-        }
-        let matched_pages: HashSet<u64> = kept_matches.iter().filter_map(|m| m.get("page").and_then(Value::as_u64)).collect();
-        let sizes: Vec<Value> = pages
-            .iter()
-            .filter(|page| page.get("page").and_then(Value::as_u64).is_some_and(|number| matched_pages.contains(&number)))
-            .map(|page| json!({ "page": page["page"], "width": page["width"], "height": page["height"] }))
-            .collect();
-        spread(&mut answer, &found_json);
-        let truncated = next_offset.is_some() || found_json.get("truncated") == Some(&Value::Bool(true));
-        answer.insert("matchCount".to_owned(), json!(kept_matches.len()));
-        answer.insert("matches".to_owned(), Value::Array(kept_matches));
-        answer.insert("truncated".to_owned(), json!(truncated));
-        answer.insert("pages".to_owned(), Value::Array(sizes));
-        if let Some(next) = next_offset {
-            answer.insert(
-                "pagination".to_owned(),
-                json!({
-                    "unit": "match",
-                    "offset": start_offset,
-                    "returned": next - start_offset,
-                    "total": total,
-                    "hasMore": true,
-                    "nextCursor": layout_cursor(&facts.id, next, 0),
-                }),
-            );
-        }
+        add_layout_matches(&mut answer, &facts.id, &found.to_json(), &pages, budget, start_offset);
     } else {
         spread(&mut answer, &layout_json);
-        let caller_pages: Vec<Value> = pages.into_iter().map(layout_page_for_caller).collect();
-        let total = caller_pages.len();
-        let budget = max_chars.saturating_sub(320);
-        let mut used = 0usize;
-        let mut kept_pages = Vec::new();
-        let mut next_cursor: Option<(usize, usize)> = None;
-        for (idx, page) in caller_pages.iter().enumerate().skip(start_offset) {
-            let item_skip = if idx == start_offset { start_item_offset } else { 0 };
-            let page_len = if item_skip == 0 { json_stringify(page).chars().count() + 1 } else { usize::MAX };
-            if item_skip == 0 && used + page_len <= budget {
-                used += page_len;
-                kept_pages.push(page.clone());
-                continue;
-            }
-            if !kept_pages.is_empty() {
-                next_cursor = Some((idx, 0));
-                break;
-            }
-            let (trimmed, remaining_item) = trim_layout_page(page, item_skip, budget.max(256));
-            kept_pages.push(trimmed);
-            if let Some(next_item) = remaining_item {
-                next_cursor = Some((idx, next_item));
-            } else if idx + 1 < total {
-                next_cursor = Some((idx + 1, 0));
-            }
-            break;
-        }
-        let truncated = next_cursor.is_some() || layout_json.get("truncated") == Some(&Value::Bool(true));
-        answer.insert("truncated".to_owned(), json!(truncated));
-        answer.insert("pages".to_owned(), Value::Array(kept_pages));
-        if let Some((next_page, next_item)) = next_cursor {
-            answer.insert(
-                "pagination".to_owned(),
-                json!({
-                    "unit": "page",
-                    "offset": start_offset,
-                    "returned": answer["pages"].as_array().map_or(0, Vec::len),
-                    "total": total,
-                    "hasMore": true,
-                    "nextCursor": layout_cursor(&facts.id, next_page, next_item),
-                }),
-            );
-        }
+        let truncated = layout_json.get("truncated") == Some(&Value::Bool(true));
+        add_layout_pages(&mut answer, &facts.id, pages, truncated, budget, (start_offset, start_item_offset));
     }
     Ok(Value::Object(answer))
+}
+
+/// A layout search's matches from `start_offset` on, as many as the budget holds, with the sizes of the pages they are on.
+fn add_layout_matches(answer: &mut Map<String, Value>, session_id: &str, found: &Value, pages: &[Value], budget: usize, start_offset: usize) {
+    let all_matches = found.get("matches").and_then(Value::as_array).cloned().unwrap_or_default();
+    let total = all_matches.len();
+    let (kept_matches, next_offset) = take_within_budget(&all_matches, start_offset, budget, &mut 0);
+    let matched_pages: HashSet<u64> = kept_matches.iter().filter_map(|m| m.get("page").and_then(Value::as_u64)).collect();
+    let sizes: Vec<Value> = pages
+        .iter()
+        .filter(|page| page.get("page").and_then(Value::as_u64).is_some_and(|number| matched_pages.contains(&number)))
+        .map(|page| json!({ "page": page["page"], "width": page["width"], "height": page["height"] }))
+        .collect();
+    spread(answer, found);
+    let truncated = next_offset.is_some() || found.get("truncated") == Some(&Value::Bool(true));
+    answer.insert("matchCount".to_owned(), json!(kept_matches.len()));
+    answer.insert("matches".to_owned(), Value::Array(kept_matches));
+    answer.insert("truncated".to_owned(), json!(truncated));
+    answer.insert("pages".to_owned(), Value::Array(sizes));
+    if let Some(next) = next_offset {
+        answer.insert(
+            "pagination".to_owned(),
+            json!({
+                "unit": "match",
+                "offset": start_offset,
+                "returned": next - start_offset,
+                "total": total,
+                "hasMore": true,
+                "nextCursor": layout_cursor(session_id, next, 0),
+            }),
+        );
+    }
+}
+
+/// The layout's pages from the cursor on, as many as the budget holds; a page too large for it alone is cut by its items.
+fn add_layout_pages(answer: &mut Map<String, Value>, session_id: &str, pages: Vec<Value>, truncated: bool, budget: usize, start: (usize, usize)) {
+    let (start_offset, start_item_offset) = start;
+    let caller_pages: Vec<Value> = pages.into_iter().map(layout_page_for_caller).collect();
+    let total = caller_pages.len();
+    let mut used = 0usize;
+    let mut kept_pages = Vec::new();
+    let mut next_cursor: Option<(usize, usize)> = None;
+    for (idx, page) in caller_pages.iter().enumerate().skip(start_offset) {
+        let item_skip = if idx == start_offset { start_item_offset } else { 0 };
+        let page_len = if item_skip == 0 { json_stringify(page).chars().count() + 1 } else { usize::MAX };
+        if item_skip == 0 && used + page_len <= budget {
+            used += page_len;
+            kept_pages.push(page.clone());
+            continue;
+        }
+        if !kept_pages.is_empty() {
+            next_cursor = Some((idx, 0));
+            break;
+        }
+        let (trimmed, remaining_item) = trim_layout_page(page, item_skip, budget.max(256));
+        kept_pages.push(trimmed);
+        if let Some(next_item) = remaining_item {
+            next_cursor = Some((idx, next_item));
+        } else if idx + 1 < total {
+            next_cursor = Some((idx + 1, 0));
+        }
+        break;
+    }
+    let returned = kept_pages.len();
+    answer.insert("truncated".to_owned(), json!(next_cursor.is_some() || truncated));
+    answer.insert("pages".to_owned(), Value::Array(kept_pages));
+    if let Some((next_page, next_item)) = next_cursor {
+        answer.insert(
+            "pagination".to_owned(),
+            json!({
+                "unit": "page",
+                "offset": start_offset,
+                "returned": returned,
+                "total": total,
+                "hasMore": true,
+                "nextCursor": layout_cursor(session_id, next_page, next_item),
+            }),
+        );
+    }
 }
 
 /// The folder a query writes its files to, made.
@@ -402,6 +408,33 @@ fn query_pdf_images<P: WriteProof, H>(cx: &InspectContext<'_, P, H>, facts: &Fac
     Ok(Value::Object(answer))
 }
 
+/// A text query over a PDF: the text of each page asked for (every page by default), searched page by page.
+fn query_pdf_text<P: WriteProof, H>(cx: &InspectContext<'_, P, H>, facts: &Facts, args: &Value, needle: &str) -> Result<Value, String> {
+    let requested: Option<Vec<u64>> =
+        pages_of(args).map(|pages| pages.into_iter().filter(|page| page.is_finite() && page.fract() == 0.0 && *page >= 1.0).map(|page| page as u64).collect());
+    let password = text_arg(args, "password");
+    let (page_count, extracted) =
+        extract_pdf_page_texts(cx.lane(), Path::new(&facts.target), requested.as_deref(), &password).map_err(|error| error.message)?;
+    let mut matches = Vec::new();
+    let mut searched_numbers = Vec::with_capacity(extracted.len());
+    for page in &extracted {
+        searched_numbers.push(page.page);
+        let entry = json!({ "path": format!("/page[{}]", page.page), "text": page.text });
+        query_object(&entry, needle, "$", &mut matches);
+    }
+    Ok(json!({
+        "session": facts.id,
+        "query": args.get("query").cloned().unwrap_or(Value::Null),
+        "matches": matches,
+        "pageCount": page_count,
+        "searchedPages": {
+            "count": searched_numbers.len(),
+            "total": page_count,
+            "range": format_page_ranges(&searched_numbers),
+        },
+    }))
+}
+
 /// `query`: a text query over the document, or one of the PDF queries (`pdf-layout`, `pdf-tables`, `pdf-images`). `cwd` is the
 /// folder an `output` is resolved against; every file written is reported to `note` first.
 pub async fn query_office_document<P: WriteProof, H: ComHost>(
@@ -423,34 +456,9 @@ pub async fn query_office_document<P: WriteProof, H: ComHost>(
             return Err("query requires non-empty query text".to_owned());
         }
         if facts.format == "pdf" {
-            let requested: Option<Vec<u64>> = pages_of(args)
-                .map(|pages| pages.into_iter().filter(|page| page.is_finite() && page.fract() == 0.0 && *page >= 1.0).map(|page| page as u64).collect());
-            let password = text_arg(args, "password");
-            let (page_count, extracted) =
-                extract_pdf_page_texts(cx.lane(), Path::new(&facts.target), requested.as_deref(), &password).map_err(|error| error.message)?;
-            let mut matches = Vec::new();
-            let mut searched_numbers = Vec::with_capacity(extracted.len());
-            for page in &extracted {
-                searched_numbers.push(page.page);
-                let entry = json!({ "path": format!("/page[{}]", page.page), "text": page.text });
-                query_object(&entry, &needle, "$", &mut matches);
-            }
-            return Ok(json!({
-                "session": facts.id,
-                "query": args.get("query").cloned().unwrap_or(Value::Null),
-                "matches": matches,
-                "pageCount": page_count,
-                "searchedPages": {
-                    "count": searched_numbers.len(),
-                    "total": page_count,
-                    "range": format_page_ranges(&searched_numbers),
-                },
-            }));
+            return query_pdf_text(cx, &facts, args, &needle);
         }
-        let mut request = match args {
-            Value::Object(map) => map.clone(),
-            _ => Map::new(),
-        };
+        let mut request = args.as_object().cloned().unwrap_or_default();
         request.insert("maxChars".to_owned(), json!(100_000));
         let current = snapshot(&cx.snapshot, handle, &Value::Object(request), true).await?;
         let mut matches = Vec::new();

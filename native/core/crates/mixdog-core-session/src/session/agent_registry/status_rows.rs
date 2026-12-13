@@ -39,18 +39,10 @@ use serde_json::json;
 
 use super::AgentRegistry;
 use super::Row;
+use super::rows::truthy;
 use crate::session::Clock;
 use crate::session::SessionDirectory;
 use crate::session::agent_activity::AgentStatus;
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
 
 /// `session.field || null`.
 fn or_null(session: &Row, key: &str) -> Value {
@@ -66,7 +58,8 @@ fn number(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 9.0e15 { Value::from(n as i64) } else { Value::from(n) }
 }
 
-fn text(session: &Row, key: &str) -> Option<String> {
+/// `session.field || null` of a text field: a stamp may be stored as epoch milliseconds.
+pub(super) fn text(session: &Row, key: &str) -> Option<String> {
     session.get(key).filter(|v| truthy(Some(v))).map(mixdog_js::value_to_string)
 }
 

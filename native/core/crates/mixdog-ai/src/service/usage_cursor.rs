@@ -215,14 +215,7 @@ fn decode_message(all: &[u8], start: usize, end: usize, schema: &'static [(u128,
 
 // normalizeCursorUsage
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `a || b || c`: the first truthy value.
 fn first_truthy<'a>(candidates: &[Option<&'a Value>]) -> Option<&'a Value> {

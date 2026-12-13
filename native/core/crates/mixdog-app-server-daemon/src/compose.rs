@@ -69,10 +69,8 @@ use mixdog_core_domains::domains::DomainsError;
 use mixdog_rt::LaneTokens;
 use tokio::sync::watch;
 
-/// The app feed's ring (SPEC §3.1: 1 MiB for the app feed, 4 MiB per thread feed).
-const APP_RING_BYTES: usize = 1 << 20;
-/// `maxSnapshotBytes` (SPEC §3.1).
-const MAX_SNAPSHOT_BYTES: usize = 3 << 20;
+/// The feeds' limits (SPEC §3.1): the app feed's 1 MiB ring (a thread feed's is 4 MiB) and `maxSnapshotBytes`.
+const FEED_LIMITS: FeedLimits = FeedLimits { ring_bytes: 1 << 20, max_snapshot_bytes: 3 << 20 };
 /// Why the core is stopping, as Node words it; written once ([`ComposedCore::set_stop_reason`]).
 #[derive(Default)]
 pub struct StopReasonCell(std::sync::OnceLock<String>);
@@ -875,7 +873,6 @@ pub enum ComposeError {
     Rooms(String),
     #[error("classifying bots before home history migration: {0}")]
     BotCutover(String),
-    // The failures of `compose_flip::real_core`, one per stage that can fail; each carries its own typed error.
     #[error("{0}")]
     Config(String),
     #[error("no home directory")]
@@ -1023,7 +1020,7 @@ async fn compose_inner(
     let data_dir = data_dir.as_path();
     log.boot_mark("compose-start");
     let (state, set_aside) = open_core_state(tokens, data_dir, &log).await?;
-    let feed_index = Arc::new(CoreScopedFeeds::new(FeedLimits { ring_bytes: APP_RING_BYTES, max_snapshot_bytes: MAX_SNAPSHOT_BYTES }, tokens.cpu_interactive));
+    let feed_index = Arc::new(CoreScopedFeeds::new(FEED_LIMITS, tokens.cpu_interactive));
     let scoped_feeds: Arc<dyn ScopedFeeds> = feed_index.clone();
     let js = &js_runtime;
     // The `mixdog-skill-node` launchers start the core executable as `skill-run`: it runs a shipped script itself and hands any
@@ -1070,13 +1067,7 @@ async fn compose_inner(
     let id = FeedId::from("app");
     let epoch = FeedEpoch::from(new_instance_id());
     // The app feed is of the ordered class (`SectionFeed::ordered`).
-    let app_feed = Arc::new(CoreFeed::new_ordered(
-        id.clone(),
-        epoch.clone(),
-        empty_view(&id, &epoch),
-        FeedLimits { ring_bytes: APP_RING_BYTES, max_snapshot_bytes: MAX_SNAPSHOT_BYTES },
-        tokens.cpu_interactive,
-    ));
+    let app_feed = Arc::new(CoreFeed::new_ordered(id.clone(), epoch.clone(), empty_view(&id, &epoch), FEED_LIMITS, tokens.cpu_interactive));
     let mut gates = Vec::with_capacity(OP_SCOPES.len());
     for scope in OP_SCOPES {
         let store = Arc::new(StateOpStore::new(state.clone(), scope.into()));
@@ -1364,11 +1355,6 @@ impl ComposedCore {
         std::sync::Arc::new(move || !runtime.native_platforms().is_empty())
     }
 
-    /// The host media router: bind a stream's target here, then host/browser/viewFrames pictures reach it.
-    pub fn host_media_router(&self) -> &Arc<HostMedia> {
-        &self.host_media
-    }
-
     /// The shell/task runtime; Exec::wakes is the hub SessionDeps::wakes shares.
     pub fn exec(&self) -> &Exec {
         &self.exec
@@ -1377,11 +1363,6 @@ impl ComposedCore {
     /// The one file service the tools and `WriteHost` share.
     pub fn file_service(&self) -> &Arc<dyn FileService> {
         &self.file_service
-    }
-
-    /// The shared render browser for WP-TOOLS-WEB's `BrowserEndpoint`.
-    pub fn render_browser(&self) -> mixdog_exthost::RenderBrowser {
-        self.ext_host.render_browser()
     }
 
     /// The provider catalog;`catalog().service().catalog()` is what `CatalogTraits::new` takes
@@ -1550,12 +1531,6 @@ impl ComposedCore {
         self.real.close_data_files();
     }
 
-    /// The memory database handle, for the readiness test that makes a first use.
-    #[cfg(test)]
-    pub fn memory_db(&self) -> Arc<mixdog_services::memory::pg::db::Db> {
-        self.real.memory.db()
-    }
-
     /// The idle sweep's store (`Real::sweep_store`).
     pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
         self.real.sweep_store(data_dir, stop)
@@ -1594,12 +1569,6 @@ impl ComposedCore {
     /// The shell control: ShellJobsService::new takes it.
     pub fn shell_control(&self) -> &Arc<mixdog_tools::exec::ShellControl> {
         &self.shell_control
-    }
-
-    /// The same instance as OwnedShells, for SessionDeletion, AgentSessions, SessionClose
-    /// and SessionContextSwitch.
-    pub fn shells(&self) -> Arc<dyn mixdog_core_session::session::shell_jobs::OwnedShells> {
-        self.shell_control.clone()
     }
 
     /// The app feed's one section state (see the field).

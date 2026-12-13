@@ -102,8 +102,15 @@ pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_b
     })
 }
 
-const PDF_UNREADABLE_PREFIX: &str = "[PDF text unavailable";
 const OFFICE_CACHE_CAP: usize = 256;
+
+/// Remembers `value` under `key`, forgetting everything first once the memo is over its cap.
+fn capped_insert<V>(map: &mut HashMap<String, V>, key: String, value: V) {
+    if map.len() > OFFICE_CACHE_CAP {
+        map.clear();
+    }
+    map.insert(key, value);
+}
 
 #[derive(Clone)]
 struct FileInfo {
@@ -124,7 +131,7 @@ enum Resolved {
 struct Memo {
     resolved: HashMap<String, Resolved>,
     office: HashMap<String, Option<String>>,
-    /// Each legacy Office file's conversion, by [`legacy_key`].
+    /// Each legacy Office file's conversion, by [`file_key`].
     legacy: HashMap<String, Legacy>,
     pdf: HashMap<String, String>,
     /// What the store recorded of each reference read so far, and the counts of each inline PDF by its payload's hash
@@ -165,8 +172,8 @@ fn legacy_kind(file: &FileInfo) -> Option<&'static str> {
     (!legacy.is_empty() || is_legacy_office_buffer(&head)).then_some(kind)
 }
 
-/// The key a file's conversion is remembered under.
-fn legacy_key(file: &FileInfo) -> String {
+/// The key a file's conversion or extraction is remembered under.
+fn file_key(file: &FileInfo) -> String {
     format!("{}\0{}", file.key, file.filename)
 }
 
@@ -245,6 +252,12 @@ fn mime_of(raw: &str) -> String {
     if m.is_empty() { "application/pdf".to_owned() } else { m }
 }
 
+/// `fileInfo`'s MIME type: the label, or `application/pdf` when the bytes are a PDF.
+fn sniffed_mime(raw: &str, data: &str) -> String {
+    let mime = mime_of(raw);
+    if inline_file_kind(&mime, data, "") == FileKind::Pdf { "application/pdf".to_owned() } else { mime }
+}
+
 /// `fileFallbackText` for a text file or a description; an Office file passes its extraction.
 fn fallback_text(file: &FileInfo, kind: FileKind, office: Option<&str>) -> String {
     match kind {
@@ -277,7 +290,7 @@ impl MediaLowering {
             Lookup::Info(file) if legacy_kind(&file).is_some() => file,
             other => return other,
         };
-        let converted = self.memo().legacy.get(&legacy_key(&file)).cloned();
+        let converted = self.memo().legacy.get(&file_key(&file)).cloned();
         match converted {
             None => Lookup::Cold,
             Some(Legacy::Package(package)) => Lookup::Info(package),
@@ -290,7 +303,7 @@ impl MediaLowering {
     /// converter's message, the text the model gets for the file; a cancelled call or a dead host is the turn's error and
     /// remembers nothing.
     async fn convert_legacy(&self, file: &FileInfo, kind: &str) -> Result<(), Box<ProviderError>> {
-        let key = legacy_key(file);
+        let key = file_key(file);
         if self.memo().legacy.contains_key(&key) {
             return Ok(());
         }
@@ -306,11 +319,7 @@ impl MediaLowering {
             Err(ExtError::Failed { message, .. }) => Legacy::Text(legacy_failure_text(file, &message)),
             Err(other) => return Err(failure(format!("legacy Office conversion failed: {other:?}"))),
         };
-        let mut memo = self.memo();
-        if memo.legacy.len() > OFFICE_CACHE_CAP {
-            memo.legacy.clear();
-        }
-        memo.legacy.insert(key, converted);
+        capped_insert(&mut self.memo().legacy, key, converted);
         Ok(())
     }
 
@@ -318,7 +327,7 @@ impl MediaLowering {
     fn converted_part(&self, part: &ContentPart) -> Option<ContentPart> {
         let Lookup::Info(file) = self.raw(part) else { return None };
         legacy_kind(&file)?;
-        let converted = self.memo().legacy.get(&legacy_key(&file)).cloned()?;
+        let converted = self.memo().legacy.get(&file_key(&file)).cloned()?;
         Some(match converted {
             Legacy::Package(package) => {
                 ContentPart::File { source: BinarySource::Base64(package.data), mime_type: package.mime, filename: Some(package.filename), text: None }
@@ -330,25 +339,28 @@ impl MediaLowering {
     /// The file as stored, before any conversion.
     fn raw(&self, part: &ContentPart) -> Lookup {
         match part {
-            ContentPart::Document { source: DocumentSource::Base64 { media_type, data }, title } if !data.is_empty() => {
-                let mime = mime_of(media_type);
-                let mime = if inline_file_kind(&mime, data, "") == FileKind::Pdf { "application/pdf".to_owned() } else { mime };
-                Lookup::Info(FileInfo { key: sha256_hex(data), data: data.clone(), mime, filename: title.clone().unwrap_or_default() })
-            }
-            ContentPart::File { source: BinarySource::Base64(data), mime_type, filename, text: None } if !data.is_empty() => {
-                let mime = mime_of(mime_type);
-                let mime = if inline_file_kind(&mime, data, "") == FileKind::Pdf { "application/pdf".to_owned() } else { mime };
-                Lookup::Info(FileInfo { key: sha256_hex(data), data: data.clone(), mime, filename: filename.clone().unwrap_or_default() })
-            }
+            ContentPart::Document { source: DocumentSource::Base64 { media_type, data }, title } if !data.is_empty() => Lookup::Info(FileInfo {
+                key: sha256_hex(data),
+                data: data.clone(),
+                mime: sniffed_mime(media_type, data),
+                filename: title.clone().unwrap_or_default(),
+            }),
+            ContentPart::File { source: BinarySource::Base64(data), mime_type, filename, text: None } if !data.is_empty() => Lookup::Info(FileInfo {
+                key: sha256_hex(data),
+                data: data.clone(),
+                mime: sniffed_mime(mime_type, data),
+                filename: filename.clone().unwrap_or_default(),
+            }),
             ContentPart::File { source: BinarySource::AttachmentRef(reference), mime_type, filename, text: None } => {
                 match self.memo().resolved.get(reference) {
                     None => Lookup::Cold,
                     Some(Resolved::Gone) => Lookup::Gone,
-                    Some(Resolved::Bytes(data)) => {
-                        let mime = mime_of(mime_type);
-                        let mime = if inline_file_kind(&mime, data, "") == FileKind::Pdf { "application/pdf".to_owned() } else { mime };
-                        Lookup::Info(FileInfo { key: reference.clone(), data: data.clone(), mime, filename: filename.clone().unwrap_or_default() })
-                    }
+                    Some(Resolved::Bytes(data)) => Lookup::Info(FileInfo {
+                        key: reference.clone(),
+                        data: data.clone(),
+                        mime: sniffed_mime(mime_type, data),
+                        filename: filename.clone().unwrap_or_default(),
+                    }),
                 }
             }
             _ => Lookup::NotFile,
@@ -372,26 +384,18 @@ impl MediaLowering {
             Err(ReadError::Permanent) => Resolved::Gone,
             Err(ReadError::Other(message)) => return Err(message),
         };
-        let mut memo = self.memo();
-        if memo.resolved.len() > OFFICE_CACHE_CAP {
-            memo.resolved.clear();
-        }
-        memo.resolved.insert(reference.to_owned(), resolved);
+        capped_insert(&mut self.memo().resolved, reference.to_owned(), resolved);
         Ok(())
     }
 
     async fn office(&self, file: &FileInfo) -> Result<Option<String>, Box<ProviderError>> {
-        let key = format!("{}\0{}", file.key, file.filename);
+        let key = file_key(file);
         if let Some(hit) = self.memo().office.get(&key) {
             return Ok(hit.clone());
         }
         let text =
             self.docs.office_text(&self.thread, &file.filename, &file.data).await.map_err(|e| failure(format!("office text extraction failed: {e:?}")))?;
-        let mut memo = self.memo();
-        if memo.office.len() > OFFICE_CACHE_CAP {
-            memo.office.clear();
-        }
-        memo.office.insert(key, text.clone());
+        capped_insert(&mut self.memo().office, key, text.clone());
         Ok(text)
     }
 
@@ -412,11 +416,7 @@ impl MediaLowering {
             Scoped::Done(extracted) => extracted.map_err(|e| failure(format!("pdf text extraction failed: {e:?}")))?,
             _ => PDF_UNREADABLE_TEXT.to_owned(),
         };
-        let mut memo = self.memo();
-        if memo.pdf.len() > OFFICE_CACHE_CAP {
-            memo.pdf.clear();
-        }
-        memo.pdf.insert(file.key.clone(), text.clone());
+        capped_insert(&mut self.memo().pdf, file.key.clone(), text.clone());
         Ok(text)
     }
 
@@ -444,11 +444,7 @@ impl MediaLowering {
             Some(data) => self.facts.inline_pdf_facts(reference, data).await,
             None => self.facts.facts(reference).await,
         };
-        let mut memo = self.memo();
-        if memo.facts.len() > OFFICE_CACHE_CAP {
-            memo.facts.clear();
-        }
-        memo.facts.insert(reference.to_owned(), facts);
+        capped_insert(&mut self.memo().facts, reference.to_owned(), facts);
     }
 
     /// The memoized facts of a primed reference or inline PDF; `None` when nothing is recorded or it was not primed.
@@ -579,7 +575,7 @@ impl MediaText for MediaLowering {
                         "internal error: a PDF part reached text lowering unprepared (await preparePdfTextForProvider before building the request)".to_owned(),
                     )),
                     FileKind::Office => {
-                        let key = format!("{}\0{}", file.key, file.filename);
+                        let key = file_key(&file);
                         let memo = self.memo();
                         match memo.office.get(&key) {
                             Some(text) => Ok(Some(fallback_text(&file, kind, text.as_deref()))),
@@ -805,8 +801,6 @@ impl ToolMediaMeter for MediaLowering {
     }
 }
 
-const _: &str = PDF_UNREADABLE_PREFIX;
-
 impl ImageIdentities for MediaLowering {
     /// The images of a message: its content parts, and for an assistant message the native
     /// blocks it replays (`assistantBlocks`, `providerReplay.items`).
@@ -854,9 +848,9 @@ impl ImageIdentities for MediaLowering {
         out
     }
 }
+
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     struct Docs;

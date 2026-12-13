@@ -100,13 +100,13 @@ impl SessionMetadata {
     /// A shape that is not version 2 is empty, by the desktop's own rule.
     pub fn from_value(value: &Value) -> Self {
         let mut metadata = Self::default();
-        let Some(root) = jsvalue::object(value) else {
+        let Some(root) = value.as_object() else {
             return metadata;
         };
         if root.get("version").and_then(jsvalue::safe_integer) != Some(2) {
             return metadata;
         }
-        let map = |key: &str| root.get(key).and_then(jsvalue::object);
+        let map = |key: &str| root.get(key).and_then(Value::as_object);
         for (id, value) in map("titles").into_iter().flatten() {
             if let Some(title) = text_entry(id, value, title::generated_title) {
                 metadata.entry(id).title = Some(title);
@@ -197,7 +197,7 @@ fn read_entry(id: &str, value: &Value) -> Option<ReadState> {
     if !jsvalue::is_session_id(id) {
         return None;
     }
-    let cursor = jsvalue::object(value)?;
+    let cursor = value.as_object()?;
     // Every field goes through `Number(...)` first, as the desktop's reader does; a missing
     // field is `Number(undefined)`, NaN.
     let number = |name: &str| cursor.get(name).map_or(f64::NAN, jsvalue::to_number);

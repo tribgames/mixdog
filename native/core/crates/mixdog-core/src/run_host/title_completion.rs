@@ -14,10 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::run_host::retry::{RandomJitter, TimerWait};
 use crate::run_host::session_cache_opts::call_cache_opts;
-use crate::run_host::summary_host::{AcpUsageScope, NoApprovals, SummaryDeps};
+use crate::run_host::summary_host::{AcpUsageScope, MAINTAINER_ROLE, NoApprovals, SummaryDeps, trimmed};
+use crate::run_host::tool_surface::truthy;
 use mixdog_core_ports::ports::route_facts::RouteSender;
 
-const MAINTAINER_ROLE: &str = "maintainer";
 const TITLE_AGENT: &str = "title-agent";
 const TITLE_SYSTEM_PROMPT: &str = "Create a concise, natural session title of 3-7 words that captures the main topic or goal of the provided message or conversation. Output only one title on one line, at most 32 characters; no quotes, markdown, or trailing period.";
 /// The title request's output cap.
@@ -32,16 +32,6 @@ fn system_prompt(locale: &str) -> String {
     format!(
         "{TITLE_SYSTEM_PROMPT} System language/locale: {locale}. Prefer that language when the source is ambiguous; preserve a clearly different source language."
     )
-}
-
-/// `String(value || '').trim()`.
-fn trimmed(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => String::new(),
-        Some(Value::String(text)) => mixdog_js::js_trim(text).to_owned(),
-        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => String::new(),
-        Some(other) => mixdog_js::js_trim(&mixdog_js::value_to_string(other)).to_owned(),
-    }
 }
 
 /// What the maintenance route resolved to.
@@ -60,19 +50,10 @@ enum Route {
     },
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
 /// `normalizeMaintenanceCandidate`, then the route checks of `generateSessionTitle`. A candidate that names a preset is
 /// that preset's route, as the config's every other route reader takes it.
 fn candidate_route(config: &Map<String, Value>, candidate: &Value) -> Option<Route> {
-    if !truthy(candidate) {
+    if !truthy(Some(candidate)) {
         return None;
     }
     match candidate {
@@ -101,7 +82,7 @@ fn title_route(config: &Map<String, Value>) -> Route {
     if agent_disabled(config, MAINTAINER_ROLE) {
         return Route::None;
     }
-    let stored = config.get("agents").and_then(Value::as_object).and_then(|agents| agents.get(MAINTAINER_ROLE)).filter(|route| truthy(route));
+    let stored = config.get("agents").and_then(Value::as_object).and_then(|agents| agents.get(MAINTAINER_ROLE)).filter(|route| truthy(Some(route)));
     stored.into_iter().chain(config.get("default")).find_map(|candidate| candidate_route(config, candidate)).unwrap_or(Route::None)
 }
 
@@ -170,13 +151,13 @@ impl TitleModel for TitleCompletion {
             Route::Incomplete => return Err(TitleError::Failed("Error: Session title maintenance route requires provider and model.".into())),
             Route::Complete { provider, model, effort, fast, account } => (provider, model, effort, fast, account),
         };
+        let effort = if effort.is_empty() { "low".to_owned() } else { effort };
         let provider = match deps.facts.sender(Some(&Map::new()), &provider_name).await.map_err(TitleError::Failed)? {
             Some(RouteSender::Provider(provider)) => provider,
             Some(RouteSender::Agent(agent)) => {
-                let effort = if effort.is_empty() { "low" } else { effort.as_str() };
                 let started_at = deps.clock.now_ms();
                 let answer =
-                    agent.ask(&model, Some(effort), &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(format!("Error: {error}")))?;
+                    agent.ask(&model, Some(&effort), &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(format!("Error: {error}")))?;
                 deps.record_acp_completion(
                     AcpUsageScope {
                         provider: &provider_name,
@@ -212,12 +193,7 @@ impl TitleModel for TitleCompletion {
             max_output_tokens_at_most: None,
             fast,
             // A background call: an overloaded provider is not retried.
-            shape: CallShape {
-                request_kind: None,
-                effort: if effort.is_empty() { "low".to_owned() } else { effort },
-                retry_529: false,
-                prompt_cache: PromptCache::Route,
-            },
+            shape: CallShape { request_kind: None, effort, retry_529: false, prompt_cache: PromptCache::Route },
         };
         let out = one_shot.call_prompt(&call, &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(error.to_string()))?;
         Ok(mixdog_js::js_trim(&out.text).to_owned())

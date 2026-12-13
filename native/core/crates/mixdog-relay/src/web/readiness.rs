@@ -3,7 +3,6 @@
 //! exists, and each release of the registry passes the same check, because a broken old release would strand the devices pinned to it.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -191,12 +190,7 @@ impl Walk<'_> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
+use mixdog_js::hex_encode as hex;
 
 /// `inspectRenderer`: checks one renderer tree. The document must carry `mixdog-shell-version` (64 hex digits) and
 /// `mixdog-shell-assets`; every asset the metadata lists, every script and link the document references, `boot.js` (the

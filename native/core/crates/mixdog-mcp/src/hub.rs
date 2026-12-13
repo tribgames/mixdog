@@ -506,6 +506,17 @@ impl McpHub {
                 mixdog_rt::spawn("mcp.hub.close", TaskClass::Work, async move { server.close_because(why).await })
             })
             .collect();
+        Self::start_connects(started);
+        // An adopted (or retained) instance can already have a startup scheduled by another apply.
+        // Only that explicit completion is waitable; a dead connection alone promises no retry.
+        let starting = Self::pending_starts_of(&next);
+        drop(shared);
+        ApplyWork { closing, starting, previous: current }
+    }
+
+    /// Connects each server in the background, each with whether it is a dead shared connection connected again in place, and
+    /// logs the outcome.
+    fn start_connects(started: Vec<(Arc<McpServer>, bool)>) {
         for (server, dead) in started {
             let Some(start) = server.schedule_start() else { continue };
             let complete = start.clone().drop_guard();
@@ -528,11 +539,6 @@ impl McpHub {
                 }
             });
         }
-        // An adopted (or retained) instance can already have a startup scheduled by another apply.
-        // Only that explicit completion is waitable; a dead connection alone promises no retry.
-        let starting = Self::pending_starts_of(&next);
-        drop(shared);
-        ApplyWork { closing, starting, previous: current }
     }
 
     fn pending_starts_of(servers: &[Arc<McpServer>]) -> Vec<CancellationToken> {

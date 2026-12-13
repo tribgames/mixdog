@@ -17,6 +17,8 @@ use crate::excel::cells::is_ps_null;
 use crate::excel::cells::string_of;
 use crate::excel::numfmt::COLOR_KEYS;
 use crate::excel::numfmt::color_names;
+use crate::excel::validation::quoted_sheet;
+use crate::excel::validation::string_end;
 use crate::ps::Value;
 use crate::ps::convert;
 use crate::ps::payload;
@@ -44,13 +46,11 @@ fn color_pattern() -> &'static Regex {
 /// `Set-ExcelNumberFormat`: a format whose colours Excel refuses by their English names is written with the UI language's;
 /// an install whose names are not known keeps the format without the colour rather than failing the batch.
 pub(super) fn set_number_format(target: &Com, format: &str) -> Result<()> {
-    match target.set_member("NumberFormat", com_text(format)) {
-        Ok(()) => return Ok(()),
-        Err(error) => {
-            if !color_pattern().is_match(format) {
-                return Err(error);
-            }
-        }
+    let Err(error) = target.set_member("NumberFormat", com_text(format)) else {
+        return Ok(());
+    };
+    if !color_pattern().is_match(format) {
+        return Err(error);
     }
     if let Some(names) = color_names(&target.member("Application")?) {
         let local = color_pattern()
@@ -182,44 +182,16 @@ fn formula_referenced_sheets(formula: &str) -> Vec<String> {
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'"' {
-                            i += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-            }
+            b'"' => i = string_end(bytes, i + 1),
             b'\'' => {
-                i += 1;
-                let mut raw = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch == '\'' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'\'' {
-                            raw.push('\'');
-                            i += 1;
-                            continue;
-                        }
-                        closed = true;
-                        break;
-                    }
-                    raw.push(ch);
-                    i += ch.len_utf8();
-                }
-                if closed && i < bytes.len() && bytes[i] == b'!' {
-                    i += 1;
-                    if !raw.is_empty() && !raw.contains('[') && !raw.contains(']') {
-                        sheets.push(raw);
-                    }
+                let (raw, next) = quoted_sheet(formula, i + 1);
+                i = next;
+                if let Some(raw) = raw
+                    && !raw.is_empty()
+                    && !raw.contains('[')
+                    && !raw.contains(']')
+                {
+                    sheets.push(raw);
                 }
             }
             b'!' => {
@@ -332,10 +304,10 @@ fn set_whole_block(target: &Com, rows: &[Value], row_count: usize, column_count:
         let mut entries = Vec::with_capacity(column_count);
         for c in 0..column_count {
             let entered = line.get(c).and_then(cell_value);
-            if let Some(Com::Str(text)) = &entered {
-                if text_may_become_value(text)? {
-                    guarded.push(Guarded { row: to_index(r + 1), column: to_index(c + 1), text: text.clone(), format: None });
-                }
+            if let Some(Com::Str(text)) = &entered
+                && text_may_become_value(text)?
+            {
+                guarded.push(Guarded { row: to_index(r + 1), column: to_index(c + 1), text: text.clone(), format: None });
             }
             entries.push(entered.unwrap_or(Com::Empty));
         }

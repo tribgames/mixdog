@@ -233,11 +233,7 @@ fn alpha_item(boxes: &[u8], at: u64, primary: u64, room: u64) -> Result<Option<u
     owners.sort_unstable();
     owners.dedup();
     let auxiliaries = children(boxes, at).map_while(Result::ok).filter(|child| &child.kind == b"iref").flat_map(|iref| {
-        let wide = match iref.body.first() {
-            Some(0) => 2,
-            Some(1) => 4,
-            _ => 0,
-        };
+        let wide = iref_id_size(iref.body).unwrap_or(0);
         let references = children(iref.body.get(4..).unwrap_or_default(), iref.at + 4).map_while(Result::ok);
         references.filter(move |reference| wide > 0 && &reference.kind == b"auxl").flat_map(move |reference| {
             let from = field(reference.body, 0, wide);
@@ -289,13 +285,18 @@ fn alpha_owners(boxes: &[u8], at: u64, room: u64) -> Result<Vec<u64>, Unfit> {
     Ok(owners)
 }
 
+/// The bytes of an item id in an `iref` body, by its version.
+fn iref_id_size(body: &[u8]) -> Option<usize> {
+    match body.first() {
+        Some(0) => Some(2),
+        Some(1) => Some(4),
+        _ => None,
+    }
+}
+
 /// `iref`: a record for every reference of every box it holds.
 fn iref_bytes(iref: Child<'_>) -> Result<u64, Unfit> {
-    let wide = match iref.body.first() {
-        Some(0) => 2,
-        Some(1) => 4,
-        _ => return Ok(0),
-    };
+    let Some(wide) = iref_id_size(iref.body) else { return Ok(0) };
     let mut references = 0u64;
     for child in children(iref.body.get(4..).unwrap_or_default(), iref.at + 4) {
         references = references.saturating_add(field(child?.body, wide, 2).unwrap_or(0));

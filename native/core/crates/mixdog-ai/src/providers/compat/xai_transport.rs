@@ -123,13 +123,12 @@ impl XaiSocket {
     }
 
     async fn connect(&self, url: &str, headers: Vec<(String, String)>) -> Result<Box<dyn crate::transport::WsSocket>, ProviderError> {
-        let invalid = |_| ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
+        fn invalid<E>(_: E) -> ProviderError {
+            ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent)
+        }
         let mut handshake = url.into_client_request().map_err(invalid)?;
         for (name, value) in &headers {
-            handshake.headers_mut().append(
-                HeaderName::from_bytes(name.as_bytes()).map_err(|_| ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent))?,
-                HeaderValue::from_str(value).map_err(|_| ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent))?,
-            );
+            handshake.headers_mut().append(HeaderName::from_bytes(name.as_bytes()).map_err(invalid)?, HeaderValue::from_str(value).map_err(invalid)?);
         }
         handshake.extensions_mut().insert(CallerHeaders(headers));
         match mixdog_rt::time::timeout(Duration::from_secs(30), self.0.dial.dial(handshake)).await {

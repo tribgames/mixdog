@@ -1013,7 +1013,7 @@ async fn an_unloaded_owner_opens_a_new_scope_and_a_closed_one_cannot() {
     assert_eq!(runtime.open("s3", "t1", "/w").await, Err(ScopeReleased), "a closed owner opens no other scope");
 }
 
-/// Cause C regression: `mcp/reconnectMcp` for a thread whose scope was retired/unopened gives it a live
+/// `mcp/reconnectMcp` for a thread whose scope was retired/unopened gives it a live
 /// open scope and reconnects its servers (updating `scopeOpen` from `false` to `true`), fails with an
 /// explicit reason for missing/closed/unadoptable threads instead of silently no-oping, and releases any
 /// freshly minted scope that could not be adopted.
@@ -1254,11 +1254,10 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
     hub.close_all().await;
 }
 
-/// Findings 3 & 4 regression:
-/// - Finding 3: a scope retired during prewarm/reload is rotated and reconnected; a scope retired during
+/// - A scope retired during prewarm/reload is rotated and reconnected; a scope retired during
 ///   the reconnect itself fails with an explicit error and `mcpStatus` reports `scopeOpen: false` (never
 ///   reporting `scopeOpen: true` with 0 servers for a retired scope).
-/// - Finding 4: a closed child whose header still carries its live parent's open `mcpScopeId` is refused
+/// - A closed child whose header still carries its live parent's open `mcpScopeId` is refused
 ///   as closed instead of reconnecting against the parent's scope.
 #[tokio::test(flavor = "multi_thread")]
 async fn reconnect_mcp_handles_mid_request_retirement_and_refuses_closed_child_with_live_parent_scope() {

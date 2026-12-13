@@ -114,6 +114,12 @@ fn mark_unknown(files: &[Value], keys: &IndexSet<String>) -> Vec<Obj> {
         .collect()
 }
 
+/// The tool-only record file named `file` by its path or a rename's old path.
+fn tool_file_named<'a>(files: &'a [Obj], file: &str) -> Option<&'a Obj> {
+    let key = change_path_key(file);
+    files.iter().find(|e| change_path_key(obj_str(e, "path")) == key || (!obj_str(e, "oldPath").is_empty() && change_path_key(obj_str(e, "oldPath")) == key))
+}
+
 /// The running turn's edits an undo of `file` (or of every file) restores, each with its chain key.
 fn tracked_targets(tracker: &Tracker, root: &PatchRoot, file: Option<&str>) -> Result<Vec<(String, super::tracker::Edit)>, ReviewError> {
     let (mut targets, matching) = {
@@ -185,6 +191,28 @@ impl Inner {
         keys: &IndexSet<String>,
         state: &'static str,
     ) -> std::io::Result<Option<Record>> {
+        self.write_turn_change_state_keyed(owner, checkpoint_id, keys, state, change_path_key).await
+    }
+
+    pub(super) async fn write_turn_change_state_exact(
+        &self,
+        owner: &str,
+        checkpoint_id: &str,
+        exact_keys: &IndexSet<String>,
+        state: &'static str,
+    ) -> std::io::Result<Option<Record>> {
+        self.write_turn_change_state_keyed(owner, checkpoint_id, exact_keys, state, super::patch::exact_path_key).await
+    }
+
+    /// Sets `state` on the record files whose `path` keys (by `key_of`) are in `keys`.
+    async fn write_turn_change_state_keyed(
+        &self,
+        owner: &str,
+        checkpoint_id: &str,
+        keys: &IndexSet<String>,
+        state: &'static str,
+        key_of: fn(&str) -> String,
+    ) -> std::io::Result<Option<Record>> {
         let keys = keys.clone();
         self.store
             .update_turn_change_record(owner, checkpoint_id, move |current| {
@@ -196,38 +224,7 @@ impl Inner {
                     .unwrap_or_default()
                     .into_iter()
                     .map(|mut entry| {
-                        if !keys.contains(&change_path_key(obj_str(&entry, "path"))) || file_state(&entry) == state {
-                            return entry;
-                        }
-                        changed = true;
-                        entry.insert("state".into(), Value::String(state.into()));
-                        entry
-                    })
-                    .collect();
-                changed.then_some(files)
-            })
-            .await
-    }
-
-    pub(super) async fn write_turn_change_state_exact(
-        &self,
-        owner: &str,
-        checkpoint_id: &str,
-        exact_keys: &IndexSet<String>,
-        state: &'static str,
-    ) -> std::io::Result<Option<Record>> {
-        let exact_keys = exact_keys.clone();
-        self.store
-            .update_turn_change_record(owner, checkpoint_id, move |current| {
-                let mut changed = false;
-                let files: Vec<Obj> = current
-                    .get("files")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_object).cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|mut entry| {
-                        if !exact_keys.contains(&super::patch::exact_path_key(obj_str(&entry, "path"))) || file_state(&entry) == state {
+                        if !keys.contains(&key_of(obj_str(&entry, "path"))) || file_state(&entry) == state {
                             return entry;
                         }
                         changed = true;
@@ -360,13 +357,8 @@ impl Inner {
             if in_recovery {
                 (Vec::new(), true)
             } else {
-                let matched = pure_files
-                    .iter()
-                    .find(|e| {
-                        let k = change_path_key(file);
-                        change_path_key(obj_str(e, "path")) == k || (!obj_str(e, "oldPath").is_empty() && change_path_key(obj_str(e, "oldPath")) == k)
-                    })
-                    .ok_or_else(|| ReviewError::coded_path(TurnReviewErrorCode::NotInTurn, file, UNATTRIBUTED_FILE))?;
+                let matched =
+                    tool_file_named(&pure_files, file).ok_or_else(|| ReviewError::coded_path(TurnReviewErrorCode::NotInTurn, file, UNATTRIBUTED_FILE))?;
                 if file_state(matched) != "applied" {
                     let path = obj_str(matched, "path");
                     return Err(ReviewError::coded_path(TurnReviewErrorCode::AlreadyInState, path, format!("{path} is already undone")));
@@ -580,12 +572,7 @@ impl Inner {
                     if in_recovery {
                         (Vec::new(), true)
                     } else {
-                        let k = change_path_key(f);
-                        let matched = pure_tool_files
-                            .iter()
-                            .find(|e| {
-                                change_path_key(obj_str(e, "path")) == k || (!obj_str(e, "oldPath").is_empty() && change_path_key(obj_str(e, "oldPath")) == k)
-                            })
+                        let matched = tool_file_named(&pure_tool_files, f)
                             .ok_or_else(|| ReviewError::coded_path(TurnReviewErrorCode::NotInTurn, f, format!("{f} is not part of this turn's changes")))?;
                         if file_state(matched) != from {
                             let path = obj_str(matched, "path");

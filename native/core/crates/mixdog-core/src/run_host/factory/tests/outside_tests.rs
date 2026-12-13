@@ -521,15 +521,20 @@ async fn an_outside_agents_finished_turn_is_the_result_the_session_keeps_for_its
     let header = handle.live_header().header();
     assert_eq!(header["lastHandoff"], "done");
     assert!(header["lastHandoffTurn"].as_str().is_some_and(|turn| !turn.is_empty()), "{header:?}");
+}
 
-    // A turn that committed no text leaves no result, so the owner reads the session's rows.
+/// A finished turn of an outside agent that committed no text keeps an empty result, as a turn of the loop does: the
+/// owner reads that turn's empty result, not an earlier turn's kept result or rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_agents_finished_turn_without_text_keeps_an_empty_result_for_its_owner() {
     let agent = Arc::new(Agent { silent: true, ..Agent::default() });
     let header = json!({ "provider": "outside", "model": "default", "owner": "agent", "lastHandoff": "an earlier turn's result" });
     let (world, id, handle) = on_agents_route(&agent, &[], header).await;
     start_turn(&id, &handle, "go").await;
     until(&world, &handle, "the agent's turn", || !lock(&agent.turns).is_empty()).await;
     let header = handle.live_header().header();
-    assert!(!header.contains_key("lastHandoff") && !header.contains_key("lastHandoffTurn"), "{header:?}");
+    assert_eq!(header.get("lastHandoff"), Some(&json!("")), "{header:?}");
+    assert!(header["lastHandoffTurn"].as_str().is_some_and(|turn| !turn.is_empty()), "{header:?}");
 }
 
 /// The asks the world's sessions recorded where the statusline footer reads a route's spend, every one written.
@@ -2265,6 +2270,9 @@ async fn outside_turn_preloads_explicit_skills_records_applied_and_places_body()
     assert!(stored.contains("# Current Time"), "the stored input row keeps the turn's reminders: {stored}");
 }
 
+/// The completion reminder `TodoGuards` builds for the first time a turn ends with the one open item "finish migration".
+const FINISH_MIGRATION_REMINDER: &str = "<system-reminder>\nYou ended the turn with 1 open todo item(s):\n- finish migration\nContinue them. Mark finished steps done; drop a step only if its requirement was withdrawn or is covered elsewhere; leave blocked steps open.\n(Reminder 1/3)\n</system-reminder>";
+
 /// Outside-agent turns run the Todo completion audit (`guards.completion_reminder`) when unfinished todos remain at
 /// turn completion, injecting a continuation round until the agent finishes or the guard stops reminding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2286,7 +2294,7 @@ async fn outside_turn_runs_completion_reminder_on_incomplete_todos() {
     until(&world, &handle, "completion reminder continuation", || lock(&agent.turns).len() >= 2).await;
 
     let second_prompt = prompt_text(&lock(&agent.turns)[1].1);
-    assert!(second_prompt.contains("finish migration") || second_prompt.contains("todo"), "expected todo completion reminder: {second_prompt}");
+    assert!(second_prompt.contains(FINISH_MIGRATION_REMINDER), "expected todo completion reminder: {second_prompt}");
 }
 
 /// Outside-agent turns attach matching `TailReminder` rules (such as `claude-opus-5-5` with non-English language) ONLY
@@ -3881,10 +3889,9 @@ async fn outside_send_now_sends_only_prioritized_entry_alone() {
     assert!(round3.contains("first queued"), "round 3 delivers the remaining queued entry: {round3}");
 }
 
-/// Turn-end ACP steer formatting & delivery:
-/// (a) a long typed user message (32 KiB) is NEVER truncated for the agent while shown whole in the transcript;
-/// (b) runtime notices and background task notifications keep their own labels instead of being joined into
-///     plain user text.
+/// Turn-end ACP steer delivery: a long typed user message (32 KiB) is NEVER truncated for the agent, in a mixed batch or
+/// alone, while shown whole in the transcript. The labels of the batch's parts are owned by
+/// `outside_terminal_drain_distinguishes_user_steers_notifications_and_meta_prompts`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_terminal_steer_preserves_long_message_and_labels_runtime_notices() {
     use mixdog_agent::env::SteerMode;
@@ -3936,12 +3943,6 @@ async fn outside_terminal_steer_preserves_long_message_and_labels_runtime_notice
     assert_eq!(parts.len(), 3, "{parts:?}");
     let user_part = parts[0]["text"].as_str().expect("user part");
     assert!(user_part.contains(&long_text), "32 KiB user message must never be truncated");
-    let notice_part = parts[1]["text"].as_str().expect("notice part");
-    assert!(notice_part.contains("[Runtime notice — from the runtime, not the user]"), "{notice_part}");
-    assert!(notice_part.contains("runtime status notice"), "{notice_part}");
-    let task_part = parts[2]["text"].as_str().expect("task part");
-    assert!(task_part.contains("[Background task notification — from the runtime, not the user]"), "{task_part}");
-    assert!(task_part.contains("background job finished"), "{task_part}");
 
     // End-to-end delivery through outside.rs for the 32 KiB user message.
     let r1_gate = Arc::new(tokio::sync::Notify::new());
@@ -4749,13 +4750,7 @@ async fn outside_compaction_guard_trips_on_no_progress_without_suppressing_remin
     for (idx, turn) in turns.iter().enumerate().skip(2) {
         assert!(!prompt_text(turn).contains(COMPACTION_LIMIT_MODEL_NOTICE), "outside round {idx} must not repeat the advisory model notice: {turn:?}");
     }
-    assert!(
-        turns.iter().skip(1).any(|t| {
-            let text = prompt_text(t);
-            text.contains("finish migration") || text.contains("todo")
-        }),
-        "expected todo completion reminder round: {turns:?}"
-    );
+    assert!(turns.iter().skip(1).any(|t| prompt_text(t).contains(FINISH_MIGRATION_REMINDER)), "expected todo completion reminder round: {turns:?}");
     assert!(turns.iter().skip(1).any(|t| prompt_text(t).contains("keep going")), "expected Stop hook Continue round: {turns:?}");
     assert!(lock(&agent.observed_stopped).iter().all(|stopped| *stopped), "tripped state must persist across outer continuation rounds");
     let frames = world.rig.feeds.frames(id.as_str());

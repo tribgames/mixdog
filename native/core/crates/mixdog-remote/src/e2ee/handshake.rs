@@ -149,7 +149,9 @@ impl Challenge {
     }
 }
 
-fn valid_hello(hello: &Value) -> bool {
+/// Whether a JSON text is a well-formed `e2ee-hello` (anything else before the handshake is
+/// traffic of the previous leg and is dropped by the caller).
+pub fn is_hello(hello: &Value) -> bool {
     hello["type"] == "e2ee-hello"
         && hello["version"] == VERSION
         && hello["challenge"].as_str().is_some_and(|c| is_b64url_len(c, 43))
@@ -157,14 +159,8 @@ fn valid_hello(hello: &Value) -> bool {
         && hello["proof"].as_str().is_some_and(|c| is_b64url_len(c, 43))
 }
 
-/// Whether a JSON text is a well-formed `e2ee-hello` (anything else before the handshake is
-/// traffic of the previous leg and is dropped by the caller).
-pub fn is_hello(hello: &Value) -> bool {
-    valid_hello(hello)
-}
-
 pub fn accept_client_hello(identity: &ServerIdentity, challenge: &Challenge, hello: &Value) -> Result<Channel, E2eeError> {
-    if !valid_hello(hello) || hello["challenge"] != challenge.challenge() {
+    if !is_hello(hello) || hello["challenge"] != challenge.challenge() {
         return Err(E2eeError::Auth);
     }
     let offered = challenge.flag("transportWebrtc");

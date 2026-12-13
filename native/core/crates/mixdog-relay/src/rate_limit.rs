@@ -2,14 +2,10 @@
 //! least-recently-used eviction at [`MAX_RATE_KEYS`], on the clock of `mixdog_rt` (`Date.now()`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::UNIX_EPOCH;
 
 pub const MAX_RATE_KEYS: usize = 10_000;
 
-/// `Date.now()`: milliseconds since the Unix epoch on the replay's clock when one runs the process.
-pub fn now_ms() -> i64 {
-    mixdog_rt::wall_clock!().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+pub use mixdog_rt::time::wall_now_ms as now_ms;
 
 struct Bucket {
     /// Position in the use order: a Map's insertion order, which a hit moves to the end.

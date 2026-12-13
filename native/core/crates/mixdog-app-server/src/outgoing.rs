@@ -391,7 +391,7 @@ impl Outgoing {
     /// `unsupportedMethod` when a claim serves the capability but none takes the method.
     fn claimant(&self, capability: HostCapability, method: Option<Method>) -> Result<Arc<Connection>, CoreError> {
         if capability == HostCapability::ModelProxy {
-            return lock(&self.model_proxies).last().cloned().ok_or_else(|| desktop_host_unavailable("noClaimant"));
+            return lock(&self.model_proxies).last().cloned().ok_or_else(|| desktop_host_unavailable(NO_CLAIMANT));
         }
         let hosts = lock(&self.hosts);
         match select(&hosts, capability, method) {
@@ -475,7 +475,7 @@ fn select(hosts: &[Claim], capability: HostCapability, method: Option<Method>) -
 
 /// Why no claim takes a request: none serves the capability (`noClaimant`), or some do and none lists the method.
 fn no_claim(hosts: &[Claim], capability: HostCapability) -> CoreError {
-    desktop_host_unavailable(if hosts.iter().any(|claim| claim.serves.contains(&capability)) { UNSUPPORTED_METHOD } else { "noClaimant" })
+    desktop_host_unavailable(if hosts.iter().any(|claim| claim.serves.contains(&capability)) { UNSUPPORTED_METHOD } else { NO_CLAIMANT })
 }
 
 /// The detail of a method the serving claimant did not list, or answered as JSON-RPC method-not-found.
@@ -526,10 +526,7 @@ impl ServerRequestSink for Outgoing {
     fn response_rejected(&self, to: ConnectionId, error: CoreError) {
         if let Some(conn) = self.connection(to) {
             // A relay connection is not told what a rejected answer's error carries beyond its kind.
-            let error = match crate::relay_answer::RelayAnswer::stored(conn.session().map(|session| session.origin)) {
-                Some(answer) => answer.error(error),
-                None => error,
-            };
+            let error = crate::relay_answer::RelayAnswer::stored_error(conn.session().map(|session| session.origin), error);
             let _ = conn.sink.send_control(error_notification_frame(&error_data(&error)));
         }
     }

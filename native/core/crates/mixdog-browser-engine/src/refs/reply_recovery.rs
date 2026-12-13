@@ -104,7 +104,7 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<T, HostCallError>>,
 {
-    let Some(source) = context.source.as_ref().and_then(|set| set.get(source_ref)).cloned() else {
+    let Some((origin, source)) = context.source.as_ref().and_then(|set| Some((set, set.get(source_ref)?))) else {
         return Err(RecoveryFailure::Message(format!("ref {source_ref} is not from the latest snapshot; take a fresh snapshot first")));
     };
     let effective = context.effective_ref(source_ref).to_string();
@@ -125,9 +125,6 @@ where
     }
     let fresh = host.fresh_snapshot().await.map_err(RecoveryFailure::Host)?;
     context.replacements.clear();
-    let Some(origin) = context.source.as_ref() else {
-        return Err(RecoveryFailure::Message(format!("ref {source_ref} is not from the latest snapshot; take a fresh snapshot first")));
-    };
     let mut candidates: Vec<(String, String)> = Vec::new();
     let mut target_counts: HashMap<String, usize> = HashMap::new();
     for fingerprint in origin.iter() {
@@ -141,7 +138,7 @@ where
             context.replacements.insert(original_ref, target_ref);
         }
     }
-    match Recovery::refind_from(&source, origin, &fresh.refs) {
+    match Recovery::refind_from(source, origin, &fresh.refs) {
         Refind::Stopped(reason) => {
             Err(RecoveryFailure::Message(format!("ref {source_ref} became stale; automatic recovery stopped because {reason}.\n\n{}", fresh.report)))
         }

@@ -64,10 +64,15 @@ pub trait SessionOps: Send + Sync {
     }
 }
 
-fn task_session_params(mut params: Map<String, Value>, workspace: String) -> Value {
+pub(super) fn task_session_params(mut params: Map<String, Value>, workspace: String) -> Value {
     params.insert("cwd".into(), json!(workspace));
     params.insert("desktopSession".into(), json!({ "classification": "task", "projectPath": null }));
     Value::Object(params)
+}
+
+/// `sess_<pid>_<ms>_<uuid>`: unused by any other session.
+fn new_archive_id() -> String {
+    format!("sess_{}_{}_{}", std::process::id(), chrono::Utc::now().timestamp_millis(), uuid::Uuid::new_v4().simple())
 }
 
 /// [`HomePorts`] over the agent catalog, the sessions and the room records.
@@ -163,9 +168,8 @@ impl<S: RoomStore + 'static> HomePorts for SessionHomePorts<S> {
         self.sessions.clear(session_id, archive_as).await
     }
 
-    /// `sess_<pid>_<ms>_<uuid>`: unused by any other session.
     fn mint_archive_id(&self) -> String {
-        format!("sess_{}_{}_{}", std::process::id(), chrono::Utc::now().timestamp_millis(), uuid::Uuid::new_v4().simple())
+        new_archive_id()
     }
 }
 
@@ -247,7 +251,7 @@ impl RoomHost for SessionRoomHost {
 
     /// As an agent home's reset: the archive mark is written before the copy exists, so the copy never lists as a live chat.
     async fn start_over(&self, session_id: &str) -> Result<Option<String>, RoomError> {
-        let archive_id = format!("sess_{}_{}_{}", std::process::id(), chrono::Utc::now().timestamp_millis(), uuid::Uuid::new_v4().simple());
+        let archive_id = new_archive_id();
         self.sessions.set_archived(&archive_id, true).await?;
         if let Err(error) = self.sessions.clear(session_id, &archive_id).await {
             let _ = self.sessions.set_archived(&archive_id, false).await;

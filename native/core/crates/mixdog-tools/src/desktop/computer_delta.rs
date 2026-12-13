@@ -1,6 +1,6 @@
 //! What the model already holds of a window, and what changed since: the observation delta (`capture-delta.ts`), the
-//! per-session capture baseline and the change summary against it (`capture-baseline.ts`, `summarizeCaptureChanges`), the
-//! repeated-frame check (`capture-image-dedup.ts`) and the launch-layout re-read (`capture-launch-layout.ts`).
+//! per-session capture baseline and the change summary against it (`capture-baseline.ts`, `summarizeCaptureChanges`) and the
+//! launch-layout re-read (`capture-launch-layout.ts`).
 //!
 //! Every snapshot retires the worker's refs (`s<generation>:e<n>`): a ref of an older snapshot is refused as stale and a ref
 //! the model sends is never rewritten. A delta therefore cannot carry refs forward: it names which rows of the list the model
@@ -19,8 +19,6 @@ use mixdog_rt::time::sleep;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-use sha2::Digest;
-use sha2::Sha256;
 
 /// Consecutive deltas before a full list is sent again: unchanged rows are named by refs of an observation that may have
 /// left the model's context.
@@ -32,8 +30,6 @@ const MAX_ALIGNMENT_CELLS: usize = 250_000;
 const MAX_OBSERVED_SCOPE_AGE: Duration = Duration::from_millis(300_000);
 /// How many changed identities a capture summary names before it only counts.
 const CAPTURE_CHANGE_SAMPLE: usize = 8;
-/// Entries the repeated-frame store keeps (`createCaptureImageDedupStore`'s default).
-const MAX_IMAGE_ENTRIES: usize = 64;
 /// A launched window is listed before its content finishes laying out (Paint: 89 accessible elements half a second in, 114
 /// once settled).
 const LAUNCH_LAYOUT_POLL: Duration = Duration::from_millis(200);
@@ -49,7 +45,7 @@ pub struct DeltaOptions {
     pub observation_delta: bool,
     /// Whether the rows describe the accessibility tree of a settled capture.
     pub recordable: bool,
-    /// [`capture_baseline_key`] of the read.
+    /// [`capture_baseline_key_in_space`] of the read.
     pub baseline_key: String,
     /// The window and the windows related to it (a dialog it owns).
     pub related_window_ids: Vec<String>,
@@ -60,8 +56,6 @@ pub struct DeltaOptions {
 pub struct DeltaOutcome {
     /// The `elements_delta` row to send in place of the full list (`unchanged`, `added`, `removed`); none for the full list.
     pub delta: Option<Value>,
-    /// The frame repeats the last one delivered for this window: send the text and drop the image.
-    pub suppress_image: bool,
     /// The reply is the full list, which is now the baseline (or, for a read that cannot be one, the baseline is gone).
     pub baseline_reset: bool,
 }
@@ -103,78 +97,52 @@ struct CaptureBaseline {
     window_id: String,
     baseline_key: String,
     elements: IdentityMap,
-    /// Each row's ref to its identity: what an action on a ref of this capture targets (`semanticTargetIdentity`).
-    ref_identities: HashMap<String, String>,
 }
 
 #[derive(Default)]
 struct Inner {
     deltas: HashMap<String, DeltaState>,
     baselines: HashMap<String, CaptureBaseline>,
-    /// `session\0window` to the digest of the last frame delivered, with the tick it was recorded at (insertion order).
-    images: HashMap<String, (String, u64)>,
-    tick: u64,
 }
 
-/// The per-pool store of delta lists, baselines and frame digests, keyed by session (and window for frames).
+/// The per-pool store of delta lists and baselines, keyed by session.
 #[derive(Default)]
 pub struct DeltaStore(Mutex<Inner>);
 
 impl DeltaStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Record this observation as the one the model now holds and, when the previous one is a valid baseline and the change is
-    /// smaller than the list, return the delta to send instead of the full rows (`recordObservation`); then check the frame
-    /// against the last one delivered for this window. `snapshot` carries `elements` and `generation` as the capture builds it.
-    pub fn observe(&self, session: &str, window_id: &str, snapshot: &Map<String, Value>, image_digest: Option<&str>, opts: &DeltaOptions) -> DeltaOutcome {
-        self.observe_at(session, window_id, snapshot, image_digest, opts, Instant::now())
+    /// smaller than the list, return the delta to send instead of the full rows (`recordObservation`). `snapshot` carries
+    /// `elements` and `generation` as the capture builds it.
+    pub fn observe(&self, session: &str, window_id: &str, snapshot: &Map<String, Value>, opts: &DeltaOptions) -> DeltaOutcome {
+        self.observe_at(session, window_id, snapshot, opts, Instant::now())
     }
 
-    fn observe_at(
-        &self,
-        session: &str,
-        window_id: &str,
-        snapshot: &Map<String, Value>,
-        image_digest: Option<&str>,
-        opts: &DeltaOptions,
-        now: Instant,
-    ) -> DeltaOutcome {
+    fn observe_at(&self, session: &str, window_id: &str, snapshot: &Map<String, Value>, opts: &DeltaOptions, now: Instant) -> DeltaOutcome {
         let elements: &[Value] = snapshot.get("elements").and_then(Value::as_array).map_or(&[], Vec::as_slice);
         let generation = snapshot.get("generation").and_then(Value::as_f64);
         let mut inner = self.inner();
         let delta = record_observation(&mut inner.deltas, session, window_id, elements, generation, opts, now);
-        let suppress_image = image_digest.is_some_and(|digest| is_repeat(&mut inner, &format!("{session}\0{window_id}"), digest));
-        DeltaOutcome { baseline_reset: delta.is_none(), delta, suppress_image }
+        DeltaOutcome { baseline_reset: delta.is_none(), delta }
     }
 
     /// `recordCaptureBaseline`: the change summary of this capture against the last one of the session when it read the same
     /// window with the same parameters; this capture becomes the baseline either way. `raw_elements` are the accessibility rows.
     pub fn record_baseline(&self, session: &str, window_id: &str, baseline_key: &str, raw_elements: &[Value]) -> Option<Value> {
-        let mut ref_identities = HashMap::new();
-        let identities = capture_identity_map(raw_elements, &mut ref_identities);
+        let identities = capture_identity_map(raw_elements, &mut HashMap::new());
         let mut inner = self.inner();
         let changes = inner
             .baselines
             .get(session)
             .filter(|baseline| !window_id.is_empty() && baseline.window_id == window_id && baseline.baseline_key == baseline_key)
             .map(|baseline| summarize_capture_changes(&baseline.elements, &identities));
-        inner.baselines.insert(
-            session.to_string(),
-            CaptureBaseline { window_id: window_id.to_string(), baseline_key: baseline_key.to_string(), elements: identities, ref_identities },
-        );
+        inner
+            .baselines
+            .insert(session.to_string(), CaptureBaseline { window_id: window_id.to_string(), baseline_key: baseline_key.to_string(), elements: identities });
         changes
-    }
-
-    /// The identity the session's last capture gave this ref (`lastCaptureBySession.get(session).refIdentities.get(ref)`): the
-    /// semantic target of an action on it, which decides whether the capture after it may drop its image.
-    pub fn ref_identity(&self, session: &str, reference: &str) -> Option<String> {
-        self.inner().baselines.get(session).and_then(|baseline| baseline.ref_identities.get(reference).cloned())
     }
 
     /// The model no longer holds the list of this session: the next observation is a full one.
@@ -182,40 +150,12 @@ impl DeltaStore {
         self.inner().deltas.remove(session);
     }
 
-    /// The window's frame is no longer the one delivered (`forget`).
-    pub fn forget_image(&self, session: &str, window_id: &str) {
-        self.inner().images.remove(&format!("{session}\0{window_id}"));
-    }
-
-    /// A released session forgets its delta list, baseline and frame digests (`releasePrefix`).
+    /// A released session forgets its delta list and baseline (`releasePrefix`).
     pub fn forget_session(&self, session: &str) {
         let mut inner = self.inner();
         inner.deltas.remove(session);
         inner.baselines.remove(session);
-        let prefix = format!("{session}\0");
-        inner.images.retain(|key, _| !key.starts_with(&prefix));
     }
-}
-
-/// The digest [`DeltaStore::observe`] compares frames by: SHA-256 of the image bytes, in hex.
-pub fn image_digest(image: &[u8]) -> String {
-    Sha256::digest(image).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Records this frame for the target and reports whether it repeats the previous one (`isRepeat`).
-fn is_repeat(inner: &mut Inner, target: &str, digest: &str) -> bool {
-    if target.is_empty() || digest.is_empty() {
-        return false;
-    }
-    inner.tick += 1;
-    let tick = inner.tick;
-    let repeat = inner.images.get(target).is_some_and(|(held, _)| held == digest);
-    inner.images.insert(target.to_string(), (digest.to_string(), tick));
-    while inner.images.len() > MAX_IMAGE_ENTRIES {
-        let Some(oldest) = inner.images.iter().min_by_key(|(_, (_, tick))| *tick).map(|(key, _)| key.clone()) else { break };
-        inner.images.remove(&oldest);
-    }
-    repeat
 }
 
 /// JavaScript's `String(value)` for the values a ref can be.
@@ -378,8 +318,6 @@ fn same_window_lineage(previous: &DeltaState, window_id: &str, opts: &DeltaOptio
         && age.is_some_and(|age| age <= MAX_OBSERVED_SCOPE_AGE)
 }
 
-/// Anything that cannot be proven a continuation (no baseline, another window or read, a dialog, a generation that did not
-/// advance, OCR rows, a delta no smaller) answers none and resets the baseline to this full list.
 /// The delta of the live `rows` against what the model holds, or `None` when it would not be shorter than the full list.
 fn delta_against(previous: &DeltaState, rows: &[(String, String, &Value)], elements: &[Value]) -> Option<Value> {
     let held_prints: Vec<&str> = previous.held.iter().map(|held| held.fingerprint.as_str()).collect();
@@ -402,6 +340,8 @@ fn delta_against(previous: &DeltaState, rows: &[(String, String, &Value)], eleme
     (json_length(&delta) < json_length(&elements)).then_some(delta)
 }
 
+/// Anything that cannot be proven a continuation (no baseline, another window or read, a dialog, a generation that did not
+/// advance, OCR rows, a delta no smaller) answers none and resets the baseline to this full list.
 fn record_observation(
     store: &mut HashMap<String, DeltaState>,
     session: &str,
@@ -454,12 +394,7 @@ fn record_observation(
 }
 
 /// `captureBaselineKey`: the read parameters two captures must share before one can stand as the other's baseline, for both the
-/// change summary and the observation delta.
-pub fn capture_baseline_key(command: &Map<String, Value>, mode: &str, total_element_budget: u64) -> String {
-    capture_baseline_key_in_space(command, mode, total_element_budget, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels)
-}
-
-/// [`capture_baseline_key`] scoped to `space`: a change of coordinate space invalidates the delta baseline so a
+/// change summary and the observation delta, scoped to `space`: a change of coordinate space invalidates the delta baseline so a
 /// post-action capture never emits unchanged-only refs whose coordinates were shown in another space.
 pub fn capture_baseline_key_in_space(
     command: &Map<String, Value>,
@@ -483,15 +418,7 @@ pub fn capture_baseline_key_in_space(
     Value::Object(key).to_string()
 }
 
-/// JavaScript truthiness of a row field.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Some(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy_opt as truthy;
 
 /// `value ?? ''` as template text.
 fn text_or_empty(value: Option<&Value>) -> String {
@@ -643,7 +570,7 @@ mod tests {
 
     impl World {
         fn new(rows: Vec<Row>) -> Self {
-            Self { store: DeltaStore::new(), generation: 0, advance: 2, window: "hwnd:0x1".into(), rows }
+            Self { store: DeltaStore::default(), generation: 0, advance: 2, window: "hwnd:0x1".into(), rows }
         }
 
         fn after(&mut self) -> DeltaOutcome {
@@ -652,7 +579,7 @@ mod tests {
 
         fn after_with(&mut self, options: &DeltaOptions) -> DeltaOutcome {
             self.generation += self.advance;
-            self.store.observe("a", &self.window, &snapshot(self.generation, &self.rows), None, options)
+            self.store.observe("a", &self.window, &snapshot(self.generation, &self.rows), options)
         }
 
         fn refs(&self) -> Vec<String> {
@@ -913,9 +840,9 @@ mod tests {
 
     #[test]
     fn ocr_rows_failed_reads_and_unsettled_captures_never_form_a_baseline() {
-        let store = DeltaStore::new();
+        let store = DeltaStore::default();
         let held = |store: &DeltaStore| store.inner().deltas.contains_key("a");
-        let observe = |snapshot: Map<String, Value>, opts: &DeltaOptions| store.observe("a", "w", &snapshot, None, opts).delta;
+        let observe = |snapshot: Map<String, Value>, opts: &DeltaOptions| store.observe("a", "w", &snapshot, opts).delta;
         let opts = DeltaOptions { observation_delta: true, recordable: true, baseline_key: "k".into(), related_window_ids: vec!["w".into()] };
         assert_eq!(observe(with_generation(rows_of(&["s1:e0"], None), Some(1)), &opts), None);
         assert!(held(&store));
@@ -943,62 +870,29 @@ mod tests {
 
     #[test]
     fn a_baseline_older_than_the_observed_scope_age_is_not_a_continuation() {
-        let store = DeltaStore::new();
+        let store = DeltaStore::default();
         let start = Instant::now();
         let rows = tree_rows(20);
-        let at = |generation: u64, now: Instant| store.observe_at("a", "hwnd:0x1", &snapshot(generation, &rows), None, &options(), now);
+        let at = |generation: u64, now: Instant| store.observe_at("a", "hwnd:0x1", &snapshot(generation, &rows), &options(), now);
         at(2, start);
         assert!(at(4, start + Duration::from_secs(299)).delta.is_some());
         assert!(at(6, start + Duration::from_secs(600)).delta.is_none());
     }
 
     #[test]
-    fn a_released_session_drops_its_list_baseline_and_frames() {
-        let store = DeltaStore::new();
+    fn a_released_session_drops_its_list_and_baseline() {
+        let store = DeltaStore::default();
         let rows = tree_rows(20);
         store.record_baseline("a", "w", "k", &[]);
-        store.observe("a", "hwnd:0x1", &snapshot(2, &rows), Some("d"), &options());
-        store.observe("b", "hwnd:0x1", &snapshot(2, &rows), Some("d"), &options());
+        store.observe("a", "hwnd:0x1", &snapshot(2, &rows), &options());
+        store.observe("b", "hwnd:0x1", &snapshot(2, &rows), &options());
         {
             let inner = store.inner();
-            assert_eq!((inner.deltas.len(), inner.baselines.len(), inner.images.len()), (2, 1, 2));
+            assert_eq!((inner.deltas.len(), inner.baselines.len()), (2, 1));
         }
         store.forget_session("a");
         let inner = store.inner();
-        assert_eq!((inner.deltas.keys().collect::<Vec<_>>(), inner.baselines.len(), inner.images.len()), (vec![&"b".to_string()], 0, 1));
-    }
-
-    #[test]
-    fn only_an_identical_frame_for_the_same_target_counts_as_a_repeat() {
-        let store = DeltaStore::new();
-        let frame = |session: &str, window: &str, data: &str| {
-            store.observe(session, window, &Map::new(), Some(&image_digest(data.as_bytes())), &DeltaOptions::default()).suppress_image
-        };
-        assert!(!frame("s1", "hwnd:0x1", "AAAA"));
-        assert!(frame("s1", "hwnd:0x1", "AAAA"));
-        assert!(!frame("s1", "hwnd:0x1", "BBBB"));
-        assert!(!frame("s1", "hwnd:0x2", "BBBB"));
-        assert!(!frame("s2", "hwnd:0x1", "BBBB"), "a different conversation still needs its image");
-        store.forget_image("s1", "hwnd:0x1");
-        assert!(!frame("s1", "hwnd:0x1", "BBBB"));
-        assert!(!store.observe("s1", "hwnd:0x1", &Map::new(), None, &DeltaOptions::default()).suppress_image);
-        assert!(!store.observe("s1", "hwnd:0x1", &Map::new(), Some(""), &DeltaOptions::default()).suppress_image);
-    }
-
-    #[test]
-    fn the_frame_store_keeps_the_newest_sixty_four_targets() {
-        let store = DeltaStore::new();
-        for index in 0..65 {
-            store.observe("s", &format!("w{index}"), &Map::new(), Some("d"), &DeltaOptions::default());
-        }
-        assert_eq!(store.inner().images.len(), 64);
-        assert!(!store.observe("s", "w0", &Map::new(), Some("d"), &DeltaOptions::default()).suppress_image, "the oldest was evicted");
-        assert!(store.observe("s", "w64", &Map::new(), Some("d"), &DeltaOptions::default()).suppress_image);
-    }
-
-    #[test]
-    fn the_digest_is_the_hex_sha256() {
-        assert_eq!(image_digest(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!((inner.deltas.keys().collect::<Vec<_>>(), inner.baselines.len()), (vec![&"b".to_string()], 0));
     }
 
     fn elements(rows: &[(&str, &str, &str)]) -> Vec<Value> {
@@ -1007,7 +901,7 @@ mod tests {
 
     #[test]
     fn the_change_summary_compares_only_a_capture_of_the_same_window_and_read() {
-        let store = DeltaStore::new();
+        let store = DeltaStore::default();
         let before = elements(&[("Button", "OK", ""), ("Button", "OK", ""), ("Edit", "Name", "a"), ("Button", "Gone", "")]);
         assert_eq!(store.record_baseline("a", "w", "k", &before), None);
         let after = elements(&[("Button", "OK", ""), ("Button", "OK", ""), ("Edit", "Name", "b"), ("Button", "New", ""), ("", "", "")]);
@@ -1020,9 +914,6 @@ mod tests {
         assert_eq!(store.record_baseline("a", "other", "k", &after), None, "another window");
         assert_eq!(store.record_baseline("a", "other", "k2", &after), None, "another read");
         assert_eq!(store.record_baseline("a", "", "k2", &after), None, "a baseline without a window is never compared");
-        assert_eq!(store.ref_identity("a", "s1:e1"), Some("Button|OK#2".into()), "the last capture names what a ref targets");
-        assert_eq!(store.ref_identity("a", "s1:e9"), None);
-        assert_eq!(store.ref_identity("b", "s1:e1"), None);
     }
 
     #[test]
@@ -1057,7 +948,7 @@ mod tests {
             _ => unreachable!(),
         };
         assert_eq!(
-            capture_baseline_key(&command, "ax", 80),
+            capture_baseline_key_in_space(&command, "ax", 80, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels),
             r#"{"mode":"ax","query":"q","role":null,"visible_only":true,"include_noninteractive":null,"include_structure":null,"max_elements":80,"continuation":{"after":3}}"#
         );
     }

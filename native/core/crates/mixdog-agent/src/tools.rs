@@ -6,7 +6,6 @@
 //! ([`crate::barriers`]); results are committed in the assistant's call order, so the
 //! transcript never depends on which call finished first.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,13 +23,11 @@ use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::ScopedCacheSource;
 use mixdog_core_api::domain::provider::ToolCall;
-use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::tool::CallOptions;
 use mixdog_core_api::domain::tool::EditOccurrence;
 use mixdog_core_api::domain::tool::ImageData;
 use mixdog_core_api::domain::tool::ProgressSink;
 use mixdog_core_api::domain::tool::SurfaceKind;
-use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
@@ -72,245 +69,17 @@ use crate::response::tool_call_message;
 use crate::run::AgentError;
 use crate::run::Run;
 
-/// Consecutive identical-and-failing calls tolerated before the loop refuses
-/// to re-execute and steers the model to change approach.
-pub const REPEAT_FAIL_LIMIT: u32 = 3;
+mod repeat;
+mod set;
 
-// ---------------------------------------------------------------------------
-// Tool set and environment
-// ---------------------------------------------------------------------------
-
-/// The tools of a surface, looked up by canonical name or declared alias. An
-/// unknown name is unknown: nothing is fuzzy-matched.
-#[derive(Clone)]
-pub struct ToolSet {
-    tools: Arc<Vec<Arc<dyn Tool>>>,
-    index: Arc<HashMap<String, usize>>,
-    /// The declared aliases by their lower-case spelling: the names of other agent CLIs are answered in any case
-    /// (`isExternalAdapterTool` lower-cases the name it is given).
-    folded: Arc<HashMap<String, usize>>,
-    /// Names typo aliases, case variants and did-you-mean suggestions are
-    /// drawn from (the builtin tools; other tools match exactly only).
-    builtin: Arc<Vec<String>>,
-    /// The set is a delegated agent's: a tool with an agent text (`Tool::agent_spec`) shows that.
-    agent: bool,
-    /// Where a call to a tool the surface does not offer is looked up (see [`ToolSet::with_registry`]).
-    registry: Option<Registry>,
-    /// Catalog tools nothing registered runs, with why: a call to one is answered with the reason, not as unknown.
-    unavailable: Arc<HashMap<String, String>>,
-}
-
-#[derive(Clone)]
-struct Registry {
-    resolver: Arc<dyn mixdog_tools::policy::ToolResolver>,
-    scope: Option<String>,
-}
-
-impl ToolSet {
-    pub fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
-        let builtin = tools.iter().map(|t| t.spec().name.clone()).collect();
-        Self::with_builtins(tools, builtin)
-    }
-
-    pub fn with_builtins(tools: Vec<Arc<dyn Tool>>, builtin: Vec<String>) -> Self {
-        let mut index = HashMap::new();
-        let mut folded = HashMap::new();
-        for (i, tool) in tools.iter().enumerate() {
-            let spec = tool.spec();
-            index.insert(spec.name.clone(), i);
-            for alias in &spec.aliases {
-                index.entry(alias.clone()).or_insert(i);
-                folded.entry(alias.to_lowercase()).or_insert(i);
-            }
-        }
-        Self {
-            tools: Arc::new(tools),
-            index: Arc::new(index),
-            folded: Arc::new(folded),
-            builtin: Arc::new(builtin),
-            agent: false,
-            registry: None,
-            unavailable: Arc::default(),
-        }
-    }
-
-    /// The catalog tools this session cannot run (`name` to reason), so a call to one says so.
-    #[must_use]
-    pub fn with_unavailable(mut self, unavailable: HashMap<String, String>) -> Self {
-        self.unavailable = Arc::new(unavailable);
-        self
-    }
-
-    /// The text a call to `name` is answered with when [`Self::resolve`] finds no tool.
-    pub fn unknown_message(&self, name: &str) -> String {
-        match self.unavailable.get(name) {
-            Some(reason) => crate::text::unavailable_tool_message(name, reason),
-            None => crate::text::unknown_tool_message(name, &self.builtin_names()),
-        }
-    }
-
-    /// A call to a tool the surface does not offer (a deferred tool of a bridge session, reached by
-    /// `call_tool` or called by its name) runs the tool the registry knows under that name. The surface's own
-    /// refusals (allowlist, denied tools, read-only) are the gate's and come before this.
-    #[must_use]
-    pub fn with_registry(mut self, resolver: Arc<dyn mixdog_tools::policy::ToolResolver>, scope: Option<String>) -> Self {
-        self.registry = Some(Registry { resolver, scope });
-        self
-    }
-
-    /// The set a delegated agent's session is sent (`bindAgentOwner`).
-    #[must_use]
-    pub fn for_agent(mut self, agent: bool) -> Self {
-        self.agent = agent;
-        self
-    }
-
-    pub fn is_agent(&self) -> bool {
-        self.agent
-    }
-
-    /// A tool of the surface.
-    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
-        self.index.get(name).or_else(|| self.folded.get(&name.to_lowercase())).map(|i| &self.tools[*i])
-    }
-
-    /// The tool a call runs: one of the surface, else the registry's.
-    pub fn resolve(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        let hit = self.get(name);
-        // A name the surface reaches only through another tool's alias (`terminal` is an alias of the foreign `run` adapter)
-        // yields to a registered tool of exactly that name: a deferred tool called by its name runs, it is not refused as foreign.
-        if let Some(tool) = hit
-            && tool.spec().name == name
-        {
-            return Some(tool.clone());
-        }
-        let registered = self.registry.as_ref().and_then(|r| r.resolver.resolve(r.scope.as_deref(), name));
-        match (hit, registered) {
-            (_, Some(tool)) if tool.spec().name == name => Some(tool),
-            (Some(tool), _) => Some(tool.clone()),
-            (None, registered) => registered,
-        }
-    }
-
-    /// What a call to `call_tool` stands for, when the surface carries a projecting tool under that
-    /// name (a bridge session): the call of its target, or the text the call is answered with.
-    pub(crate) fn project(&self, thread: &mixdog_protocol::ThreadId, call: &ToolCall) -> Projection {
-        // A call the provider could not parse is never projected: it is answered with the retry notice as it stands.
-        if call.name != "call_tool" || is_invalid_args_marker(&call.arguments) {
-            return Projection::Plain;
-        }
-        let Some(projection) = self.get("call_tool").and_then(|tool| tool.projection()) else {
-            return Projection::Plain;
-        };
-        match projection.project(thread, &call.arguments) {
-            Ok((name, arguments)) => Projection::Target(ToolCall { id: call.id.clone(), name, arguments, native_type: None }),
-            Err(text) => Projection::Refused(text),
-        }
-    }
-
-    pub fn builtin_names(&self) -> Vec<&str> {
-        self.builtin.iter().map(String::as_str).collect()
-    }
-
-    pub(crate) fn reuse_invocation(&self, call: &ToolCall) -> Option<ToolCall> {
-        let tool = self.resolve(&call.name)?;
-        let mut call = call.clone();
-        crate::coerce::coerce_args_to_schema(&mut call.arguments, &self.spec_of(&tool).input_schema);
-        Some(call)
-    }
-
-    /// A typo alias or case variant of a surface tool name, as the canonical
-    /// name; the name itself otherwise.
-    pub fn canonical(&self, name: &str) -> String {
-        crate::text::canonical_name(name, self.builtin.iter().map(String::as_str)).unwrap_or(name).to_owned()
-    }
-
-    /// Whether the tool declares every call of it read-only (`readOnlyHint`).
-    pub(crate) fn declares_read_only(&self, name: &str) -> bool {
-        self.resolve(name).is_some_and(|t| t.spec().annotations.read_only_hint == Some(true))
-    }
-
-    /// Whether the call changes nothing: its tool declares every call read-only, or its arguments name one of the reading
-    /// operations of a tool that has writing ones too ([`operation_reads`]).
-    pub(crate) fn call_read_only(&self, name: &str, args: &JsonValue) -> bool {
-        self.resolve(name).is_some_and(|tool| tool.spec().annotations.read_only_hint == Some(true) || operation_reads(&tool.spec().name, args))
-    }
-
-    /// Whether the call can record an argument-validation failure ([`RepeatGuards::record`]): its arguments, coerced as it
-    /// runs with them, break its tool's declared input schema. Known from the call alone before its tool runs; a call whose
-    /// tool or schema validator cannot be had can, and one whose arguments did not parse never reaches a tool.
-    pub(crate) fn may_fail_validation(&self, call: &ToolCall) -> bool {
-        if is_invalid_args_marker(&call.arguments) {
-            return false;
-        }
-        let Some(tool) = self.resolve(&call.name) else {
-            return true;
-        };
-        let schema = &self.spec_of(&tool).input_schema;
-        let mut args = call.arguments.clone();
-        crate::coerce::coerce_args_to_schema(&mut args, schema);
-        !jsonschema::validator_for(schema).is_ok_and(|validator| validator.is_valid(&args))
-    }
-
-    /// The definition of `tool` on this set's surface: a delegated agent's own text and schema where
-    /// the tool has them (`bindAgentOwner`), the Lead's otherwise. The model is sent it, and a call's
-    /// arguments are coerced to it.
-    pub(crate) fn spec_of<'a>(&self, tool: &'a Arc<dyn Tool>) -> &'a ToolSpec {
-        if self.agent { tool.agent_spec().unwrap_or_else(|| tool.spec()) } else { tool.spec() }
-    }
-
-    /// What the model is sent. A `public: false` tool stays in the set (a rewritten call reaches it by
-    /// name) but is never listed.
-    pub fn definitions(&self) -> Vec<ToolDefinition> {
-        self.tools
-            .iter()
-            .filter(|tool| tool.spec().public)
-            .map(|tool| {
-                let spec = self.spec_of(tool);
-                ToolDefinition {
-                    name: spec.name.clone(),
-                    description: spec.description.clone(),
-                    input_schema: spec.input_schema.clone(),
-                    defer_loading: false,
-                    freeform: tool.freeform().cloned(),
-                }
-            })
-            .collect()
-    }
-
-    /// A read-only result may stand in for an identical call in the same turn
-    /// (`isToolCallDedupEligible`): the call is read-only ([`Self::call_read_only`]), and the
-    /// loaders (`load_tool`, `tool_search`) are read-only but must run to report state.
-    pub(crate) fn dedup_eligible(&self, name: &str, args: &JsonValue) -> bool {
-        !matches!(name, "load_tool" | "tool_search") && self.call_read_only(name, args)
-    }
-}
-
-/// Whether a call of the tool `name`, whose other calls write, names one of its reading operations, as the tool classifies
-/// its own operations.
-fn operation_reads(name: &str, args: &JsonValue) -> bool {
-    match name {
-        "worktree" => !mixdog_tools::git::worktree_call_mutates(args),
-        "agent" => !mixdog_tools::orch::agent::agent_call_mutates(args),
-        "todo" => !mixdog_tools::state::todo::todo_call_mutates(args),
-        "task" => !mixdog_tools::exec::task_call_mutates(args),
-        "browser" => !mixdog_tools::desktop::browser::browser_call_mutates(args),
-        "memory" => !mixdog_tools::orch::service::memory_call_mutates(args),
-        "tidy" => !mixdog_tools::orch::service::tidy_call_mutates(args),
-        "media" => !mixdog_tools::orch::service::media_call_mutates(args),
-        _ => false,
-    }
-}
-
-/// What a call is, once a projecting tool has had its say ([`ToolSet::project`]).
-pub(crate) enum Projection {
-    /// The call is its own: nothing projects it.
-    Plain,
-    /// The call of the tool a wire `call_tool` names, under the wire call's id.
-    Target(ToolCall),
-    /// The wire call names no tool: it is answered with this text and nothing runs.
-    Refused(String),
-}
+pub(crate) use repeat::Earlier;
+pub use repeat::REPEAT_FAIL_LIMIT;
+pub use repeat::RepeatGuards;
+pub(crate) use repeat::arg_shape;
+pub(crate) use repeat::failure_signature;
+pub(crate) use repeat::record_intra_turn_duplicate;
+pub(crate) use set::Projection;
+pub use set::ToolSet;
 
 /// How long a tool call may run, from its spec.
 pub type DeadlineFn = Arc<dyn Fn(&ToolSpec) -> Option<Duration> + Send + Sync>;
@@ -341,29 +110,6 @@ pub struct ToolEnv {
     pub review: Option<Arc<dyn mixdog_core_api::turn_review::TurnReviewApi>>,
 }
 
-// ---------------------------------------------------------------------------
-// Signatures and the repeat-failure guards
-// ---------------------------------------------------------------------------
-
-/// `_intraTurnSig`: the arguments as JSON with their top-level keys sorted; nested objects keep the order they came in.
-pub(crate) fn call_signature(name: &str, args: &JsonValue) -> String {
-    let body = match args {
-        JsonValue::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-            let members: Vec<String> = keys
-                .into_iter()
-                .map(|key| format!("{}:{}", mixdog_js::json_stringify(&JsonValue::String(key.clone())), mixdog_js::json_stringify(&map[key])))
-                .collect();
-            format!("{{{}}}", members.join(","))
-        }
-        other => mixdog_js::json_stringify(other),
-    };
-    format!("{name}:{body}")
-}
-
-const FAILURE_PATH_KEYS: [&str; 9] = ["base_path", "cwd", "dir", "dir_path", "directory", "file_path", "files", "path", "paths"];
-
 /// Node `path.resolve(cwd, value)`: the path against `cwd`, with `.` and `..` removed and no file system consulted.
 pub(crate) fn resolve_lexically(value: &str, cwd: &std::path::Path) -> String {
     let path = std::path::Path::new(value);
@@ -380,193 +126,6 @@ pub(crate) fn resolve_lexically(value: &str, cwd: &std::path::Path) -> String {
     }
     clean.to_string_lossy().into_owned()
 }
-
-const MCP_TOOL_PREFIX: &str = "mcp__plugin_mixdog_mixdog__";
-
-pub(crate) fn arg_shape(value: &JsonValue) -> String {
-    match value {
-        JsonValue::Null => "null".into(),
-        JsonValue::Array(items) => format!("array[{}]", items.iter().map(arg_shape).collect::<Vec<_>>().join(",")),
-        JsonValue::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-            format!("{{{}}}", keys.into_iter().map(|k| format!("{k}:{}", arg_shape(&map[k]))).collect::<Vec<_>>().join(","))
-        }
-        JsonValue::Bool(_) => "boolean".into(),
-        JsonValue::Number(_) => "number".into(),
-        JsonValue::String(_) => "string".into(),
-    }
-}
-
-/// The cycle length when `signature` would continue a 1..5-call pattern that
-/// already repeated `limit` times in `history` (executed failures only);
-/// otherwise 0.
-fn pattern_would_continue(history: &[String], signature: &str, limit: u32) -> usize {
-    let n = history.len();
-    let limit = limit as usize;
-    if limit == 0 {
-        return 0;
-    }
-    for cycle_len in 1..=5 {
-        let required = cycle_len * limit;
-        if n < required {
-            continue;
-        }
-        let start = n - required;
-        let cycle = &history[start..start + cycle_len];
-        if (0..required).all(|i| history[start + i] == cycle[i % cycle_len]) && signature == cycle[0] {
-            return cycle_len;
-        }
-    }
-    0
-}
-
-/// Cross-iteration repeat-failure guards. Distinct from the intra-turn dedup:
-/// when the model re-issues an identical normalized call that already failed
-/// [`REPEAT_FAIL_LIMIT`] times in a row, stop re-executing — the result will
-/// not change and each retry burns a full model round trip. Any success clears
-/// the chain.
-#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
-pub struct RepeatGuards {
-    last: Option<(String, u32)>,
-    history: Vec<String>,
-    shape: Option<(String, u32)>,
-    /// A tool batch has recorded an outcome (or the session record carried the keys): Node's
-    /// `session._repeat*` fields exist from then on.
-    kept: bool,
-}
-
-/// Which guard answers a call ([`RepeatGuards::skip`]).
-enum Answer {
-    /// The same normalized call failed in a row, or continues a repeated failure pattern of `cycle` calls.
-    Repeat { cycle: usize },
-    /// Equivalent malformed arguments failed validation `count` times in a row.
-    Shape { count: u32 },
-}
-
-/// A call of a batch before the one judged, whose outcome is not recorded yet ([`RepeatGuards::could_answer`]).
-pub(crate) enum Earlier {
-    /// The batch answers it without running it, whatever the guards hold: it records nothing.
-    Unrun,
-    /// It runs and records its outcome under its guard keys; `guarded` when the repeat guards are asked first and may
-    /// answer it instead, `malformed` when it can record a failed validation ([`ToolSet::may_fail_validation`]).
-    Runs { sig: String, shape_sig: String, guarded: bool, malformed: bool },
-}
-
-impl RepeatGuards {
-    /// The guards a session record carries (`_repeatFailGuard`, `_repeatFailHistory`, `_repeatArgShapeFailGuard`).
-    pub fn from_saved(saved: &serde_json::Map<String, serde_json::Value>) -> Self {
-        let guard = |key: &str| {
-            let value = saved.get(key)?;
-            Some((value.get("sig")?.as_str()?.to_owned(), u32::try_from(value.get("count")?.as_u64()?).ok()?))
-        };
-        let history = saved
-            .get("_repeatFailHistory")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
-        let kept = ["_repeatFailGuard", "_repeatFailHistory", "_repeatArgShapeFailGuard"].iter().any(|key| saved.contains_key(*key));
-        Self { last: guard("_repeatFailGuard"), history, shape: guard("_repeatArgShapeFailGuard"), kept }
-    }
-
-    /// The session record's `_repeat*` fields; empty until a tool batch recorded an outcome.
-    pub fn to_saved(&self) -> serde_json::Map<String, serde_json::Value> {
-        let mut saved = serde_json::Map::new();
-        if !self.kept {
-            return saved;
-        }
-        let guard = |slot: &Option<(String, u32)>| match slot {
-            Some((sig, count)) => serde_json::json!({ "sig": sig, "count": count }),
-            None => serde_json::Value::Null,
-        };
-        saved.insert("_repeatFailGuard".into(), guard(&self.last));
-        saved.insert("_repeatFailHistory".into(), serde_json::json!(self.history));
-        saved.insert("_repeatArgShapeFailGuard".into(), guard(&self.shape));
-        saved
-    }
-
-    /// Whether a guard could answer the call keyed `(sig, shape_sig)` when its batch reaches it, once `earlier` (the calls
-    /// of the batch before it whose outcomes are not recorded yet) have recorded theirs. Every state the guards can then
-    /// be in is judged as [`Self::skip`] judges: each earlier call that runs is recorded by [`Self::record`] as a success,
-    /// a failure or, when it is malformed, a failed validation, and one the batch answers unrun, or a guard answers in that
-    /// state, records nothing.
-    pub(crate) fn could_answer(&self, earlier: &[Earlier], sig: &str, shape_sig: &str) -> bool {
-        let mut states = std::collections::HashSet::from([self.clone()]);
-        for call in earlier {
-            let Earlier::Runs { sig: call_sig, shape_sig: call_shape, guarded, malformed } = call else { continue };
-            let outcomes: &[(bool, bool)] = if *malformed { &[(false, false), (true, false), (true, true)] } else { &[(false, false), (true, false)] };
-            states = states
-                .into_iter()
-                .flat_map(|state| {
-                    if *guarded && state.answer(call_sig, call_shape).is_some() {
-                        return vec![state];
-                    }
-                    outcomes
-                        .iter()
-                        .map(|&(failed, arg_failure)| {
-                            let mut next = state.clone();
-                            next.record(failed, call_sig.clone(), call_shape.clone(), arg_failure);
-                            next
-                        })
-                        .collect()
-                })
-                .collect();
-        }
-        states.iter().any(|state| state.answer(sig, shape_sig).is_some())
-    }
-
-    /// The guard that answers the call keyed `(sig, shape_sig)` in this state, if one does.
-    fn answer(&self, sig: &str, shape_sig: &str) -> Option<Answer> {
-        let cycle = pattern_would_continue(&self.history, sig, REPEAT_FAIL_LIMIT);
-        let same = self.last.as_ref().is_some_and(|(last, count)| last == sig && *count >= REPEAT_FAIL_LIMIT);
-        if same || cycle > 0 {
-            return Some(Answer::Repeat { cycle });
-        }
-        self.shape.as_ref().filter(|(s, count)| s == shape_sig && *count >= REPEAT_FAIL_LIMIT).map(|(_, count)| Answer::Shape { count: *count })
-    }
-
-    pub(crate) fn skip(&self, name: &str, sig: &str, shape_sig: &str) -> Option<String> {
-        Some(match self.answer(sig, shape_sig)? {
-            Answer::Repeat { cycle } => {
-                let detail = if cycle > 1 {
-                    format!("A {cycle}-call normalized failure pattern repeated {REPEAT_FAIL_LIMIT} times")
-                } else {
-                    format!("Identical normalized `{name}` call failed {} times", self.last.as_ref().map_or(REPEAT_FAIL_LIMIT, |(_, c)| *c))
-                };
-                format!("[repeat-failure-guard] {detail}; not re-executed. Retry only after its inputs or subject change; otherwise leave it unresolved.")
-            }
-            Answer::Shape { count } => format!(
-                "[repeat-argument-shape-guard] Equivalent malformed `{name}` arguments failed validation {count} times; not re-executed. Correct required fields or types before retrying."
-            ),
-        })
-    }
-
-    pub(crate) fn record(&mut self, failed: bool, sig: String, shape_sig: String, arg_failure: bool) {
-        fn bump(slot: &Option<(String, u32)>, sig: &str) -> (String, u32) {
-            match slot {
-                Some((s, c)) if s == sig => (s.clone(), c + 1),
-                _ => (sig.to_owned(), 1),
-            }
-        }
-        self.kept = true;
-        if failed {
-            self.last = Some(bump(&self.last, &sig));
-            self.history.push(sig);
-            if self.history.len() > 25 {
-                let excess = self.history.len() - 25;
-                self.history.drain(..excess);
-            }
-        } else {
-            self.last = None;
-            self.history.clear();
-        }
-        self.shape = (failed && arg_failure).then(|| bump(&self.shape, &shape_sig));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// One call
-// ---------------------------------------------------------------------------
 
 pub(crate) struct Executed {
     pub(crate) message: AgentMessage,
@@ -701,7 +260,9 @@ pub(crate) fn is_invalid_args_marker(arguments: &JsonValue) -> bool {
     arguments.get("__invalidToolArgs").and_then(JsonValue::as_bool) == Some(true)
 }
 
-/// Every call that went through `executeBatchCall` is a completed call and its result carries a `toolTiming`\n/// (`completedToolResult`, `tool-batch/finalize.mjs:295`), a refusal, an invalid-argument notice or a skip included; only a call the\n/// batch answers beforehand (a duplicate, a guard, a limit) has none. A call that ran has its own marks already.
+/// Every call that went through `executeBatchCall` is a completed call and its result carries a `toolTiming`
+/// (`completedToolResult`, `tool-batch/finalize.mjs:295`), a refusal, an invalid-argument notice or a skip included; only a call the
+/// batch answers beforehand (a duplicate, a guard, a limit) has none. A call that ran has its own marks already.
 pub(crate) fn stamp_timing(mut executed: Executed, dispatch_started_at: i64, clock: &dyn Clock) -> Executed {
     if executed.message.tool_timing.is_none() {
         let now = clock.now_ms();
@@ -808,31 +369,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The batch
-// ---------------------------------------------------------------------------
-
-/// Records one call into the incremental intra-turn duplicate tracker (`first_by_sig`).
-/// Returns the first call's id when `call` is an identical read-only twin; a non-eligible call
-/// between them clears `first_by_sig` and breaks the run.
-pub(crate) fn record_intra_turn_duplicate(first_by_sig: &mut HashMap<String, String>, call: &ToolCall, tools: &ToolSet) -> Option<String> {
-    if call.id.is_empty() {
-        return None;
-    }
-    if !tools.dedup_eligible(&call.name, &call.arguments) {
-        first_by_sig.clear();
-        return None;
-    }
-    let sig = call_signature(&call.name, &call.arguments);
-    match first_by_sig.get(&sig) {
-        None => {
-            first_by_sig.insert(sig, call.id.clone());
-            None
-        }
-        Some(first) => Some(first.clone()),
-    }
-}
-
 /// The array inputs of the tools that take several targets in one call (`ARRAY_INPUTS`, `tool-batch-trace.mjs:6`), each dimension
 /// counted on its own.
 fn array_inputs(tool: &str) -> Option<&'static [&'static str]> {
@@ -889,6 +425,8 @@ mod tests {
             .collect();
         assert_eq!(sizes, [(Some(1280), Some(720)), (None, None)]);
     }
+
+    use mixdog_core_api::domain::tool::Tool;
 
     use super::*;
 
@@ -1140,35 +678,6 @@ mod tests {
         assert_eq!(io_timeout_from("2147483647"), Some(Duration::from_millis(2_147_483_647)));
         assert_eq!(io_timeout_from("2147483648"), None);
         assert_eq!(io_timeout_from("1e30"), None);
-    }
-
-    #[test]
-    fn repeat_failure_cycles_are_detected() {
-        let h = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(pattern_would_continue(&h(&["a", "a", "a"]), "a", 3), 1);
-        assert_eq!(pattern_would_continue(&h(&["a", "a"]), "a", 3), 0);
-        let cycle = h(&["a", "b", "a", "b", "a", "b"]);
-        assert_eq!(pattern_would_continue(&cycle, "a", 3), 2);
-        assert_eq!(pattern_would_continue(&cycle, "b", 3), 0);
-    }
-
-    #[test]
-    fn a_success_clears_the_failure_chain() {
-        let mut guards = RepeatGuards::default();
-        for _ in 0..3 {
-            guards.record(true, "read:{}".into(), "read:{}".into(), false);
-        }
-        assert!(guards.skip("read", "read:{}", "read:{}").is_some());
-        guards.record(false, "grep:{}".into(), "grep:{}".into(), false);
-        assert!(guards.skip("read", "read:{}", "read:{}").is_none());
-    }
-
-    #[test]
-    fn signatures_ignore_top_level_key_order() {
-        let a = serde_json::json!({"b": 1, "a": [1, {"y": 2, "x": 3}]});
-        let b = serde_json::json!({"a": [1, {"y": 2, "x": 3}], "b": 1});
-        assert_eq!(call_signature("t", &a), call_signature("t", &b));
-        assert_eq!(arg_shape(&a), "{a:array[number,{x:number,y:number}],b:number}");
     }
 
     impl crate::env::Clock for NoClock {
@@ -1475,67 +984,6 @@ mod tests {
     }
 }
 
-/// Lexical `normalize`/`resolve` of a path value against `cwd`, lowercased on
-/// Windows and with `/` separators, so two spellings of one path agree.
-fn normalize_failure_path(value: &str, cwd: &std::path::Path) -> String {
-    let has_scheme = value.split_once("://").is_some_and(|(scheme, _)| {
-        let mut chars = scheme.chars();
-        chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-    });
-    if value.is_empty() || has_scheme {
-        return value.to_owned();
-    }
-    // An absolute value (on Windows also one rooted without a drive, `/x`) is normalized where it stands, not placed under `cwd`.
-    let mut out = if mixdog_js::nodepath::is_absolute_host(value) {
-        mixdog_js::nodepath::normalize_host(value)
-    } else {
-        mixdog_js::nodepath::resolve_host(&[&cwd.to_string_lossy(), value])
-    };
-    if cfg!(windows) {
-        out = out.to_lowercase();
-    }
-    out.replace('\\', "/")
-}
-fn canonical_failure(value: &JsonValue, key: &str, cwd: &std::path::Path, out: &mut String) {
-    match value {
-        JsonValue::String(s) if FAILURE_PATH_KEYS.contains(&key.to_lowercase().as_str()) => {
-            out.push_str(&JsonValue::String(normalize_failure_path(s, cwd)).to_string());
-        }
-        JsonValue::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                canonical_failure(item, key, cwd, out);
-            }
-            out.push(']');
-        }
-        JsonValue::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-            out.push('{');
-            for (i, k) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&JsonValue::String(k.clone()).to_string());
-                out.push(':');
-                canonical_failure(&map[k], k, cwd, out);
-            }
-            out.push('}');
-        }
-        other => out.push_str(&mixdog_js::json_stringify(other)),
-    }
-}
-/// The repeat-failure signature: the call with path-valued arguments
-/// normalized against `cwd`.
-pub(crate) fn failure_signature(name: &str, args: &JsonValue, cwd: &std::path::Path) -> String {
-    let bare = name.strip_prefix(MCP_TOOL_PREFIX).unwrap_or(name);
-    let mut out = format!("{bare}:");
-    canonical_failure(args, "", cwd, &mut out);
-    out
-}
 pub(crate) struct CallEnv {
     pub(crate) reuse: Option<Arc<dyn crate::env::ResultReuse>>,
     pub(crate) tools: ToolSet,
@@ -1806,13 +1254,7 @@ pub async fn run_nested(
     };
     let mut args = target.args.clone();
     crate::coerce::coerce_args_to_schema(&mut args, &spec.input_schema);
-    let hook_call = GateCall {
-        name: target.name.clone(),
-        args: args.clone(),
-        schema_name: target.schema_name.clone(),
-        cwd: target.cwd.clone(),
-        connector_account: target.connector_account.clone(),
-    };
+    let hook_call = GateCall { args: args.clone(), ..target };
     let timeout = ctx.deadline.map(|d| d.saturating_duration_since(Instant::now()));
     let mut running = Box::pin(mixdog_rt::in_tool_call(mixdog_rt::tool_label(&spec.name), tool.call(&nested, args)));
     let waited = Scope::new().cancel(&ctx.cancel).deadline(nested.deadline).run_with_grace(&mut running, TOOL_GRACE, || nested.cancel.cancel()).await;
@@ -2023,7 +1465,7 @@ async fn execute_gated(
     let read_only_io = READ_ONLY_IO_TOOL_NAMES.contains(&spec.name.as_str());
     // A rewritten invocation must not fill the original call's key, and a call running behind an unfinished
     // reuse invalidator in the same batch must not be served from (or populate) the reuse cache.
-    let mut reuse_write = if !env.bypass_reuse
+    let reuse_write = if !env.bypass_reuse
         && let Some(reuse) = &env.reuse
         && unchanged
     {
@@ -2074,74 +1516,15 @@ async fn execute_gated(
     if let Some(reuse) = mutation {
         let failed = match &outcome {
             Err(_) => true,
-            Ok(out) => {
-                !out.explicit_success
-                    && matches!(render_output(out.parts.clone()), Content::Text(text)
-                    if crate::result_kind::classify_result_kind(&text, &execution_name) == crate::result_kind::ResultKind::Error)
-            }
+            Ok(out) => result_text_failed(&render_output(out.parts.clone()), &execution_name, out.explicit_success),
         };
         reuse.after_call(&execution_name, &target_args_for_hook, execution_cwd.as_path(), failed).await;
     }
     drop(mutation_guard);
     match outcome {
-        Ok(mut output) => {
-            let parts = std::mem::take(&mut output.parts);
-            let follow_up_messages = std::mem::take(&mut output.follow_up_messages);
-            let postprocess_started_at = env.clock.now_ms();
-            let mut content = render_output(parts);
-            let mut hook_rewrote = false;
-            // PostToolUse may override the model-visible text, never the
-            // follow-up message channel.
-            if let (Some(hooks), Content::Text(visible)) = (&env.hooks, &content)
-                && let Some(Some(updated)) = hooked(
-                    &env.cancel,
-                    hooks.after_tool(
-                        &call.id,
-                        &GateCall {
-                            name: target.name.clone(),
-                            args: target_args_for_hook,
-                            schema_name: target.schema_name.clone(),
-                            cwd: target.cwd.clone(),
-                            connector_account: target.connector_account.clone(),
-                        },
-                        visible,
-                    ),
-                )
-                .await
-            {
-                content = Content::Text(updated.into());
-                hook_rewrote = true;
-                // A hook response depends on the current invocation, not
-                // just on the arguments and filesystem dependency proof.
-                reuse_write = None;
-            }
-            // A tool that answers `Error: …` instead of failing (an MCP tool, `agent`, `Skill`) failed as a hook's refusal does.
-            let failed = result_text_failed(&content, &name, output.explicit_success);
-            let kind = if failed { ToolKind::Error } else { ToolKind::Normal };
-            let mut message = AgentMessage::tool_result(&call.id, content, kind);
-            message.tool_timing = Some(timing(postprocess_started_at));
-            message.ui_diff = output.meta.as_ref().and_then(|m| m.get("uiDiff")).and_then(|d| d.as_str()).map(str::to_owned);
-            // A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.
-            message.tool_meta = output.meta.as_ref().filter(|m| m.get("code").and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty())).cloned();
-            Executed {
-                message,
-                failed,
-                arg_failure: false,
-                conflict: false,
-                // `isValidNewMessage` (`tool-envelope.mjs`): an empty follow-up is no message.
-                follow_ups: follow_up_messages
-                    .into_iter()
-                    .filter(|m| !mixdog_js::js_trim(&m.text).is_empty())
-                    .map(|m| AgentMessage::sourced(Source::Skill, m.text))
-                    .collect(),
-                cache_hit: None,
-                reuse_write,
-                output: Some(output),
-                // The tool's own error text is a result it returned, not a throw (`early_result`).
-                returned: failed && !hook_rewrote,
-                tool_ms: 0,
-                execution_intervals: Vec::new(),
-            }
+        Ok(output) => {
+            let hook_call = GateCall { args: target_args_for_hook, ..target };
+            completed(env, &call.id, &name, hook_call, output, timing, reuse_write).await
         }
         Err(error) => {
             // A tool that fails gives the model `Error: <message>` (`execute-call.mjs:69`), once.
@@ -2158,6 +1541,61 @@ async fn execute_gated(
             executed.conflict = matches!(error.code, ToolErrorCode::Conflict { matches } if matches >= 2);
             executed
         }
+    }
+}
+
+/// A tool's returned output as the call's answer.
+async fn completed(
+    env: &CallEnv,
+    call_id: &str,
+    name: &str,
+    hook_call: GateCall,
+    mut output: ToolOutput,
+    timing: impl Fn(i64) -> ToolTiming,
+    mut reuse_write: Option<Box<dyn crate::env::ReuseWrite>>,
+) -> Executed {
+    let parts = std::mem::take(&mut output.parts);
+    let follow_up_messages = std::mem::take(&mut output.follow_up_messages);
+    let postprocess_started_at = env.clock.now_ms();
+    let mut content = render_output(parts);
+    let mut hook_rewrote = false;
+    // PostToolUse may override the model-visible text, never the
+    // follow-up message channel.
+    if let (Some(hooks), Content::Text(visible)) = (&env.hooks, &content)
+        && let Some(Some(updated)) = hooked(&env.cancel, hooks.after_tool(call_id, &hook_call, visible)).await
+    {
+        content = Content::Text(updated.into());
+        hook_rewrote = true;
+        // A hook response depends on the current invocation, not
+        // just on the arguments and filesystem dependency proof.
+        reuse_write = None;
+    }
+    // A tool that answers `Error: …` instead of failing (an MCP tool, `agent`, `Skill`) failed as a hook's refusal does.
+    let failed = result_text_failed(&content, name, output.explicit_success);
+    let kind = if failed { ToolKind::Error } else { ToolKind::Normal };
+    let mut message = AgentMessage::tool_result(call_id, content, kind);
+    message.tool_timing = Some(timing(postprocess_started_at));
+    message.ui_diff = output.meta.as_ref().and_then(|m| m.get("uiDiff")).and_then(|d| d.as_str()).map(str::to_owned);
+    // A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.
+    message.tool_meta = output.meta.as_ref().filter(|m| m.get("code").and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty())).cloned();
+    Executed {
+        message,
+        failed,
+        arg_failure: false,
+        conflict: false,
+        // `isValidNewMessage` (`tool-envelope.mjs`): an empty follow-up is no message.
+        follow_ups: follow_up_messages
+            .into_iter()
+            .filter(|m| !mixdog_js::js_trim(&m.text).is_empty())
+            .map(|m| AgentMessage::sourced(Source::Skill, m.text))
+            .collect(),
+        cache_hit: None,
+        reuse_write,
+        output: Some(output),
+        // The tool's own error text is a result it returned, not a throw (`early_result`).
+        returned: failed && !hook_rewrote,
+        tool_ms: 0,
+        execution_intervals: Vec::new(),
     }
 }
 /// A read-only I/O tool's wait ends the moment the run is aborted, and a deadline fires the tool's signal and leaves it

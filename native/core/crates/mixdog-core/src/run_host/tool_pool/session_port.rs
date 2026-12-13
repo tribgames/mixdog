@@ -52,6 +52,8 @@ use mixdog_app_protocol::v2::thread::ThreadItemsListResponse;
 use mixdog_core_session::session::transcript_row;
 
 use super::callers::ThreadCallers;
+use super::session_control;
+use super::session_control::SessionListing;
 use super::session_output::ListPage;
 
 mod actions;
@@ -110,8 +112,6 @@ impl ThreadCatalog for mixdog_core_session::session::thread_list::ThreadListServ
         SessionWork { handed_by: overlay.handed_by.unwrap_or_default(), awaiting_approval: overlay.awaiting_approval == Some(true) }
     }
 }
-use super::session_control;
-use super::session_control::SessionListing;
 
 /// Requests to a thread, open or not (`CallContext::internal`): the directory seen as the tools
 /// see it.
@@ -153,18 +153,12 @@ impl SettingsRequests {
 #[async_trait]
 impl ThreadRequests for SettingsRequests {
     async fn request(&self, thread: &ThreadId, method: &'static str, params: Value) -> Result<Value, CoreError> {
-        let ctx = CallContext::internal("session-tool");
-        let op = OpId::from(params.get("opId").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| uuid::Uuid::now_v7().to_string()));
-        let request = CoreRequest { method: Method(method), params, op: Some(op), ctx: ctx.clone() };
-        let reply = if mixdog_core_session::session::thread_settings::METHODS.contains(&method) {
-            self.settings.call(request).await?
-        } else {
-            return directory_request(&self.directory, thread, request).await;
-        };
-        match reply {
-            Reply::Value(value) => Ok(value),
-            Reply::Subscribe(_) => Ok(Value::Null),
+        if !mixdog_core_session::session::thread_settings::METHODS.contains(&method) {
+            return directory_call(&self.directory, thread, method, params).await;
         }
+        let op = op_of(&params);
+        let request = CoreRequest { method: Method(method), params, op: Some(op), ctx: CallContext::internal("session-tool") };
+        Ok(reply_value(self.settings.call(request).await?))
     }
 
     async fn set_caller_cwd(&self, thread: &ThreadId, path: &str) -> Result<String, CoreError> {
@@ -188,12 +182,7 @@ impl ThreadRequests for SettingsRequests {
     }
 
     async fn start(&self, params: Value) -> Result<Value, CoreError> {
-        let op = OpId::from(uuid::Uuid::now_v7().to_string());
-        let request = CoreRequest { method: Method("thread/start"), params, op: Some(op), ctx: CallContext::internal("session-tool") };
-        match mixdog_core_api::ThreadDirectory::request(&*self.directory, request).await? {
-            Reply::Value(value) => Ok(value),
-            Reply::Subscribe(started) => Ok(started.result),
-        }
+        start_thread(&self.directory, params).await
     }
 
     fn turn_state(&self, thread: &ThreadId) -> (u32, Vec<String>) {
@@ -230,12 +219,7 @@ impl ThreadRequests for SessionDirectory {
     }
 
     async fn start(&self, params: Value) -> Result<Value, CoreError> {
-        let op = OpId::from(uuid::Uuid::now_v7().to_string());
-        let request = CoreRequest { method: Method("thread/start"), params, op: Some(op), ctx: CallContext::internal("session-tool") };
-        match mixdog_core_api::ThreadDirectory::request(self, request).await? {
-            Reply::Value(value) => Ok(value),
-            Reply::Subscribe(started) => Ok(started.result),
-        }
+        start_thread(self, params).await
     }
 
     fn turn_state(&self, thread: &ThreadId) -> (u32, Vec<String>) {
@@ -243,26 +227,42 @@ impl ThreadRequests for SessionDirectory {
     }
 }
 
+/// A `thread/start` through the directory: the new thread's row.
+async fn start_thread(directory: &SessionDirectory, params: Value) -> Result<Value, CoreError> {
+    let op = OpId::from(uuid::Uuid::now_v7().to_string());
+    let request = CoreRequest { method: Method("thread/start"), params, op: Some(op), ctx: CallContext::internal("session-tool") };
+    match mixdog_core_api::ThreadDirectory::request(directory, request).await? {
+        Reply::Value(value) => Ok(value),
+        Reply::Subscribe(started) => Ok(started.result),
+    }
+}
+
+fn reply_value(reply: Reply) -> Value {
+    match reply {
+        Reply::Value(value) => value,
+        Reply::Subscribe(_) => Value::Null,
+    }
+}
+
+/// The request's own `opId`, else a new one.
+fn op_of(params: &Value) -> OpId {
+    OpId::from(params.get("opId").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| uuid::Uuid::now_v7().to_string()))
+}
+
 /// A request to a thread through the directory: the thread's actor answers it, the thread opened for it when it is not loaded.
 pub(super) async fn directory_request(directory: &SessionDirectory, thread: &ThreadId, request: CoreRequest) -> Result<Value, CoreError> {
     // A transcript page (`service.readSession({ transcriptRange })` of `session action=read`) is the directory's own read
     // (`reads::serve_read`), answered from the store whether the thread is loaded or not; the thread's actor refuses it.
     if request.method.as_str() == "thread/items/list" {
-        return match mixdog_core_api::ThreadDirectory::request(directory, request).await? {
-            Reply::Value(value) => Ok(value),
-            Reply::Subscribe(_) => Ok(Value::Null),
-        };
+        return Ok(reply_value(mixdog_core_api::ThreadDirectory::request(directory, request).await?));
     }
     let handle = directory.open_handle(thread, &request.ctx).await?;
-    match handle.request(request).await? {
-        Reply::Value(value) => Ok(value),
-        Reply::Subscribe(_) => Ok(Value::Null),
-    }
+    Ok(reply_value(handle.request(request).await?))
 }
 
 /// [`directory_request`] for a `method` with its `params`, as an internal call of the session tool.
 pub(super) async fn directory_call(directory: &SessionDirectory, thread: &ThreadId, method: &'static str, params: Value) -> Result<Value, CoreError> {
-    let op = OpId::from(params.get("opId").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| uuid::Uuid::now_v7().to_string()));
+    let op = op_of(&params);
     directory_request(directory, thread, CoreRequest { method: Method(method), params, op: Some(op), ctx: CallContext::internal("session-tool") }).await
 }
 

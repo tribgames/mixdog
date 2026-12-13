@@ -981,7 +981,7 @@ mod liveness {
     }
 
     /// Cancelling is dropping the stream: the pending read and the body behind it are released at once.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dropping_a_stream_that_is_waiting_for_bytes_releases_its_body() {
         let (adapter, released) = silent_adapter();
         let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("attempt");
@@ -1136,4 +1136,301 @@ fn chat_and_responses_wires_send_model_max_output_tokens_and_prefer_recovery_ove
     assert_eq!(encode(&mimo, RequestOptions::default())["max_completion_tokens"], 128_000);
     assert_eq!(encode(&mimo, RequestOptions { max_output_tokens_at_most: Some(68_000), ..RequestOptions::default() })["max_completion_tokens"], 68_000);
     assert_eq!(encode(&mimo, RequestOptions { max_output_tokens_at_most: Some(200_000), ..RequestOptions::default() })["max_completion_tokens"], 128_000);
+}
+
+#[tokio::test]
+async fn stateful_responses_requests_and_compat_hosted_calls_forbid_midstream_replay() {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use mixdog_core_api::domain::provider::{ProgressKind, ProviderAdapter, ProviderError, StreamEvent, TransportFault, WireRequest};
+    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
+    use mixdog_protocol::ProviderId;
+
+    use crate::catalog::CachedModelInfo;
+    use crate::providers::connect::rewrite::{HttpAdapter, RewriteCodec, StaticCredential};
+    use crate::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
+    use crate::transport::http::{BodyStream, HttpResponse, HttpSend};
+    use crate::transport::link::Exchange;
+
+    let obj = |value: serde_json::Value| value.as_object().cloned().unwrap();
+    let mutates = |body: serde_json::Value| {
+        let cfg = CustomRequestConfig { request_body: obj(body), ..CustomRequestConfig::default() };
+        cfg.mutates_responses_state("m")
+    };
+    assert!(mutates(json!({"conversation": "conv_123"})));
+    assert!(mutates(json!({"conversation": {"id": "conv_123"}})));
+    assert!(mutates(json!({"background": true})));
+    assert!(!mutates(json!({"store": true})), "store:true alone must not trigger stateful veto");
+    assert!(!mutates(json!({"store": false})));
+    assert!(!mutates(json!({"conversation": null, "background": false})));
+    assert!(!mutates(json!({"conversation": "  "})));
+    assert!(!mutates(json!({})));
+    let overridden = CustomRequestConfig {
+        request_body: obj(json!({"conversation": "conv_1"})),
+        model_body: obj(json!({"m": {"conversation": null}})),
+        ..CustomRequestConfig::default()
+    };
+    assert!(!overridden.mutates_responses_state("m"));
+    assert!(overridden.mutates_responses_state("other"));
+
+    struct NoRows;
+    impl CachedModelInfo for NoRows {
+        fn cached_row(&self, _: &str) -> Option<Arc<serde_json::Value>> {
+            None
+        }
+    }
+
+    struct FaultBody {
+        chunks: VecDeque<Bytes>,
+        fault: Option<TransportFault>,
+    }
+
+    #[async_trait]
+    impl BodyStream for FaultBody {
+        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+            if let Some(chunk) = self.chunks.pop_front() {
+                return Some(Ok(chunk));
+            }
+            self.fault.take().map(Err)
+        }
+    }
+
+    struct ScriptedHttp {
+        sse: &'static str,
+        fault: Option<TransportFault>,
+    }
+
+    #[async_trait]
+    impl HttpSend for ScriptedHttp {
+        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(FaultBody { chunks: VecDeque::from([Bytes::from_static(self.sse.as_bytes())]), fault: self.fault.clone() }),
+            })
+        }
+    }
+
+    let policy = super::retry::unprofiled();
+    let decider = crate::retry::StandardRetryDecider;
+    let samples = JitterSamples { step: 0.5, advice: 0.5 };
+    let state = RetryState::new(RetryClass::Midstream, "m");
+
+    let run_custom = |sse: &'static str, fault: Option<TransportFault>, request_body: serde_json::Value| {
+        let policy = policy.clone();
+        async move {
+            let url = "http://127.0.0.1/v1";
+            let reasoning = ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: url.into() };
+            let config = CustomRequestConfig { request_body: obj(request_body), ..CustomRequestConfig::default() };
+            let rewriter = CustomRewriter { config, wire: Protocol::OpenaiResponses, reasoning };
+            let codec = Arc::new(RewriteCodec::new(responses_codec("custom-box", url), rewriter));
+            let http: Arc<dyn HttpSend> = Arc::new(ScriptedHttp { sse, fault });
+            let adapter = HttpAdapter::from_rewrite(ProviderId::from("custom-box"), codec, http, Arc::new(StaticCredential(None)), policy);
+            let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("stream opens");
+            let mut events = Vec::new();
+            let err = loop {
+                match stream.next().await.expect("fault ends stream") {
+                    Ok(ev) => events.push(ev),
+                    Err(err) => break err,
+                }
+            };
+            (events, err)
+        }
+    };
+
+    let refusal_only_sse = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"m\"}}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\n",
+        "data: {\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"cannot comply\"}\n\n",
+    );
+
+    // All three conditions hold (stateful conversation/background + response started + transport cut): replay forbidden.
+    for extra in [json!({"conversation": "conv_1"}), json!({"background": true})] {
+        let (events, err) = run_custom(refusal_only_sse, Some(TransportFault::H2GoAway { code: 11 }), extra).await;
+        assert!(events.iter().all(|e| !matches!(e, StreamEvent::TextDelta(_) | StreamEvent::ReasoningDelta(_))), "semantic only: {events:?}");
+        assert!(err.unsafe_to_retry, "stateful started cut must forbid replay");
+        assert_eq!(err.should_retry, Some(false));
+        assert_eq!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Surface);
+    }
+
+    // The terminal record arrives unreadable and the body ends: the outcome is as unknown as after a cut.
+    let unreadable_tail = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"m\"}}\n\n",
+        "data: {\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"cannot comply\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"respon",
+    );
+    let (_events, err) = run_custom(unreadable_tail, None, json!({"conversation": "conv_1"})).await;
+    assert!(err.transport.is_none(), "an unreadable record is not a transport fault: {err:?}");
+    assert!(err.unsafe_to_retry, "a stateful response that began and did not end must forbid replay");
+    assert_eq!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Surface);
+    let (_events, stateless) = run_custom(unreadable_tail, None, json!({})).await;
+    assert!(!stateless.unsafe_to_retry);
+
+    // Control: stateless request with identical refusal-only cut remains retryable.
+    let (_events, stateless_err) = run_custom(refusal_only_sse, Some(TransportFault::H2GoAway { code: 11 }), json!({})).await;
+    assert!(!stateless_err.unsafe_to_retry);
+    assert!(matches!(decider.verdict(&stateless_err, &state, &policy, samples).verdict, Verdict::Retry { .. }));
+
+    // Compat collector hosted server tool call (code_interpreter_call) must set tool_dispatched and forbid replay.
+    let hosted_sse = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"m\"}}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"code_interpreter_call\",\"id\":\"ci_1\",\"status\":\"in_progress\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"code_interpreter_call\",\"id\":\"ci_1\",\"status\":\"completed\"}}\n\n",
+    );
+    let (events, hosted_err) = run_custom(hosted_sse, Some(TransportFault::H2GoAway { code: 11 }), json!({})).await;
+    assert!(events.contains(&StreamEvent::Progress(ProgressKind::Tool)), "hosted call done must report tool progress: {events:?}");
+    assert!(hosted_err.exposure.tool_dispatched, "compat collector must latch tool_dispatched on hosted call");
+    assert!(hosted_err.unsafe_to_retry, "hosted call cut must forbid replay");
+    assert_eq!(decider.verdict(&hosted_err, &state, &policy, samples).verdict, Verdict::Surface);
+}
+
+#[tokio::test]
+async fn stateful_veto_does_not_fire_when_cut_precedes_first_response_event() {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
+    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
+    use mixdog_protocol::ProviderId;
+
+    use crate::catalog::CachedModelInfo;
+    use crate::providers::connect::rewrite::{HttpAdapter, RewriteCodec, StaticCredential};
+    use crate::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
+    use crate::transport::http::{BodyStream, HttpResponse, HttpSend};
+    use crate::transport::link::Exchange;
+
+    struct NoRows;
+    impl CachedModelInfo for NoRows {
+        fn cached_row(&self, _: &str) -> Option<Arc<serde_json::Value>> {
+            None
+        }
+    }
+    struct CutBeforePayload {
+        chunks: VecDeque<Bytes>,
+        fault: Option<TransportFault>,
+    }
+    #[async_trait]
+    impl BodyStream for CutBeforePayload {
+        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+            if let Some(chunk) = self.chunks.pop_front() {
+                return Some(Ok(chunk));
+            }
+            self.fault.take().map(Err)
+        }
+    }
+    struct ScriptedHttp {
+        chunks: Vec<&'static [u8]>,
+        fault: Option<TransportFault>,
+    }
+    #[async_trait]
+    impl HttpSend for ScriptedHttp {
+        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(CutBeforePayload { chunks: self.chunks.iter().copied().map(Bytes::from_static).collect(), fault: self.fault.clone() }),
+            })
+        }
+    }
+
+    let policy = super::retry::unprofiled();
+    let decider = crate::retry::StandardRetryDecider;
+    let samples = JitterSamples { step: 0.5, advice: 0.5 };
+    let state = RetryState::new(RetryClass::Midstream, "m");
+    let url = "http://127.0.0.1/v1";
+
+    for (chunks, fault) in [
+        (vec![b": keepalive\n\n".as_slice()], Some(TransportFault::H2GoAway { code: 11 })),
+        (vec![b"data: {\"type\":\"ping\"}\n\n".as_slice()], Some(TransportFault::H2GoAway { code: 11 })),
+        (vec![], None),
+    ] {
+        let reasoning = ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: url.into() };
+        let config = CustomRequestConfig { request_body: json!({"conversation": "conv_1"}).as_object().cloned().unwrap(), ..CustomRequestConfig::default() };
+        let codec = Arc::new(RewriteCodec::new(responses_codec("custom-box", url), CustomRewriter { config, wire: Protocol::OpenaiResponses, reasoning }));
+        let http: Arc<dyn HttpSend> = Arc::new(ScriptedHttp { chunks, fault });
+        let adapter = HttpAdapter::from_rewrite(ProviderId::from("custom-box"), codec, http, Arc::new(StaticCredential(None)), policy.clone());
+        let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("stream opens");
+        let err = loop {
+            match stream.next().await.expect("cut ends stream") {
+                Ok(_) => continue,
+                Err(err) => break err,
+            }
+        };
+        assert!(err.transport.is_some());
+        assert!(!err.unsafe_to_retry, "cut before first response event must not trigger stateful veto");
+        assert_ne!(err.should_retry, Some(false));
+        assert!(matches!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Retry { .. }));
+    }
+}
+
+#[tokio::test]
+async fn stateful_veto_does_not_fire_on_explicit_in_band_server_error() {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
+    use mixdog_protocol::ProviderId;
+
+    use crate::catalog::CachedModelInfo;
+    use crate::providers::connect::rewrite::{HttpAdapter, RewriteCodec, StaticCredential};
+    use crate::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
+    use crate::transport::http::{BodyStream, HttpResponse, HttpSend};
+    use crate::transport::link::Exchange;
+
+    struct NoRows;
+    impl CachedModelInfo for NoRows {
+        fn cached_row(&self, _: &str) -> Option<Arc<serde_json::Value>> {
+            None
+        }
+    }
+    struct OnceBody(VecDeque<Bytes>);
+    #[async_trait]
+    impl BodyStream for OnceBody {
+        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
+            self.0.pop_front().map(Ok)
+        }
+    }
+    struct ScriptedHttp(&'static str);
+    #[async_trait]
+    impl HttpSend for ScriptedHttp {
+        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
+            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(OnceBody(VecDeque::from([Bytes::from_static(self.0.as_bytes())]))) })
+        }
+    }
+
+    let policy = super::retry::unprofiled();
+    let url = "http://127.0.0.1/v1";
+    let auth_sse = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"m\"}}\n\n",
+        "data: {\"type\":\"error\",\"error\":{\"status\":401,\"type\":\"authentication_error\",\"message\":\"invalid api key\"}}\n\n",
+    );
+    let failed_sse = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"m\"}}\n\n",
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"status\":429,\"code\":\"rate_limit_exceeded\",\"message\":\"rate limit\"}}}\n\n",
+    );
+
+    for sse in [auth_sse, failed_sse] {
+        let reasoning = ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: url.into() };
+        let config = CustomRequestConfig { request_body: json!({"conversation": "conv_1"}).as_object().cloned().unwrap(), ..CustomRequestConfig::default() };
+        let codec = Arc::new(RewriteCodec::new(responses_codec("custom-box", url), CustomRewriter { config, wire: Protocol::OpenaiResponses, reasoning }));
+        let http: Arc<dyn HttpSend> = Arc::new(ScriptedHttp(sse));
+        let adapter = HttpAdapter::from_rewrite(ProviderId::from("custom-box"), codec, http, Arc::new(StaticCredential(None)), policy.clone());
+        let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("stream opens");
+        let err = loop {
+            match stream.next().await.expect("in-band error ends stream") {
+                Ok(_) => continue,
+                Err(err) => break err,
+            }
+        };
+        assert!(err.transport.is_none(), "server-reported error is not a transport fault");
+        assert!(!err.unsafe_to_retry, "explicit in-band server error must not set unsafe_to_retry (keeps rotation/fallback working)");
+        assert_ne!(err.should_retry, Some(false));
+    }
 }

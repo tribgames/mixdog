@@ -203,9 +203,7 @@ pub fn range(scope: &PaneScope, rel: &str, offset: u64, length: u64) -> WsResult
     read_window(&mut opened.file, &served.absolute, served.mime, offset, length)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use mixdog_js::hex_encode as hex;
 
 /// `visualizePaneFile`: what pane `index` loads. The file is the pane's own, relative to its root; an HTML pane also carries the
 /// content identity its page cache is keyed on (`live` or `v<version>`, and the sha-256 of the bytes) when it is within

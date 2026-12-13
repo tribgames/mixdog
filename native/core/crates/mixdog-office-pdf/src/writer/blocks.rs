@@ -58,19 +58,9 @@ fn definition(kind: &str) -> Option<Definition> {
 
 // JavaScript values
 
-/// JavaScript truthiness of a present value.
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+pub use mixdog_js::truthy;
 
-pub fn is_truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(truthy)
-}
+pub use mixdog_js::truthy_opt as is_truthy;
 
 /// `Number(value || fallback)`.
 pub fn num_or(value: Option<&Value>, fallback: f64) -> f64 {

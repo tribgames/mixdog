@@ -71,6 +71,7 @@ fn unreadable(lane: &InLane<MaintenanceIo>, path: &Path, error: &std::io::Error)
         None => "cannot read file".to_owned(),
     }
 }
+
 /// `jsonErrorMessage(error)` (`plugin-mcp.mjs`): a JSON parse failure as a location only, since the
 /// engine's message may quote the offending source text, which can hold credentials. The location is
 /// read out of V8's message, so the text must be the message V8 raises.
@@ -108,6 +109,7 @@ fn parse_json(bytes: &[u8]) -> Result<Value, String> {
         json_error_message(&message)
     })
 }
+
 /// The first manifest that parses to a truthy value (`readJsonSafe`, so a JSON array or string
 /// counts and ends the search) with its format; a plugin without one is an empty manifest.
 pub fn manifest(lane: &InLane<MaintenanceIo>, root: &Path) -> (PluginFormat, Value) {
@@ -245,13 +247,16 @@ impl Collector {
         }
     }
 
+    /// Every server a `{ mcpServers: {...} }` wrapper or a bare server map in `doc` declares.
+    fn add_doc(&mut self, doc: &Value, source: &Path, where_: &str) {
+        if let Some(map) = self.server_map(doc, source, where_) {
+            self.add_all(map, source);
+        }
+    }
+
     fn load_file(&mut self, path: &Path, file: &DeclarationFile) {
         match file.json() {
-            Ok(doc) => {
-                if let Some(map) = self.server_map(&doc, path, "") {
-                    self.add_all(map, path);
-                }
-            }
+            Ok(doc) => self.add_doc(&doc, path, ""),
             Err(message) => self.error(path, None, message),
         }
     }
@@ -264,19 +269,13 @@ impl Collector {
                 for (index, member) in members.iter().enumerate() {
                     let where_ = format!("\"mcpServers\"[{index}]: ");
                     if member.is_object() {
-                        if let Some(map) = self.server_map(member, path, &where_) {
-                            self.add_all(map, path);
-                        }
+                        self.add_doc(member, path, &where_);
                     } else {
                         self.load_declared_path(root, member, path, &where_, read);
                     }
                 }
             }
-            Some(inline @ Value::Object(_)) => {
-                if let Some(map) = self.server_map(inline, path, "") {
-                    self.add_all(map, path);
-                }
-            }
+            Some(inline @ Value::Object(_)) => self.add_doc(inline, path, ""),
             Some(_) => self.error(path, None, "\"mcpServers\" must be a path, a list, or an object"),
         }
     }

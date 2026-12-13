@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use mixdog_js::json_number;
+use mixdog_js::to_number;
 use regex::RegexBuilder;
 use serde_json::Map;
 use serde_json::Value;
@@ -353,18 +355,14 @@ fn setting(scopes: &[Map<String, Value>], key: &str) -> Option<Value> {
     scopes.iter().rev().find_map(|s| setting_in_scope(s, key))
 }
 
-use mixdog_js::to_number as js_number;
-
 fn finite(value: Option<Value>, fallback: f64, min: f64, max: f64) -> f64 {
-    let n = value.as_ref().map_or(f64::NAN, js_number);
+    let n = value.as_ref().map_or(f64::NAN, to_number);
     if n.is_finite() && n >= min && n <= max { n } else { fallback }
 }
 
 fn boolean(value: Option<Value>, fallback: bool) -> bool {
     value.and_then(|v| v.as_bool()).unwrap_or(fallback)
 }
-
-use mixdog_js::json_number as number_json;
 
 fn editor_settings(scopes: Vec<Value>, language: &str) -> Value {
     let merged: Vec<Map<String, Value>> = scopes.iter().filter_map(Value::as_object).map(|o| language_settings(o, language)).collect();
@@ -377,10 +375,10 @@ fn editor_settings(scopes: Vec<Value>, language: &str) -> Value {
     let font = text(get("editor.fontFamily")).map(|f| f.trim().to_owned()).filter(|f| !f.is_empty());
     json!({
         "fontFamily": font.map_or_else(|| "\"JetBrains Mono Variable\", \"Cascadia Code\", Consolas, monospace".to_owned(), |f| f.chars().take(500).collect()),
-        "fontSize": number_json(finite(get("editor.fontSize"), 14.0, 6.0, 100.0)),
-        "lineHeight": number_json(finite(get("editor.lineHeight"), 21.0, 8.0, 200.0)),
+        "fontSize": json_number(finite(get("editor.fontSize"), 14.0, 6.0, 100.0)),
+        "lineHeight": json_number(finite(get("editor.lineHeight"), 21.0, 8.0, 200.0)),
         "wordWrap": word_wrap.as_deref().filter(|w| matches!(*w, "on" | "wordWrapColumn" | "bounded")).unwrap_or("off"),
-        "wordWrapColumn": number_json(finite(get("editor.wordWrapColumn"), 80.0, 1.0, 1000.0).round()),
+        "wordWrapColumn": json_number(finite(get("editor.wordWrapColumn"), 80.0, 1.0, 1000.0).round()),
         "renderWhitespace": whitespace.as_deref().filter(|w| matches!(*w, "none" | "boundary" | "trailing" | "all")).unwrap_or("selection"),
         "minimapEnabled": boolean(get("editor.minimap.enabled"), true),
         "stickyScrollEnabled": boolean(get("editor.stickyScroll.enabled"), true),
@@ -397,7 +395,7 @@ fn editor_settings(scopes: Vec<Value>, language: &str) -> Value {
         "formatOnPaste": boolean(get("editor.formatOnPaste"), false),
         "formatOnType": boolean(get("editor.formatOnType"), false),
         "markdownDefaultView": get(LEGACY_MARKDOWN_VIEW).as_ref().and_then(Value::as_str).filter(|v| matches!(*v, "rich" | "source")).unwrap_or("preview"),
-        "tabSize": number_json(finite(get("editor.tabSize"), 4.0, 1.0, 16.0).round()),
+        "tabSize": json_number(finite(get("editor.tabSize"), 4.0, 1.0, 16.0).round()),
         "insertSpaces": boolean(get("editor.insertSpaces"), true),
         "detectIndentation": boolean(get("editor.detectIndentation"), true),
     })

@@ -271,17 +271,19 @@ impl Calls {
         settled
     }
 
+    /// Whether `unit` shows a call held here.
+    fn holds_any(&self, unit: &StoredUnit) -> bool {
+        !self.by_id.is_empty() && unit.unit.items.iter().any(|item| self.held(item).is_some())
+    }
+
     /// `unit` with each of its calls held here as it stands; `None` when it shows none of them.
     pub fn settled(&self, unit: &StoredUnit) -> Option<StoredUnit> {
-        if self.by_id.is_empty() || !unit.unit.items.iter().any(|item| self.held(item).is_some()) {
-            return None;
-        }
-        Some(self.build_settled(unit))
+        self.holds_any(unit).then(|| self.build_settled(unit))
     }
 
     /// `unit` with each of its held calls applied, reusing the cached `Arc<StoredUnit>` for this overlay generation.
     pub fn settled_arc(&self, unit: &Arc<StoredUnit>) -> Arc<StoredUnit> {
-        if self.by_id.is_empty() || !unit.unit.items.iter().any(|item| self.held(item).is_some()) {
+        if !self.holds_any(unit) {
             return Arc::clone(unit);
         }
         {
@@ -1115,7 +1117,6 @@ fn classify_undo_read(thread: &ThreadId, stored: super::seams::StoredUndoRead) -
 }
 
 /// Read the undo scope for `(thread, position)` using `deps`, waiting out any rewrite hold first.
-/// Exposed for `SessionActor` / `SessionHandle` callers without editing actor or handle files.
 pub(crate) async fn read_undo_scope(
     deps: &Arc<SessionDeps>,
     thread: &ThreadId,

@@ -35,9 +35,7 @@ pub(super) fn display_width(text: &str) -> f64 {
     text.chars().map(|c| if is_wide(c) { 2.0 } else { 1.0 }).sum()
 }
 
-pub(super) fn truthy_of(value: Option<&Value>) -> bool {
-    value.is_some_and(truthy)
-}
+pub(super) use mixdog_js::truthy_opt as truthy_of;
 
 /// `Number(value) || fallback`.
 pub(super) fn number_or(value: Option<&Value>, fallback: f64) -> f64 {

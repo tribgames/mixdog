@@ -456,13 +456,16 @@ impl OauthModelCache {
         }
     }
 
-    async fn read_key(&self, key: &str, client_version: Option<&str>) -> Cached {
-        let path = self.path_of(key);
-        let read = match self.io.read.submit(&CancellationToken::new(), move |_| read_file(&path)) {
+    /// The file's bytes on the read lane; `None` when it is missing, unreadable or the lane refused the job.
+    async fn read_bytes(&self, path: PathBuf) -> Option<Vec<u8>> {
+        match self.io.read.submit(&CancellationToken::new(), move |_| read_file(&path)) {
             Ok(job) => job.await.ok().flatten(),
             Err(_) => None,
-        };
-        let Some(bytes) = read else { return Cached::Missing };
+        }
+    }
+
+    async fn read_key(&self, key: &str, client_version: Option<&str>) -> Cached {
+        let Some(bytes) = self.read_bytes(self.path_of(key)).await else { return Cached::Missing };
         let file = self.roster.keyed_file(key);
         let damaged = |why: &str| {
             let why = format!("{file} is damaged ({why}); fetching a new roster");
@@ -581,14 +584,9 @@ impl OauthModelCache {
             return Published::Superseded;
         }
         let path = self.path_of(&key);
-        let on_disk = {
-            let path = path.clone();
-            match self.io.read.submit(&CancellationToken::new(), move |_| read_file(&path)) {
-                Ok(job) => job.await.ok().flatten(),
-                Err(_) => None,
-            }
-        };
-        let newer_on_disk = on_disk
+        let newer_on_disk = self
+            .read_bytes(path.clone())
+            .await
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|record| record.get("fetchedAt").and_then(Value::as_f64))
             .is_some_and(|at| at > started as f64);

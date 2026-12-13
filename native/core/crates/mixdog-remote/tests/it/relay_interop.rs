@@ -7,7 +7,7 @@ use mixdog_remote::clients::{ClaimBindings, ClaimStep, ClientTable, ReadyContext
 use mixdog_remote::e2ee::{Challenge, ClientHandshakeOptions, Sealed, ServerIdentity, Wire, create_client_handshake};
 use mixdog_remote::identity::DeviceIdentity;
 use mixdog_remote::identity::roster::DeviceCheck;
-use mixdog_remote::leg::frame::{Payload, json_frame};
+use mixdog_remote::leg::frame::json_frame;
 use mixdog_remote::leg::{ControlRequests, Inbound, LegConfig, LegEvent, Outgoing, RelayCaps, open_envelopes, run_leg};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -36,11 +36,6 @@ fn frame_envelope(client_id: &str, sealed: &Sealed) -> Value {
             json!({"type":"frame","clientId":client_id,"data":base64::engine::general_purpose::STANDARD.encode(b)})
         }
     }
-}
-
-#[test]
-fn payload_enum_is_text_or_binary() {
-    assert_eq!(Payload::Text("a".into()).len(), 1);
 }
 
 /// One HTTP/1.0 request (so the reply is never chunked); returns the status and body.

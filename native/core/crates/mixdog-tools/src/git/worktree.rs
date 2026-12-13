@@ -150,14 +150,8 @@ pub fn worktree_call_mutates(args: &JsonValue) -> bool {
 fn ok_json(data: Object) -> String {
     let mut out = Object::new();
     out.insert("ok".into(), JsonValue::Bool(true));
-    merge(&mut out, data);
+    out.extend(data);
     JsonValue::Object(out).to_string()
-}
-
-fn merge(into: &mut Object, from: Object) {
-    for (key, value) in from {
-        into.insert(key, value);
-    }
 }
 
 fn object(value: JsonValue) -> Object {
@@ -167,14 +161,7 @@ fn object(value: JsonValue) -> Object {
     }
 }
 
-fn truthy(value: Option<&JsonValue>) -> bool {
-    match value {
-        None | Some(JsonValue::Null) | Some(JsonValue::Bool(false)) => false,
-        Some(JsonValue::String(s)) => !s.is_empty(),
-        Some(JsonValue::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 fn str_field<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
     object.get(key).and_then(JsonValue::as_str)
@@ -205,8 +192,6 @@ fn failure_text(error: &Failure) -> String {
         Failure::Scm(scm) => failure_json(scm, false).map_or_else(|| fail(&scm.to_string()), |value| value.to_string()),
     }
 }
-
-// ---- paths -------------------------------------------------------------------------------
 
 /// `path.resolve(base, rel)`: lexical, no filesystem access.
 fn resolve(base: &Path, rel: &str) -> PathBuf {
@@ -249,8 +234,6 @@ struct GitWorktree {
     prunable: Option<String>,
 }
 
-// ---- results -----------------------------------------------------------------------------
-
 fn compact_workspace(workspace: &Object) -> JsonValue {
     let mut out = Object::new();
     let mut put = |key: &str, null_default: bool| match workspace.get(key) {
@@ -277,7 +260,7 @@ fn transition_result(fields: Object, result: JsonValue) -> String {
     rest.shift_remove("revision");
     rest.shift_remove("pending");
     let mut out = fields;
-    merge(&mut out, rest);
+    out.extend(rest);
     if let Some(JsonValue::Object(workspace)) = workspace.filter(|w| truthy(Some(w))) {
         out.insert("workspace".into(), compact_workspace(&workspace));
     }
@@ -288,8 +271,6 @@ fn tx_id_of(env: &Env<'_>, action: &str) -> String {
     let id = env.tool_call_id.trim();
     if id.is_empty() { String::new() } else { format!("{id}:{action}") }
 }
-
-// ---- input -------------------------------------------------------------------------------
 
 /// Validation of the call's arguments; the problem text, or none.
 fn input_error(input: &Object) -> Option<String> {
@@ -374,8 +355,6 @@ async fn canonical_paths(env: &Env<'_>, values: Vec<String>) -> Vec<String> {
     env.blocking(move || values.iter().map(|v| canonical_path(v)).collect()).await.unwrap_or(fallback)
 }
 
-// ---- git probes --------------------------------------------------------------------------
-
 async fn git_probe(env: &Env<'_>, cwd: &Path, args: &[&str]) -> Result<ExecOutput, ScmFailure> {
     let argv: Vec<&str> = SCOPED_CONFIG.iter().chain(args).copied().collect();
     env.git.outcome(env.cancel, cwd, &argv, &RunOptions::read()).await
@@ -447,8 +426,6 @@ async fn list_git_worktrees(env: &Env<'_>, cwd: &Path) -> Result<Vec<GitWorktree
     }
     Ok(out)
 }
-
-// ---- listing -----------------------------------------------------------------------------
 
 /// Managed rows of the repository at `cwd` (every repository outside one) plus the
 /// repository's other git worktrees: the main checkout and unmanaged ones, flagged.
@@ -531,8 +508,6 @@ fn unmanaged_row(worktree: &GitWorktree) -> JsonValue {
     JsonValue::Object(out)
 }
 
-// ---- operations --------------------------------------------------------------------------
-
 /// The folder an operation acts in: `repository` (resolved against the session's folder), else the session's folder.
 fn work_dir(env: &Env<'_>, input: &Object) -> PathBuf {
     text_arg(input, "repository").map_or_else(|| env.cwd.clone(), |dir| resolve(&env.cwd, &dir))
@@ -573,7 +548,7 @@ async fn add(env: &Env<'_>, lead: &Arc<WorktreeServices>, input: &Object) -> Res
     };
     let added = lead.sessions.run(op, &env.session_id, env.cancel).await?;
     let mut out = request(vec![("action", json!("add"))]);
-    merge(&mut out, object(added));
+    out.extend(object(added));
     out.insert(
         "note".into(),
         json!(format!(
@@ -631,7 +606,7 @@ async fn prune(env: &Env<'_>, lead: &Arc<WorktreeServices>, input: &Object) -> R
     let retention = lead.retention(env.cancel).await?;
     let result = lead.worktrees.prune(Some(Path::new(&repo)), &retention, false, env.cancel).await?;
     let mut out = request(vec![("action", json!("prune"))]);
-    merge(&mut out, object(result));
+    out.extend(object(result));
     Ok(ok_json(out))
 }
 

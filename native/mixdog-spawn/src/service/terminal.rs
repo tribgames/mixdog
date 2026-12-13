@@ -227,6 +227,7 @@ async fn publish_sections(mut changes: mpsc::UnboundedReceiver<Change>, tabs: Ar
         }
     }
 }
+
 impl TerminalService {
     pub fn new(manager: LocalProcessManager, feeds: Arc<ProcessFeeds>, publisher: Arc<dyn StatePublisher>, config: TerminalServiceConfig) -> Arc<Self> {
         let (changes, queue) = mpsc::unbounded_channel();
@@ -362,6 +363,27 @@ impl TerminalService {
         req.ctx.after_answer.keep(held);
         Ok(Reply::Value(json!({})))
     }
+
+    fn resize(&self, size: TerminalResizeParams, from: ConnectionId) {
+        // Only a claiming view is a size owner; any other view's resize has no client.
+        let client = if size.claim == Some(true) { connection_key(from) } else { String::new() };
+        // Node resized and announced the owner in one call (terminal-manager.ts:485-488): output the shell writes from
+        // here, relay flushes and the exit wait for the announcement; output already in the feed does not.
+        let deadline = tokio::time::Instant::now() + PUBLISH_DEADLINE;
+        let release = self.feeds.hold_new_output(size.tab_id.as_str()).map(|held| {
+            let (published, done) = tokio::sync::oneshot::channel();
+            mixdog_rt::spawn("terminal-owner-first", TaskClass::Work, async move {
+                let _ = tokio::time::timeout_at(deadline, done).await;
+                drop(held);
+            });
+            published
+        });
+        self.tabs.resize(size.tab_id.as_str(), u32::from(size.cols), u32::from(size.rows), &client);
+        if let Some(published) = release {
+            // A worker that is gone drops `published`, which ends the hold.
+            let _ = self.changes.send(Change::Barrier(published));
+        }
+    }
 }
 
 #[async_trait]
@@ -421,24 +443,7 @@ impl DomainService for TerminalService {
             }
             "terminal/resize" => {
                 if let Ok(size) = serde_json::from_value::<TerminalResizeParams>(params) {
-                    // Only a claiming view is a size owner; any other view's resize has no client.
-                    let client = if size.claim == Some(true) { connection_key(from) } else { String::new() };
-                    // Node resized and announced the owner in one call (terminal-manager.ts:485-488): output the shell writes from
-                    // here, relay flushes and the exit wait for the announcement; output already in the feed does not.
-                    let deadline = tokio::time::Instant::now() + PUBLISH_DEADLINE;
-                    let release = self.feeds.hold_new_output(size.tab_id.as_str()).map(|held| {
-                        let (published, done) = tokio::sync::oneshot::channel();
-                        mixdog_rt::spawn("terminal-owner-first", TaskClass::Work, async move {
-                            let _ = tokio::time::timeout_at(deadline, done).await;
-                            drop(held);
-                        });
-                        published
-                    });
-                    self.tabs.resize(size.tab_id.as_str(), u32::from(size.cols), u32::from(size.rows), &client);
-                    if let Some(published) = release {
-                        // A worker that is gone drops `published`, which ends the hold.
-                        let _ = self.changes.send(Change::Barrier(published));
-                    }
+                    self.resize(size, from);
                 }
             }
             _ => {}

@@ -2,11 +2,6 @@
 //! 202. After the handshake one GET stream carries server-initiated messages when the server
 //! offers it.
 
-use crate::deadlines::STARTUP;
-use crate::deadlines::expired;
-use crate::google_mcp::GoogleFetch;
-use crate::google_mcp::NetworkFetch;
-use mixdog_rt::Liveness;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -14,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
+use mixdog_rt::Liveness;
 use reqwest::header::HeaderMap;
 use reqwest::header::HeaderName;
 use reqwest::header::HeaderValue;
@@ -22,6 +18,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::deadlines::STARTUP;
+use crate::deadlines::expired;
+use crate::google_mcp::GoogleFetch;
+use crate::google_mcp::NetworkFetch;
 use crate::transport::Authorizer;
 use crate::transport::CloseCause;
 use crate::transport::Incoming;
@@ -584,6 +584,7 @@ where
         first = false;
     }
 }
+
 #[async_trait]
 impl Transport for HttpTransport {
     async fn send(&self, message: Value, liveness: Liveness) -> Result<(), TransportError> {
@@ -699,6 +700,7 @@ impl Transport for HttpTransport {
         mixdog_rt::spawn("mcp.http.listen", mixdog_rt::TaskClass::Work, keep_listening(open, tx, shutdown));
     }
 }
+
 impl HttpTransport {
     /// `post_message` to a built-in Google connector: the same refusal, renewal and answer rules, with the answer made in this
     /// process ([`crate::google_mcp::answer`]) instead of by a server.

@@ -241,6 +241,23 @@ impl Agent {
         self.sessions.get(&self.current).expect("the session being handled")
     }
 
+    fn emit_segment_calls(&self) {
+        if setting("FAKE_AGENT_SEGMENT_CALLS").is_none() {
+            return;
+        }
+        self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Step", "status": "in_progress" }] }));
+        self.update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "native-1",
+            "name": "read_file",
+            "title": "Native read",
+            "kind": "read",
+            "status": "completed",
+            "rawInput": { "path": "a.txt" },
+            "content": [{ "type": "content", "content": { "type": "text", "text": "native-ok" } }],
+        }));
+    }
+
     /// A request of the agent's about the current session, sent with a number of its own.
     fn request(&mut self, method: &str, mut params: Value, what: Asked, named: bool) -> u64 {
         self.next_request += 1;
@@ -660,6 +677,12 @@ impl Agent {
                 let count: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
                 let reason = parts.next().unwrap_or("max_tokens").to_owned();
                 self.session().remaining_stop = Some((reason.clone(), count.saturating_sub(1)));
+                self.emit_segment_calls();
+                if setting("FAKE_AGENT_SEGMENT_CALLS").is_some()
+                    && let Some(tool) = setting("FAKE_AGENT_CONTINUE_TOOL")
+                {
+                    let _ = self.call_tool("s1", &tool, json!({}));
+                }
                 self.say("part1");
                 answer(&id, json!({ "stopReason": reason }));
             }
@@ -777,6 +800,7 @@ impl Agent {
                 let high_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(264_000);
                 let low_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(28_000);
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                self.emit_segment_calls();
                 let server = self.held().servers[0].clone();
                 let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
                 let port = ready.local_addr().expect("ready addr").port();
@@ -880,6 +904,7 @@ impl Agent {
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 let tool = parts.next().unwrap_or("slow").to_owned();
                 let repeat_bytes: Option<usize> = parts.next().and_then(|s| s.parse().ok());
+                self.emit_segment_calls();
                 let server = self.held().servers[0].clone();
                 let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
                 let port = ready.local_addr().expect("ready addr").port();
@@ -1314,6 +1339,12 @@ impl Agent {
                         answer(&id, json!({ "stopReason": reason }));
                     } else {
                         self.session().remaining_stop = None;
+                        self.emit_segment_calls();
+                        if setting("FAKE_AGENT_SEGMENT_CALLS").is_some()
+                            && let Some(tool) = setting("FAKE_AGENT_CONTINUE_TOOL")
+                        {
+                            let _ = self.call_tool("c1", &tool, json!({}));
+                        }
                         self.say("recovered");
                         self.end(&id);
                     }
@@ -1353,6 +1384,7 @@ impl Agent {
                         "error": { "code": -32603, "message": "Prompt is too long: maximum context length exceeded" }
                     }));
                 } else {
+                    self.emit_segment_calls();
                     if let Some(tool) = setting("FAKE_AGENT_CONTINUE_TOOL") {
                         let _ = self.call_tool("c1", &tool, json!({}));
                     }
@@ -1829,6 +1861,7 @@ impl Agent {
                 return;
             }
             Asked::MidCompactRound1 { used, size, tool1, tool2 } => {
+                self.emit_segment_calls();
                 let (said1, _) = self.call_tool("m1", &tool1, json!({}));
                 self.say(&format!("round1={said1}"));
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));

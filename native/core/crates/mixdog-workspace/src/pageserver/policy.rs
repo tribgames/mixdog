@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{WsError, WsResult};
 use crate::pathguard::{canonical, comparable, is_within, resolve};
 
-const DENIED_CODE: &str = "MIXDOG_LOCAL_ACCESS_DENIED";
+pub(super) const DENIED_CODE: &str = "MIXDOG_LOCAL_ACCESS_DENIED";
 const NOT_A_PAGE: &str = "The page must be a visible HTML file inside its folder.";
 
 /// Presentation types: served anywhere under the root.
@@ -59,7 +59,7 @@ fn data_type(extension: &str) -> Option<&'static str> {
 }
 
 /// `fileExtension` (`shared/file-extension.ts`): the text after the last dot of the file name, lower case; none for no dot or a trailing one.
-fn file_extension(path: &Path) -> String {
+pub(crate) fn file_extension(path: &Path) -> String {
     let text = path.to_string_lossy();
     let name = text.rsplit(['/', '\\']).next().unwrap_or_default();
     match name.rfind('.') {
@@ -120,30 +120,28 @@ fn denied_hidden(segment: &str) -> WsError {
     WsError::coded(DENIED_CODE, format!("Hidden (dot-named) path segment '{segment}' cannot be served; {NOT_A_PAGE}"))
 }
 
+/// Refuses `path` unless it is a web asset under `real_root`, naming a hidden segment when that is why.
+fn require_page_asset(real_root: &Path, path: &Path) -> WsResult<()> {
+    if page_asset_type(real_root, path, None).is_some() {
+        return Ok(());
+    }
+    if is_within(real_root, path)
+        && let Some(segment) = hidden_segment(real_root, path)
+    {
+        return Err(denied_hidden(&segment));
+    }
+    Err(denied())
+}
+
 /// `pageLocation`: the real root and the real page for `rel` under `root`. The page must be a visible HTML file that stays inside the
 /// root after links are resolved.
 pub fn page_location(root: &Path, rel: &str) -> WsResult<(PathBuf, PathBuf)> {
     let real_root = canonical(root)?;
     let requested = resolve(&real_root.join(rel.replace('\\', "/")));
-    if page_asset_type(&real_root, &requested, None).is_none() {
-        if is_within(&real_root, &requested)
-            && let Some(segment) = hidden_segment(&real_root, &requested)
-        {
-            return Err(denied_hidden(&segment));
-        }
-        return Err(denied());
-    }
+    require_page_asset(&real_root, &requested)?;
     let page = canonical(&requested)?;
-    let html = matches!(file_extension(&page).as_str(), "html" | "htm");
-    if page_asset_type(&real_root, &page, None).is_none() {
-        if is_within(&real_root, &page)
-            && let Some(segment) = hidden_segment(&real_root, &page)
-        {
-            return Err(denied_hidden(&segment));
-        }
-        return Err(denied());
-    }
-    if !html || !page.metadata()?.is_file() {
+    require_page_asset(&real_root, &page)?;
+    if !matches!(file_extension(&page).as_str(), "html" | "htm") || !page.metadata()?.is_file() {
         return Err(denied());
     }
     Ok((real_root, page))

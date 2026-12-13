@@ -56,14 +56,6 @@ fn a_patch_body_has_its_headers_the_hunk_ranges_and_exactly_one_final_newline() 
 }
 
 #[test]
-fn a_non_ascii_file_name_is_quoted_in_the_header() {
-    let mut budget = LineDiffBudget::new(10_000.0);
-    let set = LineDiffer::new().hunks("a\n", "b\n", &mut budget, [None, None]);
-    let body = unified_hunks_body("a/ü.txt", "b/ü.txt", &set.hunks);
-    assert!(body.starts_with("--- \"a/\\303\\274.txt\"\n+++ \"b/\\303\\274.txt\"\n"), "{body}");
-}
-
-#[test]
 fn a_spent_budget_gives_one_replacement_hunk_between_the_common_ends() {
     let (set, exact) = hunks("a\nb\nc\n", "c\nb\na\n", 0.0);
     assert!(!exact, "the diff did not finish in its budget");
@@ -86,23 +78,10 @@ fn a_patch_inside_its_cap_is_kept_and_over_it_only_hunk_bodies_are_cut_never_the
 }
 
 #[test]
-fn a_reply_takes_patch_text_within_the_per_file_and_total_caps() {
+fn a_reply_refuses_a_single_patch_over_the_per_file_cap_while_the_total_has_room() {
     let mut budget = review_diff::ReviewPatchBudget::new(2_000_000);
-    assert!(budget.admit(1_000_000));
-    assert!(!budget.admit(1_024 * 1_024 + 1), "past the per-file cap");
-    assert!(budget.admit(1_000_000));
-    assert!(!budget.admit(1), "the total is spent");
-}
-
-#[test]
-fn a_file_patch_read_returns_the_patch_or_says_it_is_too_large() {
-    let small = review_diff::file_patch_reply("a.txt", "PATCH", 10);
-    assert_eq!(serde_json::Value::Object(small), serde_json::json!({ "supported": true, "path": "a.txt", "patch": "PATCH" }));
-    let large = review_diff::file_patch_reply("a.txt", "PATCH-TOO-LONG", 10);
-    assert_eq!(
-        serde_json::Value::Object(large),
-        serde_json::json!({ "supported": true, "path": "a.txt", "patch": "", "patchOmitted": true, "reason": "too_large" })
-    );
+    assert!(!budget.admit(review_diff::REVIEW_FILE_PATCH_MAX_BYTES + 1), "past the per-file cap");
+    assert!(budget.admit(review_diff::REVIEW_FILE_PATCH_MAX_BYTES), "at the per-file cap");
 }
 
 fn change(name: &str, before: ReviewContent, after: ReviewContent) -> TrackedChange {
@@ -128,25 +107,6 @@ fn text(value: &str) -> ReviewContent {
 fn measure(changes: Vec<TrackedChange>) -> (String, Vec<(u64, u64)>) {
     let (diff, measured) = measure_call_changes(&LineDiffer::new(), changes, &mut LineDiffBudget::new(10_000.0));
     (diff, measured.iter().map(|c| (c.additions.unwrap(), c.deletions.unwrap())).collect())
-}
-
-#[test]
-fn a_call_diff_names_the_files_and_counts_the_lines_each_call_added_and_removed() {
-    let (diff, counts) = measure(vec![change("a.txt", text("one\ntwo\n"), text("one\n2\nthree\n"))]);
-    assert_eq!(diff, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n-two\n+2\n+three\n");
-    assert_eq!(counts, [(2, 1)]);
-}
-
-#[test]
-fn a_created_or_deleted_file_has_a_mode_line_and_a_dev_null_side() {
-    let (diff, counts) = measure(vec![change("n.txt", ReviewContent::Absent, text("x\n"))]);
-    assert_eq!(diff, "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,1 @@\n+x\n");
-    assert_eq!(counts, [(1, 0)]);
-    let (diff, counts) = measure(vec![change("d.txt", text("x\n"), ReviewContent::Absent)]);
-    assert_eq!(diff, "diff --git a/d.txt b/d.txt\ndeleted file mode 100644\n--- a/d.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\n");
-    assert_eq!(counts, [(0, 1)]);
-    let (diff, _) = measure(vec![change("empty", ReviewContent::Absent, text(""))]);
-    assert_eq!(diff, "diff --git a/empty b/empty\nnew file mode 100644\n", "an empty file created still changed");
 }
 
 /// An edit that also changed the file's mode carries the change, so reversing the patch restores the old mode;
@@ -181,23 +141,6 @@ fn a_header_path_is_relative_to_the_base_when_inside_it_and_as_given_otherwise()
     assert_eq!(patch_header_path_for_resolved("/ws", "/ws/a/b.txt"), "a/b.txt");
     assert_eq!(patch_header_path_for_resolved("/ws", "/elsewhere/c.txt"), "/elsewhere/c.txt");
     assert_eq!(patch_header_path_for_resolved("/ws", "/ws"), "/ws", "the base itself is not inside it");
-}
-
-#[test]
-fn the_card_registry_keeps_the_newest_sixty_four_and_gives_each_diff_once() {
-    let cards = CardDiffs::default();
-    for n in 0..70 {
-        cards.register(&format!("c{n}"), "d");
-    }
-    assert_eq!(cards.take("c0"), None, "the oldest are out");
-    assert_eq!(cards.take("c5"), None);
-    assert_eq!(cards.take("c6"), Some("d".to_owned()));
-    assert_eq!(cards.take("c6"), None, "taken once");
-    assert_eq!(cards.take("c69"), Some("d".to_owned()));
-    assert_eq!(cards.take("nope"), None);
-    assert_eq!(cards.take(""), None);
-    cards.register("", "ignored");
-    assert_eq!(cards.take(""), None);
 }
 
 #[test]

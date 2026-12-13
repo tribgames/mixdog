@@ -76,33 +76,36 @@ pub(super) fn io_message(error: &io::Error, syscall: &str, path: Option<&Path>) 
 /// `open '<tmp>'`, `write`, `fsync` or `rename '<tmp>' -> '<target>'`. A failure that names no step
 /// reads as the rename of a temp file named like Node's (`<name>.mixdog-tmp-<8 hex>` beside the target).
 pub(super) fn write_message(error: &FsError, target: &Path) -> String {
-    let rename = |tmp: &Path, to: &Path| {
-        let text = fs_message(error, "rename", tmp);
-        // fs_message quotes one path; a rename names both.
-        match text.strip_suffix('\'') {
-            Some(head) => format!("{head}' -> '{}'", to.display()),
-            None => text,
-        }
-    };
     match error.step.as_deref() {
         Some(FsStep::Open { path }) => fs_message(error, "open", path.as_path()),
         Some(FsStep::Write) => message(kind_parts(&error.kind), "write", None),
         Some(FsStep::Fsync) => message(kind_parts(&error.kind), "fsync", None),
-        Some(FsStep::Rename { from, to }) => rename(from.as_path(), to.as_path()),
+        Some(FsStep::Rename { from, to }) => rename_message(error, from.as_path(), to.as_path()),
         Some(FsStep::Unlink) => fs_message(error, "unlink", target),
         None => {
             let id = uuid::Uuid::new_v4().simple().to_string();
             let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rename(&target.with_file_name(format!("{name}.mixdog-tmp-{}", &id[..8])), target)
+            rename_message(error, &target.with_file_name(format!("{name}.mixdog-tmp-{}", &id[..8])), target)
         }
     }
 }
+
 /// `err.message` of a failed `readFileSync(target)`: the `open`, or for a directory (which opens)
 /// the `read` that follows it, which names no path.
 pub(super) fn read_message(error: &FsError, target: &Path) -> String {
     match error.kind {
         FsErrorKind::IsADirectory => message(kind_parts(&error.kind), "read", None),
         _ => fs_message(error, "open", target),
+    }
+}
+
+/// `err.message` of a failed `rename` of `from` to `to`.
+pub(super) fn rename_message(error: &FsError, from: &Path, to: &Path) -> String {
+    let text = fs_message(error, "rename", from);
+    // fs_message quotes one path; a rename names both.
+    match text.strip_suffix('\'') {
+        Some(head) => format!("{head}' -> '{}'", to.display()),
+        None => text,
     }
 }
 
@@ -130,6 +133,7 @@ fn kind_parts(kind: &FsErrorKind) -> (&'static str, &'static str) {
         _ => UNKNOWN,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use mixdog_core_api::domain::common::AbsPath;

@@ -234,6 +234,20 @@ struct ReadFramesPayload {
     frames: Vec<ReadFrameEntry>,
 }
 
+fn eval_params(page_id: &str, expression: &str, frame: Option<FrameRef>, world: BrowserEvalWorld) -> HostBrowserPageEvalParams {
+    HostBrowserPageEvalParams {
+        page_id: page_id.to_owned(),
+        expression: expression.to_owned(),
+        frame,
+        await_promise: None,
+        return_by_value: Some(true),
+        world: Some(world),
+        timeout_ms: INSPECT_TIMEOUT_MS,
+        expect: None,
+        check_unchanged: None,
+    }
+}
+
 async fn eval_sensitive_scan_in_frame(
     host: &dyn BrowserHost,
     page_id: &str,
@@ -241,17 +255,7 @@ async fn eval_sensitive_scan_in_frame(
     frame: Option<FrameRef>,
     cancel: &CancellationToken,
 ) -> Option<RawSensitiveScan> {
-    let params = HostBrowserPageEvalParams {
-        page_id: page_id.to_owned(),
-        expression: expression.to_owned(),
-        frame,
-        await_promise: None,
-        return_by_value: Some(true),
-        world: Some(BrowserEvalWorld::Utility),
-        timeout_ms: INSPECT_TIMEOUT_MS,
-        expect: None,
-        check_unchanged: None,
-    };
+    let params = eval_params(page_id, expression, frame, BrowserEvalWorld::Utility);
     let Ok(result) = host.page_eval(params, cancel).await else { return None };
     if result.exception.is_some() {
         return None;
@@ -361,18 +365,8 @@ async fn eval_inspect_in_frame(
     len: usize,
     cancel: &CancellationToken,
 ) -> Option<Vec<Option<StepDomFacts>>> {
-    let params = HostBrowserPageEvalParams {
-        page_id: page_id.to_owned(),
-        expression: expression.to_owned(),
-        frame,
-        await_promise: None,
-        return_by_value: Some(true),
-        // The page's own world, where a ref call runs: a key minted on a ref is the key read on the focused element.
-        world: Some(BrowserEvalWorld::Main),
-        timeout_ms: INSPECT_TIMEOUT_MS,
-        expect: None,
-        check_unchanged: None,
-    };
+    // The page's own world, where a ref call runs: a key minted on a ref is the key read on the focused element.
+    let params = eval_params(page_id, expression, frame, BrowserEvalWorld::Main);
     let Ok(result) = host.page_eval(params, cancel).await else { return None };
     if result.exception.is_some() {
         return None;
@@ -413,7 +407,7 @@ pub async fn inspect_step_targets(
             if !targets.iter().zip(results.iter()).any(|(target, slot)| needs_child(target, slot)) {
                 break;
             }
-            let frame = Some(FrameRef { session_id: Some(child.session_id.clone()), frame_id: Some(child.frame_id.clone()) });
+            let frame = Some(super::payment::child_frame(child));
             let Some(child_out) = eval_inspect_in_frame(host, page_id, &expression, frame, targets.len(), cancel).await else {
                 continue;
             };

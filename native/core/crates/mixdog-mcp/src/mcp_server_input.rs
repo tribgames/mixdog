@@ -6,6 +6,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mixdog_js::JsRegex;
+use mixdog_js::json_number as number_value;
 use mixdog_js::to_number;
 use mixdog_js::value_to_string;
 use serde_json::Map;
@@ -14,6 +15,7 @@ use serde_json::json;
 
 use crate::config::ConfigError;
 use crate::config::normalize_url;
+use crate::extension_service::field;
 use crate::mcp_error_codes::McpErrorCode;
 use crate::mcp_error_codes::McpFailure;
 use crate::plugin_admin::clean;
@@ -40,10 +42,6 @@ const TRANSPORT_FIELDS: [&str; 13] = [
 /// newly supplied value replaces its whole group.
 pub const TIMEOUT_FIELD_GROUPS: [&[&str]; 2] =
     [&["startupTimeoutMs", "startup_timeout_ms", "startupTimeoutSec", "startup_timeout_sec"], &["timeoutMs", "timeout_ms", "callTimeoutMs", "call_timeout_ms"]];
-
-fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
-}
 
 /// `a || b`.
 fn either<'a>(a: &'a Value, b: &'a Value) -> &'a Value {
@@ -139,8 +137,6 @@ fn positive_number(value: &Value, label: &str) -> Result<f64, McpFailure> {
     let n = to_number(value);
     if n.is_finite() && n > 0.0 { Ok(n) } else { Err(McpFailure::coded(McpErrorCode::InvalidTimeout, format!("{label} must be a positive number"))) }
 }
-
-use mixdog_js::json_number as number_value;
 
 fn present(value: &Value) -> bool {
     !value.is_null() && value != &json!("")

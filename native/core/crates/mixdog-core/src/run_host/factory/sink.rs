@@ -349,6 +349,15 @@ impl PortSink {
         *lock(&self.base) = Base { rows, held };
     }
 
+    /// A message of the context the run starts from, registered under its item and stored body.
+    pub(super) fn hold(&self, iid: &ItemId, message: &AgentMessage) -> HistoryRow {
+        if let Some(id) = &message.message_id {
+            lock(&self.iids).insert(id.clone(), iid.clone());
+        }
+        self.rows.record_stored(message);
+        HistoryRow::held(message)
+    }
+
     /// The run's draft changed (`checkpoint.schedule`): written now when `now` (a boundary) or when the last write is
     /// older than [`DRAFT_THROTTLE`], else once that much time has passed.
     pub(super) fn draft(self: &Arc<Self>, now: bool) {
@@ -565,11 +574,7 @@ impl TranscriptSink for PortSink {
             .map(|m| {
                 let iid = if m.message_id.is_none() && first_turn.as_deref() == Some(m) { self.applied.input.1.clone() } else { self.iid_of(m) };
                 let row = row_of(m);
-                let held = match &row {
-                    Value::Object(map) => HistoryRow::Stored(Arc::new(mixdog_agent::message::StoredRow::new(map.clone()))),
-                    _ => HistoryRow::Message(Box::new(m.clone())),
-                };
-                base.push((iid.clone(), held));
+                base.push((iid.clone(), HistoryRow::of_row(&row, m)));
                 (iid, row)
             })
             .collect();

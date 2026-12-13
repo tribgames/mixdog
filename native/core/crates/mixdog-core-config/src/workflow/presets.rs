@@ -20,6 +20,11 @@ use super::ids::truthy;
 const AGENT_PROVIDER_ALIASES: [(&str, &str); 3] = [("openai-api", "openai"), ("gemini-api", "gemini"), ("xai-api", "xai")];
 const FAST_CAPABLE_PRESET_PROVIDERS: [&str; 6] = ["anthropic", "anthropic-oauth", "openai", "openai-oauth", "cursor-oauth", "cursor-api"];
 
+/// A provider id with its agent alias resolved.
+fn provider_id(provider: &str) -> String {
+    AGENT_PROVIDER_ALIASES.iter().find(|(alias, _)| *alias == provider).map_or(provider, |(_, id)| id).to_owned()
+}
+
 /// `normalizeMaintenanceRoutes(rawMaint)` (`config-storage.mjs`): a slot that is no object, or whose route lacks a provider or a
 /// model, is dropped; a kept route holds the provider (its alias resolved), the model, a non-empty `effort`, `fast: true` and
 /// explicit boolean `autoEffort`, nothing else.
@@ -27,8 +32,7 @@ pub(crate) fn normalize_maintenance_routes(raw: &Map<String, Value>) -> Map<Stri
     let mut out = Map::new();
     for (slot, value) in raw {
         let Some(route) = value.as_object() else { continue };
-        let provider = js_trim(&first_text(value, &["provider"])).to_owned();
-        let provider = AGENT_PROVIDER_ALIASES.iter().find(|(alias, _)| *alias == provider).map_or(provider.clone(), |(_, id)| (*id).to_owned());
+        let provider = provider_id(js_trim(&first_text(value, &["provider"])));
         let model = js_trim(&first_text(value, &["model"])).to_owned();
         if provider.is_empty() || model.is_empty() {
             continue;
@@ -55,8 +59,7 @@ pub(crate) fn normalize_preset(preset: &Value) -> Option<Value> {
     let id = js_trim(&first_text(preset, &["id", "name"])).to_owned();
     let name = js_trim(&first_text(preset, &["name", "id"])).to_owned();
     let model = js_trim(&first_text(preset, &["model"])).to_owned();
-    let provider = js_trim(&first_text(preset, &["provider"])).to_owned();
-    let provider = AGENT_PROVIDER_ALIASES.iter().find(|(alias, _)| *alias == provider).map_or(provider.clone(), |(_, id)| (*id).to_owned());
+    let provider = provider_id(js_trim(&first_text(preset, &["provider"])));
     if name.is_empty() || model.is_empty() || provider.is_empty() {
         return None;
     }
@@ -113,8 +116,7 @@ pub(crate) fn stored_web_search_route(route: &Value) -> Value {
 fn stored_search_leaf(route: &Value) -> Value {
     let Some(map) = route.as_object() else { return Value::Null };
     let text = |key: &str| js_trim(&first_text(route, &[key])).to_owned();
-    let provider = text("provider");
-    let provider = AGENT_PROVIDER_ALIASES.iter().find(|(alias, _)| *alias == provider).map_or(provider.clone(), |(_, id)| (*id).to_owned());
+    let provider = provider_id(&text("provider"));
     let model = text("model");
     let tool_type = text("toolType");
     if provider.is_empty() && !model.is_empty() {

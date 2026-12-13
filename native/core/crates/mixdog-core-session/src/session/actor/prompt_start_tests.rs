@@ -420,7 +420,7 @@ async fn controls_during_a_drained_starts_read_are_handled_and_shown_in_order() 
     assert_eq!(snapshot(&handle, "third"), (true, false), "the new prompt ran next");
 }
 
-/// Regression test closing the queued-start loss window:
+/// The queued-start loss window is closed:
 /// (1) A crash while a drained prompt is reading facts (before its start unit commits) leaves it durably queued on disk,
 ///     and recovery runs it once without loss.
 /// (2) On a healthy drain, `Queue(Dequeue)`, `Item(user)`, and `Run(Started)` commit in one single atomic store batch.

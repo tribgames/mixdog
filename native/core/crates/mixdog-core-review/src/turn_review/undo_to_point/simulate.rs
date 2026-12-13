@@ -96,10 +96,8 @@ fn parse_header_modes(header_lines: &[&str]) -> HeaderModes {
     modes
 }
 
-/// Reverse-apply one `diff --git` section to the simulated state.
-/// Returns `(old_path_new_state, new_path_new_state)` where `old_path == new_path` for in-place
-/// edits, `old_path` is `None` for create (`status == 'A'`), and `new_path` is `None` for delete
-/// (`status == 'D'`).
+/// Reverse-apply one `diff --git` section to the simulated state. `section.old_path` is `None` for
+/// a create and `section.new_path` is `None` for a delete.
 pub fn reverse_apply_section(
     section: &Section,
     patch_bytes: &[u8],
@@ -118,16 +116,10 @@ pub fn reverse_apply_section(
         return Err(ReverseError::MalformedPatch("missing diff --git header".into()));
     }
 
-    // Separate header from body (first `@@ ` or `GIT binary patch`).
     let body_idx = lines.iter().position(|l| l.starts_with("@@ ") || *l == "GIT binary patch" || l.starts_with("Binary files ")).unwrap_or(lines.len());
     let modes = parse_header_modes(&lines[..body_idx]);
 
     let result = if section.old_path.is_none() {
-        // Forward created the file -> reverse deletes it.
-        if !matches!(current_at_after, SimState::File { .. }) {
-            return Err(ReverseError::PatchConflict("expected existing file to reverse creation".into()));
-        }
-        // Still validate the patch body matches the file bytes.
         let SimState::File { bytes: current_bytes, .. } = current_at_after else {
             return Err(ReverseError::PatchConflict("expected existing file to reverse creation".into()));
         };
@@ -137,9 +129,8 @@ pub fn reverse_apply_section(
         }
         SimState::Absent
     } else if section.new_path.is_none() {
-        // Forward deleted the file -> reverse recreates it.
-        // Require the explicitly recorded pre-deletion mode rather than guessing 0o644 from a
-        // legacy patch header (which previously hard-coded `deleted file mode 100644`).
+        // Require the recorded pre-deletion mode: the patch header's `deleted file mode` can be a
+        // hard-coded 100644.
         if !matches!(current_at_after, SimState::Absent) {
             return Err(ReverseError::PatchConflict("expected absent path to reverse deletion".into()));
         }
@@ -150,7 +141,6 @@ pub fn reverse_apply_section(
         let bytes = reverse_body_to_bytes(&lines[body_idx..], None)?;
         SimState::File { bytes, mode: original_mode }
     } else {
-        // Modify or rename (`old_path` and `new_path` both present).
         let SimState::File { bytes: current_bytes, mode: current_mode } = current_at_after else {
             return Err(ReverseError::PatchConflict("expected existing file to reverse modification/rename".into()));
         };
@@ -268,7 +258,7 @@ fn reverse_body_to_bytes(body_lines: &[&str], current_bytes: Option<&[u8]>) -> R
         return Err(ReverseError::MalformedPatch("display-only binary diff cannot be reversed".into()));
     }
     if first.starts_with("@@ ") {
-        return reverse_unified_hunks(body_lines, current_bytes.unwrap_or(&[]));
+        return apply_unified_hunks(body_lines, current_bytes.unwrap_or(&[]), HunkDirection::Reverse);
     }
     Err(ReverseError::MalformedPatch(format!("unexpected patch body header: {first}")))
 }
@@ -284,12 +274,10 @@ fn forward_body_to_bytes(body_lines: &[&str], current_bytes: Option<&[u8]>) -> R
         return Err(ReverseError::MalformedPatch("display-only binary diff cannot be applied".into()));
     }
     if first.starts_with("@@ ") {
-        return forward_unified_hunks(body_lines, current_bytes.unwrap_or(&[]));
+        return apply_unified_hunks(body_lines, current_bytes.unwrap_or(&[]), HunkDirection::Forward);
     }
     Err(ReverseError::MalformedPatch(format!("unexpected patch body header: {first}")))
 }
-
-// ── Unified text hunk reverse application ────────────────────────────────────
 
 /// Tokenize bytes into lines keeping any trailing `\n` (just like `line_diff::line_tokens`),
 /// preserving exact CRLF or LF bytes without normalization.
@@ -339,7 +327,19 @@ fn parse_hunk_header(line: &str) -> Result<HunkHeader, ReverseError> {
     Ok(HunkHeader { old_start, old_count, new_start, new_count })
 }
 
-fn reverse_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Vec<u8>, ReverseError> {
+#[derive(Clone, Copy)]
+enum HunkDirection {
+    Forward,
+    Reverse,
+}
+
+/// Applies unified hunks to `current_bytes`: forward, the `-` side must match and the `+` side is
+/// produced; reverse, the other way round.
+fn apply_unified_hunks(body_lines: &[&str], current_bytes: &[u8], direction: HunkDirection) -> Result<Vec<u8>, ReverseError> {
+    let expected_prefix = match direction {
+        HunkDirection::Forward => b'-',
+        HunkDirection::Reverse => b'+',
+    };
     let cur_lines = byte_line_tokens(current_bytes);
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(cur_lines.len());
     let mut cur_idx = 0usize;
@@ -355,11 +355,13 @@ fn reverse_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Ve
         }
         let hdr = parse_hunk_header(line)?;
         i += 1;
+        let (expected_start, expected_count, produced_count) = match direction {
+            HunkDirection::Forward => (hdr.old_start, hdr.old_count, hdr.new_count),
+            HunkDirection::Reverse => (hdr.new_start, hdr.new_count, hdr.old_count),
+        };
 
-        // Parse hunk lines into expected `new` (what current file must have) and output `old`
-        // (what reversing produces).
-        let mut expected_new: Vec<Vec<u8>> = Vec::with_capacity(hdr.new_count);
-        let mut produced_old: Vec<Vec<u8>> = Vec::with_capacity(hdr.old_count);
+        let mut expected: Vec<Vec<u8>> = Vec::with_capacity(expected_count);
+        let mut produced: Vec<Vec<u8>> = Vec::with_capacity(produced_count);
         let mut seen_new = 0usize;
         let mut seen_old = 0usize;
 
@@ -384,18 +386,22 @@ fn reverse_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Ve
             }
             match prefix {
                 b' ' => {
-                    expected_new.push(full.clone());
-                    produced_old.push(full);
+                    expected.push(full.clone());
+                    produced.push(full);
                     seen_new += 1;
                     seen_old += 1;
                 }
-                b'+' => {
-                    expected_new.push(full);
-                    seen_new += 1;
-                }
-                b'-' => {
-                    produced_old.push(full);
-                    seen_old += 1;
+                b'+' | b'-' => {
+                    if prefix == b'+' {
+                        seen_new += 1;
+                    } else {
+                        seen_old += 1;
+                    }
+                    if prefix == expected_prefix {
+                        expected.push(full);
+                    } else {
+                        produced.push(full);
+                    }
                 }
                 _ => return Err(ReverseError::MalformedPatch(format!("invalid hunk line prefix: {l}"))),
             }
@@ -409,26 +415,22 @@ fn reverse_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Ve
             )));
         }
 
-        // Convert 1-based `new_start` (0 when `new_count == 0`) to 0-based index in `cur_lines`.
-        let target_idx = if hdr.new_count == 0 { hdr.new_start } else { hdr.new_start.saturating_sub(1) };
-        if target_idx < cur_idx || target_idx + expected_new.len() > cur_lines.len() {
-            return Err(ReverseError::PatchConflict(format!("hunk out of bounds at line {} (file has {} lines)", hdr.new_start, cur_lines.len())));
+        // A 1-based start is 0 when its count is 0.
+        let target_idx = if expected_count == 0 { expected_start } else { expected_start.saturating_sub(1) };
+        if target_idx < cur_idx || target_idx + expected.len() > cur_lines.len() {
+            return Err(ReverseError::PatchConflict(format!("hunk out of bounds at line {expected_start} (file has {} lines)", cur_lines.len())));
         }
 
-        // Copy untouched prefix lines before this hunk.
         for untouched in &cur_lines[cur_idx..target_idx] {
             out.push(untouched.to_vec());
         }
-
-        // Verify every expected line in `current` matches byte-for-byte.
-        for (offset, exp) in expected_new.iter().enumerate() {
+        for (offset, exp) in expected.iter().enumerate() {
             if cur_lines[target_idx + offset] != exp.as_slice() {
                 return Err(ReverseError::PatchConflict(format!("hunk mismatch at line {}", target_idx + offset + 1)));
             }
         }
-
-        out.extend(produced_old);
-        cur_idx = target_idx + expected_new.len();
+        out.extend(produced);
+        cur_idx = target_idx + expected.len();
     }
 
     for tail in &cur_lines[cur_idx..] {
@@ -442,105 +444,6 @@ fn reverse_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Ve
     }
     Ok(joined)
 }
-
-fn forward_unified_hunks(body_lines: &[&str], current_bytes: &[u8]) -> Result<Vec<u8>, ReverseError> {
-    let cur_lines = byte_line_tokens(current_bytes);
-    let mut out: Vec<Vec<u8>> = Vec::with_capacity(cur_lines.len());
-    let mut cur_idx = 0usize;
-    let mut i = 0usize;
-
-    while i < body_lines.len() {
-        let line = body_lines[i];
-        if line.is_empty() && i + 1 == body_lines.len() {
-            break;
-        }
-        if !line.starts_with("@@ ") {
-            return Err(ReverseError::MalformedPatch(format!("expected hunk header, got: {line}")));
-        }
-        let hdr = parse_hunk_header(line)?;
-        i += 1;
-
-        let mut expected_old: Vec<Vec<u8>> = Vec::with_capacity(hdr.old_count);
-        let mut produced_new: Vec<Vec<u8>> = Vec::with_capacity(hdr.new_count);
-        let mut seen_new = 0usize;
-        let mut seen_old = 0usize;
-
-        while i < body_lines.len() && !body_lines[i].starts_with("@@ ") {
-            let l = body_lines[i];
-            if l.starts_with("\\ No newline at end of file") {
-                return Err(ReverseError::MalformedPatch("unexpected orphan no-newline marker".into()));
-            }
-            if l.is_empty() && seen_new == hdr.new_count && seen_old == hdr.old_count {
-                i += 1;
-                continue;
-            }
-            let Some(prefix) = l.as_bytes().first().copied() else {
-                return Err(ReverseError::MalformedPatch("empty line inside hunk".into()));
-            };
-            let content = &l.as_bytes()[1..];
-            let no_newline = body_lines.get(i + 1).is_some_and(|next| next.starts_with("\\ No newline at end of file"));
-            let mut full = Vec::with_capacity(content.len() + usize::from(!no_newline));
-            full.extend_from_slice(content);
-            if !no_newline {
-                full.push(b'\n');
-            }
-            match prefix {
-                b' ' => {
-                    expected_old.push(full.clone());
-                    produced_new.push(full);
-                    seen_old += 1;
-                    seen_new += 1;
-                }
-                b'-' => {
-                    expected_old.push(full);
-                    seen_old += 1;
-                }
-                b'+' => {
-                    produced_new.push(full);
-                    seen_new += 1;
-                }
-                _ => return Err(ReverseError::MalformedPatch(format!("invalid hunk line prefix: {l}"))),
-            }
-            i += if no_newline { 2 } else { 1 };
-        }
-
-        if seen_new != hdr.new_count || seen_old != hdr.old_count {
-            return Err(ReverseError::MalformedPatch(format!(
-                "hunk line counts did not match header (-{},{} +{},{}): saw -{seen_old} +{seen_new}",
-                hdr.old_start, hdr.old_count, hdr.new_start, hdr.new_count
-            )));
-        }
-
-        let target_idx = if hdr.old_count == 0 { hdr.old_start } else { hdr.old_start.saturating_sub(1) };
-        if target_idx < cur_idx || target_idx + expected_old.len() > cur_lines.len() {
-            return Err(ReverseError::PatchConflict(format!("hunk out of bounds at line {} (file has {} lines)", hdr.old_start, cur_lines.len())));
-        }
-
-        for untouched in &cur_lines[cur_idx..target_idx] {
-            out.push(untouched.to_vec());
-        }
-        for (offset, exp) in expected_old.iter().enumerate() {
-            if cur_lines[target_idx + offset] != exp.as_slice() {
-                return Err(ReverseError::PatchConflict(format!("hunk mismatch at line {}", target_idx + offset + 1)));
-            }
-        }
-        out.extend(produced_new);
-        cur_idx = target_idx + expected_old.len();
-    }
-
-    for tail in &cur_lines[cur_idx..] {
-        out.push(tail.to_vec());
-    }
-
-    let total_len: usize = out.iter().map(Vec::len).sum();
-    let mut joined = Vec::with_capacity(total_len);
-    for line in out {
-        joined.extend_from_slice(&line);
-    }
-    Ok(joined)
-}
-
-// ── GIT binary patch (base85 + zlib literal) reverse application ─────────────
 
 fn base85_val(b: u8) -> Option<u32> {
     const BASE85: &[u8; 85] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";

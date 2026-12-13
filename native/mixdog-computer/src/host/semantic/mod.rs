@@ -49,20 +49,14 @@ fn node_state(node: &Node) -> String {
         // Format-StructuredObservationState: MSAA's own state text.
         return format_value(&node.extra.native_state, 200);
     }
-    let mut parts = Vec::new();
-    if !node.toggle.is_empty() {
-        parts.push(format!("toggle={}", node.toggle));
-    }
-    if !node.selected.is_empty() {
-        parts.push(format!("selected={}", node.selected));
-    }
-    if !node.expanded.is_empty() {
-        parts.push(format!("expanded={}", node.expanded));
-    }
-    if !node.range.is_empty() {
-        parts.push(format!("range={}", node.range));
-    }
-    parts.join(";")
+    state_parts(node).collect::<Vec<_>>().join(";")
+}
+
+fn state_parts(node: &Node) -> impl Iterator<Item = String> + '_ {
+    [("toggle", &node.toggle), ("selected", &node.selected), ("expanded", &node.expanded), ("range", &node.range)]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(label, value)| format!("{label}={value}"))
 }
 
 /// The source of the nodes a second accessibility API adds (MSAA).
@@ -141,11 +135,7 @@ fn element_details(node: &Node, help: Option<&str>) -> Vec<String> {
     if !node.value.is_empty() {
         details.push(format!("value=\"{}\"", format_value(&node.value, 120)));
     }
-    for (label, value) in [("toggle", &node.toggle), ("selected", &node.selected), ("expanded", &node.expanded), ("range", &node.range)] {
-        if !value.is_empty() {
-            details.push(format!("{label}={value}"));
-        }
-    }
+    details.extend(state_parts(node));
     if msaa {
         for (label, value, maximum) in
             [("role", &node.extra.native_role, 80), ("state", &node.extra.native_state, 120), ("default_action", &node.extra.default_action, 80)]

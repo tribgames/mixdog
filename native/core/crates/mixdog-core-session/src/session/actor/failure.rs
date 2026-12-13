@@ -43,12 +43,7 @@ impl SessionActor {
                     {
                         directory.release(&self.id, &self.cell);
                     }
-                    if let Some(op) = &op {
-                        self.ops.failed(op, error);
-                    }
-                    if let Some(tx) = tx {
-                        let _ = tx.send(Err(error.clone()));
-                    }
+                    self.fail_reply(op, tx, error);
                 }
                 Effect::InputDurable => {
                     if let Some(run) = &mut self.run {
@@ -163,13 +158,7 @@ impl SessionActor {
         // A close's mark or a toast waiting behind the failed barrier was part of the save that threw in Node (`closeSession`
         // answers `false`, the notice posting rejects): its caller hears the failure.
         for id in self.outbox.waiting(|effect| matches!(effect, Effect::MarkAck(_) | Effect::AfterPublish(_))) {
-            for entry in self.outbox.remove_unit(id) {
-                let gone = entry.id;
-                self.fail_entry(entry, error);
-                for dependent in self.outbox.remove_needing(gone) {
-                    self.fail_entry(dependent, error);
-                }
-            }
+            self.fail_unit(id, error);
         }
         self.rebuild_projected();
         self.loop_as_stored();
@@ -192,13 +181,29 @@ impl SessionActor {
                 format!("Session {}: the previous turn is not saved to disk, so the next turn cannot start ({})", self.id.as_str(), self.save_failure),
             );
             if let Some(Effect::Reply { op, tx, .. }) = start.reply {
-                if let Some(op) = &op {
-                    self.ops.failed(op, &refusal);
-                }
-                if let Some(tx) = tx {
-                    let _ = tx.send(Err(refusal));
-                }
+                self.fail_reply(op, tx, &refusal);
             }
+        }
+    }
+
+    /// The unit of entry `id` fails whole, with every entry that stands on one of its entries.
+    pub(super) fn fail_unit(&mut self, id: u64, error: &CoreError) {
+        for entry in self.outbox.remove_unit(id) {
+            let gone = entry.id;
+            self.fail_entry(entry, error);
+            for dependent in self.outbox.remove_needing(gone) {
+                self.fail_entry(dependent, error);
+            }
+        }
+    }
+
+    /// A reply answers `error`: its op fails with it, and its waiter, if any, hears it.
+    pub(super) fn fail_reply(&mut self, op: Option<OpId>, tx: Option<Waiter>, error: &CoreError) {
+        if let Some(op) = &op {
+            self.ops.failed(op, error);
+        }
+        if let Some(tx) = tx {
+            let _ = tx.send(Err(error.clone()));
         }
     }
 
@@ -283,12 +288,7 @@ impl SessionActor {
                 if let Effect::Kept { tx, value } = effect {
                     self.effect_done(Effect::Reply { op: None, tx, value });
                 } else if let Effect::Reply { op, tx, .. } = effect {
-                    if let Some(op) = &op {
-                        self.ops.failed(op, error);
-                    }
-                    if let Some(tx) = tx {
-                        let _ = tx.send(Err(error.clone()));
-                    }
+                    self.fail_reply(op, tx, error);
                 }
             }
         }

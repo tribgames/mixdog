@@ -1,5 +1,4 @@
-//! The Rust transcript scroll engine against what the Node one does (tests/goldens/scroll.json, recorded by
-//! tests/recorders/record-scroll.mjs): the `MIXDOG_TUI_SCROLL_*` tuning and the wheel acceleration, the reading anchor
+//! The Rust transcript scroll engine: the `MIXDOG_TUI_SCROLL_*` tuning and the wheel acceleration, the reading anchor
 //! arithmetic, the render-time lock and the post-commit reconciliation over seeded states, scripted scroll sequences (manual
 //! scroll, glide, history paging, blocked read-back, coalesced wheel), the swap reset and the activity signatures; and the
 //! port of `use-transcript-scroll.test.mjs` and `use-transcript-activity.test.mjs` (the selection tests of the first belong to
@@ -61,13 +60,6 @@ fn geometry_of(heights: &[usize], view: usize) -> Geometry {
 fn transcript(heights: &[usize], view: usize) -> TranscriptScroll {
     let geom = geometry_of(heights, view);
     TranscriptScroll { max_scroll_rows: geom.total_rows.saturating_sub(view), following: true, geom, ..TranscriptScroll::default() }
-}
-
-#[test]
-fn defaults_are_the_documented_ones() {
-    let tuning = ScrollTuning::default();
-    assert_eq!((tuning.coalesce_ms, tuning.step_rows, tuning.step_max_rows, tuning.accel_idle_ms), (16, 3, 9, 150));
-    assert!(tuning.accel_enabled);
 }
 
 // ── use-transcript-scroll.test.mjs ───────────────────────────────────────────────────────────────────────────────────────

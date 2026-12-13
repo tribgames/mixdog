@@ -28,13 +28,7 @@ impl Inner {
         mut options: Options,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
-        let tx_id = match intent.tx_id.clone().filter(|t| !t.is_empty()) {
-            Some(tx) => tx,
-            None => match mixdog_js::js_trim(submission_id) {
-                "" => new_tx_id(),
-                given => given.to_owned(),
-            },
-        };
+        let tx_id = intent.tx_id.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| tx_or_new(submission_id));
         intent.tx_id = Some(tx_id.clone());
         self.set_intent(session, Some(intent.clone()));
         options.tx_id = tx_id;

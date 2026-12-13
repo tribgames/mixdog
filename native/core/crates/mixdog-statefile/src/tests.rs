@@ -168,8 +168,8 @@ fn node_and_this_port_exclude_each_other() {
     mixdog_testkit::write(
         &holder,
         format!(
-            "import {{ withFileLockSync }} from '{url}';\n\
-             withFileLockSync(process.argv[2], () => {{ console.log('held'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); }});\n"
+            "import {{ withFileLockSync }} from '{url}';\nimport {{ readSync }} from 'node:fs';\n\
+             withFileLockSync(process.argv[2], () => {{ console.log('held'); try {{ readSync(0, Buffer.alloc(1)); }} catch {{}} }});\n"
         ),
     );
     let taker = dir.path().join("take.mjs");
@@ -181,8 +181,8 @@ fn node_and_this_port_exclude_each_other() {
         ),
     );
 
-    // Node holds, this port is refused.
-    let mut node = mixdog_testkit::spawn_piped("node", &[holder.as_os_str(), lock.as_os_str()]);
+    // Node holds until its stdin closes, so this port is refused while Node still holds.
+    let mut node = mixdog_testkit::spawn_with_env("node", &[holder.as_os_str(), lock.as_os_str()], &[], true);
     let mut line = String::new();
     std::io::BufReader::new(node.stdout.take().unwrap()).read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "held");
@@ -191,6 +191,7 @@ fn node_and_this_port_exclude_each_other() {
         move |lane| with_lock(lane, &file, &within(Duration::ZERO), || ()).unwrap_err()
     });
     assert_eq!(refused.code(), Some("ELOCKCONTENDED"));
+    drop(node.stdin.take());
     node.wait().unwrap();
 
     // This port holds, Node is refused; after release Node takes it.

@@ -109,11 +109,8 @@ impl RunDraft {
     pub fn apply_file(&mut self, bodies: &[Value], landed: impl Fn(&str) -> bool, answered: impl Fn(&str) -> bool) {
         for body in bodies {
             match body.get("committed").and_then(Value::as_str) {
-                Some(iid) => {
-                    if landed(iid) {
-                        self.message_committed();
-                    }
-                }
+                Some(iid) if landed(iid) => self.message_committed(),
+                Some(_) => {}
                 None => self.apply(body),
             }
         }
@@ -248,7 +245,7 @@ impl DraftJournal {
             // draft again, with the chunk's seal.
             let mut whole = self.reset(marks, thread);
             if let Some(row) = body.get("sealed") {
-                whole["sealed"] = marks.redacted(thread, std::slice::from_ref(row)).into_iter().next().unwrap_or_default();
+                whole["sealed"] = redact_row(marks, thread, row);
             }
             return Some((whole, true));
         }
@@ -272,7 +269,7 @@ impl DraftJournal {
             out.insert("tools".into(), tools.clone());
         }
         if let Some(row) = body.get("sealed") {
-            out.insert("sealed".into(), marks.redacted(thread, std::slice::from_ref(row)).into_iter().next().unwrap_or_default());
+            out.insert("sealed".into(), redact_row(marks, thread, row));
         }
         self.with_context(&mut out, false);
         if out.is_empty() {
@@ -314,6 +311,10 @@ impl DraftJournal {
 fn redact_calls(marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId, calls: &[Value]) -> Value {
     let message = serde_json::json!({ "role": "assistant", "toolCalls": calls });
     marks.redacted(thread, &[message]).into_iter().next().and_then(|message| message.get("toolCalls").cloned()).unwrap_or(Value::Array(Vec::new()))
+}
+
+fn redact_row(marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId, row: &Value) -> Value {
+    marks.redacted(thread, std::slice::from_ref(row)).into_iter().next().unwrap_or_default()
 }
 
 #[cfg(test)]

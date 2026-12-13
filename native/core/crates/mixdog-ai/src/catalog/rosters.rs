@@ -223,10 +223,6 @@ fn parse_rows(bytes: &[u8]) -> Vec<Value> {
     extract_rows(raw)
 }
 
-fn roster_name(roster: super::oauth_cache::Roster) -> &'static str {
-    roster.provider_name()
-}
-
 /// `rowId`: `String(row?.id || row?.name || row?.slug || '').trim()`.
 fn row_id(row: &Value) -> String {
     for key in ["id", "name", "slug"] {
@@ -318,7 +314,7 @@ impl Rosters {
         let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
             if let Some((roster, _)) = oauth {
                 let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                tracing::warn!("[{}] {file_name} is damaged (not JSON)", roster_name(roster));
+                tracing::warn!("[{}] {file_name} is damaged (not JSON)", roster.provider_name());
             }
             return Arc::from([]);
         };

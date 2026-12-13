@@ -168,9 +168,7 @@ impl DomainService for StatuslineService {
     }
 }
 
-fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-}
+use mixdog_rt::time::now_ms_f64 as now_ms;
 impl ClaudeWorld for World<'_> {
     fn context_window(&self, model: &str) -> Option<f64> {
         self.catalog.sync_meta(model, "anthropic-oauth")?.get("contextWindow").and_then(Value::as_f64)

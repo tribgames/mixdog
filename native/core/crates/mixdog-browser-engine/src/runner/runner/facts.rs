@@ -1,7 +1,5 @@
 use super::*;
 
-// the page facts and snapshots the engine keeps
-
 /// The observation a snapshot answer made: its ref set (stamped with the document and revision) and where the page was scrolled.
 pub(super) struct Observation {
     pub(super) version: u64,
@@ -29,9 +27,7 @@ impl FactsStore {
     }
 
     pub(super) fn record_snapshot(&self, result: &HostBrowserSnapshotResult) {
-        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload)
-            .with_document(&result.document_id, result.revision)
-            .with_observation(result.observation.as_deref());
+        let refs = RefSet::from_snapshot(result);
         let version = self.next_version.fetch_add(1, Ordering::SeqCst) + 1;
         locked(&self.snapshots)
             .insert(result.facts.page_id.clone(), Arc::new(Observation { version, refs, payload: result.payload.clone(), scroll_y: result.payload.scroll_y }));

@@ -24,7 +24,7 @@ mod max_tokens;
 mod models;
 mod nonstream;
 pub mod oauth;
-mod policy;
+pub(crate) mod policy;
 pub mod prefix_trace;
 mod reminders;
 pub mod replay_blocks;

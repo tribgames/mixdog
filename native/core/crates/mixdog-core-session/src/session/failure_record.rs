@@ -22,6 +22,7 @@ use mixdog_ai::service::error_text::safe_error_details;
 use mixdog_ai::service::error_text::sent_code;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::H2FrameSender;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::StreamTimeoutPhase;
 use mixdog_core_api::domain::provider::TransportFault;
@@ -88,7 +89,7 @@ pub enum KeepaliveWire {
 
 /// `error.transport` ([`TransportFault`]): what ended the link or stream, kept typed so the transcript row, the agent task's
 /// text and the log read the same cause.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FaultFacts {
     Connect {
@@ -101,9 +102,29 @@ pub enum FaultFacts {
     Tls,
     H2GoAway {
         code: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<H2FrameSender>,
+        #[serde(default, rename = "localReason", skip_serializing_if = "Option::is_none")]
+        local_reason: Option<String>,
+        #[serde(default, rename = "connectionId", skip_serializing_if = "Option::is_none")]
+        connection_id: Option<u64>,
+        #[serde(default, rename = "openStreams", skip_serializing_if = "Option::is_none")]
+        open_streams: Option<usize>,
+        #[serde(default, rename = "headersReceived", skip_serializing_if = "Option::is_none")]
+        headers_received: Option<bool>,
     },
     H2RstStream {
         code: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<H2FrameSender>,
+        #[serde(default, rename = "localReason", skip_serializing_if = "Option::is_none")]
+        local_reason: Option<String>,
+        #[serde(default, rename = "connectionId", skip_serializing_if = "Option::is_none")]
+        connection_id: Option<u64>,
+        #[serde(default, rename = "openStreams", skip_serializing_if = "Option::is_none")]
+        open_streams: Option<usize>,
+        #[serde(default, rename = "headersReceived", skip_serializing_if = "Option::is_none")]
+        headers_received: Option<bool>,
     },
     WsClose {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,8 +150,12 @@ impl From<&TransportFault> for FaultFacts {
             TransportFault::Reset => Self::Reset,
             TransportFault::Closed => Self::Closed,
             TransportFault::Tls => Self::Tls,
-            TransportFault::H2GoAway { code } => Self::H2GoAway { code },
-            TransportFault::H2RstStream { code } => Self::H2RstStream { code },
+            TransportFault::H2GoAway { code } => {
+                Self::H2GoAway { code, sender: None, local_reason: None, connection_id: None, open_streams: None, headers_received: None }
+            }
+            TransportFault::H2RstStream { code } => {
+                Self::H2RstStream { code, sender: None, local_reason: None, connection_id: None, open_streams: None, headers_received: None }
+            }
             TransportFault::WsClose { code } => Self::WsClose { code },
             TransportFault::KeepaliveExpired { transport } => Self::KeepaliveExpired {
                 wire: match transport {
@@ -148,6 +173,30 @@ impl From<&TransportFault> for FaultFacts {
 }
 
 impl FaultFacts {
+    fn from_error(error: &ProviderError) -> Option<Self> {
+        let fault = error.transport.as_ref()?;
+        let detail = error.h2_end.as_deref();
+        let h2_fields = || {
+            let sender = detail.and_then(|d| d.sender);
+            let local_reason = detail.and_then(|d| d.sanitized_local_reason()).map(str::to_owned);
+            let connection_id = detail.and_then(|d| d.connection_id).or_else(|| error.connection.map(|c| c.id));
+            let open_streams = detail.and_then(|d| d.open_streams);
+            let headers_received = detail.and_then(|d| d.headers_received);
+            (sender, local_reason, connection_id, open_streams, headers_received)
+        };
+        Some(match *fault {
+            TransportFault::H2GoAway { code } => {
+                let (sender, local_reason, connection_id, open_streams, headers_received) = h2_fields();
+                Self::H2GoAway { code, sender, local_reason, connection_id, open_streams, headers_received }
+            }
+            TransportFault::H2RstStream { code } => {
+                let (sender, local_reason, connection_id, open_streams, headers_received) = h2_fields();
+                Self::H2RstStream { code, sender, local_reason, connection_id, open_streams, headers_received }
+            }
+            _ => Self::from(fault),
+        })
+    }
+
     pub fn fault(self) -> TransportFault {
         match self {
             Self::Connect { os_code } => TransportFault::Connect { os_code },
@@ -155,8 +204,8 @@ impl FaultFacts {
             Self::Reset => TransportFault::Reset,
             Self::Closed => TransportFault::Closed,
             Self::Tls => TransportFault::Tls,
-            Self::H2GoAway { code } => TransportFault::H2GoAway { code },
-            Self::H2RstStream { code } => TransportFault::H2RstStream { code },
+            Self::H2GoAway { code, .. } => TransportFault::H2GoAway { code },
+            Self::H2RstStream { code, .. } => TransportFault::H2RstStream { code },
             Self::WsClose { code } => TransportFault::WsClose { code },
             Self::KeepaliveExpired { wire } => TransportFault::KeepaliveExpired {
                 transport: match wire {
@@ -228,9 +277,11 @@ const FACTS_KEY: &str = "providerFacts";
 /// The key of a refused image request's blockers in `TurnError.data` and in the failure's `errorKind`.
 const IMAGE_REFUSAL_KEY: &str = "imageRefusal";
 
+/// The key of structured HTTP/2 GOAWAY / RST_STREAM transport diagnostics in the failure's `errorKind`.
+const TRANSPORT_FAULT_KEY: &str = "transportFault";
+
 /// The key of structured skipped fallback routes in `TurnError.data` and in the failure record.
 pub const SKIPPED_FALLBACKS_KEY: &str = "skippedFallbacks";
-
 /// `data` (null or an object of typed fields) with `skipped` fallbacks added when non-empty.
 pub fn with_skipped_fallbacks(data: Value, skipped: Vec<mixdog_protocol::SkippedFallback>) -> Value {
     if skipped.is_empty() {
@@ -303,7 +354,7 @@ pub fn provider_turn_error(error: &ProviderError, provider: &str, data: Value) -
             waited_ms: 0,
             attempts: 0,
         }),
-        fault: error.transport.as_ref().map(FaultFacts::from),
+        fault: FaultFacts::from_error(error),
         connection: error.connection.map(|c| ConnectionFacts { id: c.id, protocol: c.protocol.to_owned() }),
         partial_usage: error.partial_usage.as_deref().map(|u| PartialUsage {
             input_tokens: u.input_tokens,
@@ -671,6 +722,9 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     if let Some(notice) = error.data.get(FAILURE_NOTICE_KEY) {
         error_kind[FAILURE_NOTICE_KEY] = notice.clone();
     }
+    if let Some(fault @ (FaultFacts::H2GoAway { .. } | FaultFacts::H2RstStream { .. })) = &facts.fault {
+        error_kind[TRANSPORT_FAULT_KEY] = serde_json::to_value(fault).expect("transport fault serializes");
+    }
     out.insert("errorKind".into(), error_kind);
     if let Some(skipped) = error.data.get(SKIPPED_FALLBACKS_KEY).filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
         out.insert(SKIPPED_FALLBACKS_KEY.into(), skipped.clone());
@@ -693,7 +747,7 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
         timeout_phase: timeout.map(|t| timeout_phase(t.phase)),
         waited_ms: timeout.map_or(0, |t| t.waited_ms),
         attempts: timeout.map_or(0, |t| t.attempts),
-        fault: facts.fault.map(FaultFacts::fault),
+        fault: facts.fault.as_ref().map(|fault| fault.clone().fault()),
         delivery: provider.and_then(|p| p.delivery).map(presented_delivery),
         ..ErrorView::default()
     };
@@ -734,10 +788,33 @@ pub(crate) fn failure_log_line(tag: &str, session: &str, turn: &str, error: &Tur
         provider.map_or(route.provider, |p| p.provider.as_str()),
         provider.map_or("unknown", |p| p.kind.as_str()),
         facts.code.as_deref().filter(|code| !code.is_empty()).unwrap_or("-"),
-        facts.fault.map_or_else(|| "-".to_owned(), |fault| format!("{:?}", fault.fault())),
+        facts.fault.as_ref().map_or_else(|| "-".to_owned(), |fault| format!("{:?}", fault.clone().fault())),
     );
     if let Some(connection) = &facts.connection {
         line.push_str(&format!(" connection={}/{}", connection.protocol, connection.id));
+    }
+    if let Some(
+        FaultFacts::H2GoAway { sender, local_reason, open_streams, headers_received, .. }
+        | FaultFacts::H2RstStream { sender, local_reason, open_streams, headers_received, .. },
+    ) = &facts.fault
+    {
+        if let Some(sender) = sender {
+            line.push_str(match sender {
+                H2FrameSender::Peer => " by=peer",
+                H2FrameSender::Local => " by=local",
+            });
+        }
+        if *sender == Some(H2FrameSender::Local)
+            && let Some(reason) = local_reason.as_deref().filter(|r| !r.is_empty())
+        {
+            line.push_str(&format!(" reason={reason}"));
+        }
+        if let Some(open) = open_streams {
+            line.push_str(&format!(" open_streams={open}"));
+        }
+        if let Some(headers) = headers_received {
+            line.push_str(&format!(" headers_received={headers}"));
+        }
     }
     line.push_str(&format!(" msg={}", json!(msg)));
     line
@@ -1201,5 +1278,114 @@ mod tests {
         assert_eq!(record["errorKind"]["failureNotice"]["params"], json!({ "agent": "Antigravity" }));
         assert_eq!(record["errorKind"]["failureNotice"]["detail"], json!("RPC -32000: OAuth refresh token expired"));
         assert_eq!(record["errorDetails"], json!("RPC -32000: OAuth refresh token expired"));
+    }
+
+    #[test]
+    fn h2_goaway_and_reset_durable_records_keep_frame_facts_and_read_older_records() {
+        use mixdog_core_api::domain::provider::ConnectionInfo;
+        use mixdog_core_api::domain::provider::H2EndDetail;
+
+        let route = Route { provider: "anthropic-oauth", model: "claude-sonnet-4-6" };
+        let sentence = "Connection to the provider was lost (ERR_HTTP2_GOAWAY_SESSION).";
+
+        // Local GOAWAY: carries sender, code, h2 local reason, connection id, open stream count, and headers_received.
+        let mut local_cut = ProviderError::transport(TransportFault::H2GoAway { code: 11 }, DeliveryState::Accepted);
+        local_cut.connection = Some(ConnectionInfo { id: 7, protocol: "h2" });
+        local_cut.h2_end = Some(Box::new(H2EndDetail {
+            sender: Some(H2FrameSender::Local),
+            code: 11,
+            local_reason: Some("too_many_data_frames".into()),
+            connection_id: Some(7),
+            open_streams: Some(4),
+            headers_received: Some(true),
+        }));
+        let local_turn = provider_turn_error(&local_cut, "anthropic-oauth", Value::Null);
+        assert_eq!(local_turn.message, sentence);
+        let local_record = failure_record(&local_turn, &route).unwrap();
+        assert_eq!(local_record["detail"], json!(sentence));
+        assert_eq!(local_record["errorDetails"], json!(sentence));
+        assert_eq!(
+            local_record["errorKind"]["transportFault"],
+            json!({
+                "kind": "h2GoAway",
+                "code": 11,
+                "sender": "local",
+                "localReason": "too_many_data_frames",
+                "connectionId": 7,
+                "openStreams": 4,
+                "headersReceived": true,
+            })
+        );
+        let completion = failed_completion(
+            &local_record,
+            &Facts {
+                raw: &json!({}),
+                started_at: 100,
+                now: 200,
+                attempt_id: "t1".into(),
+                route: Route { provider: "anthropic-oauth", model: "claude-sonnet-4-6" },
+            },
+        );
+        assert_eq!(completion["errorKind"]["transportFault"], local_record["errorKind"]["transportFault"]);
+        let local_log = failure_log_line("ask-error", "s1", "t1", &local_turn, &route);
+        assert!(local_log.contains("by=local reason=too_many_data_frames open_streams=4 headers_received=true"), "{local_log}");
+
+        // Peer GOAWAY: keeps sender/code/connection/openStreams/headersReceived and never keeps peer debug bytes.
+        let mut peer_cut = ProviderError::transport(TransportFault::H2GoAway { code: 11 }, DeliveryState::Ambiguous);
+        peer_cut.connection = Some(ConnectionInfo { id: 9, protocol: "h2" });
+        peer_cut.h2_end = Some(Box::new(H2EndDetail {
+            sender: Some(H2FrameSender::Peer),
+            code: 11,
+            local_reason: Some("peer-debug-must-not-leak".into()),
+            connection_id: Some(9),
+            open_streams: Some(3),
+            headers_received: Some(false),
+        }));
+        let peer_turn = provider_turn_error(&peer_cut, "anthropic-oauth", Value::Null);
+        assert_eq!(peer_turn.message, sentence);
+        let peer_record = failure_record(&peer_turn, &route).unwrap();
+        assert_eq!(
+            peer_record["errorKind"]["transportFault"],
+            json!({
+                "kind": "h2GoAway",
+                "code": 11,
+                "sender": "peer",
+                "connectionId": 9,
+                "openStreams": 3,
+                "headersReceived": false,
+            })
+        );
+        assert!(peer_record["errorKind"]["transportFault"].get("localReason").is_none());
+        let peer_log = failure_log_line("ask-error", "s1", "t1", &peer_turn, &route);
+        assert!(peer_log.contains("by=peer open_streams=3 headers_received=false"), "{peer_log}");
+        assert!(!peer_log.contains("peer-debug-must-not-leak"), "{peer_log}");
+        assert!(!peer_turn.data.to_string().contains("peer-debug-must-not-leak"));
+
+        // Older records without the new optional fields still deserialize and build cleanly.
+        let legacy_facts: ProviderFacts = serde_json::from_value(json!({
+            "code": "ERR_HTTP2_GOAWAY_SESSION",
+            "fault": { "kind": "h2GoAway", "code": 11 }
+        }))
+        .expect("older ProviderFacts without frame details must deserialize");
+        assert_eq!(
+            legacy_facts.fault,
+            Some(FaultFacts::H2GoAway { code: 11, sender: None, local_reason: None, connection_id: None, open_streams: None, headers_received: None })
+        );
+        let legacy_rst: FaultFacts =
+            serde_json::from_value(json!({ "kind": "h2RstStream", "code": 8 })).expect("older H2RstStream without frame details must deserialize");
+        assert_eq!(legacy_rst.fault(), TransportFault::H2RstStream { code: 8 });
+        let legacy_turn = TurnError {
+            message: String::new(),
+            data: json!({ "providerFacts": { "code": "ERR_HTTP2_GOAWAY_SESSION", "fault": { "kind": "h2GoAway", "code": 11 } } }),
+            provider_error: Some(ProviderErrorDetail {
+                provider: "anthropic-oauth".into(),
+                status: None,
+                kind: "transient".into(),
+                delivery: Some(mixdog_protocol::DeliveryState::Accepted),
+            }),
+        };
+        let legacy_record = failure_record(&legacy_turn, &route).unwrap();
+        assert_eq!(legacy_record["detail"], json!(sentence));
+        assert_eq!(legacy_record["errorKind"]["transportFault"], json!({ "kind": "h2GoAway", "code": 11 }));
     }
 }

@@ -171,11 +171,11 @@ pub(crate) fn parse_porcelain(text: &str) -> Parsed {
                 continue;
             }
             let mut file = file_entry(path, letter(xy.first().copied()), letter(xy.get(1).copied()), false, kind_char == 'u');
-            if kind_char == '2' {
-                // A rename's origin follows as its own record.
-                if let Some(origin) = records.next() {
-                    file.old_path = Some(origin.to_owned());
-                }
+            // A rename's origin follows as its own record.
+            if kind_char == '2'
+                && let Some(origin) = records.next()
+            {
+                file.old_path = Some(origin.to_owned());
             }
             parsed.files.push(file);
         }
@@ -608,6 +608,7 @@ async fn read_numstat(git: &Git, cancel: &CancellationToken, cwd: &Path, args: &
     }
 }
 
+const STATUS_PORCELAIN: [&str; 6] = ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
 const STAGED_NUMSTAT: [&str; 5] = ["--no-optional-locks", "diff", "--cached", "--numstat", "-z"];
 const UNSTAGED_NUMSTAT: [&str; 4] = ["--no-optional-locks", "diff", "--numstat", "-z"];
 const WORKTREE_DIFF_NAMES: [&str; 4] = ["--no-optional-locks", "diff", "--name-only", "-z"];
@@ -781,8 +782,7 @@ pub(crate) async fn remote_metadata(git: &Git, cancel: &CancellationToken, root:
     type Entry = (std::time::Instant, (Vec<String>, String));
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Entry>>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    // gitCacheKey: the path, lower-cased on Windows.
-    let key = if cfg!(windows) { path_text(root).to_lowercase() } else { path_text(root) };
+    let key = cache_key(root);
     if let Some((read_at, value)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && now.saturating_duration_since(*read_at) < REMOTE_METADATA_TTL
     {
@@ -852,33 +852,12 @@ pub async fn scan(
     // siblings of a failed one running, so a git that cannot start is attempted by each of them: `join!`, not `try_join!`,
     // which would drop the others at the first failure. The first failure in this order is the one reported.
     let (porcelain, staged, unstaged, remotes, top_level) = tokio::join!(biased;
-        git.text(
-            cancel,
-            &root,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--untracked-files=all",
-            ],
-            &status_options,
-        ),
+        git.text(cancel, &root, &STATUS_PORCELAIN, &status_options),
         async {
-            if line_stats {
-                git.text(cancel, &root, &["--no-optional-locks", "diff", "--cached", "--numstat", "-z"], &read)
-                    .await
-            } else {
-                Ok(String::new())
-            }
+            if line_stats { git.text(cancel, &root, &STAGED_NUMSTAT, &read).await } else { Ok(String::new()) }
         },
         async {
-            if line_stats {
-                git.text(cancel, &root, &["--no-optional-locks", "diff", "--numstat", "-z"], &read).await
-            } else {
-                Ok(String::new())
-            }
+            if line_stats { git.text(cancel, &root, &UNSTAGED_NUMSTAT, &read).await } else { Ok(String::new()) }
         },
         remote_metadata(git, cancel, &root, &read),
         // cachedGitRoot: asked for its failure only (a timeout or a git that cannot start); the root itself is the identity's.
@@ -917,12 +896,7 @@ pub async fn node_status(
     git.prepare(cancel).await?;
     // Every read starts at once, in this order, and a failed one leaves the others running (Promise.all semantics of the pane).
     let (porcelain, staged, unstaged, remotes, root, operation, changed) = tokio::join!(biased;
-        git.text(
-            cancel,
-            cwd,
-            &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
-            &status_options,
-        ),
+        git.text(cancel, cwd, &STATUS_PORCELAIN, &status_options),
         async {
             if eager { read_numstat(git, cancel, cwd, &STAGED_NUMSTAT).await.map(Some) } else { Ok(None) }
         },

@@ -583,7 +583,7 @@ impl SetupService {
             "set_builtin_enabled" => {
                 let name = require_enum(args, "name", &TOGGLE_FEATURES)?;
                 if DESKTOP_HOSTED.contains(&name) {
-                    return self.hosted(call).await;
+                    return self.hosted(call.thread, args).await;
                 }
                 let enabled = require_boolean(args, "enabled")?;
                 if name == "voice" {
@@ -595,7 +595,7 @@ impl SetupService {
             "install_builtin" => {
                 let name = require_enum(args, "name", &INSTALLABLE_FEATURES)?;
                 if DESKTOP_HOSTED.contains(&name) {
-                    return self.hosted(call).await;
+                    return self.hosted(call.thread, args).await;
                 }
                 if name == "voice" {
                     return self.set_voice(true).await;
@@ -642,7 +642,7 @@ impl SetupService {
             }
             "status" => self.read_status(call).await,
             "open" => self.open_target(call).await,
-            action if DESKTOP_ROUTED.contains(&action) => self.hosted(call).await,
+            action if DESKTOP_ROUTED.contains(&action) => self.hosted(call.thread, args).await,
             other => Err(PortError::Unavailable { capability: format!("setup.{other}"), message: format!("setup {other} is not served by the config actor") }),
         }
     }
@@ -661,10 +661,7 @@ impl SetupService {
         let body = if domain == "capabilities" {
             status::capabilities()
         } else if status::DESKTOP_DOMAINS.contains(&domain) {
-            match self.desktop.request(call.thread, &serde_json::json!({ "action": "status", "domain": domain })).await? {
-                DesktopAnswer::Done(done) => done,
-                DesktopAnswer::Unclaimed(message) => return Err(PortError::Unavailable { capability: "desktop".into(), message }),
-            }
+            self.hosted(call.thread, &serde_json::json!({ "action": "status", "domain": domain })).await?
         } else {
             let reader = self.readers.get(domain).ok_or_else(|| PortError::Unavailable {
                 capability: format!("setup.status.{domain}"),
@@ -706,9 +703,9 @@ impl SetupService {
             .ok_or_else(|| PortError::Unavailable { capability: "config.settings".into(), message: "the scalar settings are not wired".into() })
     }
 
-    /// Browser and computer run in the desktop window; nobody claiming is an error.
-    async fn hosted(&self, call: &SetupCall<'_>) -> Result<Value, PortError> {
-        match self.desktop.request(call.thread, call.args).await? {
+    /// Browser, computer and the desktop domains run in the desktop window; nobody claiming is an error.
+    async fn hosted(&self, thread: &ThreadId, args: &Value) -> Result<Value, PortError> {
+        match self.desktop.request(thread, args).await? {
             DesktopAnswer::Done(done) => Ok(done),
             DesktopAnswer::Unclaimed(message) => Err(PortError::Unavailable { capability: "desktop".into(), message }),
         }

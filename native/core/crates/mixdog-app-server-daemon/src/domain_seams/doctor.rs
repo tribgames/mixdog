@@ -258,14 +258,14 @@ async fn read_engines(io: InteractiveIo, package_root: &Path) -> Result<Option<S
     Ok(parsed.get("engines").and_then(|e| e.get("node")).and_then(Value::as_str).map(str::to_owned))
 }
 
-/// `readMigrationProgress`: the progress record, a fresh one when the file is missing; `Err`
-/// when the file is not a progress record (its skips are never guessed).
-type MigrationProgress = (bool, i64, Vec<(String, String)>);
+type MigrationProgress = (bool, bool, Vec<(String, String)>);
 
+/// `readMigrationProgress`: the progress record (complete, started, skips), a fresh one when the file is missing; `Err`
+/// when the file is not a progress record (its skips are never guessed).
 fn read_progress(path: &Path) -> Result<MigrationProgress, ()> {
     let bytes = match read_content(path) {
         Ok(Some(bytes)) => bytes,
-        Ok(None) => return Ok((false, 0, Vec::new())),
+        Ok(None) => return Ok((false, false, Vec::new())),
         Err(_) => return Err(()),
     };
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
@@ -279,12 +279,12 @@ fn read_progress(path: &Path) -> Result<MigrationProgress, ()> {
     }
     let complete = value["complete"].as_bool().unwrap_or(false);
     // `progress.updatedAt > 0`: a missing or non-numeric stamp is not a start.
-    let updated = value.get("updatedAt").and_then(Value::as_f64).map_or(0, |at| if at > 0.0 { 1 } else { 0 });
+    let started = value.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| at > 0.0);
     let skipped = value["skipped"]
         .as_object()
         .map(|rows| rows.iter().map(|(id, skip)| (id.clone(), skip.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned())).collect())
         .unwrap_or_default();
-    Ok((complete, updated, skipped))
+    Ok((complete, started, skipped))
 }
 
 /// `legacyIdsWithoutLog(names)`: the `<id>.json` names (ids of `[A-Za-z0-9_-]`) that have no log.
@@ -316,7 +316,7 @@ fn session_log_status(data_dir: &Path, lane: &mixdog_rt::InLane<InteractiveIo>) 
     let pending = legacy_ids_without_log(&names).iter().filter(|id| !permanent.contains(id.as_str())).count();
     let logs = names.iter().filter(|name| name.ends_with(SESSION_LOG_SUFFIX)).count();
     let skipped: Vec<Value> = skipped.iter().map(|(id, reason)| json!({ "id": id, "reason": reason })).collect();
-    Ok(json!({ "complete": complete, "started": started > 0, "logs": logs, "pending": pending, "skipped": skipped }))
+    Ok(json!({ "complete": complete, "started": started, "logs": logs, "pending": pending, "skipped": skipped }))
 }
 
 /// The session-log status with the upgrade's post-conversion steps beside it (`migration:` markers of the state store, one read,

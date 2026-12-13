@@ -14,10 +14,7 @@ pub(super) const SENTINELS: [&str; 11] =
     ["package.json", ".git", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts", "build.sbt", "Package.swift"];
 
 fn federation_cap_of(raw: Option<&str>) -> usize {
-    let text = raw.unwrap_or("").trim_start();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(8)
+    super::util::positive_leading_int(raw.unwrap_or("")).unwrap_or(8)
 }
 
 /// `input` against `base`, with `.`/`..` folded lexically.

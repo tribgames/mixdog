@@ -4,8 +4,6 @@
 //! `thread/queue/delete` restores), so each call here is one request with the Node intake's options mapped to its params.
 
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use mixdog_app_server_client::CallOptions;
 use serde_json::Map;
@@ -37,9 +35,7 @@ pub struct Submitted {
 const SUBMIT_OPTION_KEYS: [&str; 9] =
     ["submittedAt", "goalCommand", "retryFailedTurn", "retryTurnId", "retryAttemptId", "priority", "pastedImages", "pastedTexts", "kickoff"];
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-}
+use mixdog_rt::time::now_ms;
 
 /// `promptContentText` of the parts that are not media references.
 fn parts_text(parts: &[Value]) -> String {

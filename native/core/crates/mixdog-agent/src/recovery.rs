@@ -366,14 +366,12 @@ impl Run {
         self.fixed_surface = None;
         true
     }
-}
-impl Run {
+
     /// A route change drops every provider-native replay state from the live turn's messages, in
     /// place, so the next provider never gets another one's envelopes.
     pub(crate) fn strip_replay_for_new_route(&mut self) {
-        let stripped = strip_provider_replay_messages(&self.messages.iter().map(|m| m.message.clone()).collect::<Vec<_>>());
-        for (message, stripped) in self.messages.iter_mut().zip(stripped) {
-            message.message = stripped;
+        for message in &mut self.messages {
+            message.message = strip_provider_replay(&message.message);
         }
         self.env.sink.replace(&self.messages, &crate::env::Rewrite::default());
     }

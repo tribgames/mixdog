@@ -353,10 +353,7 @@ fn contains_mouse_report(raw: &str) -> bool {
     false
 }
 
-/// The digits at the start of `text`.
-fn leading_digits(text: &str) -> usize {
-    text.len() - text.trim_start_matches(|ch: char| ch.is_ascii_digit()).len()
-}
+use mixdog_js::leading_digits;
 
 /// `\d+;\d+;\d+[Mm]` at the start of `tail`.
 fn is_mouse_report_tail(tail: &str) -> bool {

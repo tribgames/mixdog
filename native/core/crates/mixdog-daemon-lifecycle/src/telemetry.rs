@@ -238,6 +238,15 @@ fn flag_active_at(modified_ms: Option<i64>, at_ms: i64) -> bool {
     modified_ms.is_some_and(|mtime| (0..FLAG_MAX_AGE_MS).contains(&at_ms.saturating_sub(mtime)))
 }
 
+/// The cached mtime of a flag file, read again through `read` only after a reported change.
+fn cached_mtime(cache: &Mutex<Option<i64>>, stale: &AtomicBool, read: impl FnOnce() -> Option<i64>) -> Option<i64> {
+    let mut known = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if stale.swap(false, Ordering::AcqRel) {
+        *known = read();
+    }
+    *known
+}
+
 fn file_modified_ms(lane: &InLane<MaintenanceIo>, path: &std::path::Path) -> Option<i64> {
     let modified = mixdog_statefile::metadata(lane, path).ok()?.modified().ok()?;
     let ms = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
@@ -384,13 +393,7 @@ impl Sampler {
     /// Refreshes the cached mtime of `heap-summary.on` after a reported change, checks expiry at
     /// `at_ms`, and logs when it turns on or off (including when it expires past [`FLAG_MAX_AGE`]).
     fn refresh_heap_flag(&self, lane: &InLane<MaintenanceIo>, at_ms: i64, log: &(dyn Fn(&str) + Send + Sync)) {
-        let mtime = {
-            let mut known = self.heap_flag_mtime.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.heap_flag_stale.swap(false, Ordering::AcqRel) {
-                *known = self.store.heap_flag_modified_ms(lane);
-            }
-            *known
-        };
+        let mtime = cached_mtime(&self.heap_flag_mtime, &self.heap_flag_stale, || self.store.heap_flag_modified_ms(lane));
         let active = flag_active_at(mtime, at_ms);
         if self.heap_enabled.swap(active, Ordering::AcqRel) != active {
             log(if active { "heap-summary enabled" } else { "heap-summary disabled" });
@@ -436,11 +439,7 @@ impl Sampler {
             "state": (self.context)(),
         });
         let bytes = serde_json::to_vec(&body).unwrap_or_default();
-        if let Err(error) = self.store.save(lane, &name, &bytes) {
-            self.fail("save", &error, log);
-            return SamplerOutcome::Failed;
-        }
-        if let Err(error) = self.prune(lane) {
+        if let Err(error) = self.store.save(lane, &name, &bytes).and_then(|()| self.prune(lane)) {
             self.fail("save", &error, log);
             return SamplerOutcome::Failed;
         }

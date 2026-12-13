@@ -20,6 +20,7 @@ use super::text_utils::tool_call_summary;
 use super::text_utils::tool_result_id;
 use super::text_utils::truncate_middle;
 use crate::message::AgentMessage;
+use crate::message_row::role_name;
 use crate::project::is_actual_user_instruction;
 
 pub const COMPACTION_SYSTEM_PROMPT: &str = "You are an anchored context summarization assistant for coding sessions.
@@ -106,21 +107,11 @@ fn system_message(text: &str) -> AgentMessage {
     m
 }
 
-fn role_label(role: Role) -> &'static str {
-    match role {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-        Role::Developer => "developer",
-    }
-}
-
 fn transcript_role_label(m: &AgentMessage) -> &'static str {
     if m.role() == Role::User && (is_compact_conversation_row(m) || (!js_trim(&extract_text(m)).is_empty() && !is_actual_user_instruction(m))) {
         return "runtime";
     }
-    role_label(m.role())
+    role_name(m.role())
 }
 
 fn transcript_line(m: &AgentMessage, index: usize, per_message_chars: usize) -> String {
@@ -170,12 +161,6 @@ pub fn build_compaction_prompt_with_budget(
 }
 
 /// The user prompt of one summary call over `head`, with an optional earlier
-/// summary to update and an optional active request for orientation.
-pub fn build_compaction_prompt_with_active_request(head: &[AgentMessage], previous_summary: Option<&str>, active_request: Option<&str>) -> String {
-    build_compaction_prompt_with_budget(head, previous_summary, active_request, None)
-}
-
-/// The user prompt of one summary call over `head`, with an optional earlier
 /// summary to update.
 pub fn build_compaction_prompt(head: &[AgentMessage], previous_summary: Option<&str>) -> String {
     build_compaction_prompt_with_budget(head, previous_summary, None, None)
@@ -197,19 +182,8 @@ pub fn fit_compaction_prompt_with_budget(
 }
 
 /// The complete prompt when it (with the system prompt) fits `target_tokens`.
-pub fn fit_compaction_prompt(
-    meter: &MessageMeter<'_>,
-    head: &[AgentMessage],
-    previous_summary: Option<&str>,
-    active_request: Option<&str>,
-    target_tokens: u64,
-) -> Option<String> {
-    fit_compaction_prompt_with_budget(meter, head, previous_summary, active_request, target_tokens, None)
-}
-
-/// The complete prompt when it (with the system prompt) fits `target_tokens`.
 pub fn fit_complete_compaction_prompt(meter: &MessageMeter<'_>, head: &[AgentMessage], previous_summary: Option<&str>, target_tokens: u64) -> Option<String> {
-    fit_compaction_prompt(meter, head, previous_summary, None, target_tokens)
+    fit_compaction_prompt_with_budget(meter, head, previous_summary, None, target_tokens, None)
 }
 
 /// The text of a provider answer, trimmed.

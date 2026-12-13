@@ -151,8 +151,19 @@ pub struct RawOptions {
     pub min_hits: Option<usize>,
 }
 
-const RAW_TEXT_EXPR: &str = "lower(coalesce(content, '') || ' ' || coalesce(element, '') || ' ' || coalesce(summary, ''))";
+const ROW_TEXT_EXPR: &str = "lower(coalesce(content, '') || ' ' || coalesce(element, '') || ' ' || coalesce(summary, ''))";
 
+/// Binds each value as the next parameter; answers their placeholders joined by `separator`.
+fn bind_all(params: &mut Vec<P>, values: impl IntoIterator<Item = String>, separator: &str) -> String {
+    values
+        .into_iter()
+        .map(|value| {
+            params.push(P::T(value));
+            format!("${}", params.len())
+        })
+        .collect::<Vec<_>>()
+        .join(separator)
+}
 /// Newest unchunked turns inside a window, ranked by term evidence first when
 /// terms are given. A failing read yields no rows.
 pub async fn read_raw_rows_in_window(db: &Db, clock: &Clock, ts_from: Option<i64>, ts_to: Option<i64>, hard_limit: usize, options: &RawOptions) -> Vec<Row> {
@@ -170,7 +181,7 @@ pub async fn read_raw_rows_in_window(db: &Db, clock: &Clock, ts_from: Option<i64
             .iter()
             .map(|term| {
                 params.push(P::T(format!("%{term}%")));
-                format!("(CASE WHEN {RAW_TEXT_EXPR} LIKE ${} THEN 1 ELSE 0 END)", params.len())
+                format!("(CASE WHEN {ROW_TEXT_EXPR} LIKE ${} THEN 1 ELSE 0 END)", params.len())
             })
             .collect();
         let default_min = if options.terms.len() >= 3 { 2 } else { 1 };
@@ -353,26 +364,11 @@ fn session_page_filters(plan: &SearchPlan, cat_list: &[String]) -> (Vec<String>,
         sel_params.extend(scope_params);
     }
     if !cat_list.is_empty() {
-        let ph = cat_list
-            .iter()
-            .map(|c| {
-                sel_params.push(P::T(c.clone()));
-                format!("${}", sel_params.len())
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        let ph = bind_all(&mut sel_params, cat_list.iter().cloned(), ",");
         sel_where.push(format!("lower(coalesce(e.category, '')) IN ({ph})"));
     }
     if !plan.exclude_statuses.is_empty() {
-        let ph = plan
-            .exclude_statuses
-            .iter()
-            .map(|s| {
-                sel_params.push(P::T(s.clone()));
-                format!("${}", sel_params.len())
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        let ph = bind_all(&mut sel_params, plan.exclude_statuses.iter().cloned(), ",");
         sel_where.push(format!("(e.status IS NULL OR e.status NOT IN ({ph}))"));
     }
     (sel_where, sel_params)
@@ -555,7 +551,6 @@ pub async fn browse_last_sessions(db: &Db, clock: &Clock, args: &SearchArgs, pla
 
 const SESSION_ENTRY_COLUMNS: &str = "id, ts, role, content, source_ref, session_id, source_turn, time_source, chunk_root, is_root,
              element, category, summary, chunk_quality, status, score, last_seen_at, project_id";
-const SESSION_TEXT_EXPR: &str = "lower(coalesce(content, '') || ' ' || coalesce(element, '') || ' ' || coalesce(summary, ''))";
 const BROWSABLE_ROW: &str = "(is_root = 1 OR chunk_root IS NULL OR chunk_root = id)";
 
 async fn find_in_flight_turn(db: &Db, clock: &Clock, session_id: &str) -> Option<i32> {
@@ -621,7 +616,7 @@ async fn select_session_page_rows(
             .iter()
             .map(|term| {
                 params.push(P::T(format!("%{term}%")));
-                format!("{SESSION_TEXT_EXPR} LIKE ${}", params.len())
+                format!("{ROW_TEXT_EXPR} LIKE ${}", params.len())
             })
             .collect();
         where_clauses.push(format!("({})", clauses.join(" OR ")));
@@ -912,14 +907,7 @@ fn core_filters(options: &CoreOptions, terms: &[String]) -> (Vec<String>, Vec<P>
     if let Some(categories) = &options.category {
         let cats: Vec<String> = categories.iter().map(|c| js_trim(c).to_lowercase()).filter(|c| !c.is_empty()).collect();
         if !cats.is_empty() {
-            let ph = cats
-                .iter()
-                .map(|c| {
-                    params.push(P::T(c.clone()));
-                    format!("${}", params.len())
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let ph = bind_all(&mut params, cats, ", ");
             where_clauses.push(format!("category IN ({ph})"));
         }
     }

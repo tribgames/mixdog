@@ -67,12 +67,8 @@ impl Drop for TakeGuard {
     }
 }
 
-fn take_id_from_input(input: Option<&Value>) -> Option<String> {
+fn take_id(input: Option<&Value>) -> Option<String> {
     input.and_then(|value| value.get("takeId")).and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
-}
-
-fn take_id_from_cancel(params: &Value) -> Option<String> {
-    params.get("takeId").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
 }
 
 pub struct VoiceService {
@@ -87,7 +83,7 @@ pub struct VoiceService {
     next_run: AtomicU64,
 }
 
-/// `Buffer.from(data, 'base64')` (`media.mjs`), as probed on Node: the string is read as UTF-16 code units cut to their low
+/// `Buffer.from(data, 'base64')`, as probed on Node: the string is read as UTF-16 code units cut to their low
 /// byte (so U+013D is `=` and U+0141 is `A`); both alphabets, padding optional, characters outside the alphabet skipped, and
 /// everything from the first `=` ignored; never an error.
 pub(crate) fn node_base64(data: &str) -> Vec<u8> {
@@ -142,6 +138,10 @@ pub(crate) fn audio_extension(mime: &str) -> &'static str {
 
 fn voice_domain_error(code: VoiceErrorCode, detail: impl Into<String>) -> CoreError {
     CoreError::DomainError { domain: "voice".into(), code: Some(code.as_str().into()), message: Some(detail.into().into()), detail: None }
+}
+
+fn cancelled() -> CoreError {
+    voice_domain_error(VoiceErrorCode::Cancelled, "transcription cancelled")
 }
 
 fn voice_error(err: VoiceError) -> CoreError {
@@ -214,14 +214,14 @@ impl DomainService for VoiceService {
         if method.as_str() != "voice/transcribeAudio" {
             return None;
         }
-        let take_id = take_id_from_input(params.and_then(|p| p.get("input")))?;
+        let take_id = take_id(params.and_then(|p| p.get("input")))?;
         let (cancel, guard) = self.register_take(from, take_id, connection_cancel);
         Some((cancel, Box::new(guard)))
     }
 
     fn notify(&self, method: Method, params: Value, from: ConnectionId) -> Admit {
         if method.as_str() == VOICE_TRANSCRIPTION_CANCEL_METHOD
-            && let Some(take_id) = take_id_from_cancel(&params)
+            && let Some(take_id) = take_id(Some(&params))
         {
             let tokens: Vec<CancellationToken> = self
                 .active_transcriptions
@@ -984,8 +984,11 @@ impl VoiceService {
         let Some((conn, notifier)) = caller.zip(self.notifier.as_ref()) else {
             return tokio::select! {
                 result = &mut work => result,
-                () = cancel.cancelled() => Err(voice_domain_error(VoiceErrorCode::Cancelled, "transcription cancelled")),
+                () = cancel.cancelled() => Err(cancelled()),
             };
+        };
+        let ping = || {
+            let _ = notifier.notify(conn, Method(VOICE_TRANSCRIPTION_PROGRESS_METHOD), serde_json::json!({ "phase": "transcribing" }));
         };
         let min_interval = self.progress_interval;
         let mut last_sent: Option<tokio::time::Instant> = None;
@@ -998,16 +1001,12 @@ impl VoiceService {
             };
             tokio::select! {
                 result = &mut work => return result,
-                () = cancel.cancelled() => return Err(voice_domain_error(VoiceErrorCode::Cancelled, "transcription cancelled")),
+                () = cancel.cancelled() => return Err(cancelled()),
                 changed = liveness_rx.changed(), if liveness_open => match changed {
                     Ok(()) => {
                         let now = tokio::time::Instant::now();
                         if last_sent.is_none_or(|sent| now.saturating_duration_since(sent) >= min_interval) {
-                            let _ = notifier.notify(
-                                conn,
-                                Method(VOICE_TRANSCRIPTION_PROGRESS_METHOD),
-                                serde_json::json!({ "phase": "transcribing" }),
-                            );
+                            ping();
                             last_sent = Some(now);
                             pending_pulse = false;
                         } else {
@@ -1022,16 +1021,23 @@ impl VoiceService {
                         None => std::future::pending().await,
                     }
                 }, if next_send.is_some() => {
-                    let _ = notifier.notify(
-                        conn,
-                        Method(VOICE_TRANSCRIPTION_PROGRESS_METHOD),
-                        serde_json::json!({ "phase": "transcribing" }),
-                    );
+                    ping();
                     last_sent = Some(tokio::time::Instant::now());
                     pending_pulse = false;
                 }
             }
         }
+    }
+
+    /// The take's own cancel token: the one `accept_request` registered for it, else one registered
+    /// now and released with the returned guard.
+    fn take_cancel(&self, caller: Option<ConnectionId>, input: &Value, parent: &CancellationToken) -> (CancellationToken, Option<TakeGuard>) {
+        let Some((conn, take_id)) = caller.zip(take_id(Some(input))) else { return (parent.child_token(), None) };
+        if self.active_transcriptions.lock().unwrap().contains_key(&(conn, take_id.clone())) {
+            return (parent.child_token(), None);
+        }
+        let (token, guard) = self.register_take(conn, take_id, parent);
+        (token, Some(guard))
     }
 
     async fn transcribe_audio(
@@ -1042,7 +1048,7 @@ impl VoiceService {
         parent_cancel: &CancellationToken,
     ) -> Result<Value, CoreError> {
         if parent_cancel.is_cancelled() {
-            return Err(voice_domain_error(VoiceErrorCode::Cancelled, "transcription cancelled"));
+            return Err(cancelled());
         }
         let generation = self.setup.off_generation();
         self.require_dictation_enabled(generation)?;
@@ -1057,18 +1063,7 @@ impl VoiceService {
         let bytes = node_base64(data);
         let path = std::env::temp_dir().join(format!("mixdog-dictation-{}-{}.{}", std::process::id(), uuid::Uuid::new_v4().simple(), audio_extension(mime)));
         let lane = self.pipeline.lane();
-        let (cancel, _active) = match caller.zip(take_id_from_input(Some(input))) {
-            Some((conn, take_id)) => {
-                let already_registered = self.active_transcriptions.lock().unwrap().contains_key(&(conn, take_id.clone()));
-                if already_registered {
-                    (parent_cancel.child_token(), None)
-                } else {
-                    let (token, guard) = self.register_take(conn, take_id, parent_cancel);
-                    (token, Some(guard))
-                }
-            }
-            None => (parent_cancel.child_token(), None),
-        };
+        let (cancel, _active) = self.take_cancel(caller, input, parent_cancel);
 
         let fallback_project = input.get("projectPath").and_then(Value::as_str).filter(|p| !p.trim().is_empty()).map(str::to_owned);
         let cleanup_path = path.clone();
@@ -1112,7 +1107,7 @@ impl VoiceService {
 
         if cancel.is_cancelled() {
             let _ = on_lane(lane, move || remove_recording(&cleanup_path)).await;
-            return Err(voice_domain_error(VoiceErrorCode::Cancelled, "transcription cancelled"));
+            return Err(cancelled());
         }
         let text = outcome?;
         self.require_dictation_enabled(generation)?;

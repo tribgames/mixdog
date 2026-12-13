@@ -20,16 +20,7 @@ pub const HANDOFF_FILE_LIMIT: usize = 8;
 
 // --- JavaScript value reading ---
 
-/// JS truthiness of a JSON value.
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+pub use mixdog_js::truthy;
 
 pub fn truthy_of(value: Option<&Value>) -> bool {
     value.is_some_and(truthy)
@@ -61,10 +52,6 @@ fn or_text(value: Option<&Value>, fallback: &str) -> String {
     }
 }
 
-fn num(value: Option<&Value>) -> f64 {
-    to_number_of(value)
-}
-
 /// `(value || 0)` as a number.
 pub fn num_or_zero(value: Option<&Value>) -> f64 {
     match value {
@@ -77,28 +64,29 @@ fn is_hex64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A JS number as a JSON value.
-fn jnum(value: f64) -> Value {
-    json_number(value)
+/// `text` with each run of `separator` characters replaced by one space.
+fn collapse_runs(text: &str, separator: impl Fn(char) -> bool) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut in_run = false;
+    for c in text.chars() {
+        if separator(c) {
+            if !in_run {
+                collapsed.push(' ');
+            }
+            in_run = true;
+        } else {
+            collapsed.push(c);
+            in_run = false;
+        }
+    }
+    collapsed
 }
 
 // --- text bounds ---
 
 /// The one-line, bounded summary a routine result keeps of its run output.
 pub fn routine_summary(text: &str) -> String {
-    let mut collapsed = String::with_capacity(text.len());
-    let mut in_space = false;
-    for c in text.chars() {
-        if mixdog_js::is_js_space(c) {
-            if !in_space {
-                collapsed.push(' ');
-            }
-            in_space = true;
-        } else {
-            collapsed.push(c);
-            in_space = false;
-        }
-    }
+    let collapsed = collapse_runs(text, mixdog_js::is_js_space);
     let value = js_trim(&collapsed);
     if utf16_len(value) > SUMMARY_LIMIT { format!("{}…", slice_utf16(value, SUMMARY_LIMIT - 1)) } else { value.to_string() }
 }
@@ -157,14 +145,14 @@ pub fn normalize_handoff_files(files: Option<&Value>) -> Vec<Value> {
         .filter(|file| file.is_object() && !str_of(file.get("path")).is_empty())
         .take(HANDOFF_FILE_LIMIT)
         .map(|file| {
-            let size = num(file.get("size"));
+            let size = to_number_of(file.get("size"));
             let kind = str_of(file.get("kind"));
             let mut out = Map::new();
             out.insert("name".into(), json!(slice_utf16(&or_text(file.get("name"), "file"), 200)));
             out.insert("path".into(), json!(slice_utf16(str_of(file.get("path")), 1024)));
             out.insert("kind".into(), json!(if matches!(kind, "image" | "file" | "text") { kind } else { "file" }));
             out.insert("mimeType".into(), json!(slice_utf16(&or_text(file.get("mimeType"), "application/octet-stream"), 100)));
-            out.insert("size".into(), jnum(if size >= 0.0 { size } else { 0.0 }));
+            out.insert("size".into(), json_number(if size >= 0.0 { size } else { 0.0 }));
             let id = text_of(file.get("id"));
             if is_hex64(&id) {
                 out.insert("id".into(), json!(id));
@@ -199,21 +187,7 @@ fn to_fixed_1(x: f64) -> String {
 }
 
 fn one_line(value: Option<&Value>) -> String {
-    let text = text_of(value);
-    let mut joined = String::with_capacity(text.len());
-    let mut in_break = false;
-    for c in text.chars() {
-        if matches!(c, '\r' | '\n') {
-            if !in_break {
-                joined.push(' ');
-            }
-            in_break = true;
-        } else {
-            joined.push(c);
-            in_break = false;
-        }
-    }
-    escape_harness_tags(&joined)
+    escape_harness_tags(&collapse_runs(&text_of(value), |c| matches!(c, '\r' | '\n')))
 }
 
 /// `producedFileLines`: the files an agent's turn wrote that its report does not name; none for none.
@@ -275,14 +249,14 @@ pub fn normalize_attachments(value: Option<&Value>) -> Vec<Value> {
             None => {}
         }
         let kind = str_of(raw.get("kind"));
-        let size = num(raw.get("size"));
+        let size = to_number_of(raw.get("size"));
         let mut entry = Map::new();
         entry.insert("id".into(), json!(id));
         entry.insert("attachmentRef".into(), json!(id));
         entry.insert("kind".into(), json!(if matches!(kind, "image" | "file" | "text") { kind } else { "file" }));
         entry.insert("name".into(), json!(name));
         entry.insert("mimeType".into(), json!(slice_utf16(&or_text(raw.get("mimeType"), "application/octet-stream"), 100)));
-        entry.insert("size".into(), if size.is_finite() && size >= 0.0 { jnum(size) } else { json!(0) });
+        entry.insert("size".into(), if size.is_finite() && size >= 0.0 { json_number(size) } else { json!(0) });
         let original = raw.get("original");
         let original_ref = text_of(original.and_then(|o| o.get("attachmentRef")));
         if is_hex64(&original_ref) {
@@ -339,6 +313,23 @@ fn routine_result_content(kind: &str, name: &str, status: &str, summary: &str) -
     .join("\n")
 }
 
+/// The run ids a routine row carries, and on a failure its reason and pause.
+fn insert_run_fields(source: &Value, failed: bool, out: &mut Map<String, Value>) {
+    for key in ["runId", "runSessionId"] {
+        if let Some(value) = source.get(key).filter(|v| truthy(v)) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    if failed {
+        if let Some(reason) = source.get("reason").filter(|v| truthy(v)) {
+            out.insert("reason".into(), reason.clone());
+        }
+        if truthy_of(source.get("paused")) {
+            out.insert("paused".into(), json!(true));
+        }
+    }
+}
+
 /// `routineResultMessage` of a stored schedule/webhook `item`.
 pub fn routine_result_message(item: &Value, message_id: &str, now: i64) -> Value {
     let webhook = item.get("kind").and_then(Value::as_str) == Some("webhook");
@@ -354,19 +345,7 @@ pub fn routine_result_message(item: &Value, message_id: &str, now: i64) -> Value
     }
     routine.insert("status".into(), json!(status));
     routine.insert("summary".into(), json!(summary));
-    for key in ["runId", "runSessionId"] {
-        if let Some(value) = item.get(key).filter(|v| truthy(v)) {
-            routine.insert(key.into(), value.clone());
-        }
-    }
-    if !ok {
-        if let Some(reason) = item.get("reason").filter(|v| truthy(v)) {
-            routine.insert("reason".into(), reason.clone());
-        }
-        if truthy_of(item.get("paused")) {
-            routine.insert("paused".into(), json!(true));
-        }
-    }
+    insert_run_fields(item, !ok, &mut routine);
     let at = item.get("at").cloned().unwrap_or_else(|| json!(now));
     user_message(
         routine_result_content(if webhook { "webhook" } else { "schedule" }, &js_str(item.get("name")), status, &summary),
@@ -389,7 +368,7 @@ pub fn agent_task_relay_failed_message(count: f64, tries: u64, message_id: &str,
             "[mixdog-runtime] The bot's turn to relay {} task result(s) above did not finish after {tries} tries; they stay in this chat for the user to read.",
             number_to_string(count)
         ),
-        json!({ "source": ROUTINE_RESULT_SOURCE, "routine": { "relayFailed": jnum(count) }, "transcript": transcript_meta(json!(now), message_id, &[]) }),
+        json!({ "source": ROUTINE_RESULT_SOURCE, "routine": { "relayFailed": json_number(count) }, "transcript": transcript_meta(json!(now), message_id, &[]) }),
     )
 }
 
@@ -476,7 +455,7 @@ pub fn agent_task_message(item: &Value, message_id: &str, woken: Option<bool>, n
     if let Some(agent_id) = field("taskSessionId").and_then(Value::as_str).and_then(agent_id_of_home_session) {
         routine.insert("agentId".into(), json!(agent_id));
     }
-    if num(field("hop")) > 0.0 {
+    if to_number_of(field("hop")) > 0.0 {
         routine.insert("hop".into(), field("hop").cloned().unwrap_or(Value::Null));
     }
     if let Some(send_id) = field("sendId").filter(|v| truthy(v)) {
@@ -578,10 +557,10 @@ pub fn agent_task_wake_prompt(messages: &[Value], more: f64) -> String {
 pub fn routine_result_notice(message: &Value) -> Value {
     let empty = Value::Object(Map::new());
     let routine = message.pointer("/meta/routine").filter(|v| truthy(v)).unwrap_or(&empty);
-    if num(routine.get("omitted")) > 0.0 {
+    if to_number_of(routine.get("omitted")) > 0.0 {
         return json!({ "text": format!("⏱ Routine results omitted: {}", js_str(routine.get("omitted"))), "tone": "info", "routine": { "omitted": routine["omitted"] } });
     }
-    if num(routine.get("relayFailed")) > 0.0 {
+    if to_number_of(routine.get("relayFailed")) > 0.0 {
         return json!({ "text": format!("⚠ Task results not relayed: {} — they are shown above", js_str(routine.get("relayFailed"))), "tone": "warn", "routine": { "relayFailed": routine["relayFailed"] } });
     }
     if routine.get("kind").and_then(Value::as_str) == Some("task") {
@@ -658,19 +637,7 @@ fn schedule_result_notice(routine: &Value) -> Value {
     payload.insert("name".into(), json!(name));
     payload.insert("status".into(), json!(if failed { "failed" } else { "completed" }));
     payload.insert("summary".into(), json!(summary));
-    for key in ["runId", "runSessionId"] {
-        if let Some(value) = routine.get(key).filter(|v| truthy(v)) {
-            payload.insert(key.into(), value.clone());
-        }
-    }
-    if failed {
-        if let Some(reason) = routine.get("reason").filter(|v| truthy(v)) {
-            payload.insert("reason".into(), reason.clone());
-        }
-        if truthy_of(routine.get("paused")) {
-            payload.insert("paused".into(), json!(true));
-        }
-    }
+    insert_run_fields(routine, failed, &mut payload);
     json!({
         "text": format!("{} · {name}{}", if webhook { "🔗 Webhook" } else { "⏱ Schedule" }, if detail.is_empty() { String::new() } else { format!(" — {detail}") }),
         "tone": if failed { "warn" } else { "info" },
@@ -716,20 +683,7 @@ pub fn routine_run_notice(kind: &str, name: &str, run_id: &str, state: &str, ok:
 // --- held requests ---
 
 fn clean(value: Option<&Value>, limit: usize) -> String {
-    let text = text_of(value);
-    let mut spaced = String::with_capacity(text.len());
-    let mut in_run = false;
-    for c in text.chars() {
-        if matches!(c, '\r' | '\n' | '"') {
-            if !in_run {
-                spaced.push(' ');
-            }
-            in_run = true;
-        } else {
-            spaced.push(c);
-            in_run = false;
-        }
-    }
+    let spaced = collapse_runs(&text_of(value), |c| matches!(c, '\r' | '\n' | '"'));
     slice_utf16(&escape_harness_tags(js_trim(&spaced)), limit)
 }
 

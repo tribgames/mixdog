@@ -27,16 +27,7 @@ pub struct RouteSection {
     started_at: i64,
 }
 
-/// JavaScript truthiness of a present value.
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key)
@@ -180,6 +171,11 @@ fn prompt_footprint(provider: Option<&Value>, usage: &Value) -> f64 {
     }
 }
 
+/// The service tier a request ran on: the provider's answer, else the raw usage's `service_tier`.
+fn service_tier(provider_out: &Value, usage: &Value) -> Option<String> {
+    clean_string(get(provider_out, "serviceTier")).or_else(|| clean_string(get(usage, "raw").and_then(|raw| raw.get("service_tier"))))
+}
+
 /// `usageCostUsd(routeInfo, providerOut)`.
 fn usage_cost_usd(route: &Value, provider_out: &Value, usage: &Value, pricing: &dyn UsagePricing) -> f64 {
     let provider_cost = to_number_of(get(usage, "costUsd"));
@@ -187,7 +183,7 @@ fn usage_cost_usd(route: &Value, provider_out: &Value, usage: &Value, pricing: &
         return round(provider_cost, 6).unwrap_or(0.0);
     }
     let tokens = |value: Option<&Value>| num(value, 0.0);
-    let tier = clean_string(get(provider_out, "serviceTier")).or_else(|| clean_string(get(usage, "raw").and_then(|raw| raw.get("service_tier"))));
+    let tier = service_tier(provider_out, usage);
     let kind = value_to_string(&kind_of(route));
     let text = |key: &str| get(route, key).filter(|v| truthy(Some(v))).map(value_to_string).unwrap_or_default();
     let args = UsageArgs {
@@ -254,10 +250,7 @@ pub fn summarize(
     put("routeKey", Value::from(route_identity_key(route)));
     put("routeSectionStartedAt", json_number(started_at as f64));
     put("responseModel", clean_string(get(provider_out, "model")).map(Value::String).unwrap_or_else(|| or_null(get(route, "model"))));
-    put(
-        "serviceTier",
-        text_or_null(clean_string(get(provider_out, "serviceTier")).or_else(|| clean_string(get(usage, "raw").and_then(|raw| raw.get("service_tier"))))),
-    );
+    put("serviceTier", text_or_null(service_tier(provider_out, usage)));
     put("inputTokens", json_number(num(get(usage, "inputTokens"), 0.0)));
     put("outputTokens", json_number(num(get(usage, "outputTokens"), 0.0)));
     put("cacheReadTokens", json_number(num(nullish(get(usage, "cachedTokens"), get(usage, "cacheReadTokens")), 0.0)));
@@ -301,7 +294,7 @@ fn compact_telemetry(compact: Option<&Value>) -> Option<Value> {
 /// `compactTransportTiming(timing)`.
 fn compact_transport_timing(timing: Option<&Value>) -> Option<Value> {
     let timing = timing.filter(|t| matches!(t, Value::Object(_) | Value::Array(_)))?;
-    let count = |key: &str| finite(to_number_of(get(timing, key))).map_or(Value::Null, |n| json_number(math::max(0.0, math::round(n))));
+    let count = |key: &str| count_or_null(get(timing, key));
     let text = |key: &str| text_or_null(clean_string(get(timing, key)));
     let mut out = Map::new();
     out.insert("transport".into(), text("transport"));
@@ -381,7 +374,7 @@ pub fn event_of(summary: &Value, now: i64) -> Value {
     put("promptTokens", tokens("promptTokens"));
     put("costUsd", json_number(cost));
     put("costSource", text("costSource"));
-    put("contextUsedPct", if pct.is_finite() { round(to_number_of(get(summary, "contextUsedPct")), 2).map_or(Value::Null, json_number) } else { Value::Null });
+    put("contextUsedPct", if pct.is_finite() { round(pct, 2).map_or(Value::Null, json_number) } else { Value::Null });
     put("durationMs", count_or_null(get(summary, "durationMs")));
     put("requestKind", text("requestKind"));
     put("effort", text("effort"));

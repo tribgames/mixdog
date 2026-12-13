@@ -121,18 +121,9 @@ impl PeerConnectionEventHandler for Handler {
             return;
         };
         let relay = event.candidate.typ == RTCIceCandidateType::Relay;
-        let relay_protocol = if relay {
-            Some(match event.candidate.relay_protocol {
-                RTCIceServerTransportProtocol::Tcp => Some(RelayProtocol::Tcp),
-                RTCIceServerTransportProtocol::Tls => Some(RelayProtocol::Tls),
-                RTCIceServerTransportProtocol::Udp => Some(RelayProtocol::Udp),
-                _ => None,
-            })
-        } else {
-            None
-        };
+        let relay_protocol = if relay { relay_protocol_of(event.candidate.relay_protocol) } else { None };
         let url = relay.then(|| Some(event.url.clone()).filter(|url| !url.is_empty()).or(event.candidate.url.clone())).flatten();
-        let _ = self.tx.send(Raw::Candidate { candidate: Some(Candidate::from_init(init)), relay_protocol: relay_protocol.flatten(), url });
+        let _ = self.tx.send(Raw::Candidate { candidate: Some(Candidate::from_init(init)), relay_protocol, url });
     }
 
     async fn on_ice_gathering_state_change(&self, state: webrtc::peer_connection::RTCIceGatheringState) {
@@ -191,6 +182,15 @@ pub(crate) struct MediaSetup {
 pub(crate) async fn add_candidate(pc: &dyn PeerConnection, candidate: Option<Candidate>) {
     if let Some(candidate) = candidate {
         let _ = pc.add_ice_candidate(candidate.into_init()).await;
+    }
+}
+
+fn relay_protocol_of(protocol: RTCIceServerTransportProtocol) -> Option<RelayProtocol> {
+    match protocol {
+        RTCIceServerTransportProtocol::Tcp => Some(RelayProtocol::Tcp),
+        RTCIceServerTransportProtocol::Tls => Some(RelayProtocol::Tls),
+        RTCIceServerTransportProtocol::Udp => Some(RelayProtocol::Udp),
+        _ => None,
     }
 }
 
@@ -270,63 +270,10 @@ pub(crate) async fn selected_pair(pc: &dyn PeerConnection) -> Option<CandidatePa
         } else {
             None
         },
-        relay_protocol: if local_type == CandidateType::Relay {
-            match local.relay_protocol {
-                RTCIceServerTransportProtocol::Tcp => Some(RelayProtocol::Tcp),
-                RTCIceServerTransportProtocol::Tls => Some(RelayProtocol::Tls),
-                RTCIceServerTransportProtocol::Udp => Some(RelayProtocol::Udp),
-                _ => None,
-            }
-        } else {
-            None
-        },
+        relay_protocol: if local_type == CandidateType::Relay { relay_protocol_of(local.relay_protocol) } else { None },
         current_round_trip_time_ms: round_trip_ms(pair),
         available_outgoing_bitrate: (pair.available_outgoing_bitrate > 0.0).then_some(pair.available_outgoing_bitrate),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The open and join of the mDNS socket on a machine that allows it.
-    fn allowed_mdns_join() -> std::io::Result<std::net::UdpSocket> {
-        std::net::UdpSocket::bind("127.0.0.1:0")
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_step_that_finishes_returns_its_value() {
-        assert_eq!(PeerBudget::default().step("stats", async { 7 }).await.unwrap(), 7);
-    }
-
-    /// A machine that allows the mDNS socket builds the connection with `.local` resolution on.
-    /// Only the mode is asserted: whether the driver's own join then succeeds is the machine's
-    /// (this PC refuses it at times), so the build's outcome is not part of this test.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_machine_that_allows_the_mdns_socket_builds_with_mdns_resolution_on() {
-        let mut config = PeerConfig::new(vec![]);
-        config.udp_bind = vec!["127.0.0.1:0".to_owned()];
-        config.hooks.mdns_socket = Some(allowed_mdns_join);
-        let _built = mixdog_rt::time::timeout(Duration::from_secs(20), open(&config, None)).await.expect("the open answers within the test bound");
-        assert_eq!(*config.hooks.builds.lock().unwrap(), vec![MulticastDnsMode::QueryOnly], "one build, with mDNS resolution on");
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_step_that_never_finishes_ends_at_the_budget() {
-        let started = tokio::time::Instant::now();
-        let fault = PeerBudget::default().step("create offer", std::future::pending::<()>()).await.unwrap_err();
-        assert_eq!(started.elapsed(), STEP_BUDGET);
-        assert_eq!(fault.reason, PeerFailure::PeerHostUnavailable);
-        assert_eq!(fault.detail.as_deref(), Some("create offer timed out"));
-    }
-    #[tokio::test(start_paused = true)]
-    async fn closing_the_budget_ends_a_pending_step_at_once() {
-        let budget = PeerBudget::default();
-        budget.close();
-        let started = tokio::time::Instant::now();
-        let fault = budget.step("apply answer", std::future::pending::<()>()).await.unwrap_err();
-        assert_eq!(started.elapsed(), Duration::ZERO);
-        assert_eq!(fault.detail.as_deref(), Some("connection closed"));
-    }
 }
 
 pub(crate) async fn open(config: &PeerConfig, media: Option<MediaSetup>) -> Result<Opened, PeerFault> {
@@ -501,6 +448,7 @@ fn machine_tls() -> Arc<rustls::ClientConfig> {
         .with_no_client_auth();
     Arc::new(tls)
 }
+
 /// The first offer, or an ICE restart on the same connection. Returns the local SDP.
 pub(crate) async fn make_offer(pc: &dyn PeerConnection, ice_restart: bool) -> Result<String, PeerFault> {
     let options = ice_restart.then_some(RTCOfferOptions { ice_restart: true });
@@ -510,8 +458,55 @@ pub(crate) async fn make_offer(pc: &dyn PeerConnection, ice_restart: bool) -> Re
     let local = pc.local_description().await;
     Ok(local.map_or(offer.sdp, |description| description.sdp))
 }
+
 pub(crate) async fn apply_answer(pc: &dyn PeerConnection, sdp: String) -> Result<(), PeerFault> {
     let protocol = |e: webrtc::error::Error| PeerFault::new(PeerFailure::ProtocolError, e.to_string());
     let answer = RTCSessionDescription::answer(sdp).map_err(protocol)?;
     pc.set_remote_description(answer).await.map_err(protocol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The open and join of the mDNS socket on a machine that allows it.
+    fn allowed_mdns_join() -> std::io::Result<std::net::UdpSocket> {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_finishes_returns_its_value() {
+        assert_eq!(PeerBudget::default().step("stats", async { 7 }).await.unwrap(), 7);
+    }
+
+    /// A machine that allows the mDNS socket builds the connection with `.local` resolution on.
+    /// Only the mode is asserted: whether the driver's own join then succeeds is the machine's
+    /// (this PC refuses it at times), so the build's outcome is not part of this test.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machine_that_allows_the_mdns_socket_builds_with_mdns_resolution_on() {
+        let mut config = PeerConfig::new(vec![]);
+        config.udp_bind = vec!["127.0.0.1:0".to_owned()];
+        config.hooks.mdns_socket = Some(allowed_mdns_join);
+        let _built = mixdog_rt::time::timeout(Duration::from_secs(20), open(&config, None)).await.expect("the open answers within the test bound");
+        assert_eq!(*config.hooks.builds.lock().unwrap(), vec![MulticastDnsMode::QueryOnly], "one build, with mDNS resolution on");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_never_finishes_ends_at_the_budget() {
+        let started = tokio::time::Instant::now();
+        let fault = PeerBudget::default().step("create offer", std::future::pending::<()>()).await.unwrap_err();
+        assert_eq!(started.elapsed(), STEP_BUDGET);
+        assert_eq!(fault.reason, PeerFailure::PeerHostUnavailable);
+        assert_eq!(fault.detail.as_deref(), Some("create offer timed out"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_the_budget_ends_a_pending_step_at_once() {
+        let budget = PeerBudget::default();
+        budget.close();
+        let started = tokio::time::Instant::now();
+        let fault = budget.step("apply answer", std::future::pending::<()>()).await.unwrap_err();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(fault.detail.as_deref(), Some("connection closed"));
+    }
 }

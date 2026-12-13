@@ -43,10 +43,6 @@ pub trait RetryWait: Send + Sync {
     async fn wait(&self, delay: Duration);
 }
 
-// ---------------------------------------------------------------------------
-// Steering
-// ---------------------------------------------------------------------------
-
 /// Where in a round a drain happens. The host scopes which queues a drain may
 /// consume by stage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,10 +120,6 @@ pub trait SkillSelector: Send + Sync {
         Vec::new()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Events
-// ---------------------------------------------------------------------------
 
 /// How a notice is shown (`tone: 'warn'` in Node's stage payload; anything else is `info`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -574,10 +566,6 @@ pub trait RunObserver: Send + Sync {
     fn retract_text(&self, retraction: TextRetraction) -> Retracted;
 }
 
-// ---------------------------------------------------------------------------
-// Transcript
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Ticket(pub u64);
 
@@ -660,10 +648,6 @@ pub trait TranscriptSink: Send + Sync {
         true
     }
 }
-
-// ---------------------------------------------------------------------------
-// Compaction
-// ---------------------------------------------------------------------------
 
 pub struct CompactRequest<'a> {
     pub messages: &'a [AgentMessage],
@@ -881,10 +865,6 @@ pub struct SeatedRoute {
     pub header: serde_json::Map<String, JsonValue>,
     pub settings: crate::boundary::CompactSettings,
 }
-
-// ---------------------------------------------------------------------------
-// Routing, tools, guards
-// ---------------------------------------------------------------------------
 
 /// The next model of the session's fallback chain, taken after a provider
 /// error survived every retry.
@@ -1436,6 +1416,13 @@ impl PolicyGate {
         }
     }
 
+    /// The session surface with the tools the user's settings switch off right now.
+    fn live_surface(&self) -> mixdog_tools::policy::SessionSurface {
+        let mut surface = self.session.surface();
+        surface.live_feature_denied = Some(self.session.live_setting_denied());
+        surface
+    }
+
     /// The session surface with the flags that depend on the called tool.
     fn surface_for(&self, name: &str) -> mixdog_tools::policy::SessionSurface {
         let mut surface = self.session.surface();
@@ -1448,8 +1435,7 @@ impl PolicyGate {
     /// (`ToolPolicy::runs_unasked`); `Err` is the refusal the model is shown.
     pub async fn runs_unasked(&self, call_id: &str, name: &str, args: JsonValue, cwd: &std::path::Path) -> Result<(), String> {
         let facts = self.session.facts().await;
-        let mut surface = self.session.surface();
-        surface.live_feature_denied = Some(self.session.live_setting_denied());
+        let surface = self.live_surface();
         let call_id = ToolCallId::from(call_id);
         self.policy
             .runs_unasked(mixdog_tools::policy::AuthorizeRequest {
@@ -1475,8 +1461,7 @@ impl PolicyGate {
     /// Runs `policy.authorize_with_accounts` against an already-fetched `facts` snapshot so
     /// decisions that inspect `facts` before authorizing never see a second, drifted snapshot.
     async fn check_call_with_facts(&self, call_id: &str, call: &GateCall, facts: &mixdog_tools::policy::SessionFacts) -> GateDecision {
-        let mut surface = self.session.surface();
-        surface.live_feature_denied = Some(self.session.live_setting_denied());
+        let surface = self.live_surface();
         let call_id = ToolCallId::from(call_id);
         let authorized = self
             .policy

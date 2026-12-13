@@ -411,14 +411,10 @@ pub fn set_readonly<P: WriteProof>(lane: &P, path: &Path, readonly: bool) -> io:
     mixdog_fsio::set_permissions(lane, path, permissions)
 }
 
-fn bak_path(path: &Path) -> PathBuf {
+pub(crate) fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".bak");
     PathBuf::from(name)
-}
-
-pub(crate) fn backup_path(path: &Path) -> PathBuf {
-    bak_path(path)
 }
 
 /// `keepBackupSync`: the version being replaced, if it is worth keeping.
@@ -437,7 +433,7 @@ fn keep_backup<P: WriteProof>(lane: &P, path: &Path, opts: &Opts) -> Result<(), 
         None => !holds_no_data(&previous),
     };
     if keeps {
-        publish(lane, &bak_path(path), &previous, &opts.backup_opts())?;
+        publish(lane, &backup_path(path), &previous, &opts.backup_opts())?;
     }
     Ok(())
 }

@@ -223,6 +223,11 @@ impl Verdict {
     fn detail_text(&self) -> String {
         self.detail.iter().map(Phrase::english).collect::<Vec<_>>().join(" · ")
     }
+
+    /// A row its check did not answer: one clause, no fix, resting on nothing.
+    fn unanswered(level: Level, detail: Phrase) -> Self {
+        Self { level, detail: vec![detail], fix: None, evidence: Evidence::None }
+    }
 }
 
 fn verdict(level: Level, detail: impl IntoIterator<Item = Phrase>) -> Option<Verdict> {
@@ -250,14 +255,7 @@ type Reported = Result<Option<Verdict>, ProbeFailed>;
 
 // JavaScript value semantics the reports rely on
 
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+use mixdog_js::truthy_opt as truthy;
 
 /// `${value}`.
 fn js_text(value: Option<&Value>) -> String {
@@ -1029,7 +1027,7 @@ async fn run_check(
             let Some(memory) = memory.filter(Value::is_object) else {
                 return Ok(None);
             };
-            if is_bool(memory.get("installed")) && is_bool(memory.get("enabled")) && memory["installed"] == true && memory["enabled"] == true {
+            if memory["installed"] == true && memory["enabled"] == true {
                 let recap = sources.recap_settings().await?;
                 return Ok(rests_on(report_memory(&memory, recap.as_ref()), config_read));
             }
@@ -1151,15 +1149,14 @@ async fn doctor_check(
     let check_cancel = cancel.child_token();
     let _ends_with_the_check = check_cancel.clone().drop_guard();
     let work = run_check(check.id, thread.as_ref(), &*sources, &config, &check_cancel, interactive);
-    let unanswered = |level: Level, detail: Phrase| Verdict { level, detail: vec![detail], fix: None, evidence: Evidence::None };
     let verdict = match mixdog_rt::time::timeout(config.check_timeout, work).await {
         Err(_) => {
             let seconds = (config.check_timeout.as_millis() as f64 / 1000.0).round().to_string();
-            unanswered(Level::Warn, phrase_with("no response within {{seconds}}s", [("seconds", seconds)]))
+            Verdict::unanswered(Level::Warn, phrase_with("no response within {{seconds}}s", [("seconds", seconds)]))
         }
-        Ok(Err(ProbeFailed)) => unanswered(Level::Fail, phrase("check failed (error details omitted)")),
+        Ok(Err(ProbeFailed)) => Verdict::unanswered(Level::Fail, phrase("check failed (error details omitted)")),
         Ok(Ok(Some(verdict))) => verdict,
-        Ok(Ok(None)) => unanswered(Level::NotChecked, phrase("status unavailable")),
+        Ok(Ok(None)) => Verdict::unanswered(Level::NotChecked, phrase("status unavailable")),
     };
     row_json(check.id, check.label, &verdict)
 }
@@ -1246,7 +1243,7 @@ impl DiagnosticsService {
                 continue;
             }
             if let Some(reason) = skip_reason.filter(|_| check.reads_config) {
-                let skipped = Verdict { level: Level::NotChecked, detail: vec![phrase(reason)], fix: None, evidence: Evidence::None };
+                let skipped = Verdict::unanswered(Level::NotChecked, phrase(reason));
                 rows[index] = Some(row_json(check.id, check.label, &skipped));
                 continue;
             }
@@ -1263,11 +1260,7 @@ impl DiagnosticsService {
             .zip(CHECKS.iter())
             .map(|(row, check)| {
                 // A check task that panicked has no row of its own: it is a failed check.
-                row.unwrap_or_else(|| {
-                    let failed =
-                        Verdict { level: Level::Fail, detail: vec![phrase("check failed (error details omitted)")], fix: None, evidence: Evidence::None };
-                    row_json(check.id, check.label, &failed)
-                })
+                row.unwrap_or_else(|| row_json(check.id, check.label, &Verdict::unanswered(Level::Fail, phrase("check failed (error details omitted)"))))
             })
             .collect();
         let summary: Map<String, Value> =

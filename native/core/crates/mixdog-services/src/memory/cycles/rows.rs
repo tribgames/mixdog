@@ -35,9 +35,7 @@ fn number_of(values: &[Option<&Value>], fallback: f64) -> f64 {
     values.iter().flatten().find(|v| !v.is_null()).map_or(fallback, |v| to_number(v))
 }
 
-fn truthy(n: f64) -> bool {
-    n != 0.0 && !n.is_nan()
-}
+use mixdog_js::truthy_number as truthy;
 
 #[derive(Clone, Debug)]
 pub struct Plan {

@@ -14,6 +14,8 @@ use sha2::Sha256;
 use super::baselines::CachedRow;
 use super::baselines::Entry;
 use super::baselines::Loaded;
+use super::disk::inside_directory;
+use super::disk::is_outside_path;
 use super::line_diff::LineDiffBudget;
 use super::named::measure_change;
 use super::named::name_measured_patch;
@@ -112,18 +114,8 @@ fn slash_path(value: &str) -> String {
     super::patch::normalize_sep(clean(value))
 }
 
-fn is_outside_path(path: &str) -> bool {
-    super::disk::is_outside_path(path)
-}
-
 fn absolute_path(root: &str, path: &str) -> String {
     if is_outside_path(path) { nodepath::resolve_host(&[path]) } else { nodepath::resolve_host(&[root, path]) }
-}
-
-fn inside_directory(parent: &str, child: &str) -> bool {
-    let rel = nodepath::relative_host(parent, child);
-    let norm = super::patch::normalize_sep(&rel);
-    rel.is_empty() || (!nodepath::is_absolute_host(&rel) && norm.split('/').next() != Some(".."))
 }
 
 /// An absolute file under the link rules of `currentText`: relative to its recorded root when

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
@@ -382,10 +382,7 @@ impl<L: LaneToken> SshSpawner for ProcessSpawner<L> {
 
 // ---- the recording of a spawn ----
 
-/// The wall clock in epoch milliseconds, the stamp of every diagnostics entry.
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
+pub(crate) use mixdog_rt::time::now_ms_u64 as now_ms;
 
 type SharedTrace = Arc<Mutex<SpawnTrace>>;
 

@@ -3,21 +3,15 @@
 //! capture of a screen is not here: the desktop's computer host takes and encodes it (`host/computer/capture`), as does the display
 //! list (`host/computer/displays`).
 
-use std::sync::Arc;
-
-use mixdog_core_api::domain::process::ProcessManager;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
-use super::computer_linux::Env;
 use super::computer_linux::Readiness;
 use super::computer_linux::State;
 
 /// The session id of the host's window-arrivals worker: every command starts with a read of the windows through it.
 pub const ARRIVALS_SESSION_ID: &str = "__computer_window_arrivals__";
-
-// --- diagnose ---
 
 /// A window the helper lists (`normalizeComputerWindowRecords`): its id, whether it has the focus, and the text an app target is
 /// matched against.
@@ -259,12 +253,12 @@ pub fn linux_permissions(readiness: &Readiness) -> Value {
     permissions
 }
 
-/// `diagnoseReport` (what the model reads from `diagnose`; the timings Node's canonical text drops are not here).
 pub fn diagnosis_target<'a>(windows: Option<&'a [WindowRow]>, requested: &str) -> Option<&'a WindowRow> {
     let windows = windows?;
     if requested.is_empty() { windows.iter().find(|window| window.focused) } else { windows.iter().find(|window| window.id == requested) }
 }
 
+/// `diagnoseReport` (what the model reads from `diagnose`; the timings Node's canonical text drops are not here).
 pub fn diagnose_text(diagnosis: &Diagnosis) -> String {
     let target = diagnosis_target(diagnosis.windows.as_deref(), diagnosis.requested_window_id);
     let accessibility = accessibility_report(target, diagnosis.accessibility.as_ref());
@@ -336,9 +330,4 @@ pub fn diagnose_text(diagnosis: &Diagnosis) -> String {
         }
     }
     report.to_string()
-}
-
-/// The readiness the diagnose reports: the process's one probe.
-pub async fn readiness(manager: Arc<dyn ProcessManager>, env: Env) -> Arc<Readiness> {
-    super::computer_linux::probe(manager, env).await
 }

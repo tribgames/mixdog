@@ -8,9 +8,6 @@
 //! committed since the tokens were asked for (or the groups changed), asks again in the background
 //! and wakes the pool once they differ.
 
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
-type QueuedLedgerWrites = (Arc<dyn TokenLedger>, Vec<(String, Vec<String>)>);
-
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -22,6 +19,8 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use mixdog_ledger::ledger::UsageLedger;
 use tokio::sync::Notify;
+
+type QueuedLedgerWrites = (Arc<dyn TokenLedger>, Vec<(String, Vec<String>)>);
 
 /// The `{ owner, ids }` groups of one listing: the owner session and the ids listed under it.
 pub type Groups = [(String, Vec<String>)];
@@ -224,7 +223,6 @@ impl GroupUsageTokens {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     struct Fake {

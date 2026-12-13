@@ -631,6 +631,10 @@ async fn next_deadline(slot: &mut Option<(Instant, BoxFuture<()>)>) {
     }
 }
 
+fn input_closed() -> TransportError {
+    TransportError::Pipe("the helper's input is closed".to_owned())
+}
+
 impl Actor {
     async fn run(mut self) {
         loop {
@@ -757,7 +761,7 @@ impl Actor {
                 generation.cancelled.insert(id);
                 let sent = generation.send(&ToWorker::Cancel { id });
                 if !matches!(sent, Ok(true)) {
-                    self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
+                    self.fail_generation(input_closed());
                 }
             }
         } else if self.offline_reply.take_if(|(waiting, _)| *waiting == ticket).is_some() {
@@ -790,7 +794,7 @@ impl Actor {
             .send(&ToWorker::Changed { changed })
             .or_else(|_| generation.send(&ToWorker::Changed { changed: Changed { files: vec![FileIdentity::Unknown] } }));
         if !matches!(sent, Ok(true)) {
-            self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
+            self.fail_generation(input_closed());
         }
     }
 
@@ -819,7 +823,7 @@ impl Actor {
             Ok(sent) => {
                 generation.live.insert(id, removal);
                 if !sent {
-                    self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
+                    self.fail_generation(input_closed());
                 }
             }
             Err(error) => {
@@ -1107,14 +1111,19 @@ impl Actor {
     }
 
     fn idle_expired(&mut self) {
-        if matches!(&self.phase, Phase::Running(generation) if generation.cancelled.is_empty())
-            && self.active.is_empty()
-            && self.queue.is_empty()
-            && self.closing.is_none()
-        {
+        if self.at_rest() {
             let at = self.clock.now() + self.drain_limit;
             self.drain(at);
         }
+    }
+
+    /// A running generation with nothing queued, dispatched or unwinding from cancellation, and no close under way: the idle
+    /// deadline runs only then.
+    fn at_rest(&self) -> bool {
+        matches!(&self.phase, Phase::Running(generation) if generation.cancelled.is_empty())
+            && self.active.is_empty()
+            && self.queue.is_empty()
+            && self.closing.is_none()
     }
 
     fn deadline_passed(&mut self) {
@@ -1207,12 +1216,7 @@ impl Actor {
                 self.deadline = None;
             }
         }
-        if matches!(&self.phase, Phase::Running(generation) if generation.cancelled.is_empty())
-            && self.active.is_empty()
-            && self.queue.is_empty()
-            && self.idle.is_none()
-            && self.closing.is_none()
-        {
+        if self.idle.is_none() && self.at_rest() {
             self.arm_idle();
         }
     }
@@ -1235,7 +1239,7 @@ impl Actor {
                 self.active.insert(id, Active { ticket, demand, waiter });
                 self.emit(HostEvent::Dispatched { generation: number, ticket, request: id });
                 if !sent {
-                    self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
+                    self.fail_generation(input_closed());
                 }
             }
         }

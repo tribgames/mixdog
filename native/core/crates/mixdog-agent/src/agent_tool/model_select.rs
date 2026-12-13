@@ -308,22 +308,19 @@ async fn resolve_route(args: &Value, catalog: Option<&dyn ModelCatalog>) -> Resu
     };
     let agent = clean(args.get("agent"));
     let own_provider = if provider.is_empty() && !agent.is_empty() { catalog.agent_provider(&agent).await.filter(|p| !p.is_empty()) } else { None };
-    let quick_rows = eligible_rows(catalog.list(ListOptions { quick: true, ..ListOptions::default() }).await?, &provider, own_provider.as_deref());
-    let mut pool = provider_rows(quick_rows.clone(), &provider);
-    let mut hits = match_models(&pool, &model);
+    let eligible = |rows: Vec<ModelRow>| eligible_rows(rows, &provider, own_provider.as_deref());
+    let pick = |rows: Vec<ModelRow>| {
+        let pool = provider_rows(rows, &provider);
+        let hits = match_models(&pool, &model);
+        (pool, hits)
+    };
+    let quick_rows = eligible(catalog.list(ListOptions { quick: true, ..ListOptions::default() }).await?);
+    let (mut pool, mut hits) = pick(quick_rows.clone());
     if !quick_answer_holds(&quick_rows, &hits, &model, &provider) {
-        let loaded = eligible_rows(catalog.list(ListOptions::default()).await?, &provider, own_provider.as_deref());
-        pool = provider_rows(loaded, &provider);
-        hits = match_models(&pool, &model);
+        (pool, hits) = pick(eligible(catalog.list(ListOptions::default()).await?));
     }
     if hits.is_empty() {
-        let refreshed = eligible_rows(
-            catalog.list(ListOptions { force: true, provider: provider_scope(&provider), quick: false }).await?,
-            &provider,
-            own_provider.as_deref(),
-        );
-        pool = provider_rows(refreshed, &provider);
-        hits = match_models(&pool, &model);
+        (pool, hits) = pick(eligible(catalog.list(ListOptions { force: true, provider: provider_scope(&provider), quick: false }).await?));
     }
     let mut note = None;
     if provider.is_empty()

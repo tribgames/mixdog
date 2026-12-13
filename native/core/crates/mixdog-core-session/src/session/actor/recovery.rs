@@ -292,39 +292,19 @@ impl SessionActor {
                 .iter()
                 .filter_map(|q| {
                     let mut entry = q.entry.clone();
-                    let mut changed = false;
-                    if super::super::control::is_user_prompt_entry(&entry) {
+                    let changed = if super::super::control::is_user_prompt_entry(&entry) {
                         if !super::super::control::is_delivery_uncertain(&entry) {
                             return None;
                         }
-                        if !super::super::control::is_held_by_stop(&entry) {
-                            entry[super::super::control::HELD_BY_STOP] = json!(true);
-                            changed = true;
-                        }
-                        if entry.get("priority").and_then(Value::as_str) != Some("later") {
-                            entry["priority"] = json!("later");
-                            changed = true;
-                        }
-                    } else if let Some(obj) = entry.as_object_mut() {
-                        if obj.shift_remove(super::super::control::DISPATCH_INTENT).is_some() {
-                            changed = true;
-                        }
-                        if obj.shift_remove(super::super::control::HELD_BY_STOP).is_some() {
-                            changed = true;
-                        }
-                    }
+                        super::producer::hold_uncertain_prompt(&mut entry, Vec::new)
+                    } else {
+                        super::producer::release_held_entry(&mut entry)
+                    };
                     changed.then(|| (q.qid.clone(), entry))
                 })
                 .collect();
             if !hold_uncertain.is_empty() {
-                self.outbox.begin_unit(false);
-                for (qid, entry) in hold_uncertain {
-                    let display = Display::Queued(self.deps.transcript.queued(&qid, &entry));
-                    let record =
-                        Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Update, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
-                    self.accept_record(record, Class::Control, display, Vec::new(), Vec::new());
-                }
-                self.outbox.end_unit();
+                self.write_queue_updates(hold_uncertain, false);
             }
         }
         self.receipts_due();

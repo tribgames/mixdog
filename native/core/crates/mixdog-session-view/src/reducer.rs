@@ -397,6 +397,49 @@ fn ensure_fold_map(state: &mut Json) -> &mut Map<String, Value> {
     state.as_object_mut().expect("fold state is an object")
 }
 
+fn fields_mut(state: &mut Json) -> Option<&mut Map<String, Value>> {
+    match ensure_fold_map(state).get_mut("fields") {
+        Some(Value::Object(fields)) => Some(fields),
+        _ => None,
+    }
+}
+
+fn row_refs<'a>(items: &'a [Value], live_rows: &[bool], stopped_rows: &[bool]) -> Vec<RowRef<'a>> {
+    items.iter().zip(live_rows.iter().zip(stopped_rows)).map(|(value, (live, stopped))| RowRef { value, live: *live, stopped: *stopped }).collect()
+}
+
+/// The fold's rows and their live and stopped flags, taken out of `map` to be changed and put back with [`put_rows`].
+fn take_rows(map: &mut Map<String, Value>) -> (Vec<Value>, Vec<bool>, Vec<bool>) {
+    let items = match map.get_mut("items") {
+        Some(Value::Array(items)) => std::mem::take(items),
+        _ => Vec::new(),
+    };
+    let live_rows = flags_of_array(map.get("liveRows"), items.len());
+    let stopped_rows = flags_of_array(map.get("stoppedRows"), items.len());
+    (items, live_rows, stopped_rows)
+}
+
+/// Puts changed rows back with their merged transcript, as one structure change.
+fn put_rows(map: &mut Map<String, Value>, items: Vec<Value>, live_rows: &[bool], stopped_rows: &[bool]) {
+    let transcript = merge_tool_rows_steps(&row_refs(&items, live_rows, stopped_rows), || {});
+    let rev = map.get("structureRevision").and_then(Value::as_u64).unwrap_or(0) + 1;
+    if let Some(slot) = map.get_mut("items") {
+        *slot = Value::Array(items);
+    }
+    if let Some(slot) = map.get_mut("liveRows") {
+        *slot = positions(live_rows);
+    }
+    if let Some(slot) = map.get_mut("stoppedRows") {
+        *slot = positions(stopped_rows);
+    }
+    if let Some(slot) = map.get_mut("transcript") {
+        *slot = Value::Array(transcript);
+    }
+    if let Some(slot) = map.get_mut("structureRevision") {
+        *slot = json!(rev);
+    }
+}
+
 impl Fold {
     fn from_state(state: &Value) -> Self {
         let state = Some(state);
@@ -440,13 +483,7 @@ impl Fold {
 
     /// The transcript the UI reads: the rows merged into aggregate cards.
     fn merge(&mut self, yield_point: impl FnMut()) {
-        let rows: Vec<RowRef<'_>> = self
-            .items
-            .iter()
-            .zip(self.live_rows.iter().zip(&self.stopped_rows))
-            .map(|(value, (live, stopped))| RowRef { value, live: *live, stopped: *stopped })
-            .collect();
-        self.transcript = merge_tool_rows_steps(&rows, yield_point);
+        self.transcript = merge_tool_rows_steps(&row_refs(&self.items, &self.live_rows, &self.stopped_rows), yield_point);
     }
 
     /// `withLive`: `partialShown` is set once a live row has shown an unfinished line.
@@ -528,29 +565,25 @@ impl SessionReducer {
         let params = notification.params.as_ref();
         let method = notification.method.as_str();
         if let Some((_, section)) = SECTIONS.iter().find(|(name, _)| *name == method) {
-            let map = ensure_fold_map(state);
-            if let Some(Value::Object(fields)) = map.get_mut("fields") {
+            if let Some(fields) = fields_mut(state) {
                 with_section(fields, section, fld(params, "value"));
             }
             return;
         }
         match method {
             "thread/promptHistory/updated" => {
-                let map = ensure_fold_map(state);
-                if let Some(Value::Object(fields)) = map.get_mut("fields") {
+                if let Some(fields) = fields_mut(state) {
                     let history = prompt_history_of(fields.get("promptHistoryList"), fld(params, "value"));
                     fields.insert("promptHistoryList".to_owned(), Value::Array(history));
                 }
             }
             "thread/queue/changed" => {
-                let map = ensure_fold_map(state);
-                if let Some(Value::Object(fields)) = map.get_mut("fields") {
+                if let Some(fields) = fields_mut(state) {
                     fields.insert("queued".to_owned(), Value::Array(queue_of(fld(params, "queued"))));
                 }
             }
             "thread/name/updated" => {
-                let map = ensure_fold_map(state);
-                if let Some(Value::Object(fields)) = map.get_mut("fields") {
+                if let Some(fields) = fields_mut(state) {
                     match fld(params, "title").filter(|title| title.is_string()).cloned() {
                         Some(title) => {
                             fields.insert("desktopSessionTitle".to_owned(), title);
@@ -562,8 +595,7 @@ impl SessionReducer {
                 }
             }
             "thread/goal/cleared" => {
-                let map = ensure_fold_map(state);
-                if let Some(Value::Object(fields)) = map.get_mut("fields") {
+                if let Some(fields) = fields_mut(state) {
                     fields.shift_remove("goal");
                 }
             }
@@ -587,47 +619,7 @@ impl SessionReducer {
                 }
             }
             "item/started" | "item/completed" => apply_item_in_place(state, method == "item/completed", params),
-            "item/agentMessage/delta" => {
-                let map = ensure_fold_map(state);
-                let id = js_string(fld(params, "itemId"));
-                let delta = text(fld(params, "delta"));
-                let need_partial = map.get("partialShown") != Some(&Value::Bool(true));
-                let mut became_partial = false;
-                let same_live = matches!(
-                    map.get("live"),
-                    Some(Value::Object(live)) if text(live.get("id")) == id.as_str()
-                );
-                if same_live {
-                    if let Some(Value::Object(live)) = map.get_mut("live") {
-                        match live.get_mut("text") {
-                            Some(Value::String(buf)) => {
-                                buf.push_str(delta);
-                                if need_partial {
-                                    became_partial = has_streaming_partial(buf);
-                                }
-                            }
-                            _ => {
-                                let next = delta.to_owned();
-                                if need_partial {
-                                    became_partial = has_streaming_partial(&next);
-                                }
-                                live.insert("text".to_owned(), Value::String(next));
-                            }
-                        }
-                    }
-                } else {
-                    if need_partial {
-                        became_partial = has_streaming_partial(delta);
-                    }
-                    let live = Live { identity: identity_of(&id), id, text: delta.to_owned() }.to_value();
-                    if let Some(slot) = map.get_mut("live") {
-                        *slot = live;
-                    }
-                }
-                if became_partial && let Some(slot) = map.get_mut("partialShown") {
-                    *slot = Value::Bool(true);
-                }
-            }
+            "item/agentMessage/delta" => apply_delta_in_place(state, params),
             "thread/historyReset" => apply_history_reset_in_place(state, params),
             _ => {}
         }
@@ -669,6 +661,35 @@ fn live_of(item: Opt, row: &Row) -> Live {
     Live { id: js_string(fld(item, "id")), identity, text: shown.as_ref().and_then(Value::as_str).unwrap_or("").to_owned() }
 }
 
+/// Extends the live text the delta names, or starts it when another (or none) is live.
+fn apply_delta_in_place(state: &mut Json, params: Opt) {
+    let map = ensure_fold_map(state);
+    let id = js_string(fld(params, "itemId"));
+    let delta = text(fld(params, "delta"));
+    let need_partial = map.get("partialShown") != Some(&Value::Bool(true));
+    let became_partial = match map.get_mut("live") {
+        Some(Value::Object(live)) if text(live.get("id")) == id.as_str() => {
+            match live.get_mut("text") {
+                Some(Value::String(buf)) => buf.push_str(delta),
+                _ => {
+                    live.insert("text".to_owned(), Value::String(delta.to_owned()));
+                }
+            }
+            need_partial && has_streaming_partial(text(live.get("text")))
+        }
+        slot => {
+            let became = need_partial && has_streaming_partial(delta);
+            if let Some(slot) = slot {
+                *slot = Live { identity: identity_of(&id), id, text: delta.to_owned() }.to_value();
+            }
+            became
+        }
+    };
+    if became_partial && let Some(slot) = map.get_mut("partialShown") {
+        *slot = Value::Bool(true);
+    }
+}
+
 fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     let item = fld(params, "item");
     let mut batched = item_rows(item.unwrap_or(&Value::Null)).into_iter();
@@ -706,35 +727,12 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     if clear_live && let Some(slot) = map.get_mut("live") {
         *slot = Value::Null;
     }
-    let mut items = match map.get_mut("items") {
-        Some(Value::Array(items)) => std::mem::take(items),
-        _ => Vec::new(),
-    };
-    let mut live_rows = flags_of_array(map.get("liveRows"), items.len());
-    let mut stopped_rows = flags_of_array(map.get("stoppedRows"), items.len());
+    let (mut items, mut live_rows, mut stopped_rows) = take_rows(map);
     upsert_row(&mut items, &mut live_rows, &mut stopped_rows, row);
     for card in batched {
         upsert_row(&mut items, &mut live_rows, &mut stopped_rows, card);
     }
-    let rows: Vec<RowRef<'_>> =
-        items.iter().zip(live_rows.iter().zip(&stopped_rows)).map(|(value, (live, stopped))| RowRef { value, live: *live, stopped: *stopped }).collect();
-    let transcript = merge_tool_rows_steps(&rows, || {});
-    let rev = map.get("structureRevision").and_then(Value::as_u64).unwrap_or(0) + 1;
-    if let Some(slot) = map.get_mut("items") {
-        *slot = Value::Array(items);
-    }
-    if let Some(slot) = map.get_mut("liveRows") {
-        *slot = positions(&live_rows);
-    }
-    if let Some(slot) = map.get_mut("stoppedRows") {
-        *slot = positions(&stopped_rows);
-    }
-    if let Some(slot) = map.get_mut("transcript") {
-        *slot = Value::Array(transcript);
-    }
-    if let Some(slot) = map.get_mut("structureRevision") {
-        *slot = json!(rev);
-    }
+    put_rows(map, items, &live_rows, &stopped_rows);
     // A room log's row and the view that landed with it are one revision: the view rides on the row's notification.
     if let Some(view) = fld(params, "roomView")
         && let Some(Value::Object(fields)) = map.get_mut("fields")
@@ -744,15 +742,15 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
 }
 
 fn apply_history_reset_in_place(state: &mut Json, params: Opt) {
-    let map = ensure_fold_map(state);
     // `hasOlder` is the transcript's flag after the reset; an absent flag reads false, as in a snapshot.
-    if let Some(Value::Object(fields)) = map.get_mut("fields") {
+    if let Some(fields) = fields_mut(state) {
         if fld(params, "hasOlder") == Some(&Value::Bool(true)) {
             fields.insert("transcriptHasOlder".to_owned(), json!(true));
         } else {
             fields.shift_remove("transcriptHasOlder");
         }
     }
+    let map = ensure_fold_map(state);
     let from = fld(params, "fromItemId");
     let at = from
         .and_then(|from| map.get("items").and_then(Value::as_array).and_then(|items| items.iter().position(|row| strict_eq(fld(Some(row), "id"), Some(from)))));
@@ -763,34 +761,11 @@ fn apply_history_reset_in_place(state: &mut Json, params: Opt) {
         return;
     }
     let keep = at.map_or(0, |at| at + 1);
-    let mut items = match map.get_mut("items") {
-        Some(Value::Array(items)) => std::mem::take(items),
-        _ => Vec::new(),
-    };
-    let mut live_rows = flags_of_array(map.get("liveRows"), items.len());
-    let mut stopped_rows = flags_of_array(map.get("stoppedRows"), items.len());
+    let (mut items, mut live_rows, mut stopped_rows) = take_rows(map);
     items.truncate(keep);
     live_rows.truncate(keep);
     stopped_rows.truncate(keep);
-    let rows: Vec<RowRef<'_>> =
-        items.iter().zip(live_rows.iter().zip(&stopped_rows)).map(|(value, (live, stopped))| RowRef { value, live: *live, stopped: *stopped }).collect();
-    let transcript = merge_tool_rows_steps(&rows, || {});
-    let rev = map.get("structureRevision").and_then(Value::as_u64).unwrap_or(0) + 1;
-    if let Some(slot) = map.get_mut("items") {
-        *slot = Value::Array(items);
-    }
-    if let Some(slot) = map.get_mut("liveRows") {
-        *slot = positions(&live_rows);
-    }
-    if let Some(slot) = map.get_mut("stoppedRows") {
-        *slot = positions(&stopped_rows);
-    }
-    if let Some(slot) = map.get_mut("transcript") {
-        *slot = Value::Array(transcript);
-    }
-    if let Some(slot) = map.get_mut("structureRevision") {
-        *slot = json!(rev);
-    }
+    put_rows(map, items, &live_rows, &stopped_rows);
 }
 
 #[cfg(test)]
@@ -1011,8 +986,6 @@ mod tests {
         assert!(fields(&state).get("pendingUndo").is_none());
     }
 
-    /// Defect caught: `apply_in_place` and `has_streaming_partial` must match `apply` and `live_fields` across
-    /// streaming deltas, UTF-16 newlines, frame ticks, section updates, item upserts, and history resets.
     #[test]
     fn apply_in_place_and_has_streaming_partial_match_pure_semantics() {
         for sample in ["", "   ", "\t\u{00A0}", "\n", " \n", "a", "\n ", "😀\n", "😀\nab", "line1\nline2\n"] {

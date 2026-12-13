@@ -34,34 +34,12 @@ impl RoutedPublicFetch {
 /// `MEDIA_*` code from [`http_failure_from_diagnosis`].
 fn adapter_error(error: PublicError) -> AdapterError {
     match error {
-        PublicError::InvalidUrl => AdapterError {
-            message: "Invalid URL".to_owned(),
-            code: Some("ERR_INVALID_URL".to_owned()),
-            status: None,
-            usage: None,
-            resets_at: None,
-            refusal: None,
-            wait: None,
-        },
+        PublicError::InvalidUrl => AdapterError { code: Some("ERR_INVALID_URL".to_owned()), ..AdapterError::plain("Invalid URL") },
         PublicError::Refused(words) => AdapterError::plain(words),
-        PublicError::Client(_) => AdapterError {
-            message: "Could not build HTTP client".to_owned(),
-            code: Some("MEDIA_CLIENT_ERROR".to_owned()),
-            status: None,
-            usage: None,
-            resets_at: None,
-            refusal: None,
-            wait: None,
-        },
-        PublicError::Lookup { code, host } => AdapterError {
-            message: format!("getaddrinfo {code} {host}"),
-            code: Some("MEDIA_DNS_ERROR".to_owned()),
-            status: None,
-            usage: None,
-            resets_at: None,
-            refusal: None,
-            wait: None,
-        },
+        PublicError::Client(_) => AdapterError { code: Some("MEDIA_CLIENT_ERROR".to_owned()), ..AdapterError::plain("Could not build HTTP client") },
+        PublicError::Lookup { code, host } => {
+            AdapterError { code: Some("MEDIA_DNS_ERROR".to_owned()), ..AdapterError::plain(format!("getaddrinfo {code} {host}")) }
+        }
         PublicError::FetchFailed(diagnosis) | PublicError::Terminated(diagnosis) => AdapterError::from_http(http_failure_from_diagnosis(diagnosis)),
     }
 }
@@ -91,15 +69,9 @@ impl PublicResponse for Reply {
 impl PublicFetch for RoutedPublicFetch {
     async fn get(&self, url: &str, headers: &[(String, String)], cancel: &CancellationToken) -> Result<Box<dyn PublicResponse>, AdapterError> {
         let reply = tokio::select! {
-            () = cancel.cancelled() => return Err(AdapterError {
-                message: "This operation was aborted".to_owned(),
-                code: Some("MEDIA_CANCELED".to_owned()),
-                status: None,
-                usage: None,
-                resets_at: None,
-                refusal: None,
-                wait: None,
-            }),
+            () = cancel.cancelled() => {
+                return Err(AdapterError { code: Some("MEDIA_CANCELED".to_owned()), ..AdapterError::plain("This operation was aborted") });
+            }
             reply = self.get.get(url, headers) => reply.map_err(adapter_error)?,
         };
         Ok(Box::new(Reply(reply)))

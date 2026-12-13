@@ -211,6 +211,11 @@ fn report_damaged(path: &Path, reason: &str, outcome: &str) {
     mixdog_rt::node_stderr!("[state] {} is damaged ({reason}); {outcome}", path.display());
 }
 
+/// The last good copy `<file>.bak` a recovery would restore; absent while `opts.restore_backup` is off.
+fn restorable_backup<P: ReadProof>(lane: &P, path: &Path, validate: Option<Validate>, opts: &Opts) -> io::Result<Parsed> {
+    Ok(if opts.restore_backup { parse(read_or_null(lane, &backup_path(path))?, validate) } else { Parsed::Absent })
+}
+
 /// Caller holds the file's lock. The file is read again, so one another process has repaired
 /// meanwhile is kept. `keep_without_backup` leaves a damaged file in place when there is no
 /// good copy: for a file other readers treat "missing" as permissive (a deny list), moving it
@@ -221,7 +226,7 @@ fn recover<P: WriteProof>(lane: &P, path: &Path, validate: Option<Validate>, opt
         Parsed::Absent | Parsed::Unsupported => return Ok(None),
         Parsed::Damaged(reason) => reason,
     };
-    let backup = if opts.restore_backup { parse(read_or_null(lane, &backup_path(path))?, validate) } else { Parsed::Absent };
+    let backup = restorable_backup(lane, path, validate, opts)?;
     if !matches!(backup, Parsed::Ok { .. }) && opts.keep_without_backup {
         report_damaged(path, &reason, "left in place: no good copy to restore");
         return Ok(None);
@@ -259,7 +264,7 @@ pub fn peek_recovered<P: ReadProof>(lane: &P, path: &Path, validate: Option<Vali
         Parsed::Ok { value, .. } => Ok((Some(value), false)),
         Parsed::Absent | Parsed::Unsupported => Ok((None, false)),
         Parsed::Damaged(_) => {
-            let backup = if opts.restore_backup { parse(read_or_null(lane, &backup_path(path))?, validate) } else { Parsed::Absent };
+            let backup = restorable_backup(lane, path, validate, opts)?;
             Ok((if let Parsed::Ok { value, .. } = backup { Some(value) } else { None }, true))
         }
     }

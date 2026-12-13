@@ -93,6 +93,14 @@ impl BodyStream for Guarded {
     fn drain_on_drop(&mut self) {
         self.inner.drain_on_drop();
     }
+
+    fn connection(&self) -> Option<mixdog_core_api::domain::provider::ConnectionInfo> {
+        self.inner.connection()
+    }
+
+    fn h2_end(&self) -> Option<mixdog_core_api::domain::provider::H2EndDetail> {
+        self.inner.h2_end()
+    }
 }
 
 /// An aborted `fetch` rejects with this (the signal's default reason).

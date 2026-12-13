@@ -142,15 +142,7 @@ impl Scm {
     /// the caller reads git's own failure, so a call that is a single git command must start that command (its process is observable).
     pub async fn open_or_in_place(self: &Arc<Self>, cwd: &Path, cancel: &CancellationToken) -> Result<Repo, ScmFailure> {
         match self.open(cwd, cancel).await {
-            Err(ScmFailure::NotARepository) => {
-                let place = cwd.to_path_buf();
-                Ok(Repo {
-                    scm: self.clone(),
-                    cwd: place.clone(),
-                    identity: RepoIdentity { work_tree: Some(place.clone()), git_dir: place.clone(), common_dir: place },
-                    cancel: cancel.clone(),
-                })
-            }
+            Err(ScmFailure::NotARepository) => Ok(self.in_place(cwd, cancel)),
             other => other,
         }
     }
@@ -162,16 +154,20 @@ impl Scm {
         if mode.is_some_and(|mode| !matches!(mode, "soft" | "mixed" | "hard")) {
             return ScmFailure::invalid("mode", "`soft`, `mixed` or `hard`");
         }
+        match self.in_place(cwd, cancel).checked_commit(value).await {
+            Err(failure) => failure,
+            Ok(_) => ScmFailure::NotARepository,
+        }
+    }
+
+    /// `cwd` standing in for a repository it is not in: work tree, git dir and common dir all `cwd`.
+    fn in_place(self: &Arc<Self>, cwd: &Path, cancel: &CancellationToken) -> Repo {
         let place = cwd.to_path_buf();
-        let stand_in = Repo {
+        Repo {
             scm: self.clone(),
             cwd: place.clone(),
             identity: RepoIdentity { work_tree: Some(place.clone()), git_dir: place.clone(), common_dir: place },
             cancel: cancel.clone(),
-        };
-        match stand_in.checked_commit(value).await {
-            Err(failure) => failure,
-            Ok(_) => ScmFailure::NotARepository,
         }
     }
 }

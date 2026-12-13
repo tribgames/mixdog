@@ -94,8 +94,8 @@ pub struct RunnerResult {
     pub changed_files: Vec<String>,
     pub stderr_tail: String,
     pub error: Option<String>,
-    /// The runner threw (Node: an exception out of `runner.check` / `runner.fix`, e.g. a cleanup in a `finally`):
-    /// the engine reports it as the engine's error alone, with nothing checked (`run-engines.mjs:134-142`).
+    /// The runner itself failed (a cleanup it could not finish): reported as the engine's error
+    /// alone, with nothing checked.
     pub thrown: bool,
     pub truncated: bool,
     pub counts: Option<Value>,
@@ -111,14 +111,6 @@ pub struct RunnerResult {
     /// Files the engine would rewrite for their line endings alone (not in `changed_files`).
     pub line_endings: Vec<String>,
 }
-
-impl RunnerResult {
-    pub fn with_stderr(mut self, tail_text: String) -> Self {
-        self.stderr_tail = tail_text;
-        self
-    }
-}
-
 /// Process spawning behind a seam, so chunking behaviour is testable without real engines.
 #[async_trait]
 pub trait Spawn: Send + Sync {

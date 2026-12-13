@@ -117,16 +117,7 @@ fn content_range(value: &str) -> Option<(u64, u64)> {
 
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-/// JavaScript truthiness of a parsed JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// One GGUF row of the file listing; an absent size is absent, as in JSON from Node.
 fn listed(entry: &Value) -> Value {

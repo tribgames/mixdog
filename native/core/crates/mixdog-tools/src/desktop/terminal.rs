@@ -199,6 +199,23 @@ impl TerminalScreen {
         params.iter().nth(index).and_then(|sub| sub.first()).copied().unwrap_or(0)
     }
 
+    /// An absolute cursor row (1-based, viewport-relative); the viewport grows to hold it.
+    fn move_to_row(&mut self, row: usize) {
+        self.used_absolute_cursor = true;
+        let r = row.min(200);
+        if r > self.viewport_height {
+            self.viewport_height = r;
+        }
+        self.row = self.ensure_row(self.viewport_top + r.saturating_sub(1));
+    }
+
+    fn restore_cursor(&mut self) {
+        if let Some((r, c)) = self.saved {
+            self.row = self.ensure_row(r);
+            self.col = c;
+        }
+    }
+
     fn into_lines(self) -> Vec<String> {
         let skip = if self.used_absolute_cursor { self.first_written_row.unwrap_or(0) } else { 0 };
         let mut lines: Vec<String> = Vec::new();
@@ -316,23 +333,12 @@ impl Perform for TerminalScreen {
             }
             'd' => {
                 self.cr_pending = false;
-                self.used_absolute_cursor = true;
-                let r = Self::param(params, 0, 1).min(200);
-                if r > self.viewport_height {
-                    self.viewport_height = r;
-                }
-                self.row = self.ensure_row(self.viewport_top + r.saturating_sub(1));
+                self.move_to_row(Self::param(params, 0, 1));
             }
             'H' | 'f' => {
                 self.cr_pending = false;
-                self.used_absolute_cursor = true;
-                let r = Self::param(params, 0, 1).min(200);
-                let c = Self::param(params, 1, 1);
-                if r > self.viewport_height {
-                    self.viewport_height = r;
-                }
-                self.row = self.ensure_row(self.viewport_top + r.saturating_sub(1));
-                self.col = c.saturating_sub(1).min(MAX_SCREEN_COL);
+                self.move_to_row(Self::param(params, 0, 1));
+                self.col = Self::param(params, 1, 1).saturating_sub(1).min(MAX_SCREEN_COL);
             }
             'K' => {
                 self.cr_pending = false;
@@ -416,12 +422,7 @@ impl Perform for TerminalScreen {
                 }
             }
             's' => self.saved = Some((self.row, self.col)),
-            'u' => {
-                if let Some((r, c)) = self.saved {
-                    self.row = self.ensure_row(r);
-                    self.col = c;
-                }
-            }
+            'u' => self.restore_cursor(),
             _ => {}
         }
     }
@@ -432,12 +433,7 @@ impl Perform for TerminalScreen {
         }
         match byte {
             b'7' => self.saved = Some((self.row, self.col)),
-            b'8' => {
-                if let Some((r, c)) = self.saved {
-                    self.row = self.ensure_row(r);
-                    self.col = c;
-                }
-            }
+            b'8' => self.restore_cursor(),
             _ => {}
         }
     }
@@ -592,6 +588,15 @@ impl TabsTerminalPort {
     pub fn new(tabs: Arc<mixdog_spawn::terminal::TerminalTabs>, host: Arc<dyn mixdog_spawn::terminal::TerminalBridgeHost>) -> Self {
         Self { tabs, host }
     }
+
+    /// The thread's open tab `requested` (its first when none is named), for a read or a wait on it.
+    fn open_tab(&self, thread: &ThreadId, requested: Option<u64>) -> Result<mixdog_spawn::terminal::SessionTab, PortError> {
+        let open = self.tabs.session_tabs(session_id(thread)?);
+        if open.is_empty() {
+            return Err(PortError::NotFound { target: "terminal".to_owned(), message: "no terminal tabs are open for this session".to_owned() });
+        }
+        target_of(&open, requested).cloned()
+    }
 }
 
 fn session_id(thread: &ThreadId) -> Result<&str, PortError> {
@@ -625,23 +630,13 @@ impl TerminalPort for TabsTerminalPort {
     }
 
     async fn read(&self, thread: &ThreadId, tab: Option<u64>, since: Option<u64>) -> Result<TerminalRead, PortError> {
-        let session = session_id(thread)?;
-        let open = self.tabs.session_tabs(session);
-        if open.is_empty() {
-            return Err(PortError::NotFound { target: "terminal".to_owned(), message: "no terminal tabs are open for this session".to_owned() });
-        }
-        let target = target_of(&open, tab)?;
+        let target = self.open_tab(thread, tab)?;
         let snapshot = self.tabs.snapshot(&target.id, since).ok_or_else(|| gone(target.tab))?;
-        Ok(TerminalRead { tab: info_of(target), raw: snapshot.text, cursor: snapshot.cursor, reset: snapshot.reset })
+        Ok(TerminalRead { tab: info_of(&target), raw: snapshot.text, cursor: snapshot.cursor, reset: snapshot.reset })
     }
 
     async fn subscribe(&self, thread: &ThreadId, tab: Option<u64>) -> Result<Option<watch::Receiver<(u64, bool)>>, PortError> {
-        let session = session_id(thread)?;
-        let open = self.tabs.session_tabs(session);
-        if open.is_empty() {
-            return Err(PortError::NotFound { target: "terminal".to_owned(), message: "no terminal tabs are open for this session".to_owned() });
-        }
-        let target = target_of(&open, tab)?;
+        let target = self.open_tab(thread, tab)?;
         Ok(self.tabs.subscribe_output(&target.id))
     }
 

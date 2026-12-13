@@ -23,14 +23,14 @@ use mixdog_office_quality::render_air::rendered_air_by_page;
 use mixdog_ooxml::snapshot::snapshot_portable_ooxml;
 use mixdog_pdf::write::DocumentProperties;
 use mixdog_raster::svg::SvgFonts;
-use mixdog_rt::{CancellationToken, InLane, LaneToken, LaneTokens};
+use mixdog_rt::{CancellationToken, LaneTokens};
 use serde_json::{Value, json};
 
 use super::html_document::comparison_sheet;
 use super::{AuthorHost, StageHost};
 use crate::inline_audit::inline_office_audit;
 use crate::inspect::InspectContext;
-use crate::render::{RenderEngine, render};
+use crate::render::{RenderEngine, lane_job, render};
 use crate::session::SessionHandle;
 use crate::session::mode::OfficeHost;
 use crate::session::open::{SessionCloser, SessionEnv};
@@ -83,18 +83,6 @@ fn document_properties(properties: &Value) -> DocumentProperties {
     }
 }
 
-/// Runs `work` on `lane` and waits for its answer.
-async fn lane_job<L, R, F>(lane: L, work: F) -> Result<R, String>
-where
-    L: LaneToken,
-    R: Send + 'static,
-    F: FnOnce(&InLane<L>) -> R + Send + 'static,
-{
-    let cancel = CancellationToken::new();
-    let handle = lane.submit_wait(&cancel, work).await.map_err(|error| error.to_string())?;
-    handle.await.map_err(|error| error.to_string())
-}
-
 /// The author host of a process.
 pub struct SystemAuthor<'a, P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> {
     /// What open and create run with (the design library, the registry, the Office host, the data directory).
@@ -115,22 +103,6 @@ pub struct SystemAuthor<'a, P: WriteProof, H: OfficeHost + ComHost, C: SessionCl
     pub note: Arc<dyn WriteNote>,
     /// What each session was last sent of its receipt.
     pub deliveries: Mutex<HashMap<String, DeliveredReceipt>>,
-}
-
-impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> SystemAuthor<'_, P, H, C, R> {
-    /// The environment of a call: the same engine with the call's own cancellation.
-    fn session_env<'e>(&'e self, signal: Option<&'e CancellationToken>) -> SessionEnv<'e, P, H> {
-        SessionEnv {
-            design: self.env.design,
-            note: self.env.note,
-            registry: self.env.registry,
-            host: self.env.host,
-            legacy: self.env.legacy,
-            data_dir: self.env.data_dir,
-            cwd: self.env.cwd,
-            cancel: signal,
-        }
-    }
 }
 
 impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> StageHost for SystemAuthor<'_, P, H, C, R> {
@@ -210,15 +182,15 @@ impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> 
     }
 
     async fn create_authored_session(&self, args: &Value, target: &str, signal: Option<&CancellationToken>) -> Result<SessionHandle, String> {
-        crate::session::create::create_authored_session(&self.session_env(signal), args, target).await
+        crate::session::create::create_authored_session(&self.env.with_cancel(signal), args, target).await
     }
 
     fn register_html_pdf_session(&self, args: &Value, target: &str, target_existed: bool, receipt: Value) -> Result<SessionHandle, String> {
-        crate::session::create::register_html_pdf_session(&self.session_env(None), args, target, target_existed, receipt)
+        crate::session::create::register_html_pdf_session(&self.env.with_cancel(None), args, target, target_existed, receipt)
     }
 
     async fn release_overwritten_session(&self, target: &str) -> Result<(), String> {
-        crate::session::create::release_overwritten_session(&self.session_env(None), self.closer, target, true).await
+        crate::session::create::release_overwritten_session(&self.env.with_cancel(None), self.closer, target, true).await
     }
 
     async fn snapshot_deck(&self, path: &Path) -> Result<Value, String> {

@@ -219,6 +219,17 @@ pub(crate) fn stream_call(
     if recovery { call.recovery() } else { call }
 }
 
+/// `requesting` for an attempt sent to `url`: Chat Completions raises it for every attempt of its ladder
+/// (openai-compat-chat-send.mjs:276), the Messages wire (anthropic.mjs:300) and Responses (grok-oauth.mjs,
+/// openai-compat-xai-send.mjs:103) once before it.
+pub(in crate::providers) fn raise_requesting(identity: &mixdog_core_api::domain::provider::SendIdentity, url: &str) {
+    if url.ends_with("/chat/completions") {
+        identity.raise_stage("requesting");
+    } else {
+        identity.raise_requesting_once();
+    }
+}
+
 /// What a read's events say about `attempt`: a whole protocol record is the first payload (a decoder that reports none, the
 /// Responses wire, is taken at its first event that is not a keepalive); output starts the idle window and later output, or an
 /// item boundary after it, renews it; keepalives and metadata do neither. `had_output` is the stream's own record of output.
@@ -260,6 +271,10 @@ impl CompatStream {
         self
     }
 
+    fn fail(&mut self, mut err: ProviderError) {
+        err.unsafe_to_retry |= err.exposure.tool_dispatched;
+        self.failed = Some(err);
+    }
     fn report(&mut self, events: &[StreamEvent]) {
         let Some(attempt) = &self.attempt else { return };
         report_progress(attempt, self.decoder.as_ref(), events, &mut self.had_output);
@@ -287,9 +302,9 @@ impl ModelStream for CompatStream {
                     Ok((events, held)) => {
                         self.report(&events);
                         self.queue.extend(events);
-                        if held.is_some() {
+                        if let Some(held) = held {
                             self.body = None;
-                            self.failed = held;
+                            self.fail(held);
                         } else if self.decoder.terminal_seen()
                             && let Some(body) = self.body.as_mut()
                         {
@@ -299,17 +314,19 @@ impl ModelStream for CompatStream {
                     }
                     Err(err) => {
                         self.body = None;
-                        self.failed = Some(err);
+                        self.fail(err);
                     }
                 },
                 Some(Err(fault)) => {
                     // A phase deadline of the driver ended the body: its one failure, as classified above.
                     let timed = body.expired(self.decoder.exposure());
                     let connection = body.connection();
+                    let h2_end = body.h2_end().map(Box::new);
                     self.body = None;
                     let mut failure = timed.unwrap_or_else(|| {
                         let mut err = ProviderError::transport(fault, DeliveryState::Accepted);
                         err.connection = connection;
+                        err.h2_end = h2_end;
                         // Node reads the body through the OpenAI SDK's `fetch` (`consumeCompatChatCompletionStream`), whose
                         // socket failure mid-body is undici's `TypeError: terminated`.
                         err.message = crate::transport::link::TERMINATED.to_owned();
@@ -317,16 +334,18 @@ impl ModelStream for CompatStream {
                         err
                     });
                     self.decoder.attach_observed_usage(&mut failure);
-                    self.failed = Some(failure);
+                    self.fail(failure);
                 }
                 None => {
                     self.body = None;
                     match decode_read(self.decoder.as_mut(), None) {
                         Ok((events, held)) => {
                             self.queue.extend(events);
-                            self.failed = held;
+                            if let Some(held) = held {
+                                self.fail(held);
+                            }
                         }
-                        Err(err) => self.failed = Some(err),
+                        Err(err) => self.fail(err),
                     }
                 }
             }
@@ -711,13 +730,7 @@ impl CompatAdapter {
         let mut reloaded = false;
         loop {
             let gate = wire.url.ends_with("/chat/completions").then(|| self.first_byte_gate(&request.options.send_identity));
-            // Chat Completions raises `requesting` for every attempt of its ladder (openai-compat-chat-send.mjs:276),
-            // Responses once before it (openai-compat-xai-send.mjs:103).
-            if wire.url.ends_with("/chat/completions") {
-                request.options.send_identity.raise_stage("requesting");
-            } else {
-                request.options.send_identity.raise_requesting_once();
-            }
+            raise_requesting(&request.options.send_identity, &wire.url);
             let call = self.model_call(&request, gate, false);
             let (response, attempt) = self.driver.send(&call, Self::with_key(&wire, key.as_deref()), MODEL_STREAM).await?;
             if response.is_success() {

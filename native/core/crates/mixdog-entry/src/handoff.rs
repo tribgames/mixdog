@@ -74,9 +74,10 @@ fn run(daemon: &Path, words: &[OsString], exec: bool) -> Result<i32, String> {
     let mut command = Command::new(daemon);
     command.args(words);
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_SUSPENDED | console_flags());
-    let mut child = command.spawn().map_err(|error| format!("cannot run {}: {error}", daemon.display()))?;
-    job::start_bound(&mut child).map_err(|error| format!("cannot run {}: {error}", daemon.display()))?;
-    let status = child.wait().map_err(|error| format!("cannot run {}: {error}", daemon.display()))?;
+    let cannot_run = |error: &dyn std::fmt::Display| format!("cannot run {}: {error}", daemon.display());
+    let mut child = command.spawn().map_err(|error| cannot_run(&error))?;
+    job::start_bound(&mut child).map_err(|error| cannot_run(&error))?;
+    let status = child.wait().map_err(|error| cannot_run(&error))?;
     Ok(status.code().unwrap_or(1))
 }
 

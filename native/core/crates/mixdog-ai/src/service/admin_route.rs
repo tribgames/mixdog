@@ -27,16 +27,7 @@ pub fn clean(v: Option<&Value>) -> String {
     }
 }
 
-/// JS truthiness of an optional value.
-pub fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `Number(v)` of an optional value (`Number(undefined)` is NaN).
 pub fn number(v: Option<&Value>) -> f64 {
@@ -71,10 +62,6 @@ fn is_undefined_or_null(v: Option<&Value>) -> bool {
 
 pub use crate::effort::normalize_effort_input;
 pub use crate::effort::normalize_saved_effort;
-
-fn opt_str(v: Option<String>) -> Value {
-    v.map_or(Value::Null, Value::String)
-}
 
 // context window
 
@@ -381,7 +368,7 @@ pub fn resolve_route(config: &Obj, request: &Obj, is_known: &dyn Fn(&str, &Obj) 
         route.insert("provider".into(), Value::String(provider));
         route.insert("model".into(), Value::String(model));
         route.insert("preset".into(), preset.cloned().unwrap_or(Value::Null));
-        route.insert("effort".into(), opt_str(effort));
+        route.insert("effort".into(), Value::from(effort));
         route.insert("fast".into(), Value::Bool(fast_value));
         effort_auto.write_to(&mut route);
         route.insert("modelParameters".into(), Value::Object(params));
@@ -676,32 +663,21 @@ pub fn resolve_route_effort_state(
     let route_effort = requested.as_str().map(mixdog_js::js_trim).filter(|e| !e.is_empty());
     let wants_fast = target.get("fast") == Some(&Value::Bool(true));
     let params = target.get("modelParameters").cloned().unwrap_or(Value::Null);
-    if !model_meta_looks_resolved(meta) {
-        let effective = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
-            provider,
-            model,
-            route_effort,
-            provider_effort,
-            model_meta: meta,
-            rejected,
-            fast: wants_fast,
-            model_parameters: Some(&params),
-            ..crate::effort::EffortResolveInput::default()
-        });
-        return (effective.map_or(Value::Null, Value::String), wants_fast);
-    }
-    let meta_val = meta.unwrap_or(&Value::Null);
     let effective = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
         provider,
         model,
         route_effort,
         provider_effort,
-        model_meta: Some(meta_val),
+        model_meta: meta,
         rejected,
         fast: wants_fast,
         model_parameters: Some(&params),
         ..crate::effort::EffortResolveInput::default()
     });
+    if !model_meta_looks_resolved(meta) {
+        return (effective.map_or(Value::Null, Value::String), wants_fast);
+    }
+    let meta_val = meta.unwrap_or(&Value::Null);
     let fast_check_effort = if !wants_fast && route_effort.is_none() && matches!(provider, "cursor-oauth" | "cursor-api") {
         crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
             provider,

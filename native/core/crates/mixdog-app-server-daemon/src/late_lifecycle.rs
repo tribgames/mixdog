@@ -80,15 +80,7 @@ fn client_kind(origin: Origin, kind: ConnectionKind) -> ClientKind {
     }
 }
 
-impl Bound for LateLifecycle {
-    fn cell(&self) -> &'static str {
-        "lifecycle"
-    }
-
-    fn is_bound(&self) -> bool {
-        self.0.get().is_some()
-    }
-}
+crate::late_seams::late_bound!(LateLifecycle, "lifecycle");
 
 /// `SessionDeps.core_work`: a busy session is a `Turn` of the lifecycle (Node's `busySessions`, `daemon.mjs:452`, which
 /// `maybeSelfShutdown` defers on, `:551-560`), listed by its thread.

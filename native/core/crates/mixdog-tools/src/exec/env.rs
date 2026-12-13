@@ -322,10 +322,5 @@ mod tests {
 
 /// `envFlag`: unset, empty or unrecognised keeps `fallback`; only the documented spellings flip it.
 pub fn env_flag(name: &str, fallback: bool) -> bool {
-    let Ok(raw) = std::env::var(name) else { return fallback };
-    match mixdog_js::js_trim(&raw).to_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => true,
-        "0" | "false" | "off" | "no" => false,
-        _ => fallback,
-    }
+    mixdog_js::env_flag(std::env::var(name).ok().as_deref(), fallback)
 }

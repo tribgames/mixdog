@@ -399,8 +399,3 @@ fn tool_row(item: &ThreadItem) -> Option<Row> {
     }
     Some(row)
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::disallowed_methods, reason = "test setup: reads the recorded fixture")]
-}

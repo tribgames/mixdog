@@ -15,6 +15,7 @@ use serde_json::Value as JsonValue;
 use super::dropped::Redactor;
 use super::estimate::MessageMeter;
 use super::messages::is_compact_conversation_row;
+use super::messages::is_plain_assistant_reply;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
@@ -38,6 +39,7 @@ const MAX_EARLIER_DUMPS: usize = 4;
 const EARLIER_DUMPS_SEPARATOR: &str = " | ";
 /// Below this a reference line saves little and every blob is one more file.
 const ARCHIVE_BLOB_MIN_BYTES: usize = 16_384;
+const ARCHIVE_FAILED: &str = "compact: execution history could not be archived; original context preserved";
 
 static RECOVERY_PATH: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"available at (.+?) \(sha256:", ""));
 static EARLIER_DUMPS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^Earlier dumps \(older first\): (.+)$", "m"));
@@ -89,25 +91,24 @@ fn execution_tokens(ctx: &TailContext<'_>, messages: &[AgentMessage]) -> u64 {
     if messages.is_empty() {
         return 0;
     }
-    // UI diffs never reach the model and must not displace execution evidence.
-    let rows: Vec<JsonValue> = messages
-        .iter()
-        .map(|m| {
-            let mut row = ctx.rows.row(m);
-            if let Some(fields) = row.as_object_mut() {
-                fields.shift_remove("uiDiff");
-                if let Some(meta) = fields.get_mut("meta").and_then(JsonValue::as_object_mut) {
-                    meta.shift_remove("compactStub");
-                    if meta.is_empty() {
-                        fields.shift_remove("meta");
-                    }
-                }
-            }
-            without_message_ids(&mut row);
-            row
-        })
-        .collect();
+    let rows: Vec<JsonValue> = messages.iter().map(|m| budget_row(ctx, m)).collect();
     ctx.meter.messages(messages).max(ctx.meter.text_tokens_of(&mixdog_js::json_stringify(&JsonValue::Array(rows))))
+}
+
+/// The stored row without what never reaches the model: UI diffs must not displace execution evidence.
+fn budget_row(ctx: &TailContext<'_>, m: &AgentMessage) -> JsonValue {
+    let mut row = ctx.rows.row(m);
+    if let Some(fields) = row.as_object_mut() {
+        fields.shift_remove("uiDiff");
+        if let Some(meta) = fields.get_mut("meta").and_then(JsonValue::as_object_mut) {
+            meta.shift_remove("compactStub");
+            if meta.is_empty() {
+                fields.shift_remove("meta");
+            }
+        }
+    }
+    without_message_ids(&mut row);
+    row
 }
 
 #[derive(Clone, Copy)]
@@ -223,7 +224,7 @@ async fn serialize_archive(ctx: &TailContext<'_>, transcript: &[AgentMessage]) -
             out.push_str(&line);
             continue;
         }
-        let blob = ctx.store(&line).await.ok_or("compact: execution history could not be archived; original context preserved")?;
+        let blob = ctx.store(&line).await.ok_or(ARCHIVE_FAILED)?;
         let mut reference = serde_json::Map::new();
         reference.insert("path".to_owned(), JsonValue::String(blob.path));
         if let Some(id) = message.tool_call_id() {
@@ -394,20 +395,11 @@ struct Assemble<'a> {
     pending: &'a HashSet<usize>,
 }
 
-fn is_plain_assistant_reply(m: &AgentMessage) -> bool {
-    m.role() == Role::Assistant && m.tool_calls().is_empty() && !is_protected_context_ack(m) && m.source != Some(Source::CompactExecutionText)
-}
-
 /// Walk from the anchor: kept groups verbatim, user instructions, unanswered
 /// task notifications, plain assistant replies, and the conversation the mode allows.
 fn assemble_tail(messages: Vec<AgentMessage>, mut kept: BTreeMap<usize, KeptGroup>, a: &Assemble<'_>) -> Vec<AgentMessage> {
     let mut tail = Vec::new();
-    let mut iter = messages.into_iter().enumerate();
-    for _ in 0..a.anchor {
-        if iter.next().is_none() {
-            return tail;
-        }
-    }
+    let mut iter = messages.into_iter().enumerate().skip(a.anchor);
     let mut i = a.anchor;
     while let Some((idx, m)) = iter.next() {
         debug_assert_eq!(idx, i);
@@ -415,18 +407,12 @@ fn assemble_tail(messages: Vec<AgentMessage>, mut kept: BTreeMap<usize, KeptGrou
             match group {
                 KeptGroup::Original(span) => {
                     tail.push(m);
-                    for _ in 1..span.len() {
-                        if let Some((_, next)) = iter.next() {
-                            tail.push(next);
-                        }
-                    }
+                    tail.extend(iter.by_ref().take(span.len() - 1).map(|(_, next)| next));
                     i = span.end;
                 }
                 KeptGroup::Rewritten { end, messages: rewritten } => {
                     tail.extend(rewritten);
-                    for _ in 1..(end - i) {
-                        let _ = iter.next();
-                    }
+                    iter.by_ref().take(end - i - 1).for_each(drop);
                     i = end;
                 }
             }
@@ -474,7 +460,7 @@ async fn ensure_archive(
         return Ok(());
     }
     let text = serialize_archive(ctx, transcript).await?;
-    let dump = ctx.store(&text).await.ok_or("compact: execution history could not be archived; original context preserved")?;
+    let dump = ctx.store(&text).await.ok_or(ARCHIVE_FAILED)?;
     *recovery = vec![recovery_reminder(&dump, previous, None)];
     *archive = Some(dump);
     Ok(())
@@ -585,12 +571,11 @@ async fn keep_group(
     archive: &mut Option<Artifact>,
     recovery: &mut Vec<AgentMessage>,
 ) -> Result<bool, String> {
-    let ensure = ensure_archive;
     // An observation a later one of the same page or window replaced keeps
     // only its outcome and a reference to the archived original.
     let mut observed: Option<Vec<AgentMessage>> = None;
     if (group.start..group.end).any(|index| stale.contains_key(&index)) {
-        ensure(ctx, transcript, previous_recovery, archive, recovery).await?;
+        ensure_archive(ctx, transcript, previous_recovery, archive, recovery).await?;
         let dump = archive.as_ref().expect("ensured");
         observed = Some(
             group
@@ -620,7 +605,7 @@ async fn keep_group(
         kept.insert(group.start, entry);
         return Ok(true);
     }
-    ensure(ctx, transcript, previous_recovery, archive, recovery).await?;
+    ensure_archive(ctx, transcript, previous_recovery, archive, recovery).await?;
     let dump = archive.as_ref().expect("ensured");
     if !is_latest {
         // Older groups that do not fit verbatim stay in the summary and archive rather than

@@ -104,16 +104,7 @@ pub fn reference_of(value: &Value) -> Option<&str> {
     value.get("attachmentRef").and_then(Value::as_str).filter(|reference| is_attachment_ref(reference))
 }
 
-/// JavaScript truthiness of a field (`None` is `undefined`).
-pub fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub use mixdog_js::truthy_opt as truthy;
 
 /// `attachmentBlobSize(reference, claimed)` (`store.mjs:410-417`): the stored file's size, else `Number(claimed) || 0`.
 fn blob_size_number(store: &dyn PromptStore, reference: &str, claimed: Option<&Value>) -> Result<f64, String> {
@@ -210,18 +201,22 @@ pub fn pasted_text(store: &dyn PromptStore, raw: &Value) -> Result<Option<(Value
     Ok(Some((part, Value::Object(entry))))
 }
 
-/// `materializePastedTexts(pastedTexts)` (`store.mjs:478-512`): each entry's stored text part by the entry's id (`raw.id ??
-/// key`), and the entries as the submission keeps them (`None` when no entry names a text).
+/// A pasted entry's id: `raw.id ?? key`.
+fn entry_id(key: &str, raw: &Value) -> String {
+    match raw.get("id") {
+        None | Some(Value::Null) => key.to_owned(),
+        Some(id) => mixdog_js::value_to_string(id),
+    }
+}
+
+/// `materializePastedTexts(pastedTexts)` (`store.mjs:478-512`): each entry's stored text part by the entry's id
+/// ([`entry_id`]), and the entries as the submission keeps them (`None` when no entry names a text).
 fn materialize_pasted_texts(store: &dyn PromptStore, pasted: Option<&Value>) -> Result<MaterializedPastes, String> {
     let (mut refs, mut options) = (Map::new(), Map::new());
     let Some(pasted) = pasted.filter(|pasted| pasted.is_object() || pasted.is_array()) else { return Ok((refs, None)) };
     for (key, raw) in js_entries(pasted) {
         let Some((part, entry)) = pasted_text(store, raw)? else { continue };
-        let id = match raw.get("id") {
-            None | Some(Value::Null) => key.clone(),
-            Some(id) => mixdog_js::value_to_string(id),
-        };
-        refs.insert(id, part);
+        refs.insert(entry_id(&key, raw), part);
         options.insert(key, entry);
     }
     Ok((refs, (!options.is_empty()).then_some(options)))
@@ -372,15 +367,11 @@ fn prompt_text_bytes(store: &dyn PromptStore, content: &Value) -> Result<f64, St
 /// paste id (1.5.5), the next unclaimed part in the entries' order. Parts are claimed one by one, never twice. The one tie
 /// the intake names parts by and a hand-back orders the composer's images by ([`sent_image_positions`]).
 fn tie_pasted_images(entries: &[(String, &Value)], references: &[Option<&str>], image_parts: &[&Value]) -> Vec<Option<usize>> {
-    let id_of = |key: &String, raw: &Value| match raw.get("id") {
-        None | Some(Value::Null) => key.clone(),
-        Some(id) => mixdog_js::value_to_string(id),
-    };
     let paste_id = |at: usize| image_parts[at].get("pasteId").filter(|v| !v.is_null()).map(mixdog_js::value_to_string);
     let mut claimed = vec![false; image_parts.len()];
     let mut tied: Vec<Option<usize>> = vec![None; entries.len()];
     for (index, (key, raw)) in entries.iter().enumerate() {
-        let id = id_of(key, raw);
+        let id = entry_id(key, raw);
         if let Some(at) = (0..image_parts.len()).find(|&at| !claimed[at] && paste_id(at).as_deref() == Some(id.as_str())) {
             claimed[at] = true;
             tied[index] = Some(at);

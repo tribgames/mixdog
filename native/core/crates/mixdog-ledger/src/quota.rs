@@ -1863,7 +1863,7 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     out.insert("unattributed".into(), js_number(round_to(unattributed_total, 2)));
     out.insert("models".into(), Value::Array(exported_models));
     out.insert("slotMs".into(), js_number(slot_ms));
-    let slot_values: Vec<Value> = slots.iter().map(|slot| slot_value(slot, &points, last_point as f64, &shown_refs)).collect();
+    let slot_values: Vec<Value> = slots.iter().map(|slot| slot_value(slot, &points, last_point, &shown_refs)).collect();
     out.insert("slots".into(), Value::Array(slot_values));
     out.insert("modelSeries".into(), Value::Array(model_series(&slots, &shown_refs, &layers, now)));
     out.insert("peaks".into(), Value::Array(if view == "window" { Vec::new() } else { peak_values(&peaks) }));

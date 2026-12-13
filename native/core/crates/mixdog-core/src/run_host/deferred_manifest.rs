@@ -70,6 +70,17 @@ fn without_angle_brackets(text: &str) -> String {
     text.replace(['<', '>'], "")
 }
 
+fn without_first_match(regex: &JsRegex, text: String) -> String {
+    match regex.find(&text) {
+        Some(range) => format!("{}{}", &text[..range.start], &text[range.end..]),
+        None => text,
+    }
+}
+
+fn after_rule(base: &str, manifest: &str) -> String {
+    if base.is_empty() { manifest.to_owned() } else { format!("{base}\n\n---\n\n{manifest}") }
+}
+
 /// `buildDeferredToolManifest`: `(name, description)` rows as skill-style lines, sorted by name.
 /// An empty pool gives "".
 pub fn build_deferred_tool_manifest(entries: &[(String, String)]) -> String {
@@ -96,10 +107,7 @@ pub fn build_deferred_tool_manifest(entries: &[(String, String)]) -> String {
 pub fn strip_deferred_tool_manifest_block(text: &str) -> String {
     let out = DEFERRED_TOOLS_BLOCK.replace_all_with(text, |_| String::new());
     let out = MCP_INSTRUCTIONS_BLOCK.replace_all_with(&out, |_| String::new());
-    let out = match TRAILING_RULE.find(&out) {
-        Some(range) => format!("{}{}", &out[..range.start], &out[range.end..]),
-        None => out,
-    };
+    let out = without_first_match(&TRAILING_RULE, out);
     mixdog_js::js_trim_end(&out).to_owned()
 }
 
@@ -117,8 +125,7 @@ fn rebuild_manifest_block(text: &str, manifest: &str) -> String {
     if replaced.get() {
         return out;
     }
-    let base = mixdog_js::js_trim_end(&out);
-    if base.is_empty() { manifest.to_owned() } else { format!("{base}\n\n---\n\n{manifest}") }
+    after_rule(mixdog_js::js_trim_end(&out), manifest)
 }
 
 fn has_manifest_block(text: &str) -> bool {
@@ -211,11 +218,7 @@ fn mcp_server_trigger(server: &str, tools: &[Value], instructions: &Value) -> St
         return curated.to_owned();
     }
     // The account sentence is not a use line; it reaches the model with the loaded server's instructions.
-    let instruction = without_angle_brackets(&text_of(instructions.get(server)));
-    let instruction = match ACCOUNT_SENTENCE.find(&instruction) {
-        Some(range) => format!("{}{}", &instruction[..range.start], &instruction[range.end..]),
-        None => instruction,
-    };
+    let instruction = without_first_match(&ACCOUNT_SENTENCE, without_angle_brackets(&text_of(instructions.get(server))));
     let mut sorted: Vec<&Value> = tools.iter().collect();
     sorted.sort_by(|a, b| locale_compare(&text_of(a.get("name")), &text_of(b.get("name"))));
     let prefix = format!("mcp__{server}__");
@@ -351,16 +354,6 @@ fn resolve_manifest_index(session: &mut Value) -> (usize, bool) {
     (index, true)
 }
 
-/// `resetBp2StableContext`: the block gets `stable_context` and no deferred manifest; the caller
-/// re-applies the manifest with `rebuild`.
-pub fn reset_bp2_stable_context(session: &mut Value, stable_context: &str) {
-    if !session.get("messages").is_some_and(Value::is_array) || !messages(session).iter().any(is_system) {
-        return;
-    }
-    let (index, _) = resolve_manifest_index(session);
-    set_system_content(session, index, stable_context.to_owned());
-}
-
 fn write_manifest_at(session: &mut Value, index: usize, manifest: &str, rebuild: bool) {
     for i in 0..messages(session).len() {
         if i == index || !is_system(&messages(session)[i]) {
@@ -376,7 +369,7 @@ fn write_manifest_at(session: &mut Value, index: usize, manifest: &str, rebuild:
         return;
     }
     let base = strip_deferred_tool_manifest_block(&raw);
-    set_system_content(session, index, if base.is_empty() { manifest.to_owned() } else { format!("{base}\n\n---\n\n{manifest}") });
+    set_system_content(session, index, after_rule(&base, manifest));
 }
 
 /// `applyInitialDeferredToolManifestToBp2`: injects the deferred pool (name + description) at

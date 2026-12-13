@@ -129,9 +129,8 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub(super) fn new(meta: TrackerMeta) -> Arc<Self> {
-        let (_tx, baseline_ready) = tokio::sync::watch::channel(true);
-        Arc::new(Self {
+    fn with_baseline(meta: TrackerMeta, baseline_ready: tokio::sync::watch::Receiver<bool>) -> Self {
+        Self {
             meta,
             sealed: AtomicBool::new(false),
             record_published: AtomicBool::new(false),
@@ -144,26 +143,17 @@ impl Tracker {
             pending_record: Mutex::new(None),
             freezing: Mutex::new(None),
             state: Mutex::new(TrackerState::new()),
-        })
+        }
+    }
+
+    pub(super) fn new(meta: TrackerMeta) -> Arc<Self> {
+        let (_tx, baseline_ready) = tokio::sync::watch::channel(true);
+        Arc::new(Self::with_baseline(meta, baseline_ready))
     }
 
     pub(super) fn new_pending_baseline(meta: TrackerMeta) -> (Arc<Self>, tokio::sync::watch::Sender<bool>) {
         let (tx, baseline_ready) = tokio::sync::watch::channel(false);
-        let tracker = Arc::new(Self {
-            meta,
-            sealed: AtomicBool::new(false),
-            record_published: AtomicBool::new(false),
-            closing: AtomicBool::new(false),
-            discarded: AtomicBool::new(false),
-            contended: AtomicBool::new(false),
-            baseline_ready,
-            snapshot: Mutex::new(None),
-            start_recovery: Mutex::new(None),
-            pending_record: Mutex::new(None),
-            freezing: Mutex::new(None),
-            state: Mutex::new(TrackerState::new()),
-        });
-        (tracker, tx)
+        (Arc::new(Self::with_baseline(meta, baseline_ready)), tx)
     }
 
     pub(super) fn sealed(&self) -> bool {
@@ -1406,19 +1396,7 @@ impl Inner {
         mixdog_rt::spawn("turn_review.seal", mixdog_rt::TaskClass::Work, async move {
             run_tracker.wait_baseline().await;
             if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                if !run_tracker.sealed() {
-                    if let Some(snapshot) = run_tracker.snapshot() {
-                        snapshot.refresh(true).await;
-                    }
-                    if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                        run_tracker.set_sealed(true);
-                        run_inner.persist_turn_snapshot_record(&owner, &run_tracker).await;
-                        if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                            let built = run_inner.build_frozen_turn_changes(&owner, &run_tracker, agents).await;
-                            run_tracker.set_pending_record(built);
-                        }
-                    }
-                }
+                run_inner.capture_seal(&owner, &run_tracker, agents).await;
                 if !run_inner.tracker_discarded(&owner, &run_tracker)
                     && let Err(err) = run_inner.publish_frozen_turn_changes(&owner, &run_tracker).await
                 {
@@ -1437,6 +1415,27 @@ impl Inner {
             let _ = tx.send(true);
         });
         SealStep::Started(done)
+    }
+
+    /// The capture half of a seal, once per tracker: the last worktree refresh, the durable
+    /// snapshot record and the frozen change record waiting to be published.
+    async fn capture_seal(self: &Arc<Self>, owner: &str, tracker: &Tracker, agents: Vec<Value>) {
+        if tracker.sealed() {
+            return;
+        }
+        if let Some(snapshot) = tracker.snapshot() {
+            snapshot.refresh(true).await;
+        }
+        if self.tracker_discarded(owner, tracker) {
+            return;
+        }
+        tracker.set_sealed(true);
+        self.persist_turn_snapshot_record(owner, tracker).await;
+        if self.tracker_discarded(owner, tracker) {
+            return;
+        }
+        let built = self.build_frozen_turn_changes(owner, tracker, agents).await;
+        tracker.set_pending_record(built);
     }
 
     fn release_freeze(&self, tracker: &Tracker, id: u64, key: &str) {

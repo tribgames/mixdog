@@ -349,25 +349,27 @@ impl McpGlue {
         })
     }
 
-    /// The scope the request being served addresses (`McpRuntime::scope_of_request`, resolved when the
-    /// request began), as Node's management calls read the calling runtime's own `getMcpScopeId()`
-    /// (`mcp-glue/server-catalog.mjs:150`). `None`: nothing is connected for it, so nothing live is read.
-    fn request_scope(&self) -> Option<String> {
-        request_scope()
-    }
-
     fn live_server(&self, name: &str) -> Option<Arc<McpServer>> {
-        let scope = self.request_scope()?;
+        let scope = request_scope()?;
         self.hub.server_in(&scope, name).or_else(|| self.hub.servers_in(&scope).iter().find_map(|server| server.account_server(name)))
     }
 
     fn live_servers(&self) -> Vec<Arc<McpServer>> {
-        self.request_scope().map(|scope| self.hub.servers_in(&scope)).unwrap_or_default()
+        request_scope().map(|scope| self.hub.servers_in(&scope)).unwrap_or_default()
     }
 
     fn live_oauth(&self, name: &str) -> Option<Arc<McpOAuth>> {
-        self.hub.oauth_in(&self.request_scope()?, name)
+        self.hub.oauth_in(&request_scope()?, name)
     }
+
+    /// Runs `job` on the maintenance lane: its answer, or why it did not run.
+    async fn on_maintenance<R: Send + 'static>(&self, job: impl FnOnce(&mixdog_rt::InLane<MaintenanceIo>) -> R + Send + 'static) -> Result<R, String> {
+        match self.maintenance.submit_wait(&CancellationToken::new(), job).await {
+            Ok(handle) => handle.await.map_err(|e| e.to_string()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     /// `collectSkills`'s roots: the global `skills` folder, the skill folders of each enabled
     /// registered plugin, and the package's own bundle (`defaults/`, a plugin root outside the
     /// registry), in that precedence. An unreadable registry contributes no plugin root, as in Node.
@@ -471,8 +473,6 @@ impl McpGlue {
         })
     }
 
-    // ── The effective server set ──────────────────────────────────────────────────────────
-
     /// `resolveCatalog()`: nothing while MCP is switched off.
     async fn resolve_catalog(&self) -> Catalog {
         if mcp_disabled() { empty_catalog() } else { self.resolve_configured_catalog().await }
@@ -518,10 +518,7 @@ impl McpGlue {
                         Err(error) => (resolve_mcp_server_catalog(&config, &[], &cwd, &data), Some(error.0)),
                     }
                 };
-                match self.maintenance.submit_wait(&CancellationToken::new(), job).await {
-                    Ok(handle) => handle.await.map_err(|e| e.to_string()),
-                    Err(error) => Err(error.to_string()),
-                }
+                self.on_maintenance(job).await
             }
             Err(message) => Err(format!("the working folder could not be read: {message}")),
         };
@@ -568,10 +565,7 @@ impl McpGlue {
                 })
                 .collect::<Vec<_>>()
         };
-        let ran = match self.maintenance.submit_wait(&CancellationToken::new(), job).await {
-            Ok(handle) => handle.await.map_err(|e| e.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
+        let ran = self.on_maintenance(job).await;
         match ran {
             Ok(failed) => failed,
             Err(error) => all.into_iter().map(|folder| (folder, format!("could not create the plugin data folder: {error}"))).collect(),
@@ -630,7 +624,6 @@ impl McpGlue {
         };
         crate::scope_runtime::with_request_scope(scope, work).await
     }
-    // ── Sign-in state ─────────────────────────────────────────────────────────────────────
 
     fn binding_of(&self, cfg: &Value) -> Option<crate::config::OAuthBinding> {
         let name = cfg.get("name").and_then(Value::as_str).unwrap_or("server");
@@ -695,8 +688,6 @@ impl McpGlue {
         }))
     }
 
-    // ── Status ────────────────────────────────────────────────────────────────────────────
-
     /// What the hub says per server name: the connected ones, the failed ones, and the enabled ones
     /// whose connect is still running.
     fn hub_view(&self, catalog: &Catalog) -> HubView {
@@ -704,7 +695,7 @@ impl McpGlue {
         let mut failures = HashMap::new();
         let mut connecting = HashSet::new();
         let mut account_names = HashSet::new();
-        let scope = self.request_scope();
+        let scope = request_scope();
         let first_connecting = scope.as_deref().is_some_and(|scope| self.scopes.is_open(scope) && !self.scopes.first_connect_settled(scope));
         let is_starting = |server: &Arc<crate::server::McpServer>| -> bool {
             matches!(&*server.state(), ServerState::Starting)
@@ -800,7 +791,7 @@ impl McpGlue {
         }
         // A scope whose first connect did not return carries one generic failure named `mcp`, matched by
         // server name: only a server literally named `mcp` shows `failed`.
-        record_scope_failure(&mut failures, self.request_scope().and_then(|scope| self.scopes.failure_of(&scope)));
+        record_scope_failure(&mut failures, request_scope().and_then(|scope| self.scopes.failure_of(&scope)));
         // Servers the catalog does not name (and that are no connector account): listed as connected.
         for server in self.live_servers() {
             if catalog.servers.contains_key(server.name()) || account_names.contains(server.name()) {
@@ -841,7 +832,7 @@ impl McpGlue {
 
     /// The MCP status with the catalog its rows were built over.
     async fn status_with_catalog(&self) -> (Catalog, Value) {
-        let scope_open = self.request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
+        let scope_open = request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
         if mcp_disabled() {
             return (
                 empty_catalog(),
@@ -874,10 +865,7 @@ impl McpGlue {
             {
                 let (dir, id) = (self.admin.data_dir().to_path_buf(), connector.id.to_owned());
                 let job = move |lane: &mixdog_rt::InLane<MaintenanceIo>| in_use_account(lane, &dir, &id);
-                let read = match self.maintenance.submit_wait(&CancellationToken::new(), job).await {
-                    Ok(handle) => handle.await.ok().and_then(Result::ok).flatten(),
-                    Err(_) => None,
-                };
+                let read = self.on_maintenance(job).await.ok().and_then(Result::ok).flatten();
                 if let Some(record) = read {
                     in_use.insert(connector.id.to_owned(), record);
                 }
@@ -905,7 +893,7 @@ impl McpGlue {
             google_client: google_client().is_some(),
         });
         if let Some(map) = status.as_object_mut() {
-            let scope_open = self.request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
+            let scope_open = request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
             map.insert("scopeOpen".to_owned(), json!(scope_open));
         }
         (catalog, status)
@@ -1031,6 +1019,7 @@ impl ScopeConfigs for GlueConfigs {
         }
     }
 }
+
 /// Why server or account `name` of `servers` may not be signed in: it, or the connector server holding it, is switched off.
 fn disabled_for_sign_in(servers: &Map<String, Value>, name: &str) -> Option<crate::mcp_error_codes::McpFailure> {
     use crate::mcp_error_codes::{McpErrorCode, McpFailure};
@@ -1174,8 +1163,6 @@ impl LoginBackend for Bridge {
         }
     }
 }
-
-// ── The status rows ───────────────────────────────────────────────────────────────────────
 
 pub struct StatusInput<'a> {
     pub catalog: &'a Catalog,
@@ -1417,8 +1404,6 @@ fn declaration_errors(catalog: &Catalog) -> Vec<Value> {
         .collect()
 }
 
-// ── McpRuntime ────────────────────────────────────────────────────────────────────────────
-
 fn without_markers(cfg: &Value) -> Map<String, Value> {
     let mut map = cfg.as_object().cloned().unwrap_or_default();
     for key in ["_mixdogStrictEnv", "_mixdogRootsFollowScope", "_mixdogPlugin"] {
@@ -1528,10 +1513,7 @@ impl McpRuntime for McpGlue {
 
     async fn plugins_status(&self) -> Value {
         let admin = Arc::clone(&self.admin);
-        let ran = match self.maintenance.submit_wait(&CancellationToken::new(), move |lane| admin.status(lane)).await {
-            Ok(handle) => handle.await.map_err(|e| e.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
+        let ran = self.on_maintenance(move |lane| admin.status(lane)).await;
         match ran {
             Ok(Ok(status)) => status,
             Ok(Err(error)) => json!({"plugins": [], "error": error.0}),
@@ -1690,8 +1672,6 @@ async fn probe_server(client: &reqwest::Client, kind: &str, url: &reqwest::Url) 
     }))
 }
 
-// ── ExtensionHost ─────────────────────────────────────────────────────────────────────────
-
 /// The [`ExtensionHost`] of the process (`resource-extension-sync.mjs`).
 pub struct GlueHost {
     glue: Arc<McpGlue>,
@@ -1835,8 +1815,6 @@ impl ExtensionHost for GlueHost {
         Ok(crate::scope_runtime::with_request_scope(scope, self.glue.plugin_mcp_summary()).await)
     }
 }
-
-// ── SecretOps ─────────────────────────────────────────────────────────────────────────────
 
 /// The [`SecretOps`] of the process: the keychain, Gmail's app-password check and the hub's sign-ins.
 pub struct GlueSecretOps {

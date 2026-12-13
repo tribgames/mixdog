@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 
 use crate::compaction_view::{ArchiveRow, ArchivedRows, DropMode, Dropped, IdSets, Identities};
-use crate::message_facets::Facets;
-use crate::sqlite::LineageLevel;
+use crate::message_facets::{FacetRows, Facets};
+use crate::sqlite::{LineageLevel, clamp_i64};
 
 struct RefIds<'a>(&'a IdSets);
 
@@ -65,8 +65,7 @@ pub(crate) const BATCH_DROPPED_SQL: &str = "SELECT id, ordinal FROM compaction_d
 
 /// The ordinal bound of rows of lineage level `i` for a reader with `cut`.
 pub(crate) fn level_bound(lineage: &[LineageLevel], cut: Option<u64>, i: usize) -> i64 {
-    let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
-    if i > 0 { lineage[i].end.into_iter().chain(cut).min().map_or(i64::MAX, clamp) } else { i64::MAX }
+    if i > 0 { lineage[i].end.into_iter().chain(cut).min().map_or(i64::MAX, clamp_i64) } else { i64::MAX }
 }
 
 /// Where the divider of the compaction at `ordinal` of lineage level `home` sits: at the
@@ -95,10 +94,9 @@ impl<'a> Compactions<'a> {
     fn level(&mut self, j: usize, above: i64) -> rusqlite::Result<&[Compaction]> {
         let loaded = self.levels[j].as_ref().map(|(from, _)| *from);
         if loaded.is_none_or(|from| above < from) {
-            let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
             let level = &self.lineage[j];
-            let asof = level.end.map_or(i64::MAX, clamp);
-            let bound = if j > 0 { level.end.into_iter().chain(self.cut).min().map_or(i64::MAX, clamp) } else { i64::MAX };
+            let asof = level.end.map_or(i64::MAX, clamp_i64);
+            let bound = level_bound(self.lineage, self.cut, j);
             // Up to where the level is loaded already: the rows of a page are asked about in turn, each a little further back.
             let upto = loaded.map_or(bound, |from| bound.min(from.saturating_add(1)));
             let mut stmt = self.c.prepare_cached(
@@ -122,7 +120,7 @@ impl<'a> Compactions<'a> {
         let (mut all, mut ids) = (Vec::new(), Vec::new());
         for j in 0..=level {
             // Every compaction of a level the row's own log was forked into applies; of its own log, those after it.
-            let above = if j == level { ordinal.min(i64::MAX as u64) as i64 } else { -1 };
+            let above = if j == level { clamp_i64(ordinal) } else { -1 };
             for comp in self.level(j, above)? {
                 if j == level && comp.ordinal <= ordinal {
                     continue;
@@ -169,7 +167,7 @@ impl<'a> Compactions<'a> {
     /// Pre-loads all live compactions applying to rows at or above `min_ordinal` of `level`, so subsequent
     /// per-row lookups on the page hit memory instead of stepping `compactions` back one row at a time.
     pub fn prefetch(&mut self, level: usize, min_ordinal: u64) -> rusqlite::Result<()> {
-        let above = min_ordinal.min(i64::MAX as u64) as i64;
+        let above = clamp_i64(min_ordinal);
         for j in 0..=level {
             let floor = if j == level { above } else { -1 };
             let _ = self.level(j, floor)?;
@@ -180,39 +178,21 @@ impl<'a> Compactions<'a> {
     /// The verdict for the model message row `iid` at `ordinal` of lineage level `level`.
     pub fn verdict(&mut self, level: usize, ordinal: u64, iid: &str, facets: &Facets) -> rusqlite::Result<Verdict> {
         let parts = facets.rows(iid);
-        let mut text = false;
-        let mut calls = vec![false; parts.calls.len()];
         let mut everything = false;
         let (all, ids) = self.later_than(level, ordinal)?;
         for comp in all {
-            let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
-            let kept: bool =
-                self.c.prepare_cached(KEPT_ENTRY_SQL)?.query_row(params![self.lineage[comp.session_level].session, clamp(comp.ordinal), iid], |r| r.get(0))?;
+            let kept: bool = self
+                .c
+                .prepare_cached(KEPT_ENTRY_SQL)?
+                .query_row(params![self.lineage[comp.session_level].session, clamp_i64(comp.ordinal), iid], |r| r.get(0))?;
             // The first compaction that did not keep the row took all of it out: no later one is asked.
             if !kept {
                 everything = true;
                 break;
             }
         }
-        if everything {
-            text = parts.text.is_some();
-            calls.iter_mut().for_each(|d| *d = true);
-        } else if !ids.is_empty() {
-            let hits = self.dropped_by_ids(&ids, iid, facets, parts.text.is_some())?;
-            for comp in &ids {
-                let Some(sets) = hits.get(&(comp.session_level, comp.ordinal)) else { continue };
-                let rows = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(RefIds(sets))).archived(row);
-                if let Some(row) = &parts.text {
-                    text |= rows(row);
-                }
-                for (done, row) in calls.iter_mut().zip(&parts.calls) {
-                    *done |= rows(row);
-                }
-            }
-        }
-        let archived = (parts.text.is_none() || text) && calls.iter().all(|d| *d);
-        let dropped_calls = facets.calls.iter().zip(&calls).filter(|(_, d)| **d).map(|(id, _)| id.clone()).collect();
-        Ok(Verdict { archived, text, calls: dropped_calls })
+        let hits = if everything || ids.is_empty() { HashMap::new() } else { self.dropped_by_ids(&ids, iid, facets, parts.text.is_some())? };
+        Ok(settle(facets, &parts, everything, &ids, &hits))
     }
 
     /// Batched [`Self::verdict`] across a page's model message rows at `level`: prefetches the level's
@@ -230,7 +210,6 @@ impl<'a> Compactions<'a> {
         let mut seen_all_iids: HashSet<&str> = HashSet::new();
         let mut all_comps_by_level: HashMap<usize, Vec<i64>> = HashMap::new();
         let mut seen_all_comps: HashSet<(usize, u64)> = HashSet::new();
-        let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
 
         for &(ordinal, iid, _) in rows {
             let (all, ids) = self.later_than(level, ordinal)?;
@@ -240,7 +219,7 @@ impl<'a> Compactions<'a> {
                 }
                 for comp in &all {
                     if seen_all_comps.insert((comp.session_level, comp.ordinal)) {
-                        all_comps_by_level.entry(comp.session_level).or_default().push(clamp(comp.ordinal));
+                        all_comps_by_level.entry(comp.session_level).or_default().push(clamp_i64(comp.ordinal));
                     }
                 }
             }
@@ -294,56 +273,66 @@ impl<'a> Compactions<'a> {
         }
 
         let mut hits: HashMap<(usize, u64), IdSets> = HashMap::new();
-        if !id_sessions.is_empty() {
-            if !msg_ids.is_empty() {
-                let msg_json = serde_json::to_string(&msg_ids).expect("strings serialize");
-                for &j in &id_sessions {
-                    let mut stmt = self.c.prepare_cached(BATCH_DROPPED_SQL)?;
-                    let mut found = stmt.query(params![self.lineage[j].session, 0i64, msg_json])?;
-                    while let Some(r) = found.next()? {
-                        let id: String = r.get(0)?;
-                        let ord = r.get::<_, i64>(1)? as u64;
-                        hits.entry((j, ord)).or_default().messages.insert(id);
-                    }
-                }
-            }
-            if !call_ids.is_empty() {
-                let call_json = serde_json::to_string(&call_ids).expect("strings serialize");
-                for &j in &id_sessions {
-                    let mut stmt = self.c.prepare_cached(BATCH_DROPPED_SQL)?;
-                    let mut found = stmt.query(params![self.lineage[j].session, 1i64, call_json])?;
-                    while let Some(r) = found.next()? {
-                        let id: String = r.get(0)?;
-                        let ord = r.get::<_, i64>(1)? as u64;
-                        hits.entry((j, ord)).or_default().calls.insert(id);
-                    }
-                }
-            }
-        }
+        self.batch_dropped(&id_sessions, 0, &msg_ids, &mut hits, |sets| &mut sets.messages)?;
+        self.batch_dropped(&id_sessions, 1, &call_ids, &mut hits, |sets| &mut sets.calls)?;
 
-        let mut out = Vec::with_capacity(rows.len());
-        for (((&(_, _, facets), parts), everything), (_, ids)) in rows.iter().zip(parts_list).zip(everything_flags).zip(per_row) {
-            let mut text = false;
-            let mut calls = vec![false; parts.calls.len()];
-            if everything {
-                text = parts.text.is_some();
-                calls.iter_mut().for_each(|d| *d = true);
-            } else if !ids.is_empty() {
-                for comp in &ids {
-                    let Some(sets) = hits.get(&(comp.session_level, comp.ordinal)) else { continue };
-                    let rows_fn = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(RefIds(sets))).archived(row);
-                    if let Some(row) = &parts.text {
-                        text |= rows_fn(row);
-                    }
-                    for (done, row) in calls.iter_mut().zip(&parts.calls) {
-                        *done |= rows_fn(row);
-                    }
-                }
-            }
-            let archived = (parts.text.is_none() || text) && calls.iter().all(|d| *d);
-            let dropped_calls = facets.calls.iter().zip(&calls).filter(|(_, d)| **d).map(|(id, _)| id.clone()).collect();
-            out.push(Verdict { archived, text, calls: dropped_calls });
-        }
+        let out = rows
+            .iter()
+            .zip(parts_list)
+            .zip(everything_flags)
+            .zip(per_row)
+            .map(|(((&(_, _, facets), parts), everything), (_, ids))| settle(facets, &parts, everything, &ids, &hits))
+            .collect();
         Ok(out)
     }
+
+    /// The `compaction_dropped` rows of `kind` among `ids` in each of `sessions`, added to `hits` through `set`.
+    fn batch_dropped(
+        &self,
+        sessions: &HashSet<usize>,
+        kind: i64,
+        ids: &[&str],
+        hits: &mut HashMap<(usize, u64), IdSets>,
+        set: fn(&mut IdSets) -> &mut HashSet<String>,
+    ) -> rusqlite::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let json = serde_json::to_string(ids).expect("strings serialize");
+        for &j in sessions {
+            let mut stmt = self.c.prepare_cached(BATCH_DROPPED_SQL)?;
+            let mut found = stmt.query(params![self.lineage[j].session, kind, json])?;
+            while let Some(r) = found.next()? {
+                let id: String = r.get(0)?;
+                let ord = r.get::<_, i64>(1)? as u64;
+                set(hits.entry((j, ord)).or_default()).insert(id);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The verdict for one row: all of it when a compaction did not keep it (`everything`), else the parts the
+/// `drop_mode` Ids compactions in `ids` dropped by the identities in `hits`.
+fn settle(facets: &Facets, parts: &FacetRows, everything: bool, ids: &[Compaction], hits: &HashMap<(usize, u64), IdSets>) -> Verdict {
+    let mut text = false;
+    let mut calls = vec![false; parts.calls.len()];
+    if everything {
+        text = parts.text.is_some();
+        calls.iter_mut().for_each(|d| *d = true);
+    } else {
+        for comp in ids {
+            let Some(sets) = hits.get(&(comp.session_level, comp.ordinal)) else { continue };
+            let archived = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(RefIds(sets))).archived(row);
+            if let Some(row) = &parts.text {
+                text |= archived(row);
+            }
+            for (done, row) in calls.iter_mut().zip(&parts.calls) {
+                *done |= archived(row);
+            }
+        }
+    }
+    let archived = (parts.text.is_none() || text) && calls.iter().all(|d| *d);
+    let dropped_calls = facets.calls.iter().zip(&calls).filter(|(_, d)| **d).map(|(id, _)| id.clone()).collect();
+    Verdict { archived, text, calls: dropped_calls }
 }

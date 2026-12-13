@@ -119,7 +119,8 @@ pub fn skill_run(args: Vec<OsString>, user_runtime: UserScriptRuntime) -> ExitCo
     };
     let script = script_path(&target);
     let skills_root = user_runtime.skills_root().unwrap_or_else(|| PathBuf::from("defaults").join("skills"));
-    let code = match shipped_script(&Unlaned, &script, &skills_root).and_then(|shipped| shipped.native).filter(|native| native.runs_here()) {
+    // A recognized built-in never falls back to the user interpreter, which would run deleted product code.
+    let code = match shipped_script(&Unlaned, &script, &skills_root).and_then(|shipped| shipped.native) {
         Some(native) => emit(&run_native(&Unlaned, native, &entry.args, &utc_today())),
         None => user_runtime.run(&script, &entry.args, carried),
     };

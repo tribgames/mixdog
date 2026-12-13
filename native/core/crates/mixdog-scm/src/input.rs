@@ -55,10 +55,15 @@ fn git_path(value: Arg<'_>) -> Result<&str, ScmFailure> {
     Ok(path)
 }
 
+/// Each entry of a path list checked as a [`git_path`].
+fn checked_paths(paths: &[Value]) -> Result<Vec<Value>, ScmFailure> {
+    paths.iter().map(|path| Ok(json!(git_path(Some(path))?))).collect()
+}
+
 /// `requiredGitPaths` (ipc-validation.ts:1915): an array of 1 to 500 paths.
 fn git_paths(value: Arg<'_>) -> Result<Vec<Value>, ScmFailure> {
     match value {
-        Some(Value::Array(paths)) if (1..=500).contains(&paths.len()) => paths.iter().map(|path| Ok(json!(git_path(Some(path))?))).collect(),
+        Some(Value::Array(paths)) if (1..=500).contains(&paths.len()) => checked_paths(paths),
         _ => Err(refused("git paths are invalid.")),
     }
 }
@@ -67,7 +72,7 @@ fn git_paths(value: Arg<'_>) -> Result<Vec<Value>, ScmFailure> {
 fn optional_git_paths(value: Arg<'_>) -> Result<Option<Vec<Value>>, ScmFailure> {
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(paths)) if paths.len() <= 500 => paths.iter().map(|path| Ok(json!(git_path(Some(path))?))).collect::<Result<Vec<_>, _>>().map(Some),
+        Some(Value::Array(paths)) if paths.len() <= 500 => checked_paths(paths).map(Some),
         _ => Err(refused("git paths are invalid.")),
     }
 }
@@ -79,7 +84,7 @@ fn request_context(value: Arg<'_>) -> Result<Value, ScmFailure> {
         return Err(refused("git request input is invalid."));
     };
     let paths = match input.get("paths") {
-        Some(Value::Array(paths)) if paths.len() <= 500 => paths.iter().map(|path| Ok(json!(git_path(Some(path))?))).collect::<Result<Vec<_>, ScmFailure>>()?,
+        Some(Value::Array(paths)) if paths.len() <= 500 => checked_paths(paths)?,
         _ => return Err(refused("git paths are invalid.")),
     };
     let base = match input.get("base") {
@@ -303,14 +308,8 @@ pub fn node_args(method: &str, params: &Value) -> Option<Result<NodeArgs, ScmFai
                 Ok(vec![
                     cwd()?,
                     json!(optional_message(arg("message"))?),
-                    match optional_git_paths(arg("paths"))? {
-                        Some(paths) => Value::Array(paths),
-                        None => Value::Null,
-                    },
-                    match optional_commit_hash(arg("expectedHead"))? {
-                        Some(hash) => json!(hash),
-                        None => Value::Null,
-                    },
+                    json!(optional_git_paths(arg("paths"))?),
+                    json!(optional_commit_hash(arg("expectedHead"))?),
                 ])
             })(),
         ),
@@ -357,18 +356,7 @@ pub fn node_args(method: &str, params: &Value) -> Option<Result<NodeArgs, ScmFai
         "git/cherryPickCommit" => call("gitCherryPickCommit", (|| Ok(vec![cwd()?, json!(commit_hash(arg("value"))?)]))()),
         "git/branches" => call("gitBranches", cwd().map(|cwd| vec![cwd])),
         "git/stashList" => call("gitStashList", cwd().map(|cwd| vec![cwd])),
-        "git/undoLastCommit" => call(
-            "gitUndoLastCommit",
-            (|| {
-                Ok(vec![
-                    cwd()?,
-                    match optional_commit_hash(arg("expectedHead"))? {
-                        Some(hash) => json!(hash),
-                        None => Value::Null,
-                    },
-                ])
-            })(),
-        ),
+        "git/undoLastCommit" => call("gitUndoLastCommit", (|| Ok(vec![cwd()?, json!(optional_commit_hash(arg("expectedHead"))?)]))()),
         "git/push" => call("gitPush", cwd().map(|cwd| vec![cwd])),
         "git/pull" => call("gitPull", cwd().map(|cwd| vec![cwd])),
         "git/fetch" => call("gitFetch", cwd().map(|cwd| vec![cwd])),

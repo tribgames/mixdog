@@ -39,6 +39,11 @@ pub(super) use transcript_convert::tool_result_update;
 mod transcript_divider;
 #[path = "transcript_live.rs"]
 mod transcript_live;
+#[path = "transcript_response.rs"]
+mod transcript_response;
+#[path = "transcript_rows.rs"]
+pub(crate) mod transcript_rows;
+
 fn inline_prompt_text(message: &Value) -> Option<String> {
     let parts = message.as_array()?;
     let held = |part: &Value| part.get("attachmentRef").and_then(Value::as_str).is_some_and(is_attachment_ref);
@@ -83,36 +88,21 @@ pub fn image_meta(entry: &Value) -> Vec<Value> {
             let size = mixdog_js::to_number_of(part.get("sizeBytes"));
             let bytes = if size.is_nan() || size == 0.0 { data.encode_utf16().count() as f64 } else { size };
             // `String(a || b || c)`: the first truthy of the part's `mimeType`, its `mediaType`, the pasted image's `mediaType`.
-            let truthy = |value: &&Value| match value {
-                Value::Null => false,
-                Value::Bool(flag) => *flag,
-                Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-                Value::String(text) => !text.is_empty(),
-                _ => true,
-            };
-            let mime = part.get("mimeType").filter(truthy).or_else(|| part.get("mediaType").filter(truthy)).or_else(|| held("mediaType").filter(truthy));
+            let set = |value: &&Value| truthy(value);
+            let mime = part.get("mimeType").filter(set).or_else(|| part.get("mediaType").filter(set)).or_else(|| held("mediaType").filter(set));
             let mut image = json!({
                 "id": held("id").cloned().unwrap_or(Value::Null),
-                "name": held("filename").filter(truthy).map_or_else(|| format!("Image {}", index + 1), mixdog_js::value_to_string),
+                "name": held("filename").filter(set).map_or_else(|| format!("Image {}", index + 1), mixdog_js::value_to_string),
                 "mimeType": mime.map_or_else(|| "image/png".to_owned(), mixdog_js::value_to_string),
                 "bytes": mixdog_js::json_number(bytes),
             });
-            if let Some(reference) = part
-                .get("attachmentRef")
-                .and_then(Value::as_str)
-                .filter(|reference| reference.len() == 64 && reference.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-            {
+            if let Some(reference) = part.get("attachmentRef").and_then(Value::as_str).filter(|reference| is_attachment_ref(reference)) {
                 image["attachmentRef"] = json!(reference);
             }
             image
         })
         .collect()
 }
-
-#[path = "transcript_response.rs"]
-mod transcript_response;
-#[path = "transcript_rows.rs"]
-pub(crate) mod transcript_rows;
 
 pub use self::transcript_response::Completion;
 pub use self::transcript_response::Delivery;
@@ -330,143 +320,6 @@ pub struct RecordTranscript;
 impl RecordTranscript {
     pub fn new() -> Self {
         Self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn rows_are_the_stored_bodies_by_message_id_or_equality() {
-        let rows = StoredRows::new();
-        let mut keyed = AgentMessage::user("hi");
-        keyed.message_id = Some("m1".into());
-        let stored = json!({ "role": "user", "content": "hi", "meta": { "transcript": { "messageId": "m1" } } });
-        rows.record(&keyed, stored.clone());
-        let call = AgentMessage::assistant("", Vec::new());
-        let call_body = json!({ "role": "assistant", "content": "" });
-        rows.record(&call, call_body.clone());
-
-        assert_eq!(rows.row(&keyed), stored);
-        assert_eq!(rows.row(&call), call_body);
-        assert_eq!(rows.row(&AgentMessage::user("never stored")), Value::Null);
-    }
-
-    #[test]
-    fn a_turns_message_is_registered_as_the_turns_own_copy_and_answers_its_committed_body() {
-        let rows = StoredRows::new();
-        let result = std::sync::Arc::new(AgentMessage::tool_text("c1", &"x".repeat(4096), mixdog_agent::message::ToolKind::Normal));
-        let body = mixdog_agent::message_row::row_of(&result);
-        rows.record_turn(result.clone(), body.clone());
-        // A body the commit changed (a user row's classification) is the one answered.
-        let prompt = std::sync::Arc::new(AgentMessage::user("do it"));
-        let classified = json!({ "role": "user", "content": "do it", "meta": { "source": "user" } });
-        rows.record_turn(prompt.clone(), classified.clone());
-
-        assert_eq!(rows.row(&result), body);
-        assert_eq!(rows.row(&prompt), classified);
-        assert_eq!(std::sync::Arc::strong_count(&result), 2, "the rows refer to the turn's message, they hold no clone of it");
-        let held = rows.inner.lock().unwrap();
-        assert!(matches!(held.unkeyed[0].1, Held::Converted), "a body the message converts to is not kept beside it");
-        assert!(matches!(held.unkeyed[1].1, Held::Owned(_)));
-    }
-
-    /// `handoffContent`'s parts are prompt parts as they are, and each stored attachment is a
-    /// record of the message (`attachmentsForIntake`: kinds, defaults, `text` only for `paste` and
-    /// `file`, a ref that is no digest skipped).
-    #[test]
-    fn a_forwarded_attachment_part_round_trips_and_is_recorded() {
-        let digest = "b".repeat(64);
-        let wire = json!([
-            { "type": "text", "text": "look" },
-            { "type": "text", "textKind": "file", "attachmentRef": digest, "sizeBytes": 5, "mimeType": "text/markdown", "filename": "n.md" },
-            { "type": "image", "attachmentRef": "c".repeat(64), "sizeBytes": 0, "mimeType": "image/png", "filename": "attachment" },
-            { "type": "file", "attachmentRef": "short", "mimeType": "x/y" },
-        ]);
-        let parts: Vec<PromptPart> = serde_json::from_value(wire.clone()).expect("parts");
-        assert_eq!(serde_json::to_value(&parts).unwrap(), wire);
-        let records: Vec<Option<Value>> = parts.iter().map(|part| part_attachment(part, None)).collect();
-        let sizes = std::collections::BTreeMap::from([(digest.clone(), 9_u32)]);
-        assert_eq!(part_attachment(&parts[1], Some(&sizes)).unwrap()["size"], json!(9), "the stored file's size wins");
-        assert_eq!(records[0], None);
-        assert_eq!(records[1], Some(json!({ "id": digest, "kind": "text", "name": "n.md", "mimeType": "text/markdown", "size": 5 })));
-        assert_eq!(records[2], Some(json!({ "id": "c".repeat(64), "kind": "image", "name": "attachment", "mimeType": "image/png", "size": 0 })));
-        assert_eq!(records[3], None);
-    }
-
-    /// `sizeBytes` is any JS number: a fractional claim parses, is echoed as given and
-    /// is the record's size when no stored blob names one.
-    #[test]
-    fn a_fractional_size_bytes_parses_and_is_recorded_as_given() {
-        let wire = json!([
-            { "type": "image", "attachmentRef": "d".repeat(64), "sizeBytes": 1.5, "mimeType": "image/png" },
-            { "type": "file", "attachmentRef": "e".repeat(64), "sizeBytes": -5, "mimeType": "x/y" },
-        ]);
-        let parts: Vec<PromptPart> = serde_json::from_value(wire.clone()).expect("a fractional size parses");
-        assert_eq!(serde_json::to_value(&parts).unwrap(), wire);
-        assert_eq!(part_attachment(&parts[0], None).unwrap()["size"], json!(1.5));
-        let content: mixdog_protocol::PromptContent = serde_json::from_value(wire).expect("the untagged content parses");
-        assert!(matches!(content, mixdog_protocol::PromptContent::Parts(_)));
-    }
-
-    /// A pasted image travels as an unnamed part; its record carries the file name the prompt's caption shows the model.
-    #[test]
-    fn a_pasted_image_is_recorded_under_the_name_its_caption_shows() {
-        let image = "b".repeat(64);
-        let input: TurnInput = serde_json::from_value(json!({
-            "prompt": [
-                { "type": "text", "text": "[Image: source: image.png, 651x647, displayed at 651x647]" },
-                { "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png" },
-            ],
-            "options": {
-                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
-            },
-        }))
-        .expect("turn input");
-        let message = RecordTranscript.user_message(&input, 0);
-        let attachments = message["meta"]["transcript"]["attachments"].as_array().expect("attachments");
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0]["id"], json!(image));
-        assert_eq!(attachments[0]["name"], json!("image.png"));
-
-        // A part that names itself keeps its name when a pasted entry holds the same bytes.
-        let named: TurnInput = serde_json::from_value(json!({
-            "prompt": [{ "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png", "filename": "scan.png" }],
-            "options": {
-                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
-            },
-        }))
-        .expect("turn input");
-        assert_eq!(RecordTranscript.user_message(&named, 0)["meta"]["transcript"]["attachments"][0]["name"], json!("scan.png"));
-    }
-
-    #[test]
-    fn a_user_message_records_the_stored_attachments_of_its_parts_and_pasted_buffers() {
-        let part_ref = "a".repeat(64);
-        let image_ref = format!("sha256:{}", "b".repeat(64));
-        let input: TurnInput = serde_json::from_value(json!({
-            "prompt": [
-                { "type": "text", "text": "look" },
-                { "type": "text", "textKind": "file", "attachmentRef": part_ref, "sizeBytes": 5, "mimeType": "text/markdown", "filename": "n.md" },
-            ],
-            "options": {
-                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": image_ref, "sizeBytes": 7, "mediaType": "image/png", "filename": "p.png" } },
-                "pastedTexts": { "2": { "id": 2, "attachmentRef": "c".repeat(64), "sizeBytes": 3, "source": "file" } },
-            },
-        }))
-        .expect("turn input");
-        let message = RecordTranscript.user_message(&input, 0);
-        let attachments = &message["meta"]["transcript"]["attachments"];
-        let by_id = |id: &str| attachments.as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null);
-        assert_eq!(attachments.as_array().unwrap().len(), 3);
-        assert_eq!(by_id(&part_ref)["name"], json!("n.md"));
-        assert_eq!(by_id(&"b".repeat(64))["kind"], json!("image"));
-        assert_eq!(by_id(&"b".repeat(64))["size"], json!(7));
-        assert_eq!(by_id(&"c".repeat(64))["name"], json!("attachment.txt"));
-        assert_eq!(by_id(&"c".repeat(64))["mimeType"], json!("text/plain"));
     }
 }
 
@@ -732,4 +585,141 @@ pub(super) fn summary_of_list_row(id: &ThreadId, list: &Value, archived: bool) -
         out["readRevision"] = json!(cursor.get("revision").and_then(Value::as_f64).unwrap_or(0.0) as i64);
     }
     serde_json::from_value(out).expect("summary shape")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn rows_are_the_stored_bodies_by_message_id_or_equality() {
+        let rows = StoredRows::new();
+        let mut keyed = AgentMessage::user("hi");
+        keyed.message_id = Some("m1".into());
+        let stored = json!({ "role": "user", "content": "hi", "meta": { "transcript": { "messageId": "m1" } } });
+        rows.record(&keyed, stored.clone());
+        let call = AgentMessage::assistant("", Vec::new());
+        let call_body = json!({ "role": "assistant", "content": "" });
+        rows.record(&call, call_body.clone());
+
+        assert_eq!(rows.row(&keyed), stored);
+        assert_eq!(rows.row(&call), call_body);
+        assert_eq!(rows.row(&AgentMessage::user("never stored")), Value::Null);
+    }
+
+    #[test]
+    fn a_turns_message_is_registered_as_the_turns_own_copy_and_answers_its_committed_body() {
+        let rows = StoredRows::new();
+        let result = std::sync::Arc::new(AgentMessage::tool_text("c1", &"x".repeat(4096), mixdog_agent::message::ToolKind::Normal));
+        let body = mixdog_agent::message_row::row_of(&result);
+        rows.record_turn(result.clone(), body.clone());
+        // A body the commit changed (a user row's classification) is the one answered.
+        let prompt = std::sync::Arc::new(AgentMessage::user("do it"));
+        let classified = json!({ "role": "user", "content": "do it", "meta": { "source": "user" } });
+        rows.record_turn(prompt.clone(), classified.clone());
+
+        assert_eq!(rows.row(&result), body);
+        assert_eq!(rows.row(&prompt), classified);
+        assert_eq!(std::sync::Arc::strong_count(&result), 2, "the rows refer to the turn's message, they hold no clone of it");
+        let held = rows.inner.lock().unwrap();
+        assert!(matches!(held.unkeyed[0].1, Held::Converted), "a body the message converts to is not kept beside it");
+        assert!(matches!(held.unkeyed[1].1, Held::Owned(_)));
+    }
+
+    /// `handoffContent`'s parts are prompt parts as they are, and each stored attachment is a
+    /// record of the message (`attachmentsForIntake`: kinds, defaults, `text` only for `paste` and
+    /// `file`, a ref that is no digest skipped).
+    #[test]
+    fn a_forwarded_attachment_part_round_trips_and_is_recorded() {
+        let digest = "b".repeat(64);
+        let wire = json!([
+            { "type": "text", "text": "look" },
+            { "type": "text", "textKind": "file", "attachmentRef": digest, "sizeBytes": 5, "mimeType": "text/markdown", "filename": "n.md" },
+            { "type": "image", "attachmentRef": "c".repeat(64), "sizeBytes": 0, "mimeType": "image/png", "filename": "attachment" },
+            { "type": "file", "attachmentRef": "short", "mimeType": "x/y" },
+        ]);
+        let parts: Vec<PromptPart> = serde_json::from_value(wire.clone()).expect("parts");
+        assert_eq!(serde_json::to_value(&parts).unwrap(), wire);
+        let records: Vec<Option<Value>> = parts.iter().map(|part| part_attachment(part, None)).collect();
+        let sizes = std::collections::BTreeMap::from([(digest.clone(), 9_u32)]);
+        assert_eq!(part_attachment(&parts[1], Some(&sizes)).unwrap()["size"], json!(9), "the stored file's size wins");
+        assert_eq!(records[0], None);
+        assert_eq!(records[1], Some(json!({ "id": digest, "kind": "text", "name": "n.md", "mimeType": "text/markdown", "size": 5 })));
+        assert_eq!(records[2], Some(json!({ "id": "c".repeat(64), "kind": "image", "name": "attachment", "mimeType": "image/png", "size": 0 })));
+        assert_eq!(records[3], None);
+    }
+
+    /// `sizeBytes` is any JS number: a fractional claim parses, is echoed as given and
+    /// is the record's size when no stored blob names one.
+    #[test]
+    fn a_fractional_size_bytes_parses_and_is_recorded_as_given() {
+        let wire = json!([
+            { "type": "image", "attachmentRef": "d".repeat(64), "sizeBytes": 1.5, "mimeType": "image/png" },
+            { "type": "file", "attachmentRef": "e".repeat(64), "sizeBytes": -5, "mimeType": "x/y" },
+        ]);
+        let parts: Vec<PromptPart> = serde_json::from_value(wire.clone()).expect("a fractional size parses");
+        assert_eq!(serde_json::to_value(&parts).unwrap(), wire);
+        assert_eq!(part_attachment(&parts[0], None).unwrap()["size"], json!(1.5));
+        let content: mixdog_protocol::PromptContent = serde_json::from_value(wire).expect("the untagged content parses");
+        assert!(matches!(content, mixdog_protocol::PromptContent::Parts(_)));
+    }
+
+    /// A pasted image travels as an unnamed part; its record carries the file name the prompt's caption shows the model.
+    #[test]
+    fn a_pasted_image_is_recorded_under_the_name_its_caption_shows() {
+        let image = "b".repeat(64);
+        let input: TurnInput = serde_json::from_value(json!({
+            "prompt": [
+                { "type": "text", "text": "[Image: source: image.png, 651x647, displayed at 651x647]" },
+                { "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png" },
+            ],
+            "options": {
+                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
+            },
+        }))
+        .expect("turn input");
+        let message = RecordTranscript.user_message(&input, 0);
+        let attachments = message["meta"]["transcript"]["attachments"].as_array().expect("attachments");
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["id"], json!(image));
+        assert_eq!(attachments[0]["name"], json!("image.png"));
+
+        // A part that names itself keeps its name when a pasted entry holds the same bytes.
+        let named: TurnInput = serde_json::from_value(json!({
+            "prompt": [{ "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png", "filename": "scan.png" }],
+            "options": {
+                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
+            },
+        }))
+        .expect("turn input");
+        assert_eq!(RecordTranscript.user_message(&named, 0)["meta"]["transcript"]["attachments"][0]["name"], json!("scan.png"));
+    }
+
+    #[test]
+    fn a_user_message_records_the_stored_attachments_of_its_parts_and_pasted_buffers() {
+        let part_ref = "a".repeat(64);
+        let image_ref = format!("sha256:{}", "b".repeat(64));
+        let input: TurnInput = serde_json::from_value(json!({
+            "prompt": [
+                { "type": "text", "text": "look" },
+                { "type": "text", "textKind": "file", "attachmentRef": part_ref, "sizeBytes": 5, "mimeType": "text/markdown", "filename": "n.md" },
+            ],
+            "options": {
+                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": image_ref, "sizeBytes": 7, "mediaType": "image/png", "filename": "p.png" } },
+                "pastedTexts": { "2": { "id": 2, "attachmentRef": "c".repeat(64), "sizeBytes": 3, "source": "file" } },
+            },
+        }))
+        .expect("turn input");
+        let message = RecordTranscript.user_message(&input, 0);
+        let attachments = &message["meta"]["transcript"]["attachments"];
+        let by_id = |id: &str| attachments.as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null);
+        assert_eq!(attachments.as_array().unwrap().len(), 3);
+        assert_eq!(by_id(&part_ref)["name"], json!("n.md"));
+        assert_eq!(by_id(&"b".repeat(64))["kind"], json!("image"));
+        assert_eq!(by_id(&"b".repeat(64))["size"], json!(7));
+        assert_eq!(by_id(&"c".repeat(64))["name"], json!("attachment.txt"));
+        assert_eq!(by_id(&"c".repeat(64))["mimeType"], json!("text/plain"));
+    }
 }

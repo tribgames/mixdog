@@ -120,17 +120,15 @@ impl Inference {
             (Some(g), Some(o)) if g > 0.0 && o > 1 => number((((o - 1) as f64 / (g / 1000.0)) * 10.0).round() / 10.0),
             _ => Value::Null,
         };
-        let ms = millis;
-        let owner = Arc::clone(&self.owner);
-        owner.with(&self.id, |s| {
+        self.owner.with(&self.id, |s| {
             s.insert(
                 "inference".into(),
                 json!({
                     "state": if error.is_some() { "failed" } else { "complete" },
                     "at": now_iso(),
-                    "queueWaitMs": ms(self.queued_at, self.started).round() as i64,
-                    "firstResponseMs": first.map_or(Value::Null, |f| json!(ms(self.started, f).round() as i64)),
-                    "durationMs": ms(self.started, end).round() as i64,
+                    "queueWaitMs": millis(self.queued_at, self.started).round() as i64,
+                    "firstResponseMs": first.map_or(Value::Null, |f| json!(millis(self.started, f).round() as i64)),
+                    "durationMs": millis(self.started, end).round() as i64,
                     "outputTokens": output_tokens, "inputTokens": input_tokens, "tokensPerSecond": tps,
                     "error": error.map(|e| mixdog_js::slice_utf16(e, 1024)),
                 }),

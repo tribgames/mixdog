@@ -118,10 +118,10 @@ fn verify_error(input: &Map<String, Value>) -> Result<(), String> {
         if !extras.is_empty() {
             return Err(format!("Computer Use verify predicate {n} does not accept field(s): {}", extras.join(", ")));
         }
-        if predicate.len() != 1 {
+        let mut conditions = predicate.iter();
+        let (Some((key, value)), None) = (conditions.next(), conditions.next()) else {
             return Err(format!("Computer Use verify predicate {n} takes exactly one condition"));
-        }
-        let (key, value) = predicate.iter().next().ok_or_else(|| format!("Computer Use verify predicate {n} takes exactly one condition"))?;
+        };
         if key == "window_exists" {
             if !value.is_boolean() {
                 return Err(format!("Computer Use verify predicate {n} window_exists must be a boolean"));

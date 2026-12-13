@@ -73,13 +73,9 @@ pub(super) fn validation_blocks(sheet: &Com, area: &Com) -> Result<Vec<Com>> {
         } else {
             for row in top..=bottom {
                 let cell_rule = validation_rule(&item(row, column)?)?;
-                let continues = column_runs.last().is_some_and(|last| last.rule == cell_rule);
-                if continues {
-                    if let Some(last) = column_runs.last_mut() {
-                        last.bottom = row;
-                    }
-                } else {
-                    column_runs.push(Run { rule: cell_rule, top: row, bottom: row, left: column, right: column });
+                match column_runs.last_mut() {
+                    Some(last) if last.rule == cell_rule => last.bottom = row,
+                    _ => column_runs.push(Run { rule: cell_rule, top: row, bottom: row, left: column, right: column }),
                 }
             }
         }
@@ -146,6 +142,76 @@ fn parse_formula_cell_at(formula: &str, pos: usize) -> Option<(String, usize)> {
     Some((format!("{col}{row}"), i))
 }
 
+/// The cell or `first:second` range starting at byte `at`: the reference, whether it is a range, and the byte after it.
+fn reference_at(formula: &str, at: usize) -> Option<(String, bool, usize)> {
+    let (first, next) = parse_formula_cell_at(formula, at)?;
+    if formula.as_bytes().get(next) == Some(&b':')
+        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
+    {
+        return Some((format!("{first}:{second}"), true, after));
+    }
+    Some((first, false, next))
+}
+
+/// The byte after the string literal whose opening quote is just before `at` (a doubled quote stays inside it).
+pub(in crate::excel) fn string_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'"' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The quoted sheet name whose opening quote is just before `at` (a doubled quote is one): the name when it is closed and
+/// followed by `!`, and the byte after the `!`, or else where the scan stopped.
+pub(in crate::excel) fn quoted_sheet(formula: &str, at: usize) -> (Option<String>, usize) {
+    let bytes = formula.as_bytes();
+    let mut i = at;
+    let mut sheet = String::new();
+    while i < bytes.len() {
+        let ch = formula[i..].chars().next().unwrap();
+        if ch == '\'' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'\'' {
+                sheet.push('\'');
+                i += 1;
+                continue;
+            }
+            if i < bytes.len() && bytes[i] == b'!' {
+                return (Some(sheet), i + 1);
+            }
+            return (None, i);
+        }
+        sheet.push(ch);
+        i += ch.len_utf8();
+    }
+    (None, i)
+}
+
+/// The byte after the error literal (`#REF!`, `#N/A`) whose `#` is just before `at`.
+fn error_end(formula: &str, at: usize) -> usize {
+    let mut i = at;
+    while i < formula.len() {
+        let ch = formula[i..].chars().next().unwrap();
+        if !(ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?')) {
+            break;
+        }
+        i += ch.len_utf8();
+        if matches!(ch, '!' | '?') {
+            break;
+        }
+    }
+    i
+}
+
 /// `Excel-FormulaPrecedents`: the cells and ranges a formula names, once each (ignoring string literals, function names,
 /// and error literals; the key compared ignoring case), on the sheet written before the `!` or else the current one.
 pub(super) fn formula_precedents(formula: &str, current_sheet: &str) -> Vec<Value> {
@@ -168,68 +234,18 @@ pub(super) fn formula_precedents(formula: &str, current_sheet: &str) -> Vec<Valu
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'"' {
-                            i += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-            }
+            b'"' => i = string_end(bytes, i + 1),
             b'\'' => {
-                i += 1;
-                let mut sheet = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch == '\'' {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == b'\'' {
-                            sheet.push('\'');
-                            i += 1;
-                            continue;
-                        }
-                        closed = true;
-                        break;
-                    }
-                    sheet.push(ch);
-                    i += ch.len_utf8();
-                }
-                if closed && i < bytes.len() && bytes[i] == b'!' {
-                    i += 1;
-                    if let Some((first, next)) = parse_formula_cell_at(formula, i) {
-                        if bytes.get(next) == Some(&b':')
-                            && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                        {
-                            push_ref(&sheet, format!("{first}:{second}"), true);
-                            i = after;
-                        } else {
-                            push_ref(&sheet, first, false);
-                            i = next;
-                        }
-                    }
+                let (sheet, next) = quoted_sheet(formula, i + 1);
+                i = next;
+                if let Some(sheet) = sheet
+                    && let Some((reference, is_range, next)) = reference_at(formula, i)
+                {
+                    push_ref(&sheet, reference, is_range);
+                    i = next;
                 }
             }
-            b'#' => {
-                i += 1;
-                while i < bytes.len() {
-                    let ch = formula[i..].chars().next().unwrap();
-                    if ch.is_alphanumeric() || matches!(ch, '/' | '_' | '!' | '?') {
-                        i += ch.len_utf8();
-                        if matches!(ch, '!' | '?') {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-            }
+            b'#' => i = error_end(formula, i + 1),
             _ => {
                 let ch = formula[i..].chars().next().unwrap();
                 let prev = formula[..i].chars().next_back();
@@ -246,33 +262,19 @@ pub(super) fn formula_precedents(formula: &str, current_sheet: &str) -> Vec<Valu
                     if bytes.get(end) == Some(&b'!') {
                         let sheet = &formula[i..end];
                         i = end + 1;
-                        if let Some((first, next)) = parse_formula_cell_at(formula, i) {
-                            if bytes.get(next) == Some(&b':')
-                                && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                            {
-                                push_ref(sheet, format!("{first}:{second}"), true);
-                                i = after;
-                            } else {
-                                push_ref(sheet, first, false);
-                                i = next;
-                            }
+                        if let Some((reference, is_range, next)) = reference_at(formula, i) {
+                            push_ref(sheet, reference, is_range);
+                            i = next;
                         }
                         continue;
                     }
                 }
                 if starts_token
                     && (ch == '$' || ch.is_ascii_alphabetic())
-                    && let Some((first, next)) = parse_formula_cell_at(formula, i)
+                    && let Some((reference, is_range, next)) = reference_at(formula, i)
                 {
-                    if bytes.get(next) == Some(&b':')
-                        && let Some((second, after)) = parse_formula_cell_at(formula, next + 1)
-                    {
-                        push_ref(current_sheet, format!("{first}:{second}"), true);
-                        i = after;
-                    } else {
-                        push_ref(current_sheet, first, false);
-                        i = next;
-                    }
+                    push_ref(current_sheet, reference, is_range);
+                    i = next;
                     continue;
                 }
                 i += ch.len_utf8();

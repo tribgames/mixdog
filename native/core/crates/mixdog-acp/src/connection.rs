@@ -494,7 +494,7 @@ async fn finish_write<F>(processes: &Arc<dyn ProcessManager>, handle: &ProcessHa
 where
     F: std::future::Future<Output = Result<(), ProcessError>>,
 {
-    match permit {
+    let written = match permit {
         Some(permit) => {
             let aborted = permit.armed.aborted();
             let outcome = tokio::select! {
@@ -505,31 +505,23 @@ where
             match outcome {
                 Some(Ok(())) => {
                     permit.hand_back_written();
-                    if let Some(waiter) = waiter {
-                        let _ = waiter.send(Ok(()));
-                    }
+                    Ok(())
                 }
                 Some(Err(err)) => {
                     permit.settle_possibly_sent();
-                    if let Some(waiter) = waiter {
-                        let _ = waiter.send(Err(err));
-                    }
+                    Err(err)
                 }
                 None => {
                     let _ = processes.kill(handle);
                     permit.settle_possibly_sent();
-                    if let Some(waiter) = waiter {
-                        let _ = waiter.send(Err(ProcessError::StdinClosed));
-                    }
+                    Err(ProcessError::StdinClosed)
                 }
             }
         }
-        None => {
-            let written = writing.await;
-            if let Some(waiter) = waiter {
-                let _ = waiter.send(written);
-            }
-        }
+        None => writing.await,
+    };
+    if let Some(waiter) = waiter {
+        let _ = waiter.send(written);
     }
 }
 
@@ -1076,21 +1068,9 @@ async fn read(
     connection: std::sync::Weak<Connection>,
     processes: Arc<dyn ProcessManager>,
     handle: ProcessHandle,
-    events: Box<dyn EventSource<ProcessEvent>>,
-    out: mpsc::UnboundedSender<Incoming>,
-    temp: Option<Temp>,
-) {
-    read_with_limit(connection, processes, handle, events, out, temp, MAX_STDOUT_LINE_BYTES).await;
-}
-
-async fn read_with_limit(
-    connection: std::sync::Weak<Connection>,
-    processes: Arc<dyn ProcessManager>,
-    handle: ProcessHandle,
     mut events: Box<dyn EventSource<ProcessEvent>>,
     out: mpsc::UnboundedSender<Incoming>,
     temp: Option<Temp>,
-    max_stdout_line_bytes: usize,
 ) {
     let mut line: Vec<u8> = Vec::new();
     let mut oversized = false;
@@ -1103,11 +1083,11 @@ async fn read_with_limit(
                 for byte in bytes {
                     if byte == b'\n' {
                         connection.stdout_line(&std::mem::take(&mut line), &out);
-                    } else if line.len() >= max_stdout_line_bytes {
+                    } else if line.len() >= MAX_STDOUT_LINE_BYTES {
                         oversized = true;
                         line.clear();
                         line.shrink_to_fit();
-                        connection.break_off(&format!("it wrote a stdout frame exceeding {max_stdout_line_bytes} bytes"));
+                        connection.break_off(&format!("it wrote a stdout frame exceeding {MAX_STDOUT_LINE_BYTES} bytes"));
                         break 'reading;
                     } else {
                         line.push(byte);
@@ -1146,21 +1126,7 @@ async fn read_with_limit(
     } else if processes.tree_alive(&handle) {
         let deadline = connection.as_ref().and_then(|c| *lock(&c.close_deadline));
         let gone = match deadline {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(mixdog_rt::time::Instant::now());
-                if remaining.is_zero() {
-                    false
-                } else {
-                    let abort = CancellationToken::new();
-                    match mixdog_rt::time::timeout(remaining, processes.wait_tree_gone(&handle, &abort)).await {
-                        Ok(gone) => gone,
-                        Err(_) => {
-                            abort.cancel();
-                            false
-                        }
-                    }
-                }
-            }
+            Some(deadline) => tree_gone_by(&processes, &handle, deadline).await,
             None => false,
         };
         if !gone {
@@ -1175,6 +1141,22 @@ async fn read_with_limit(
     }
     if let Some(connection) = connection {
         connection.exited.cancel();
+    }
+}
+
+/// Whether the process tree of `handle` is gone by `deadline`.
+async fn tree_gone_by(processes: &Arc<dyn ProcessManager>, handle: &ProcessHandle, deadline: mixdog_rt::time::Instant) -> bool {
+    let remaining = deadline.saturating_duration_since(mixdog_rt::time::Instant::now());
+    if remaining.is_zero() {
+        return false;
+    }
+    let abort = CancellationToken::new();
+    match mixdog_rt::time::timeout(remaining, processes.wait_tree_gone(handle, &abort)).await {
+        Ok(gone) => gone,
+        Err(_) => {
+            abort.cancel();
+            false
+        }
     }
 }
 

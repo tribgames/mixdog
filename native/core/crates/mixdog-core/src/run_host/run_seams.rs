@@ -85,12 +85,7 @@ impl ConfigRunSeams {
     }
 
     fn env_flag(&self, name: &str, fallback: bool) -> bool {
-        let Some(raw) = (self.env)(name) else { return fallback };
-        match mixdog_js::js_trim(&raw).to_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => true,
-            "0" | "false" | "off" | "no" => false,
-            _ => fallback,
-        }
+        mixdog_js::env_flag((self.env)(name).as_deref(), fallback)
     }
 
     /// `resolveWorkerCompactPolicy`'s inputs (`compact-policy.mjs`, `context-compaction-policy.mjs`).
@@ -99,7 +94,7 @@ impl ConfigRunSeams {
     }
 
     pub(crate) fn compact_settings_with(&self, header: &Header, agent_mode: bool, cfg: Doc) -> CompactSettings {
-        let agent_owner = header.get("owner").is_some_and(|owner| mixdog_js::js_trim(&mixdog_js::value_to_string(owner)).to_lowercase() == "agent");
+        let agent_owner = super::compaction_world::is_agent_owner(header);
         let flag_off = cfg.get("auto") == Some(&Value::Bool(false));
         let auto = (!flag_off || agent_mode) && self.env_flag("MIXDOG_AGENT_COMPACT_AUTO", true);
         let mut settings = CompactSettings {

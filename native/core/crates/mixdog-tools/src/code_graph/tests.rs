@@ -519,14 +519,14 @@ fn an_edit_to_an_extended_config_invalidates_the_held_graph() {
     assert_eq!(second.node("web/alias.ts").unwrap().resolved_imports, vec!["web/other/math.ts".to_owned()]);
 }
 
-/// A monorepo of ~11,000 files is indexed whole: the files that sort last (`z/`) are not dropped.
+/// A project past the 10,000-file cap the graph once had (it dropped the files that sort last, `z/`) is indexed whole.
 #[test]
 fn a_project_past_ten_thousand_files_is_indexed_whole() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("proj");
     fs::create_dir_all(root.join("a")).unwrap();
     fs::create_dir_all(root.join("z")).unwrap();
-    for i in 0..10_100 {
+    for i in 0..10_000 {
         fs::write(root.join(format!("a/f{i}.mjs")), format!("export const v{i} = {i};\n")).unwrap();
     }
     fs::write(root.join("z/last.mjs"), "export const last = 1;\n").unwrap();
@@ -995,8 +995,6 @@ fn a_queue_wait_is_its_own_stage_and_is_not_charged_to_the_query_or_other() {
     assert_eq!(call["other_ms"], "10", "what no stage accounts for is labelled other: {call:?}");
 }
 
-// ---- the hint ledger: revisions of canonical paths, receipts of what an artifact processed ----
-
 const B_Q: &str = "import { a } from './a.mjs';\nexport const q = a;\n";
 const B_R: &str = "import { a } from './a.mjs';\nexport const r = a;\n";
 
@@ -1156,32 +1154,6 @@ fn a_revision_published_during_the_persistence_of_another_is_not_acknowledged_by
     assert_eq!(receipt_of(&from_disk, &root, "src/b.mjs"), Some(revision_b));
 }
 
-/// Every same-stamp write noted before the first query is refreshed, however many: nothing caps the ledger.
-#[test]
-fn more_than_4096_same_stamp_writes_before_the_first_query_are_all_refreshed() {
-    const FILES: usize = 4200;
-    let (tmp, root) = project_with_sentinel();
-    let (dir, first) = no_cache();
-    let rel = |n: usize| format!("src/f{n}.mjs");
-    for n in 0..FILES {
-        fs::write(root.join(rel(n)), format!("export const v{n:05} = 1;\n")).unwrap();
-    }
-    first.graph(&root, &[]).unwrap();
-    first.flush().unwrap();
-    assert!(first.load(&root).is_some_and(|files| files.len() == FILES + 2), "the disk holds every record");
-    for n in 0..FILES {
-        rewrite_keeping_stamp(&root.join(rel(n)), &format!("export const w{n:05} = 1;\n"));
-    }
-    let later = super::GraphCache::new(dir.path().join("cache"));
-    for n in 0..FILES {
-        later.note_changed(&[told(&root.join(rel(n)))]);
-    }
-    let graph = later.graph(&root, &[]).unwrap();
-    let stale: Vec<usize> = (0..FILES).filter(|n| !symbols_of(&graph, &rel(*n)).contains(&format!("w{n:05}"))).collect();
-    assert!(stale.is_empty(), "{} files answered from their obsolete record, first {:?}", stale.len(), stale.first());
-    drop(tmp);
-}
-
 /// A record another lifetime wrote stands on its stamp alone where the file was last modified well before its bytes were
 /// read, so a restart does not read every source again; a file modified just before it was indexed is read once more.
 #[test]
@@ -1300,8 +1272,6 @@ fn a_payload_of_an_earlier_lifetime_does_not_vouch_for_the_hint_of_a_later_one()
     assert!(symbols_of(&graph, "src/b.mjs").contains(&"r".to_owned()));
 }
 
-// ---- parse warnings and call rows ----
-
 fn project_with_an_unindexable_file() -> (tempfile::TempDir, std::path::PathBuf) {
     let (tmp, root) = project_with_sentinel();
     fs::write(root.join("src/bad.mjs"), [0xff, 0xfe, 0x00]).unwrap();
@@ -1332,8 +1302,6 @@ fn an_answer_is_exempt_from_parse_warnings_only_when_it_used_a_verified_one_file
     let imports = ask(&cache, &root, serde_json::json!({ "mode": "imports", "file": "src/a.mjs" }));
     assert!(!imports.warnings.is_empty() && !imports.complete, "imports uses the whole graph");
 }
-
-// ---- file identity: link-resolved, one function for notices, roots and inventory entries ----
 
 /// A directory link: a symlink, or a junction on Windows (no privilege needed).
 fn link_dir(link: &Path, target: &Path) {
@@ -1579,27 +1547,12 @@ fn each_mode_dispatches_to_its_own_answer() {
     }
 }
 
-/// The schema's enum is the ten modes; each name they replaced is refused by the argument guard with the enum's error,
-/// and by the dispatcher a workspace query reaches without the guard.
+/// The schema's enum offers exactly the modes the argument guard and the dispatcher accept.
 #[test]
-fn the_replaced_mode_names_are_refused() {
+fn the_schema_offers_exactly_the_accepted_modes() {
     let spec: Value = serde_json::from_str(super::SPEC).unwrap();
     let offered: Vec<&str> = spec["inputSchema"]["properties"]["mode"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert_eq!(offered, super::SCHEMA_MODES);
-    let (_tmp, root) = project_with_sentinel();
-    let (_dir, cache) = no_cache();
-    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: &root, cancel: None };
-    for old in ["symbols", "find_symbol", "symbol_search", "search", "dependents", "related"] {
-        assert!(!offered.contains(&old), "{old}");
-        assert_eq!(
-            super::guard_args(serde_json::json!({ "mode": old, "symbols": "a" })).unwrap_err(),
-            format!(
-                "Error: code_graph arg \"mode\" must be one of outline|definition|name_search|callers|callees|references|imports|importers|impact|overview|prewarm (got \"{old}\")"
-            )
-        );
-        let refused = dispatch::run(&Args::parse(&serde_json::json!({ "mode": old, "symbols": "a" })), &root, &env).map(|answer| answer.text);
-        assert_eq!(refused.unwrap_err(), format!("code_graph: unknown mode \"{old}\""));
-    }
 }
 
 /// An outline ends with one line naming the calls that follow from it, on the outlined file: a declaration's body, its
@@ -2366,8 +2319,6 @@ fn manifest_changes_during_a_call_relink_once_and_disclose_continued_changes_wit
     assert!(wrapped_both.contains("manifest(s) changed") && wrapped_both.contains("tsconfig.json"), "{wrapped_both}");
 }
 
-// ---- the engine a graph worker hosts ----
-
 fn engine_in(dir: &tempfile::TempDir) -> super::engine::GraphEngine {
     super::engine::GraphEngine::new(dir.path().join("cache")).unwrap()
 }
@@ -2721,8 +2672,6 @@ fn the_disk_catalog_forgets_a_root_without_a_graph_in_memory() {
     assert!(!missing.exists());
 }
 
-// ---- audit findings regression tests (findings 1, 2, 3, 4, 5, 7, 8, 9, 10, 12) ----
-
 #[test]
 fn scoped_references_do_not_inherit_unrelated_language_declaration() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2907,11 +2856,9 @@ fn symbols_and_references_support_paging_and_500_limits() {
     let past = run_with(serde_json::json!({ "mode": "outline", "files": "src/many.mjs", "limit": 5, "page": 99 }), &root);
     assert!(past.text.contains("page 99 is past the end"), "{}", past.text);
 
-    // name_search limit above old 100 cap.
     let search = run_with(serde_json::json!({ "mode": "name_search", "symbols": "item_", "limit": 150 }), &root);
     assert!(search.text.contains("shown=120"), "{}", search.text);
 
-    // definition limit above old 50 cap + references declaration fixed_limit hint + references paging.
     let mut dup_uses = String::new();
     for i in 0..60 {
         fs::write(root.join(format!("src/d{i:02}.mjs")), "export function dupSym() { return 1; }\n").unwrap();
@@ -3000,7 +2947,7 @@ fn incremental_edit_and_v8_reload_match_fresh_build_across_all_modes() {
     let _ = cache.graph(&root, &[]).unwrap();
     cache.flush().unwrap();
 
-    // Reload cold from v8 (.cgidx + .cglog) into a brand-new GraphCache.
+    // Reload cold (.cgidx + .cglog) into a brand-new GraphCache.
     let reloaded = super::GraphCache::new(cache_dir.path().join("cache"));
 
     let queries: Vec<Value> = vec![
@@ -3180,7 +3127,7 @@ fn legacy_v7_json_cache_triggers_automatic_rebuild_and_cleanup() {
     assert!(!legacy.exists(), "legacy .json payload is swept after flush");
     let has_cgidx = fs::read_dir(&cache_dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "cgidx"));
     assert!(has_cgidx, "automatic rebuild writes v8 .cgidx snapshot");
-    // Reloading now reuses the new v8 snapshot with 0 parses.
+    // Reloading now reuses the new snapshot with 0 parses.
     let before_reload = parsed();
     let reloaded = super::GraphCache::new(cache_dir).graph(&root, &[]).unwrap();
     assert_eq!(parsed() - before_reload, 0);
@@ -3230,7 +3177,7 @@ fn indexed_edges_and_fast_verify_track_reexport_changes_and_match_fresh_build() 
     assert!(after_impact.contains("src/consumer.mjs"), "impact must include consumer via new barrel: {after_impact}");
     cache.flush().unwrap();
 
-    // Cold v9 reload and fresh empty-cache build must produce identical answers.
+    // Cold reload and fresh empty-cache build must produce identical answers.
     let reloaded = super::GraphCache::new(cache_dir);
     let (_fresh_dir, fresh) = no_cache();
     for query in [

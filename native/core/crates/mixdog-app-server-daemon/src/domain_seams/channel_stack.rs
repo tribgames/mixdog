@@ -45,16 +45,7 @@ fn effective_webhook(channels: &Map<String, Value>) -> Map<String, Value> {
     webhook
 }
 
-/// JavaScript truthiness of a stored value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `net.listen(port)`: a number must be an integer below 65536 (Node's `ERR_SOCKET_BAD_PORT`
 /// text), a numeric string is that port.

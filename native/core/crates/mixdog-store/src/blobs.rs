@@ -44,13 +44,22 @@ pub enum BlobError {
 
 /// `sha256:<hex>` of `bytes`.
 pub fn digest_of(bytes: &[u8]) -> Digest {
-    let hash = Sha256::digest(bytes);
+    Digest::try_from(digest_text(Sha256::digest(bytes))).expect("sha256 hex is a digest")
+}
+
+fn digest_text(hash: impl IntoIterator<Item = u8>) -> String {
     let mut text = String::with_capacity(DIGEST_PREFIX.len() + 64);
     text.push_str(DIGEST_PREFIX);
     for b in hash {
         text.push_str(&format!("{b:02x}"));
     }
-    Digest::try_from(text).expect("sha256 hex is a digest")
+    text
+}
+
+/// The blob store's directory under data dir `data_dir`. One component at a time: the paths a failed read names carry
+/// the platform's separator, as Node's `path.join` writes them.
+pub(crate) fn blob_root(data_dir: &Path) -> PathBuf {
+    BLOB_DIR.split('/').fold(data_dir.to_path_buf(), |path, part| path.join(part))
 }
 
 /// The 64 hex digits of `digest`: the reference the attachment layer names the blob by (`attachmentRef`).
@@ -72,10 +81,7 @@ pub struct BlobStore {
 impl BlobStore {
     /// The store under data dir `data_dir`.
     pub fn new(data_dir: &Path) -> Self {
-        // One component at a time: the paths a failed read names carry the platform's separator, as
-        // Node's `path.join` writes them.
-        let root = BLOB_DIR.split('/').fold(data_dir.to_path_buf(), |path, part| path.join(part));
-        Self { root }
+        Self { root: blob_root(data_dir) }
     }
 
     pub fn root(&self) -> &Path {
@@ -140,13 +146,7 @@ impl BlobStore {
         let file = open_blob(&path, digest)?;
         let mut hasher = Sha256::new();
         let len = std::io::copy(&mut file.take(MAX_BLOB_BYTES + 1), &mut HashWriter(&mut hasher)).map_err(err(IoOp::Read, &path))?;
-        let hash = hasher.finalize();
-        let mut text = String::with_capacity(DIGEST_PREFIX.len() + 64);
-        text.push_str(DIGEST_PREFIX);
-        for b in hash {
-            text.push_str(&format!("{b:02x}"));
-        }
-        if text != digest.as_str() {
+        if digest_text(hasher.finalize()) != digest.as_str() {
             return Err(BlobError::Corrupt { digest: digest.clone() });
         }
         Ok(len)
@@ -192,13 +192,7 @@ fn open_blob(path: &Path, digest: &Digest) -> Result<std::fs::File, BlobError> {
 }
 
 fn read_verified(path: &Path, digest: &Digest) -> Result<Vec<u8>, BlobError> {
-    let mut file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(BlobError::Missing { digest: digest.clone() });
-        }
-        Err(e) => return Err(err(IoOp::Open, path)(e).into()),
-    };
+    let mut file = open_blob(path, digest)?;
     let mut bytes = Vec::new();
     file.by_ref().take(MAX_BLOB_BYTES + 1).read_to_end(&mut bytes).map_err(err(IoOp::Read, path))?;
     if digest_of(&bytes) != *digest {

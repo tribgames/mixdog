@@ -69,6 +69,18 @@ fn require_text(args: &Value, field: &str) -> Result<String, PortError> {
     if text.is_empty() { Err(fail(format!("{field} is required"))) } else { Ok(text) }
 }
 
+/// The executor validates every setup call against the `setup` tool's input schema first (`validateSetupInput`): field
+/// lists, types and a value's own shape are refused with the schema's text.
+pub(super) fn validate_setup(args: &Value, schema: &Value) -> Result<(), PortError> {
+    mixdog_tools::orch::setup_input::validate(args, schema).map_err(|error| PortError::Invalid {
+        field: "setup".into(),
+        reason: match error.code {
+            ToolErrorCode::InvalidArgs { reason, .. } => reason,
+            _ => error.message_for_model,
+        },
+    })
+}
+
 /// `routeInput` of the executor: the fields a route edit may carry.
 fn route_input(source: &Value) -> Obj {
     let mut next = Obj::new();
@@ -251,15 +263,7 @@ impl SetupActions for RouteActions {
 
     async fn run(&self, call: &SetupCall<'_>) -> Result<Value, PortError> {
         let (thread, args) = (call.thread, call.args);
-        // The executor validates every call first; a route that is not the shape it copies
-        // (a chain that is no list, an entry that is no object) is refused with its text.
-        mixdog_tools::orch::setup_input::validate(args, &self.schema).map_err(|error| PortError::Invalid {
-            field: "setup".into(),
-            reason: match error.code {
-                ToolErrorCode::InvalidArgs { reason, .. } => reason,
-                _ => error.message_for_model,
-            },
-        })?;
+        validate_setup(args, &self.schema)?;
         match call.action {
             "set_route" => {
                 let source = args.get("route").unwrap_or(&Value::Null);

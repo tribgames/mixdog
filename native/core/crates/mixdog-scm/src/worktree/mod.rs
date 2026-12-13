@@ -29,3 +29,5 @@ pub mod settings;
 pub mod setup_claim;
 pub mod snapshots;
 pub mod texts;
+
+pub(crate) use mixdog_rt::time::now_ms;

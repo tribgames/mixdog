@@ -34,6 +34,8 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::observe::bounded_integer;
+use super::observe::char_limit;
 use crate::error::HostCallError;
 use crate::limits::EVALUATE_DEFAULT_CHARS;
 use crate::limits::MAX_EVALUATE_SCRIPT_CHARS;
@@ -45,6 +47,7 @@ use crate::reply::reply::ReplyContext;
 use crate::reply::reply::ReplyOutcome;
 use crate::reply::reply::ToolReply;
 use crate::reply::reply::format_evaluation_value;
+use crate::reply::reply::json_string;
 
 /// Post-action options that ask for the fresh snapshot itself (`SNAPSHOT_REQUEST_FIELDS`).
 const SNAPSHOT_REQUEST_FIELDS: [&str; 6] = ["includeScreenshot", "settleMs", "brief", "query", "viewportOnly", "maxElements"];
@@ -92,6 +95,8 @@ impl fmt::Display for PageActionError {
     }
 }
 
+impl std::error::Error for PageActionError {}
+
 /// The page a control acts on and how its calls end early.
 #[derive(Clone, Copy)]
 pub struct PageCall<'a> {
@@ -100,23 +105,12 @@ pub struct PageCall<'a> {
     pub cancel: &'a CancellationToken,
 }
 
-// the command's fields, read as JavaScript reads them
-
 /// `Number.isFinite(value)` of a JSON value.
 pub(crate) fn finite(value: &Value) -> Option<f64> {
     value.as_f64().filter(|number| number.is_finite())
 }
 
-/// JavaScript truthiness of a JSON value.
-pub(crate) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy;
 
 /// `String(command[key] || fallback)`.
 fn text_or(input: &Map<String, Value>, key: &str, fallback: &str) -> String {
@@ -134,31 +128,11 @@ fn text_or_empty(input: &Map<String, Value>, key: &str) -> String {
     }
 }
 
-/// `Math.min(max, Math.max(min, Number.isFinite(value) ? Math.trunc(value) : fallback))` (`boundedInteger`).
-fn bounded_integer(value: Option<&Value>, fallback: i64, min: i64, max: i64) -> i64 {
-    let number = value.and_then(finite).map_or(fallback, |number| number.trunc().clamp(i64::MIN as f64, i64::MAX as f64) as i64);
-    number.max(min).min(max)
-}
-
-/// `Math.min(max, Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback)` (`browserCharLimit`).
-fn char_limit(value: Option<&Value>, fallback: usize, max: usize) -> usize {
-    let wanted = value.and_then(finite).filter(|number| *number > 0.0).map(|number| number.trunc() as usize);
-    wanted.unwrap_or(fallback).min(max)
-}
-
 /// `String(command.operation || fallback)`, lower-cased (and trimmed where the command does).
 fn operation(input: &Map<String, Value>, fallback: &str, trim: bool) -> String {
     let text = text_or(input, "operation", fallback);
     mixdog_js::js_to_lowercase(if trim { mixdog_js::js_trim(&text) } else { &text })
 }
-
-fn json_quote(text: &str) -> String {
-    let mut out = String::new();
-    mixdog_js::json_quote(text, &mut out);
-    out
-}
-
-// evaluate
 
 /// What `evaluate` needs of the command and of what the engine holds for the page.
 pub struct EvaluateRequest<'a> {
@@ -219,6 +193,8 @@ impl fmt::Display for EvaluateError {
         fmt::Display::fmt(&self.error, out)
     }
 }
+
+impl std::error::Error for EvaluateError {}
 
 fn untouched(message: impl Into<String>) -> EvaluateError {
     EvaluateError { error: PageActionError::invalid(message), refs_stale: false }
@@ -304,8 +280,8 @@ pub async fn evaluate(call: &PageCall<'_>, ctx: &ReplyContext<'_>, request: &Eva
     if utf16_len(script) > MAX_EVALUATE_SCRIPT_CHARS {
         return Err(untouched(format!("evaluate script is limited to {MAX_EVALUATE_SCRIPT_CHARS} characters")));
     }
-    let timeout_ms = bounded_integer(input.get("timeoutMs"), 5_000, 500, 30_000) as u32;
-    let max_chars = char_limit(input.get("maxChars"), EVALUATE_DEFAULT_CHARS, READ_MAX_CHARS);
+    let timeout_ms = bounded_integer(input.get("timeoutMs").and_then(finite), 5_000, 500, 30_000) as u32;
+    let max_chars = char_limit(input.get("maxChars").and_then(finite), EVALUATE_DEFAULT_CHARS, READ_MAX_CHARS);
     // A script that provably leaves the page alone keeps the refs the caller already holds, so its reply skips a snapshot that would
     // repeat the last. Asking explicitly for `snapshot: "brief"` or `"full"` requests a fresh snapshot even when unchanged.
     let asks_snapshot = matches!(input.get("snapshot").and_then(Value::as_str), Some("brief" | "full"));
@@ -328,8 +304,6 @@ pub async fn evaluate(call: &PageCall<'_>, ctx: &ReplyContext<'_>, request: &Eva
     let kept_snapshot = request.refs.filter(|_| keeps_refs && unchanged).map(|set| set.snapshot_id.clone());
     Ok(EvaluateDone { result_text, kept_snapshot })
 }
-
-// intercept
 
 /// A rule's pattern as the host holds it: a pattern without a wildcard is a substring (`normalizedPattern`).
 fn intercept_pattern(raw: &str) -> Result<String, PageActionError> {
@@ -404,8 +378,6 @@ pub async fn intercept(call: &PageCall<'_>, input: &Map<String, Value>) -> Resul
     }
 }
 
-// init scripts
-
 /// What a script is called in a list: its whitespace collapsed, cut to 80 characters.
 fn script_preview(source: &str) -> String {
     let collapsed = mixdog_js::js_words(source).collect::<Vec<_>>().join(" ");
@@ -458,8 +430,6 @@ pub async fn init_script(call: &PageCall<'_>, input: &Map<String, Value>) -> Res
         _ => Err(PageActionError::invalid("init_script operation must be add, remove, list, or clear")),
     }
 }
-
-// cookies
 
 /// The URL a cookie command names, in the form the report prints it (the host normalises it and applies the URL policy to the real one).
 fn named_url(raw: &str) -> String {
@@ -549,12 +519,12 @@ pub async fn cookies(call: &PageCall<'_>, page_url: &str, input: &Map<String, Va
             };
             let cookie = cookie_to_set(input, &name, value, named.as_deref())?;
             call.host.cookies(ask(BrowserCookiesOp::Set, Some(cookie), Some(name.clone())), call.cancel).await?;
-            Ok(ToolReply::text(format!("Set cookie {} for {}.", json_quote(&name), redact_url(&current_url))))
+            Ok(ToolReply::text(format!("Set cookie {} for {}.", json_string(&name), redact_url(&current_url))))
         }
         "delete" => {
             let Some(name) = name else { return Err(PageActionError::invalid("cookies delete requires name")) };
             call.host.cookies(ask(BrowserCookiesOp::Delete, None, Some(name.clone())), call.cancel).await?;
-            Ok(ToolReply::text(format!("Deleted cookie {} for {}.", json_quote(&name), redact_url(&current_url))))
+            Ok(ToolReply::text(format!("Deleted cookie {} for {}.", json_string(&name), redact_url(&current_url))))
         }
         "clear" => {
             let answer = call.host.cookies(ask(BrowserCookiesOp::Clear, None, None), call.cancel).await?;
@@ -564,8 +534,6 @@ pub async fn cookies(call: &PageCall<'_>, page_url: &str, input: &Map<String, Va
         _ => Err(PageActionError::invalid("cookies operation must be list, set, delete, or clear")),
     }
 }
-
-// web storage
 
 /// Whether a storage key names a secret (`browserStorageKeyIsSensitive`): its value is never shown.
 pub fn storage_key_is_sensitive(name: &str) -> bool {
@@ -637,8 +605,6 @@ pub async fn storage(call: &PageCall<'_>, ctx: &ReplyContext<'_>, input: &Map<St
     );
     Ok(StorageOutcome { reply: ToolReply::text(text), invalidates_refs: matches!(op.as_str(), "set" | "delete" | "clear") })
 }
-
-// performance
 
 /// One metric of `Performance.getMetrics`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -769,6 +735,3 @@ async fn end_started_trace(call: &PageCall<'_>, error: PageActionError) -> PageA
 
 #[cfg(test)]
 mod tests;
-
-impl std::error::Error for PageActionError {}
-impl std::error::Error for EvaluateError {}

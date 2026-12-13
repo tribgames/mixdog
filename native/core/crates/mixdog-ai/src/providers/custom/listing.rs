@@ -151,9 +151,14 @@ fn effective_row(mut base: ModelRecord, over: Option<&Override>, discovered: boo
 /// The rows a config states without any network: its manual models under their overrides
 /// (`effectiveCustomModelRows(config, [])`).
 pub fn manual_rows(cfg: &Value) -> Vec<ModelRecord> {
-    let overrides = cfg.get("modelOverrides").and_then(Value::as_object).cloned().unwrap_or_default();
-    let hidden = cfg.get("discovery").and_then(|d| d.get("newModelsHidden")).and_then(Value::as_bool) == Some(true);
+    let (overrides, hidden) = overrides_of(cfg);
     effective_rows(&overrides, hidden, &[])
+}
+
+/// A config's per-model overrides, and whether a model discovery newly finds starts hidden.
+fn overrides_of(cfg: &Value) -> (Map<String, Value>, bool) {
+    let overrides = cfg.get("modelOverrides").and_then(Value::as_object).cloned().unwrap_or_default();
+    (overrides, cfg.get("discovery").and_then(|d| d.get("newModelsHidden")).and_then(Value::as_bool) == Some(true))
 }
 
 /// `publicCustomModelRows`: the setup UI's view of effective rows, one field vocabulary for a
@@ -398,6 +403,7 @@ impl CustomListing {
         cfg: &Value,
         lookup: ListingLookup,
     ) -> Self {
+        let (overrides, new_models_hidden) = overrides_of(cfg);
         Self {
             id: id.to_owned(),
             protocol,
@@ -406,8 +412,8 @@ impl CustomListing {
             http,
             credential,
             keyless,
-            overrides: cfg.get("modelOverrides").and_then(Value::as_object).cloned().unwrap_or_default(),
-            new_models_hidden: cfg.get("discovery").and_then(|d| d.get("newModelsHidden")).and_then(Value::as_bool) == Some(true),
+            overrides,
+            new_models_hidden,
             lookup,
             discovered: Mutex::new(Vec::new()),
             discovery_error: Mutex::new(None),

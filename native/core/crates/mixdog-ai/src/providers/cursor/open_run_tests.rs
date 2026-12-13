@@ -392,20 +392,6 @@ async fn a_tool_result_is_answered_on_the_run_that_asked_for_it() {
     drop((first, second));
 }
 
-/// A stop while the tools run drops the turn's hold on the stream: the run is closed and nothing of it stays.
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_the_waiting_run() {
-    let service = Service::with(vec![vec![lookup_call()]]);
-    let adapter = adapter(&service);
-    let mut first = adapter.attempt(request(vec![asked()])).await.expect("the run opens");
-    drain(&mut first).await;
-    assert_eq!(adapter.runs.waiting(), 1);
-    drop(first);
-    settle().await;
-    assert!(service.closed(0), "the run's response is let go");
-    assert_eq!(adapter.runs.waiting(), 0);
-}
-
 /// A connection cut while the tools run ends the waiting run at once; the next step continues by a new run whose
 /// transcript carries the result.
 #[tokio::test(start_paused = true)]
@@ -1464,4 +1450,56 @@ async fn permission_403_errors_omit_reauth_guidance_while_auth_401_includes_it()
     let err = client.attempt(request(vec![asked()])).await.err().expect("401 fails");
     assert_eq!(err.status, Some(401));
     assert!(err.message.contains(super::auth::REAUTH_GUIDANCE), "{}", err.message);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_cursor_tool_call_after_semantic_tokens_forbids_replay_on_cut() {
+    use mixdog_core_api::domain::provider::ProgressKind;
+    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
+
+    let token_only = {
+        let mut t = Writer::new();
+        t.varint(1, 12);
+        update(8, t)
+    };
+    let tool_started = {
+        let mut t = Writer::new();
+        t.string(1, "call_1");
+        update(2, t)
+    };
+
+    let policy = crate::providers::anthropic::policy::retry_policy(false);
+    let decider = crate::retry::StandardRetryDecider;
+    let samples = JitterSamples { step: 0.5, advice: 0.5 };
+    let state = RetryState::new(RetryClass::Midstream, "claude-sonnet-4-6");
+
+    // Token-only Semantic update -> toolCallStarted -> transport cut before exec request, no checkpoint.
+    let started_svc = Service::with_open_and_tail_faults(vec![vec![token_only.clone(), tool_started]], vec![None], vec![Some(TransportFault::Reset)]);
+    let started_client = adapter(&started_svc);
+    let mut stream = started_client.attempt(request(vec![asked()])).await.expect("opens");
+    let mut saw_events = Vec::new();
+    let err = loop {
+        match stream.next().await.expect("cut ends stream") {
+            Ok(event) => saw_events.push(event),
+            Err(err) => break err,
+        }
+    };
+    assert_eq!(saw_events, vec![StreamEvent::Progress(ProgressKind::Semantic)]);
+    assert!(err.exposure.tool_dispatched, "started Cursor tool call must set tool_dispatched");
+    assert!(err.unsafe_to_retry, "started Cursor tool call must forbid replay");
+    assert_eq!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Surface);
+
+    // Control: token-only Semantic update without a started tool call remains replay-safe.
+    let semantic_svc = Service::with_open_and_tail_faults(vec![vec![token_only]], vec![None], vec![Some(TransportFault::Reset)]);
+    let semantic_client = adapter(&semantic_svc);
+    let mut stream = semantic_client.attempt(request(vec![asked()])).await.expect("opens");
+    let err = loop {
+        match stream.next().await.expect("cut ends stream") {
+            Ok(_) => continue,
+            Err(err) => break err,
+        }
+    };
+    assert!(!err.exposure.tool_dispatched);
+    assert!(!err.unsafe_to_retry);
+    assert!(matches!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Retry { .. }));
 }

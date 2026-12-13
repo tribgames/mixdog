@@ -117,7 +117,7 @@ fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
-fn inside_directory(parent: &str, child: &str) -> bool {
+pub(super) fn inside_directory(parent: &str, child: &str) -> bool {
     let rel = nodepath::relative_host(parent, child);
     let norm = super::patch::normalize_sep(&rel);
     rel.is_empty() || (!nodepath::is_absolute_host(&rel) && norm.split('/').next() != Some(".."))
@@ -213,6 +213,13 @@ fn fs_stat(path: &Path) -> std::io::Result<Option<FileStamp>> {
     }
 }
 
+fn fs_remove(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if missing(&e) => Ok(()),
+        other => other,
+    }
+}
+
 fn fs_list(path: &Path) -> std::io::Result<Vec<(String, bool, bool)>> {
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
@@ -261,11 +268,7 @@ impl BlockingFs for LaneFs<'_> {
     }
 
     fn remove(&self, path: &Path) -> std::io::Result<()> {
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if missing(&e) => Ok(()),
-            Err(e) => Err(e),
-        }
+        fs_remove(path)
     }
 
     fn remove_tree(&self, path: &Path) -> std::io::Result<()> {
@@ -320,18 +323,7 @@ fn fs_current_text(root: &str, path: &str) -> CurrentText {
         Ok(None) => return CurrentText::Absent,
         Err(()) => return CurrentText::Unreadable,
     };
-    let read = || -> std::io::Result<Option<Vec<u8>>> {
-        let mut handle = std::fs::File::open(&file)?;
-        let meta = handle.metadata()?;
-        if !meta.is_file() || meta.len() > NET_TEXT_MAX_BYTES {
-            return Ok(None);
-        }
-        // Sized by the file, one byte over: a file that grew since its stat is not read part-way.
-        let mut buffer = Vec::with_capacity(meta.len() as usize + 1);
-        (&mut handle).take(meta.len() + 1).read_to_end(&mut buffer)?;
-        Ok(if buffer.len() as u64 > meta.len() { None } else { Some(buffer) })
-    };
-    match read() {
+    match bounded_read(&file, NET_TEXT_MAX_BYTES) {
         Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
             Ok(text) if !text.contains('\0') => CurrentText::Text(text.to_owned()),
             _ => CurrentText::Unreadable,
@@ -424,22 +416,12 @@ fn fs_current_symlink(root: &str, path: &str) -> CurrentSymlink {
 impl ReviewDisk for LaneDisk {
     async fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
         let path = path.to_owned();
-        self.interactive(move |_| match std::fs::read(&path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if missing(&e) => Ok(None),
-            Err(e) => Err(e),
-        })
-        .await?
+        self.interactive(move |_| fs_read(&path)).await?
     }
 
     async fn stat(&self, path: &Path) -> std::io::Result<Option<FileStamp>> {
         let path = path.to_owned();
-        self.interactive(move |_| match std::fs::metadata(&path) {
-            Ok(meta) => Ok(Some(stamp(&meta))),
-            Err(e) if missing(&e) => Ok(None),
-            Err(e) => Err(e),
-        })
-        .await?
+        self.interactive(move |_| fs_stat(&path)).await?
     }
 
     async fn write_atomic(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
@@ -455,12 +437,7 @@ impl ReviewDisk for LaneDisk {
 
     async fn remove(&self, path: &Path) -> std::io::Result<()> {
         let path = path.to_owned();
-        self.durable(move |_| match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if missing(&e) => Ok(()),
-            Err(e) => Err(e),
-        })
-        .await?
+        self.durable(move |_| fs_remove(&path)).await?
     }
 
     async fn list(&self, dir: &Path) -> std::io::Result<Vec<(String, FileStamp)>> {

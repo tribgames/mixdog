@@ -125,18 +125,58 @@ pub async fn verify(
     Ok(Some(binding.receiver_key.clone()))
 }
 
-fn inside(root: &Path, path: &Path) -> bool {
-    path.starts_with(root)
-}
-
 /// Marks the files of an upload card that lie outside the asking session's working directory and the user's Downloads folder.
 /// Both roots are canonical (the gate reads them through `FilePort::stat`); an unknown working directory marks nothing.
 pub fn mark_outside(files: &mut [BrowserApprovalFile], cwd: Option<&Path>, downloads: Option<&Path>) {
     let Some(cwd) = cwd else { return };
     let roots: Vec<PathBuf> = std::iter::once(cwd).chain(downloads).map(Path::to_path_buf).collect();
     for file in files {
-        file.outside = !roots.iter().any(|root| inside(root, Path::new(&file.path)));
+        file.outside = !roots.iter().any(|root| Path::new(&file.path).starts_with(root));
     }
+}
+
+/// Why a list of upload paths is not 1 to 10 absolute paths of readable regular files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UploadPathFault {
+    Count,
+    NotAbsolute(String),
+    Unreadable(String),
+    NotFile(String),
+}
+
+/// The upload's files, each bound by its canonical path, size and modification time.
+pub(crate) async fn bind_upload_files(files: &dyn FilePort, paths: &[String]) -> Result<Vec<BoundFile>, UploadPathFault> {
+    if paths.is_empty() || paths.len() > MAX_UPLOAD_FILES {
+        return Err(UploadPathFault::Count);
+    }
+    let mut bound = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !mixdog_js::nodepath::is_absolute_host(path) {
+            return Err(UploadPathFault::NotAbsolute(path.clone()));
+        }
+        let facts = files.stat(Path::new(path)).await;
+        let Some(canonical) = facts.canonical.filter(|_| facts.exists) else {
+            return Err(UploadPathFault::Unreadable(path.clone()));
+        };
+        if !facts.is_file {
+            return Err(UploadPathFault::NotFile(path.clone()));
+        }
+        bound.push(BoundFile { path: canonical.to_string_lossy().into_owned(), size: facts.size, mtime: facts.modified, realpath: canonical });
+    }
+    Ok(bound)
+}
+
+/// An upload's real files: 1 to 10 absolute paths of regular files, each bound by its canonical path, size and modification
+/// time. The command is then dispatched with the canonical paths (`BoundFile::path`).
+pub async fn resolve_upload_files(files: &dyn FilePort, paths: &[String]) -> Result<Vec<BoundFile>, ApprovalError> {
+    bind_upload_files(files, paths).await.map_err(|fault| {
+        ApprovalError::Invalid(match fault {
+            UploadPathFault::Count => "upload requires 1\u{2013}10 approved absolute file paths".to_owned(),
+            UploadPathFault::NotAbsolute(_) => "upload approval requires absolute file paths".to_owned(),
+            UploadPathFault::Unreadable(path) => format!("upload approval cannot read the file: {path}"),
+            UploadPathFault::NotFile(_) => "upload approval requires regular files".to_owned(),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -457,48 +497,4 @@ mod tests {
         assert_eq!(message(resolve_upload_files(&disk, &[dir.to_owned()]).await), "upload approval requires regular files");
         assert_eq!(resolve_upload_files(&disk, &vec![ABS.to_owned(); 10]).await.unwrap().len(), 10);
     }
-}
-
-/// Why a list of upload paths is not 1 to 10 absolute paths of readable regular files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UploadPathFault {
-    Count,
-    NotAbsolute(String),
-    Unreadable(String),
-    NotFile(String),
-}
-
-/// The upload's files, each bound by its canonical path, size and modification time.
-pub(crate) async fn bind_upload_files(files: &dyn FilePort, paths: &[String]) -> Result<Vec<BoundFile>, UploadPathFault> {
-    if paths.is_empty() || paths.len() > MAX_UPLOAD_FILES {
-        return Err(UploadPathFault::Count);
-    }
-    let mut bound = Vec::with_capacity(paths.len());
-    for path in paths {
-        if !mixdog_js::nodepath::is_absolute_host(path) {
-            return Err(UploadPathFault::NotAbsolute(path.clone()));
-        }
-        let facts = files.stat(Path::new(path)).await;
-        let Some(canonical) = facts.canonical.filter(|_| facts.exists) else {
-            return Err(UploadPathFault::Unreadable(path.clone()));
-        };
-        if !facts.is_file {
-            return Err(UploadPathFault::NotFile(path.clone()));
-        }
-        bound.push(BoundFile { path: canonical.to_string_lossy().into_owned(), size: facts.size, mtime: facts.modified, realpath: canonical });
-    }
-    Ok(bound)
-}
-
-/// An upload's real files: 1 to 10 absolute paths of regular files, each bound by its canonical path, size and modification
-/// time. The command is then dispatched with the canonical paths (`BoundFile::path`).
-pub async fn resolve_upload_files(files: &dyn FilePort, paths: &[String]) -> Result<Vec<BoundFile>, ApprovalError> {
-    bind_upload_files(files, paths).await.map_err(|fault| {
-        ApprovalError::Invalid(match fault {
-            UploadPathFault::Count => "upload requires 1\u{2013}10 approved absolute file paths".to_owned(),
-            UploadPathFault::NotAbsolute(_) => "upload approval requires absolute file paths".to_owned(),
-            UploadPathFault::Unreadable(path) => format!("upload approval cannot read the file: {path}"),
-            UploadPathFault::NotFile(_) => "upload approval requires regular files".to_owned(),
-        })
-    })
 }

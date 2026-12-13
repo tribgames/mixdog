@@ -224,6 +224,16 @@ async fn abort_and_drop(directory: &SessionDirectory, thread: &ThreadId, reason:
     let Some(handle) = directory.handle(thread) else { return };
     handle.cell.abort_compaction(&mixdog_agent::cancel::Abort::close_session(thread.as_str(), reason));
     let queued: Vec<String> = handle.cell.queued.load().iter().cloned().collect();
+    drop_queued(&handle, thread, queued, caller, "close").await;
+    if let Some(run) = handle.cell.run.load_full() {
+        // The only error is a turn that ended since the load above.
+        let _ = handle.cell.abort(&run.turn, &mixdog_agent::cancel::Abort::close_session(thread.as_str(), reason));
+    }
+}
+
+/// Drops each of `queued` from the thread's queue without restoring it, as `caller`; `when` names the stop in the log of an
+/// entry that was not dropped.
+pub(crate) async fn drop_queued(handle: &super::SessionHandle, thread: &ThreadId, queued: Vec<String>, caller: &'static str, when: &str) {
     for queued_id in queued {
         let op = format!("{caller}:{queued_id}:drop");
         let request = CoreRequest {
@@ -233,12 +243,8 @@ async fn abort_and_drop(directory: &SessionDirectory, thread: &ThreadId, reason:
             ctx: CallContext::internal(caller),
         };
         if let Err(error) = handle.request(request).await {
-            tracing::warn!(thread = %thread, "a queued entry was not dropped at close: {error:?}");
+            tracing::warn!(thread = %thread, "a queued entry was not dropped at {when}: {error:?}");
         }
-    }
-    if let Some(run) = handle.cell.run.load_full() {
-        // The only error is a turn that ended since the load above.
-        let _ = handle.cell.abort(&run.turn, &mixdog_agent::cancel::Abort::close_session(thread.as_str(), reason));
     }
 }
 
@@ -265,7 +271,7 @@ impl SessionClose {
             return false;
         }
         let thread = ThreadId::from(session_id);
-        match self.mark_closed(&thread, reason).await {
+        match write_close(&self.threads, &thread, reason, self.directory.deps().clock.now_ms()).await {
             Ok(true) => {}
             Ok(false) => return true,
             Err(error) => {
@@ -314,10 +320,6 @@ impl SessionClose {
                 let _ = took.await;
             }
         }
-    }
-
-    async fn mark_closed(&self, thread: &ThreadId, reason: &str) -> Result<bool, PortError> {
-        write_close(&self.threads, thread, reason, self.directory.deps().clock.now_ms()).await
     }
 }
 

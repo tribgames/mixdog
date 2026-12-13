@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::lease::{LOCAL_PAGE_TTL, Lease, Leases, PageScope, Pinned};
-use super::policy::{page_asset_type, page_location};
+use super::policy::{DENIED_CODE, page_asset_type, page_location};
 use super::shim::with_sandbox_storage_shim;
 use super::virtual_pages::{INDEX, VirtualFile};
 use crate::error::{WsError, WsResult};
@@ -37,7 +37,6 @@ use crate::lanes::{self, Lanes};
 use crate::openedpath::{open_page_file, opened_location};
 use crate::pathguard::{comparable, resolve};
 
-const DENIED_CODE: &str = "MIXDOG_LOCAL_ACCESS_DENIED";
 const HTML_TYPE: &str = "text/html; charset=utf-8";
 /// One read of a streamed file.
 const CHUNK: u64 = 256 * 1024;
@@ -90,8 +89,16 @@ fn page_response(body: PageBody, content_type: HeaderValue, length: u64, sandbox
     response
 }
 
+fn empty_body() -> PageBody {
+    Empty::new().map_err(|never| match never {}).boxed()
+}
+
+fn full_body(bytes: Bytes) -> PageBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
+}
+
 pub(super) fn refuse(status: StatusCode) -> Response<PageBody> {
-    let mut response = Response::new(Full::new(Bytes::from(status.as_u16().to_string())).map_err(|never| match never {}).boxed());
+    let mut response = Response::new(full_body(Bytes::from(status.as_u16().to_string())));
     *response.status_mut() = status;
     response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
     response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1095,10 +1102,6 @@ impl PageServer {
         self.leases.revoke_owner(owner_id);
     }
 
-    fn revoke(&self, token: &str) {
-        self.leases.revoke(token);
-    }
-
     fn is_active(&self, token: &str) -> bool {
         self.leases.active(token, self.now()).is_some()
     }
@@ -1157,8 +1160,8 @@ impl PageServer {
         };
         let length = page.as_ref().map_or(size, |page| page.len() as u64);
         let body: PageBody = match page {
-            _ if head => Empty::new().map_err(|never| match never {}).boxed(),
-            Some(page) => Full::new(page).map_err(|never| match never {}).boxed(),
+            _ if head => empty_body(),
+            Some(page) => full_body(page),
             None => ChunkBody::stream(self.lanes, file, length),
         };
         Ok(page_response(body, HeaderValue::from_static(mime), length, is_file_scope))
@@ -1201,7 +1204,7 @@ impl PageServer {
         self.leases.touch(token);
         let body = if file.is_html() { Bytes::from(with_sandbox_storage_shim(&file.bytes)) } else { Bytes::copy_from_slice(&file.bytes) };
         let length = body.len() as u64;
-        let body: PageBody = if head { Empty::new().map_err(|never| match never {}).boxed() } else { Full::new(body).map_err(|never| match never {}).boxed() };
+        let body = if head { empty_body() } else { full_body(body) };
         Ok(page_response(body, content_type, length, true))
     }
 
@@ -1215,7 +1218,7 @@ impl PageServer {
         match verdict {
             Ok(()) => {}
             Err(Refusal::Denied) => {
-                self.revoke(token);
+                self.leases.revoke(token);
                 return Err(StatusCode::NOT_FOUND);
             }
             // A timeout or failed lookup denies this response, not future attempts; expiry still wins over it.

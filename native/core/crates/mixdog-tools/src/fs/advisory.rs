@@ -91,16 +91,6 @@ struct LockInfo {
     token: String,
 }
 
-/// `parseInt(raw, 10)` as a whole number, else 0.
-fn leading_int(raw: &str) -> i64 {
-    let (sign, digits) = match raw.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, raw.strip_prefix('+').unwrap_or(raw)),
-    };
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
-    digits[..end].parse::<i64>().map_or(0, |n| sign * n)
-}
-
 /// `isPidAlive`: a non-positive pid is dead; three probes, any success is alive.
 fn pid_alive(pid: i64) -> bool {
     match u32::try_from(pid) {
@@ -113,7 +103,7 @@ fn read_lock_info(lock_file: &Path) -> LockInfo {
     match fs::read(lock_file) {
         Ok(bytes) => {
             let raw = js_trim(&String::from_utf8_lossy(&bytes)).to_owned();
-            LockInfo { pid: leading_int(&raw), token: raw }
+            LockInfo { pid: crate::exec::parse_int_prefix(&raw).unwrap_or(0), token: raw }
         }
         Err(_) => LockInfo { pid: 0, token: String::new() },
     }

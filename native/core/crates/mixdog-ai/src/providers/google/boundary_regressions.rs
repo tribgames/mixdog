@@ -464,12 +464,46 @@ async fn vertex_tier_catalog() -> (Arc<crate::catalog::CatalogService>, tempfile
     (service, dir)
 }
 
-#[tokio::test]
-async fn vertex_served_traffic_type_overrides_dispatched_tier_for_pricing() {
+async fn priced_vertex_turn(
+    service: Arc<crate::catalog::CatalogService>,
+    requested: &str,
+    traffic_type: &str,
+) -> (Vec<(String, String)>, crate::registry::accounting::UsageRow, Value) {
     use crate::catalog::CatalogPricing;
     use crate::registry::accounted::{AccountedAdapter, AccountingDeps};
     use crate::registry::accounting::UsageSink;
 
+    let http = Arc::new(Script::default());
+    let frame = Bytes::from(format!(
+        "data: {}\n\n",
+        json!({
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 100_000,
+                "candidatesTokenCount": 50_000,
+                "trafficType": traffic_type
+            }
+        })
+    ));
+    http.answer(200, [Ok(frame)]);
+    let (tx, mut rows) = tokio::sync::mpsc::unbounded_channel();
+    let sink: Arc<dyn UsageSink> = Arc::new(RowSink(tx));
+    let deps = AccountingDeps::new(Arc::new(CatalogPricing(service)), Arc::new(move || Some(sink.clone())));
+    let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
+    let mut req = request();
+    req.options.model_parameters = Some(json!({"serviceTier": requested}));
+    let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let headers = http.sent.lock().unwrap()[0].headers.clone();
+    let row = rows.recv().await.expect("one usage row");
+    let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
+    (headers, row, rates)
+}
+
+#[tokio::test]
+async fn vertex_served_traffic_type_overrides_dispatched_tier_for_pricing() {
     let (service, _dir) = vertex_tier_catalog().await;
 
     // 100k input + 50k output => Standard $0.6, Priority $1.2, Flex $0.3.
@@ -480,37 +514,11 @@ async fn vertex_served_traffic_type_overrides_dispatched_tier_for_pricing() {
         ("flex", "ON_DEMAND", 0.6, "default", None),
     ];
     for (requested, traffic_type, expected_cost, expected_service_tier, expected_speed) in cases {
-        let http = Arc::new(Script::default());
-        let frame = Bytes::from(format!(
-            "data: {}\n\n",
-            json!({
-                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
-                "usageMetadata": {
-                    "promptTokenCount": 100_000,
-                    "candidatesTokenCount": 50_000,
-                    "trafficType": traffic_type
-                }
-            })
-        ));
-        http.answer(200, [Ok(frame)]);
-        let (tx, mut rows) = tokio::sync::mpsc::unbounded_channel();
-        let sink: Arc<dyn UsageSink> = Arc::new(RowSink(tx));
-        let deps = AccountingDeps::new(Arc::new(CatalogPricing(Arc::clone(&service))), Arc::new(move || Some(sink.clone())));
-        let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
-        let mut req = request();
-        req.options.model_parameters = Some(json!({"serviceTier": requested}));
-        let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
-        while let Some(event) = stream.next().await {
-            event.unwrap();
-        }
-        let sent = http.sent.lock().unwrap();
+        let (headers, row, rates) = priced_vertex_turn(Arc::clone(&service), requested, traffic_type).await;
         assert!(
-            sent[0].headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == requested),
-            "sent header for {requested}/{traffic_type}: {:?}",
-            sent[0].headers
+            headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == requested),
+            "sent header for {requested}/{traffic_type}: {headers:?}"
         );
-        let row = rows.recv().await.expect("one usage row");
-        let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
         assert_eq!(row.cost_usd, Some(expected_cost), "{requested}/{traffic_type}");
         assert_eq!(rates["requestServiceTier"].as_str(), Some(requested), "{requested}/{traffic_type}");
         assert_eq!(rates["serviceTier"].as_str(), Some(expected_service_tier), "{requested}/{traffic_type}");
@@ -520,38 +528,9 @@ async fn vertex_served_traffic_type_overrides_dispatched_tier_for_pricing() {
 
 #[tokio::test]
 async fn vertex_flex_served_from_provisioned_throughput_prices_as_standard() {
-    use crate::catalog::CatalogPricing;
-    use crate::registry::accounted::{AccountedAdapter, AccountingDeps};
-    use crate::registry::accounting::UsageSink;
-
     let (service, _dir) = vertex_tier_catalog().await;
-    let http = Arc::new(Script::default());
-    let frame = Bytes::from(format!(
-        "data: {}\n\n",
-        json!({
-            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
-            "usageMetadata": {
-                "promptTokenCount": 100_000,
-                "candidatesTokenCount": 50_000,
-                "trafficType": "PROVISIONED_THROUGHPUT"
-            }
-        })
-    ));
-    http.answer(200, [Ok(frame)]);
-    let (tx, mut rows) = tokio::sync::mpsc::unbounded_channel();
-    let sink: Arc<dyn UsageSink> = Arc::new(RowSink(tx));
-    let deps = AccountingDeps::new(Arc::new(CatalogPricing(service)), Arc::new(move || Some(sink.clone())));
-    let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
-    let mut req = request();
-    req.options.model_parameters = Some(json!({"serviceTier": "flex"}));
-    let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
-    }
-    let sent = http.sent.lock().unwrap();
-    assert!(sent[0].headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == "flex"));
-    let row = rows.recv().await.expect("one usage row");
-    let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
+    let (headers, row, rates) = priced_vertex_turn(service, "flex", "PROVISIONED_THROUGHPUT").await;
+    assert!(headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == "flex"));
     assert_eq!(row.cost_usd, Some(0.6), "reported PROVISIONED_THROUGHPUT stops request-tier Flex pricing");
     assert_eq!(rates["requestServiceTier"].as_str(), Some("flex"));
     assert_eq!(rates["serviceTier"].as_str(), Some("provisioned_throughput"));

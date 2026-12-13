@@ -29,7 +29,7 @@ macro_rules! host_methods {
             }
         }
 
-        /// Every request's wire name, in the order of the trait: the table the lane and the fake host check names against.
+        /// Every request's wire name, in the order of the trait.
         pub const HOST_METHODS: &[&str] = &[$($wire),*];
     };
 }

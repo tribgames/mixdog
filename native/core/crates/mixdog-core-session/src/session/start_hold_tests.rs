@@ -243,7 +243,7 @@ async fn an_in_core_start_waiting_out_the_hold_keeps_its_thread_loaded() {
     assert_eq!(started["kind"], "started", "{started}");
 }
 
-/// Regression: a worker session holding only a held completion notice (which cannot wake it) is not core-busy,
+/// A worker session holding only a held completion notice (which cannot wake it) is not core-busy,
 /// is quiet and evictable, unloads on idle eviction, is not refused as queued by idle delete, and still delivers
 /// the held notice to its owner on a turn after reload.
 #[tokio::test(start_paused = true)]
@@ -318,7 +318,7 @@ async fn a_worker_holding_only_a_held_completion_is_idle_evictable_and_delivers_
     assert_eq!(deleted, json!({ "deleted": true }), "idle delete must not refuse a held completion notice as queued");
 }
 
-/// Regression: a tombstoned worker left with an orphaned completion notification in its durable
+/// A tombstoned worker left with an orphaned completion notification in its durable
 /// queue must not mark the core busy, must remain evictable, and must be deletable by guarded
 /// retention (`delete_stored`) even when `autoWakeCompletions` is on by default.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -384,7 +384,7 @@ async fn tombstoned_worker_with_orphaned_completion_is_not_busy_and_deletable_by
     directory.shutdown().await;
 }
 
-/// Regression: a cold session with a restored user prompt opened only for a guarded delete check
+/// A cold session with a restored user prompt opened only for a guarded delete check
 /// must still refuse the delete (protecting the prompt), must not pin `core_busy`, and must
 /// release from memory once the delete refuses, while a later resume still drains the prompt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -444,7 +444,7 @@ async fn cold_session_with_restored_prompt_is_not_core_busy_and_releases_on_refu
     directory.shutdown().await;
 }
 
-/// Regression: a revived worker whose header still carries an old tombstone (`reapedAt` earlier
+/// A revived worker whose header still carries an old tombstone (`reapedAt` earlier
 /// than its newer `turnStartedAt`, e.g. resumed after the 7-day tombstone TTL) must still wake
 /// automatically on completion notifications.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

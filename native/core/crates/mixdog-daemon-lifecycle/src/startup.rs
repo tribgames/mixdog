@@ -22,6 +22,7 @@ use std::sync::mpsc;
 
 use mixdog_rt::CancellationToken;
 use mixdog_rt::DurabilityIo;
+use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
 
@@ -115,49 +116,32 @@ pub async fn start(
     migrate: impl FnOnce(Arc<dyn Fn() + Send + Sync>) -> Result<(), String> + Send + 'static,
 ) -> Result<Started, StartupError> {
     let cancel = CancellationToken::new();
-    let ownership = {
-        let data_dir = startup.data_dir.clone();
-        Arc::new(
-            lanes
-                .maintenance
-                .submit(&cancel, move |_| ownership::acquire(&data_dir))
-                .map_err(|_| StartupError::Lane)?
-                .await
-                .map_err(|_| StartupError::Lane)??,
-        )
-    };
+    let data_dir = startup.data_dir.clone();
+    let ownership = Arc::new(on_lane(lanes.maintenance, &cancel, move |_| ownership::acquire(&data_dir)).await??);
     let Startup { discovery_path, record, interrupt, releases, .. } = startup;
     let mut gate = {
         let ownership = ownership.clone();
-        lanes
-            .durability
-            .submit(&cancel, move |lane| {
-                let mut gate = Gate::new(ownership, discovery_path, record)?;
-                gate.preserve_discovery(lane)?;
-                Ok::<_, io::Error>(gate)
-            })
-            .map_err(|_| StartupError::Lane)?
-            .await
-            .map_err(|_| StartupError::Lane)?
-            .map_err(GateError::Io)?
+        on_lane(lanes.durability, &cancel, move |lane| {
+            let mut gate = Gate::new(ownership, discovery_path, record)?;
+            gate.preserve_discovery(lane)?;
+            Ok::<_, io::Error>(gate)
+        })
+        .await?
+        .map_err(GateError::Io)?
     };
     init.await.map_err(StartupError::Init)?;
     let mut decided = Vec::new();
     let mut was_blocked = false;
     loop {
-        let (returned, step) = lanes
-            .durability
-            .submit(&cancel, move |lane| {
-                let step = decided
-                    .into_iter()
-                    .try_for_each(|pid| gate.release(pid).map(drop))
-                    .map_err(StartupError::Release)
-                    .and_then(|()| gate.step(lane).map_err(StartupError::Gate));
-                (gate, step)
-            })
-            .map_err(|_| StartupError::Lane)?
-            .await
-            .map_err(|_| StartupError::Lane)?;
+        let (returned, step) = on_lane(lanes.durability, &cancel, move |lane| {
+            let step = decided
+                .into_iter()
+                .try_for_each(|pid| gate.release(pid).map(drop))
+                .map_err(StartupError::Release)
+                .and_then(|()| gate.step(lane).map_err(StartupError::Gate));
+            (gate, step)
+        })
+        .await?;
         gate = returned;
         decided = Vec::new();
         let blocked = match step? {
@@ -167,13 +151,7 @@ pub async fn start(
         was_blocked = true;
         publish.blocked(&blocked);
         let waiting = interrupt.clone();
-        let wake = lanes
-            .maintenance
-            .submit(&cancel, move |_| blocked.wait(&waiting))
-            .map_err(|_| StartupError::Lane)?
-            .await
-            .map_err(|_| StartupError::Lane)?
-            .map_err(StartupError::Wait)?;
+        let wake = on_lane(lanes.maintenance, &cancel, move |_| blocked.wait(&waiting)).await?.map_err(StartupError::Wait)?;
         if wake == Wake::Interrupted {
             decided.extend(releases.try_iter());
             if decided.is_empty() {
@@ -190,14 +168,17 @@ pub async fn start(
             publish.migrating();
         }
     });
-    lanes
-        .maintenance
-        .submit(&cancel, move |_| migrate(on_migrating))
-        .map_err(|_| StartupError::Lane)?
-        .await
-        .map_err(|_| StartupError::Lane)?
-        .map_err(StartupError::Migration)?;
+    on_lane(lanes.maintenance, &cancel, move |_| migrate(on_migrating)).await?.map_err(StartupError::Migration)?;
     Ok(Started { ownership })
+}
+
+/// Runs `job` on `lane`; a job the lane refuses or drops is [`StartupError::Lane`].
+async fn on_lane<L: LaneToken, R: Send + 'static>(
+    lane: L,
+    cancel: &CancellationToken,
+    job: impl FnOnce(&InLane<L>) -> R + Send + 'static,
+) -> Result<R, StartupError> {
+    lane.submit(cancel, job).map_err(|_| StartupError::Lane)?.await.map_err(|_| StartupError::Lane)
 }
 
 /// The manual converter has no control listener. It may cross the same

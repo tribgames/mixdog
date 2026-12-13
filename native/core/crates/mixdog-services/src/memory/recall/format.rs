@@ -374,31 +374,30 @@ pub struct GroupedOptions {
     pub include_root_source: bool,
 }
 
+impl GroupedOptions {
+    fn render_options(&self) -> RenderOptions {
+        RenderOptions {
+            recency_order: self.recency_order,
+            preserve_source: self.preserve_source,
+            include_root_source: self.include_root_source,
+            ..RenderOptions::default()
+        }
+    }
+}
+
 /// Renders one session's header and rows as a single block.
 pub fn render_session_block(clock: &Clock, sid: &str, group: &[Row], meta: Option<&SessionMeta>, options: &GroupedOptions) -> String {
-    let render_options = RenderOptions {
-        recency_order: options.recency_order,
-        preserve_source: options.preserve_source,
-        include_root_source: options.include_root_source,
-        ..RenderOptions::default()
-    };
     let current = js_trim(&options.current_session_id);
     let mark = if !current.is_empty() && sid == current { " (current)" } else { "" };
     let label = if sid == "(no session)" { sid.to_owned() } else { format!("session {}", short_session_label(sid)) };
     let suffix = if options.span_headers { span_group_suffix(clock, group, meta) } else { String::new() };
     let header = format!("## {label}{mark}{suffix}");
-    let body = render_entry_lines(clock, group, &render_options);
+    let body = render_entry_lines(clock, group, &options.render_options());
     if body != NO_RESULTS { format!("{header}\n{body}") } else { header }
 }
 
 /// Session-grouped rendering for browses spanning several sessions.
 pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &[(String, SessionMeta)], options: &GroupedOptions) -> String {
-    let render_options = RenderOptions {
-        recency_order: options.recency_order,
-        preserve_source: options.preserve_source,
-        include_root_source: options.include_root_source,
-        ..RenderOptions::default()
-    };
     let has_meta = options.span_headers && !session_meta.is_empty();
     if rows.is_empty() && !has_meta {
         return NO_RESULTS.to_owned();
@@ -422,7 +421,7 @@ pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &
         groups.entry(key).or_default().push(row.clone());
     }
     if !options.span_headers && order.len() <= 1 {
-        return render_entry_lines(clock, rows, &render_options);
+        return render_entry_lines(clock, rows, &options.render_options());
     }
     let mut parts = Vec::with_capacity(order.len());
     for sid in &order {

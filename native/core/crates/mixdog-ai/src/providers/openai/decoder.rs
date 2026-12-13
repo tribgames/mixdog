@@ -147,6 +147,8 @@ pub struct ResponsesDecoder {
     failure_param: Option<String>,
     /// A whole protocol record was handled ([`WireDecoder::payload_seen`]).
     payload: bool,
+    /// A `response.*` record was handled ([`WireDecoder::response_began`]).
+    began: bool,
     exposure: Exposure,
     tools: HashMap<String, ToolItem>,
     texts: HashMap<String, String>,
@@ -481,6 +483,7 @@ impl ResponsesDecoder {
             pending_error: None,
             failure_param: None,
             payload: false,
+            began: false,
             exposure: Exposure::default(),
             tools: HashMap::new(),
             texts: HashMap::new(),
@@ -563,9 +566,7 @@ impl ResponsesDecoder {
         err.exposure.text_emitted |= exposure.text_emitted;
         err.exposure.tool_dispatched |= exposure.tool_dispatched;
         err.exposure.tool_input_cut |= exposure.tool_input_cut;
-        if self.collector() != Collector::Compat {
-            err.unsafe_to_retry |= err.exposure.tool_dispatched;
-        }
+        err.unsafe_to_retry |= err.exposure.tool_dispatched;
         if self.collector() == Collector::HttpSse {
             err.unsafe_to_retry |= err.exposure.text_emitted || err.exposure.tool_dispatched;
             if err.partial_model.is_none() {
@@ -613,10 +614,11 @@ impl ResponsesDecoder {
 
     fn hosted_call(kind: &str) -> bool {
         matches!(kind, "web_search_call" | "file_search_call" | "code_interpreter_call" | "image_generation_call" | "mcp_call")
+            || kind.contains("web_search_call")
     }
 
     fn observe_server_effects(&mut self, event: &Value) {
-        if self.collector() == Collector::Compat || self.exposure.tool_dispatched {
+        if self.exposure.tool_dispatched {
             return;
         }
         let server_item = |item: &Value| {
@@ -732,6 +734,7 @@ impl ResponsesDecoder {
         if str_of(event, "type") != "codex.rate_limits" {
             self.payload = true;
         }
+        self.began |= str_of(event, "type").starts_with("response.");
         match str_of(event, "type") {
             "response.created" => {
                 if let Some(id) = event.get("response").map(|r| str_of(r, "id")).filter(|i| !i.is_empty()) {
@@ -790,10 +793,10 @@ impl ResponsesDecoder {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                     let key = Refusals::key(str_of(event, "item_id"), event.get("content_index").and_then(Value::as_u64).unwrap_or(0));
                     self.refusals.set(key, delta.to_owned(), true);
-                }
-                if event.get("delta").and_then(Value::as_str).is_some_and(|d| !d.is_empty()) {
-                    self.semantic_seen = true;
-                    out.push(StreamEvent::Progress(ProgressKind::Semantic));
+                    if !delta.is_empty() {
+                        self.semantic_seen = true;
+                        out.push(StreamEvent::Progress(ProgressKind::Semantic));
+                    }
                 }
             }
             "response.refusal.done" => {
@@ -902,7 +905,7 @@ impl ResponsesDecoder {
             ProgressKind::Tool
         } else if kind == "reasoning" {
             ProgressKind::Reasoning
-        } else if is_tool_item(item) || (collector == Collector::Compat && kind.contains("web_search_call")) {
+        } else if is_tool_item(item) || Self::hosted_call(kind) || (collector == Collector::Compat && kind.contains("web_search_call")) {
             ProgressKind::Tool
         } else {
             ProgressKind::Semantic
@@ -1001,11 +1004,7 @@ impl ResponsesDecoder {
                 }
             }
             kind @ ("function_call" | "custom_tool_call" | "tool_search_call") => {
-                let flavor = match kind {
-                    "function_call" => ToolFlavor::Function,
-                    "custom_tool_call" => ToolFlavor::Custom,
-                    _ => ToolFlavor::Search,
-                };
+                let flavor = Self::flavor_of(kind);
                 let call_id = Self::call_id_of(item);
                 let name = Self::tool_name_of(flavor, item);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Tool, phase: None });
@@ -1016,6 +1015,14 @@ impl ResponsesDecoder {
                     .insert(item_id, ToolItem { flavor, call_id, name, namespace: str_of(item, "namespace").to_owned(), deferred_args: None, done: false });
             }
             _ => {}
+        }
+    }
+
+    fn flavor_of(kind: &str) -> ToolFlavor {
+        match kind {
+            "function_call" => ToolFlavor::Function,
+            "custom_tool_call" => ToolFlavor::Custom,
+            _ => ToolFlavor::Search,
         }
     }
 
@@ -1133,14 +1140,7 @@ impl ResponsesDecoder {
         self.outcome.output_items.push(item.clone());
         match str_of(item, "type") {
             "message" => self.absorb_refusals(item, &item_id),
-            kind @ ("function_call" | "custom_tool_call" | "tool_search_call") => {
-                let flavor = match kind {
-                    "function_call" => ToolFlavor::Function,
-                    "custom_tool_call" => ToolFlavor::Custom,
-                    _ => ToolFlavor::Search,
-                };
-                self.tool_done(flavor, item, &item_id, out);
-            }
+            kind @ ("function_call" | "custom_tool_call" | "tool_search_call") => self.tool_done(Self::flavor_of(kind), item, &item_id, out),
             _ => {}
         }
     }
@@ -1505,6 +1505,10 @@ impl WireDecoder for ResponsesDecoder {
         self.payload
     }
 
+    fn response_began(&self) -> bool {
+        self.began
+    }
+
     /// A failing terminal frame is not the end while its failure is still to be returned.
     fn terminal_seen(&self) -> bool {
         self.terminal && self.pending_error.is_none()
@@ -1562,9 +1566,6 @@ mod reasoning_tests {
         assert_eq!(counted.reasoning_tokens, Some(7));
     }
 }
-
-#[cfg(test)]
-mod arguments_tests {}
 
 #[cfg(test)]
 mod progress_tests {

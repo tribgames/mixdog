@@ -14,13 +14,13 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::{Cycle1Llm, Cycle1Request};
+use crate::memory::core::store::VALID_CATEGORIES;
 use crate::memory::error::{MemoryError, Result};
 
 const CHUNK_QUALITY_VERSION: i64 = 1;
 pub const CYCLE1_INPUT_TOKEN_BUDGET: f64 = 16000.0;
 /// A window below this many estimated tokens is left raw without a call.
 const CYCLE1_MIN_SOURCE_TOKENS: u64 = 30;
-const VALID_CATEGORY: [&str; 8] = ["rule", "constraint", "decision", "fact", "goal", "preference", "task", "issue"];
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
 /// One `entries` row as cycle1 reads it.
@@ -158,7 +158,7 @@ pub fn parse_cycle1_line_format(raw: &str) -> Option<Vec<Parsed>> {
         let parts: Vec<&str> = line.split('|').collect();
         if parts.len() < 4
             || !list.is_match(js_trim(parts[0]))
-            || (parts.len() > 4 && parts[3..].iter().any(|p| VALID_CATEGORY.contains(&js_trim(p).to_lowercase().as_str())))
+            || (parts.len() > 4 && parts[3..].iter().any(|p| VALID_CATEGORIES.contains(&js_trim(p).to_lowercase().as_str())))
         {
             chunks.push(Parsed { parse_error: Some("invalid_line_format"), ..Parsed::default() });
             continue;
@@ -247,7 +247,7 @@ pub fn validate_cycle1_grouping(chunks: Option<&[Parsed]>, rows: &[Row]) -> Vali
         if reason.is_none() && (indexes.iter().any(|n| counts[n] > 1) || unique(indexes.iter().copied()).len() != indexes.len()) {
             reason = Some("duplicate_member_ids".into());
         }
-        if reason.is_none() && (chunk.element.is_empty() || chunk.summary.is_empty() || !VALID_CATEGORY.contains(&chunk.category.as_str())) {
+        if reason.is_none() && (chunk.element.is_empty() || chunk.summary.is_empty() || !VALID_CATEGORIES.contains(&chunk.category.as_str())) {
             reason = Some("incomplete_fields".into());
         }
         if reason.is_none() && unique(indexes.iter().map(|&n| rows[n as usize - 1].session_id.clone())).len() != 1 {
@@ -335,7 +335,7 @@ fn assessment_reasons(summary: &str, quality: Option<&Value>, members: &[Row]) -
     if !chunk_compression(summary, members).2 {
         reasons.push("not_shorter");
     }
-    if let Some(quality) = quality.filter(|q| !q.is_null()) {
+    if let Some(quality) = quality {
         let verification = quality.get("verification").and_then(Value::as_str);
         if quality.get("version") != Some(&json!(CHUNK_QUALITY_VERSION)) || !matches!(verification, Some("structural" | "source-comparison")) {
             reasons.push("invalid_provenance");

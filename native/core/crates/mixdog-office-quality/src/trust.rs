@@ -263,18 +263,23 @@ pub(crate) struct PackageScan {
 pub(crate) fn scan_office_package(package: &Package, selector: &JsRegex) -> PackageScan {
     let mut names: Vec<String> = package.names().into_iter().filter(|name| selector.is_match(name)).collect();
     names.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    scan_parts(names.into_iter().map(|name| (format!("/package/{name}"), package.text(&name))), |xml| xml_visible_text(&xml))
+}
+
+/// Each `(path, text)` part in order, its `visible` text scanned, stopping once the scan has read 25 MiB of parts or
+/// collected its findings cap.
+fn scan_parts(parts: impl Iterator<Item = (String, String)>, visible: impl Fn(String) -> String) -> PackageScan {
     let mut findings = Vec::new();
     let mut seen = HashSet::new();
     let mut scanned_strings = 0;
     let mut scanned_bytes = 0;
-    for name in names {
-        let xml = package.text(&name);
-        scanned_bytes += xml.len();
+    for (path, text) in parts {
+        scanned_bytes += text.len();
         if scanned_bytes > MAX_SCANNED_BYTES {
             return PackageScan { findings, scanned_strings, complete: false };
         }
-        let visible = slice_utf16(&xml_visible_text(&xml), MAX_PART_CHARS);
-        scanned_strings += scan_string(&visible, &format!("/package/{name}"), &mut findings, &mut seen);
+        let visible = slice_utf16(&visible(text), MAX_PART_CHARS);
+        scanned_strings += scan_string(&visible, &path, &mut findings, &mut seen);
         if findings.len() >= MAX_FINDINGS {
             return PackageScan { findings, scanned_strings, complete: false };
         }
@@ -305,6 +310,13 @@ pub fn analyze_office_file_prompt_injection<P: ReadProof>(proof: &P, path: &Path
         report.warning = warning;
         report.into_value()
     };
+    let scanned = |scan: PackageScan| {
+        let mut report = Report::new(&normalized, "office-file");
+        report.findings = scan.findings;
+        report.scanned_strings = Value::from(scan.scanned_strings);
+        report.complete = scan.complete;
+        report.into_value()
+    };
     if normalized == "csv" || normalized == "tsv" {
         return match mixdog_fsio::read(proof, path) {
             Ok(bytes) => {
@@ -316,31 +328,7 @@ pub fn analyze_office_file_prompt_injection<P: ReadProof>(proof: &P, path: &Path
     }
     if normalized == "pdf" {
         return match mixdog_office_pdf::adapter::extract_pdf_page_texts(proof, path, None, "") {
-            Ok((_page_count, pages)) => {
-                let mut findings = Vec::new();
-                let mut seen = HashSet::new();
-                let mut scanned_strings = 0;
-                let mut scanned_bytes = 0;
-                let mut complete = true;
-                for page in pages {
-                    scanned_bytes += page.text.len();
-                    if scanned_bytes > MAX_SCANNED_BYTES {
-                        complete = false;
-                        break;
-                    }
-                    let visible = slice_utf16(&page.text, MAX_PART_CHARS);
-                    scanned_strings += scan_string(&visible, &format!("/page[{}]", page.page), &mut findings, &mut seen);
-                    if findings.len() >= MAX_FINDINGS {
-                        complete = false;
-                        break;
-                    }
-                }
-                let mut report = Report::new(&normalized, "office-file");
-                report.findings = findings;
-                report.scanned_strings = Value::from(scanned_strings);
-                report.complete = complete;
-                report.into_value()
-            }
+            Ok((_page_count, pages)) => scanned(scan_parts(pages.into_iter().map(|page| (format!("/page[{}]", page.page), page.text)), |text| text)),
             Err(error) => incomplete(error.message),
         };
     }
@@ -353,14 +341,7 @@ pub fn analyze_office_file_prompt_injection<P: ReadProof>(proof: &P, path: &Path
         Err(error) => return incomplete(read_failure(proof, path, &error)),
     };
     match Package::load_unchecked(&bytes) {
-        Ok(package) => {
-            let scan = scan_office_package(&package, &selector);
-            let mut report = Report::new(&normalized, "office-file");
-            report.findings = scan.findings;
-            report.scanned_strings = Value::from(scan.scanned_strings);
-            report.complete = scan.complete;
-            report.into_value()
-        }
+        Ok(package) => scanned(scan_office_package(&package, &selector)),
         Err(message) => incomplete(message),
     }
 }

@@ -459,6 +459,15 @@ fn scan_node_page(
     (node_entries, total)
 }
 
+/// `scan` over a batch of candidates, in parallel when it holds more than one; a candidate whose bound is zero yields
+/// `T::default()` unread.
+fn map_batch<T: Default + Send>(batch: &[&Node], tok_id: Option<u32>, scan: impl Fn(&Node) -> T + Sync) -> Vec<T> {
+    if let [node] = batch {
+        return vec![scan(node)];
+    }
+    batch.par_iter().map(|&node| if max_possible_hits(node, tok_id) == Some(0) { T::default() } else { scan(node) }).collect()
+}
+
 /// Call sites and plain identifier usages of a symbol, one row each.
 pub(super) fn format_references(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize, page: usize) -> String {
     format_references_impl(
@@ -512,6 +521,47 @@ fn format_references_impl(
     let max_batch = rayon::current_num_threads().clamp(1, 16);
     let candidates_sorted = candidates.windows(2).all(|w| name_cmp(&w[0].rel, &w[1].rel) != std::cmp::Ordering::Greater);
 
+    let count = |node: &Node, max_count: usize| {
+        count_references_in_node(
+            node,
+            symbol,
+            tok_id,
+            max_count,
+            #[cfg(test)]
+            counters,
+        )
+    };
+    let scan = |node: &Node, skip: usize, take: usize, max_count: usize| {
+        scan_node_page(
+            graph,
+            node,
+            symbol,
+            tok_id,
+            skip,
+            take,
+            max_count,
+            #[cfg(test)]
+            counters,
+        )
+    };
+    let batch_end_from = |cursor: usize, first_ub: Option<usize>, remaining_to_cap: usize, room: Option<usize>| {
+        let mut batch_end = cursor + 1;
+        let Some(mut cum_ub) = first_ub.filter(|_| parallel_ok) else {
+            return batch_end;
+        };
+        while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
+            match max_possible_hits(candidates[batch_end], tok_id) {
+                Some(0) => batch_end += 1,
+                Some(ub) if room.is_none_or(|room| cum_ub.saturating_add(ub) <= room) => {
+                    cum_ub = cum_ub.saturating_add(ub);
+                    batch_end += 1;
+                }
+                _ => break,
+            }
+        }
+        batch_end
+    };
+
     let mut page_entries: Vec<Entry> = Vec::new();
     let mut total: usize = 0;
     let mut scan_capped = false;
@@ -529,49 +579,8 @@ fn format_references_impl(
             if total >= end {
                 // Already collected the requested page (or page starts past scan_cap): count only
                 // in adaptive batches that cannot overshoot `scan_cap`.
-                let mut batch_end = cursor + 1;
-                if parallel_ok && let Some(mut cum_ub) = max_possible_hits(candidates[cursor], tok_id) {
-                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
-                        match max_possible_hits(candidates[batch_end], tok_id) {
-                            Some(0) => batch_end += 1,
-                            Some(ub) => {
-                                cum_ub = cum_ub.saturating_add(ub);
-                                batch_end += 1;
-                            }
-                            None => break,
-                        }
-                    }
-                }
-                let batch = &candidates[cursor..batch_end];
-                let counts: Vec<usize> = if batch.len() > 1 {
-                    batch
-                        .par_iter()
-                        .map(|node| {
-                            if max_possible_hits(node, tok_id) == Some(0) {
-                                0
-                            } else {
-                                count_references_in_node(
-                                    node,
-                                    symbol,
-                                    tok_id,
-                                    need_for_cap,
-                                    #[cfg(test)]
-                                    counters,
-                                )
-                            }
-                        })
-                        .collect()
-                } else {
-                    vec![count_references_in_node(
-                        batch[0],
-                        symbol,
-                        tok_id,
-                        need_for_cap,
-                        #[cfg(test)]
-                        counters,
-                    )]
-                };
-                for c in counts {
+                let batch_end = batch_end_from(cursor, max_possible_hits(candidates[cursor], tok_id), remaining_to_cap, None);
+                for c in map_batch(&candidates[cursor..batch_end], tok_id, |node| count(node, need_for_cap)) {
                     if total + c > scan_cap {
                         total = scan_cap;
                         scan_capped = true;
@@ -588,49 +597,9 @@ fn format_references_impl(
                 && total.saturating_add(first_ub) <= start
             {
                 // Entire batch is guaranteed strictly before `start`: count only.
-                let mut batch_end = cursor + 1;
-                let mut cum_ub = first_ub;
-                if parallel_ok {
-                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
-                        match max_possible_hits(candidates[batch_end], tok_id) {
-                            Some(0) => batch_end += 1,
-                            Some(ub) if total.saturating_add(cum_ub).saturating_add(ub) <= start => {
-                                cum_ub = cum_ub.saturating_add(ub);
-                                batch_end += 1;
-                            }
-                            _ => break,
-                        }
-                    }
-                }
+                let batch_end = batch_end_from(cursor, Some(first_ub), remaining_to_cap, Some(start - total));
                 let batch = &candidates[cursor..batch_end];
-                let counts: Vec<usize> = if batch.len() > 1 {
-                    batch
-                        .par_iter()
-                        .map(|node| {
-                            if max_possible_hits(node, tok_id) == Some(0) {
-                                0
-                            } else {
-                                count_references_in_node(
-                                    node,
-                                    symbol,
-                                    tok_id,
-                                    need_for_cap,
-                                    #[cfg(test)]
-                                    counters,
-                                )
-                            }
-                        })
-                        .collect()
-                } else {
-                    vec![count_references_in_node(
-                        batch[0],
-                        symbol,
-                        tok_id,
-                        need_for_cap,
-                        #[cfg(test)]
-                        counters,
-                    )]
-                };
+                let counts = map_batch(batch, tok_id, |node| count(node, need_for_cap));
                 for (&node, c) in batch.iter().zip(counts) {
                     if total + c > start {
                         // Rare case where lexical `occurrences_in` exceeds AST `ident_count_by_id`:
@@ -638,17 +607,7 @@ fn format_references_impl(
                         let skip = start.saturating_sub(total);
                         let take = end.saturating_sub(total.max(start));
                         let remaining = scan_cap - total;
-                        let (got, exact_c) = scan_node_page(
-                            graph,
-                            node,
-                            symbol,
-                            tok_id,
-                            skip,
-                            take,
-                            remaining + 1,
-                            #[cfg(test)]
-                            counters,
-                        );
+                        let (got, exact_c) = scan(node, skip, take, remaining + 1);
                         page_entries.extend(got);
                         if total + exact_c > scan_cap {
                             total = scan_cap;
@@ -674,56 +633,9 @@ fn format_references_impl(
                 && first_ub < remaining_to_cap
             {
                 // Entire batch falls inside `[start..end]` and strictly under `scan_cap`.
-                let mut batch_end = cursor + 1;
-                let mut cum_ub = first_ub;
-                if parallel_ok {
-                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
-                        match max_possible_hits(candidates[batch_end], tok_id) {
-                            Some(0) => batch_end += 1,
-                            Some(ub) if total.saturating_add(cum_ub).saturating_add(ub) <= end => {
-                                cum_ub = cum_ub.saturating_add(ub);
-                                batch_end += 1;
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-                let batch = &candidates[cursor..batch_end];
-                let results: Vec<(Vec<Entry>, usize)> = if batch.len() > 1 {
-                    batch
-                        .par_iter()
-                        .map(|node| {
-                            if max_possible_hits(node, tok_id) == Some(0) {
-                                (Vec::new(), 0)
-                            } else {
-                                scan_node_page(
-                                    graph,
-                                    node,
-                                    symbol,
-                                    tok_id,
-                                    0,
-                                    end - total,
-                                    need_for_cap,
-                                    #[cfg(test)]
-                                    counters,
-                                )
-                            }
-                        })
-                        .collect()
-                } else {
-                    vec![scan_node_page(
-                        graph,
-                        batch[0],
-                        symbol,
-                        tok_id,
-                        0,
-                        end - total,
-                        need_for_cap,
-                        #[cfg(test)]
-                        counters,
-                    )]
-                };
-                for (got, c) in results {
+                let batch_end = batch_end_from(cursor, Some(first_ub), remaining_to_cap, Some(end - total));
+                let take = end - total;
+                for (got, c) in map_batch(&candidates[cursor..batch_end], tok_id, |node| scan(node, 0, take, need_for_cap)) {
                     let room_page = end.saturating_sub(total);
                     let room_cap = scan_cap - total;
                     if room_page > 0 {
@@ -744,17 +656,7 @@ fn format_references_impl(
             // slice falling in `[start..end]` and stop scanning past `scan_cap + 1`.
             let skip = start.saturating_sub(total);
             let take = end.saturating_sub(total.max(start));
-            let (got, c) = scan_node_page(
-                graph,
-                candidates[cursor],
-                symbol,
-                tok_id,
-                skip,
-                take,
-                need_for_cap,
-                #[cfg(test)]
-                counters,
-            );
+            let (got, c) = scan(candidates[cursor], skip, take, need_for_cap);
             page_entries.extend(got);
             if total + c > scan_cap {
                 total = scan_cap;
@@ -775,83 +677,15 @@ fn format_references_impl(
             }
             let remaining_to_cap = scan_cap - total;
             let need_for_cap = remaining_to_cap + 1;
-            let mut batch_end = cursor + 1;
-            if parallel_ok && let Some(mut cum_ub) = max_possible_hits(candidates[cursor], tok_id) {
-                while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
-                    match max_possible_hits(candidates[batch_end], tok_id) {
-                        Some(0) => batch_end += 1,
-                        Some(ub) => {
-                            cum_ub = cum_ub.saturating_add(ub);
-                            batch_end += 1;
-                        }
-                        None => break,
-                    }
-                }
-            }
+            let batch_end = batch_end_from(cursor, max_possible_hits(candidates[cursor], tok_id), remaining_to_cap, None);
             let cutoff_file: Option<&str> = if page_entries.len() == end && end > 0 { page_entries.last().map(|e| e.file.as_str()) } else { None };
-            let batch = &candidates[cursor..batch_end];
-            let per_node: Vec<(Vec<Entry>, usize)> = if batch.len() > 1 {
-                batch
-                    .par_iter()
-                    .map(|node| {
-                        if max_possible_hits(node, tok_id) == Some(0) {
-                            return (Vec::new(), 0);
-                        }
-                        if end == 0 || cutoff_file.is_some_and(|cut| name_cmp(&node.rel, cut) == std::cmp::Ordering::Greater) {
-                            (
-                                Vec::new(),
-                                count_references_in_node(
-                                    node,
-                                    symbol,
-                                    tok_id,
-                                    need_for_cap,
-                                    #[cfg(test)]
-                                    counters,
-                                ),
-                            )
-                        } else {
-                            scan_node_page(
-                                graph,
-                                node,
-                                symbol,
-                                tok_id,
-                                0,
-                                end.min(remaining_to_cap),
-                                need_for_cap,
-                                #[cfg(test)]
-                                counters,
-                            )
-                        }
-                    })
-                    .collect()
-            } else {
-                let node = batch[0];
+            let per_node = map_batch(&candidates[cursor..batch_end], tok_id, |node| {
                 if end == 0 || cutoff_file.is_some_and(|cut| name_cmp(&node.rel, cut) == std::cmp::Ordering::Greater) {
-                    vec![(
-                        Vec::new(),
-                        count_references_in_node(
-                            node,
-                            symbol,
-                            tok_id,
-                            need_for_cap,
-                            #[cfg(test)]
-                            counters,
-                        ),
-                    )]
+                    (Vec::new(), count(node, need_for_cap))
                 } else {
-                    vec![scan_node_page(
-                        graph,
-                        node,
-                        symbol,
-                        tok_id,
-                        0,
-                        end.min(remaining_to_cap),
-                        need_for_cap,
-                        #[cfg(test)]
-                        counters,
-                    )]
+                    scan(node, 0, end.min(remaining_to_cap), need_for_cap)
                 }
-            };
+            });
             for (mut got, c) in per_node {
                 let room = scan_cap - total;
                 if c > room {
@@ -1087,6 +921,15 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
     entries
 }
 
+/// The trimmed text of `line` in `file`, each file read once into `sources`; empty for a file the graph does not hold.
+fn source_line<'m, 'k>(graph: &Graph, sources: &'m mut HashMap<&'k str, std::sync::Arc<Source>>, file: &'k str, line: u32) -> &'m str {
+    let Some(node) = graph.node(file) else {
+        return "";
+    };
+    let src = sources.entry(file).or_insert_with(|| node.read());
+    src.lines().get(line.saturating_sub(1) as usize).map_or("", |s| s.trim())
+}
+
 pub(super) fn format_callers(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize) -> String {
     let targets = caller_target_rels(graph, symbol, language, scope);
     let entries = caller_entries(graph, symbol, &targets, language, scope.for_callers());
@@ -1100,12 +943,7 @@ pub(super) fn format_callers(graph: &Graph, symbol: &str, language: Option<&str>
     ];
     rows.extend(entries.iter().take(limit).map(|e| {
         let caller = if e.caller.is_empty() { String::new() } else { format!("\tcaller={}", e.caller) };
-        let line_text = if let Some(node) = graph.node(&e.file) {
-            let src = sources.entry(e.file.as_str()).or_insert_with(|| node.read());
-            src.lines().get(e.line.saturating_sub(1) as usize).map_or("", |s| s.trim())
-        } else {
-            ""
-        };
+        let line_text = source_line(graph, &mut sources, &e.file, e.line);
         format!("{}:{}:{}\t{}{caller}\t{}", e.file, e.line, e.col, e.kind, head_chars(line_text, 80))
     }));
     if entries.len() > limit {
@@ -1140,12 +978,7 @@ fn caller_names(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scop
     if omitted == 0 && !anon_leaves.is_empty() {
         let mut sources: HashMap<&str, std::sync::Arc<Source>> = HashMap::new();
         for (file, line, loc) in anon_leaves {
-            let line_text = if let Some(node) = graph.node(file) {
-                let src = sources.entry(file).or_insert_with(|| node.read());
-                src.lines().get(line.saturating_sub(1) as usize).map_or("", |s| s.trim())
-            } else {
-                ""
-            };
+            let line_text = source_line(graph, &mut sources, file, line);
             let snippet: String = line_text.split_whitespace().collect::<Vec<_>>().join(" ");
             let snippet = if snippet.is_empty() { "call".to_string() } else { snippet };
             named.push((format!("«{}»", head_chars(&snippet, 48)), loc, true));

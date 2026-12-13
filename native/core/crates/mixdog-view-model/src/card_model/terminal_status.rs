@@ -13,7 +13,6 @@ use serde_json::Value;
 
 use crate::tool_status::leading_result_block;
 use crate::tool_status::normalize_tool_terminal_status;
-use crate::tool_status::tool_result_control_status;
 use crate::tool_status::tool_result_envelope_status;
 use crate::tool_status::tool_result_terminal_status;
 
@@ -109,16 +108,6 @@ fn is_bare_status_word(text: &str) -> bool {
 /// `resultTerminalStatus`.
 pub fn result_terminal_status(value: &str) -> &'static str {
     tool_result_terminal_status(value)
-}
-
-/// `resultEnvelopeStatus`.
-pub fn result_envelope_status(value: &str) -> &'static str {
-    tool_result_envelope_status(value)
-}
-
-/// `resultControlStatus`.
-pub fn result_control_status(value: &str) -> &'static str {
-    tool_result_control_status(value)
 }
 
 /// `stripLeadingStatusMarkerLines`: the first line goes when it is a `[status: ...]` marker.

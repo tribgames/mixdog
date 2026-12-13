@@ -360,20 +360,6 @@ async fn a_no_from_the_person_denies_waits_and_marks_the_turn_as_waiting_on_them
 }
 
 #[tokio::test]
-async fn an_approved_ask_runs_and_an_unsaved_always_allow_is_noticed() {
-    let r = rig(Connectors { needs: vec!["mcp__notes__append".into()], save_works: false, ..Connectors::default() }, SessionSurface::default(), false);
-    r.approvals.script.lock().expect("script").push_back(decided(true, Some(ApprovalRemember::Agent)));
-    assert_eq!(r.gate.check_call("c", &call("mcp__notes__append", json!({}))).await, GateDecision::Allow);
-    assert_eq!(waits(&r.events), [true, false]);
-    assert_eq!(*r.guards.0.lock().expect("waits"), 0);
-    assert!(r.events.0.lock().expect("events").contains(&RunEvent::Stage(Stage::CodedNotice {
-        message: ALLOW_NOT_SAVED_NOTICE.into(),
-        tone: Tone::Warn,
-        notice: mixdog_agent::env::NoticePayload::new("allow-not-saved"),
-    })));
-}
-
-#[tokio::test]
 async fn a_connector_call_is_bound_after_rewrites_before_approval() {
     let hook = Arc::new(RewriteHook::default());
     let r = rig_bound(Connectors::default(), SessionSurface::default(), Some(hook.clone()), Ok(Some(work_account())));
@@ -445,6 +431,14 @@ async fn an_always_allow_that_cannot_be_saved_runs_the_call_and_tells_the_person
         );
         r.approvals.script.lock().expect("script").push_back(decided(true, Some(ApprovalRemember::Agent)));
         assert_eq!(r.gate.check_call("c", &call("mcp__notes__append", json!({}))).await, GateDecision::Allow, "{label}: the call runs");
+        assert_eq!(waits(&r.events), [true, false], "{label}: the approval wait opens and closes");
+        assert_eq!(*r.guards.0.lock().expect("waits"), 0, "{label}: a yes marks no user wait");
+        let coded = RunEvent::Stage(Stage::CodedNotice {
+            message: ALLOW_NOT_SAVED_NOTICE.into(),
+            tone: Tone::Warn,
+            notice: mixdog_agent::env::NoticePayload::new("allow-not-saved"),
+        });
+        assert_eq!(r.events.0.lock().expect("events").contains(&coded), !save_works, "{label}: the coded not-saved notice");
         let notices: Vec<(String, Tone)> = r
             .events
             .0

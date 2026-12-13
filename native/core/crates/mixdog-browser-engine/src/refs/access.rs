@@ -19,7 +19,7 @@ use crate::port::BrowserHost;
 
 /// The page-world editability check (`assets/page/editability.js`): a function of the element that answers why it cannot
 /// be written to (`"stale"` for a detached node), else nothing.
-const EDITABILITY_CHECK: &str = include_str!("../../assets/page/editability.js");
+pub(super) const EDITABILITY_CHECK: &str = include_str!("../../assets/page/editability.js");
 
 /// Why an element is not ready for a gesture yet (`BrowserActionabilityError.reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +189,15 @@ fn detached_message(ref_id: &str) -> String {
     format!("ref {ref_id} is stale or detached; take a fresh snapshot")
 }
 
+async fn check_editable(host: &dyn BrowserHost, target: &RefTarget<'_>, cancel: &CancellationToken) -> Result<(), RefError> {
+    let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
+    match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
+        Value::String(error) if error == "stale" => Err(RefError::Failed(detached_message(target.ref_id))),
+        Value::String(error) if !error.is_empty() => Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
+        _ => Ok(()),
+    }
+}
+
 /// `prepareRef`: the read-only preflight that may be repeated to recover a stale ref. The element must still be in its
 /// document, and when `editable` it must accept writing: a reason the page gives is a [`ActionabilityReason::NotEditable`]
 /// refusal (the caller's wait may repeat it), a detached node a plain failure.
@@ -207,12 +216,7 @@ pub async fn prepare_ref_bound(
 ) -> Result<(), RefError> {
     if let Some(expected_key) = expected_element_key {
         if editable {
-            let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
-            match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
-                Value::String(error) if error == "stale" => return Err(RefError::Failed(detached_message(target.ref_id))),
-                Value::String(error) if !error.is_empty() => return Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
-                _ => {}
-            }
+            check_editable(host, target, cancel).await?;
         }
         let check = call_ref(
             host,
@@ -233,12 +237,7 @@ pub async fn prepare_ref_bound(
             return Err(RefError::Failed(detached_message(target.ref_id)));
         }
         if editable {
-            let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
-            match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
-                Value::String(error) if error == "stale" => return Err(RefError::Failed(detached_message(target.ref_id))),
-                Value::String(error) if !error.is_empty() => return Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
-                _ => {}
-            }
+            check_editable(host, target, cancel).await?;
         }
     }
     Ok(())

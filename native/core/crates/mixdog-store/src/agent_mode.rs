@@ -97,3 +97,42 @@ pub fn session_mode_of<H: HeaderFields + ?Sized>(session: &H) -> &'static str {
         _ => resolve_mode(session),
     }
 }
+
+/// `isAgentOwner(session)`: `String(session.owner).trim().toLowerCase() === 'agent'`, a delegated worker's session.
+pub fn is_agent_owner<H: HeaderFields + ?Sized>(session: &H) -> bool {
+    session.field("owner").is_some_and(|owner| js_trim(&mixdog_js::value_to_string(owner)).to_lowercase() == "agent")
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use serde_json::{Map, Value, json};
+
+    use super::is_agent_owner;
+
+    #[test]
+    fn an_owner_is_the_agent_when_its_trimmed_lower_cased_text_is_agent() {
+        let cases = [
+            (json!("agent"), true),
+            (json!("Agent"), true),
+            (json!(" AGENT "), true),
+            (json!("\u{feff}agent\u{3000}"), true),
+            (json!(["agent"]), true),
+            (json!([" agent\n"]), true),
+            (json!("agent\u{85}"), false),
+            (json!("agents"), false),
+            (json!("lead"), false),
+            (json!(""), false),
+            (json!(null), false),
+            (json!(1), false),
+            (json!(true), false),
+            (json!({"owner": "agent"}), false),
+            (json!(["agent", "x"]), false),
+        ];
+        for (owner, expected) in cases {
+            let mut header = Map::new();
+            header.insert("owner".into(), owner.clone());
+            assert_eq!(is_agent_owner(&header), expected, "{owner}");
+        }
+        assert!(!is_agent_owner(&Map::<String, Value>::new()));
+    }
+}

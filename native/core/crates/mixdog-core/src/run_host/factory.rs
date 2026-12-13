@@ -8,7 +8,6 @@ mod outside;
 mod segments;
 mod sink;
 
-// Transparent callback/state names; existing ownership and call signatures are unchanged.
 type ToolResultCallback = dyn Fn(&mixdog_agent::agent_tool::flow::seams::ToolResultMessage) + Send + Sync;
 use super::failed_turn_rewind;
 use super::live_turn::LiveTurnPublisher;

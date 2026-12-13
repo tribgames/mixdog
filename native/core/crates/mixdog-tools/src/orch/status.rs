@@ -15,6 +15,7 @@ use mixdog_core_api::Reply;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
+use mixdog_js::locale_compare;
 use mixdog_protocol::ThreadId;
 use serde_json::Map;
 use serde_json::Value;
@@ -190,8 +191,6 @@ fn compact_description(value: &str) -> String {
     let text = mixdog_js::js_words(value).collect::<Vec<_>>().join(" ");
     if mixdog_js::utf16_len(&text) > DESCRIPTION_MAX { format!("{}…", mixdog_js::slice_utf16(&text, DESCRIPTION_MAX - 1)) } else { text }
 }
-
-use mixdog_js::locale_compare;
 
 /// `sortedNamesByMeasuredUsage`.
 fn sorted_names<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {

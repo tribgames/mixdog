@@ -114,8 +114,6 @@ pub trait SessionEnv: Send + Sync + 'static {
     }
 }
 
-// ---- the channel ------------------------------------------------------------------------------------------
-
 struct ChannelAdapter(Channel);
 
 impl ChannelAdapter {
@@ -163,8 +161,6 @@ impl StreamChannel for ChannelAdapter {
     }
 }
 
-// ---- the host ---------------------------------------------------------------------------------------------
-
 /// What a host callback asked for; performed once the coordinator is unlocked.
 enum Action {
     Deliver(String),
@@ -192,6 +188,14 @@ impl Peer {
     /// The app channel's share of [`load`](Self::load).
     fn app_load(&self) -> usize {
         self.queued[slot(CarrierChannel::App)] + self.buffered[slot(CarrierChannel::App)]
+    }
+
+    /// A channel's report of `written` bytes and its `buffered_amount`; true when the load fell.
+    fn report(&mut self, channel: CarrierChannel, written: usize, buffered_amount: usize) -> bool {
+        let before = self.load();
+        self.queued[slot(channel)] = self.queued[slot(channel)].saturating_sub(written);
+        self.buffered[slot(channel)] = buffered_amount;
+        self.load() < before
     }
 }
 
@@ -239,8 +243,7 @@ impl Host for SessionHost {
     }
 
     fn mint_connection_id(&mut self) -> String {
-        use base64::Engine;
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
+        URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
     }
 
     fn relay_send(&mut self, channel: PeerChannel, message: &[u8]) -> Settle<bool> {
@@ -389,8 +392,6 @@ async fn pump_events(session: Weak<TransportSession>, connection_id: String, mut
         session.on_carrier_event(&connection_id, event);
     }
 }
-
-// ---- the session ------------------------------------------------------------------------------------------
 
 type Coord = Coordinator<ChannelAdapter, SessionHost>;
 
@@ -731,23 +732,12 @@ impl TransportSession {
             }
             CarrierEvent::Message { data, .. } => c.peer_message(connection_id, &data),
             CarrierEvent::Sent { channel, bytes, buffered_amount } => {
-                let drained = c.host_mut().peers.get_mut(connection_id).is_some_and(|peer| {
-                    let before = peer.load();
-                    peer.queued[slot(channel)] = peer.queued[slot(channel)].saturating_sub(bytes);
-                    peer.buffered[slot(channel)] = buffered_amount;
-                    peer.load() < before
-                });
-                if drained {
+                if c.host_mut().peers.get_mut(connection_id).is_some_and(|peer| peer.report(channel, bytes, buffered_amount)) {
                     c.peer_drain(connection_id);
                 }
             }
             CarrierEvent::Buffered { channel, buffered_amount } => {
-                let drained = c.host_mut().peers.get_mut(connection_id).is_some_and(|peer| {
-                    let before = peer.load();
-                    peer.buffered[slot(channel)] = buffered_amount;
-                    peer.load() < before
-                });
-                if drained {
+                if c.host_mut().peers.get_mut(connection_id).is_some_and(|peer| peer.report(channel, 0, buffered_amount)) {
                     c.peer_drain(connection_id);
                 }
             }

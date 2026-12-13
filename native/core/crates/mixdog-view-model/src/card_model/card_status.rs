@@ -15,14 +15,14 @@ use super::media_result::media_terminal_status;
 use super::shell_surface::ShellStatusInput;
 use super::shell_surface::shell_display_status;
 use super::terminal_status::normalize_terminal_status;
-use super::terminal_status::result_control_status;
-use super::terminal_status::result_envelope_status;
 use super::terminal_status::shell_result_elapsed;
 use crate::errors::err_text::background_task_failure_status_label;
 use crate::tool_primitives::field;
 use crate::tool_primitives::text_or_empty;
 use crate::tool_primitives::truthy;
 use crate::tool_status::is_user_control_cancellation;
+use crate::tool_status::tool_result_control_status;
+use crate::tool_status::tool_result_envelope_status;
 
 /// The tools whose result opens with a task or bridge envelope that reports the call's status.
 const ENVELOPE_STATUS_TOOLS: [&str; 7] = ["agent", "bridge", "task", "web_search", "search_query", "image_query", "web_search_call"];
@@ -67,7 +67,7 @@ pub fn derive_card_status(base: &CardBase, surface: &CardSurface, display: &Disp
         _ => String::new(),
     };
     let background_metadata_header_failure = if display.has_display_result { String::new() } else { metadata_failure };
-    let raw_envelope_status = result_envelope_status(&display.displayed_result_text);
+    let raw_envelope_status = tool_result_envelope_status(&display.displayed_result_text);
     let is_outcome_unknown = raw_envelope_status == "outcome-unknown";
     let agent_header_failure = if !base.pending
         && !is_outcome_unknown
@@ -107,7 +107,7 @@ pub fn derive_card_status(base: &CardBase, surface: &CardSurface, display: &Disp
             reported(display.background_meta.as_ref().map_or("", |meta| meta.status.as_str())),
             reported(&text_or_empty(field(parsed_args, "status"))),
             reported(envelope_status),
-            result_control_status(&display.displayed_result_text),
+            tool_result_control_status(&display.displayed_result_text),
             // A one-line error body is hidden from display, so read the raw result.
             if is_user_control_cancellation(base.rt.as_deref().unwrap_or_default()) { "cancelled" } else { "" },
         ];

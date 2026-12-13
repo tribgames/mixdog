@@ -1873,9 +1873,7 @@ async fn tool_projection_redacts_secrets_across_cuts_pairs_parallel_calls_distin
 
 #[tokio::test]
 async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_routes_smaller_window() {
-    use mixdog_agent::compact::summary_run::ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS;
     use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_agent::compact::summary_run::SUMMARY_OUTPUT_TOKENS;
     use mixdog_agent::compact::summary_run::SummaryMode;
     use mixdog_js::utf16_len;
 
@@ -1919,16 +1917,15 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
 
     // B. Calibrated route token bound alone: the only route (12,000 window, cal 1.25) is MUCH smaller than the
     // source (200,000), so its one request carries the newest records that fit and leaves the oldest out.
+    // Worked by hand: the output reserve is 15% of 12,000 = 1,800, the input budget (12,000 - 1,800) / 1.25 = 8,160, and the
+    // one call is sized at 85% of that: 6,936 tokens.
     {
         fresh!(meter, _ctx, &NoAttachments);
         let sender = Arc::new(Scripted::answering(vec![valid_summary("newest")]));
         let route_window = 12_000u64;
         let compact_budget = 100_000u64;
         let calibration = 1.25f64;
-        let output_reserve =
-            ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS.min(256.max((route_window as f64 * 0.15).floor() as u64)).min(compact_budget.max(SUMMARY_OUTPUT_TOKENS));
-        let input_budget = ((route_window - output_reserve) as f64 / calibration).floor() as u64;
-        let expected_call_budget = ((input_budget as f64) * 0.85).floor() as u64;
+        let expected_call_budget = 6_936u64;
 
         let resolver = Arc::new(MapResolver(vec![RouteSpec {
             step: RouteStep::Maintainer,
@@ -2545,6 +2542,7 @@ async fn isolated_summary_keeps_typical_file_reads_whole_for_handoff() {
     assert!(!prompt.contains("chars omitted"), "typical ~18 KB file read must not be cropped: {prompt}");
 }
 
+/// Compares the sent output cap against the remaining-room formula on the metered prompt because the exact room depends on the meter's token count.
 #[tokio::test]
 async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
     use mixdog_agent::compact::summary_run::ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS;
@@ -2643,7 +2641,7 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
         let sent_limit = body["max_tokens"].as_u64().expect("max_tokens sent");
         assert_eq!(sent_limit, expected_room);
         assert!(prompt_tokens + sent_limit < 20_000, "prompt + max_tokens fits 20k window with room for the estimate to run low");
-        assert!(sent_limit > isolated_summary_output_tokens(20_000, 100_000), "must not cut to HEAD's reserve ({sent_limit})");
+        assert!(sent_limit > 3_000, "must not cut to HEAD's reserve, 15% of the 20,000 window ({sent_limit})");
         assert!(sent_limit < 16_384, "must narrow below custom default ({sent_limit})");
     }
 

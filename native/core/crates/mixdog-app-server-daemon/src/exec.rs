@@ -156,28 +156,31 @@ impl ThreadStrips {
     }
 
     pub(crate) fn forget(&mut self, thread: &str, generation: u64) -> bool {
-        let current = self.generations.get(thread).copied().unwrap_or(0);
-        if generation < current {
+        if !self.advance_to(thread, generation) {
             return false;
-        }
-        if generation > 0 {
-            self.generations.insert(thread.to_owned(), generation);
         }
         self.strips.remove(thread).is_some()
     }
 
     pub(crate) fn prune_empty(&mut self, thread: &str, generation: u64) -> bool {
-        let current = self.generations.get(thread).copied().unwrap_or(0);
-        if generation < current {
+        if !self.advance_to(thread, generation) {
             return false;
-        }
-        if generation > 0 {
-            self.generations.insert(thread.to_owned(), generation);
         }
         if self.strips.get(thread).is_some_and(is_empty_strip) {
             self.strips.remove(thread);
         }
         false
+    }
+
+    /// Takes `generation` as `thread`'s unless a newer one was seen; `false`: it is older.
+    fn advance_to(&mut self, thread: &str, generation: u64) -> bool {
+        if generation < self.generations.get(thread).copied().unwrap_or(0) {
+            return false;
+        }
+        if generation > 0 {
+            self.generations.insert(thread.to_owned(), generation);
+        }
+        true
     }
 }
 
@@ -358,21 +361,20 @@ type ForgetEntry = (Weak<ExecRuntime>, Weak<dyn Fn(&str) + Send + Sync>);
 
 static FORGET_BY_RUNTIME: OnceLock<Mutex<Vec<ForgetEntry>>> = OnceLock::new();
 
-fn register_forget_thread(runtime: &Arc<ExecRuntime>, forget_thread: &ForgetThread) {
-    let entries = FORGET_BY_RUNTIME.get_or_init(|| Mutex::new(Vec::new()));
-    let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
+/// The registry's entries whose runtime and callback are both still alive.
+fn live_forget_entries() -> std::sync::MutexGuard<'static, Vec<ForgetEntry>> {
+    let mut guard = FORGET_BY_RUNTIME.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|(weak, forget)| weak.strong_count() > 0 && forget.strong_count() > 0);
-    guard.push((Arc::downgrade(runtime), Arc::downgrade(forget_thread)));
+    guard
+}
+
+fn register_forget_thread(runtime: &Arc<ExecRuntime>, forget_thread: &ForgetThread) {
+    live_forget_entries().push((Arc::downgrade(runtime), Arc::downgrade(forget_thread)));
 }
 
 /// Resolves the [`ForgetThread`] callback associated with `runtime` (registered by [`build_exec`]).
 pub(crate) fn forget_thread_for(runtime: &Arc<ExecRuntime>) -> ForgetThread {
-    let entries = FORGET_BY_RUNTIME.get_or_init(|| Mutex::new(Vec::new()));
-    let found = {
-        let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|(weak, forget)| weak.strong_count() > 0 && forget.strong_count() > 0);
-        guard.iter().find_map(|(weak, forget)| weak.upgrade().filter(|held| Arc::ptr_eq(held, runtime)).and_then(|_| forget.upgrade()))
-    };
+    let found = live_forget_entries().iter().find_map(|(weak, forget)| weak.upgrade().filter(|held| Arc::ptr_eq(held, runtime)).and_then(|_| forget.upgrade()));
     found.unwrap_or_else(|| Arc::new(|_| {}))
 }
 

@@ -63,16 +63,7 @@ pub(crate) fn text<'a>(value: Opt<'a>) -> &'a str {
     value.and_then(Value::as_str).unwrap_or("")
 }
 
-/// JavaScript truthiness.
-pub(crate) fn truthy(value: Opt) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// `a ?? b`.
 pub(crate) fn coalesce<'a>(a: Opt<'a>, b: Opt<'a>) -> Opt<'a> {
@@ -126,6 +117,15 @@ fn put_text(out: &mut Map<String, Value>, key: &str, value: Opt) {
 fn put_at(out: &mut Map<String, Value>, meta: Opt) {
     if let at @ Some(Value::Number(_)) = fld(meta, "at") {
         put(out, "at", at);
+    }
+}
+
+/// A finished card stamped with its message's time as its own, start and end time.
+fn put_card_times(out: &mut Map<String, Value>, meta: Opt) {
+    if is_number(fld(meta, "at")) {
+        for key in ["at", "startedAt", "completedAt"] {
+            put(out, key, fld(meta, "at"));
+        }
     }
 }
 
@@ -374,11 +374,7 @@ fn imported_assistant_rows(item: &Value, meta: Opt) -> Option<Vec<Row>> {
             row.insert("completedCount".to_owned(), json!(count));
             row.insert("imported".to_owned(), json!(true));
             row.insert("expanded".to_owned(), json!(false));
-            if is_number(fld(meta, "at")) {
-                for key in ["at", "startedAt", "completedAt"] {
-                    put(&mut row, key, fld(meta, "at"));
-                }
-            }
+            put_card_times(&mut row, meta);
             if assistant.get("archived") == Some(&Value::Bool(true)) {
                 row.insert("archived".to_owned(), json!(true));
             }
@@ -421,6 +417,7 @@ pub fn item_rows(item: &Value) -> Vec<Row> {
     }
     row_of(item).into_iter().collect()
 }
+
 fn row_body(item: &Value, meta: Opt) -> Option<Row> {
     let item_ref = Some(item);
     let id = fld(item_ref, "id");
@@ -880,8 +877,8 @@ fn pending_aggregate_card(
     let first = Some(members[0].row.value);
     card.insert("count".to_owned(), json!(calls.len()));
     card.insert("completedCount".to_owned(), json!(resolved_count));
-    card.insert("categories".to_owned(), entries_object(&header));
-    let mut tool_members = aggregate_tool_members_steps(&calls, &mut *yield_point);
+    card.insert("categories".to_owned(), entries_object(header));
+    let mut tool_members = aggregate_tool_members_steps(calls, &mut *yield_point);
     restore_member_metadata(&mut tool_members, members, &mut *yield_point);
     card.insert("toolMembers".to_owned(), Value::Array(tool_members));
     card.insert("aggregate".to_owned(), json!(true));
@@ -894,7 +891,7 @@ fn pending_aggregate_card(
         put(&mut card, "startedAt", fld(first, "startedAt"));
     }
     card.insert("deferredDisplayReady".to_owned(), json!(true));
-    return Value::Object(card);
+    Value::Object(card)
 }
 
 /// The card of a run whose calls all resolved: the result patch and its members and detail line, last diff, call ids, done categories and raw result.
@@ -908,7 +905,7 @@ fn finished_aggregate_card(
 ) -> Value {
     let first = Some(members[0].row.value);
     // Every pass over the members below steps with the same quantum: the helpers' stepped forms, and the two small ones here.
-    let mut outcome_patch = aggregate_result_patch_steps(&calls, &calls, calls.len(), &mut *yield_point);
+    let mut outcome_patch = aggregate_result_patch_steps(calls, calls, calls.len(), &mut *yield_point);
     if let Some(tool_members) = outcome_patch.get_mut("toolMembers").and_then(Value::as_array_mut) {
         restore_member_metadata(tool_members, members, &mut *yield_point);
     }
@@ -933,8 +930,8 @@ fn finished_aggregate_card(
             call_ids.extend(call_id.cloned());
         }
     }
-    let done_categories = aggregate_done_categories_steps(&calls, &mut *yield_point);
-    let raw_result = aggregate_raw_result_steps(&calls, &mut *yield_point);
+    let done_categories = aggregate_done_categories_steps(calls, &mut *yield_point);
+    let raw_result = aggregate_raw_result_steps(calls, &mut *yield_point);
     // `finalizeAggregateCard(…, { cancelled })` (aggregate-result.mjs:80-91): a card the Stop ended keeps the cancelled marker.
     if live && members.iter().any(|member| member.row.stopped) {
         let detail = with_cancelled_result_marker(text(fld(Some(&outcome_patch), "result")), &outcome_patch);
@@ -947,7 +944,7 @@ fn finished_aggregate_card(
     if !live && !call_ids.is_empty() {
         card.insert("callIds".to_owned(), Value::Array(call_ids));
     }
-    card.insert("categories".to_owned(), entries_object(&header));
+    card.insert("categories".to_owned(), entries_object(header));
     card.insert("doneCategories".to_owned(), entries_object(&done_categories));
     card.insert("completedCount".to_owned(), json!(calls.len()));
     if let Value::Object(patch) = outcome_patch {
@@ -1239,6 +1236,15 @@ fn held_notice(held: Opt) -> Map<String, Value> {
     out
 }
 
+fn notice_row(id: Opt, notice: Map<String, Value>, stamp: Map<String, Value>) -> Map<String, Value> {
+    let mut row = Map::new();
+    row.insert("kind".to_owned(), json!("notice"));
+    put(&mut row, "id", id);
+    row.extend(notice);
+    row.extend(stamp);
+    row
+}
+
 /// A user-role item by its typed message source (`meta.source`; the core drops `skill` and `hook` rows and sends internal wrappers
 /// and interrupted ends as typed records, so nothing here reads text). Some older items keep their payloads and stamps in `meta.ext`.
 fn user_message_row(item: &Value, meta: Opt) -> Option<Map<String, Value>> {
@@ -1259,26 +1265,9 @@ fn user_message_row(item: &Value, meta: Opt) -> Option<Map<String, Value>> {
     }
     put_posted(&mut stamp, coalesce(fld(meta, "posted"), fld(ext, "posted")), message_id);
     match text(coalesce(fld(meta, "source"), fld(details, "source"))) {
-        "schedule-result" => {
-            let mut row = Map::new();
-            row.insert("kind".to_owned(), json!("notice"));
-            put(&mut row, "id", id);
-            row.extend(routine_notice(ext, body.get("attachments")));
-            row.extend(stamp);
-            Some(row)
-        }
+        "schedule-result" => Some(notice_row(id, routine_notice(ext, body.get("attachments")), stamp)),
         // A held request without its id cannot be answered, so it has no row.
-        "held-request" => {
-            if !(is_obj(held) && truthy(fld(held, "id"))) {
-                return None;
-            }
-            let mut row = Map::new();
-            row.insert("kind".to_owned(), json!("notice"));
-            put(&mut row, "id", id);
-            row.extend(held_notice(held));
-            row.extend(stamp);
-            Some(row)
-        }
+        "held-request" => (is_obj(held) && truthy(fld(held, "id"))).then(|| notice_row(id, held_notice(held), stamp)),
         "steering" => {
             let mut row = body;
             row.insert("steered".to_owned(), json!(true));
@@ -1314,11 +1303,7 @@ fn completion_card_row(id: Opt, message_id: Opt, meta: Opt, exec: Opt, result: &
     row.insert("expanded".to_owned(), json!(false));
     row.insert("count".to_owned(), json!(1));
     row.insert("completedCount".to_owned(), json!(1));
-    if is_number(fld(meta, "at")) {
-        for key in ["at", "startedAt", "completedAt"] {
-            put(&mut row, key, fld(meta, "at"));
-        }
-    }
+    put_card_times(&mut row, meta);
     row
 }
 

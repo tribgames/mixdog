@@ -88,6 +88,27 @@ pub struct CustomRequestConfig {
     pub model_max_output_tokens: HashMap<String, u32>,
 }
 
+impl CustomRequestConfig {
+    /// Whether the configured Responses fields make the provider append to state a later request reads
+    /// (`conversation`) or start an independent asynchronous run (`background: true`).
+    /// `store: true` alone is excluded: an orphaned stored response duplicates nothing read later.
+    pub fn mutates_responses_state(&self, model: &str) -> bool {
+        if self.request_body.is_empty() && self.model_body.is_empty() {
+            return false;
+        }
+        let model_extras = self.model_body.get(model).and_then(Value::as_object);
+        let effective = |key: &str| model_extras.and_then(|m| m.get(key)).or_else(|| self.request_body.get(key));
+        let has_conversation = effective("conversation").is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(obj) => !obj.is_empty(),
+            _ => true,
+        });
+        let background = effective("background").and_then(Value::as_bool) == Some(true);
+        has_conversation || background
+    }
+}
+
 fn invalid(message: String) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
     error.message = format!("[custom-provider] {message}");
@@ -264,6 +285,10 @@ impl Rewriter for CustomRewriter {
         self.layer_headers(&mut wire, model, &session);
         Ok(wire)
     }
+
+    fn mutates_server_state(&self, request: &ModelRequest) -> bool {
+        self.wire == Protocol::OpenaiResponses && self.config.mutates_responses_state(&request.model)
+    }
 }
 
 impl CustomRewriter {
@@ -271,37 +296,35 @@ impl CustomRewriter {
         let model = request.model.as_str();
         let reasoned = self.wire == Protocol::OpenaiResponses;
         let model_extras = self.config.model_body.get(model).and_then(Value::as_object);
-        if !own.is_empty() || !self.config.request_body.is_empty() || model_extras.is_some() || reasoned {
-            let mut body: Value = serde_json::from_slice(&wire.body).map_err(|_| invalid("request body is not JSON".to_owned()))?;
-            if let Some(object) = body.as_object_mut() {
-                // Node sets the stream flags after these fields on the Chat and Messages wires (`params.stream`
-                // follows `applyCustomRequestBody`); the Responses body names `stream` among its first keys and
-                // takes them last.
-                let stream_flags = match self.wire {
-                    Protocol::OpenaiChat | Protocol::Anthropic => split_from(object, &["stream"]),
-                    Protocol::OpenaiResponses => Map::new(),
-                };
-                if reasoned {
-                    let encoded = object.shift_remove("reasoning");
-                    let reasoning = if request.options.effort_projection.is_some() { encoded } else { reasoning };
-                    if let Some(reasoning) = reasoning {
-                        let tail = split_from(object, &["instructions", "prompt_cache_key"]);
-                        object.insert("reasoning".to_owned(), reasoning);
-                        object.extend(tail);
-                    }
-                }
-                object.extend(own);
-                for layer in [Some(&self.config.request_body), model_extras].into_iter().flatten() {
-                    for (key, value) in layer {
-                        if !RESERVED_BODY_KEYS.contains(&key.as_str()) && !UNSAFE_KEYS.contains(&key.as_str()) {
-                            object.insert(key.clone(), value.clone());
-                        }
-                    }
-                }
-                object.extend(stream_flags);
-            }
-            wire.body = serde_json::to_vec(&body).map_err(|_| invalid("request body is not JSON".to_owned()))?;
+        if own.is_empty() && self.config.request_body.is_empty() && model_extras.is_none() && !reasoned {
+            return Ok(());
         }
+        let mut body: Value = serde_json::from_slice(&wire.body).map_err(|_| invalid("request body is not JSON".to_owned()))?;
+        if let Some(object) = body.as_object_mut() {
+            // Node sets the stream flags after these fields on the Chat and Messages wires (`params.stream`
+            // follows `applyCustomRequestBody`); the Responses body names `stream` among its first keys and
+            // takes them last.
+            let stream_flags = match self.wire {
+                Protocol::OpenaiChat | Protocol::Anthropic => split_from(object, &["stream"]),
+                Protocol::OpenaiResponses => Map::new(),
+            };
+            if reasoned {
+                let encoded = object.shift_remove("reasoning");
+                let reasoning = if request.options.effort_projection.is_some() { encoded } else { reasoning };
+                if let Some(reasoning) = reasoning {
+                    let tail = split_from(object, &["instructions", "prompt_cache_key"]);
+                    object.insert("reasoning".to_owned(), reasoning);
+                    object.extend(tail);
+                }
+            }
+            object.extend(own);
+            for layer in [Some(&self.config.request_body), model_extras].into_iter().flatten() {
+                let settable = layer.iter().filter(|(key, _)| !RESERVED_BODY_KEYS.contains(&key.as_str()) && !UNSAFE_KEYS.contains(&key.as_str()));
+                object.extend(settable.map(|(key, value)| (key.clone(), value.clone())));
+            }
+            object.extend(stream_flags);
+        }
+        wire.body = serde_json::to_vec(&body).map_err(|_| invalid("request body is not JSON".to_owned()))?;
         Ok(())
     }
 
@@ -323,10 +346,12 @@ impl CustomRewriter {
             set(name, value);
         }
         if let Some((_, headers)) = self.config.model_headers.iter().find(|(m, _)| m == model) {
-            for (name, value) in headers.iter().filter(|(name, _)| configured(name)) {
-                if !AUTH_HEADERS.contains(&name.to_ascii_lowercase().as_str()) && !MODEL_REFUSED_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
-                    set(name, value);
-                }
+            let refused = |name: &str| {
+                let lower = name.to_ascii_lowercase();
+                AUTH_HEADERS.contains(&lower.as_str()) || MODEL_REFUSED_HEADERS.contains(&lower.as_str())
+            };
+            for (name, value) in headers.iter().filter(|(name, _)| configured(name) && !refused(name)) {
+                set(name, value);
             }
         }
     }

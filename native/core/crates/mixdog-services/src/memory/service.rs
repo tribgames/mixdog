@@ -20,7 +20,7 @@ use crate::memory::ingest::SessionIngest;
 use crate::memory::pg::db::Db;
 use crate::memory::recall::{Recall, RecallOutcome};
 use crate::memory::reply::ToolReply;
-use maintenance::{Action, Maintenance};
+use maintenance::{Action, Maintenance, truthy};
 
 /// The session a call belongs to, as the memory domain reads it.
 #[derive(Debug, Clone)]
@@ -180,17 +180,6 @@ fn message_parts_text(parts: &[Value]) -> String {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// JS truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
 }
 
 fn message_context_text(message: &Value) -> String {
@@ -433,6 +422,7 @@ impl LocalMemory {
 /// How long a call waits for the memory runtime's opening, counted from the call's own arrival: Node's proxy waited 60 s for the spawned child's
 /// ready message (`memory-runtime-proxy/daemon-spawn.mjs:62`) and 30 s more for a live port (`:141`). A failed opening is answered at once.
 pub const RUNTIME_READY_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
 #[async_trait]
 impl MemoryModule for LocalMemory {
     async fn ready(&self) -> Result<(), NotReady> {
@@ -459,6 +449,7 @@ impl MemoryModule for LocalMemory {
         self.session_uses.lock().expect("session uses").remove(thread)
     }
 }
+
 impl MemoryService {
     pub fn new(memory: Arc<dyn MemoryModule>, sessions: Arc<dyn SessionSource>) -> Self {
         Self { memory, sessions }

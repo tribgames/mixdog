@@ -424,36 +424,17 @@ fn is_run_action(action: &str) -> bool {
     action == "check" || action == "fix"
 }
 
-struct Parts {
+struct Parts<'a> {
+    input: &'a ReportInput,
     ok: bool,
     status: &'static str,
-    action: String,
-    scope: Value,
-    languages: Vec<Value>,
-    language_source: String,
     resolved: Vec<Resolved>,
     missing: Vec<Resolved>,
-    policy: Value,
-    results: Option<Vec<Value>>,
     result_summaries: Vec<Value>,
     rolled: Value,
-    structural: Value,
     structural_summary: Value,
-    function_length: Value,
-    shadows: Vec<Value>,
-    working_tree: Value,
-    ran: Vec<String>,
-    unprocessed: Vec<Value>,
-    skipped: Vec<Value>,
-    empty_paths: Vec<Value>,
     pass_errors: Vec<Value>,
-    rules: Value,
-    installed: Value,
-    needs_approval: Value,
-    errors: Vec<Value>,
     notes: Vec<String>,
-    elapsed_ms: u64,
-    page_offset: usize,
 }
 
 /// Assembles the report and trims it until it fits the tool output budget.
@@ -476,7 +457,6 @@ pub fn build_tidy_report(input: ReportInput) -> Value {
     } else {
         "failed"
     };
-    let run = is_run_action(&input.action);
     let notes = report_notes(&input, &results, &pass_errors);
     let scopes: Vec<String> = arr(&input.scope).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     let summaries = results
@@ -487,37 +467,17 @@ pub fn build_tidy_report(input: ReportInput) -> Value {
         })
         .collect();
     let (resolved, missing): (Vec<Resolved>, Vec<Resolved>) = input.engines.iter().cloned().partition(|e| !e.missing);
-    let structural_matches = arr(&input.structural["matches"]).to_vec();
     let parts = Parts {
+        input: &input,
         ok: succeeded,
         status,
-        action: input.action.clone(),
-        scope: input.scope.clone(),
-        languages: input.languages.clone(),
-        language_source: input.language_source.clone(),
         resolved,
         missing,
-        policy: input.policy.clone(),
-        results: input.results.clone(),
         result_summaries: summaries,
         rolled: rollup_engine_counts(&results),
-        structural: input.structural.clone(),
-        structural_summary: summarize_diagnostics(&structural_matches, true, &scopes),
-        function_length: if run { input.function_length.clone() } else { Value::Null },
-        shadows: if run { Vec::new() } else { input.shadows.clone().unwrap_or_default() },
-        working_tree: input.working_tree.clone(),
-        ran: input.ran.clone(),
-        unprocessed: input.unprocessed.clone(),
-        skipped: input.skipped.clone(),
-        empty_paths: input.empty_paths.clone(),
+        structural_summary: summarize_diagnostics(arr(&input.structural["matches"]), true, &scopes),
         pass_errors,
-        rules: input.rules.clone(),
-        installed: input.installed.clone(),
-        needs_approval: input.needs_approval.clone(),
-        errors: input.errors.clone(),
         notes,
-        elapsed_ms: input.elapsed_ms,
-        page_offset: input.offset,
     };
     // `(diagnostic rows, file list entries)` per attempt: file lists shrink to their counts
     // before any diagnostic row is dropped, since a path without its finding tells little.
@@ -582,20 +542,21 @@ fn report_notes(input: &ReportInput, results: &[Value], pass_errors: &[Value]) -
 
 /// The environment header describes the run itself, so a `results` page leaves it out.
 fn environment_header(parts: &Parts, action: &str) -> Map<String, Value> {
+    let input = parts.input;
     let mut m = Map::new();
     if !is_run_action(action) {
         let shape = |e: &Resolved| if action == "scan" { shape_engine(e) } else { brief_engine(&shape_engine(e)) };
-        put(&mut m, "languages", json!(parts.languages));
-        put_if(&mut m, !parts.language_source.is_empty(), "languageSource", || json!(parts.language_source));
+        put(&mut m, "languages", json!(input.languages));
+        put_if(&mut m, !input.language_source.is_empty(), "languageSource", || json!(input.language_source));
         put(&mut m, "engines", json!(parts.resolved.iter().map(shape).collect::<Vec<_>>()));
         put_if(&mut m, !parts.missing.is_empty(), "missing", || json!(parts.missing.iter().map(shape).collect::<Vec<_>>()));
-        put_if(&mut m, !parts.policy.is_null(), "policy", || parts.policy.clone());
-        put_if(&mut m, !parts.empty_paths.is_empty(), "emptyPaths", || json!(parts.empty_paths));
+        put_if(&mut m, !input.policy.is_null(), "policy", || input.policy.clone());
+        put_if(&mut m, !input.empty_paths.is_empty(), "emptyPaths", || json!(input.empty_paths));
         return m;
     }
-    let ran: Vec<&Resolved> = parts.resolved.iter().filter(|e| parts.ran.contains(&e.id)).collect();
+    let ran: Vec<&Resolved> = parts.resolved.iter().filter(|e| input.ran.contains(&e.id)).collect();
     let covered: Vec<&String> = ran.iter().flat_map(|e| e.languages.iter()).collect();
-    let in_scope: Vec<&str> = parts.languages.iter().filter_map(|l| l["id"].as_str()).collect();
+    let in_scope: Vec<&str> = input.languages.iter().filter_map(|l| l["id"].as_str()).collect();
     let uncovered: Vec<Value> = parts
         .missing
         .iter()
@@ -604,7 +565,7 @@ fn environment_header(parts: &Parts, action: &str) -> Map<String, Value> {
         .collect();
     put(&mut m, "engines", json!(ran.iter().map(|e| brief_engine(&shape_engine(e))).collect::<Vec<_>>()));
     put_if(&mut m, !uncovered.is_empty(), "missing", || json!(uncovered));
-    put_if(&mut m, !parts.empty_paths.is_empty(), "emptyPaths", || json!(parts.empty_paths));
+    put_if(&mut m, !input.empty_paths.is_empty(), "emptyPaths", || json!(input.empty_paths));
     m
 }
 
@@ -630,52 +591,53 @@ fn shape_unprocessed(groups: &[Value], file_paging: (usize, usize)) -> Vec<Value
 /// One report shape at a diagnostic cap and a file list cap; optional sections appear only when
 /// they carry something.
 fn compose(parts: &Parts, (cap, file_cap): (usize, usize)) -> Value {
-    let action = parts.action.as_str();
-    let file_paging = (file_cap, parts.page_offset);
-    let working_tree = if parts.working_tree.is_null() { None } else { Some(shape_working_tree(&parts.working_tree, file_cap)) };
-    let results = parts.results.as_deref();
+    let input = parts.input;
+    let action = input.action.as_str();
+    let run = is_run_action(action);
+    let file_paging = (file_cap, input.offset);
+    let working_tree = if input.working_tree.is_null() { None } else { Some(shape_working_tree(&input.working_tree, file_cap)) };
+    let results = input.results.as_deref();
     let totals = results.filter(|r| r.len() > 1).and_then(|_| non_zero_counts(&parts.rolled));
-    let structural_matches = arr(&parts.structural["matches"]).len();
+    let structural_matches = arr(&input.structural["matches"]).len();
     let lists = ["filesChanged", "lineEndings", "unprocessed"];
-    let paged = parts.page_offset > 0
+    let paged = input.offset > 0
         || results.is_some_and(|rs| rs.iter().any(|r| arr(&r["diagnostics"]).len() > cap || lists.iter().any(|k| arr(&r[*k]).len() > file_cap)))
         || structural_matches > cap;
+    let shadows = input.shadows.as_deref().filter(|s| !run && !s.is_empty());
     let mut m = Map::new();
     put(&mut m, "ok", json!(parts.ok));
     put(&mut m, "status", json!(parts.status));
     put(&mut m, "action", json!(action));
     // Check/fix scope is the caller's own paths; the other actions name it.
-    put_if(&mut m, !parts.scope.is_null() && !is_run_action(action), "scope", || parts.scope.clone());
+    put_if(&mut m, !input.scope.is_null() && !run, "scope", || input.scope.clone());
     if action != "results" {
         m.extend(environment_header(parts, action));
     }
-    put_if(&mut m, !parts.shadows.is_empty(), "shadows", || json!(parts.shadows));
+    put_if(&mut m, shadows.is_some(), "shadows", || json!(shadows));
     if let Some(rs) = results {
         put(
             &mut m,
             "results",
-            json!(
-                rs.iter().enumerate().map(|(i, r)| shape_engine_result(r, &parts.result_summaries[i], cap, parts.page_offset, file_paging)).collect::<Vec<_>>()
-            ),
+            json!(rs.iter().enumerate().map(|(i, r)| shape_engine_result(r, &parts.result_summaries[i], cap, input.offset, file_paging)).collect::<Vec<_>>()),
         );
     }
     put_if(&mut m, totals.is_some(), "counts", || totals.clone().unwrap_or(Value::Null));
-    put_if(&mut m, !parts.unprocessed.is_empty(), "unprocessed", || json!(shape_unprocessed(&parts.unprocessed, file_paging)));
-    put_if(&mut m, !parts.skipped.is_empty(), "skipped", || json!(parts.skipped));
-    put_if(&mut m, !parts.structural.is_null(), "structural", || {
-        shape_structural(&parts.structural, &parts.structural_summary, &parts.pass_errors, cap, parts.page_offset)
+    put_if(&mut m, !input.unprocessed.is_empty(), "unprocessed", || json!(shape_unprocessed(&input.unprocessed, file_paging)));
+    put_if(&mut m, !input.skipped.is_empty(), "skipped", || json!(input.skipped));
+    put_if(&mut m, !input.structural.is_null(), "structural", || {
+        shape_structural(&input.structural, &parts.structural_summary, &parts.pass_errors, cap, input.offset)
     });
     if let Some(w) = working_tree.filter(|w| w.as_object().is_some_and(|o| !o.is_empty())) {
         put(&mut m, "workingTree", w);
     }
-    put_if(&mut m, !parts.function_length.is_null(), "functionLength", || parts.function_length.clone());
-    put_if(&mut m, paged, "paging", || json!({"offset": parts.page_offset, "limit": cap}));
-    put_if(&mut m, !parts.rules.is_null(), "rules", || parts.rules.clone());
-    put_if(&mut m, !parts.installed.is_null(), "installed", || parts.installed.clone());
-    put_if(&mut m, !parts.needs_approval.is_null(), "needsApproval", || parts.needs_approval.clone());
-    put_if(&mut m, !parts.errors.is_empty(), "errors", || json!(parts.errors));
+    put_if(&mut m, run && !input.function_length.is_null(), "functionLength", || input.function_length.clone());
+    put_if(&mut m, paged, "paging", || json!({"offset": input.offset, "limit": cap}));
+    put_if(&mut m, !input.rules.is_null(), "rules", || input.rules.clone());
+    put_if(&mut m, !input.installed.is_null(), "installed", || input.installed.clone());
+    put_if(&mut m, !input.needs_approval.is_null(), "needsApproval", || input.needs_approval.clone());
+    put_if(&mut m, !input.errors.is_empty(), "errors", || json!(input.errors));
     put_if(&mut m, !parts.notes.is_empty(), "notes", || json!(parts.notes));
-    put(&mut m, "elapsedMs", json!(parts.elapsed_ms));
+    put(&mut m, "elapsedMs", json!(input.elapsed_ms));
     Value::Object(m)
 }
 

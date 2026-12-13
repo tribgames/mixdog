@@ -17,6 +17,7 @@ pub mod ids;
 pub mod journal;
 pub mod korean_particles;
 pub mod labels;
+pub mod lanes;
 pub mod ledger;
 pub mod line_breaks;
 pub mod page_sizes;

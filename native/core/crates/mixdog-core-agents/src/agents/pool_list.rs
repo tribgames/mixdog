@@ -188,8 +188,6 @@ pub struct AgentPool {
     live: Arc<dyn PoolLive>,
 }
 
-// ---- Node's small coercions -----------------------------------------------------------------
-
 /// `cleanValue(value)`: `String(value || '').trim()`.
 fn clean_value(value: Option<&Value>) -> String {
     if !truthy(value) {
@@ -287,8 +285,6 @@ fn lifecycle(row: &Row) -> String {
     if status.is_empty() { clean_value(row.get("stage")) } else { status }
 }
 
-// ---- todo and usage -------------------------------------------------------------------------
-
 /// `todoProgress(session)` over the session's `todo` record: `{ completed, total, current? }`.
 /// The stored record is untrusted: a task needs an object with wording, a phase at least one task.
 pub fn todo_progress(todo: Option<&Value>) -> Option<Value> {
@@ -325,6 +321,7 @@ pub fn todo_progress(todo: Option<&Value>) -> Option<Value> {
     }
     Some(Value::Object(out))
 }
+
 /// `sessionUsageTotals(session)`: the counters the session persists; one it never recorded is unknown.
 fn usage_totals(session: Option<&Row>) -> (Option<Value>, Option<Value>) {
     let counter = |key: &str| -> Option<f64> {
@@ -340,8 +337,6 @@ fn usage_totals(session: Option<&Row>) -> (Option<Value>, Option<Value>) {
     });
     (usage, counter("totalToolCalls").map(json_number))
 }
-
-// ---- cancel and stamps ----------------------------------------------------------------------
 
 fn work_stamp(source: Option<&Row>) -> f64 {
     source.map_or(0.0, |source| stamp_ms(source.get("turnStartedAt")).max(stamp_ms(source.get("startedAt"))))
@@ -394,8 +389,6 @@ fn pane_visible(finished_at: f64, now: f64) -> bool {
     finished_at.is_nan() || finished_at <= 0.0 || now - finished_at < AGENT_PANE_VISIBLE_MS
 }
 
-// ---- owner links ----------------------------------------------------------------------------
-
 fn owner_session_id(row: &Row, session: Option<&Row>) -> Value {
     let session_get = |key: &str| session.and_then(|session| session.get(key));
     text_or_null(clean_value(first_truthy(&[
@@ -419,8 +412,6 @@ fn parent_session_id(row: &Row, session: Option<&Row>) -> Value {
 fn lower(value: Option<&Value>) -> String {
     clean_value(value).to_lowercase()
 }
-
-// ---- tombstones -----------------------------------------------------------------------------
 
 fn tombstone_key(row: &Row) -> String {
     let parent = clean_nullish(first_truthy(&[row.get("parentSessionId"), row.get("ownerSessionId")]));
@@ -471,8 +462,6 @@ fn active_turn_started(row: &Row, working: bool) -> Value {
     if stamp_ms(turn) > stamp_ms(Some(&settled_at(row))) { or_null(&[turn]) } else { Value::Null }
 }
 
-// ---- the assembly ---------------------------------------------------------------------------
-
 type Headers = HashMap<String, Option<Row>>;
 
 struct Assembly<'a> {
@@ -487,6 +476,17 @@ struct Assembly<'a> {
 impl Assembly<'_> {
     fn header(&self, session_id: &str) -> Option<&Row> {
         self.headers.get(session_id).and_then(Option::as_ref)
+    }
+
+    /// A working row's last settle time, kept so the live turn start ignores an older ask.
+    fn note_settled_before_work(&mut self, session_id: &str, row: &Row, working: bool) {
+        if !working {
+            return;
+        }
+        let settled = stamp_ms(Some(&settled_at(row)));
+        if settled > 0.0 {
+            self.settled_before_work.insert(session_id.to_owned(), settled);
+        }
     }
 
     /// The settle identity a settled row would get now, asked of the store as one of the listing's fixes: its settle
@@ -614,12 +614,7 @@ impl Assembly<'_> {
                 out.insert("failureReason".into(), Value::String(reason));
             }
         }
-        if working {
-            let settled = stamp_ms(Some(&settled_at(row)));
-            if settled > 0.0 {
-                self.settled_before_work.insert(session_id.clone(), settled);
-            }
-        }
+        self.note_settled_before_work(&session_id, row, working);
         out.insert("startedAt".into(), or_null(&[row.get("startedAt"), row.get("createdAt"), session_get("createdAt")]));
         out.insert("turnStartedAt".into(), active_turn_started(row, working));
         out.insert("createdAt".into(), or_null(&[row.get("createdAt"), session_get("createdAt")]));
@@ -697,12 +692,7 @@ impl Assembly<'_> {
         mixdog_ai::effort::EffortAuto::carry_field_map(row, &mut out);
         out.insert("status".into(), json!(shown));
         out.insert("stage".into(), json!(shown));
-        if working {
-            let settled = stamp_ms(Some(&settled_at(row)));
-            if settled > 0.0 {
-                self.settled_before_work.insert(session_id.clone(), settled);
-            }
-        }
+        self.note_settled_before_work(&session_id, row, working);
         out.insert("startedAt".into(), or_null(&[row.get("startedAt"), row.get("createdAt")]));
         out.insert("turnStartedAt".into(), active_turn_started(row, working));
         out.insert("createdAt".into(), or_null(&[row.get("createdAt")]));

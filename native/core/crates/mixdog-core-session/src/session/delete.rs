@@ -384,45 +384,52 @@ pub(crate) async fn delete_session_if_idle(
     let Some((handle, opened_cold)) = directory.delete_target(&thread).await? else {
         return refuse("not-archived");
     };
-    async fn release_if_cold(directory: &super::directory::DirInner, handle: &super::SessionHandle, opened_cold: bool) {
-        if opened_cold {
-            directory.release_cold_handle(handle).await;
-        }
+    let (answer, release, _claim) = delete_opened_if_idle(directory, &deps, &thread, &handle, expected, cancel).await;
+    if release && opened_cold {
+        directory.release_cold_handle(&handle).await;
     }
+    answer
+}
+
+/// [`delete_session_if_idle`] of the session its `handle` holds: the archive judgment, the idle checks, the close and the
+/// delete. With the answer, whether the handle is to be let go of (a session opened for the judgment goes back): not once it
+/// was deleted, nor when its close found the thread already closing. And the delete's claim, if it was admitted: the caller
+/// holds it until the handle is let go of, so no restore lands in between.
+async fn delete_opened_if_idle(
+    directory: &super::directory::DirInner,
+    deps: &super::SessionDeps,
+    thread: &ThreadId,
+    handle: &super::SessionHandle,
+    expected: &serde_json::Value,
+    cancel: &mixdog_rt::CancellationToken,
+) -> (Result<serde_json::Value, CoreError>, bool, Option<mixdog_store::archive_state::DeleteClaim>) {
+    let refuse = |reason: &str| (Ok(serde_json::json!({ "deleted": false, "reason": reason })), true, None);
+    let id = thread.as_str();
     let header = handle.cell.header.load_full();
     let archive = deps.archive.resolve(id, header.get("archivedAt"));
     if !archive.archived() {
-        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("not-archived");
     }
     // A header's stamp after the archive entries were lost may be a restore the user made: never deleted on it.
     if !archive.trusted() {
-        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("archive-state-lost");
     }
     if sidebar_flag(&header, "favoriteAt") {
-        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("favorite");
     }
     #[cfg(any(test, feature = "test-support"))]
     judged_hold(id).await;
-    let meta = match idle_refusal(directory, &thread, expected).await {
+    let meta = match idle_refusal(directory, thread, expected).await {
         Ok(Ok(meta)) => meta,
-        Ok(Err(reason)) => {
-            release_if_cold(directory, &handle, opened_cold).await;
-            return refuse(reason);
-        }
-        Err(error) => {
-            release_if_cold(directory, &handle, opened_cold).await;
-            return Err(error);
-        }
+        Ok(Err(reason)) => return refuse(reason),
+        Err(error) => return (Err(error), true, None),
     };
     // Admitted against the entry judged above, held to the end of the delete: a restore committed since refuses it, and one
     // after it fails whole.
-    let Some(_claim) = deps.archive.claim_delete(id, archive.entry) else {
-        release_if_cold(directory, &handle, opened_cold).await;
+    let Some(claim) = deps.archive.claim_delete(id, archive.entry) else {
         return refuse("changed");
     };
+    let refused = |reason: &str| serde_json::json!({ "deleted": false, "reason": reason });
     let abort = mixdog_agent::cancel::Abort::close_session(id, AUTO_DELETE_REASON);
     // The session auto-retention's delete states what it judged (`ifIdle.activity`, beside `lastUsedAt`): the thread's own
     // admission asks again, atomically with a subscriber attaching, that nobody is or ever was attached, no turn runs or is queued,
@@ -434,27 +441,20 @@ pub(crate) async fn delete_session_if_idle(
         opens: 0,
     });
     // A close that could not be carried out (the thread is closing) landed nothing: `close-failed`.
-    let hold = match directory.close_for_delete(&thread, &abort, true, guard).await {
+    let hold = match directory.close_for_delete(thread, &abort, true, guard).await {
         Ok(Ok(hold)) => hold,
-        Ok(Err(refusal)) => {
-            release_if_cold(directory, &handle, opened_cold).await;
-            return refuse(refusal);
-        }
-        Err(CoreError::ThreadClosing { .. }) => return refuse("close-failed"),
-        Err(error) => {
-            release_if_cold(directory, &handle, opened_cold).await;
-            return Err(error);
-        }
+        Ok(Err(refusal)) => return (Ok(refused(refusal)), true, Some(claim)),
+        Err(CoreError::ThreadClosing { .. }) => return (Ok(refused("close-failed")), false, Some(claim)),
+        Err(error) => return (Err(error), true, Some(claim)),
     };
     let closed = Closed { reason: AUTO_DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
-    if !remove(directory, &thread, meta.cwds, hold, closed).await {
-        release_if_cold(directory, &handle, opened_cold).await;
-        return refuse("delete-failed");
+    if !remove(directory, thread, meta.cwds, hold, closed).await {
+        return (Ok(refused("delete-failed")), true, Some(claim));
     }
     deps.deletion.release_session_work(id, AUTO_DELETE_REASON).await;
-    directory.forget_deleted(&thread);
-    after_delete(&deps, id);
-    Ok(serde_json::json!({ "deleted": true }))
+    directory.forget_deleted(thread);
+    after_delete(deps, id);
+    (Ok(serde_json::json!({ "deleted": true })), false, Some(claim))
 }
 
 /// What the close metric reads, as the close left it (`markSessionClosed`'s `existing` and
@@ -601,7 +601,7 @@ async fn client_delete(directory: &super::directory::DirInner, id: &str) -> Resu
     let live_undo_blocking = directory.loaded(&thread).is_some_and(|handle| handle.cell.undo_blocking.load(std::sync::atomic::Ordering::SeqCst));
     let header_undo_blocking = super::undo::pending_undo_from_header(&header).is_some_and(|d| super::undo::is_blocking(&d.public));
     if live_undo_blocking || header_undo_blocking {
-        return Err(super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "Cannot delete a thread while an undo operation is pending."));
+        return Err(undo_pending());
     }
     // A deleted bot's archived chat deleted again: the bot goes for good too (`deleteSessionLocked`).
     if let Some(agent) = mixdog_core_base::rooms::ids::agent_id_of_home_session(trimmed)
@@ -651,9 +651,7 @@ pub(crate) async fn delete_session(
     let abort = mixdog_agent::cancel::Abort::close_session(id, DELETE_REASON);
     let hold = match directory.close_for_delete(&thread, &abort, false, guard).await? {
         Ok(hold) => hold,
-        Err("undo-pending") => {
-            return Err(super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "Cannot delete a thread while an undo operation is pending."));
-        }
+        Err("undo-pending") => return Err(undo_pending()),
         Err(_) => return Ok(false),
     };
     let closed = Closed { reason: DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
@@ -665,4 +663,8 @@ pub(crate) async fn delete_session(
     directory.forget_deleted(&thread);
     after_delete(&deps, id);
     Ok(true)
+}
+
+fn undo_pending() -> CoreError {
+    super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "Cannot delete a thread while an undo operation is pending.")
 }

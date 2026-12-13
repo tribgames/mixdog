@@ -668,10 +668,7 @@ pub struct Facts {
     pub conversation: bool,
 }
 
-/// `isAgentOwner(session)`.
-pub(super) fn agent_owner(session: &Header) -> bool {
-    mixdog_js::js_trim(&js_string(session.get("owner"))).to_lowercase() == "agent"
-}
+pub(super) use mixdog_store::agent_mode::is_agent_owner as agent_owner;
 
 /// `sessionModeOf(session)`.
 fn session_mode_is_agent(session: &Header) -> bool {

@@ -242,10 +242,8 @@ impl GmailAppPassword {
 
     /// `verifyGmailAppPassword` returning a coded [`McpFailure`].
     pub async fn check_failure(&self, email: &str, password: &str) -> Result<(), McpFailure> {
-        let imap = Leg { target: &self.imap, tls: &self.tls, timeouts: self.timeouts };
-        let smtp = Leg { target: &self.smtp, tls: &self.tls, timeouts: self.timeouts };
-        let outcome = match imap::verify(&imap, email, password).await {
-            Ok(()) => smtp::verify(&smtp, &self.hello, email, password).await,
+        let outcome = match imap::verify(&self.imap_leg(), email, password).await {
+            Ok(()) => smtp::verify(&self.smtp_leg(), &self.hello, email, password).await,
             Err(failure) => Err(failure),
         };
         outcome.map_err(|failure| report_failure(&failure, password))

@@ -11,7 +11,7 @@ pub struct ContextCategory {
     pub label: &'static str,
 }
 
-/// `CONTEXT_CATEGORIES`.
+/// The context map's categories, in the order it shows them.
 pub const CONTEXT_CATEGORIES: [ContextCategory; 11] = [
     ContextCategory { key: "system", label: "System messages" },
     ContextCategory { key: "user", label: "User messages" },

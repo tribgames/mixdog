@@ -35,6 +35,13 @@ pub(super) fn cap_list(mut items: Vec<String>, cap: usize) -> Vec<String> {
     items
 }
 
+/// `parseInt(raw, 10)` when it is positive: the leading digits after leading whitespace and an optional `+`.
+pub(super) fn positive_leading_int(raw: &str) -> Option<usize> {
+    let raw = raw.trim_start();
+    let digits: String = raw.strip_prefix('+').unwrap_or(raw).chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<usize>().ok().filter(|n| *n > 0)
+}
+
 pub(super) fn is_ident_char(c: char, dollar: bool) -> bool {
     c.is_alphanumeric() || c == '_' || (dollar && c == '$')
 }

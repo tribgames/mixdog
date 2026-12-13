@@ -987,9 +987,6 @@ async fn a_server_close_1009_keeps_the_session_on_http() {
     assert_eq!(http.seen.lock().unwrap().len(), 2);
 }
 
-#[allow(dead_code)]
-fn unused(_: StreamEvent) {}
-
 /// One acquire of a socket against the scripted dials, on the paused clock: what it ended in, when, and how many dials it made. A
 /// dial the script does not name never answers its upgrade.
 async fn acquire(mut script: Vec<Dialed>) -> (Result<(), ProviderError>, std::time::Duration, u32) {

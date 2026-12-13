@@ -144,27 +144,6 @@ impl<'a> XlsxRunOptions<'a> {
     }
 }
 
-/// `mkdir(dirname(output), { recursive: true })` and `rm(output, { force: true })`.
-async fn clear_output(tokens: &LaneTokens, output: &Path) -> Result<(), String> {
-    let (parent, target) = (output.parent().filter(|parent| !parent.as_os_str().is_empty()).map(Path::to_path_buf), output.to_path_buf());
-    tokens
-        .durability_io
-        .submit_wait(&CancellationToken::new(), move |lane| {
-            if let Some(parent) = &parent {
-                mixdog_fsio::create_dir_all(lane, parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-            }
-            match mixdog_fsio::remove_file(lane, &target) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(format!("{}: {error}", target.display())),
-            }
-        })
-        .await
-        .map_err(|full| full.to_string())?
-        .await
-        .map_err(|dropped| dropped.to_string())?
-}
-
 /// What the browser gave: the sheets as a grid, the pictures' files, the pictures of the sections and the page's title.
 struct Laid {
     measure: Value,
@@ -228,7 +207,7 @@ pub async fn run_xlsx_html_authoring(
     let started_at = Instant::now();
     let artifacts = xlsx_html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
-    clear_output(&tokens, output).await?;
+    lanes.clear_output(output).await?;
     lanes.write_file(&artifacts.source(), html.as_bytes().to_vec()).await?;
     let scratch = lanes.make_scratch_dir("mixdog-xlsx-captures-").await?;
     let outcome = run(endpoint, tokens, &lanes, registry, &*note, output, &artifacts, &scratch, pictures, timeout, &cancel).await;

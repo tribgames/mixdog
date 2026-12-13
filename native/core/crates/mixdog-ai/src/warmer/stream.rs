@@ -7,6 +7,7 @@ use mixdog_core_api::domain::provider::{ProviderError, TransportFault};
 use serde_json::Value;
 
 use crate::providers::anthropic::errors::classify_stream_error;
+use crate::service::routes::truthy;
 use crate::transport::link::BodyStream;
 
 pub use mixdog_core_api::domain::cache_warm::{WarmFailure, WarmUsage};
@@ -81,20 +82,10 @@ impl Utf8Stream {
     }
 }
 
-/// JavaScript truthiness of a parsed value.
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
-        _ => true,
-    }
-}
-
 /// `_anthropicSseError(event, { display: 'Anthropic cache warm' })`'s text.
 fn sse_error_text(event: &Value) -> String {
     let payload = event.get("error").filter(|e| e.is_object() || e.is_array()).unwrap_or(event);
-    let truthy = |value: Option<&'_ Value>| -> Option<Value> { value.filter(|v| js_truthy(v)).cloned() };
+    let truthy = |value: Option<&'_ Value>| -> Option<Value> { truthy(value).cloned() };
     let kind = truthy(payload.get("type")).or_else(|| truthy(event.get("type"))).map_or_else(|| "error".to_owned(), |v| mixdog_js::value_to_string(&v));
     let message = truthy(payload.get("message")).map_or_else(|| "Anthropic SSE error".to_owned(), |v| mixdog_js::value_to_string(&v));
     format!("Anthropic cache warm SSE error {kind}: {message}")
@@ -160,7 +151,7 @@ async fn read_frames(
             if event.is_null() {
                 return Err(("Cannot read properties of null (reading 'type')".to_owned(), None));
             }
-            let errored = event.get("type").and_then(Value::as_str) == Some("error") || event.get("error").is_some_and(js_truthy);
+            let errored = event.get("type").and_then(Value::as_str) == Some("error") || truthy(event.get("error")).is_some();
             if errored {
                 return Err(sse_error(&event));
             }
@@ -187,6 +178,3 @@ async fn read_frames(
 fn fault_text(fault: &TransportFault) -> String {
     format!("The stream failed: {fault}")
 }
-
-#[cfg(test)]
-mod tests {}

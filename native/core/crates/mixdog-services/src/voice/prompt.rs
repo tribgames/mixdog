@@ -346,9 +346,13 @@ fn push_tech_token(token: &str, collector: &mut TermCollector) {
 
 fn collect_conversation_terms(text: &str, collector: &mut TermCollector) {
     let window: String = text.chars().take(MAX_MESSAGE_SCAN_CHARS).collect();
+    collect_backticked_terms(&window, collector);
+    collect_prose_terms(&window, collector);
+}
 
-    // First pass: inline backticked identifiers/terms carry the strongest code signal.
-    let mut rest = window.as_str();
+/// Inline backticked identifiers/terms carry the strongest code signal.
+fn collect_backticked_terms(window: &str, collector: &mut TermCollector) {
+    let mut rest = window;
     while let Some(start) = rest.find('`') {
         let after = &rest[start + 1..];
         let Some(end) = after.find('`') else { break };
@@ -370,9 +374,11 @@ fn collect_conversation_terms(text: &str, collector: &mut TermCollector) {
             return;
         }
     }
+}
 
-    // Second pass: ASCII technical terms, identifiers, and acronyms in prose
-    // (including Korean-particle-suffixed terms such as "TypeScript랑", "whisper-server에서").
+/// ASCII technical terms, identifiers, and acronyms in prose (including Korean-particle-suffixed
+/// terms such as "TypeScript랑", "whisper-server에서"), outside code fences.
+fn collect_prose_terms(window: &str, collector: &mut TermCollector) {
     let mut in_code_fence = false;
     for line in window.lines() {
         if line.trim_start().starts_with("```") {
@@ -389,17 +395,16 @@ fn collect_conversation_terms(text: &str, collector: &mut TermCollector) {
             if raw.contains("://") {
                 continue;
             }
-            if let Some(token) = leading_ascii_tech_token(raw) {
-                let is_mixed_with_non_ascii = !raw.is_ascii();
-                let is_structured = is_acronym(token)
-                    || (token.bytes().any(|b| b.is_ascii_uppercase()) && token.bytes().any(|b| b.is_ascii_lowercase()))
-                    || token.contains(['-', '_']);
-                // In Korean/mixed prose, even plain lowercase ASCII words ("nextest", "ffmpeg")
-                // are technical terms; in pure English prose, keep structured identifiers/acronyms
-                // to avoid flooding the prompt with ordinary vocabulary.
-                if is_structured || is_mixed_with_non_ascii {
-                    push_tech_token(token, collector);
-                }
+            let Some(token) = leading_ascii_tech_token(raw) else { continue };
+            let is_mixed_with_non_ascii = !raw.is_ascii();
+            let is_structured = is_acronym(token)
+                || (token.bytes().any(|b| b.is_ascii_uppercase()) && token.bytes().any(|b| b.is_ascii_lowercase()))
+                || token.contains(['-', '_']);
+            // In Korean/mixed prose, even plain lowercase ASCII words ("nextest", "ffmpeg")
+            // are technical terms; in pure English prose, keep structured identifiers/acronyms
+            // to avoid flooding the prompt with ordinary vocabulary.
+            if is_structured || is_mixed_with_non_ascii {
+                push_tech_token(token, collector);
             }
         }
     }

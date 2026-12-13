@@ -501,6 +501,4 @@ fn keep(report: &mut ReconcileReport, record: &WorktreeRecord, reason: &str) {
     report.kept.push(json!({ "id": record.id, "reason": reason }));
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;

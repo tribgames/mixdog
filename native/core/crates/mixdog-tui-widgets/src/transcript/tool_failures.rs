@@ -7,6 +7,8 @@ use mixdog_js::{JsRegex, js_trim, to_number_of, value_to_string};
 use mixdog_view_model::tool_primitives::parse_tool_args;
 use serde_json::Value;
 
+use crate::tool_cards::truthy;
+
 /// The denial the orchestrator writes at the START of a result: `Error: tool "<name>" denied by hook[: ...]`, or
 /// `Error: tool "<name>" was not approved: <reason>` when a person said no. Matching the phrase anywhere would hide
 /// ordinary results that merely contain it.
@@ -22,17 +24,6 @@ static APPROVAL_UNAVAILABLE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"denied by hook:\s*approval required but no approval UI is available", "i"));
 static ERROR_PREFIX: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^Error:\s*tool\s*"[^"]*"\s*"#, "i"));
 static TERMINAL_STATUS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(failed|error|timeout|cancelled|canceled|killed)$", ""));
-
-/// JavaScript truthiness of a parsed value.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
 
 /// `Math.max` and `Math.min`: a NaN stays NaN.
 fn js_max(a: f64, b: f64) -> f64 {

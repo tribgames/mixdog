@@ -77,6 +77,10 @@ impl SessionHandoffEnv {
             .filter(|agent| !agent.is_empty())
             .unwrap_or_else(|| MIXY_AGENT_ID.to_owned())
     }
+
+    fn no_secret_host(&self, thread: &ThreadId, request_id: &str) -> bool {
+        thread.as_str().is_empty() || request_id.is_empty() || self.computers.secret_host(thread).is_none()
+    }
 }
 
 #[async_trait]
@@ -103,14 +107,14 @@ impl HandoffEnv for SessionHandoffEnv {
     }
 
     async fn computer_bind(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String {
-        if thread.as_str().is_empty() || request_id.is_empty() || self.computers.secret_host(thread).is_none() {
+        if self.no_secret_host(thread, request_id) {
             return "blocked".to_owned();
         }
         self.fill.computer_bind(thread, request_id, window_id, reference)
     }
 
     async fn computer_input(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String {
-        if thread.as_str().is_empty() || request_id.is_empty() || self.computers.secret_host(thread).is_none() {
+        if self.no_secret_host(thread, request_id) {
             return "blocked".to_owned();
         }
         self.fill.computer_input(thread, request_id, window_id, reference).await

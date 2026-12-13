@@ -211,7 +211,6 @@ impl HostWire for FakeHost {
         let (answer, pushes) = {
             let mut state = self.state();
             state.calls.push(Call { method: method.to_string(), params: params.clone() });
-            // The hooks run around every command and turn; a script that does not mention one is a host with nothing to say.
             if HOOKS.contains(&method) && state.expected.front().is_none_or(|next| next.method != method) {
                 return Ok(json!({}));
             }

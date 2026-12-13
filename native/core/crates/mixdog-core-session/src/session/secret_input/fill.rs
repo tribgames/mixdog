@@ -250,6 +250,7 @@ impl SecretFill {
             Err(_) => SecretOutcome::Blocked,
         }
     }
+
     /// `bindComputerSecret` (`secret_bind`): bind the request to the exact window and field ref
     /// the agent named. `bound`, or `no_field` when that target is missing or not a plain token.
     pub fn computer_bind(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String {

@@ -53,16 +53,7 @@ pub struct AgentKind<'a> {
     pub stall_cap_idle_seconds: Option<i64>,
 }
 
-/// `parseInt(raw, 10)`.
-fn parse_int(raw: &str) -> Option<i64> {
-    let text = js_trim_start(raw);
-    let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<i64>().ok().map(|n| n * sign)
-}
+use mixdog_js::parse_int_prefix as parse_int;
 
 fn present(env: Env<'_>, name: &str) -> Option<String> {
     env(name).filter(|raw| !raw.is_empty())

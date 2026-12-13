@@ -302,9 +302,7 @@ impl Default for CleanupOptions {
         }
     }
 }
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::now_ms;
 impl Worktrees {
     /// Managed branch worktrees as the policy sees them. `inspect` runs the per-worktree
     /// dirty/merge checks the removal needs; off, every ready worktree counts as clean and

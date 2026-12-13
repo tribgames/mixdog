@@ -152,7 +152,7 @@ impl Agents {
     /// [`Self::asked_report`] of a [`ProcessScope::PerSessionServer`] preset, on a server of the read's own: no server
     /// another session runs on takes a second session. Ending the read ends that server.
     async fn asked_own_server(self: &Arc<Self>, preset: &AgentPreset, command: &str) -> Option<Value> {
-        let program = self.quota_program(preset);
+        let program = self.program(preset);
         let open = self.quota_open(preset, &program)?;
         self.await_ephemeral_stops(&preset.id).await;
         let opening = self.begin_session_open();
@@ -175,7 +175,7 @@ impl Agents {
 
     async fn open_quota_session(&self, preset: &AgentPreset, server: &Arc<SharedServer>) -> Option<Arc<AgentSession>> {
         let lease = server.lease()?;
-        let program = self.quota_program(preset);
+        let program = self.program(preset);
         let open = self.quota_open(preset, &program)?;
         match AgentSession::open_on_shared_owned(lease, open, Arc::new(|| {}), Box::new(|| {})).await {
             Ok(owned) => Some(owned.into_parts().0),
@@ -184,10 +184,6 @@ impl Agents {
                 None
             }
         }
-    }
-
-    fn quota_program(&self, preset: &AgentPreset) -> Program {
-        lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| Program::at(preset.command.clone()))
     }
 
     /// The quota session's open: no conversation, no tools, no rules, in the folder the agent is checked in.
@@ -314,9 +310,14 @@ pub(crate) fn report_of(said: &str) -> Result<Value, String> {
     Ok(json!({ "groups": groups }))
 }
 
+/// The number (1-12) of the month `name`, abbreviated as `Jan` … `Dec`.
+pub(crate) fn month_number(name: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    MONTHS.iter().position(|month| *month == name).and_then(|at| u32::try_from(at + 1).ok())
+}
+
 /// `Dec 03, 2026, 09:34 UTC` as `2026-12-03T09:34:00Z`.
 fn reset_time(reset: &str) -> Option<String> {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let reset = reset.strip_suffix(" UTC")?;
     let mut parts = reset.split(", ");
     let (month, day) = parts.next()?.split_once(' ')?;
@@ -324,7 +325,7 @@ fn reset_time(reset: &str) -> Option<String> {
     if parts.next().is_some() {
         return None;
     }
-    let month = MONTHS.iter().position(|name| *name == month)? + 1;
+    let month = month_number(month)?;
     let (hour, minute) = time.split_once(':')?;
     let number = |text: &str, digits: usize, most: u32| (text.len() == digits).then(|| text.parse::<u32>().ok()).flatten().filter(|value| *value <= most);
     let (day, year, hour, minute) = (number(day, 2, 31)?, number(year, 4, 9999)?, number(hour, 2, 23)?, number(minute, 2, 59)?);

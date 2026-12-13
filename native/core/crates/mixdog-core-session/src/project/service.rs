@@ -443,9 +443,7 @@ impl ProjectService {
     }
 }
 
-fn now_ms() -> i64 {
-    mixdog_rt::wall_clock!().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use mixdog_rt::time::wall_now_ms as now_ms;
 
 #[async_trait]
 impl DomainService for ProjectService {

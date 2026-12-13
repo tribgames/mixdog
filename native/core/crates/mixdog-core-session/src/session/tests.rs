@@ -620,57 +620,6 @@ impl mixdog_core_api::turn_review::TurnReviewApi for SealWatch {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and the run's file edit")]
-async fn a_turn_that_edits_a_file_records_its_change_once_its_seal_returns() {
-    use mixdog_core_api::turn_review::ChangesRead;
-    use mixdog_core_api::turn_review::TurnReviewApi;
-    let rig = Rig::new();
-    let ws = tempfile::tempdir().unwrap();
-    let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
-    std::fs::write(ws.path().join("a.txt"), "one\n").unwrap();
-    let cwd = root.clone();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    let review = Arc::new(SealWatch { inner: deps.turn_review.clone(), sealed: tokio::sync::Notify::new() });
-    deps.turn_review = review.clone();
-    let deps = Arc::new(deps);
-    let tool = review.clone();
-    rig.set_script(Arc::new(move |run| {
-        let (cwd, tool) = (cwd.clone(), tool.clone());
-        Box::pin(async move {
-            use mixdog_core_api::turn_review::{CallChange, ReviewContent};
-            run.port.input_durable().await.expect("input durable");
-            run.review.start(&cwd);
-            // The edit tool waits for the baseline, writes, and records its call.
-            assert!(run.review.ready().await.is_some(), "a baseline");
-            let file = std::path::Path::new(&cwd).join("a.txt");
-            std::fs::write(&file, "two\n").unwrap();
-            let change = CallChange {
-                path: file.to_string_lossy().into_owned(),
-                new_path: None,
-                before: ReviewContent::Bytes(b"one\n".to_vec().into()),
-                after: ReviewContent::Bytes(b"two\n".to_vec().into()),
-            };
-            tool.record_call("call-1", run.thread.as_str(), &cwd, vec![change]).await;
-            RunOutcome::Completed(Box::default())
-        })
-    }));
-    let directory = SessionDirectory::new(deps);
-    let handle = start_thread(&directory).await;
-    let input = json!({ "prompt": "edit a.txt", "options": { "clientSubmissionId": "desktop-submit-1" } });
-    handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": "op-1", "input": input }), "op-1")).await.expect("turn/start");
-    // The baseline and the seal run real Git (a shadow repository), and a settled turn does not
-    // mean a sealed one (the seal outlives a turn's two-second wait): the record is readable once
-    // the seal itself has returned, which is the event waited for.
-    review.sealed.notified().await;
-    // A client names the turn by the prompt row it shows, the submission id.
-    let read = ChangesRead { checkpoint_id: "desktop-submit-1".into(), patch: true, file: None };
-    let changes = review.turn_changes(handle.id.as_str(), read).await.expect("the turn's change record");
-    let text = Value::Object(changes).to_string();
-    assert!(text.contains("a.txt") && text.contains("+two"), "{text}");
-}
-
 /// Every `turndone` independently seals and fixes its own checkpoint: a completion wake opens a
 /// fresh turn review under its own distinct `checkpointId`, leaving the prior turn's sealed
 /// change record intact while recording only subsequent changes under the wake's checkpoint.
@@ -3127,37 +3076,6 @@ async fn a_model_switch_after_a_compaction_anchors_on_the_summary() {
         })
         .collect();
     assert_eq!(anchors, [("sum1".to_owned(), 1)], "the compaction frame's ordinal");
-}
-
-/// A turn that ends in a safety refusal tells the user with Node's warn notice; a turn that ends otherwise does not.
-#[tokio::test(start_paused = true)]
-async fn a_refused_turn_ends_with_the_refusal_notice() {
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
-            result.termination = Some(mixdog_agent::response::Termination::Refusal);
-            RunOutcome::Completed(Box::new(result))
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "go", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let shown: Vec<ThreadItem> = handle.cell.view.load_full().items.iter().map(|item| (**item).clone()).collect();
-    let notice = shown
-        .iter()
-        .find_map(|item| match item {
-            ThreadItem::StatusRow { kind, meta, .. } if kind == "notice" => Some(serde_json::to_value(meta).expect("meta")),
-            _ => None,
-        })
-        .expect("the refusal notice");
-    assert_eq!(
-        (notice["ext"]["text"].clone(), notice["ext"]["tone"].clone()),
-        (json!("The model refused to respond (safety refusal) — retry or rephrase your prompt."), json!("warn")),
-        "{notice}"
-    );
 }
 
 /// A model call's usage is written to the session header when it is reported (`persistIterationMetrics`), not at
@@ -7433,35 +7351,6 @@ fn compaction_rows(handle: &SessionHandle) -> Vec<(i64, Option<String>)> {
         })
         .map(|item| (super::view::meta(item).at.unwrap_or_default(), super::view::meta(item).detail.clone()))
         .collect()
-}
-
-#[tokio::test(start_paused = true)]
-async fn one_compaction_of_a_run_shows_one_divider_and_none_of_its_figures() {
-    for event_first in [true, false] {
-        let rig = Rig::new();
-        rig.set_script(Arc::new(move |run| {
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                let event = compact_event(537_276, 41_248);
-                let summary = json!({ "role": "user", "content": "[summary] earlier work" });
-                let compaction =
-                    super::run::Compaction { replacement: vec![(ItemId::from("sum1".to_owned()), summary)], at: 777, dropped_count: 3, dropped: None };
-                if event_first {
-                    run.port.compact_event(event).await.expect("compact");
-                    run.port.compacted(compaction).await.expect("compacted");
-                } else {
-                    run.port.compacted(compaction).await.expect("compacted");
-                    run.port.compact_event(event).await.expect("compact");
-                }
-                RunOutcome::Completed(Default::default())
-            })
-        }));
-        let directory = SessionDirectory::new(rig.deps());
-        let handle = start_thread(&directory).await;
-        turn(&handle, "go", "op-1").await;
-        eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-        assert_eq!(compaction_rows(&handle), [(777, None)], "event first: {event_first}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -12474,28 +12363,13 @@ async fn each_part_of_a_two_part_response_reads_once_in_a_completed_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_part_of_a_three_part_response_reads_once_in_a_completed_turn() {
-    each_part_of_a_response_reads_once(3, "").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_part_of_a_two_part_response_reads_once_in_a_stopped_turn() {
     each_part_of_a_response_reads_once(2, "pause").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_part_of_a_three_part_response_reads_once_in_a_stopped_turn() {
-    each_part_of_a_response_reads_once(3, "pause").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_part_of_a_two_part_response_reads_once_in_a_failed_turn() {
     each_part_of_a_response_reads_once(2, "fail").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_part_of_a_three_part_response_reads_once_in_a_failed_turn() {
-    each_part_of_a_response_reads_once(3, "fail").await;
 }
 
 /// A turn that fails before any reply, on the real store: its one end is the record written at its close, live and

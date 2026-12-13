@@ -39,6 +39,22 @@ fn collect_extra_step_paths(steps: &[super::tracker::Step], path: &str, old_path
     out
 }
 
+/// A chain record file's leading keys: its path, a rename's old path, the other paths its steps
+/// passed through, and its status.
+fn chain_meta(edit: &Edit, path: &str, old_path: &str) -> Obj {
+    let mut meta = Obj::new();
+    meta.insert("path".into(), Value::String(path.to_owned()));
+    if old_path != path {
+        meta.insert("oldPath".into(), Value::String(old_path.to_owned()));
+    }
+    let step_paths = collect_extra_step_paths(&edit.steps, path, old_path);
+    if !step_paths.is_empty() {
+        meta.insert("stepPaths".into(), Value::Array(step_paths));
+    }
+    meta.insert("status".into(), Value::String(edit.status.to_string()));
+    meta
+}
+
 /// A record file for an edit the worktree root cannot replay: outside it, or too large/binary to
 /// capture. Display-only (`viewPatch`), never undone.
 fn untrackable_record_file(differ: &LineDiffer, edit: &Edit, root: &str, budget: &mut LineDiffBudget) -> RawFile {
@@ -50,16 +66,7 @@ fn untrackable_record_file(differ: &LineDiffer, edit: &Edit, root: &str, budget:
         edit.steps.iter().map(|step| named_change_patch(differ, &step.before.content, &step.after.content, &path, &path, budget)).collect()
     };
     let view_patch: String = named.iter().map(|n| n.patch.as_str()).collect();
-    let mut meta = Obj::new();
-    meta.insert("path".into(), Value::String(path.clone()));
-    if old_path != path {
-        meta.insert("oldPath".into(), Value::String(old_path.clone()));
-    }
-    let step_paths = collect_extra_step_paths(&edit.steps, &path, &old_path);
-    if !step_paths.is_empty() {
-        meta.insert("stepPaths".into(), Value::Array(step_paths));
-    }
-    meta.insert("status".into(), Value::String(edit.status.to_string()));
+    let mut meta = chain_meta(edit, &path, &old_path);
     meta.insert("additions".into(), Value::from(named.iter().map(|n| n.additions).sum::<u64>()));
     meta.insert("deletions".into(), Value::from(named.iter().map(|n| n.deletions).sum::<u64>()));
     if !view_patch.is_empty() {
@@ -147,16 +154,7 @@ pub fn edit_change_file(differ: &LineDiffer, edit: &Edit, root: &str, object_for
     let path = tracked_relative_path(root, &edit.end);
     let old_path = tracked_relative_path(root, &edit.start);
     let count = |sections: &[RawFile], key: &str| sections.iter().map(|s| s.meta.get(key).and_then(Value::as_u64).unwrap_or(0)).sum::<u64>();
-    let mut meta = Obj::new();
-    meta.insert("path".into(), Value::String(path.clone()));
-    if old_path != path {
-        meta.insert("oldPath".into(), Value::String(old_path.clone()));
-    }
-    let step_paths = collect_extra_step_paths(&edit.steps, &path, &old_path);
-    if !step_paths.is_empty() {
-        meta.insert("stepPaths".into(), Value::Array(step_paths));
-    }
-    meta.insert("status".into(), Value::String(edit.status.to_string()));
+    let mut meta = chain_meta(edit, &path, &old_path);
     meta.insert("additions".into(), Value::from(count(&sections, "additions")));
     meta.insert("deletions".into(), Value::from(count(&sections, "deletions")));
     if let Some(blocked) = sections.iter().find(|s| s.meta.get("revertable") != Some(&Value::Bool(true))) {

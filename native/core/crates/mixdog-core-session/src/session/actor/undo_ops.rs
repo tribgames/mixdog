@@ -30,6 +30,18 @@ fn map_ack(ack: oneshot::Receiver<Result<(), RunError>>, tx: oneshot::Sender<Res
     });
 }
 
+/// The header change that keeps `durable` as the pending undo, or unsets it (`None`).
+fn pending_undo_change(durable: Option<&DurablePendingUndo>) -> HeaderChange {
+    match durable {
+        Some(durable) => {
+            let mut set = serde_json::Map::new();
+            set.insert(PENDING_UNDO_KEY.to_owned(), serde_json::to_value(durable).expect("DurablePendingUndo serializes"));
+            HeaderChange { set, ..Default::default() }
+        }
+        None => HeaderChange { unset: vec![PENDING_UNDO_KEY.to_owned()], ..Default::default() },
+    }
+}
+
 fn undo_op_ref(op_id: &OpId, result_val: Value) -> Option<OpRef> {
     let id_text = Text::try_from(op_id.as_str().to_owned()).ok()?;
     let method = Text::try_from("thread/undo".to_owned()).ok()?;
@@ -38,7 +50,7 @@ fn undo_op_ref(op_id: &OpId, result_val: Value) -> Option<OpRef> {
 }
 
 impl SessionActor {
-    fn has_unsaved_history(&self) -> bool {
+    pub(super) fn has_unsaved_history(&self) -> bool {
         self.after_compaction.is_some()
             || (self.run.is_none() && !self.acked.runs.is_empty())
             || self.outbox.records().any(|record| matches!(record, Record::Item(_) | Record::Amend(_) | Record::Rewind(_) | Record::Compacted(_)))
@@ -46,6 +58,63 @@ impl SessionActor {
 
     fn pending_undo_note(&self, value: Option<mixdog_app_protocol::v2::thread::PendingUndoState>) -> Note {
         Note::new("thread/pendingUndo/updated", &ThreadSectionParams { thread_id: self.id.clone(), value })
+    }
+
+    /// The header keeps `durable` as the pending undo (`None`: none), told as `thread/pendingUndo/updated`.
+    pub(super) fn store_pending_undo(&mut self, durable: Option<DurablePendingUndo>) {
+        let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(pending_undo_change(durable.as_ref())) });
+        let note = self.pending_undo_note(durable.map(|durable| durable.public));
+        self.accept_record(meta, Class::Control, Display::None, vec![note], Vec::new());
+    }
+
+    /// An undo execution or crash recovery ended ([`UndoFlightGuard`]): its waiters go on, the stored turn ends follow an undo
+    /// that settled without its cut, and the queue drains unless the undo committed.
+    pub(super) fn undo_flight_ended(&mut self) {
+        self.undo_in_flight = false;
+        self.undo_cancel = None;
+        self.undo_abort_starting = false;
+        self.publish_flags();
+        for tx in self.undo_flight_waiters.drain(..) {
+            let _ = tx.send(());
+        }
+        // If an undo-to-point ended without rewinding history (e.g. NeedsAttention after
+        // partial file revert), sync stored TurnEnd.changes for its remaining checkpoints.
+        if let Some(durable) = pending_undo_from_header(&self.acked.header)
+            && !durable.conversation_cut
+            && !durable.checkpoints.is_empty()
+            && let Some(inbox) = self.ch.inbox.upgrade()
+        {
+            let (review, thread) = (self.deps.turn_review.clone(), self.id.clone());
+            let checkpoints: Vec<String> = durable.checkpoints.into_iter().map(|cp| cp.checkpoint_id).collect();
+            drop(mixdog_rt::spawn("undo-turn-changes-sync", TaskClass::Work, async move {
+                for checkpoint_id in checkpoints {
+                    let patch = match super::super::turn_snapshot::read_turn_changes_outcome(&review, thread.as_str(), &checkpoint_id).await {
+                        super::super::turn_snapshot::TurnChangesOutcome::Ready(changes) => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes }),
+                        super::super::turn_snapshot::TurnChangesOutcome::Missing => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes: None }),
+                        super::super::turn_snapshot::TurnChangesOutcome::Unchanged => None,
+                    };
+                    if let Some(patch) = patch {
+                        let (tx, rx) = oneshot::channel();
+                        if inbox.send(Inbox::UpdateTurnEndChanges { patch, tx }).await.is_ok() {
+                            let _ = rx.await;
+                        }
+                    }
+                }
+            }));
+        }
+        if !self.deleting && !self.pending_undo_blocking() {
+            let committed = self
+                .projected
+                .sections
+                .pending_undo
+                .as_ref()
+                .and_then(|p| p.receipt.as_ref())
+                .is_some_and(|r| r.outcome == mixdog_app_protocol::v2::thread::UndoOutcome::Committed);
+            if !committed {
+                self.start_next_queued();
+            }
+            self.try_unload();
+        }
     }
 
     pub(super) fn undo_activity_stamp(&self) -> UndoActivityStamp {
@@ -156,9 +225,7 @@ impl SessionActor {
         let clear_hold = ClearHold::new(self.jobs_tx.clone());
         let flight = UndoFlightGuard::new(self.jobs_tx.clone());
 
-        let mut set = serde_json::Map::new();
-        set.insert(PENDING_UNDO_KEY.to_owned(), serde_json::to_value(&durable).expect("DurablePendingUndo serializes"));
-        let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
+        let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(pending_undo_change(Some(&durable))) });
         let note = self.pending_undo_note(Some(durable.public.clone()));
         let (ack_tx, ack_rx) = oneshot::channel();
         self.accept_record(meta, Class::Control, Display::None, vec![note], vec![Effect::MarkAck(ack_tx)]);
@@ -237,7 +304,7 @@ impl SessionActor {
 
     pub(super) fn undo_stop_running_turn(&mut self, tx: oneshot::Sender<Result<UndoRunStop, CoreError>>) {
         if let Some(deferred) = self.deferred_start.take() {
-            self.refuse_start(deferred.reply, &coded("session", TURN_STOPPED, "Cancelled by undo."));
+            self.refuse_start(deferred.reply, &undo_cancelled());
         }
         let mut in_flight_tools = self.cell.detached_tools_snapshot();
         if self.run.is_none() && !self.starting && !self.settling {
@@ -291,14 +358,7 @@ impl SessionActor {
                 return;
             }
         }
-        let change = match &durable {
-            Some(d) => {
-                let mut set = serde_json::Map::new();
-                set.insert(PENDING_UNDO_KEY.to_owned(), serde_json::to_value(d).expect("DurablePendingUndo serializes"));
-                HeaderChange { set, ..Default::default() }
-            }
-            None => HeaderChange { unset: vec![PENDING_UNDO_KEY.to_owned()], ..Default::default() },
-        };
+        let change = pending_undo_change(durable.as_ref());
         let op = op_result.and_then(|(op_id, val)| undo_op_ref(&op_id, val));
         let note = self.pending_undo_note(durable.map(|d| d.public));
         let meta = Record::Meta(MetaRecord { op, change: Slot::Inline(change) });
@@ -322,7 +382,7 @@ impl SessionActor {
     pub(super) fn undo_commit_cut(&mut self, durable: DurablePendingUndo, skip_rewind: bool, tx: oneshot::Sender<Result<(), CoreError>>) {
         self.undo_cut_epoch += 1;
         if let Some(deferred) = self.deferred_start.take() {
-            self.refuse_start(deferred.reply, &coded("session", TURN_STOPPED, "Cancelled by undo."));
+            self.refuse_start(deferred.reply, &undo_cancelled());
         }
         self.pending_retry = None;
         self.drain_held = false;
@@ -363,10 +423,8 @@ impl SessionActor {
             self.accept_record(record, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
         self.remove_turns_loop(&|turn| durable.affected_turns.iter().any(|taken| taken == turn));
-        let mut set = serde_json::Map::new();
-        set.insert(PENDING_UNDO_KEY.to_owned(), serde_json::to_value(&durable).expect("DurablePendingUndo serializes"));
         let op = durable.public.receipt.as_ref().and_then(|receipt| serde_json::to_value(receipt).ok()).and_then(|val| undo_op_ref(&durable.public.op_id, val));
-        let meta = Record::Meta(MetaRecord { op, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
+        let meta = Record::Meta(MetaRecord { op, change: Slot::Inline(pending_undo_change(Some(&durable))) });
         let note = self.pending_undo_note(Some(durable.public.clone()));
         let mut effects = vec![Effect::MarkAck(ack_tx)];
         if !skip_rewind {

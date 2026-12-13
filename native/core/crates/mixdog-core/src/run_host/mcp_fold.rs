@@ -144,6 +144,11 @@ fn relink_promoted_mcp_tools(session: &mut Value, live_by_name: &ByName) {
 }
 
 impl ToolSurface<'_> {
+    fn refresh_mcp_instructions(&self, session: &mut Value) {
+        let scope = session.get("mcpScopeId").and_then(Value::as_str).map(str::to_owned);
+        session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
+    }
+
     /// `refreshInitialDeferredMcpSurface(session, liveMcpTools)`: folds the LIVE MCP tools into the boot
     /// catalog and the first-turn surface. A server gone since creation leaves the initial surface (nothing was
     /// sent yet); the prompt's deferred-tool block is rebuilt in place and only the names that landed in it are
@@ -185,8 +190,7 @@ impl ToolSurface<'_> {
             return true;
         }
         // A newly connected server's block belongs in the prompt block rebuilt below.
-        let scope = session.get("mcpScopeId").and_then(Value::as_str).map(str::to_owned);
-        session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
+        self.refresh_mcp_instructions(session);
         let pool = self.pool_tool_names(session);
         if !apply_initial_manifest(session, &pool, true, self.clock) {
             return false;
@@ -229,8 +233,7 @@ impl ToolSurface<'_> {
         let map = map_mut(session);
         map.insert("deferredToolCatalog".into(), Value::Array(sorted_catalog_by_measured_usage(by_name.into_catalog())));
         map.insert("deferredLateToolCatalog".into(), Value::Array(remaining));
-        let scope = session.get("mcpScopeId").and_then(Value::as_str).map(str::to_owned);
-        session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
+        self.refresh_mcp_instructions(session);
         if session
             .get("messages")
             .and_then(Value::as_array)

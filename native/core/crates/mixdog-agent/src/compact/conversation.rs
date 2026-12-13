@@ -34,6 +34,11 @@ use crate::message::Source;
 use crate::message::ToolKind;
 use crate::project::strip_runtime_user_context;
 
+mod batch_read;
+
+use batch_read::parse_batch_read_header;
+use batch_read::trim_batch_read_body;
+
 const HANDOFF_SOURCE_CHUNK_CHARS: usize = 1_600;
 /// What the summary reads of runtime conversation rows.
 const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
@@ -57,11 +62,6 @@ const SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS: usize = 5_000;
 const SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS: usize = 2_500;
 /// Number of most recent assistant tool-call groups kept verbatim during progressive summary trimming.
 const SUMMARY_PROTECTED_RECENT_TOOL_GROUPS: usize = 2;
-/// UTF-16 units reserved for the `\n… [N chars omitted]\n` separator inside a trimmed batch entry.
-const BATCH_OMISSION_MARKER_RESERVE: usize = 32;
-/// Minimum UTF-16 excerpt required for each nonempty `[ok]` batch entry; if protected material leaves
-/// less room than this, the batch is kept verbatim rather than reduced to headers with empty excerpts.
-const MIN_BATCH_ENTRY_EXCERPT_CHARS: usize = 400;
 
 /// The first text of a content (a string, or the first text part).
 fn first_text(content: &Content) -> String {
@@ -117,7 +117,7 @@ pub(super) fn chunk(role: Role, content: &str) -> Vec<AgentMessage> {
     while offset < units.len() {
         let end = code_point_end(&units, (offset + HANDOFF_SOURCE_CHUNK_CHARS).min(units.len()));
         let text = String::from_utf16_lossy(&units[offset..end]);
-        out.push(if role == Role::User { AgentMessage::user(text) } else { AgentMessage::assistant(text, Vec::new()) });
+        out.push(single_record(role, text));
         offset = end;
     }
     out
@@ -202,12 +202,7 @@ fn collapse_space(text: &str) -> String {
 }
 
 fn tool_call_line(name: &str, arguments: &serde_json::Value, result: Option<&AgentMessage>) -> String {
-    let raw = match arguments {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Null => "{}".to_owned(),
-        other => mixdog_js::json_stringify(other),
-    };
-    let args = bounded(&collapse_space(&raw), THRESHOLD_TOOL_ARGS_CHARS);
+    let args = bounded(&collapse_space(&arguments_text(arguments)), THRESHOLD_TOOL_ARGS_CHARS);
     // Arguments arrive redacted; the outcome is redacted here, before any cut
     // can split a secret from its key.
     let outcome = js_trim(&redact_raw_secret_string(&result.map(|r| content_text(&r.message.content)).unwrap_or_default())).to_owned();
@@ -221,14 +216,17 @@ fn tool_call_line(name: &str, arguments: &serde_json::Value, result: Option<&Age
     format!("[tool call] {name}({args}) → {tail}")
 }
 
-fn serialized_tool_args(arguments: &serde_json::Value) -> String {
-    let redacted = redact_arguments(arguments);
-    let value = redacted.as_ref().unwrap_or(arguments);
-    match value {
+fn arguments_text(arguments: &serde_json::Value) -> String {
+    match arguments {
         serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Null => "{}".to_owned(),
         other => mixdog_js::json_stringify(other),
     }
+}
+
+fn serialized_tool_args(arguments: &serde_json::Value) -> String {
+    let redacted = redact_arguments(arguments);
+    arguments_text(redacted.as_ref().unwrap_or(arguments))
 }
 
 fn tool_call_label(call: &ToolCall) -> String {
@@ -257,41 +255,41 @@ fn is_error_or_absent_result_body(body: &str) -> bool {
 fn project_tool_call_record(call: &ToolCall, result: Option<&AgentMessage>) -> ProjectedToolRecord {
     let label = tool_call_label(call);
     let args = head_tail_bounded(&serialized_tool_args(&call.arguments), SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
-    let (status, body, eligible_success, is_batch_read) = match result {
-        None => (" (missing)", "(no result)".to_owned(), false, false),
-        Some(r) => {
-            let raw = content_text(&r.message.content);
-            if js_trim(&raw) == MISSING_TOOL_RESULT {
-                (" (missing)", "(no result)".to_owned(), false, false)
-            } else {
-                let failed = r.tool_kind == Some(ToolKind::Error) || r.message.is_error;
-                let redacted = redact_raw_secret_string(&raw);
-                if js_trim(&redacted).is_empty() {
-                    if failed { (" (failed)", "(empty result)".to_owned(), false, false) } else { (" (empty)", "(empty result)".to_owned(), false, false) }
-                } else {
-                    let shown = if matches!(call.name.as_str(), "ask_user" | "handoff_user") {
-                        redacted
-                    } else {
-                        head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS)
-                    };
-                    let eligible = !failed
-                        && matches!(call.name.as_str(), "read" | "grep" | "code_graph" | "glob" | "find" | "list")
-                        && !is_error_or_absent_result_body(&shown);
-                    let first_line = shown.split('\n').next().unwrap_or_default();
-                    let batch = call.name == "read"
-                        && (call.arguments.get("file_path").is_some_and(serde_json::Value::is_array)
-                            || matches!(r.message.content, Content::Parts(_))
-                            || parse_batch_read_header(first_line).is_some());
-                    (if failed { " (failed)" } else { "" }, shown, eligible, batch)
-                }
-            }
-        }
-    };
+    let (status, body, eligible_success, is_batch_read) = project_tool_result(call, result);
     let prefix = format!("[tool call: {label}]\narguments:\n{args}\n[tool result{status}: {label}]\n");
     let body_offset = prefix.len();
     let trimmable = eligible_success.then(|| (body_offset, sha256_bytes(&prefix), is_batch_read));
     let text = format!("{prefix}{body}");
     ProjectedToolRecord { text, trimmable }
+}
+
+/// A call's result as the summary reads it: `(status, body, eligible for trimming, batch read)`.
+fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'static str, String, bool, bool) {
+    let Some(r) = result else {
+        return (" (missing)", "(no result)".to_owned(), false, false);
+    };
+    let raw = content_text(&r.message.content);
+    if js_trim(&raw) == MISSING_TOOL_RESULT {
+        return (" (missing)", "(no result)".to_owned(), false, false);
+    }
+    let failed = r.tool_kind == Some(ToolKind::Error) || r.message.is_error;
+    let redacted = redact_raw_secret_string(&raw);
+    if js_trim(&redacted).is_empty() {
+        return (if failed { " (failed)" } else { " (empty)" }, "(empty result)".to_owned(), false, false);
+    }
+    let shown = if matches!(call.name.as_str(), "ask_user" | "handoff_user") {
+        redacted
+    } else {
+        head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS)
+    };
+    let eligible =
+        !failed && matches!(call.name.as_str(), "read" | "grep" | "code_graph" | "glob" | "find" | "list") && !is_error_or_absent_result_body(&shown);
+    let first_line = shown.split('\n').next().unwrap_or_default();
+    let batch = call.name == "read"
+        && (call.arguments.get("file_path").is_some_and(serde_json::Value::is_array)
+            || matches!(r.message.content, Content::Parts(_))
+            || parse_batch_read_header(first_line).is_some());
+    (if failed { " (failed)" } else { "" }, shown, eligible, batch)
 }
 
 /// One older successful `read`/`grep` record projected from a real tool call, carrying its exact
@@ -405,10 +403,6 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage], summary: bool) ->
     (out, SummaryTrimPlan { expected_len, rows_offset: 0, candidates })
 }
 
-fn conversation_rows(messages: &[AgentMessage], summary: bool) -> Vec<AgentMessage> {
-    conversation_rows_with_trim_plan(messages, summary).0
-}
-
 /// What the isolated summary writer reads: the previous summary (if any) plus
 /// chronological conversation records, and the active user request as
 /// orientation for the first batch.
@@ -434,10 +428,7 @@ pub async fn conversation_summary_input(ctx: &FreshContext<'_>, messages: &[Agen
         }
         None => None,
     };
-    let mut turn_input: Vec<usize> = pending_task_notification_indexes(&source.live);
-    turn_input.extend(latest_user);
-    let rest: Vec<AgentMessage> = source.live.iter().enumerate().filter(|(i, _)| !turn_input.contains(i)).map(|(_, m)| m.clone()).collect();
-    let rest = super::text_utils::with_referenced_text(ctx.attachments, rest).await?;
+    let rest = without_turn_input(ctx, &source.live, latest_user).await?;
     let mut out: Vec<AgentMessage> = source.previous_summary.into_iter().collect();
     let rows_offset = out.len();
     let (rows, mut trim_plan) = conversation_rows_with_trim_plan(&rest, true);
@@ -460,13 +451,18 @@ pub async fn conversation_compaction_input(
         return conversation_summary_input(ctx, messages).await.map(|input| input.messages);
     }
     let source = split_fresh_source(ctx, messages).await;
-    let mut turn_input: Vec<usize> = pending_task_notification_indexes(&source.live);
-    turn_input.extend(latest_actual_user_instruction_index(&source.live));
-    let rest: Vec<AgentMessage> = source.live.iter().enumerate().filter(|(i, _)| !turn_input.contains(i)).map(|(_, m)| m.clone()).collect();
-    let rest = super::text_utils::with_referenced_text(ctx.attachments, rest).await?;
+    let rest = without_turn_input(ctx, &source.live, latest_actual_user_instruction_index(&source.live)).await?;
     let mut out: Vec<AgentMessage> = source.previous_summary.into_iter().collect();
-    out.extend(conversation_rows(&rest, false));
+    out.extend(conversation_rows_with_trim_plan(&rest, false).0);
     Ok(out)
+}
+
+/// `live` less the turn input (the request at `latest_user` and unanswered notifications), its stored text read.
+async fn without_turn_input(ctx: &FreshContext<'_>, live: &[AgentMessage], latest_user: Option<usize>) -> Result<Vec<AgentMessage>, crate::env::CompactError> {
+    let mut turn_input: Vec<usize> = pending_task_notification_indexes(live);
+    turn_input.extend(latest_user);
+    let rest: Vec<AgentMessage> = live.iter().enumerate().filter(|(i, _)| !turn_input.contains(i)).map(|(_, m)| m.clone()).collect();
+    super::text_utils::with_referenced_text(ctx.attachments, rest).await
 }
 
 /// Outcome of progressive summary-input trimming over `head`.
@@ -488,285 +484,6 @@ fn measure_compaction_prompt_tokens(
     let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
     sys.message.role = Role::System;
     meter.messages(&[sys, AgentMessage::user(prompt)])
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BatchEntryStatus {
-    Ok,
-    Preserved,
-}
-
-struct BatchEntry<'a> {
-    header: &'a str,
-    body: &'a str,
-    status: BatchEntryStatus,
-}
-
-fn parse_batch_read_header(first_line: &str) -> Option<usize> {
-    let rest = first_line.strip_prefix("read ")?;
-    let digits_end = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits_end == 0 {
-        return None;
-    }
-    let count: usize = rest[..digits_end].parse().ok()?;
-    if count < 2 {
-        return None;
-    }
-    let after = &rest[digits_end..];
-    if !after.is_empty() && !after.starts_with(' ') {
-        return None;
-    }
-    Some(count)
-}
-
-fn is_valid_batch_entry_suffix(suffix: &str) -> bool {
-    if suffix.is_empty() {
-        return true;
-    }
-    if let Some(rest) = suffix.strip_prefix(" (truncated ") {
-        return rest.ends_with(')');
-    }
-    if let Some(rest) = suffix.strip_prefix(" [= entry #") {
-        let Some(rest) = rest.strip_suffix(", identical result omitted]") else {
-            return false;
-        };
-        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
-    }
-    false
-}
-
-fn parse_batch_entry_header(line: &str) -> Option<BatchEntryStatus> {
-    if line.is_empty() || line.starts_with(char::is_whitespace) || line.starts_with('[') || line.starts_with("//") {
-        return None;
-    }
-    for (tag, status) in [(" [ok]", BatchEntryStatus::Ok), (" [error]", BatchEntryStatus::Preserved), (" [absent]", BatchEntryStatus::Preserved)] {
-        let Some(pos) = line.rfind(tag) else {
-            continue;
-        };
-        if pos == 0 {
-            continue;
-        }
-        let suffix = &line[pos + tag.len()..];
-        if !is_valid_batch_entry_suffix(suffix) {
-            continue;
-        }
-        let status = if suffix.starts_with(" [= entry #") { BatchEntryStatus::Preserved } else { status };
-        return Some(status);
-    }
-    None
-}
-
-/// Parses a `read_batch::render_text` body only when the number of parsed entries matches the batch
-/// header's count exactly; returns `None` when entry boundaries are ambiguous so callers keep the original.
-fn parse_batch_read_body(body: &str) -> Option<(&str, Vec<BatchEntry<'_>>)> {
-    let (batch_header, rest) = body.split_once("\n\n")?;
-    let expected_count = parse_batch_read_header(batch_header)?;
-    let mut entry_starts: Vec<(usize, BatchEntryStatus)> = Vec::new();
-    let first_line_end = rest.find('\n').unwrap_or(rest.len());
-    let first_status = parse_batch_entry_header(&rest[..first_line_end])?;
-    entry_starts.push((0, first_status));
-
-    let mut search_from = 0;
-    while let Some(rel) = rest[search_from..].find("\n\n") {
-        let sep = search_from + rel;
-        let next = sep + 2;
-        if next >= rest.len() {
-            break;
-        }
-        let line_end = rest[next..].find('\n').map_or(rest.len(), |i| next + i);
-        if let Some(status) = parse_batch_entry_header(&rest[next..line_end]) {
-            entry_starts.push((next, status));
-        }
-        search_from = sep + 1;
-    }
-
-    if entry_starts.len() != expected_count {
-        return None;
-    }
-
-    let mut entries = Vec::with_capacity(expected_count);
-    for (idx, &(start, status)) in entry_starts.iter().enumerate() {
-        let end = if idx + 1 < entry_starts.len() { entry_starts[idx + 1].0 - 2 } else { rest.len() };
-        let block = &rest[start..end];
-        let (header, entry_body) = match block.split_once('\n') {
-            Some((h, b)) => (h, b),
-            None => (block, ""),
-        };
-        entries.push(BatchEntry { header, body: entry_body, status });
-    }
-    Some((batch_header, entries))
-}
-
-fn is_read_range_opening_line(line: &str) -> bool {
-    (line.starts_with("[lines ") && line.ends_with(']'))
-        || (line.starts_with("[window lines ") && line.ends_with(']'))
-        || (line.starts_with("... [tail of ") && line.ends_with(']'))
-}
-
-fn is_read_range_footer_line(line: &str) -> bool {
-    line.ends_with(']')
-        && (line.starts_with("[lines ")
-            || line.starts_with("[window lines ")
-            || line.starts_with("[output capped at ")
-            || line.starts_with("[tail incomplete: "))
-}
-
-fn split_read_entry_markers(body: &str) -> (Option<&str>, &str, Option<&str>) {
-    if body.is_empty() {
-        return (None, "", None);
-    }
-    let (opening, mut middle) = match body.split_once('\n') {
-        Some((first, rest)) if is_read_range_opening_line(first) => (Some(first), rest),
-        None if is_read_range_opening_line(body) => return (Some(body), "", None),
-        _ => (None, body),
-    };
-    let closing = match middle.rsplit_once('\n') {
-        Some((rest, last)) if is_read_range_footer_line(last) => {
-            middle = rest;
-            Some(last)
-        }
-        None if !middle.is_empty() && is_read_range_footer_line(middle) => {
-            let last = middle;
-            middle = "";
-            Some(last)
-        }
-        _ => None,
-    };
-    (opening, middle, closing)
-}
-
-fn has_embedded_range_marker(middle: &str) -> bool {
-    middle.lines().any(is_read_range_opening_line)
-}
-
-fn head_tail_within_budget(text: &str, budget_units: usize) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if units.len() <= budget_units {
-        return text.to_owned();
-    }
-    if budget_units <= BATCH_OMISSION_MARKER_RESERVE {
-        let marker = format!("… [{} chars omitted]", units.len());
-        return if utf16_len(&marker) < units.len() { marker } else { text.to_owned() };
-    }
-    let content_budget = budget_units - BATCH_OMISSION_MARKER_RESERVE;
-    let head = (content_budget * 2) / 3;
-    let tail = content_budget - head;
-    head_tail_bounded(text, budget_units, head, tail)
-}
-
-/// Distributes `max_chars` across every `[ok]` entry in a batch `read` while preserving the batch header,
-/// every entry's path/status/line-range markers, any `[error]`/`[absent]` entries verbatim, and any
-/// multi-range entry verbatim. Returns `None` (keep batch verbatim) when protected entries leave less
-/// than `MIN_BATCH_ENTRY_EXCERPT_CHARS` for any trimmed `[ok]` entry.
-fn trim_batch_read_body(body: &str, max_chars: usize) -> Option<String> {
-    let original_units = utf16_len(body);
-    if original_units <= max_chars {
-        return None;
-    }
-    let (batch_header, entries) = parse_batch_read_body(body)?;
-
-    struct Prepared<'a> {
-        header: &'a str,
-        opening: Option<&'a str>,
-        middle: &'a str,
-        closing: Option<&'a str>,
-        preserved_raw: Option<&'a str>,
-        middle_units: usize,
-    }
-
-    let mut prepared = Vec::with_capacity(entries.len());
-    // Account for batch header + "\n\n" separators between blocks.
-    let mut fixed_units = utf16_len(batch_header) + entries.len() * 2;
-    let mut ok_indices: Vec<usize> = Vec::new();
-
-    for (idx, entry) in entries.iter().enumerate() {
-        if entry.status == BatchEntryStatus::Preserved {
-            fixed_units += utf16_len(entry.header);
-            if !entry.body.is_empty() {
-                fixed_units += 1 + utf16_len(entry.body);
-            }
-            prepared.push(Prepared { header: entry.header, opening: None, middle: "", closing: None, preserved_raw: Some(entry.body), middle_units: 0 });
-            continue;
-        }
-        let (opening, middle, closing) = split_read_entry_markers(entry.body);
-        if has_embedded_range_marker(middle) {
-            // Multiple disjoint `[lines ...]` ranges inside one entry: keep verbatim so no inner range marker is lost.
-            fixed_units += utf16_len(entry.header);
-            if !entry.body.is_empty() {
-                fixed_units += 1 + utf16_len(entry.body);
-            }
-            prepared.push(Prepared { header: entry.header, opening: None, middle: "", closing: None, preserved_raw: Some(entry.body), middle_units: 0 });
-            continue;
-        }
-        fixed_units += utf16_len(entry.header);
-        if let Some(o) = opening {
-            fixed_units += 1 + utf16_len(o);
-        }
-        if let Some(c) = closing {
-            fixed_units += 1 + utf16_len(c);
-        }
-        let middle_units = utf16_len(middle);
-        if !middle.is_empty() {
-            fixed_units += 1;
-            ok_indices.push(idx);
-        }
-        prepared.push(Prepared { header: entry.header, opening, middle, closing, preserved_raw: None, middle_units });
-    }
-
-    if ok_indices.is_empty() {
-        return None;
-    }
-
-    // Water-filling allocation: short entries keep their full body; remaining budget is split evenly among long ones.
-    let mut remaining_budget = max_chars.saturating_sub(fixed_units);
-    let mut sorted_ok = ok_indices.clone();
-    sorted_ok.sort_by_key(|&idx| prepared[idx].middle_units);
-    let mut budgets = vec![0usize; prepared.len()];
-    let mut remaining_count = sorted_ok.len();
-    for idx in sorted_ok {
-        let share = remaining_budget / remaining_count;
-        let need = prepared[idx].middle_units;
-        if need <= share {
-            budgets[idx] = need;
-            remaining_budget = remaining_budget.saturating_sub(need);
-        } else {
-            // Do not starve a nonempty `[ok]` entry down to an empty omission placeholder.
-            if share < MIN_BATCH_ENTRY_EXCERPT_CHARS {
-                return None;
-            }
-            budgets[idx] = share;
-            remaining_budget = remaining_budget.saturating_sub(share);
-        }
-        remaining_count -= 1;
-    }
-
-    let mut rendered_blocks = Vec::with_capacity(prepared.len());
-    for (idx, item) in prepared.iter().enumerate() {
-        if let Some(raw_body) = item.preserved_raw {
-            if raw_body.is_empty() {
-                rendered_blocks.push(item.header.to_owned());
-            } else {
-                rendered_blocks.push(format!("{}\n{raw_body}", item.header));
-            }
-            continue;
-        }
-        let mut parts: Vec<Cow<'_, str>> = Vec::with_capacity(4);
-        parts.push(Cow::Borrowed(item.header));
-        if let Some(o) = item.opening {
-            parts.push(Cow::Borrowed(o));
-        }
-        if !item.middle.is_empty() {
-            let trimmed_mid = head_tail_within_budget(item.middle, budgets[idx]);
-            parts.push(Cow::Owned(trimmed_mid));
-        }
-        if let Some(c) = item.closing {
-            parts.push(Cow::Borrowed(c));
-        }
-        rendered_blocks.push(parts.join("\n"));
-    }
-
-    let rebuilt = format!("{batch_header}\n\n{}", rendered_blocks.join("\n\n"));
-    (utf16_len(&rebuilt) < original_units).then_some(rebuilt)
 }
 
 fn trim_candidate_record(text: &str, candidate: TrimmableRecord) -> Option<String> {
@@ -808,12 +525,9 @@ pub(crate) fn trim_summary_history_to_target<'a>(
     output_budget_tokens: Option<u64>,
     trim_plan: Option<&SummaryTrimPlan>,
 ) -> TrimmedSummaryHistory<'a> {
-    let Some(plan) = trim_plan else {
+    let Some(plan) = trim_plan.filter(|plan| !plan.candidates.is_empty() && plan.rows_offset == 0 && head.len() == plan.expected_len) else {
         return TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens: 0, after_tokens: 0 };
     };
-    if plan.candidates.is_empty() || plan.rows_offset != 0 || head.len() != plan.expected_len {
-        return TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens: 0, after_tokens: 0 };
-    }
 
     let before_tokens = measure_compaction_prompt_tokens(meter, head, previous, active_request, output_budget_tokens);
     if before_tokens <= target_tokens {

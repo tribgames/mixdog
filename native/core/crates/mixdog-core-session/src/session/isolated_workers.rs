@@ -17,6 +17,7 @@ use mixdog_scm::worktree::isolated::CreateWorkerRequest;
 use mixdog_scm::worktree::isolated::IntegrateWorkerRequest;
 use mixdog_scm::worktree::isolated::IntegratedContent;
 use mixdog_scm::worktree::isolated::IntegratedFileChange;
+use mixdog_scm::worktree::isolated::IsolatedWorkerRecord;
 use mixdog_scm::worktree::isolated::IsolatedWorkers;
 use mixdog_scm::worktree::isolated::IsolationError;
 use mixdog_scm::worktree::isolated::IsolationLimits;
@@ -36,6 +37,34 @@ impl ScmIsolationPort {
     pub fn with_turn_review(mut self, review: Arc<dyn TurnReviewApi>) -> Self {
         self.review = Some(review);
         self
+    }
+
+    /// What an integrate wrote into Lead's tree, recorded in `owner`'s turn review: the changes within its content budget, the
+    /// written paths as changed.
+    async fn record_review(&self, owner: Option<&str>, lead_cwd: &str, changes: impl IntoIterator<Item = IntegratedFileChange>, abs_paths: &[PathBuf]) {
+        let Some(review) = &self.review else { return };
+        let changes: Vec<_> = changes.into_iter().map(into_review_change).collect();
+        if let Some(owner) = owner
+            && !changes.is_empty()
+        {
+            review.record_tool_changes_within_budget(owner, lead_cwd, changes).await;
+        }
+        if !abs_paths.is_empty() {
+            let abs: Vec<String> = abs_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            review.note_change(Some(&abs));
+        }
+    }
+}
+
+fn worker_info(record: IsolatedWorkerRecord, cleanup_on_failure: bool) -> IsolatedWorkerInfo {
+    IsolatedWorkerInfo {
+        worker_id: record.id,
+        worktree_root: record.worktree_root,
+        effective_cwd: record.effective_cwd,
+        source_cwd: record.lead_cwd,
+        build_dir: record.build_dir,
+        worker_session_id: record.worker_session_id,
+        cleanup_on_failure,
     }
 }
 
@@ -111,15 +140,7 @@ impl IsolationPort for ScmIsolationPort {
             )
             .await
             .map_err(map_error)?;
-        Ok(IsolatedWorkerInfo {
-            worker_id: record.id,
-            worktree_root: record.worktree_root,
-            effective_cwd: record.effective_cwd,
-            source_cwd: record.lead_cwd,
-            build_dir: record.build_dir,
-            worker_session_id: record.worker_session_id,
-            cleanup_on_failure: true,
-        })
+        Ok(worker_info(record, true))
     }
 
     async fn integrate(
@@ -149,33 +170,11 @@ impl IsolationPort for ScmIsolationPort {
         {
             Ok(res) => res,
             Err(err) => {
-                if let Some(review) = &self.review {
-                    if let Some(owner) = owner
-                        && !err.partial_changes.is_empty()
-                    {
-                        let changes = err.partial_changes.iter().cloned().map(into_review_change).collect();
-                        review.record_tool_changes_within_budget(owner, lead_cwd, changes).await;
-                    }
-                    if !err.partial_abs_paths.is_empty() {
-                        let abs: Vec<String> = err.partial_abs_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                        review.note_change(Some(&abs));
-                    }
-                }
+                self.record_review(owner, lead_cwd, err.partial_changes.iter().cloned(), &err.partial_abs_paths).await;
                 return Err(map_error(err));
             }
         };
-        if let Some(review) = &self.review {
-            if let Some(owner) = owner
-                && !res.applied_changes.is_empty()
-            {
-                let changes = res.applied_changes.into_iter().map(into_review_change).collect();
-                review.record_tool_changes_within_budget(owner, lead_cwd, changes).await;
-            }
-            if !res.applied_abs_paths.is_empty() {
-                let abs: Vec<String> = res.applied_abs_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                review.note_change(Some(&abs));
-            }
-        }
+        self.record_review(owner, lead_cwd, res.applied_changes, &res.applied_abs_paths).await;
         Ok(IntegrateView {
             worker_id: res.worker_id,
             tag: (!res.worker_tag.is_empty()).then_some(res.worker_tag),
@@ -194,15 +193,7 @@ impl IsolationPort for ScmIsolationPort {
         if !asking.is_empty() && record.worker_session_id.as_deref() == Some(asking) {
             return None;
         }
-        Some(IsolatedWorkerInfo {
-            worker_id: record.id,
-            worktree_root: record.worktree_root,
-            effective_cwd: record.effective_cwd,
-            source_cwd: record.lead_cwd,
-            build_dir: record.build_dir,
-            worker_session_id: record.worker_session_id,
-            cleanup_on_failure: false,
-        })
+        Some(worker_info(record, false))
     }
 
     async fn worker_for_session(&self, session_id: &str, cancel: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -210,15 +201,7 @@ impl IsolationPort for ScmIsolationPort {
             return None;
         }
         let record = self.workers.find_worker_by_session(session_id, cancel).await.ok()??;
-        Some(IsolatedWorkerInfo {
-            worker_id: record.id,
-            worktree_root: record.worktree_root,
-            effective_cwd: record.effective_cwd,
-            source_cwd: record.lead_cwd,
-            build_dir: record.build_dir,
-            worker_session_id: record.worker_session_id,
-            cleanup_on_failure: false,
-        })
+        Some(worker_info(record, false))
     }
 
     async fn worker_for_tag(&self, owner_session_id: &str, tag: &str, lead_cwd: &str, cancel: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -227,15 +210,7 @@ impl IsolationPort for ScmIsolationPort {
         }
         let cwd = (!lead_cwd.trim().is_empty()).then(|| std::path::Path::new(lead_cwd));
         let record = self.workers.find_worker_by_tag(owner_session_id, tag, cwd, cancel).await.ok()??;
-        Some(IsolatedWorkerInfo {
-            worker_id: record.id,
-            worktree_root: record.worktree_root,
-            effective_cwd: record.effective_cwd,
-            source_cwd: record.lead_cwd,
-            build_dir: record.build_dir,
-            worker_session_id: record.worker_session_id,
-            cleanup_on_failure: false,
-        })
+        Some(worker_info(record, false))
     }
 
     async fn bind_worker_session(&self, worker_id: &str, session_id: &str, cancel: &CancellationToken) -> Result<(), IsolationFailure> {
@@ -498,9 +473,8 @@ mod tests {
         (workers, review)
     }
 
-    /// Regression for release 1.5.4 duplicate changes-card entries (`src/math.ts +4` and
-    /// `math.ts +4`) after isolated-worker integration: nested file edit produces one revertable
-    /// entry with the repo-relative path.
+    /// After isolated-worker integration a nested file edit produces one revertable entry with the
+    /// repo-relative path, not two changes-card entries (`src/math.ts +4` and `math.ts +4`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
     async fn isolated_integrate_reports_single_project_relative_entry_for_nested_edit() {
@@ -744,7 +718,7 @@ mod tests {
         let _ = port.remove_worker(&w_unmerged.worker_id, &cancel).await;
     }
 
-    /// Finding 1: when an integrate's changed files exceed the tracker's remaining
+    /// When an integrate's changed files exceed the tracker's remaining
     /// `MAX_TRACKED_CONTENT_BYTES` budget, oversized paths are left to seal-time recovery instead
     /// of invalidating Lead's tracker, so Lead's own earlier edits remain measured and revertable.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -841,7 +815,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("worker_big.txt")).unwrap(), "x".repeat(2048));
     }
 
-    /// Finding 5: replacing a regular file with a folder of the same name (`D a` + `A a/b`) in an
+    /// Replacing a regular file with a folder of the same name (`D a` + `A a/b`) in an
     /// isolated worker records `a` in `createdDirs` and undoes/reapplies cleanly via turn review.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]

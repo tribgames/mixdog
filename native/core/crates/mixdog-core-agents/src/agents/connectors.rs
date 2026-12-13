@@ -249,12 +249,14 @@ impl Stored {
     }
 }
 
+/// The account number of a connector id (`<group>-<n>`); 0 for the connector's own id.
+fn account_number(id: &str) -> u64 {
+    id.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+}
+
 /// `connectorToolEntries(tools, group, tool)`: the entries for `tool` under connector `group` or
 /// any of its accounts, topmost first (the connector's own, then the lowest-numbered account).
 pub(super) fn tool_entries(tools: &Map<String, Value>, group: &str, tool: &str) -> Vec<Permission> {
-    let account_number = |id: &str| -> u64 {
-        id.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
-    };
     let mut found: Vec<(u64, Permission)> = mixdog_js::js_object_keys(tools)
         .into_iter()
         .filter(|id| group_id(id) == group)
@@ -314,9 +316,6 @@ impl View {
     /// `connectorToolEntries`: the valid entries for `tool` under connector `group` or any of its
     /// accounts, topmost first.
     fn entries(&self, group: &str, tool: &str) -> Vec<Permission> {
-        let account_number = |id: &str| -> u64 {
-            id.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
-        };
         let mut found: Vec<(u64, Permission)> = self
             .tools
             .iter()
@@ -386,11 +385,11 @@ pub(super) struct ApprovedToolChange {
     pub(super) to: Permission,
 }
 
-/// `pinTool(policy, group, tool)`: the approved tool's entries (the connector's, and any
-/// account's) pinned to one value in a policy, so a comparison judges every other tool and switch.
-fn pinned(policy: &Policy, before: Option<&Value>, group: &str, tool: &str) -> Value {
+/// The tools of a pinned policy: every entry of the approved tool under connector `group` or any
+/// of its accounts set to one value, the connector's own entry included.
+fn pin_tools<'a>(entries: Vec<(&'a String, &'a Value)>, group: &str, tool: &str) -> Value {
     let mut tools = Map::new();
-    for (id, own) in entries(Some(&Value::Object(stored_tools(before)))) {
+    for (id, own) in entries {
         let mut entry = own.as_object().cloned().unwrap_or_default();
         if group_id(id) == group {
             entry.insert(tool.into(), Value::String("disabled".into()));
@@ -403,9 +402,16 @@ fn pinned(policy: &Policy, before: Option<&Value>, group: &str, tool: &str) -> V
     };
     own.insert(tool.into(), Value::String("disabled".into()));
     tools.insert(group.into(), Value::Object(own));
+    Value::Object(tools)
+}
+
+/// `pinTool(policy, group, tool)`: the approved tool's entries (the connector's, and any
+/// account's) pinned to one value in a policy, so a comparison judges every other tool and switch.
+fn pinned(policy: &Policy, before: Option<&Value>, group: &str, tool: &str) -> Value {
+    let stored = Value::Object(stored_tools(before));
     let mut out = Map::new();
     out.insert("off".into(), Value::Array(policy.off.iter().cloned().map(Value::String).collect()));
-    out.insert("tools".into(), Value::Object(tools));
+    out.insert("tools".into(), pin_tools(entries(Some(&stored)), group, tool));
     Value::Object(out)
 }
 
@@ -413,23 +419,10 @@ fn pinned(policy: &Policy, before: Option<&Value>, group: &str, tool: &str) -> V
 /// policy is parsed).
 fn pinned_raw(policy: Option<&Value>, group: &str, tool: &str) -> Value {
     let policy = policy.filter(|v| !v.is_null());
-    let mut tools = Map::new();
-    for (id, own) in entries(policy.and_then(|p| p.get("tools"))) {
-        let mut entry = own.as_object().cloned().unwrap_or_default();
-        if group_id(id) == group {
-            entry.insert(tool.into(), Value::String("disabled".into()));
-        }
-        tools.insert(id.clone(), Value::Object(entry));
-    }
-    let mut own = match tools.get(group) {
-        Some(Value::Object(own)) => own.clone(),
-        _ => Map::new(),
-    };
-    own.insert(tool.into(), Value::String("disabled".into()));
-    tools.insert(group.into(), Value::Object(own));
+    let tools = pin_tools(entries(policy.and_then(|p| p.get("tools"))), group, tool);
     let mut out = Map::new();
     out.insert("off".into(), policy.and_then(|p| p.get("off")).cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Array(Vec::new())));
-    out.insert("tools".into(), Value::Object(tools));
+    out.insert("tools".into(), tools);
     Value::Object(out)
 }
 

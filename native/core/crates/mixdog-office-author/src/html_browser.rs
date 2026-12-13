@@ -116,39 +116,6 @@ pub async fn photograph_captures(
     Ok(captures)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_result_has_the_shape_the_routes_report() {
-        let started = Instant::now();
-        let plain = html_failure("boom", started, None);
-        assert_eq!(plain["ok"], json!(false));
-        assert_eq!(plain["error"], json!({ "message": "boom" }));
-        assert!(plain["elapsedMs"].as_u64().is_some());
-        assert_eq!(plain.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs"]);
-
-        let mut extra = Map::new();
-        extra.insert("layout".into(), json!([{ "severity": "error" }]));
-        let refused = html_failure("layout check refused the document", started, Some(extra));
-        assert_eq!(refused["layout"], json!([{ "severity": "error" }]));
-        assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs", "layout"]);
-    }
-
-    #[test]
-    fn a_run_error_reads_as_its_message() {
-        assert_eq!(RunError::from("no browser".to_string()), RunError::Failed("no browser".into()));
-        assert_eq!(RunError::Failed("x".into()).message(), "x");
-        assert_eq!(RunError::Cancelled.message(), "cancelled");
-    }
-
-    #[test]
-    fn the_layout_deadline_is_ninety_seconds() {
-        assert_eq!(LAYOUT_TIMEOUT, Duration::from_secs(90));
-    }
-}
-
 impl AuthorLanes {
     pub fn new(tokens: LaneTokens) -> Self {
         Self { tokens }
@@ -166,6 +133,34 @@ impl AuthorLanes {
             .await
             .map_err(|dropped| dropped.to_string())?
             .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// `mkdir(dirname(output), { recursive: true })` and `rm(output, { force: true })`.
+    pub(crate) async fn clear_output(&self, output: &Path) -> Result<(), String> {
+        // Two jobs: a caller dropped while the folder is made never has its old output removed.
+        if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()).map(Path::to_path_buf) {
+            self.tokens
+                .durability_io
+                .submit_wait(&CancellationToken::new(), move |lane| {
+                    mixdog_fsio::create_dir_all(lane, &parent).map_err(|error| format!("{}: {error}", parent.display()))
+                })
+                .await
+                .map_err(|full| full.to_string())?
+                .await
+                .map_err(|dropped| dropped.to_string())??;
+        }
+        let target = output.to_path_buf();
+        self.tokens
+            .durability_io
+            .submit_wait(&CancellationToken::new(), move |lane| match mixdog_fsio::remove_file(lane, &target) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("{}: {error}", target.display())),
+            })
+            .await
+            .map_err(|full| full.to_string())?
+            .await
+            .map_err(|dropped| dropped.to_string())?
     }
 
     /// A new empty folder in the system temp folder whose name starts with `prefix` (`mkdtemp`).
@@ -254,4 +249,37 @@ where
     };
     browser.close().await;
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_result_has_the_shape_the_routes_report() {
+        let started = Instant::now();
+        let plain = html_failure("boom", started, None);
+        assert_eq!(plain["ok"], json!(false));
+        assert_eq!(plain["error"], json!({ "message": "boom" }));
+        assert!(plain["elapsedMs"].as_u64().is_some());
+        assert_eq!(plain.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs"]);
+
+        let mut extra = Map::new();
+        extra.insert("layout".into(), json!([{ "severity": "error" }]));
+        let refused = html_failure("layout check refused the document", started, Some(extra));
+        assert_eq!(refused["layout"], json!([{ "severity": "error" }]));
+        assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs", "layout"]);
+    }
+
+    #[test]
+    fn a_run_error_reads_as_its_message() {
+        assert_eq!(RunError::from("no browser".to_string()), RunError::Failed("no browser".into()));
+        assert_eq!(RunError::Failed("x".into()).message(), "x");
+        assert_eq!(RunError::Cancelled.message(), "cancelled");
+    }
+
+    #[test]
+    fn the_layout_deadline_is_ninety_seconds() {
+        assert_eq!(LAYOUT_TIMEOUT, Duration::from_secs(90));
+    }
 }

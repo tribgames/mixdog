@@ -257,6 +257,10 @@ impl Entry {
         self.hold.send_modify(|holds| holds.push(offset));
         FeedHold(Arc::clone(self), offset)
     }
+
+    fn close(&self) {
+        self.publisher.close();
+    }
 }
 
 /// The `process:<handle>` feeds. A feed is pumped from its process's event stream, starting at
@@ -276,12 +280,6 @@ pub struct ProcessFeeds {
 struct Gate {
     feeds: Arc<ProcessFeeds>,
     entry: Arc<Entry>,
-}
-
-impl Entry {
-    fn close(&self) {
-        self.publisher.close();
-    }
 }
 
 impl FeedSource for Gate {
@@ -777,42 +775,8 @@ mod tests {
     async fn a_held_feed_publishes_nothing_until_the_hold_goes() {
         use std::future::Future;
 
-        use mixdog_core_api::domain::common::AbsPath;
-        use mixdog_core_api::domain::process::CommandSpec;
-        use mixdog_core_api::domain::process::EnvSpec;
-        use mixdog_core_api::domain::process::OutputMode;
-        use mixdog_core_api::domain::process::ProcessOwner;
-        use mixdog_core_api::domain::process::SpawnRequest;
-        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, crate::manager::ProcessConfig::default());
-        let handle = ProcessHandle::from("feed-hold");
-        let (program, args) =
-            if cfg!(windows) { ("cmd.exe", vec!["/c".to_owned(), "echo held".to_owned()]) } else { ("sh", vec!["-c".to_owned(), "echo held".to_owned()]) };
-        manager
-            // As a terminal tab's process: its output stays in the ring for the pump that subscribes after this reader.
-            .spawn_with(
-                SpawnRequest {
-                    handle: handle.clone(),
-                    command: CommandSpec::Argv { program: program.to_owned(), args },
-                    cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
-                    env: EnvSpec { inherit: true, ..EnvSpec::default() },
-                    pty: None,
-                    stdin_piped: false,
-                    output: OutputMode::Merged,
-                    owner: ProcessOwner::Internal,
-                    time_limit: None,
-                    no_child_processes: false,
-                },
-                crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
-            )
-            .await
-            .unwrap();
-        let mut events = manager.subscribe(&handle, Some(0)).unwrap();
-        while let Some(event) = events.next().await {
-            if matches!(event, ProcessEvent::Exited { .. }) {
-                break;
-            }
-        }
-        let output = manager.feed_of(&handle).expect("the process is listed");
+        let manager = exited("feed-hold", "held").await;
+        let output = manager.feed_of(&ProcessHandle::from("feed-hold")).expect("the process is listed");
         let feeds = ProcessFeeds::new(manager, Arc::new(mixdog_core_api::mock::MockScopedFeeds::new(mixdog_core_api::mock::MockLimits::default())));
         feeds.terminal_opened("feed-hold", terminal(1), output, Box::new(|| None));
         let entry = feeds.entries.lock().unwrap().get("feed-hold").cloned().unwrap();
@@ -1075,35 +1039,7 @@ mod tests {
     /// carries the output and the exit, the lane only the exit.
     #[tokio::test]
     async fn output_with_no_relay_reader_never_enters_the_relay_buffer() {
-        use mixdog_core_api::domain::common::AbsPath;
-        use mixdog_core_api::domain::process::CommandSpec;
-        use mixdog_core_api::domain::process::EnvSpec;
-        use mixdog_core_api::domain::process::OutputMode;
-        use mixdog_core_api::domain::process::ProcessOwner;
-        use mixdog_core_api::domain::process::SpawnRequest;
-        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, crate::manager::ProcessConfig::default());
-        let handle = ProcessHandle::from("relay-unread");
-        let (program, args) =
-            if cfg!(windows) { ("cmd.exe", vec!["/c".to_owned(), "echo unread".to_owned()]) } else { ("sh", vec!["-c".to_owned(), "echo unread".to_owned()]) };
-        manager
-            // As a terminal tab's process: its output stays in the ring for the pump that subscribes after this reader.
-            .spawn_with(
-                SpawnRequest {
-                    handle: handle.clone(),
-                    command: CommandSpec::Argv { program: program.to_owned(), args },
-                    cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
-                    env: EnvSpec { inherit: true, ..EnvSpec::default() },
-                    pty: None,
-                    stdin_piped: false,
-                    output: OutputMode::Merged,
-                    owner: ProcessOwner::Internal,
-                    time_limit: None,
-                    no_child_processes: false,
-                },
-                crate::manager::SpawnOptions { replays_after_exit: true, ..Default::default() },
-            )
-            .await
-            .unwrap();
+        let manager = exited("relay-unread", "unread").await;
         let feeds = ProcessFeeds::new(manager, Arc::new(mixdog_core_api::mock::MockScopedFeeds::new(mixdog_core_api::mock::MockLimits::default())));
         let _ = feeds.feed("relay-unread", true);
         let entry = feeds.entries.lock().unwrap().get("relay-unread").cloned().unwrap();

@@ -351,29 +351,24 @@ impl CatalogView for SessionCatalog {
                 return;
             }
             let current = |key: &str| session.get(key).cloned().unwrap_or(Value::Null);
-            let mut announced = session.get("mcpInstructionsAnnounced").and_then(Value::as_array).cloned().unwrap_or_default();
-            for entry in &pending {
-                let server = Value::String(entry.server.clone());
-                if !announced.contains(&server) {
-                    announced.push(server);
-                }
-            }
-            let mut hashes = session.get("mcpInstructionHashes").and_then(Value::as_object).cloned().unwrap_or_default();
-            for entry in &pending {
-                hashes.insert(entry.server.clone(), Value::String(entry.hash.clone()));
-            }
             let expect = Map::from_iter([
                 ("mcpInstructionsAnnounced".to_owned(), current("mcpInstructionsAnnounced")),
                 ("mcpInstructionHashes".to_owned(), current("mcpInstructionHashes")),
             ]);
-            let set =
-                Map::from_iter([("mcpInstructionsAnnounced".to_owned(), Value::Array(announced)), ("mcpInstructionHashes".to_owned(), Value::Object(hashes))]);
+            let mut next = session.clone();
+            announce_mcp_servers(&mut next, &pending);
+            let told = |key: &str| next.get(key).cloned().unwrap_or(Value::Null);
+            let set = Map::from_iter([
+                ("mcpInstructionsAnnounced".to_owned(), told("mcpInstructionsAnnounced")),
+                ("mcpInstructionHashes".to_owned(), told("mcpInstructionHashes")),
+            ]);
             match self.threads.patch_header_if(thread, expect, set, Vec::new()).await {
                 Ok(Some(_)) => continue,
                 Ok(None) | Err(_) => return,
             }
         }
     }
+
     async fn refresh(&self, thread: &ThreadId) {
         if let Some(settings) = &self.mcp
             && let Err(error) = settings.refresh_mcp(thread).await

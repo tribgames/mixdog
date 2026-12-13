@@ -84,6 +84,15 @@ use super::read_state::ReadState;
 use crate::orch::util::spec_from_def;
 use std::sync::Arc;
 
+mod rename;
+mod tx;
+mod unified;
+
+pub(super) use rename::delete_or_move;
+use rename::{RenameOp, build_rename, missing_folders, move_file, plan_renames, rename_line, rename_unit};
+use tx::{Tx, begin_tx, detached, finish_batch, roll_back};
+use unified::can_fall_back_counted;
+
 const PATCH_SPEC: &str = include_str!("specs/apply_patch.json");
 const ROLLED_BACK: &str = "--- rolled back: every touched path was restored to its pre-patch state ---";
 /// What a patch that names no file gets, V4A or unified.
@@ -207,8 +216,6 @@ async fn stat_opt(ctx: &ToolContext, abs: &AbsPath) -> R<Result<mixdog_core_api:
     Ok(guarded(ctx, "apply_patch", ctx.files.stat(ctx.io.interactive, abs.clone())).await?)
 }
 
-// ---- section coalescing ----
-
 /// Repeated plain Update sections on one file merge; a Delete then Add of one path collapses into
 /// the single end state it describes. Anything else on one path is a conflict.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
@@ -252,8 +259,6 @@ async fn coalesce(ctx: &ToolContext, base: &AbsPath, sections: Vec<Section>) -> 
     }
     Ok(out)
 }
-
-// ---- planned changes ----
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EKind {
@@ -312,29 +317,6 @@ impl Entry {
 
     fn modified_js(abs: AbsPath, shown: String, (added, removed): (usize, usize), before: Option<Vec<u8>>, content: Vec<u8>, error: Option<String>) -> Self {
         Self { kind: EKind::Modify, abs, shown, added, removed, content, before, js: true, native: None, error, gate: None }
-    }
-}
-
-struct RenameOp {
-    src: AbsPath,
-    dest: AbsPath,
-    shown_src: String,
-    shown_dest: String,
-    content: Vec<u8>,
-    /// The source as it was before the rename, to put back if the rename fails.
-    original: Vec<u8>,
-    dest_before: Option<Vec<u8>>,
-    lines_changed: usize,
-    /// Source and destination are one file (a case-only rename, or two spellings of it).
-    same_file: bool,
-    /// ...and the two spellings differ only in case: the file is renamed after the rewrite.
-    recase: bool,
-}
-
-impl RenameOp {
-    /// The file changes paths ([`move_file`]), rather than being rewritten where both paths name it.
-    fn moves(&self) -> bool {
-        !self.same_file || self.dest_before.is_none()
     }
 }
 
@@ -411,127 +393,6 @@ async fn update_entry(
     };
     Ok(Some(Entry::modified_js(abs, shown_path, changed, Some(bytes), content, error)))
 }
-// ---- renames ----
-
-/// Node `renameTargetsSamePhysicalFile`: two different spellings whose real paths agree (a junction
-/// alias, or a case-only difference on a case-insensitive disk); both must exist.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn same_physical_file(ctx: &ToolContext, src: &AbsPath, dest: &AbsPath) -> Result<bool, ToolError> {
-    if src == dest {
-        return Ok(false);
-    }
-    let (a, b) = (src.as_path().to_path_buf(), dest.as_path().to_path_buf());
-    on_lane(ctx, move || matches!((mixdog_workspace::pathguard::canonical(&a), mixdog_workspace::pathguard::canonical(&b)), (Ok(x), Ok(y)) if x == y)).await
-}
-
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn validate_rename(ctx: &ToolContext, base: &AbsPath, section: &Section, seen_dest: &mut HashSet<String>) -> R<()> {
-    let move_path = section.move_path.as_deref().unwrap_or_default();
-    let src = resolve_path(base, &section.path)?;
-    let dest = resolve_path(base, move_path)?;
-    if src == dest {
-        return text_err(format!("apply_patch: V4A rename source and destination are the same path ({})", section.path));
-    }
-    let case_only = path_key(&src) == path_key(&dest) && src != dest || same_physical_file(ctx, &src, &dest).await?;
-    if !seen_dest.insert(path_key(&dest)) {
-        return text_err(format!("apply_patch: duplicate V4A rename destination {move_path}"));
-    }
-    match stat_opt(ctx, &src).await? {
-        Ok(st) => match st.kind {
-            EntryKind::Special => {
-                return text_err(format!("apply_patch: cannot patch special file (FIFO / character / block device / socket): {}", section.path));
-            }
-            EntryKind::File => {}
-            _ => return text_err(format!("apply_patch: V4A rename source is not a regular file: {}", section.path)),
-        },
-        Err(e) => {
-            return text_err(format!("apply_patch: V4A rename source missing or unreadable: {} ({})", section.path, errno(&e.kind)));
-        }
-    }
-    match stat_opt(ctx, &dest).await? {
-        Ok(st) => match st.kind {
-            EntryKind::Special => {
-                return text_err(format!("apply_patch: cannot patch special file (FIFO / character / block device / socket): {move_path}"));
-            }
-            EntryKind::Dir => return text_err(format!("apply_patch: V4A rename destination is a directory: {move_path}")),
-            EntryKind::File => {
-                if !case_only {
-                    return text_err(format!("apply_patch: V4A rename destination already exists: {move_path}; delete it first or choose a new name"));
-                }
-            }
-            _ => return text_err(format!("apply_patch: V4A rename destination is not a regular file: {move_path}")),
-        },
-        Err(e) if e.kind == FsErrorKind::NotFound => {}
-        Err(e) => {
-            return text_err(format!("apply_patch: V4A rename destination unreadable: {move_path} ({})", errno(&e.kind)));
-        }
-    }
-    Ok(())
-}
-
-/// Checks every rename of the patch against each other and the other sections.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn plan_renames(ctx: &ToolContext, base: &AbsPath, renames: &[&Section], rest: &[&Section]) -> R<()> {
-    let mut remaining = HashSet::new();
-    for s in rest {
-        remaining.insert(path_key(&resolve_path(base, &s.path)?));
-    }
-    let (mut seen_dest, mut seen_src) = (HashSet::new(), HashSet::new());
-    for s in renames {
-        let src_key = path_key(&resolve_path(base, &s.path)?);
-        let move_path = s.move_path.as_deref().unwrap_or_default();
-        let dest_key = path_key(&resolve_path(base, move_path)?);
-        if !seen_src.insert(src_key.clone()) {
-            return text_err(format!("apply_patch: duplicate V4A rename source {}", s.path));
-        }
-        if remaining.contains(&src_key) || remaining.contains(&dest_key) {
-            return text_err(format!("apply_patch: V4A rename {} → {move_path} touches a path another section edits; split into separate patches.", s.path));
-        }
-        validate_rename(ctx, base, s, &mut seen_dest).await?;
-    }
-    Ok(())
-}
-
-/// The rename's new file content, computed from the source as it is now.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn build_rename(ctx: &ToolContext, base: &AbsPath, section: &Section, fuzzy: bool) -> R<RenameOp> {
-    let move_path = section.move_path.as_deref().unwrap_or_default();
-    let src = resolve_path(base, &section.path)?;
-    let dest = resolve_path(base, move_path)?;
-    let unreadable = |why: String| Stop::Text(format!("apply_patch: V4A rename source unreadable: {} ({why})", section.path));
-    let bytes = match read_for_conversion(ctx, &src).await? {
-        Ok(Some(b)) => b,
-        Ok(None) => return Err(unreadable("ENOENT".to_owned())),
-        Err(why) => return Err(unreadable(why)),
-    };
-    let (text, codec) =
-        decode_patch_target(&bytes).map_err(|reason| unreadable(decode_message(&reason, &normalize_output_path(&src.as_path().to_string_lossy()))))?;
-    let applied = apply_hunks(&Lines::split(&text), &section.hunks, fuzzy, (None, &section.path), None, "apply_patch", true).map_err(Stop::Text)?;
-    let recase = path_key(&src) == path_key(&dest) && src != dest;
-    let same_file = recase || same_physical_file(ctx, &src, &dest).await?;
-    // Two names of one file: what the destination held is the source as read, not a second read of it.
-    let dest_before = if same_file { Some(bytes.clone()) } else { read_opt(ctx, &dest).await? };
-    Ok(RenameOp {
-        shown_src: normalize_output_path(&section.path),
-        shown_dest: normalize_output_path(move_path),
-        content: encode_text(&applied.lines.join(), codec),
-        original: bytes,
-        dest_before,
-        lines_changed: section.hunks.iter().map(|h| h.lines.len()).sum(),
-        same_file,
-        recase,
-        src,
-        dest,
-    })
-}
-
-fn rename_line(op: &RenameOp, dry: bool) -> String {
-    let from = if dry { "undefined" } else { op.shown_src.as_str() };
-    format!("OK {} (renamed from {from}, ~{} lines touched, engine=v4a-rename)", op.shown_dest, op.lines_changed)
-}
-
-// ---- applying ----
-
 fn count_label(count: usize, singular: &str) -> String {
     format!("{count} {singular}{}", if count == 1 { "" } else { "s" })
 }
@@ -541,26 +402,16 @@ fn summary(entries: &[&Entry], js: bool, dry: bool) -> String {
     let verb = if dry { "Checked" } else { "Applied" };
     let engine = if js { "JS" } else { "Native" };
     let mut lines = vec![format!("{verb} {} ({engine}){}", count_label(entries.len(), "File"), if dry { " Dry Run" } else { "" })];
+    let count = |n: usize| if js { count_label(n, "Line") } else { n.to_string() };
     for e in entries {
-        let detail = if js {
-            let mut parts = Vec::new();
-            if e.added > 0 {
-                parts.push(format!("+{}", count_label(e.added, "Line")));
-            }
-            if e.removed > 0 {
-                parts.push(format!("-{}", count_label(e.removed, "Line")));
-            }
-            parts.join(" · ")
-        } else {
-            let mut parts = Vec::new();
-            if e.added > 0 {
-                parts.push(format!("+{}", e.added));
-            }
-            if e.removed > 0 {
-                parts.push(format!("-{}", e.removed));
-            }
-            parts.join("/")
-        };
+        let mut parts = Vec::new();
+        if e.added > 0 {
+            parts.push(format!("+{}", count(e.added)));
+        }
+        if e.removed > 0 {
+            parts.push(format!("-{}", count(e.removed)));
+        }
+        let detail = parts.join(if js { " · " } else { "/" });
         lines.push(if detail.is_empty() {
             format!("  OK {} {}", e.kind.label(), e.shown)
         } else {
@@ -607,248 +458,6 @@ async fn snapshot_units(ctx: &ToolContext, opts: &Options, paths: &[AbsPath], ta
 
 fn skey(abs: &AbsPath) -> String {
     mixdog_scm::locks::path_key(abs.as_path())
-}
-
-/// The rollback state of one batch (Node `applyCodexBatchWithRollback`); a sequence unit has no
-/// snapshots, only the quarantine it commits itself.
-#[derive(Default)]
-struct Tx {
-    snapshots: Vec<Snapshot>,
-    quarantine: Quarantine,
-    owns_commit: bool,
-    /// Which of the batch's paths are V4A moves (source, destination), for the turn review.
-    renames: Vec<(AbsPath, AbsPath)>,
-    /// The moves this batch made, in order.
-    moved: Vec<MovedFile>,
-    /// The paths of the renames that rewrite a file where it is rather than move it: undone as any edit.
-    in_place: HashSet<String>,
-    /// What the batch wrote through the file service, by path: the undo takes back only this content.
-    wrote: std::collections::HashMap<String, Vec<u8>>,
-    /// The paths the batch removed through the file service.
-    removed: HashSet<String>,
-    /// The paths handed to the native engine, which writes and removes them itself.
-    native: HashSet<String>,
-    /// The case-only renames the batch made (from, to), in order.
-    recased: Vec<(AbsPath, AbsPath)>,
-    /// The folders the batch made for the files it wrote.
-    created: Vec<AbsPath>,
-    /// The session's read state, told what the batch commits.
-    state: Option<Arc<ReadState>>,
-}
-
-/// A file a batch moved: it is at `dest`, holding `holds` as far as the batch knows; `created` are the folders the move
-/// made for it, deepest first.
-struct MovedFile {
-    src: AbsPath,
-    dest: AbsPath,
-    holds: Vec<u8>,
-    created: Vec<AbsPath>,
-}
-
-impl Tx {
-    fn unit() -> Self {
-        Self { owns_commit: true, ..Self::default() }
-    }
-}
-
-/// Snapshots every path the batch touches and refuses an edit whose bytes cannot be captured.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn begin_tx(ctx: &ToolContext, entries: &[Entry], renames: &[&Section], base: &AbsPath) -> R<Tx> {
-    let mut paths: Vec<AbsPath> = Vec::new();
-    let mut seen = HashSet::new();
-    let mut rename_sources = HashSet::new();
-    let mut extra: Vec<AbsPath> = Vec::new();
-    for s in renames {
-        let src = resolve_path(base, &s.path)?;
-        rename_sources.insert(skey(&src));
-        extra.push(src);
-        extra.push(resolve_path(base, s.move_path.as_deref().unwrap_or_default())?);
-    }
-    for abs in entries.iter().map(|e| &e.abs).chain(extra.iter()) {
-        if seen.insert(skey(abs)) {
-            paths.push(abs.clone());
-        }
-    }
-    let edited: HashSet<String> = entries.iter().filter(|e| e.kind != EKind::Delete).map(|e| skey(&e.abs)).collect();
-    let delete_only: HashSet<String> = entries.iter().filter(|e| e.kind == EKind::Delete && !edited.contains(&skey(&e.abs))).map(|e| skey(&e.abs)).collect();
-    let snapshots = capture(ctx, &paths, &delete_only).await?.map_err(|m| Stop::Text(format!("Error: {m}")))?;
-    let edit_keys: HashSet<String> = entries.iter().filter(|e| e.kind == EKind::Modify).map(|e| skey(&e.abs)).chain(rename_sources).collect();
-    if let Some((hit, omitted)) = snapshots.iter().find_map(|s| s.omitted().filter(|_| edit_keys.contains(&skey(&s.path))).map(|o| (s, o))) {
-        return text_err(format!("Error: {}", refusal_message(&normalize_output_path(&hit.path.as_path().to_string_lossy()), omitted)));
-    }
-    let mut quarantine = Quarantine::default();
-    quarantine.mark_omitted(&snapshots);
-    let moves = renames
-        .iter()
-        .map(|s| Ok((resolve_path(base, &s.path)?, resolve_path(base, s.move_path.as_deref().unwrap_or_default())?)))
-        .collect::<Result<Vec<_>, ToolError>>()?;
-    Ok(Tx { snapshots, quarantine, renames: moves, ..Tx::default() })
-}
-
-/// Node `withRollback`: undoes the batch and words the outcome, including what could not be undone.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn roll_back(ctx: &ToolContext, tx: &mut Tx, outcome: String) -> R<String> {
-    let errors = undo(ctx, tx).await?;
-    Ok(if errors.is_empty() { format!("{outcome}\n{ROLLED_BACK}") } else { incomplete(&outcome, &errors) })
-}
-
-/// The call's context under a token of its own and no deadline, for the cleanup of what the call already changed (a
-/// rollback, a quarantine commit): the call's cancel must not stop it half-way or before it starts.
-fn detached(ctx: &ToolContext) -> ToolContext {
-    ToolContext {
-        call_id: ctx.call_id.clone(),
-        thread_id: ctx.thread_id.clone(),
-        turn_id: ctx.turn_id.clone(),
-        tool: ctx.tool.clone(),
-        cwd: ctx.cwd.clone(),
-        surface: ctx.surface,
-        cancel: tokio_util::sync::CancellationToken::new(),
-        deadline: None,
-        progress: ctx.progress.clone(),
-        io: ctx.io,
-        approvals: ctx.approvals.clone(),
-        files: ctx.files.clone(),
-        processes: ctx.processes.clone(),
-        options: ctx.options.clone(),
-        review: ctx.review.clone(),
-    }
-}
-
-/// Undoes the batch, whether or not the call was cancelled: only what the batch changed is put back, so a path it never
-/// reached, or one another writer has written since, stays as it is. The answer lists what could not be undone,
-/// including everything a rollback that could not run at all left in place.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn undo(ctx: &ToolContext, tx: &mut Tx) -> R<Vec<String>> {
-    let ctx = &detached(ctx);
-    let not_run = |path: &AbsPath| format!("{} — rollback could not run", normalize_output_path(&path.as_path().to_string_lossy()));
-    let mut errors = tx.quarantine.rollback(ctx).await.unwrap_or_else(|_| vec!["quarantined deletes — rollback could not run".to_owned()]);
-    // A move the batch did not make (or already put back) left both its paths as others left them, whatever they hold
-    // now: only a move made is undone. A rename that rewrites its file in place is restored as any edit.
-    let mut settled: HashSet<String> =
-        tx.renames.iter().filter(|(src, _)| !tx.in_place.contains(&skey(src))).flat_map(|(src, dest)| [skey(src), skey(dest)]).collect();
-    // A move is undone by moving the file back as it is (mode, identity), never over a file another writer put at its
-    // source, and its bytes are put back only over the bytes the batch gave it. Both its paths are then settled; a step
-    // that would destroy another writer's file is not taken, and the answer says where each file is.
-    let mut left: HashSet<String> = HashSet::new();
-    let mut folders: Vec<AbsPath> = Vec::new();
-    for moved in std::mem::take(&mut tx.moved).into_iter().rev() {
-        let (src_key, dest_key) = (skey(&moved.src), skey(&moved.dest));
-        settled.extend([src_key.clone(), dest_key.clone()]);
-        let (shown_src, shown_dest) = (shown(ctx, &moved.src), shown(ctx, &moved.dest));
-        if let Err(e) = ctx.files.rename(ctx.io.durability, moved.dest.clone(), moved.src.clone(), false).await {
-            errors.push(format!("{shown_src} — {}", not_moved_back(&e, &shown_src, &moved.dest, &shown_dest)));
-            left.extend([src_key, dest_key]);
-            continue;
-        }
-        folders.extend(moved.created);
-        let Some(before) = tx.snapshots.iter().find(|s| skey(&s.path) == src_key).and_then(Snapshot::bytes) else { continue };
-        if before == moved.holds.as_slice() {
-            continue;
-        }
-        let request = WriteRequest { path: moved.src.clone(), content: before.to_vec(), precondition: WritePrecondition::ContentEquals(moved.holds) };
-        if let Err(e) = ctx.files.write(ctx.io.durability, request).await {
-            let why = if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) {
-                "moved back, but another writer changed it after the move; its content was left as it is".to_owned()
-            } else {
-                format!("moved back, but its content was not restored ({})", write_message(&e, moved.src.as_path()))
-            };
-            errors.push(format!("{shown_src} — {why}"));
-            left.insert(src_key);
-        }
-    }
-    for (from, to) in std::mem::take(&mut tx.recased).into_iter().rev() {
-        if let Err(e) = ctx.files.rename(ctx.io.durability, to.clone(), from.clone(), true).await {
-            errors.push(format!("{} — its name was not put back ({})", shown(ctx, &from), fs_message(&e, "rename", to.as_path())));
-        }
-    }
-    let (mut ours, mut kept) = (Vec::new(), Vec::new());
-    for s in std::mem::take(&mut tx.snapshots) {
-        let key = skey(&s.path);
-        if left.contains(&key) {
-            kept.push(s);
-        } else if !settled.contains(&key) {
-            // A path the batch never reached is as another writer left it; one the engine was given, or the batch
-            // removed, is put back whole.
-            let change = match tx.wrote.remove(&key) {
-                Some(content) => Change::Wrote(content),
-                None if tx.removed.contains(&key) || tx.native.contains(&key) => Change::Unknown,
-                None => Change::None,
-            };
-            ours.push((s, change));
-        }
-    }
-    let paths: Vec<AbsPath> = ours.iter().map(|(s, _)| s.path.clone()).collect();
-    let (restore_errors, mut snapshots) = restore(ctx, ours).await.unwrap_or_else(|_| (paths.iter().map(not_run).collect(), Vec::new()));
-    errors.extend(restore_errors);
-    snapshots.append(&mut kept);
-    // Once nothing the batch put in them is left, deepest first: a folder that holds anything else stays.
-    folders.append(&mut tx.created);
-    folders.sort_by_key(|dir| std::cmp::Reverse(dir.as_path().components().count()));
-    remove_folders(ctx, &folders).await;
-    // What could not be undone stays on disk, so the review lists it.
-    if !errors.is_empty() && !snapshots.is_empty() {
-        let paths: Vec<AbsPath> = snapshots.iter().map(|s| s.path.clone()).collect();
-        committed_patch(ctx, tx.state.as_deref(), &snapshots, &paths, &tx.renames, true).await;
-    }
-    Ok(errors)
-}
-
-/// Where a moved file and its source are after moving it back from `dest` failed with `error`.
-fn not_moved_back(error: &FsError, shown_src: &str, dest: &AbsPath, shown_dest: &str) -> String {
-    match error.kind {
-        FsErrorKind::AlreadyExists => {
-            format!("not moved back (another writer created a file there after the move, left as it is); the moved file stays at {shown_dest}")
-        }
-        FsErrorKind::NotFound => {
-            format!("not moved back: the moved file is no longer at {shown_dest} (another writer moved or removed it), and nothing was put at {shown_src}")
-        }
-        _ => format!("not moved back ({}); the moved file stays at {shown_dest}", fs_message(error, "rename", dest.as_path())),
-    }
-}
-
-fn incomplete(outcome: &str, errors: &[String]) -> String {
-    format!("{outcome}\n--- rollback incomplete ---\n{}", errors.join("\n"))
-}
-
-/// A batch outcome: success commits the quarantine, failure rolls the batch back. `dry` runs
-/// change nothing and report as they are.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn finish_batch(
-    ctx: &ToolContext,
-    tx: &mut Tx,
-    outcome: R<String>,
-    dry: bool,
-    notices: &mut Notices,
-    syntax_checks: &mut Vec<SyntaxCheckInput>,
-) -> R<String> {
-    match outcome {
-        Ok(text) => {
-            let tail = notices.rejected_tail();
-            let text = wrap(&format!("{text}{tail}"), notices);
-            if dry {
-                return Ok(text);
-            }
-            let paths: Vec<AbsPath> = tx.snapshots.iter().map(|s| s.path.clone()).collect();
-            syntax_checks.extend(committed_patch(ctx, tx.state.as_deref(), &tx.snapshots, &paths, &tx.renames, true).await);
-            // The batch is published: removing its quarantine copies is cleanup the call's cancel does not stop.
-            let leftovers = tx.quarantine.commit(&detached(ctx)).await?;
-            Ok(if leftovers.is_empty() { text } else { format!("{text}\n{}", leftovers.join("\n")) })
-        }
-        Err(Stop::Text(e)) => {
-            let text = wrap(&e, notices);
-            if dry { text_err(text) } else { text_err(roll_back(ctx, tx, text).await?) }
-        }
-        Err(Stop::Tool(mut e)) => {
-            if !dry {
-                // A cancelled or failed batch is undone; what could not be undone is still on disk, so the answer says so.
-                let errors = undo(ctx, tx).await?;
-                if !errors.is_empty() {
-                    e.message_for_model = incomplete(&e.message_for_model, &errors);
-                }
-            }
-            Err(Stop::Tool(e))
-        }
-    }
 }
 
 /// Refuses, before anything is written, a binary or oversized edit target, an Add over an existing file and a JS-written
@@ -951,22 +560,7 @@ async fn apply_ops(ctx: &ToolContext, base: &AbsPath, renames: &[RenameOp], entr
             Ok(_) => {
                 #[cfg(test)]
                 cancel_tests::native_committed();
-                // What the engine left at each of its paths is what the batch wrote there: the undo takes back that and
-                // no later save. The read is not raced against the call's cancel: a path it cannot read stays the engine's.
-                for e in &native {
-                    let key = skey(&e.abs);
-                    match ctx.files.read(ctx.io.interactive, e.abs.clone(), ReadRange::default()).await {
-                        Ok(read) => {
-                            tx.native.remove(&key);
-                            tx.wrote.insert(key, read.bytes);
-                        }
-                        Err(err) if err.kind == FsErrorKind::NotFound => {
-                            tx.native.remove(&key);
-                            tx.removed.insert(key);
-                        }
-                        Err(_) => {}
-                    }
-                }
+                note_engine_writes(ctx, &native, tx).await;
             }
         }
     }
@@ -989,209 +583,23 @@ async fn apply_ops(ctx: &ToolContext, base: &AbsPath, renames: &[RenameOp], entr
     }
     Ok(parts.join("\n"))
 }
-/// What a rename answers when the file is no longer the bytes it was read as.
-const RENAME_SOURCE_CHANGED: &str = "the source changed on disk during the rename; re-read it and retry";
 
-/// Node `applyV4ARenameSection` past its dry run, for one ordered unit: the file is moved ([`move_file`]), or rewritten
-/// where it is when both paths name it, only while it is still the bytes the rename was read from, and then given its
-/// new casing; a failure leaves both paths as they were before the unit reports `V4A rename failed`, or the report says
-/// what stayed changed. The writes are not cancellable half-way.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn apply_rename(ctx: &ToolContext, op: &RenameOp) -> R<()> {
-    if op.moves() {
-        return move_file(ctx, op, &mut Vec::new()).await;
-    }
-    let failed = |why: &str| text_err(format!("Error: apply_patch: V4A rename failed for {} → {} ({why})", op.shown_src, op.shown_dest));
-    let at = if op.recase { &op.src } else { &op.dest };
-    let before = op.dest_before.clone().unwrap_or_default();
-    let request = WriteRequest { path: at.clone(), content: op.content.clone(), precondition: WritePrecondition::ContentEquals(before.clone()) };
-    match ctx.files.write(ctx.io.durability, request).await {
-        Ok(_) => {}
-        Err(e) if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) => return failed(RENAME_SOURCE_CHANGED),
-        Err(e) => return failed(&write_message(&e, at.as_path())),
-    }
-    if op.recase
-        && let Err(e) = ctx.files.rename(ctx.io.durability, op.src.clone(), op.dest.clone(), true).await
-    {
-        let back = WriteRequest { path: op.src.clone(), content: before, precondition: WritePrecondition::ContentEquals(op.content.clone()) };
-        let why = fs_message(&e, "rename", op.src.as_path());
-        return match ctx.files.write(ctx.io.durability, back).await {
-            Ok(_) => failed(&why),
-            Err(kept) => failed(&format!("{why}; its new content was written and could not be taken back ({})", write_message(&kept, op.src.as_path()))),
-        };
-    }
-    Ok(())
-}
-
-/// Moves a rename's source to its destination through the file service as the file it is, its mode and identity kept, and
-/// only onto a destination that does not exist (the check and the move are one step); then gives it the rename's content.
-/// The file moved must be the one the rename was read from: another version (a save in between) is moved back and the
-/// rename fails. `moved` holds the move, recorded as it lands, while the file is at its destination. A move that does not
-/// happen leaves no folder it created for the destination.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn move_file(ctx: &ToolContext, op: &RenameOp, moved: &mut Vec<MovedFile>) -> R<()> {
-    let failed = |why: &str| text_err(format!("Error: apply_patch: V4A rename failed for {} → {} ({why})", op.shown_src, op.shown_dest));
-    let lane = ctx.io.durability;
-    let mut created = Vec::new();
-    for dir in missing_folders(ctx, &op.dest).await.into_iter().rev() {
-        match guarded(ctx, "apply_patch", ctx.files.create_dir(lane, dir.clone(), false)).await {
-            Ok(Ok(())) => created.push(dir),
-            Ok(Err(e)) if e.kind == FsErrorKind::AlreadyExists => {}
-            _ => break,
-        }
-    }
-    created.reverse();
-    if let Some(parent) = op.dest.as_path().parent().and_then(|p| AbsPath::new(p.to_path_buf())) {
-        let made = guarded(ctx, "apply_patch", ctx.files.create_dir(lane, parent.clone(), true)).await;
-        if !matches!(made, Ok(Ok(()))) {
-            remove_folders(ctx, &created).await;
-        }
-        if let Err(e) = made? {
-            return text_err(format!("Error: {}", fs_message(&e, "mkdir", parent.as_path())));
-        }
-    }
-    let renamed = publish_guarded(ctx, "apply_patch", ctx.files.rename(lane, op.src.clone(), op.dest.clone(), false)).await;
-    if matches!(&renamed, Ok(Err(_))) || matches!(&renamed, Err(e) if matches!(e.code, ToolErrorCode::Cancelled)) {
-        remove_folders(ctx, &created).await;
-    }
-    match renamed? {
-        Ok(()) => moved.push(MovedFile { src: op.src.clone(), dest: op.dest.clone(), holds: op.original.clone(), created: created.clone() }),
-        Err(e) if e.kind == FsErrorKind::AlreadyExists => return failed("destination appeared during the rename"),
-        Err(FsError { kind: FsErrorKind::NoExclusiveMove { other_volume }, .. }) => {
-            let why = if other_volume {
-                "the source and the destination are on different volumes"
-            } else {
-                "the filesystem has no move that refuses to replace an existing file"
-            };
-            return failed(&format!(
-                "move refused: {why}, so the move could replace a file created at the destination meanwhile; nothing was changed. Move the file with a shell command (`mv` or `Move-Item`) if that is intended"
-            ));
-        }
-        Err(e) => {
-            let text = fs_message(&e, "rename", op.src.as_path());
-            return failed(&match text.strip_suffix('\'') {
-                Some(head) => format!("{head}' -> '{}'", op.dest.as_path().display()),
-                None => text,
-            });
-        }
-    }
-    // Once moved, the step runs to its end: the call's cancel is not raced against it.
-    const CHANGED: &str = RENAME_SOURCE_CHANGED;
-    let kept = if op.content == op.original {
-        match ctx.files.read(ctx.io.interactive, op.dest.clone(), ReadRange::default()).await {
-            Ok(read) if read.bytes == op.original => Ok(()),
-            Ok(_) => Err(CHANGED.to_owned()),
-            Err(e) => Err(read_message(&e, op.dest.as_path())),
-        }
-    } else {
-        let request = WriteRequest { path: op.dest.clone(), content: op.content.clone(), precondition: WritePrecondition::ContentEquals(op.original.clone()) };
-        match ctx.files.write(lane, request).await {
-            Ok(_) => {
-                if let Some(last) = moved.last_mut() {
-                    last.holds = op.content.clone();
-                }
-                Ok(())
+/// What the engine left at each of its paths is what the batch wrote there: the undo takes back that and no later save.
+/// The read is not raced against the call's cancel: a path it cannot read stays the engine's.
+async fn note_engine_writes(ctx: &ToolContext, native: &[&Entry], tx: &mut Tx) {
+    for e in native {
+        let key = skey(&e.abs);
+        match ctx.files.read(ctx.io.interactive, e.abs.clone(), ReadRange::default()).await {
+            Ok(read) => {
+                tx.native.remove(&key);
+                tx.wrote.insert(key, read.bytes);
             }
-            Err(e) if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) => Err(CHANGED.to_owned()),
-            Err(e) => Err(write_message(&e, op.dest.as_path())),
-        }
-    };
-    let Err(why) = kept else { return Ok(()) };
-    if let Err(e) = ctx.files.rename(lane, op.dest.clone(), op.src.clone(), false).await {
-        return failed(&format!("{why}; {}", not_moved_back(&e, &op.shown_src, &op.dest, &op.shown_dest)));
-    }
-    moved.pop();
-    remove_folders(ctx, &created).await;
-    failed(&why)
-}
-
-/// The folders above `path` that do not exist yet, deepest first.
-async fn missing_folders(ctx: &ToolContext, path: &AbsPath) -> Vec<AbsPath> {
-    let mut missing = Vec::new();
-    let mut dir = path.as_path().parent().and_then(|p| AbsPath::new(p.to_path_buf()));
-    while let Some(at) = dir {
-        match ctx.files.stat(ctx.io.interactive, at.clone()).await {
-            Err(e) if e.kind == FsErrorKind::NotFound => {}
-            _ => break,
-        }
-        dir = at.as_path().parent().and_then(|p| AbsPath::new(p.to_path_buf()));
-        missing.push(at);
-    }
-    missing
-}
-
-/// Removes `folders` (deepest first) that a step created for nothing; one another writer has put something in, or
-/// replaced with a file, stays.
-async fn remove_folders(ctx: &ToolContext, folders: &[AbsPath]) {
-    for dir in folders {
-        let _ = ctx.files.remove_empty_dir(ctx.io.durability, dir.clone()).await;
-    }
-}
-
-/// `edit`'s `op: "delete"` (no `dest`) and `op: "move"` of one file, byte for byte, run as one batch is: validated,
-/// snapshotted, rolled back on failure, and recorded for the turn review and the read state. Returns the warning rows the
-/// batch adds, each on a line of its own.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-pub(super) async fn delete_or_move(ctx: &ToolContext, state: Option<Arc<ReadState>>, src: &AbsPath, dest: Option<&AbsPath>) -> Result<String, ToolError> {
-    let base = &ctx.cwd;
-    let opts = Options { fuzzy: false, reject_partial: true, dry: false, state };
-    let src_text = src.as_path().to_string_lossy().into_owned();
-    let (mut notices, mut syntax_checks) = (Notices::default(), Vec::new());
-    let batch = async {
-        let Some(dest) = dest else {
-            // Removed through the call's file service, as the rest of the op is, never by the patch engine.
-            let entries = [Entry { js: true, native: None, ..delete_entry(ctx, base, src.clone(), &src_text).await? }];
-            let mut tx = begin_tx(ctx, &entries, &[], base).await?;
-            // The turn review restores a delete from the bytes kept here: one it cannot restore exactly is not made.
-            if let Some(omitted) = tx.snapshots.iter().find_map(Snapshot::omitted) {
-                return text_err(delete_refusal_message(&shown(ctx, src), omitted));
+            Err(err) if err.kind == FsErrorKind::NotFound => {
+                tx.native.remove(&key);
+                tx.removed.insert(key);
             }
-            tx.state = opts.state.clone();
-            let outcome = apply_ops(ctx, base, &[], &entries, &opts, &mut tx).await;
-            return finish_batch(ctx, &mut tx, outcome, false, &mut notices, &mut syntax_checks).await;
-        };
-        let section = Section {
-            kind: Kind::Update,
-            path: src_text.clone(),
-            move_path: Some(dest.as_path().to_string_lossy().into_owned()),
-            hunks: Vec::new(),
-            lines: Vec::new(),
-        };
-        let recase = path_key(src) == path_key(dest) && src != dest;
-        // Another path to the source itself (a linked folder) leaves nothing to move.
-        if !recase && same_physical_file(ctx, src, dest).await? {
-            return text_err(format!("edit: move destination {} is {} itself, reached by another path; nothing was moved", shown(ctx, dest), shown(ctx, src)));
+            Err(_) => {}
         }
-        validate_rename(ctx, base, &section, &mut HashSet::new()).await?;
-        let mut tx = begin_tx(ctx, &[], &[&section], base).await?;
-        tx.state = opts.state.clone();
-        let Some(original) = read_opt(ctx, src).await? else {
-            return text_err(format!("apply_patch: V4A rename source missing or unreadable: {} (ENOENT)", shown(ctx, src)));
-        };
-        // A case-only rename names one file: what the destination held is the source as read, not a second read of it.
-        let dest_before = if recase { Some(original.clone()) } else { read_opt(ctx, dest).await? };
-        let op = RenameOp {
-            shown_src: shown(ctx, src),
-            shown_dest: shown(ctx, dest),
-            content: original.clone(),
-            original,
-            dest_before,
-            lines_changed: 0,
-            same_file: recase || same_physical_file(ctx, src, dest).await?,
-            recase,
-            src: src.clone(),
-            dest: dest.clone(),
-        };
-        let outcome = apply_ops(ctx, base, std::slice::from_ref(&op), &[], &opts, &mut tx).await;
-        finish_batch(ctx, &mut tx, outcome, false, &mut notices, &mut syntax_checks).await
-    };
-    match batch.await {
-        Ok(text) => Ok(text.lines().filter(|line| line.starts_with("  WARN ")).map(|line| format!("\n{}", line.trim_start())).collect()),
-        Err(Stop::Text(text)) => {
-            let text = if text.starts_with("Error:") { text } else { format!("Error: {text}") };
-            Err(fail(error_code(&text), text))
-        }
-        Err(Stop::Tool(e)) => Err(e),
     }
 }
 
@@ -1335,8 +743,6 @@ fn into_text(r: R<String>) -> Result<String, ToolError> {
     }
 }
 
-// ---- routes ----
-
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn run_batch(
     ctx: &ToolContext,
@@ -1399,6 +805,7 @@ async fn run_batch(
         .map(|text| if rename_lines.is_empty() { text } else { format!("{}\n{text}", rename_lines.join("\n")) });
     finish_batch(ctx, &mut tx, outcome, dry, &mut notices, syntax_checks).await
 }
+
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn run_sequence(
     ctx: &ToolContext,
@@ -1419,15 +826,14 @@ async fn run_sequence(
     let mut skipped: Vec<String> = Vec::new();
     // The review sees the targets of the sections that committed, against their pre-patch state.
     let mut unit_paths: Vec<AbsPath> = Vec::new();
+    let mut targets = Vec::new();
     for unit in &units {
-        unit_paths.push(resolve_path(base, &unit.path)?);
+        let src = resolve_path(base, &unit.path)?;
+        unit_paths.push(src.clone());
         if let Some(dest) = &unit.move_path {
             unit_paths.push(resolve_path(base, dest)?);
         }
-    }
-    let mut targets = Vec::new();
-    for unit in &units {
-        targets.push((resolve_path(base, &unit.path)?, unit.kind == Kind::Delete));
+        targets.push((src, unit.kind == Kind::Delete));
     }
     let before = snapshot_units(ctx, opts, &unit_paths, &targets).await?;
     let mut mutated: Vec<AbsPath> = Vec::new();
@@ -1497,17 +903,6 @@ async fn run_sequence(
     let report = sequence_report(units.len(), &applied, &failures, &skipped, mode.continue_after_failure, dry);
     let tail = notices.rejected_tail();
     Ok((wrap(&format!("{report}{tail}"), &mut notices), units))
-}
-
-/// A rename as its own sequence unit, through the atomic rename executor, against the disk the earlier units left behind.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn rename_unit(ctx: &ToolContext, base: &AbsPath, unit: &Section, display: &str, opts: &Options) -> R<String> {
-    validate_rename(ctx, base, unit, &mut HashSet::new()).await?;
-    let op = build_rename(ctx, base, unit, opts.fuzzy).await?;
-    if !opts.dry {
-        apply_rename(ctx, &op).await?;
-    }
-    Ok(if opts.dry { format!("(dry-run) would rename {display} → {} (~{} lines touched)", op.shown_dest, op.lines_changed) } else { rename_line(&op, false) })
 }
 
 /// A sequence unit the call's cancellation stopped: its writes check the token before each rename and published nothing
@@ -1597,8 +992,6 @@ fn strip_error_prefix(error: &str) -> &str {
         None => error,
     }
 }
-
-// ---- post-patch excerpt ----
 
 impl ApplyPatchTool {
     /// The changed span of a file this thread patched before, as it is on disk now. The first patch
@@ -1874,7 +1267,7 @@ impl Tool for ApplyPatchTool {
         // sections per file; the explicit ordered mode does neither.
         let file_partial = coalesce_sections && !any_rename && keys.len() > 1;
         let sequence = (ordered || file_partial) && !rename_only;
-        let mut text = if sequence {
+        let text = if sequence {
             let mode = Sequence { continue_after_failure: file_partial && !ordered, coalesce: file_partial && !ordered };
             match run_sequence(ctx, &base, sections, &opts, mode, &mut syntax_checks).await {
                 Ok((text, units)) if !dry_run && coalesce_sections => self.append_excerpts(ctx, &base, &units, text).await,
@@ -1884,326 +1277,20 @@ impl Tool for ApplyPatchTool {
             into_text(run_batch(ctx, &base, sections, &opts, coalesce_sections, &mut syntax_checks).await)?
         };
         drop(locked);
-        if is_error_text(&text) {
-            return Err(fail(error_code(&text), text));
-        }
-        if !dry_run && let Some(warning) = check_patch_syntax(ctx, syntax_checks).await {
-            text.push('\n');
-            text.push_str(&warning);
-        }
-        Ok(with_card_diff(ctx, text_output(text)))
+        answer(ctx, text, dry_run, syntax_checks).await
     }
 }
 
-// ---- unified patches (Node `codex-batch` over jsdiff's parsed entries) ----
-
-fn is_null(name: &Option<String>) -> bool {
-    name.as_deref() == Some("/dev/null")
-}
-
-/// How a parsed entry classifies: `/dev/null` old side is a create, new side a delete.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UKind {
-    Create,
-    Delete,
-    Modify,
-}
-
-fn classify(file: &UFile) -> UKind {
-    match (is_null(&file.old_name), is_null(&file.new_name)) {
-        (true, false) => UKind::Create,
-        (false, true) => UKind::Delete,
-        _ => UKind::Modify,
+/// The call's answer: an error text fails it; otherwise the post-patch syntax warnings join it.
+async fn answer(ctx: &ToolContext, mut text: String, dry: bool, syntax_checks: Vec<SyntaxCheckInput>) -> ToolOutcome {
+    if is_error_text(&text) {
+        return Err(fail(error_code(&text), text));
     }
-}
-
-/// The header that names an entry's target: the new side of a create, the old side otherwise.
-fn target_name(file: &UFile) -> Option<&str> {
-    let name = if classify(file) == UKind::Create { file.new_name.as_deref() } else { file.old_name.as_deref() };
-    name.filter(|n| !n.is_empty() && *n != "/dev/null")
-}
-
-fn range_text(start: usize, lines: usize) -> String {
-    format!("{},{lines}", if lines == 0 { start.saturating_sub(1) } else { start })
-}
-
-/// The entry's hunks re-rendered as the engine reads them (a zero-length range un-bumped).
-fn to_uhunks(file: &UFile) -> Vec<UHunk> {
-    file.hunks
-        .iter()
-        .map(|h| UHunk {
-            header: format!("@@ -{} +{} @@", range_text(h.old_start, h.old_lines), range_text(h.new_start, h.new_lines)),
-            old_start: h.old_start,
-            lines: h.lines.clone(),
-        })
-        .collect()
-}
-
-/// The header the engine is given: an absolute name inside the base is made relative to it.
-fn engine_name(base: &AbsPath, raw: &str) -> String {
-    let stripped = strip_diff_prefix(raw);
-    if std::path::Path::new(stripped).is_absolute()
-        && let Some(rel) = relative_inside(base.as_path(), &PathBuf::from(stripped)).filter(|r| !r.as_os_str().is_empty())
-    {
-        return fwd(&rel);
+    if !dry && let Some(warning) = check_patch_syntax(ctx, syntax_checks).await {
+        text.push('\n');
+        text.push_str(&warning);
     }
-    raw.to_owned()
-}
-
-/// Node `rewriteParsedReadRedirects`: a missing target with one relocated twin is re-pointed at it.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn redirect_files(ctx: &ToolContext, base: &AbsPath, mut files: Vec<UFile>) -> Result<Vec<UFile>, ToolError> {
-    for file in &mut files {
-        let kind = classify(file);
-        let Some(old) = file.old_name.clone().filter(|o| !o.is_empty()) else { continue };
-        if kind == UKind::Create {
-            continue;
-        }
-        let requested = resolve_path(base, strip_diff_prefix(&old))?;
-        if let Some(header) = relocated_header(ctx, base, &requested).await? {
-            if kind == UKind::Modify
-                && let Some(new) = file.new_name.clone().filter(|n| !n.is_empty())
-                && path_key(&resolve_path(base, strip_diff_prefix(&new))?) == path_key(&requested)
-            {
-                file.new_name = Some(header.clone());
-            }
-            file.old_name = Some(header);
-        }
-    }
-    Ok(files)
-}
-
-/// The one-operation-per-target rule and Node's pre-validation, then one `Entry` per file. Errors
-/// are complete model-facing texts.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn unified_entries(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, fuzzy: bool) -> R<Vec<Entry>> {
-    if files.is_empty() {
-        return text_err("Error: patch contained no file sections");
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    for file in &files {
-        let Some(name) = target_name(file) else { continue };
-        if !seen.insert(path_key(&resolve_path(base, strip_diff_prefix(name))?)) {
-            return text_err(format!("Error: apply_patch: multiple operations target {}", strip_diff_prefix(name).replace('\\', "/")));
-        }
-    }
-    let mut entries = Vec::new();
-    for file in &files {
-        let kind = classify(file);
-        let Some(name) = target_name(file) else { return text_err(NO_HEADER) };
-        let display = strip_diff_prefix(name).replace('\\', "/");
-        if kind != UKind::Delete && file.hunks.is_empty() {
-            return text_err(format!("Error: apply_patch: entry {display} has no hunks — patch header malformed (use `@@ -A,B +C,D @@` per hunk)."));
-        }
-        let abs = resolve_path(base, strip_diff_prefix(name))?;
-        let lines = || file.hunks.iter().flat_map(|h| &h.lines);
-        let added = lines().filter(|l| l.starts_with('+')).count();
-        let removed = lines().filter(|l| l.starts_with('-')).count();
-        let shown_path = normalize_output_path(&display);
-        let native_entry = |delete: bool, hunks: Vec<UHunk>| NativeEntry {
-            delete,
-            header: display.clone(),
-            old_name: engine_name(base, file.old_name.as_deref().unwrap_or("/dev/null")),
-            new_name: engine_name(base, file.new_name.as_deref().unwrap_or("/dev/null")),
-            abs: abs.clone(),
-            hunks,
-            deleted_lines: Vec::new(),
-        };
-        match kind {
-            UKind::Create => {
-                let mut content = lines().filter_map(|l| l.strip_prefix('+')).collect::<Vec<_>>().join("\n");
-                content.push('\n');
-                entries.push(Entry::created(abs, shown_path, added, content.into_bytes()));
-            }
-            UKind::Delete => {
-                let before = read_present(ctx, &abs, SNAPSHOT_MAX_BYTES, true).await?;
-                let js = uses_js_writer(ctx, base, &abs, true).await?;
-                let native = (!js).then(|| native_entry(true, to_uhunks(file)));
-                entries.push(Entry::deleted(abs, shown_path, removed, before, js, native));
-            }
-            UKind::Modify => {
-                // Bytes the codec check can read; a file past the edit limit or absent is left to
-                // the snapshot (batch) or the content guard (dry run) and to the engine.
-                let bytes = read_present(ctx, &abs, EDIT_MAX_BYTES, false).await?;
-                let decoded = bytes.as_deref().map(decode_patch_target);
-                let utf16 = matches!(&decoded, Some(Ok((_, codec))) if codec.encoding != Encoding::Utf8);
-                let js = utf16 || uses_js_writer(ctx, base, &abs, false).await?;
-                let decode_failure = |decoded: &Option<Result<(String, Codec), String>>| match decoded {
-                    Some(Err(reason)) => Some(decode_message(reason, &normalize_output_path(&display))),
-                    _ => None,
-                };
-                let fuzz = if fuzzy { 2 } else { 0 };
-                // A refused reading fails this file like any other that cannot be applied; the rest of the patch goes on.
-                let mut refused = None;
-                let hunks = match &decoded {
-                    Some(Ok((text, _))) => unnumbered_uhunks(&Lines::split(text), to_uhunks(file)).unwrap_or_else(|reason| {
-                        refused = Some(format!("{}: {reason}", normalize_output_path(&display)));
-                        to_uhunks(file)
-                    }),
-                    _ => to_uhunks(file),
-                };
-                if !js {
-                    let gate = refused.or_else(|| decode_failure(&decoded));
-                    let native = native_entry(false, hunks);
-                    entries.push(Entry::modified_native(abs, shown_path, (added, removed), bytes, native, gate));
-                    continue;
-                }
-                let (content, error) = match decoded {
-                    Some(Ok(_)) if refused.is_some() => (Vec::new(), refused),
-                    Some(Ok((text, codec))) => match apply_unified_hunks(&Lines::split(&text), &hunks, fuzz, &normalize_output_path(&display)) {
-                        Ok(applied) => (encode_text(&applied.join(), codec), None),
-                        Err(message) => (Vec::new(), Some(message)),
-                    },
-                    other => {
-                        let message =
-                            decode_failure(&other).unwrap_or_else(|| format!("ENOENT: no such file or directory, lstat '{}'", abs.as_path().display()));
-                        (Vec::new(), Some(message))
-                    }
-                };
-                entries.push(Entry::modified_js(abs, shown_path, (added, removed), bytes, content, error));
-            }
-        }
-    }
-    Ok(entries)
-}
-
-/// A unified patch as one batch: validated in full, written as one unit.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_unified(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options, syntax_checks: &mut Vec<SyntaxCheckInput>) -> R<String> {
-    let mut notices = Notices::default();
-    let entries = unified_entries(ctx, base, files, opts.fuzzy).await?;
-    let mut tx = if opts.dry { Tx::unit() } else { begin_tx(ctx, &entries, &[], base).await? };
-    tx.state = opts.state.clone();
-    let outcome = apply_ops(ctx, base, &[], &entries, opts, &mut tx).await;
-    finish_batch(ctx, &mut tx, outcome, opts.dry, &mut notices, syntax_checks).await
-}
-/// `canFallbackCountedUnified`'s error test: jsdiff refused the counts, not the shape.
-fn is_count_error(message: &str) -> bool {
-    let lower = message.to_lowercase();
-    let hunk_at = lower.find("hunk at line ").is_some_and(|at| {
-        let rest = &lower[at..];
-        rest.contains("more lines than expected") || rest.contains("less lines than expected")
-    });
-    let expected_old = lower.match_indices("expected ").any(|(at, _)| {
-        let rest = &lower[at + 9..];
-        let digits = rest.chars().take_while(char::is_ascii_digit).count();
-        digits > 0 && rest[digits..].starts_with(" old lines")
-    });
-    hunk_at || expected_old || lower.contains("line count did not match")
-}
-
-/// Whether the text could be a counted unified diff whose counts are merely wrong.
-fn can_fall_back_counted(patch: &str, requested: &str, message: &str) -> bool {
-    if requested == "unified" {
-        return false;
-    }
-    let text = patch.strip_prefix('\u{FEFF}').unwrap_or(patch).replace("\r\n", "\n");
-    let lines: Vec<&str> = text.split('\n').collect();
-    lines.iter().any(|l| l.starts_with("--- "))
-        && lines.iter().any(|l| l.starts_with("+++ "))
-        && is_counted_header(lines.iter().find(|l| l.starts_with("@@")).copied().unwrap_or(""))
-        && is_count_error(message)
-}
-const HEADERLESS: &str = "Error: apply_patch: a file section header could not be parsed (no target path) — the patch body is not a valid diff. Each section must start with `*** Update File: <path>` / `*** Add File: <path>` / `*** Delete File: <path>` (V4A, wrapped in `*** Begin Patch` / `*** End Patch`), or a `--- a/<path>` + `+++ b/<path>` pair (unified).";
-
-/// A unified patch in the explicit ordered mode: one unit per file, in listed order.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_unified_sequence(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options, syntax_checks: &mut Vec<SyntaxCheckInput>) -> R<String> {
-    let mut notices = Notices::default();
-    let count = files.len();
-    let mut applied: Vec<String> = Vec::new();
-    let mut failures: Vec<(usize, String, String)> = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
-    let mut unit_paths: Vec<AbsPath> = Vec::new();
-    for file in &files {
-        if let Some(name) = target_name(file) {
-            unit_paths.push(resolve_path(base, strip_diff_prefix(name))?);
-        }
-    }
-    let mut targets = Vec::new();
-    for file in &files {
-        if let Some(name) = target_name(file) {
-            targets.push((resolve_path(base, strip_diff_prefix(name))?, classify(file) == UKind::Delete));
-        }
-    }
-    let before = snapshot_units(ctx, opts, &unit_paths, &targets).await?;
-    let mut mutated: Vec<AbsPath> = Vec::new();
-    let outcome: R<()> = async {
-        for (i, file) in files.into_iter().enumerate() {
-            let Some(name) = target_name(&file) else { return text_err(HEADERLESS) };
-            let display = strip_diff_prefix(name).replace('\\', "/");
-            if !failures.is_empty() {
-                skipped.push(display);
-                continue;
-            }
-            if ctx.cancel.is_cancelled() {
-                failures.push((i, display, "Error: apply_patch aborted".to_owned()));
-                continue;
-            }
-            let result = match unified_entries(ctx, base, vec![file], opts.fuzzy).await {
-                Ok(entries) => {
-                    apply_ops(ctx, base, &[], &entries, opts, &mut Tx::unit()).await.map(|text| (text, entries.into_iter().map(|e| e.abs).collect::<Vec<_>>()))
-                }
-                Err(stop) => Err(stop),
-            };
-            match result {
-                Ok((text, touched)) => {
-                    applied.push(text);
-                    unit_committed(opts.state.as_deref(), &touched.iter().collect::<Vec<_>>()).await;
-                    mutated.extend(touched);
-                }
-                Err(Stop::Text(e)) => failures.push((i, display, e)),
-                Err(other) => failures.push((i, display, aborted_unit(other)?)),
-            }
-        }
-        Ok(())
-    }
-    .await;
-    if !mutated.is_empty() {
-        let checks = committed_patch(ctx, opts.state.as_deref(), &before, &mutated, &[], false).await;
-        if !opts.dry {
-            syntax_checks.extend(checks);
-        }
-    }
-    outcome?;
-    let report = sequence_report(count, &applied, &failures, &skipped, false, opts.dry);
-    Ok(wrap(&report, &mut notices))
-}
-
-impl ApplyPatchTool {
-    /// A genuine unified diff: one batch, or the ordered sequence when asked for.
-    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn call_unified(&self, ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options, ordered: bool) -> ToolOutcome {
-        let files = redirect_files(ctx, base, files).await?;
-        let mut touched: Vec<AbsPath> = Vec::new();
-        for file in &files {
-            for name in [file.old_name.as_deref(), file.new_name.as_deref()].into_iter().flatten().filter(|n| *n != "/dev/null" && !n.is_empty()) {
-                admit_write(ctx, base, strip_diff_prefix(name)).await?;
-            }
-            if let Some(name) = target_name(file) {
-                touched.push(resolve_path(base, strip_diff_prefix(name))?);
-            }
-        }
-        let mut syntax_checks = Vec::new();
-        let locked = lock_patch_targets(ctx, &touched).await?;
-        let outcome = if ordered {
-            run_unified_sequence(ctx, base, files, opts, &mut syntax_checks).await
-        } else {
-            run_unified(ctx, base, files, opts, &mut syntax_checks).await
-        };
-        drop(locked);
-        let mut text = into_text(outcome)?;
-        if is_error_text(&text) {
-            return Err(fail(error_code(&text), text));
-        }
-        if !opts.dry
-            && let Some(warning) = check_patch_syntax(ctx, syntax_checks).await
-        {
-            text.push('\n');
-            text.push_str(&warning);
-        }
-        Ok(with_card_diff(ctx, text_output(text)))
-    }
+    Ok(with_card_diff(ctx, text_output(text)))
 }
 
 /// What a write tool answers when its call is cancelled around a publish, against what the disk then holds.

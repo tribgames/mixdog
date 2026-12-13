@@ -103,6 +103,10 @@ fn required_symbol(mode: &str, args: &Args) -> Result<String, String> {
     args.symbol.clone().ok_or_else(|| format!("code_graph {mode}: \"symbols\" is required."))
 }
 
+fn page_number(args: &Args) -> usize {
+    args.page.map_or(1, |p| if p.is_finite() { p.floor().max(1.0) as usize } else { 1 })
+}
+
 /// A file's outline, optionally narrowed to the rows that mention a keyword and paginated.
 pub(super) fn filter_symbol_outline(node: &Node, args: &Args) -> String {
     let keywords = args.symbol_list();
@@ -111,7 +115,7 @@ pub(super) fn filter_symbol_outline(node: &Node, args: &Args) -> String {
         return "(no symbols)".to_string();
     }
     let per_page = args.user_limit().unwrap_or(LIST_CAP).max(1);
-    let page = args.page.map_or(1, |p| if p.is_finite() { p.floor().max(1.0) as usize } else { 1 });
+    let page = page_number(args);
     let filtered: Vec<String> = if keywords.is_empty() {
         items
     } else {
@@ -450,7 +454,8 @@ pub(super) fn outline(ctx: &Ctx<'_>) -> String {
 }
 
 pub(super) fn name_search(ctx: &Ctx<'_>) -> Result<String, String> {
-    let limit = ctx.args.limit.unwrap_or(30.0).clamp(1.0, 500.0) as usize;
+    // The integer clamp is the one that holds for a NaN limit, which the float clamp passes through as 0.
+    let limit = (ctx.args.limit.unwrap_or(30.0).clamp(1.0, 500.0) as usize).clamp(1, 500);
     let mut keywords: Vec<String> = ctx.args.symbols.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     if keywords.is_empty() {
         keywords.extend(ctx.args.symbol.clone());
@@ -477,8 +482,6 @@ pub(super) fn name_search(ctx: &Ctx<'_>) -> Result<String, String> {
     }
     Ok(sections.join("\n\n"))
 }
-
-// ── keyword matching ───────────────────────────────────────────────────────
 
 fn tokenize_keyword(s: &str) -> Vec<String> {
     let mut spaced = String::new();
@@ -577,7 +580,6 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     if clean.is_empty() {
         return "(no keyword)".to_string();
     }
-    let cap = limit.clamp(1, 500);
     let lower_key = clean.to_lowercase();
     let key: Vec<char> = lower_key.chars().collect();
     let lead = key.iter().position(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).unwrap_or(key.len());
@@ -586,6 +588,20 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     let ascii_prefilter = first_needle.is_ascii() && !first_needle.is_empty();
     let scope = ctx.scope();
     let language = ctx.language();
+    let rank_of = |name: &str| {
+        if ascii_prefilter && name.is_ascii() && !contains_ascii_ci(name, first_needle) {
+            return None;
+        }
+        let lower_name = name.to_lowercase();
+        let found = lower_name.find(&lower_key);
+        if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
+            || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
+        {
+            return None;
+        }
+        let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
+        Some((lower_name, rank))
+    };
     let mut by_name: HashMap<&str, Entry<'_>> = HashMap::new();
     if let Some(node) = ctx.node {
         if language.is_none_or(|l| node.lang == l) && scope.contains(&node.rel) {
@@ -594,17 +610,7 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
                 let entry = match by_name.entry(name) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        if ascii_prefilter && name.is_ascii() && !contains_ascii_ci(name, first_needle) {
-                            continue;
-                        }
-                        let lower_name = name.to_lowercase();
-                        let found = lower_name.find(&lower_key);
-                        if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
-                            || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
-                        {
-                            continue;
-                        }
-                        let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
+                        let Some((lower_name, rank)) = rank_of(name) else { continue };
                         entry.insert(Entry { name, lower_name, rank, declaration: None })
                     }
                 };
@@ -614,23 +620,11 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
             }
         }
     } else {
-        // Scan distinct symbol names once via CSR `SymbolIndex` instead of every symbol occurrence
-        // across every node, then inspect only declaring nodes for matching names.
         let (groups, postings) = ctx.graph.symbol_groups();
         for group in groups {
             let raw_name = ctx.graph.nodes[group.rep_node as usize].symbols.get(group.rep_sym as usize).name;
             let name = raw_name.trim();
-            if ascii_prefilter && name.is_ascii() && !contains_ascii_ci(name, first_needle) {
-                continue;
-            }
-            let lower_name = name.to_lowercase();
-            let found = lower_name.find(&lower_key);
-            if !(found.is_some() && contiguous_match_token_aligned(name, &lower_name, &key, lead)
-                || key_tokens.len() >= 2 && ordered_token_match(&lower_name, &key_tokens))
-            {
-                continue;
-            }
-            let rank = found.map(|idx| (lower_name.chars().count(), usize::from(idx != 0), lower_name[..idx].chars().count()));
+            let Some((lower_name, rank)) = rank_of(name) else { continue };
             let group_postings = &postings[group.start as usize..(group.start + group.len) as usize];
             for &node_idx in group_postings {
                 let node = &ctx.graph.nodes[node_idx as usize];
@@ -661,9 +655,9 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     }
     let (mut resolved, mut unresolved): (Vec<_>, Vec<_>) = by_name.into_values().partition(|e| e.declaration.is_some());
     let resolved_total = resolved.len();
-    if resolved_total > cap {
-        resolved.select_nth_unstable_by(cap, compare_entries);
-        resolved.truncate(cap);
+    if resolved_total > limit {
+        resolved.select_nth_unstable_by(limit, compare_entries);
+        resolved.truncate(limit);
     }
     resolved.sort_unstable_by(compare_entries);
     let mut lines = vec![format!("# name_search keyword={clean} matches={total} shown={}", resolved.len())];
@@ -678,8 +672,8 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
             hit.sig.as_ref().map(|s| format!("\t{s}")).unwrap_or_default()
         ));
     }
-    if resolved_total > cap {
-        lines.push(format!("...+{} more resolved (cap={cap})", resolved_total - cap));
+    if resolved_total > limit {
+        lines.push(format!("...+{} more resolved (cap={limit})", resolved_total - limit));
     }
     if !unresolved.is_empty() {
         unresolved.sort_unstable_by(compare_entries);
@@ -691,8 +685,6 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     }
     lines.join("\n")
 }
-
-// ── declaration lookup ─────────────────────────────────────────────────────
 
 pub(super) fn definition(ctx: &Ctx<'_>) -> Result<String, String> {
     if ctx.rel.is_some() && ctx.node.is_none() {
@@ -764,7 +756,7 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
         Err(text) => return Ok(text),
     };
     let limit = ctx.args.user_limit().unwrap_or(200);
-    let page = ctx.args.page.map_or(1, |p| if p.is_finite() { p.floor().max(1.0) as usize } else { 1 });
+    let page = page_number(ctx.args);
     let list = format_references(ctx.graph, name, lang.as_deref(), ctx.scope(), limit, page);
     let list = if list == "(no references)"
         && let Some(rel) = ctx.rel.as_deref()

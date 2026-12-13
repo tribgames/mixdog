@@ -143,16 +143,7 @@ pub fn read_fcm_config(env: &BTreeMap<String, String>) -> Result<Option<FcmConfi
     }))
 }
 
-/// JavaScript truthiness of a parsed JSON value.
-pub(super) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy;
 
 /// `String(value)` of a parsed JSON value.
 pub(super) fn js_string(value: &Value) -> String {

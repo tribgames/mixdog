@@ -70,6 +70,7 @@ fn peek_registry_entries(lane: &InLane<MaintenanceIo>, path: &Path) -> std::io::
     let damage = damaged.then_some(if registry.is_some() { RegistryDamage::Backup } else { RegistryDamage::NoCopy });
     Ok((entries_of(registry), damage))
 }
+
 const MUTATION_LOCK_TIMEOUT: Duration = Duration::from_millis(130_000);
 const REGISTRY_LOCK_TIMEOUT: Duration = Duration::from_millis(2_000);
 const MUTATION_LOCK_STALE: Duration = Duration::from_millis(10 * 60_000);
@@ -87,6 +88,10 @@ fn fail<T>(message: impl Into<String>) -> Result<T> {
 
 fn io(error: std::io::Error) -> PluginAdminError {
     PluginAdminError(error.to_string())
+}
+
+fn not_registered(key: &str) -> PluginAdminError {
+    PluginAdminError(format!("plugin not registered: {key}"))
 }
 
 /// Runs `git` (the host owns process spawning): its trimmed stdout, or the failure text Node
@@ -443,9 +448,7 @@ impl PluginAdmin {
 
     fn update_locked(&self, lane: &InLane<MaintenanceIo>, current: &Value) -> Result<Value> {
         let id = clean_field(current, "id");
-        let position = |plugins: &[Value]| {
-            plugins.iter().position(|p| p.get("id") == current.get("id")).ok_or_else(|| PluginAdminError(format!("plugin not registered: {id}")))
-        };
+        let position = |plugins: &[Value]| plugins.iter().position(|p| p.get("id") == current.get("id")).ok_or_else(|| not_registered(&id));
         if current.get("sourceType").and_then(Value::as_str) == Some("local") || current.get("managed") == Some(&Value::Bool(false)) {
             return self.mutate_registry(lane, |plugins| {
                 let index = position(plugins)?;
@@ -475,13 +478,18 @@ impl PluginAdmin {
         if key.is_empty() { fail("plugin id/name is required") } else { Ok(key) }
     }
 
+    /// The id of the registered plugin `key` means (by id, name or title), as the registry reads before the plugin's lock.
+    fn registered_id(&self, lane: &InLane<MaintenanceIo>, key: &str) -> Result<Value> {
+        let initial = self.load_registry(lane)?;
+        plugin_index(&initial, key).map(|i| initial[i]["id"].clone()).ok_or_else(|| not_registered(key))
+    }
+
     pub fn update_plugin(&self, lane: &InLane<MaintenanceIo>, id_or_name: &Value) -> Result<Value> {
         let key = Self::require_key(id_or_name)?;
-        let initial = self.load_registry(lane)?;
-        let id = plugin_index(&initial, &key).map(|i| initial[i]["id"].clone()).ok_or_else(|| PluginAdminError(format!("plugin not registered: {key}")))?;
+        let id = self.registered_id(lane, &key)?;
         self.with_plugin_mutation(lane, &clean(&id), || {
             let registry = self.load_registry(lane)?;
-            let current = registry.iter().find(|p| p.get("id") == Some(&id)).ok_or_else(|| PluginAdminError(format!("plugin not registered: {key}")))?;
+            let current = registry.iter().find(|p| p.get("id") == Some(&id)).ok_or_else(|| not_registered(&key))?;
             self.update_locked(lane, current)
         })
     }
@@ -489,7 +497,7 @@ impl PluginAdmin {
     pub fn set_plugin_enabled(&self, lane: &InLane<MaintenanceIo>, id_or_name: &Value, enabled: &Value) -> Result<Value> {
         let key = Self::require_key(id_or_name)?;
         self.mutate_registry(lane, |plugins| {
-            let index = plugin_index(plugins, &key).ok_or_else(|| PluginAdminError(format!("plugin not registered: {key}")))?;
+            let index = plugin_index(plugins, &key).ok_or_else(|| not_registered(&key))?;
             plugins[index]["enabled"] = Value::Bool(enabled != &Value::Bool(false));
             let next = plugins[index].clone();
             Ok(self.enrich_entry(lane, &next))
@@ -498,11 +506,10 @@ impl PluginAdmin {
 
     pub fn remove_plugin(&self, lane: &InLane<MaintenanceIo>, id_or_name: &Value) -> Result<Value> {
         let key = Self::require_key(id_or_name)?;
-        let initial = self.load_registry(lane)?;
-        let id = plugin_index(&initial, &key).map(|i| initial[i]["id"].clone()).ok_or_else(|| PluginAdminError(format!("plugin not registered: {key}")))?;
+        let id = self.registered_id(lane, &key)?;
         self.with_plugin_mutation(lane, &clean(&id), || {
             let mut entry = self.mutate_registry(lane, |plugins| {
-                let index = plugins.iter().position(|p| p.get("id") == Some(&id)).ok_or_else(|| PluginAdminError(format!("plugin not registered: {key}")))?;
+                let index = plugins.iter().position(|p| p.get("id") == Some(&id)).ok_or_else(|| not_registered(&key))?;
                 Ok(plugins.remove(index))
             })?;
             let root = clean_field(&entry, "root");
@@ -518,16 +525,7 @@ impl PluginAdmin {
     }
 }
 
-/// JavaScript truthiness of a JSON value.
-pub(crate) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
+pub(crate) use mixdog_js::truthy;
 
 /// Which registered plugin a key means: by id, name or title.
 fn plugin_index(plugins: &[Value], key: &str) -> Option<usize> {

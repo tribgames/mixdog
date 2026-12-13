@@ -129,6 +129,21 @@ struct GitWatch {
 }
 
 impl GitWatch {
+    fn new(feed: FeedPublisher, repo: RepoRef, folder: String, root: PathBuf) -> Self {
+        Self {
+            feed,
+            root,
+            repo,
+            folder,
+            revision: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            paced: Mutex::new(None),
+            holders: Mutex::new(Vec::new()),
+            watch_filter: Mutex::new(None),
+        }
+    }
+
     /// One more listener of the watch, held by `holder`.
     fn listen(self: &Arc<Self>, holder: Holder) -> Arc<Self> {
         self.holders.lock().expect("holders").push(holder);
@@ -218,6 +233,15 @@ struct GitWatchFilter {
     submodule_roots: HashSet<String>,
 }
 
+/// Adds every parent directory of the `/`-separated `key`.
+fn insert_ancestors(dirs: &mut HashSet<String>, key: &str) {
+    let mut cur = key;
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        dirs.insert(parent.to_owned());
+        cur = parent;
+    }
+}
+
 fn normalized_rel_key(rel: &std::path::Path) -> Option<String> {
     let mut parts = Vec::new();
     for component in rel.components() {
@@ -241,43 +265,25 @@ impl GitWatchFilter {
         let mut tracked_ignored_dirs = HashSet::new();
         let mut submodule_roots = HashSet::new();
         let index_known = match gix::open_opts(root, gix::open::Options::isolated()).ok().and_then(|repo| repo.index_or_empty().ok()) {
-            Some(index) => {
-                let mut all_utf8 = true;
-                for entry in index.entries() {
-                    let rel_bstr = entry.path(&index);
-                    let Ok(rel_str) = std::str::from_utf8(rel_bstr.as_ref()) else {
-                        all_utf8 = false;
-                        break;
-                    };
-                    let rel_path = std::path::Path::new(rel_str);
-                    if entry.mode == gix::index::entry::Mode::COMMIT {
-                        if let Some(key) = normalized_rel_key(rel_path) {
-                            let mut cur = key.as_str();
-                            while let Some((parent, _)) = cur.rsplit_once('/') {
-                                tracked_ignored_dirs.insert(parent.to_owned());
-                                cur = parent;
-                            }
-                            submodule_roots.insert(key);
-                        } else {
-                            all_utf8 = false;
-                            break;
-                        }
-                    } else if matcher.is_ignored(rel_path, false) {
-                        if let Some(key) = normalized_rel_key(rel_path) {
-                            let mut cur = key.as_str();
-                            while let Some((parent, _)) = cur.rsplit_once('/') {
-                                tracked_ignored_dirs.insert(parent.to_owned());
-                                cur = parent;
-                            }
-                            tracked_ignored.insert(key);
-                        } else {
-                            all_utf8 = false;
-                            break;
-                        }
-                    }
-                }
-                all_utf8
-            }
+            Some(index) => index.entries().iter().all(|entry| {
+                let Ok(rel_str) = std::str::from_utf8(entry.path(&index).as_ref()) else {
+                    return false;
+                };
+                let rel_path = std::path::Path::new(rel_str);
+                let keys = if entry.mode == gix::index::entry::Mode::COMMIT {
+                    &mut submodule_roots
+                } else if matcher.is_ignored(rel_path, false) {
+                    &mut tracked_ignored
+                } else {
+                    return true;
+                };
+                let Some(key) = normalized_rel_key(rel_path) else {
+                    return false;
+                };
+                insert_ancestors(&mut tracked_ignored_dirs, &key);
+                keys.insert(key);
+                true
+            }),
             None => false,
         };
         Self { matcher, index_known, tracked_ignored, tracked_ignored_dirs, submodule_roots }
@@ -337,6 +343,10 @@ fn relative_under_git_dir(path: &std::path::Path, root: Option<&std::path::Path>
     Some(components[dot_git_pos + 1..].iter().collect())
 }
 
+fn forget(cache: &Mutex<Option<GitWatchFilter>>) {
+    *cache.lock().expect("watch_filter") = None;
+}
+
 fn is_relevant_git_watch_batch(
     root: Option<&std::path::Path>,
     common_dir: &std::path::Path,
@@ -344,75 +354,67 @@ fn is_relevant_git_watch_batch(
     paths: &[String],
     kind: FolderChange,
 ) -> bool {
-    match kind {
-        FolderChange::Overflow => {
-            *cache.lock().expect("watch_filter") = None;
-            true
-        }
-        FolderChange::Git => {
-            if paths.is_empty() {
-                *cache.lock().expect("watch_filter") = None;
-                return true;
-            }
-            let mut invalidate = false;
-            let mut relevant = false;
-            for path in paths {
-                let p = std::path::Path::new(path);
-                match relative_under_git_dir(p, root, common_dir) {
-                    None => {
-                        invalidate = true;
-                        relevant = true;
-                    }
-                    Some(rel) => {
-                        if mixdog_workspace::watch::is_git_ignore_rule_path(&rel) || mixdog_workspace::watch::is_git_index_path(&rel) {
-                            invalidate = true;
-                            relevant = true;
-                        } else if mixdog_workspace::watch::git_event_delivered(&rel) {
-                            relevant = true;
-                        }
-                    }
-                }
-            }
-            if invalidate {
-                *cache.lock().expect("watch_filter") = None;
-            }
-            relevant
-        }
-        FolderChange::Modified | FolderChange::Removed | FolderChange::Renamed => {
-            if paths.is_empty() {
-                *cache.lock().expect("watch_filter") = None;
-                return true;
-            }
-            let mut invalidate = false;
-            let mut relevant = false;
-            let mut candidates = Vec::new();
-            for path in paths {
-                let p = std::path::Path::new(path);
-                let Some(rel) = root.and_then(|root| relative_under(root, p)) else {
-                    relevant = true;
-                    continue;
-                };
-                if mixdog_workspace::watch::is_gitignore_file(&rel) {
-                    invalidate = true;
-                    relevant = true;
-                } else {
-                    candidates.push(rel);
-                }
-            }
-            if invalidate {
-                *cache.lock().expect("watch_filter") = None;
-            }
-            if relevant {
-                return true;
-            }
-            let Some(root) = root else {
-                return true;
-            };
-            let mut guard = cache.lock().expect("watch_filter");
-            let filter = guard.get_or_insert_with(|| GitWatchFilter::build(root, common_dir));
-            candidates.iter().any(|rel| filter.is_worktree_path_relevant(rel))
+    if matches!(kind, FolderChange::Overflow) || paths.is_empty() {
+        forget(cache);
+        return true;
+    }
+    if matches!(kind, FolderChange::Git) {
+        return is_relevant_git_dir_batch(root, common_dir, cache, paths);
+    }
+    is_relevant_work_tree_batch(root, common_dir, cache, paths)
+}
+
+fn is_relevant_git_dir_batch(root: Option<&std::path::Path>, common_dir: &std::path::Path, cache: &Mutex<Option<GitWatchFilter>>, paths: &[String]) -> bool {
+    let mut invalidate = false;
+    let mut relevant = false;
+    for path in paths {
+        let Some(rel) = relative_under_git_dir(std::path::Path::new(path), root, common_dir) else {
+            invalidate = true;
+            relevant = true;
+            continue;
+        };
+        if mixdog_workspace::watch::is_git_ignore_rule_path(&rel) || mixdog_workspace::watch::is_git_index_path(&rel) {
+            invalidate = true;
+            relevant = true;
+        } else if mixdog_workspace::watch::git_event_delivered(&rel) {
+            relevant = true;
         }
     }
+    if invalidate {
+        forget(cache);
+    }
+    relevant
+}
+
+fn is_relevant_work_tree_batch(root: Option<&std::path::Path>, common_dir: &std::path::Path, cache: &Mutex<Option<GitWatchFilter>>, paths: &[String]) -> bool {
+    let mut invalidate = false;
+    let mut relevant = false;
+    let mut candidates = Vec::new();
+    for path in paths {
+        let p = std::path::Path::new(path);
+        let Some(rel) = root.and_then(|root| relative_under(root, p)) else {
+            relevant = true;
+            continue;
+        };
+        if mixdog_workspace::watch::is_gitignore_file(&rel) {
+            invalidate = true;
+            relevant = true;
+        } else {
+            candidates.push(rel);
+        }
+    }
+    if invalidate {
+        forget(cache);
+    }
+    if relevant {
+        return true;
+    }
+    let Some(root) = root else {
+        return true;
+    };
+    let mut guard = cache.lock().expect("watch_filter");
+    let filter = guard.get_or_insert_with(|| GitWatchFilter::build(root, common_dir));
+    candidates.iter().any(|rel| filter.is_worktree_path_relevant(rel))
 }
 
 impl GitWatchSink {
@@ -549,10 +551,6 @@ fn holder_of(req: &CoreRequest) -> Holder {
         mixdog_core_api::call::Caller::Connection(connection) => Some(connection),
         mixdog_core_api::call::Caller::Internal(_) => None,
     }
-}
-
-fn unit() -> Value {
-    Value::Null
 }
 
 pub(crate) fn kind_letter(kind: ChangeKind) -> &'static str {
@@ -696,18 +694,12 @@ mod watch_tests {
 
     fn watch() -> Arc<GitWatch> {
         let root = std::env::temp_dir();
-        Arc::new(GitWatch {
-            feed: FeedPublisher::create(&MockScopedFeeds::new(MockLimits::default()), FeedId("git:test".into()), json!({})),
-            repo: RepoRef { common_dir: AbsPath::new(root.clone()).expect("absolute"), work_tree: AbsPath::new(root.clone()) },
-            folder: "scm.git:1:test".into(),
+        Arc::new(GitWatch::new(
+            FeedPublisher::create(&MockScopedFeeds::new(MockLimits::default()), FeedId("git:test".into()), json!({})),
+            RepoRef { common_dir: AbsPath::new(root.clone()).expect("absolute"), work_tree: AbsPath::new(root.clone()) },
+            "scm.git:1:test".into(),
             root,
-            revision: AtomicU64::new(0),
-            dirty: AtomicBool::new(false),
-            running: AtomicBool::new(false),
-            paced: Mutex::new(None),
-            holders: Mutex::new(Vec::new()),
-            watch_filter: Mutex::new(None),
-        })
+        ))
     }
 
     #[test]
@@ -1025,18 +1017,7 @@ impl ScmService {
                 let read = Instant::now();
                 let status = self.scm.git_status(&root, cancel).await?;
                 let id = FeedId(format!("git:{}", crate::inspect::status::path_text(&root)));
-                let created = Arc::new(GitWatch {
-                    feed: FeedPublisher::create(self.feeds.as_ref(), id, status),
-                    repo: reference.clone(),
-                    folder,
-                    root,
-                    revision: AtomicU64::new(0),
-                    dirty: AtomicBool::new(false),
-                    running: AtomicBool::new(false),
-                    paced: Mutex::new(None),
-                    holders: Mutex::new(Vec::new()),
-                    watch_filter: Mutex::new(None),
-                });
+                let created = Arc::new(GitWatch::new(FeedPublisher::create(self.feeds.as_ref(), id, status), reference.clone(), folder, root));
                 // The snapshot is the watch's first read (the scheduler's run on `resume`): evidence right after it waits out
                 // the gap too.
                 created.scanned(read, true);
@@ -1349,11 +1330,11 @@ impl ScmService {
             }
             "git/stage" => {
                 at!().stage(&a!().texts(1)).await?;
-                unit()
+                Value::Null
             }
             "git/unstage" => {
                 at!().unstage(&a!().texts(1)).await?;
-                unit()
+                Value::Null
             }
             "git/commit" => json!(at!().commit(a!().text(1)).await?),
             "git/commitPaths" => json!(at!().commit_paths(a!().text(1), &a!().texts(2)).await?),
@@ -1389,7 +1370,7 @@ impl ScmService {
             "git/revertCommit" => json!(at!().revert_commit(a!().text(1)).await?),
             "git/revertFile" => {
                 at!().revert_file(a!().text(1), a!().flag(2), a!().text(3)).await?;
-                unit()
+                Value::Null
             }
             "git/cherryPickCommit" => {
                 let (place, hash) = (a!().dir(), a!().text(1));
@@ -1400,11 +1381,11 @@ impl ScmService {
             }
             "git/applyPatch" => {
                 at!().apply_patch(a!().text(1), a!().text(2), a!().flag(3)).await?;
-                unit()
+                Value::Null
             }
             "git/ignore" => {
                 at!().ignore(a!().text(1), a!().text(2)).await?;
-                unit()
+                Value::Null
             }
             "git/continue" => json!(at!().continue_operation().await?),
             "git/abortOperation" => json!(at!().abort_operation().await?),
@@ -1446,7 +1427,7 @@ impl ScmService {
                     flow.session.cancel();
                     flow.feed.close();
                 }
-                unit()
+                Value::Null
             }
             "github/logout" => scm.gh_logout(cancel).await?,
             "github/install" => scm.gh_install(cancel).await?,

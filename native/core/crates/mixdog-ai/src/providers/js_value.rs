@@ -4,16 +4,7 @@
 use serde_json::Map;
 use serde_json::Value;
 
-/// JavaScript truthiness.
-pub(crate) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy;
 
 /// `Object.entries(value)`: an object's entries in JavaScript key order, an array's indices, a
 /// string's characters; nothing for any other value.

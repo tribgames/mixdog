@@ -742,17 +742,16 @@ pub(crate) fn load_rust_crates(root: &Path, file_set: &HashSet<String>) -> RustC
 // JS `_parseGoModulePath`: /^\s*module\s+(\S+)\s*$/m.
 fn parse_go_module_path(text: &str) -> String {
     for line in text.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("module") {
-            if rest.starts_with(char::is_whitespace) {
-                let mut toks = rest.split_whitespace();
-                if let Some(tok) = toks.next() {
-                    // `\S+\s*$` — exactly one token after `module`.
-                    if toks.next().is_none() && !tok.is_empty() {
-                        return tok.to_string();
-                    }
-                }
-            }
+        let Some(rest) = line.trim_start().strip_prefix("module") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let mut toks = rest.split_whitespace();
+        // `\S+\s*$` — exactly one token after `module`.
+        if let (Some(tok), None) = (toks.next(), toks.next()) {
+            return tok.to_string();
         }
     }
     String::new()
@@ -785,9 +784,8 @@ fn find_nearest_go_module(rel: &str, root: &Path, cache: &mut HashMap<String, Op
 // JS goImportPath derivation (code-graph.mjs L2609-2611): join the module
 // path with the file dir's offset from the module root.
 pub(crate) fn go_import_path(rel: &str, root: &Path, cache: &mut HashMap<String, Option<(String, String)>>) -> String {
-    let (module_root, module_path) = match find_nearest_go_module(rel, root, cache) {
-        Some(m) => m,
-        None => return String::new(),
+    let Some((module_root, module_path)) = find_nearest_go_module(rel, root, cache) else {
+        return String::new();
     };
     let tail = rel_strip_prefix(&module_root, rel_dir(rel));
     let mut parts: Vec<&str> = Vec::new();

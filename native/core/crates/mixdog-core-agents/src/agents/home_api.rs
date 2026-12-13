@@ -172,25 +172,21 @@ type Answer = watch::Receiver<Option<Outcome>>;
 struct Flights {
     next: u64,
     current: HashMap<String, (u64, Answer)>,
-    /// How many agents have a flight in the map.
-    running: watch::Sender<usize>,
 }
 
 impl Flights {
     fn new() -> Self {
-        Self { next: 0, current: HashMap::new(), running: watch::channel(0).0 }
+        Self { next: 0, current: HashMap::new() }
     }
 
     fn register(&mut self, agent_id: &str, answer: Answer, id: u64) {
         self.current.insert(agent_id.to_owned(), (id, answer));
-        self.running.send_replace(self.current.len());
     }
 
     /// The `finally` of a flight: it leaves the map unless a later flight replaced it.
     fn settled(&mut self, agent_id: &str, id: u64) {
         if self.current.get(agent_id).is_some_and(|(current, _)| *current == id) {
             self.current.remove(agent_id);
-            self.running.send_replace(self.current.len());
         }
     }
 }
@@ -409,12 +405,6 @@ impl AgentHomeSessions {
         Ok(json!({ "sessionId": session_id, "archivedSessionId": archived }))
     }
 
-    /// Waits until no agent has a flight, the cleanup of the last one included.
-    pub async fn quiesced(&self) {
-        let mut running = locked(&self.flights).running.subscribe();
-        let _ = running.wait_for(|count| *count == 0).await;
-    }
-
     /// `archiveDeleted`: archive the home thread of each agent whose definition is proven deleted
     /// on disk. The thread is addressed by its fixed id, so a blank home that no summary lists is
     /// archived too; the conversation stays restorable. Absence from a list read never counts:
@@ -489,8 +479,6 @@ impl AgentHomeSessions {
         Ok(self.deps.known_session_ids().await.map_err(dep)?.contains(&session_id))
     }
 }
-
-// ---- memory -----------------------------------------------------------------------------------
 
 /// `requiredAgentId`: the agent must have a home id.
 fn required_agent_id(agent_id: &str) -> Result<(), CoreError> {
@@ -586,8 +574,6 @@ impl AgentMemoryHost {
         Err(failed(DOMAIN, if text.is_empty() { "The agent memory entry could not be deleted." } else { &text }))
     }
 }
-
-// ---- the service ------------------------------------------------------------------------------
 
 /// `requiredString(value, 'agentId', 200)`: a string, trimmed, not empty, at most 200 characters.
 fn required_agent_param(params: &Value) -> Result<String, CoreError> {

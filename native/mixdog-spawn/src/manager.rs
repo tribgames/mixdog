@@ -1077,6 +1077,11 @@ fn read_loop(mut reader: Box<dyn Read + Send>, stream: OutputStream, feed: Weak<
             Err(_) => break,
         }
     }
+    finish_filter(&feed, stream, &mut filter);
+}
+
+/// The output a filter still held back when the stream ended, into the feed.
+fn finish_filter(feed: &Weak<Feed>, stream: OutputStream, filter: &mut Option<Box<dyn OutputFilter>>) {
     if let (Some(feed), Some(filter)) = (feed.upgrade(), filter.as_mut()) {
         let bytes = filter.finish();
         feed.admit(stream, &bytes, || filter.admitted());
@@ -1107,10 +1112,7 @@ fn frame_loop(mut frames: crate::scripted::Frames, stream: OutputStream, feed: W
             }
         }
     }
-    if let (Some(feed), Some(filter)) = (feed.upgrade(), filter.as_mut()) {
-        let bytes = filter.finish();
-        feed.admit(stream, &bytes, || filter.admitted());
-    }
+    finish_filter(&feed, stream, &mut filter);
 }
 
 /// Waits for the root, then for the output to end (for at most [`ProcessConfig::output_drain`]; a [`NodePtyExit`] process: until
@@ -1123,23 +1125,28 @@ fn wait_and_finish(inner: Arc<Inner>, proc: Arc<Proc>, root: Root, drain: Arc<Dr
     publish_exit(&inner, &proc, status, reaped, on_exit);
 }
 
-fn end_output(inner: &Inner, proc: &Arc<Proc>, drain: &Drain, node_pty_exit: Option<NodePtyExit>) {
-    let close = |proc: &Arc<Proc>| {
-        let closing = Arc::clone(proc);
-        let _ = thread::Builder::new().name("pty-close".to_owned()).spawn(move || {
+/// Closes the process's PTY on a thread of its own: `ClosePseudoConsole` can wait for its output to be read.
+fn close_pty_detached(proc: &Arc<Proc>, name: &str) -> std::io::Result<()> {
+    let closing = Arc::clone(proc);
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
             if let Some(pty) = &closing.pty {
                 pty.close();
             }
-        });
-    };
+        })
+        .map(drop)
+}
+
+fn end_output(inner: &Inner, proc: &Arc<Proc>, drain: &Drain, node_pty_exit: Option<NodePtyExit>) {
     match node_pty_exit.filter(|_| cfg!(windows) && proc.pty.is_some()) {
         Some(rule) => {
             rule.runtime.block_on(node_pty_end(proc, drain));
-            close(proc);
+            let _ = close_pty_detached(proc, "pty-close");
         }
         None => {
             if proc.pty.is_some() {
-                close(proc);
+                let _ = close_pty_detached(proc, "pty-close");
             }
             drain.wait(inner.config.output_drain, || proc.feed.parked_time());
         }
@@ -1858,15 +1865,7 @@ impl LocalProcessManager {
         }
         // node-pty's kill bounds when it raises the exit (see `NodePtyExit`).
         *proc.hung_up.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::time::Instant::now());
-        let closing = Arc::clone(&proc);
-        thread::Builder::new()
-            .name("pty-hangup".to_owned())
-            .spawn(move || {
-                if let Some(pty) = &closing.pty {
-                    pty.close();
-                }
-            })
-            .map_err(|error| ProcessError::Io { os_code: error.raw_os_error() })?;
+        close_pty_detached(&proc, "pty-hangup").map_err(|error| ProcessError::Io { os_code: error.raw_os_error() })?;
         Ok(HungUp(proc))
     }
 }

@@ -20,7 +20,6 @@ use crate::skill_catalog::SkillLoad;
 use crate::skill_deps::SkillToolDependencies;
 use crate::skill_state::body_present;
 use crate::skills::SkillRefusal;
-use crate::skills::SkillSource;
 
 /// Makes a loaded skill's tool dependencies available to the thread (the deferred tools it
 /// names, and the report of those it cannot get). Called on every load, a repeat load
@@ -70,14 +69,6 @@ fn port_error(error: CatalogError) -> PortError {
     }
 }
 
-fn source_name(source: SkillSource) -> &'static str {
-    match source {
-        SkillSource::Global => "global",
-        SkillSource::Plugin => "plugin",
-        SkillSource::Builtin => "builtin",
-    }
-}
-
 #[async_trait]
 impl SkillPort for CatalogSkillPort {
     /// A skill reserved for the user loads on the model's call only once the user invoked it in this conversation, as
@@ -95,12 +86,7 @@ impl SkillPort for CatalogSkillPort {
                 if let Some(turn) = by_user.filter(|_| user_only) {
                     self.invocations.record(thread, &resource.skill.name, turn).await?;
                 }
-                SkillLookup::Loaded(LoadedSkill {
-                    content: resource.body,
-                    dir: Some(resource.dir),
-                    source: source_name(resource.skill.source).to_owned(),
-                    notice,
-                })
+                SkillLookup::Loaded(LoadedSkill { content: resource.body, dir: Some(resource.dir), source: resource.skill.source.name().to_owned(), notice })
             }
         })
     }

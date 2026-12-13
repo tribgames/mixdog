@@ -118,15 +118,14 @@ fn push(latest: Latest, held: &mut Held, open: &mut Open, scoped: &ScopedSection
     for (id, snapshot) in latest {
         match snapshot {
             Some(snapshot) => {
-                if held.get(&id) != Some(&snapshot) {
-                    if !open.contains_key(&id) {
-                        open.insert(id.clone(), scoped.open(FeedId::from(format!("media:{id}")), SectionName::MediaJobs, &id));
-                    }
-                    let change = publishable_change(&snapshot);
-                    publisher.publish(SectionName::MediaJobs, Some(id.clone()), change.clone());
-                    all_jobs.publish(SectionName::MediaJobs, Some(id.clone()), change);
-                    held.insert(id, snapshot);
+                if held.get(&id) == Some(&snapshot) {
+                    continue;
                 }
+                open.entry(id.clone()).or_insert_with(|| scoped.open(FeedId::from(format!("media:{id}")), SectionName::MediaJobs, &id));
+                let change = publishable_change(&snapshot);
+                publisher.publish(SectionName::MediaJobs, Some(id.clone()), change.clone());
+                all_jobs.publish(SectionName::MediaJobs, Some(id.clone()), change);
+                held.insert(id, snapshot);
             }
             None => {
                 if held.remove(&id).is_some() {

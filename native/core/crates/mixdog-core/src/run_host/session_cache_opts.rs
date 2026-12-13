@@ -154,27 +154,33 @@ pub fn route_cache_opts(header: &Header, agent: Option<&str>) -> Option<Value> {
 
 fn opts_in_env(route: &CacheRoute<'_>, agent: Option<&str>, header_schema_allowed: Option<&[String]>) -> Option<Value> {
     let agent = agent.filter(|a| !a.is_empty());
-    let env = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
-    opts_with(route, maintenance_of(agent, header_schema_allowed), env.trim())
+    opts_with(route, maintenance_of(agent, header_schema_allowed), env_messages_ttl().trim())
+}
+
+fn env_messages_ttl() -> String {
+    std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default()
+}
+
+/// The policy the header's own route, agent and tool allowlist state.
+fn header_opts(header: &Header, env_ttl: &str) -> Option<Value> {
+    let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
+    let allowed = string_list(header.get("schemaAllowedTools"));
+    opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), env_ttl)
 }
 
 pub fn stamp_cache_opts(header: &mut Header) {
-    let env = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
-    stamp_cache_opts_with_env(header, env.trim());
+    stamp_cache_opts_with_env(header, env_messages_ttl().trim());
 }
 
 /// [`stamp_cache_opts`] with `MIXDOG_CACHE_MESSAGES_TTL` stated (it overrides every non-one-shot tail).
 pub fn stamp_cache_opts_with_env(header: &mut Header, env_ttl: &str) {
-    let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
-    let allowed = string_list(header.get("schemaAllowedTools"));
-    let opts = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), env_ttl);
+    let opts = header_opts(header, env_ttl);
     header.insert("providerCacheOpts".into(), opts.unwrap_or(Value::Null));
     header.insert("providerCacheOptsOverride".into(), Value::Bool(false));
 }
 
 pub fn refreshed_cache_opts(header: &Header) -> Option<Value> {
-    let env = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
-    refreshed_with_env(header, env.trim())
+    refreshed_with_env(header, env_messages_ttl().trim())
 }
 
 /// [`refreshed_cache_opts`] with `MIXDOG_CACHE_MESSAGES_TTL` stated (it overrides every non-one-shot tail). A policy
@@ -183,9 +189,7 @@ fn refreshed_with_env(header: &Header, env_ttl: &str) -> Option<Value> {
     if header.get("providerCacheOptsOverride") == Some(&Value::Bool(true)) {
         return None;
     }
-    let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
-    let allowed = string_list(header.get("schemaAllowedTools"));
-    let next = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), env_ttl).unwrap_or(Value::Null);
+    let next = header_opts(header, env_ttl).unwrap_or(Value::Null);
     (header.get("providerCacheOpts").unwrap_or(&Value::Null) != &next).then_some(next)
 }
 

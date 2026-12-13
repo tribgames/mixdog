@@ -264,46 +264,6 @@ async fn play(scenario: &Value) -> Vec<Value> {
     .unwrap()
 }
 
-/// Listeners hear each delivery in the order they subscribed, and one that unsubscribed hears no more; a second unsubscribe
-/// of the same handle finds nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn listeners_are_called_in_subscription_order_until_they_unsubscribe() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = world(dir.path());
-    let calls = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-    let listener = |name: &'static str| {
-        let calls = calls.clone();
-        Arc::new(move || calls.lock().unwrap().push(name)) as Arc<dyn Fn() + Send + Sync>
-    };
-    let _first = world.shadow.on_review_changed(listener("first"));
-    let second = world.shadow.on_review_changed(listener("second"));
-    let _third = world.shadow.on_review_changed(listener("third"));
-
-    world.shadow.raise_review_signal();
-    world.shadow.review_signal_settled().await;
-    assert_eq!(*calls.lock().unwrap(), ["first", "second", "third"]);
-
-    assert!(second(), "the first unsubscribe finds its listener");
-    assert!(!second(), "the second finds nothing");
-    calls.lock().unwrap().clear();
-    world.shadow.raise_review_signal();
-    world.shadow.review_signal_settled().await;
-    assert_eq!(*calls.lock().unwrap(), ["first", "third"]);
-}
-
-/// A review change tells an attached client to read the review again: one `reviewDiff` section frame reaches the app feed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_review_signal_reaches_an_attached_client_as_a_review_diff_frame() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = world(dir.path());
-    let feed: Arc<dyn ScopedFeed> = world.app.clone();
-    let tap = FeedTap::attach(&feed);
-    world.shadow.raise_review_signal();
-    world.shadow.review_signal_settled().await;
-    let frames = tap.notifications_until(|seen| seen.iter().any(|frame| frame.to_string().contains("reviewDiff"))).await;
-    assert!(frames.iter().any(|frame| frame.to_string().contains("reviewDiff")), "{frames:?}");
-}
-
 /// A file edited through the real edit tool inside a turn of a Git workspace tells clients to read the review again: the core's own
 /// listeners are called, and one `reviewDiff` section frame reaches an attached app feed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

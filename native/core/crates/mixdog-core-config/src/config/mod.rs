@@ -362,14 +362,7 @@ fn retire_legacy_compaction(doc: &mut Doc) {
         "recallConcurrency",
         "recallCycle1DeadlineMs",
     ];
-    // JavaScript truthiness of a stored value.
-    let set = |value: Option<&Value>| match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
-        Some(_) => true,
-    };
+    let set = crate::workflow::ids::truthy;
     let Some(compaction) = doc.get_mut("agent").and_then(Value::as_object_mut).and_then(|agent| agent.get_mut("compaction")).and_then(Value::as_object_mut)
     else {
         return;
@@ -779,13 +772,7 @@ impl Config {
     }
 
     pub fn get(&self, path: &str) -> Option<Value> {
-        let doc = self.shared.doc.load();
-        let mut parts = path.split('.');
-        let mut node = doc.get(parts.next()?)?;
-        for part in parts {
-            node = node.as_object()?.get(part)?;
-        }
-        Some(node.clone())
+        get_in(&self.shared.doc.load(), &parts_of(path)).cloned()
     }
 
     pub fn desktop_settings(&self) -> DesktopSettings {
@@ -1127,7 +1114,7 @@ impl Shared {
             }
         }
         let wants = |kind: schema::Kind| std::mem::discriminant(&kind) == std::mem::discriminant(&key.kind);
-        let parts: Vec<&str> = path.split('.').collect();
+        let parts = parts_of(path);
         if matches!(edit.mode, ConfigWriteMode::MergePatch | ConfigWriteMode::MergePatchBots) {
             if !wants(schema::Kind::NotificationDevice) {
                 return Err(invalid("a notifications.devices.<id> path".into()));
@@ -1212,7 +1199,8 @@ fn epoch_ms() -> i64 {
         Err(before) => -(before.duration().as_millis() as i64),
     }
 }
-/// `desktop.activityRailPins`: the revision is assigned inside the write transaction; the/// default list is never stored, the revision alone keeps ordering.
+/// `desktop.activityRailPins`: the revision is assigned inside the write transaction; the default list is never stored, the
+/// revision alone keeps ordering.
 fn write_pins(doc: &mut Doc, value: &Value, mode: ConfigWriteMode, path: &str) -> Result<(), ConfigError> {
     let pins = schema::normalize_pins(value).expect("accepted by the key schema");
     let previous = desktop::activity_rail_pins(get_in(doc, &["desktop", "activityRailPins"]));

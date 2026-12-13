@@ -59,8 +59,6 @@ fn key(path: &Path) -> String {
     mixdog_scm::locks::path_key(path)
 }
 
-// ---- codec (Node `detectTextCodec`) ----
-
 pub(super) struct Detected {
     pub encoding: Option<Encoding>,
     pub bom_len: usize,
@@ -133,8 +131,6 @@ pub(super) fn decode_patch_target(bytes: &[u8]) -> Result<(String, Codec), Strin
     };
     Ok((text, codec))
 }
-
-// ---- bounded reads (Node `readBoundedFile`) ----
 
 pub(super) struct Omitted {
     pub reason: &'static str,
@@ -291,8 +287,6 @@ pub(super) async fn content_edit_refusal(ctx: &ToolContext, abs: &AbsPath, displ
     })
 }
 
-// ---- snapshots (Node `rollback-state`) ----
-
 pub(super) struct Snapshot {
     pub path: AbsPath,
     existed: bool,
@@ -357,47 +351,24 @@ pub(super) async fn capture(ctx: &ToolContext, paths: &[AbsPath], delete_only: &
         for (abs, deleted) in jobs {
             let max = if deleted { SNAPSHOT_MAX_BYTES } else { EDIT_MAX_BYTES };
             let shown = normalize_output_path(&abs.as_path().to_string_lossy());
-            match bounded_read(abs.as_path(), max, Some(&mut budget), false, true) {
+            let (existed, content, omitted, perms) = match bounded_read(abs.as_path(), max, Some(&mut budget), false, true) {
                 Err(ReadFail::NotRegular) => return Err(format!("apply_patch: rollback snapshot target is not a regular file: {shown}")),
                 Err(ReadFail::Io(code)) => return Err(format!("apply_patch: rollback snapshot target unreadable: {shown} ({code})")),
-                Ok(Bounded::Absent) => {
-                    let mut missing_parents = Vec::new();
-                    let mut cur = abs.as_path().parent();
-                    while let Some(dir) = cur {
-                        if dir.exists() {
-                            break;
-                        }
-                        missing_parents.push(dir.to_string_lossy().into_owned());
-                        cur = dir.parent();
-                    }
-                    out.push(Snapshot { path: abs, existed: false, deleted, content: None, omitted: None, perms: None, missing_parents, version: None });
+                Ok(Bounded::Classified) => continue,
+                Ok(Bounded::Absent) => (false, None, None, None),
+                Ok(Bounded::Omitted(o)) => (true, None, Some(o), None),
+                Ok(Bounded::Present { content, perms }) => (true, Some(content), None, Some(perms)),
+            };
+            let mut missing_parents = Vec::new();
+            let mut cur = abs.as_path().parent().filter(|_| !existed);
+            while let Some(dir) = cur {
+                if dir.exists() {
+                    break;
                 }
-                Ok(Bounded::Omitted(o)) => {
-                    out.push(Snapshot {
-                        path: abs,
-                        existed: true,
-                        deleted,
-                        content: None,
-                        omitted: Some(o),
-                        perms: None,
-                        missing_parents: Vec::new(),
-                        version: None,
-                    });
-                }
-                Ok(Bounded::Present { content, perms }) => {
-                    out.push(Snapshot {
-                        path: abs,
-                        existed: true,
-                        deleted,
-                        content: Some(content),
-                        omitted: None,
-                        perms: Some(perms),
-                        missing_parents: Vec::new(),
-                        version: None,
-                    });
-                }
-                Ok(Bounded::Classified) => {}
+                missing_parents.push(dir.to_string_lossy().into_owned());
+                cur = dir.parent();
             }
+            out.push(Snapshot { path: abs, existed, deleted, content, omitted, perms, missing_parents, version: None });
         }
         Ok(out)
     })
@@ -484,8 +455,13 @@ async fn take_back(ctx: &ToolContext, s: &Snapshot, wrote: &[u8]) -> Result<(), 
     if !held.is_ok_and(|read| read.bytes == wrote) {
         return Ok(());
     }
-    match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
-        Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
+    remove_created(ctx, &s.path).await
+}
+
+/// Removes a file the batch created; one already gone counts as removed.
+async fn remove_created(ctx: &ToolContext, path: &AbsPath) -> Result<(), String> {
+    match ctx.files.remove(ctx.io.durability, path.clone(), false).await {
+        Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", path.as_path())),
         _ => Ok(()),
     }
 }
@@ -506,10 +482,7 @@ pub(super) async fn restore(ctx: &ToolContext, changes: Vec<(Snapshot, Change)>)
                 Change::None => Ok(()),
                 Change::Wrote(wrote) => take_back(ctx, &s, wrote).await,
                 Change::Unknown if s.existed => write_back(ctx, &s).await,
-                Change::Unknown => match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
-                    Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
-                    _ => Ok(()),
-                },
+                Change::Unknown => remove_created(ctx, &s.path).await,
             }
         };
         if let Err(reason) = result {
@@ -519,8 +492,6 @@ pub(super) async fn restore(ctx: &ToolContext, changes: Vec<(Snapshot, Change)>)
     }
     Ok((errors, snapshots))
 }
-
-// ---- delete quarantine (Node `delete-quarantine`) ----
 
 struct Moved {
     path: AbsPath,

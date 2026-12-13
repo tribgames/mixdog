@@ -3,239 +3,16 @@
 //! what adopting its result resets; the [`Compactor`](crate::env::Compactor)
 //! owns what the new transcript contains.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hash;
-use std::hash::Hasher;
-
 use mixdog_core_api::domain::cache_tail::Resolution;
 use mixdog_core_api::domain::cache_tail::RewriteLease;
-use mixdog_core_api::domain::provider::BinarySource;
-use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::ContentPart;
-use mixdog_core_api::domain::provider::DocumentSource;
-use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::Usage;
 
-fn hash_json_ordered(value: &serde_json::Value, h: &mut impl Hasher) {
-    match value {
-        serde_json::Value::Null => 0u8.hash(h),
-        serde_json::Value::Bool(b) => {
-            1u8.hash(h);
-            b.hash(h);
-        }
-        serde_json::Value::Number(n) => {
-            2u8.hash(h);
-            n.hash(h);
-        }
-        serde_json::Value::String(s) => {
-            3u8.hash(h);
-            s.hash(h);
-        }
-        serde_json::Value::Array(items) => {
-            4u8.hash(h);
-            items.len().hash(h);
-            for item in items {
-                hash_json_ordered(item, h);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            5u8.hash(h);
-            hash_json_map_ordered(map, h);
-        }
-    }
-}
-
-fn hash_json_map_ordered(map: &serde_json::Map<String, serde_json::Value>, h: &mut impl Hasher) {
-    map.len().hash(h);
-    for (k, v) in map {
-        k.hash(h);
-        hash_json_ordered(v, h);
-    }
-}
-
-/// Fingerprint of a `(Compactor, transcript)` pair used to avoid redundant
-/// `Compactor::prepare` calls on unchanged messages within a request.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct PreparedTranscriptKey {
-    compactor_ptr: usize,
-    len: usize,
-    digest: u64,
-}
-
-impl PreparedTranscriptKey {
-    pub(crate) fn of(compactor: &dyn Compactor, messages: &[AgentMessage]) -> Self {
-        let mut h = DefaultHasher::new();
-        messages.len().hash(&mut h);
-        for m in messages {
-            std::mem::discriminant(&m.role()).hash(&mut h);
-            m.source.as_ref().map(std::mem::discriminant).hash(&mut h);
-            m.tool_kind.as_ref().map(std::mem::discriminant).hash(&mut h);
-            m.message_id.as_deref().hash(&mut h);
-            m.tool_call_id().hash(&mut h);
-            m.message.is_error.hash(&mut h);
-            m.message.stored_parts.hash(&mut h);
-            m.tool_calls().len().hash(&mut h);
-            for call in m.tool_calls() {
-                call.id.hash(&mut h);
-                call.name.hash(&mut h);
-                call.native_type.as_deref().hash(&mut h);
-                hash_json_ordered(&call.arguments, &mut h);
-            }
-            for opt in [&m.message.thinking_blocks, &m.message.assistant_blocks, &m.message.native_tool_search, &m.message.gemini_metadata] {
-                match opt {
-                    None => 0u8.hash(&mut h),
-                    Some(v) => {
-                        1u8.hash(&mut h);
-                        hash_json_ordered(v, &mut h);
-                    }
-                }
-            }
-            let replays = m.message.provider_replay();
-            replays.len().hash(&mut h);
-            for replay in replays {
-                replay.owner.as_str().hash(&mut h);
-                hash_json_ordered(&replay.items, &mut h);
-            }
-            match &m.message.content {
-                Content::Text(text) => {
-                    0u8.hash(&mut h);
-                    text.as_str().hash(&mut h);
-                }
-                Content::Parts(parts) => {
-                    1u8.hash(&mut h);
-                    parts.len().hash(&mut h);
-                    for part in parts {
-                        std::mem::discriminant(part).hash(&mut h);
-                        match part {
-                            ContentPart::Text(s, meta) => {
-                                s.hash(&mut h);
-                                match meta {
-                                    None => 0u8.hash(&mut h),
-                                    Some(map) => {
-                                        1u8.hash(&mut h);
-                                        hash_json_map_ordered(map, &mut h);
-                                    }
-                                }
-                            }
-                            ContentPart::Image(src) => {
-                                std::mem::discriminant(src).hash(&mut h);
-                                match src {
-                                    ImageSource::Base64 { data, mime_type, width, height } => {
-                                        mime_type.hash(&mut h);
-                                        width.hash(&mut h);
-                                        height.hash(&mut h);
-                                        data.hash(&mut h);
-                                    }
-                                    ImageSource::Url(u) => u.hash(&mut h),
-                                    ImageSource::FileId(id) => id.hash(&mut h),
-                                }
-                            }
-                            ContentPart::File { source, mime_type, filename, text } => {
-                                std::mem::discriminant(source).hash(&mut h);
-                                match source {
-                                    BinarySource::Base64(data) => data.hash(&mut h),
-                                    BinarySource::AttachmentRef(reference) => reference.hash(&mut h),
-                                }
-                                mime_type.hash(&mut h);
-                                filename.hash(&mut h);
-                                text.as_ref().map(|t| t.kind.as_deref()).hash(&mut h);
-                            }
-                            ContentPart::Document { source, title } => {
-                                std::mem::discriminant(source).hash(&mut h);
-                                match source {
-                                    DocumentSource::Base64 { media_type, data } => {
-                                        media_type.hash(&mut h);
-                                        data.hash(&mut h);
-                                    }
-                                    DocumentSource::Text { media_type, data } => {
-                                        media_type.hash(&mut h);
-                                        data.hash(&mut h);
-                                    }
-                                    DocumentSource::Content(v) => hash_json_ordered(v, &mut h),
-                                }
-                                title.hash(&mut h);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Self { compactor_ptr: (compactor as *const dyn Compactor as *const ()).addr(), len: messages.len(), digest: h.finish() }
-    }
-}
-
-/// Memo key for a negative (`false`) `Compactor::reduces` dry-run on the current transcript.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct IrreducibleCompactKey {
-    transcript: PreparedTranscriptKey,
-    budget_tokens: u64,
-    trigger: CompactTrigger,
-    reference_latest_attachments: bool,
-    active_turn: bool,
-}
-
-async fn eval_reduces_memo(
-    memo: &mut Option<IrreducibleCompactKey>,
-    prepared: &mut Option<PreparedTranscriptKey>,
-    compactor: &dyn Compactor,
-    messages: &[AgentMessage],
-    budget_tokens: u64,
-    trigger: CompactTrigger,
-    require_reduction: bool,
-) -> bool {
-    let key = compactor.can_memoize_irreducible().then(|| IrreducibleCompactKey {
-        transcript: PreparedTranscriptKey::of(compactor, messages),
-        budget_tokens,
-        trigger: trigger.clone(),
-        reference_latest_attachments: false,
-        active_turn: true,
-    });
-    if let Some(key) = &key
-        && memo.as_ref() == Some(key)
-    {
-        return false;
-    }
-    let request = CompactRequest {
-        messages,
-        budget_tokens,
-        trigger,
-        require_reduction,
-        reference_latest_attachments: false,
-        active_turn: true,
-        latest_user_prefix: "",
-        spent: None,
-    };
-    match compactor.reduces_checked(&request).await {
-        Ok(true) => {
-            *memo = None;
-            true
-        }
-        Ok(false) => {
-            *memo = key;
-            false
-        }
-        Err(()) => {
-            *memo = None;
-            *prepared = None;
-            false
-        }
-    }
-}
-
-/// How a decided compaction stage ended.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ran {
-    Changed,
-    Unchanged,
-    /// Agent mode's one quiet retry of a failed compaction: the send goes on with the transcript as it is.
-    QuietFailure,
-}
-
 use crate::env::Clock;
 use crate::env::CompactError;
 use crate::env::CompactEvent;
+use crate::env::CompactOutput;
 use crate::env::CompactPass;
 use crate::env::CompactRequest;
 use crate::env::CompactStatus;
@@ -247,6 +24,8 @@ use crate::env::Rewrite;
 use crate::env::RunEvent;
 use crate::env::SessionPressure;
 use crate::env::Stage;
+use crate::env::SummarySpend;
+use crate::env::SummarySpendLog;
 use crate::env::or_cancelled;
 use crate::message::AgentMessage;
 use crate::repair::repair_before_send;
@@ -255,6 +34,43 @@ use crate::run::CompactFailure;
 use crate::run::ContextOverflow;
 use crate::run::Run;
 use crate::run::add_usage;
+
+mod memo;
+
+pub(crate) use memo::IrreducibleCompactKey;
+pub(crate) use memo::PreparedTranscriptKey;
+use memo::eval_reduces_memo;
+
+/// The billed summary requests of a pass, whether it succeeded, failed or was dropped on the cancel. A summary source
+/// that enters no request has its pass's usage counted as one request on the route it names.
+fn summary_spends(spent: &SummarySpendLog, outcome: &Option<Result<CompactOutput, CompactError>>) -> Vec<SummarySpend> {
+    let mut spends = spent.take();
+    if spends.is_empty()
+        && let Some(Ok(output)) = outcome
+        && let Some(usage) = &output.usage
+    {
+        spends.push(SummarySpend {
+            usage: usage.clone(),
+            input_excludes_cache: output.input_excludes_cache,
+            route: output.summary_route.clone(),
+            fast: false,
+            effort: None,
+            response_model: None,
+            cache_strategy: None,
+            duration_ms: output.summary_ms,
+        });
+    }
+    spends
+}
+
+/// How a decided compaction stage ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ran {
+    Changed,
+    Unchanged,
+    /// Agent mode's one quiet retry of a failed compaction: the send goes on with the transcript as it is.
+    QuietFailure,
+}
 
 /// Post-compaction target: this share of the boundary.
 const CONTEXT_SHARE_RATIO: f64 = 0.15;
@@ -510,96 +326,6 @@ impl Run {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The run's own reading and the baseline its pressure grows from are the context's size, never a turn's sum: a
-    /// batch of a turn reads the occupancy the provider measured, the batch that ends the turn reads it too whatever
-    /// the turn was billed, a call of one prompt reads that prompt, and a run cut before it reported reads nothing
-    /// and keeps what it had.
-    #[test]
-    fn the_runs_reading_of_a_turns_summed_usage_is_the_measured_occupancy() {
-        let batch = Usage { output_tokens: 134, raw: Some(serde_json::json!({ "input_tokens_known": false, "context_tokens": 8_000 })), ..Usage::default() };
-        let ended = Usage {
-            input_tokens: 37_108,
-            cache_read_tokens: 19_933,
-            output_tokens: 377,
-            raw: Some(serde_json::json!({ "input_tokens_known": true, "input_tokens_scope": "turn", "context_tokens": 9_000 })),
-            ..Usage::default()
-        };
-        let unmeasured = Usage { raw: Some(serde_json::json!({ "input_tokens_scope": "turn", "context_tokens": null })), ..ended.clone() };
-        let one_prompt = Usage { input_tokens: 700, output_tokens: 30, ..Usage::default() };
-        // A call of several hops bills their sum; the context it was sent with is the first hop's prompt.
-        let hops = Usage {
-            input_tokens: 1_000,
-            cache_read_tokens: 900,
-            output_tokens: 50,
-            raw: Some(serde_json::json!({ "initialPromptTokenCount": 300, "initialCachedContentTokenCount": 400 })),
-            ..Usage::default()
-        };
-        assert_eq!(Baseline::of(&hops, false, 0).map(|baseline| baseline.tokens), Some(350), "the first hop's prompt and the reply");
-        let one_hop = Usage { raw: Some(serde_json::json!({ "initialPromptTokenCount": 1_000 })), ..hops.clone() };
-        assert_eq!(Baseline::of(&one_hop, false, 0).map(|baseline| baseline.tokens), Some(1_050), "a call of one hop is its own prompt");
-        // `(the record, the in-run reading, the pressure the baseline gives a transcript nothing was appended to)`
-        for (usage, reading, pressure) in [
-            (&batch, Some(8_000), Some(8_000)),
-            (&ended, Some(9_000), Some(9_000)),
-            (&unmeasured, None, None),
-            (&one_prompt, Some(700), Some(700)),
-            (&hops, Some(300), Some(300)),
-            (&Usage::default(), None, None),
-        ] {
-            let mut context = ContextReading { tokens: Some(1), stale_after_compact: false };
-            context.measure(usage, false);
-            assert_eq!(context.tokens, reading, "{usage:?}");
-            let baseline = Baseline::of(usage, false, 0);
-            assert_eq!(baseline.and_then(|baseline| baseline.coverage(&[])).map(|(tokens, _)| tokens), pressure, "{usage:?}");
-        }
-        // A turn that ends on a tool call, the run going on: the next send grows from the batch's occupancy.
-        assert_eq!(Baseline::of(&batch, false, 3).map(|baseline| (baseline.tokens, baseline.count)), Some((8_000, 3)));
-    }
-
-    fn settings(window: u64) -> CompactSettings {
-        CompactSettings { auto: true, context_window: Some(window), token_calibration: 1.0, ..CompactSettings::default() }
-    }
-
-    #[test]
-    fn full_window_trigger_and_fifteen_percent_target() {
-        let policy = CompactPolicy::resolve(&settings(200_000)).unwrap();
-        assert_eq!(policy.boundary_tokens, 200_000);
-        assert_eq!(policy.trigger_tokens, 200_000);
-        assert_eq!(policy.target_tokens, 30_000);
-        // below the trigger by the 1% margin (up to 1,024) above the target
-        assert!(policy.target_budget() < policy.trigger_tokens);
-        assert!(!policy.single_shot);
-    }
-
-    #[test]
-    fn explicit_limit_below_boundary_is_the_trigger() {
-        let mut s = settings(200_000);
-        s.auto_limit = Some(120_000);
-        let policy = CompactPolicy::resolve(&s).unwrap();
-        assert_eq!(policy.trigger_tokens, 120_000);
-    }
-
-    #[test]
-    fn reserve_at_the_trigger_means_one_shot() {
-        let mut s = settings(10_000);
-        s.request_reserve_tokens = 10_000;
-        let policy = CompactPolicy::resolve(&s).unwrap();
-        assert!(policy.single_shot);
-    }
-
-    #[test]
-    fn no_boundary_or_auto_off_resolves_to_none() {
-        assert!(CompactPolicy::resolve(&CompactSettings::default()).is_none());
-        let mut s = settings(1_000);
-        s.auto = false;
-        assert!(CompactPolicy::resolve(&s).is_none());
-    }
-}
-
 impl Run {
     /// Records the provider's reading of the request just sent.
     pub(crate) fn record_baseline(&mut self, usage: &Usage, input_excludes_cache: bool) {
@@ -660,9 +386,8 @@ impl Run {
         self.prepared_transcript = Some(key);
     }
 
-    async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger, require_reduction: bool) -> bool {
-        eval_reduces_memo(&mut self.irreducible_compact, &mut self.prepared_transcript, compactor, &self.messages, budget_tokens, trigger, require_reduction)
-            .await
+    async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger) -> bool {
+        eval_reduces_memo(&mut self.irreducible_compact, &mut self.prepared_transcript, compactor, &self.messages, budget_tokens, trigger).await
     }
 
     /// Repairs the transcript, then runs the compaction pass until the
@@ -675,10 +400,7 @@ impl Run {
         let mut compact_attempted = false;
         loop {
             if repair_before_send(&mut self.messages) {
-                // Provider readings belong to the old transcript.
-                self.baseline = None;
-                self.prepared_transcript = None;
-                self.irreducible_compact = None;
+                self.forget_transcript_readings();
                 self.rewrote_transcript();
                 self.calls_leave();
                 self.env.sink.replace(&self.messages, &Rewrite::default());
@@ -687,9 +409,7 @@ impl Run {
                 let pre_key = PreparedTranscriptKey::of(compactor.as_ref(), &self.messages);
                 if let Some(preflight) = compactor.preflight_attachments(&self.messages).await {
                     self.messages = preflight.messages;
-                    self.baseline = None;
-                    self.prepared_transcript = None;
-                    self.irreducible_compact = None;
+                    self.forget_transcript_readings();
                     // The continuation was built on the inline prefix: a kept anchor would skip the rewritten
                     // messages and leave the server holding the full attachment.
                     self.provider_state = None;
@@ -745,7 +465,7 @@ impl Run {
         // or larger one; media pressure compacts to drop bytes, not tokens.
         let require_reduction = !reactive && !media_pressure;
         if should && require_reduction {
-            should = self.compactor_reduces(compactor.as_ref(), budget, trigger_kind.clone(), require_reduction).await;
+            should = self.compactor_reduces(compactor.as_ref(), budget, trigger_kind.clone()).await;
         }
         let checked: std::sync::Arc<[AgentMessage]> = if should { std::sync::Arc::from(Vec::new()) } else { std::sync::Arc::from(self.messages.as_slice()) };
         self.checked_transcript = (!should).then(|| checked.clone());
@@ -773,13 +493,7 @@ impl Run {
         }
         let ran = self.run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction, true).await?;
         if ran == Ran::Unchanged && require_reduction && compactor.can_memoize_irreducible() {
-            self.irreducible_compact = Some(IrreducibleCompactKey {
-                transcript: PreparedTranscriptKey::of(compactor.as_ref(), &self.messages),
-                budget_tokens: budget,
-                trigger: trigger_kind,
-                reference_latest_attachments: false,
-                active_turn: true,
-            });
+            self.irreducible_compact = Some(IrreducibleCompactKey::of(compactor.as_ref(), &self.messages, budget, trigger_kind));
         }
         Ok(ran == Ran::Changed)
     }
@@ -830,7 +544,7 @@ impl Run {
             return Ok(Resolution::Irreducible);
         }
         let budget = policy.target_budget();
-        if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired, true).await {
+        if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired).await {
             return Ok(Resolution::Irreducible);
         }
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
@@ -887,7 +601,7 @@ impl Run {
             boundary_tokens: policy.boundary_tokens,
             target_budget_tokens: budget,
         };
-        let spent = crate::env::SummarySpendLog::default();
+        let spent = SummarySpendLog::default();
         let request = CompactRequest {
             messages: &self.messages,
             budget_tokens: budget,
@@ -899,25 +613,7 @@ impl Run {
             spent: Some(&spent),
         };
         let outcome = or_cancelled(&self.cancel, compactor.compact(request)).await;
-        // Every billed summary request is the turn's, whether the pass succeeded, failed or was dropped on the cancel.
-        let mut spends = spent.take();
-        if spends.is_empty()
-            && let Some(Ok(output)) = &outcome
-            && let Some(usage) = &output.usage
-        {
-            // A summary source that enters no request: its pass's usage is one request on the route it names.
-            spends.push(crate::env::SummarySpend {
-                usage: usage.clone(),
-                input_excludes_cache: output.input_excludes_cache,
-                route: output.summary_route.clone(),
-                fast: false,
-                effort: None,
-                response_model: None,
-                cache_strategy: None,
-                duration_ms: output.summary_ms,
-            });
-        }
-        self.summaries.extend(spends);
+        self.summaries.extend(summary_spends(&spent, &outcome));
         let output = match outcome.ok_or(AgentError::Aborted)? {
             Ok(output) => output,
             Err(CompactError::Aborted) => return Err(AgentError::Aborted),
@@ -1062,22 +758,7 @@ impl Run {
         self.messages = compacted;
         self.calls_leave();
         self.env.sink.replace(&self.messages, rewrite);
-        // Provider readings and the request in flight described the old shape.
-        self.baseline = None;
-        self.prepared_transcript = None;
-        self.irreducible_compact = None;
-        // The actor clears the saved continuation with the rewrite; the loop
-        // must also stop replaying anchors into the replaced transcript.
-        self.provider_state = None;
-        self.provider_state_changed = true;
-        self.context.stale_after_compact = true;
-        // `invalidateProviderContextBaseline` drops the session's unanchored mark with its reading.
-        self.reanchored = true;
-        // Receipts point at tool results compaction just removed from context.
-        // Cached read results and the read snapshots would answer a read with a body or a receipt the model no longer holds.
-        if let Some(reuse) = &self.env.reuse {
-            reuse.after_compaction();
-        }
+        self.reset_transcript_keyed_state();
         // The next send intentionally starts a new transcript shape: a tagged break, not an unexplained mismatch.
         self.cache_break_intent = Some("automatic_compaction".to_owned());
         // The cache owner's evidence belongs to the retired history; the rebuilt base's first write is this compaction's.
@@ -1103,16 +784,7 @@ impl Run {
         if rebound {
             self.env.sink.replace(&self.messages, &Rewrite::default());
         }
-        self.baseline = None;
-        self.prepared_transcript = None;
-        self.irreducible_compact = None;
-        self.provider_state = None;
-        self.provider_state_changed = true;
-        self.context.stale_after_compact = true;
-        self.reanchored = true;
-        if let Some(reuse) = &self.env.reuse {
-            reuse.after_compaction();
-        }
+        self.reset_transcript_keyed_state();
         self.rewrote_transcript();
         self.config.options.tail_generation = Some(generation);
     }
@@ -1123,6 +795,31 @@ impl Run {
     pub(crate) fn rewrote_transcript(&mut self) {
         if !self.cache_break_intent.as_deref().is_some_and(crate::prefix_guard::is_rewrite_intent) {
             self.cache_break_intent = Some(crate::prefix_guard::TRANSCRIPT_REBUILD.to_owned());
+        }
+    }
+
+    /// Provider readings describe the old transcript shape.
+    fn forget_transcript_readings(&mut self) {
+        self.baseline = None;
+        self.prepared_transcript = None;
+        self.irreducible_compact = None;
+    }
+
+    /// Resets everything keyed to a retired transcript, after a compaction or a reload of another writer's rewrite.
+    fn reset_transcript_keyed_state(&mut self) {
+        // Provider readings and the request in flight described the old shape.
+        self.forget_transcript_readings();
+        // The actor clears the saved continuation with the rewrite; the loop
+        // must also stop replaying anchors into the replaced transcript.
+        self.provider_state = None;
+        self.provider_state_changed = true;
+        self.context.stale_after_compact = true;
+        // `invalidateProviderContextBaseline` drops the session's unanchored mark with its reading.
+        self.reanchored = true;
+        // Receipts point at tool results compaction just removed from context.
+        // Cached read results and the read snapshots would answer a read with a body or a receipt the model no longer holds.
+        if let Some(reuse) = &self.env.reuse {
+            reuse.after_compaction();
         }
     }
 
@@ -1152,131 +849,91 @@ impl Run {
 }
 
 #[cfg(test)]
-mod memo_tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    use async_trait::async_trait;
-    use mixdog_core_api::domain::provider::ToolCall;
-    use serde_json::Map;
-    use serde_json::Value;
-    use serde_json::json;
-
+mod tests {
     use super::*;
-    use crate::env::CompactOutput;
 
-    struct DummyCompactor {
-        memoizable: bool,
-        calls: AtomicUsize,
-        outcomes: Mutex<VecDeque<Result<bool, ()>>>,
+    /// The run's own reading and the baseline its pressure grows from are the context's size, never a turn's sum: a
+    /// batch of a turn reads the occupancy the provider measured, the batch that ends the turn reads it too whatever
+    /// the turn was billed, a call of one prompt reads that prompt, and a run cut before it reported reads nothing
+    /// and keeps what it had.
+    #[test]
+    fn the_runs_reading_of_a_turns_summed_usage_is_the_measured_occupancy() {
+        let batch = Usage { output_tokens: 134, raw: Some(serde_json::json!({ "input_tokens_known": false, "context_tokens": 8_000 })), ..Usage::default() };
+        let ended = Usage {
+            input_tokens: 37_108,
+            cache_read_tokens: 19_933,
+            output_tokens: 377,
+            raw: Some(serde_json::json!({ "input_tokens_known": true, "input_tokens_scope": "turn", "context_tokens": 9_000 })),
+            ..Usage::default()
+        };
+        let unmeasured = Usage { raw: Some(serde_json::json!({ "input_tokens_scope": "turn", "context_tokens": null })), ..ended.clone() };
+        let one_prompt = Usage { input_tokens: 700, output_tokens: 30, ..Usage::default() };
+        // A call of several hops bills their sum; the context it was sent with is the first hop's prompt.
+        let hops = Usage {
+            input_tokens: 1_000,
+            cache_read_tokens: 900,
+            output_tokens: 50,
+            raw: Some(serde_json::json!({ "initialPromptTokenCount": 300, "initialCachedContentTokenCount": 400 })),
+            ..Usage::default()
+        };
+        assert_eq!(Baseline::of(&hops, false, 0).map(|baseline| baseline.tokens), Some(350), "the first hop's prompt and the reply");
+        let one_hop = Usage { raw: Some(serde_json::json!({ "initialPromptTokenCount": 1_000 })), ..hops.clone() };
+        assert_eq!(Baseline::of(&one_hop, false, 0).map(|baseline| baseline.tokens), Some(1_050), "a call of one hop is its own prompt");
+        // `(the record, the in-run reading, the pressure the baseline gives a transcript nothing was appended to)`
+        for (usage, reading, pressure) in [
+            (&batch, Some(8_000), Some(8_000)),
+            (&ended, Some(9_000), Some(9_000)),
+            (&unmeasured, None, None),
+            (&one_prompt, Some(700), Some(700)),
+            (&hops, Some(300), Some(300)),
+            (&Usage::default(), None, None),
+        ] {
+            let mut context = ContextReading { tokens: Some(1), stale_after_compact: false };
+            context.measure(usage, false);
+            assert_eq!(context.tokens, reading, "{usage:?}");
+            let baseline = Baseline::of(usage, false, 0);
+            assert_eq!(baseline.and_then(|baseline| baseline.coverage(&[])).map(|(tokens, _)| tokens), pressure, "{usage:?}");
+        }
+        // A turn that ends on a tool call, the run going on: the next send grows from the batch's occupancy.
+        assert_eq!(Baseline::of(&batch, false, 3).map(|baseline| (baseline.tokens, baseline.count)), Some((8_000, 3)));
     }
 
-    impl DummyCompactor {
-        fn new(memoizable: bool, outcomes: Vec<Result<bool, ()>>) -> Self {
-            Self { memoizable, calls: AtomicUsize::new(0), outcomes: Mutex::new(outcomes.into()) }
-        }
-    }
-
-    #[async_trait]
-    impl Compactor for DummyCompactor {
-        fn estimate_tokens(&self, _messages: &[AgentMessage]) -> u64 {
-            100
-        }
-
-        fn can_memoize_irreducible(&self) -> bool {
-            self.memoizable
-        }
-
-        async fn reduces(&self, request: &CompactRequest<'_>) -> bool {
-            self.reduces_checked(request).await.unwrap_or(false)
-        }
-
-        async fn reduces_checked(&self, _request: &CompactRequest<'_>) -> Result<bool, ()> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.outcomes.lock().unwrap().pop_front().unwrap_or(Ok(false))
-        }
-
-        async fn compact(&self, _request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
-            Err(CompactError::Failed("unused".into()))
-        }
+    fn settings(window: u64) -> CompactSettings {
+        CompactSettings { auto: true, context_window: Some(window), token_calibration: 1.0, ..CompactSettings::default() }
     }
 
     #[test]
-    fn prepared_transcript_key_detects_tool_arg_and_media_identity_changes() {
-        let compactor = DummyCompactor::new(true, Vec::new());
-
-        let mut ab = Map::new();
-        ab.insert("a".into(), json!(1));
-        ab.insert("b".into(), json!(2));
-        let mut ba = Map::new();
-        ba.insert("b".into(), json!(2));
-        ba.insert("a".into(), json!(1));
-
-        let m_ab =
-            vec![AgentMessage::assistant("run", vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ab), native_type: None }])];
-        let m_ba =
-            vec![AgentMessage::assistant("run", vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ba), native_type: None }])];
-        let m_arg2 = vec![AgentMessage::assistant(
-            "run",
-            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: json!({"a": 1, "b": 3}), native_type: None }],
-        )];
-        assert_ne!(PreparedTranscriptKey::of(&compactor, &m_ab), PreparedTranscriptKey::of(&compactor, &m_ba));
-        assert_ne!(PreparedTranscriptKey::of(&compactor, &m_ab), PreparedTranscriptKey::of(&compactor, &m_arg2));
-
-        let img1 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://a.test/1.png".into()))]))];
-        let img2 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://a.test/2.png".into()))]))];
-        assert_ne!(PreparedTranscriptKey::of(&compactor, &img1), PreparedTranscriptKey::of(&compactor, &img2));
-
-        let file1 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::File {
-            source: BinarySource::AttachmentRef("att-1".into()),
-            mime_type: "application/pdf".into(),
-            filename: Some("doc.pdf".into()),
-            text: None,
-        }]))];
-        let file2 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::File {
-            source: BinarySource::AttachmentRef("att-2".into()),
-            mime_type: "application/pdf".into(),
-            filename: Some("doc.pdf".into()),
-            text: None,
-        }]))];
-        assert_ne!(PreparedTranscriptKey::of(&compactor, &file1), PreparedTranscriptKey::of(&compactor, &file2));
+    fn full_window_trigger_and_fifteen_percent_target() {
+        let policy = CompactPolicy::resolve(&settings(200_000)).unwrap();
+        assert_eq!(policy.boundary_tokens, 200_000);
+        assert_eq!(policy.trigger_tokens, 200_000);
+        assert_eq!(policy.target_tokens, 30_000);
+        // below the trigger by the 1% margin (up to 1,024) above the target
+        assert!(policy.target_budget() < policy.trigger_tokens);
+        assert!(!policy.single_shot);
     }
 
-    #[tokio::test]
-    async fn eval_reduces_memo_respects_opt_in_and_never_caches_transient_errors() {
-        let msgs = vec![AgentMessage::user("hello")];
+    #[test]
+    fn explicit_limit_below_boundary_is_the_trigger() {
+        let mut s = settings(200_000);
+        s.auto_limit = Some(120_000);
+        let policy = CompactPolicy::resolve(&s).unwrap();
+        assert_eq!(policy.trigger_tokens, 120_000);
+    }
 
-        // Non-memoizable compactor (e.g. wrapper with external goal state) is never cached.
-        let unmemoizable = DummyCompactor::new(false, vec![Ok(false), Ok(true)]);
-        let (mut memo, mut prepared) = (None, None);
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
-        assert!(memo.is_none());
-        assert!(eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
-        assert_eq!(unmemoizable.calls.load(Ordering::SeqCst), 2);
+    #[test]
+    fn reserve_at_the_trigger_means_one_shot() {
+        let mut s = settings(10_000);
+        s.request_reserve_tokens = 10_000;
+        let policy = CompactPolicy::resolve(&s).unwrap();
+        assert!(policy.single_shot);
+    }
 
-        // Memoizable compactor: transient Err(()) is NOT cached and clears prepared_transcript;
-        // subsequent Ok(false) IS cached until messages change.
-        let memoizable = DummyCompactor::new(true, vec![Err(()), Ok(false), Ok(true)]);
-        let (mut memo, mut prepared) = (None, Some(PreparedTranscriptKey::of(&memoizable, &msgs)));
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
-        assert!(memo.is_none(), "transient reduces error must not be cached");
-        assert!(prepared.is_none(), "transient reduces error clears prepared key");
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 1);
-
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
-        assert!(memo.is_some(), "clean Ok(false) is memoized");
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
-
-        // Repeat on unchanged transcript hits memo without calling reduces_checked again.
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
-
-        // Changing the transcript invalidates the memo.
-        let mut msgs2 = msgs.clone();
-        msgs2.push(AgentMessage::user("more"));
-        assert!(eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs2, 1_000, CompactTrigger::Auto, true).await);
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 3);
+    #[test]
+    fn no_boundary_or_auto_off_resolves_to_none() {
+        assert!(CompactPolicy::resolve(&CompactSettings::default()).is_none());
+        let mut s = settings(1_000);
+        s.auto = false;
+        assert!(CompactPolicy::resolve(&s).is_none());
     }
 }

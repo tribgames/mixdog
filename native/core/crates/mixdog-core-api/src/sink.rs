@@ -6,7 +6,7 @@
 //! droppable lanes, with no per-lane minimum. Ordered lanes' frames (never dropped either) hold
 //! their own room, `orderedQueueBytes`, which admits one frame of any size while empty. One writer task per
 //! connection writes pings first and every text frame in the order it was queued on the
-//! connection (Lead decision 2026-11-11): nothing overtakes a frame queued earlier, except that
+//! connection: nothing overtakes a frame queued earlier, except that
 //! a lane's frames wait for the response that opens it and a lagged lane's recovery snapshot may
 //! land after frames queued meanwhile. Bytes return to the budget when a frame is handed to the
 //! socket. No method here waits: producers never wait on a socket; a full budget is answered

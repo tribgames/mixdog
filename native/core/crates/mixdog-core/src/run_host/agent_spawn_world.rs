@@ -104,7 +104,7 @@ fn row(value: &Value) -> Map<String, Value> {
 /// `bridgeRouteForStatusline(preset)` (`helpers.mjs:139`) in the shape the gateway store's
 /// `statusline_section` reads: provider and model, the preset's id, name and display, its effort
 /// and its fast flag. Nothing without a provider and a model.
-pub fn statusline_route(preset: &Value) -> Option<Map<String, Value>> {
+fn statusline_route(preset: &Value) -> Option<Map<String, Value>> {
     let (provider, model) = (text(preset.get("provider")), text(preset.get("model")));
     if provider.is_empty() || model.is_empty() {
         return None;
@@ -134,30 +134,11 @@ pub fn statusline_route(preset: &Value) -> Option<Map<String, Value>> {
     Some(route)
 }
 
-impl DirectorySpawnWorld {
-    /// The header `createAgentChild` (`agent-child.mjs`) creates the child with: the record
-    /// `prepareAgentSession` stamps (`stamped_header`), with the session profile the child adds
-    /// (`agentTag`, `agent-only` visibility, the host pid, route fallbacks) and the delegation and
-    /// run its creator gives it (`session-record.mjs:112-118`). With `quota_diverts` a primary out of quota is left at
-    /// admission; else the child is started on its first ready route once created.
-    async fn child_header(&self, spec: &Obj, parent: &str, owner: &str, tag: &str, quota_diverts: bool) -> Result<Header, String> {
-        build_child_header(
-            &self.config,
-            &self.providers,
-            self.agents.as_deref(),
-            self.windows.as_ref(),
-            &self.directory,
-            self.runs.as_ref(),
-            spec,
-            parent,
-            owner,
-            tag,
-            quota_diverts,
-        )
-        .await
-    }
-}
-
+/// The header `createAgentChild` (`agent-child.mjs`) creates the child with: the record
+/// `prepareAgentSession` stamps (`stamped_header`), with the session profile the child adds
+/// (`agentTag`, `agent-only` visibility, the host pid, route fallbacks) and the delegation and
+/// run its creator gives it (`session-record.mjs:112-118`). With `quota_diverts` a primary out of quota is left at
+/// admission; else the child is started on its first ready route once created.
 #[allow(clippy::too_many_arguments)]
 async fn build_child_header(
     config_store: &Config,
@@ -173,7 +154,7 @@ async fn build_child_header(
     quota_diverts: bool,
 ) -> Result<Header, String> {
     let preset = spec.get("preset").filter(|p| p.is_object()).cloned().unwrap_or_else(|| json!({}));
-    let (provider, model) = (text(preset.get("provider")).to_owned(), text(preset.get("model")));
+    let (provider, model) = (text(preset.get("provider")), text(preset.get("model")));
     let provider = if provider.is_empty() { text(spec.get("provider")) } else { provider };
     let model = if model.is_empty() { text(spec.get("model")) } else { model };
     if provider.is_empty() || model.is_empty() {
@@ -215,50 +196,14 @@ async fn build_child_header(
         .await?;
     header.insert("visibility".into(), json!("agent-only"));
     super::session_cache_opts::stamp_cache_opts(&mut header);
-    let tag = nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned()));
-    header.insert("agentTag".into(), tag.map_or(Value::Null, Value::String));
+    header.insert("agentTag".into(), agent_tag(spec, tag).map_or(Value::Null, Value::String));
     header.insert("clientHostPid".into(), spec.get("clientHostPid").filter(|pid| pid.as_u64().is_some_and(|p| p > 0)).cloned().unwrap_or(Value::Null));
     // The scope of the runtime that spawns it (`spawn-plan.mjs:108`, `rt.mcpScopeId`): the child shares
     // its creator's servers, and the creator's close releases them.
     let creator = directory.stored_header(&ThreadId::from(parent)).await;
     let creator_scope = creator.as_ref().and_then(|creator| creator.get("mcpScopeId").cloned());
     header.insert("mcpScopeId".into(), creator_scope.filter(Value::is_string).unwrap_or(Value::Null));
-    // A sub-agent spawned by an isolated worker must remain confined to the parent's copy and
-    // build folder without inheriting `isolatedWorkerId` (the parent owns the copy lifecycle)
-    // and may never request a separate isolated checkout.
-    if let Some(parent_header) = creator.as_ref()
-        && let Some(parent_root) = nonempty(text(parent_header.get("isolatedWorktreeRoot")))
-    {
-        let requested_worker_id = nonempty(text(spec.get("isolatedWorkerId")));
-        let requested_root = nonempty(text(spec.get("isolatedWorktreeRoot")));
-        let parent_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&parent_root));
-        let requests_separate_root = requested_root.as_deref().is_some_and(|r| mixdog_workspace::pathguard::lexical(std::path::Path::new(r)) != parent_lex);
-        if requested_worker_id.is_some() || requests_separate_root {
-            return Err(format!(
-                "agent spawn: cannot create or bind a separate isolated checkout inside an already-isolated worker rooted at \"{parent_root}\"; omit isolation to run confined to the parent copy"
-            ));
-        }
-        header.insert("isolatedWorktreeRoot".into(), json!(parent_root));
-        for key in ["isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
-            if let Some(value) = nonempty(text(parent_header.get(key))) {
-                header.insert(key.into(), json!(value));
-            }
-        }
-        let confined = nonempty(text(header.get("cwd"))).is_some_and(|cwd| {
-            let cwd_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&cwd));
-            mixdog_workspace::pathguard::is_within(&parent_lex, &cwd_lex)
-        });
-        if !confined {
-            let fallback_cwd = nonempty(text(parent_header.get("cwd"))).unwrap_or(parent_root);
-            header.insert("cwd".into(), json!(fallback_cwd));
-        }
-    } else {
-        for key in ["isolatedWorkerId", "isolatedWorktreeRoot", "isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
-            if let Some(value) = nonempty(text(spec.get(key))) {
-                header.insert(key.into(), json!(value));
-            }
-        }
-    }
+    inherit_isolation(&mut header, creator.as_ref(), spec)?;
     if let Some(mode) = nonempty(text(spec.get("permissionMode"))) {
         header.insert("permissionMode".into(), json!(mode));
     }
@@ -274,9 +219,52 @@ async fn build_child_header(
     Ok(header)
 }
 
+/// A sub-agent spawned by an isolated worker must remain confined to the parent's copy and
+/// build folder without inheriting `isolatedWorkerId` (the parent owns the copy lifecycle)
+/// and may never request a separate isolated checkout.
+fn inherit_isolation(header: &mut Header, creator: Option<&Header>, spec: &Obj) -> Result<(), String> {
+    let Some((parent_header, parent_root)) = creator.and_then(|parent| nonempty(text(parent.get("isolatedWorktreeRoot"))).map(|root| (parent, root))) else {
+        for key in ["isolatedWorkerId", "isolatedWorktreeRoot", "isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
+            if let Some(value) = nonempty(text(spec.get(key))) {
+                header.insert(key.into(), json!(value));
+            }
+        }
+        return Ok(());
+    };
+    let requested_worker_id = nonempty(text(spec.get("isolatedWorkerId")));
+    let requested_root = nonempty(text(spec.get("isolatedWorktreeRoot")));
+    let parent_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&parent_root));
+    let requests_separate_root = requested_root.as_deref().is_some_and(|r| mixdog_workspace::pathguard::lexical(std::path::Path::new(r)) != parent_lex);
+    if requested_worker_id.is_some() || requests_separate_root {
+        return Err(format!(
+            "agent spawn: cannot create or bind a separate isolated checkout inside an already-isolated worker rooted at \"{parent_root}\"; omit isolation to run confined to the parent copy"
+        ));
+    }
+    header.insert("isolatedWorktreeRoot".into(), json!(parent_root));
+    for key in ["isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
+        if let Some(value) = nonempty(text(parent_header.get(key))) {
+            header.insert(key.into(), json!(value));
+        }
+    }
+    let confined = nonempty(text(header.get("cwd"))).is_some_and(|cwd| {
+        let cwd_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&cwd));
+        mixdog_workspace::pathguard::is_within(&parent_lex, &cwd_lex)
+    });
+    if !confined {
+        let fallback_cwd = nonempty(text(parent_header.get("cwd"))).unwrap_or(parent_root);
+        header.insert("cwd".into(), json!(fallback_cwd));
+    }
+    Ok(())
+}
+
+/// The child's tag: the spec's, else the one its creator gave.
+fn agent_tag(spec: &Obj, tag: &str) -> Option<String> {
+    nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned()))
+}
+
 /// The agent id a child's runtime scope names: its tag, else its agent.
 fn runtime_tag(spec: &Obj, tag: &str, agent: &str) -> String {
-    nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned())).unwrap_or_else(|| agent.to_owned())
+    agent_tag(spec, tag).unwrap_or_else(|| agent.to_owned())
 }
 
 /// The record of a child just created with `header`, as its creator is told of it ([`started_child`]); a child refused
@@ -447,7 +435,20 @@ impl SpawnWorld for DirectorySpawnWorld {
         // A routine's executor is created under an id no session holds; only a child a session spawns starts on the route
         // its first turn would take.
         let spawned = self.directory.stored_header(&ThreadId::from(parent.as_str())).await.is_some();
-        let mut header = self.child_header(spec, &parent, &owner, tag, !spawned).await?;
+        let mut header = build_child_header(
+            &self.config,
+            &self.providers,
+            self.agents.as_deref(),
+            self.windows.as_ref(),
+            &self.directory,
+            self.runs.as_ref(),
+            spec,
+            &parent,
+            &owner,
+            tag,
+            !spawned,
+        )
+        .await?;
         let now = json!(self.directory.deps().clock.now_ms());
         for key in ["createdAt", "updatedAt", "lastUsedAt"] {
             header.insert(key.into(), now.clone());
@@ -501,8 +502,6 @@ mod tests {
 
     use super::*;
 
-    /// `bridgeRouteForStatusline` through the gateway store's section: provider/model required,
-    /// the display falls back through `display` and `displayName`, fast only when boolean.
     /// `internal-agents.mjs:164`: a read-locked internal agent keeps `read`; a user agent takes the
     /// caller's permission or none.
     #[test]
@@ -517,6 +516,8 @@ mod tests {
         }
     }
 
+    /// `bridgeRouteForStatusline` through the gateway store's section: provider/model required,
+    /// the display falls back through `display` and `displayName`, fast only when boolean.
     #[test]
     fn the_statusline_route_is_the_presets_provider_model_and_display() {
         let route =

@@ -87,10 +87,6 @@ impl SlowSpans {
         self.origin.elapsed().as_secs_f64() * 1000.0
     }
 
-    pub(crate) fn log_line(&self, line: &str) {
-        (self.log)(line);
-    }
-
     fn log_sink(&self) -> Arc<dyn Fn(&str) + Send + Sync> {
         Arc::clone(&self.log)
     }
@@ -251,7 +247,7 @@ fn workers_json(workers: &[ActivePoll]) -> String {
             let mut row = serde_json::json!({
                 "worker": poll.worker,
                 "task": poll.task,
-                "elapsedMs": u64::try_from(poll.elapsed.as_millis()).unwrap_or(u64::MAX),
+                "elapsedMs": ms(poll.elapsed),
             });
             if let Some(label) = poll.label {
                 row["label"] = serde_json::Value::String(label.to_owned());
@@ -298,6 +294,14 @@ fn threads_text(threads: &[WorkerThread]) -> String {
         })
         .collect();
     format!("[{}]", parts.join(", "))
+}
+
+/// `stalled stalledMs=..`, `ending stalledMs=..` or `recovered peakMs=..`, as the daemon log names an episode.
+fn episode_label(event: &str, stalled_ms: u64) -> String {
+    match event {
+        "recovered" => format!("recovered peakMs={stalled_ms}"),
+        _ => format!("{event} stalledMs={stalled_ms}"),
+    }
 }
 
 fn transition_peak(peak: &mut u64, stalled_ms: u64) -> Option<(&'static str, u64)> {
@@ -397,9 +401,7 @@ fn run_side_effects(
                     ),
                 );
                 if let Some(log) = &log_sink {
-                    let tag = runtime_tag(class);
-                    let label = if event == "recovered" { format!("recovered peakMs={stalled_ms}") } else { format!("{event} stalledMs={stalled_ms}") };
-                    log(&format!("[stall] runtime={tag} detail ({label}) | {detail}"));
+                    log(&format!("[stall] runtime={} detail ({}) | {detail}", runtime_tag(class), episode_label(event, stalled_ms)));
                 }
             }
         }
@@ -657,7 +659,7 @@ impl StallReporter {
     }
 
     fn append_long_poll(&self, class: TaskClass, poll: &ActivePoll) {
-        let elapsed_ms = u64::try_from(poll.elapsed.as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms = ms(poll.elapsed);
         let task_json = serde_json::Value::String(poll.task.to_owned());
         let label_field = poll.label.map(|label| format!(",\"label\":{}", serde_json::Value::String(label.to_owned()))).unwrap_or_default();
         self.write_line(&format!(
@@ -676,10 +678,8 @@ impl StallReporter {
     }
 
     fn emit_log(&self, line: &str) {
-        if let Some(log) = &self.log {
+        if let Some(log) = self.log_sink() {
             log(line);
-        } else if let Some(description) = &self.describing {
-            description.spans.log_line(line);
         }
     }
 
@@ -698,10 +698,7 @@ impl StallReporter {
         let threads_field = threads.as_ref().map(|threads| format!(",\"threads\":{}", threads_json(threads))).unwrap_or_default();
         self.write_line(&format!("\"event\":\"{event}\",\"runtime\":\"{}\",\"stalledMs\":{stalled_ms}{workers_field}{threads_field}", runtime_key(class)));
         let tag = runtime_tag(class);
-        let mut line = match event {
-            "recovered" => format!("[stall] runtime={tag} recovered peakMs={stalled_ms}"),
-            _ => format!("[stall] runtime={tag} {event} stalledMs={stalled_ms}"),
-        };
+        let mut line = format!("[stall] runtime={tag} {}", episode_label(event, stalled_ms));
         if let Some((workers, other_workers)) = &active {
             line.push_str(&format!(" workers={} {}={}", workers_text(workers), runtime_tag(other), workers_text(other_workers)));
         }
@@ -803,7 +800,7 @@ fn watch(config: StallConfig, work_post: Post, control_post: Option<Post>, lifec
         }
         let gap = looked.elapsed();
         looked = Instant::now();
-        let now = u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now = ms(origin.elapsed());
         let sleep_gap = (gap > config.interval + config.sleep_gap).then_some(gap);
         if sleep_gap.is_some() {
             // The machine slept, or this thread was not scheduled: what looks like a long wait is not the runtime's. Only a
@@ -821,20 +818,8 @@ fn watch(config: StallConfig, work_post: Post, control_post: Option<Post>, lifec
         let events = reporter.record_runtime_episodes(work_stalled, control_stalled);
         reporter.enqueue_side_effects(work_stalled.max(control_stalled), events);
         if !ended && let Some(limit) = reporter.end_after {
-            let limit_ms = limit.as_millis();
-            let trigger = match (u128::from(control_stalled) >= limit_ms, u128::from(work_stalled) >= limit_ms) {
-                (true, true) => {
-                    if control_stalled >= work_stalled {
-                        Some((TaskClass::Control, control_stalled))
-                    } else {
-                        Some((TaskClass::Work, work_stalled))
-                    }
-                }
-                (true, false) => Some((TaskClass::Control, control_stalled)),
-                (false, true) => Some((TaskClass::Work, work_stalled)),
-                (false, false) => None,
-            };
-            if let Some((class, stalled_ms)) = trigger {
+            let (class, stalled_ms) = if control_stalled >= work_stalled { (TaskClass::Control, control_stalled) } else { (TaskClass::Work, work_stalled) };
+            if u128::from(stalled_ms) >= limit.as_millis() {
                 ended = true;
                 reporter.end(lifecycle, class, stalled_ms);
             }

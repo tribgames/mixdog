@@ -115,9 +115,8 @@ fn failure_text(failure: &mixdog_core_base::support::FsFailure) -> String {
     }
 }
 
-/// `finally { rmSync(reportRoot, { recursive: true, force: true }) }` (`dotnet-format.mjs:229-231`): a removal
-/// that fails throws out of the runner in place of its result, and the engine runner reports a throw as the
-/// engine's error alone (`run-engines.mjs:93-96`, `:134-142`): here the result is `thrown` with the error.
+/// A report directory that cannot be removed replaces the result: the run is reported as `thrown`,
+/// with the removal's error alone.
 fn with_cleanup(outcome: RunnerResult, removed: Result<(), String>) -> RunnerResult {
     match removed {
         Ok(()) => outcome,

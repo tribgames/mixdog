@@ -95,6 +95,13 @@ impl LocalProviderService {
     pub(super) async fn begin_installation(&self, phase: &str, model: Option<&str>) -> Result<(), ProviderError> {
         *self.command_error.lock().unwrap() = None;
         let (_, done) = self.provider.start_installation(phase, model).await?;
+        self.track_installation(done, phase, model);
+        Ok(())
+    }
+
+    /// Settles the installation `done` in the background; a failure that no paused job of `phase` and `model` explains
+    /// becomes the installation command error.
+    fn track_installation(&self, done: super::installations::Completion, phase: &str, model: Option<&str>) {
         // Explicit pauses are represented by the shared installation job.
         let (this, phase, model) = (self.provider.clone(), phase.to_owned(), model.map(str::to_owned));
         let (error_slot, settings) = (self.command_error.clone(), self.settings.clone());
@@ -114,7 +121,6 @@ impl LocalProviderService {
                 }
             }
         });
-        Ok(())
     }
 
     async fn dispatch(&self, method: &str, wire: &Value) -> Result<Value, CoreError> {
@@ -200,20 +206,7 @@ impl LocalProviderService {
             "localProvider/installLocalProviderRuntimeUpdate" => {
                 *self.command_error.lock().unwrap() = None;
                 let (job, done) = provider.start_runtime_update()?;
-                let (this, error_slot, settings) = (self.provider.clone(), self.command_error.clone(), self.settings.clone());
-                tokio::spawn(async move {
-                    match super::installations::wait(done).await {
-                        Ok(_) => settings.catalog_changed().await,
-                        Err(message) => {
-                            let paused = this.status().await.is_ok_and(|status| {
-                                status["installations"].as_array().into_iter().flatten().any(|e| e["phase"] == "runtime" && e["state"] == "paused")
-                            });
-                            if !paused {
-                                *error_slot.lock().unwrap() = Some(message);
-                            }
-                        }
-                    }
-                });
+                self.track_installation(done, "runtime", None);
                 Ok(json!({"job": job, "localProvider": self.settings_view().await?}))
             }
             "localProvider/revertLocalProviderRuntime" => {

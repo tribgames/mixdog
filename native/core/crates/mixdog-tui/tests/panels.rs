@@ -1,11 +1,9 @@
-//! The Rust panel controllers against what the Node code does (tests/goldens/panels.json, recorded by
-//! tests/recorders/record-panels.mjs): the `/context` model over 316 status answers, the `/context` open, the `/usage`
+//! The Rust panel controllers: the `/context` model over status answers, the `/context` open, the `/usage`
 //! dashboard under a usage claim, and the `/btw` controller under scripted steps; plus the cases of `doctor.test.mjs`,
 //! `doctor-session-log.test.mjs` and `usage-context-panels.test.mjs` that concern the terminal UI.
 //!
-//! The recorder is run on a Node checkout (`node tests/recorders/record-panels.mjs --tree <checkout> --check
-//! tests/goldens/panels.json`); this test only reads the recording. The health checks of `doctor.mjs` and the session-log row
-//! are the core's now: their cases are in `mixdog-core-domains` (`diagnostics/tests.rs`, a twin of the Node answers).
+//! The health checks of `doctor.mjs` and the session-log row are the core's now: their cases are in `mixdog-core-domains`
+//! (`diagnostics/tests.rs`).
 
 use std::collections::HashMap;
 

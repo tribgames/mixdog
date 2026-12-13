@@ -254,6 +254,7 @@ mod tests {
         assert_eq!(wait.expected.as_ref().map(|expected| expected.text.as_str()), Some("saved"));
         assert!(host.count("read") >= 1);
     }
+
     #[tokio::test]
     async fn a_postcondition_that_never_holds_ends_at_its_budget_and_says_so() {
         let (probe, host) = rig("Still loading");
@@ -272,6 +273,7 @@ mod tests {
         assert!(host.count("read") > 1, "the page was read again while waiting");
         assert!(host.count("renderCheckpoint") == 0, "an observation does not settle");
     }
+
     #[tokio::test]
     async fn a_url_only_condition_reads_no_text_and_a_moved_page_is_not_matched() {
         let (probe, host) = rig("");
@@ -282,6 +284,7 @@ mod tests {
         assert!(wait.postcondition_matched);
         assert_eq!(host.count("read"), 0);
     }
+
     #[tokio::test]
     async fn a_condition_that_held_before_the_gesture_requires_the_quiet_windows() {
         let (probe, host) = rig("Saved");
@@ -290,6 +293,7 @@ mod tests {
         assert!(wait.postcondition_matched);
         assert_eq!(host.count("domQuiet"), 1, "the quiet windows ran although the condition already held");
     }
+
     #[tokio::test]
     async fn an_explicit_settle_delay_is_waited_and_a_prenormalised_condition_is_taken_as_given() {
         let (probe, host) = rig("");
@@ -304,6 +308,7 @@ mod tests {
         assert!(wait.postcondition_matched);
         assert!(host.called().is_empty());
     }
+
     #[tokio::test]
     async fn an_unreadable_expect_or_settle_ms_fails_before_anything_waits() {
         let (probe, host) = rig("");
@@ -318,6 +323,7 @@ mod tests {
         assert_eq!(worse.to_string(), "settleMs must be a finite number");
         assert!(host.called().is_empty());
     }
+
     #[tokio::test]
     async fn cancellation_ends_the_poll_with_the_callers_reason() {
         let (probe, host) = rig("never");
@@ -343,6 +349,7 @@ mod tests {
 }
 
 impl std::error::Error for ReplyWaitError {}
+
 /// Polls until the postcondition holds or its budget ends; `announce` is cancelled the moment it holds so the settle can stop
 /// waiting for it. Answers how long it took (measured before the probe that found it) and whether it held.
 async fn poll_postcondition(
@@ -366,6 +373,7 @@ async fn poll_postcondition(
         pause(POSTCONDITION_POLL, cancel).await?;
     }
 }
+
 /// `awaitReplyReady`: the settle after a gesture, the explicit `settleMs` and the `expect` poll, together. The command's `expect`
 /// and `settleMs` are read as the JSON the caller sent.
 pub async fn await_reply_ready(

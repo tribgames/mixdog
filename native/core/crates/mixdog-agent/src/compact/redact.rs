@@ -170,24 +170,16 @@ fn pem_body_end(text: &str, begin_end: usize) -> usize {
             pos = line_end;
             continue;
         }
-        if !in_body && is_pem_header_line(trimmed) {
-            committed = line_end;
-            pos = line_end;
-            if hit_quote {
-                break;
-            }
-            continue;
+        let header = !in_body && is_pem_header_line(trimmed);
+        if !header && !is_pem_body_line(trimmed) {
+            break;
         }
-        if is_pem_body_line(trimmed) {
-            in_body = true;
-            committed = line_end;
-            pos = line_end;
-            if hit_quote {
-                break;
-            }
-            continue;
+        in_body |= !header;
+        committed = line_end;
+        pos = line_end;
+        if hit_quote {
+            break;
         }
-        break;
     }
     committed
 }
@@ -315,18 +307,6 @@ pub(super) fn redact_arguments(arguments: &JsonValue) -> Option<JsonValue> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::redact_raw_secret_string;
-
-    #[test]
-    fn a_powershell_environment_assignment_of_a_secret_is_masked() {
-        assert_eq!(redact_raw_secret_string(r#"$env:GITHUB_TOKEN="gh-value-1"; npm publish"#), "$env:GITHUB_TOKEN=[redacted]; npm publish");
-        assert_eq!(redact_raw_secret_string("$Env:API_KEY = abc123 ; deploy"), "$Env:API_KEY = [redacted] ; deploy");
-        assert_eq!(redact_raw_secret_string(r#"$env:PATH = "C:\bin""#), r#"$env:PATH = "C:\bin""#, "a variable that names no secret stays");
-    }
-}
-
 /// Messages kept verbatim through compaction with the secrets of their tool
 /// calls redacted; structure, order and pairing are untouched.
 pub fn redact_tool_call_secrets(messages: &[AgentMessage]) -> Vec<AgentMessage> {
@@ -342,4 +322,16 @@ pub fn redact_tool_call_secrets(messages: &[AgentMessage]) -> Vec<AgentMessage> 
             m
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_raw_secret_string;
+
+    #[test]
+    fn a_powershell_environment_assignment_of_a_secret_is_masked() {
+        assert_eq!(redact_raw_secret_string(r#"$env:GITHUB_TOKEN="gh-value-1"; npm publish"#), "$env:GITHUB_TOKEN=[redacted]; npm publish");
+        assert_eq!(redact_raw_secret_string("$Env:API_KEY = abc123 ; deploy"), "$Env:API_KEY = [redacted] ; deploy");
+        assert_eq!(redact_raw_secret_string(r#"$env:PATH = "C:\bin""#), r#"$env:PATH = "C:\bin""#, "a variable that names no secret stays");
+    }
 }

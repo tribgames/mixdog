@@ -140,8 +140,12 @@ fn picture_layout(width: u64, height: u64, wide: bool, layout: c_uint) -> ([u64;
     if chroma != 0 && chroma % 1024 == 0 {
         chroma += DAV1D_PICTURE_ALIGNMENT as u64;
     }
-    let chroma_rows = if layout == DAV1D_PIXEL_LAYOUT_I420 { aligned_height >> 1 } else { aligned_height };
-    ([luma, chroma], luma * aligned_height + 2 * chroma * chroma_rows + DAV1D_PICTURE_ALIGNMENT as u64)
+    ([luma, chroma], luma * aligned_height + 2 * chroma * chroma_rows(layout, aligned_height) + DAV1D_PICTURE_ALIGNMENT as u64)
+}
+
+/// The rows of a chroma plane in a picture of `aligned_height` luma rows: half of them in 4:2:0.
+fn chroma_rows(layout: c_uint, aligned_height: u64) -> u64 {
+    if layout == DAV1D_PIXEL_LAYOUT_I420 { aligned_height >> 1 } else { aligned_height }
 }
 
 /// dav1d's picture allocator held to a [`PictureGate`].
@@ -167,9 +171,9 @@ unsafe extern "C" fn gate_alloc(picture: *mut Dav1dPicture, cookie: Option<SendS
     let mut buffer = Box::new(vec![0u8; size as usize]);
     let start = buffer.as_mut_ptr();
     let aligned = start.align_offset(DAV1D_PICTURE_ALIGNMENT);
-    let aligned_height = ((height as u64 + 127) & !127) as usize;
-    let luma_bytes = strides[0] as usize * aligned_height;
-    let chroma_bytes = strides[1] as usize * if picture.p.layout == DAV1D_PIXEL_LAYOUT_I420 { aligned_height >> 1 } else { aligned_height };
+    let aligned_height = (height as u64 + 127) & !127;
+    let luma_bytes = (strides[0] * aligned_height) as usize;
+    let chroma_bytes = (strides[1] * chroma_rows(picture.p.layout, aligned_height)) as usize;
     // SAFETY: the buffer holds the 64 bytes alignment takes and the three planes after them.
     let plane = |offset: usize, bytes: usize| (bytes > 0).then(|| unsafe { NonNull::new_unchecked(start.add(aligned + offset).cast::<c_void>()) });
     picture.data = [plane(0, luma_bytes), plane(luma_bytes, chroma_bytes), plane(luma_bytes + chroma_bytes, chroma_bytes)];

@@ -123,15 +123,7 @@ const MAX_BYTES_ENV: &str = "MIXDOG_CODE_GRAPH_OUTPUT_MAX_BYTES";
 
 /// `positiveEnvInt`: `parseInt` of the variable when that is a positive number, else the default.
 pub(super) fn max_bytes() -> usize {
-    std::env::var(MAX_BYTES_ENV)
-        .ok()
-        .and_then(|raw| {
-            let raw = raw.trim_start();
-            let digits: String = raw.strip_prefix('+').unwrap_or(raw).chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<usize>().ok()
-        })
-        .filter(|bytes| *bytes > 0)
-        .unwrap_or(DEFAULT_MAX_BYTES)
+    std::env::var(MAX_BYTES_ENV).ok().and_then(|raw| super::util::positive_leading_int(&raw)).unwrap_or(DEFAULT_MAX_BYTES)
 }
 
 /// Keep whole lines and replace the omitted tail with a footer naming what to re-query.
@@ -165,14 +157,7 @@ fn cap_to(answer: String, cap: usize, args: &Args) -> String {
         return best;
     }
     let footer = page_footer(args, &[], &lines, cap).unwrap_or_else(|| footer(args, &[], cap));
-    let mut end = 0;
-    for (at, c) in footer.char_indices() {
-        if at + c.len_utf8() > cap {
-            break;
-        }
-        end = at + c.len_utf8();
-    }
-    footer[..end].to_owned()
+    footer[..footer.floor_char_boundary(cap)].to_owned()
 }
 
 fn caller_range(line: &str) -> Option<(&str, usize, usize, usize)> {

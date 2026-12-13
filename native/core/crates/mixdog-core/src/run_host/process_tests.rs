@@ -616,10 +616,10 @@ async fn a_file_another_process_changed_is_reloaded_on_the_next_read() {
 async fn the_hop_phrases_errors_with_present_error_text() {
     let w = world(&[], json!({}), Vec::new()).await;
     let bindings = HopBindings::new(&w.services);
-    let error = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
-    let want = mixdog_ai::service::error_text::present_error_text(&(&error).into(), &Default::default());
-    assert_eq!((bindings.errors)(&error), want);
-    assert!(!want.is_empty());
+    let mut error = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
+    assert_eq!((bindings.errors)(&error), "Provider is rate-limited.", "a message-less failure is phrased from its kind");
+    error.retry_after = Some(std::time::Duration::from_secs(30));
+    assert_eq!((bindings.errors)(&error), "Provider is rate-limited (retry in 30s).");
 }
 #[tokio::test]
 async fn the_hop_wires_a_route_as_the_turn_start_does() {

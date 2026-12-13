@@ -686,14 +686,15 @@ impl UserControlState {
             match backend.capture_in_space(capture, "", space, cancel).await {
                 Ok(parts) => {
                     let mut parts = parts.into_iter();
-                    match parts.next() {
-                        Some(ToolPart::Text(body)) => match serde_json::from_str::<Value>(&body) {
-                            Ok(Value::Object(observation)) => {
-                                images.extend(parts);
-                                observation
-                            }
-                            _ => failed_observation("the recapture reply was not readable"),
-                        },
+                    let body = match parts.next() {
+                        Some(ToolPart::Text(body)) => serde_json::from_str::<Value>(&body).ok(),
+                        _ => None,
+                    };
+                    match body {
+                        Some(Value::Object(observation)) => {
+                            images.extend(parts);
+                            observation
+                        }
                         _ => failed_observation("the recapture reply was not readable"),
                     }
                 }

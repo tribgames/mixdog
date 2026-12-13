@@ -63,7 +63,7 @@ impl Readout {
     }
 }
 
-/// What the last model call measured of the prompt (`sessionContextMeasurement`).
+/// What the last model call measured of the prompt.
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Measurement {
     /// No measurement yet, or one that no longer stands.
@@ -154,7 +154,7 @@ impl SessionStats {
         self.folded = true;
     }
 
-    /// The reading the context status's `measurement` states (`sessionContextMeasurement`: known, unavailable or pending), which is
+    /// The reading the context status's `measurement` states (known, unavailable or pending), which is
     /// the session's reading until it folds a model call of its own; after that the live reading stands. Returns whether the
     /// stats changed.
     pub(crate) fn restore_measurement(&mut self, measurement: &Value) -> bool {
@@ -177,7 +177,7 @@ impl SessionStats {
     }
 
     /// A compaction changed the context: the last request's reading no longer measures it, so the reading is pending until the
-    /// next call measures the compacted context (`sessionContextMeasurement`: a compaction after the reading). Returns whether the
+    /// next call measures the compacted context (a compaction after the reading). Returns whether the
     /// stats changed.
     pub(crate) fn compacted(&mut self) -> bool {
         let changed = self.measurement != Measurement::Pending;

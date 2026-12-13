@@ -14,6 +14,7 @@ pub use store::Scheduler;
 pub use store::TokioScheduler;
 
 use mixdog_agent::env::SummarySpend;
+use mixdog_ai::service::admin_route::truthy;
 use mixdog_core_api::domain::provider::Usage;
 use serde_json::Map;
 use serde_json::Value;
@@ -48,16 +49,6 @@ pub fn turn_effort<'a>(mut rows: impl DoubleEndedIterator<Item = &'a Map<String,
     let user = rows.rfind(|row| row.get("role").and_then(Value::as_str) == Some("user"))?;
     let effort = user.get("meta")?.get("effortConfiguration")?.get("effort")?;
     effort.as_str().map(str::to_owned)
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
 }
 
 /// `a || b || null`.

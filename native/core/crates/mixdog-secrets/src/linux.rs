@@ -501,8 +501,4 @@ impl SecretStore for SecretServiceStore {
     async fn delete(&self, account: &str) -> Result<(), SecretError> {
         bounded("clear", clear(account)).await
     }
-
-    async fn is_fallback(&self, _account: &str) -> Result<bool, SecretError> {
-        Ok(false)
-    }
 }

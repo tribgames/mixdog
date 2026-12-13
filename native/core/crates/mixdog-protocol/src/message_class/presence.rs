@@ -17,10 +17,6 @@ use super::user_text::tool_result_text;
 use crate::tool_visibility::is_hidden_tool_item;
 use crate::tool_visibility::is_task_wait;
 
-fn field<'a>(message: &'a Value, path: &str) -> Option<&'a Value> {
-    message.pointer(path)
-}
-
 /// `restoredContentText`.
 fn content_text(message: &Value) -> String {
     match message.get("content") {
@@ -86,29 +82,21 @@ fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
 
 /// The message's reply text row, its tool cards, or the failed ends and switches it records.
 fn assistant_shown(message: &Value, results: &HashMap<String, String>) -> bool {
-    let imported = str_of(message.get("meta").unwrap_or(&Value::Null), "source") == Some("import")
-        && message.get("content").is_some_and(Value::is_string)
-        && field(message, "/meta/importedToolRuns").is_some_and(Value::is_array);
-    // An imported message with well-formed runs shows its import row; with none it falls
-    // through to the plain rules (the run check is the client's, `ImportedToolRun`).
-    if imported && !js_trim(&content_text(message)).is_empty() {
-        return true;
-    }
     !js_trim(&content_text(message)).is_empty() || calls(message).iter().any(|call| call_shown(call, results))
 }
 
 /// The ends and switches `restoreTranscriptRange` adds for any role.
 fn events_shown(message: &Value) -> bool {
-    if let Some(Value::Array(previous)) = field(message, "/meta/transcript/previousCompletions")
+    if let Some(Value::Array(previous)) = message.pointer("/meta/transcript/previousCompletions")
         && previous.iter().any(|value| value.is_object() && completion(value).is_some())
     {
         return true;
     }
-    if field(message, "/meta/transcript/completion").filter(|c| c.is_object()).and_then(completion) == Some("failed") {
+    if message.pointer("/meta/transcript/completion").filter(|c| c.is_object()).and_then(completion) == Some("failed") {
         return true;
     }
     let list = |key: &str| -> Vec<&Value> {
-        match field(message, &format!("/meta/{key}")) {
+        match message.pointer(&format!("/meta/{key}")) {
             Some(Value::Array(list)) => list.iter().collect(),
             _ => Vec::new(),
         }
@@ -156,18 +144,9 @@ pub fn messages_shown(messages: &[Value], text: &mut UserText<'_>) -> Vec<bool> 
 mod tests {
     use serde_json::json;
 
-    use super::super::user_text::Blobs;
-    use super::super::user_text::ReadError;
+    use super::super::NoParts;
     use super::super::user_text::UserText;
     use super::messages_shown;
-
-    struct NoBlobs;
-
-    impl Blobs for NoBlobs {
-        fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, ReadError> {
-            Ok(None)
-        }
-    }
 
     fn assistant_call(id: &str, name: &str) -> serde_json::Value {
         json!({
@@ -183,7 +162,7 @@ mod tests {
 
     #[test]
     fn skill_call_hides_until_a_non_builtin_result_arrives() {
-        let mut text = UserText::new(&NoBlobs);
+        let mut text = UserText::new(&NoParts);
         // Pending or interrupted without a tool result: hidden.
         assert_eq!(messages_shown(&[assistant_call("s1", "Skill")], &mut text), vec![false]);
         // Built-in skill load: hidden.
@@ -198,7 +177,7 @@ mod tests {
 
     #[test]
     fn bridged_call_tool_skill_and_control_presence_uses_target_identity() {
-        let mut text = UserText::new(&NoBlobs);
+        let mut text = UserText::new(&NoParts);
         let bridged = |id: &str, target: &str, arguments: serde_json::Value| {
             json!({
                 "role": "assistant",

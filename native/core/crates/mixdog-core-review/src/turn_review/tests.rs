@@ -11,14 +11,8 @@ use mixdog_core_api::turn_review::ReviewRead;
 use mixdog_core_api::turn_review::TurnOpen;
 use mixdog_core_api::turn_review::TurnReviewApi;
 
-use super::call_diff::patch_header_path_for_resolved;
 use super::nodepath;
 use super::testing::review_at;
-
-#[test]
-fn header_paths_are_relative_to_the_base() {
-    assert_eq!(patch_header_path_for_resolved("/ws", "/ws/a/b.txt"), "a/b.txt");
-}
 
 // ── whole turns ─────────────────────────────────────────────────────────────
 

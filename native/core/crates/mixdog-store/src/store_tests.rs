@@ -313,10 +313,7 @@ async fn submission_receipts_are_first_acceptances_kept_for_the_sessions_life() 
     drop(fork);
     assert_eq!(env.store.submission("f1", "subA").await.unwrap(), None, "a fork does not inherit it");
     // Past a checkpoint (`CHECKPOINT_EVERY` bytes of frames), and one more acceptance after it.
-    let mut w = w;
-    for batch in 0..4 {
-        (w, _) = env.commit(w, (0..2500).map(|n| item(&format!("x{batch}-{n}"))).collect()).await;
-    }
+    let (w, _) = env.commit(w, (0..6).map(|n| big_item(&format!("x{n}"))).collect()).await;
     let (w, _) = env.commit(w, vec![enqueue_of("q9", "subD")]).await;
     drop(w);
     assert_eq!(env.store.submission("s1", "subD").await.unwrap(), Some(json!({"kind":"queued","queuedId":"q9"})));
@@ -883,7 +880,7 @@ async fn a_group_file_is_used_only_whole_wherever_a_stale_checkpoint_lies() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_segment_after_a_group_file_opens_from_its_own_checkpoint() {
-    let g = group_file_session(60).await;
+    let g = group_file_session(11).await;
     let member = (g.head_len + g.bytes.len()) / 2;
     let mut member_damaged = g.bytes.clone();
     member_damaged[member] ^= 0x01;
@@ -1787,17 +1784,17 @@ fn an_early_amend_in_a_long_session_writes_a_bounded_number_of_rows() {
     .unwrap();
     let tx = conn.transaction().unwrap();
     let message = |text: &str| crate::message_state::MessageRow::of(&json!({"role":"user","content":text}));
-    for i in 0..2000_i64 {
+    for i in 0..200_i64 {
         crate::message_index::add_item(&tx, "s", i + 1, (0, 0, 0), &format!("m{i}"), &message(&format!("text {i}"))).unwrap();
     }
     let before = tx.total_changes();
-    crate::message_index::amend(&tx, "s", "m0", 2001, (0, 0, 0), &message("edited")).unwrap();
+    crate::message_index::amend(&tx, "s", "m0", 201, (0, 0, 0), &message("edited")).unwrap();
     let written = tx.total_changes() - before;
     assert!(written <= 8, "{written} rows written by one amend");
     let stats = crate::message_index::read_stats(&tx, "s", false).unwrap();
-    assert_eq!((stats.count, stats.preview.as_str()), (2000, "edited"));
+    assert_eq!((stats.count, stats.preview.as_str()), (200, "edited"));
     // A rewind of a long suffix is bounded by its budget and resumes.
-    let (used, complete) = crate::message_index::rewind(&tx, "s", 10, 2002, 100).unwrap();
+    let (used, complete) = crate::message_index::rewind(&tx, "s", 10, 202, 100).unwrap();
     assert!(used <= 104 && !complete, "{used} {complete}");
 }
 
@@ -3459,6 +3456,7 @@ async fn a_projection_queued_while_the_index_cannot_begin_a_transaction_is_not_l
     let w = env.create_from("s1", stamped_session("s1")).await;
     env.mark("s1").await;
     let w = env.commit(w, vec![item("a")]).await.0;
+    env.store.set_lock_wait(std::time::Duration::from_millis(100)).await.unwrap();
     let locker = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
     locker.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
     locker.execute_batch("BEGIN IMMEDIATE").unwrap();

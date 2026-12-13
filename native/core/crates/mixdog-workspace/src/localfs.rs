@@ -165,11 +165,11 @@ struct InProcess;
 #[cfg(any(test, feature = "test-support"))]
 impl Searches for InProcess {
     fn walk(&self, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
-        Box::new(walk_stream(&request))
+        Box::new(walk_stream::<DirEntry>(&request))
     }
 
     fn walk_stamped(&self, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
-        Box::new(walk_stamped_stream(&request))
+        Box::new(walk_stream::<WalkEntry>(&request))
     }
 
     fn search(&self, request: SearchRequest, summary: bool) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
@@ -403,7 +403,7 @@ fn checked_name(target: &Path, version: StatVersion) -> bool {
 
 fn checked_handle(target: &Path, file: &File, expected: StatVersion) -> bool {
     // Only supported hosts can prove the location of the held handle.
-    crate::ident::handle_path(file).is_ok_and(|path| names_equal(path.as_os_str(), target.as_os_str()))
+    handle_path(file).is_ok_and(|path| names_equal(path.as_os_str(), target.as_os_str()))
         && handle_stat_with_version(file).is_ok_and(|(meta, seen)| regular_leaf(&meta) && seen == expected)
         && checked_name(target, expected)
 }
@@ -1545,7 +1545,7 @@ impl Control {
     /// Takes a place and `weight` bytes of the queue, waiting while it holds [`QUEUE`] items or the bytes would take it
     /// past [`QUEUE_BYTES`] (an item larger than that waits for an empty queue); `false` once the stream is stopped.
     fn reserve(&self, weight: usize) -> bool {
-        let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queued = locked(&self.queued);
         loop {
             if self.stopped() {
                 return false;
@@ -1565,7 +1565,7 @@ impl Control {
 
     /// The consumer took an item of `weight` bytes off the queue.
     fn taken(&self, weight: usize) {
-        let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queued = locked(&self.queued);
         // A stream that is one error ([`one_item`]) queued it without reserving it.
         queued.items = queued.items.saturating_sub(1);
         queued.bytes = queued.bytes.saturating_sub(weight);
@@ -6025,9 +6025,12 @@ fn open_read_nofollow_or_link(p: &Path, allow_symlink: bool) -> Result<(File, fs
     }
 }
 
-/// `request`'s walk: the walker runs on its own thread, at most [`QUEUE`] entries and [`QUEUE_BYTES`] ahead of the
-/// consumer (see [`Streamed`]).
-fn walk_stream(request: &WalkRequest) -> Streamed<DirEntry> {
+/// `request`'s walk, its entries as `T`: the walker runs on its own thread, at most [`QUEUE`] entries and [`QUEUE_BYTES`]
+/// ahead of the consumer (see [`Streamed`]).
+fn walk_stream<T: Weigh + Send + 'static>(request: &WalkRequest) -> Streamed<T>
+where
+    Walking: Produce<T>,
+{
     let root = request.root.as_path();
     let walking = match walking(request, Box::new(tree::RealDirs)) {
         Ok(walking) => Box::new(walking),
@@ -6038,20 +6041,6 @@ fn walk_stream(request: &WalkRequest) -> Streamed<DirEntry> {
     #[cfg(not(feature = "replay-controls"))]
     let full = false;
     // A find's inventory is Node's fuzzy request, a glob's (and a walk Node makes itself) a file inventory.
-    let search = if request.server == Some(SearchClass::Fuzzy) { "fuzzy" } else { "file inventory" };
-    streamed(&PRODUCERS, walking, Deadline::default(), Origin::new(request.server, root, search), full)
-}
-
-fn walk_stamped_stream(request: &WalkRequest) -> Streamed<WalkEntry> {
-    let root = request.root.as_path();
-    let walking = match walking(request, Box::new(tree::RealDirs)) {
-        Ok(walking) => Box::new(walking),
-        Err(error) => return failed(error),
-    };
-    #[cfg(feature = "replay-controls")]
-    let full = request.server.is_some() && deadline_script::queue_full(root);
-    #[cfg(not(feature = "replay-controls"))]
-    let full = false;
     let search = if request.server == Some(SearchClass::Fuzzy) { "fuzzy" } else { "file inventory" };
     streamed(&PRODUCERS, walking, Deadline::default(), Origin::new(request.server, root, search), full)
 }
@@ -6081,9 +6070,9 @@ impl Room {
 pub fn served_walk(request: &WalkRequest) -> Served<DirEntry> {
     Served(walk_stream(request))
 }
-/// `request`'s stamped walk ([`walk_stamped_stream`]), served.
+/// `request`'s stamped walk ([`walk_stream`]), served.
 pub fn served_walk_stamped(request: &WalkRequest) -> Served<WalkEntry> {
-    Served(walk_stamped_stream(request))
+    Served(walk_stream(request))
 }
 /// `request`'s text search ([`search_stream`]), served.
 pub fn served_search(request: &SearchRequest, summary: bool) -> Served<SearchMatch> {
@@ -6931,8 +6920,9 @@ struct Walking {
     root: PathBuf,
     include_dirs: bool,
 }
-impl Produce<WalkEntry> for Walking {
-    fn run(self: Box<Self>, out: Out<WalkEntry>, hold: Hold) {
+impl Walking {
+    /// Sends each entry below the root as `item` makes it, and each walk error in its place.
+    fn walk<T: Weigh>(self: Box<Self>, out: Out<T>, hold: Hold, item: fn(AbsPath, EntryKind, Option<std::time::SystemTime>) -> T) {
         let out = &out;
         let refused = |refusal: Option<FsErrorKind>| {
             if let Some(refusal) = refusal {
@@ -6952,15 +6942,15 @@ impl Produce<WalkEntry> for Walking {
             if out.ctl.stopped() {
                 return;
             }
-            let Some(item) = walk.next() else { return };
-            let sent = match item {
+            let Some(next) = walk.next() else { return };
+            let sent = match next {
                 Ok(entry) if entry.depth == 0 => true,
                 Ok(entry) => {
                     if entry.kind == EntryKind::Dir && !self.include_dirs {
                         continue;
                     }
                     let Some(path) = AbsPath::new(entry.path) else { continue };
-                    out.send(Ok(WalkEntry { path, kind: entry.kind, modified: entry.modified }))
+                    out.send(Ok(item(path, entry.kind, entry.modified)))
                 }
                 Err(error) => match halt_of(&error) {
                     Some(Halt::Refused(refusal)) => return refused(Some(refusal.clone())),
@@ -6974,47 +6964,14 @@ impl Produce<WalkEntry> for Walking {
         }
     }
 }
+impl Produce<WalkEntry> for Walking {
+    fn run(self: Box<Self>, out: Out<WalkEntry>, hold: Hold) {
+        self.walk(out, hold, |path, kind, modified| WalkEntry { path, kind, modified });
+    }
+}
 impl Produce<DirEntry> for Walking {
     fn run(self: Box<Self>, out: Out<DirEntry>, hold: Hold) {
-        let out = &out;
-        let refused = |refusal: Option<FsErrorKind>| {
-            if let Some(refusal) = refusal {
-                out.send(Err(FsError::new(refusal, None)));
-            }
-        };
-        let started = {
-            let mut volumes = locked(&self.volumes);
-            volumes.bind(&hold);
-            volumes.start()
-        };
-        if let Err(refusal) = started {
-            return refused(refusal);
-        }
-        let mut walk = self.walk;
-        loop {
-            if out.ctl.stopped() {
-                return;
-            }
-            let Some(item) = walk.next() else { return };
-            let sent = match item {
-                Ok(entry) if entry.depth == 0 => true,
-                Ok(entry) => {
-                    if entry.kind == EntryKind::Dir && !self.include_dirs {
-                        continue;
-                    }
-                    let Some(path) = AbsPath::new(entry.path) else { continue };
-                    out.send(Ok(DirEntry { path, kind: entry.kind }))
-                }
-                Err(error) => match halt_of(&error) {
-                    Some(Halt::Refused(refusal)) => return refused(Some(refusal.clone())),
-                    Some(_) => return,
-                    None => out.send(Err(io_error(&error, &self.root))),
-                },
-            };
-            if !sent {
-                return;
-            }
-        }
+        self.walk(out, hold, |path, kind, _| DirEntry { path, kind });
     }
 }
 /// Why a searched file's read stopped short.

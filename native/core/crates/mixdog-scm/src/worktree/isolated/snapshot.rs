@@ -166,12 +166,7 @@ impl IsolatedWorkers {
                 }
                 std::fs::create_dir_all(&parent).map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", parent.display())))?;
                 let _ = std::fs::write(parent.join(".repo-common-dir"), common_marker.as_bytes());
-                std::fs::create_dir_all(build.join("cargo-target"))
-                    .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", build.display())))?;
-                std::fs::create_dir_all(build.join("go-cache"))
-                    .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", build.display())))?;
-                std::fs::create_dir_all(build.join("pip-cache"))
-                    .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", build.display())))?;
+                super::store::create_build_dirs(&build)?;
                 Ok(())
             })
             .await?;
@@ -585,29 +580,7 @@ impl IsolatedWorkers {
             let (program, args) = spawn_form(&cmd.file, &cmd.args);
             CommandSpec::Argv { program, args }
         };
-        // Pin package-manager caches to `build_dir`: on Windows with an isolated profile
-        // `SHGetFolderPathW` fails and platformdirs falls back to `./pip/Cache` inside the copy.
-        let mut set: Vec<(String, String)> = vec![
-            ("CARGO_TARGET_DIR".into(), path_text(&build_dir.join("cargo-target"))),
-            ("MIXDOG_ISOLATION_BUILD_DIR".into(), path_text(build_dir)),
-            ("GOCACHE".into(), path_text(&build_dir.join("go-cache"))),
-            ("PIP_CACHE_DIR".into(), path_text(&build_dir.join("pip-cache"))),
-            ("UV_CACHE_DIR".into(), path_text(&build_dir.join("uv-cache"))),
-            ("POETRY_CACHE_DIR".into(), path_text(&build_dir.join("poetry-cache"))),
-            ("PIPENV_CACHE_DIR".into(), path_text(&build_dir.join("pipenv-cache"))),
-            ("npm_config_cache".into(), path_text(&build_dir.join("npm-cache"))),
-        ];
-        let mut remove = child_env_removed();
-        if let Some(overrides) = &cmd.env {
-            for (name, value) in overrides {
-                set.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-                remove.retain(|k| !k.eq_ignore_ascii_case(name));
-                match value {
-                    Some(v) => set.push((name.clone(), v.clone())),
-                    None => remove.push(name.clone()),
-                }
-            }
-        }
+        let (set, remove) = setup_env(build_dir, cmd.env.as_deref());
         let handle = ProcessHandle(format!("iso-setup-{}-{}", std::process::id(), SETUP_HANDLE_SEQ.fetch_add(1, Ordering::Relaxed)));
         let request = SpawnRequest {
             handle: handle.clone(),
@@ -782,53 +755,12 @@ impl IsolatedWorkers {
         // Read repo markers only to discover common_dirs for git worktree prune / ref cleanup;
         // never delete unrecorded checkout directories that could hold work.
         let checkouts_base = self.store.checkouts_base_dir();
-        let marker_repos: Vec<PathBuf> = run_lane(self.store.lane(), cancel, move || {
-            let mut markers = Vec::new();
-            let repo_dirs = match std::fs::read_dir(&checkouts_base) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(markers),
-                Err(e) => return Err(IsolationError::new(IsolationReason::Internal, e.to_string())),
-            };
-            for repo_entry in repo_dirs.flatten() {
-                let repo_dir = repo_entry.path();
-                if !repo_dir.is_dir() {
-                    continue;
-                }
-                if let Ok(text) = std::fs::read_to_string(repo_dir.join(".repo-common-dir")) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        markers.push(PathBuf::from(trimmed));
-                    }
-                }
-            }
-            Ok(markers)
-        })
-        .await?;
-        for common in marker_repos {
-            discovered_common_dirs.insert(common);
-        }
+        discovered_common_dirs.extend(run_lane(self.store.lane(), cancel, move || repo_markers(&checkouts_base)).await?);
 
         // Sweep orphan build directories (only build artifacts, never source copies).
         let builds_base = self.store.builds_base_dir();
         let keep_builds = surviving_worker_ids;
-        let builds_removed: usize = run_lane(self.store.lane(), cancel, move || {
-            let mut count = 0usize;
-            let entries = match std::fs::read_dir(&builds_base) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(count),
-                Err(e) => return Err(IsolationError::new(IsolationReason::Internal, e.to_string())),
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !keep_builds.contains(&name) {
-                    let _ = std::fs::remove_dir_all(&path);
-                    count += 1;
-                }
-            }
-            Ok(count)
-        })
-        .await?;
+        let builds_removed = run_lane(self.store.lane(), cancel, move || remove_orphan_builds(&builds_base, &keep_builds)).await?;
         cleaned += builds_removed;
 
         // Prune already-missing git worktree admin entries and delete unreferenced base refs.
@@ -1077,6 +1009,70 @@ fn parse_diff_tree_summary_z(raw: &[u8]) -> Result<DiffSummary, IsolationError> 
         exec_mode_changes: exec_changes.into_iter().collect(),
         submodule_changes: submodule_changes.into_iter().collect(),
     })
+}
+
+/// The common dirs the `.repo-common-dir` markers under `checkouts_base` name.
+fn repo_markers(checkouts_base: &Path) -> Result<Vec<PathBuf>, IsolationError> {
+    let mut markers = Vec::new();
+    let repo_dirs = match std::fs::read_dir(checkouts_base) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(markers),
+        Err(e) => return Err(IsolationError::new(IsolationReason::Internal, e.to_string())),
+    };
+    for repo_entry in repo_dirs.flatten() {
+        let repo_dir = repo_entry.path();
+        if !repo_dir.is_dir() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(repo_dir.join(".repo-common-dir")) else { continue };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            markers.push(PathBuf::from(trimmed));
+        }
+    }
+    Ok(markers)
+}
+
+/// Removes every build directory under `builds_base` no worker in `keep` owns; returns how many.
+fn remove_orphan_builds(builds_base: &Path, keep: &HashSet<String>) -> Result<usize, IsolationError> {
+    let entries = match std::fs::read_dir(builds_base) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(IsolationError::new(IsolationReason::Internal, e.to_string())),
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        if !keep.contains(&*entry.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// The environment of a dependency setup: package-manager caches pinned to `build_dir` (on Windows with an isolated
+/// profile `SHGetFolderPathW` fails and platformdirs falls back to `./pip/Cache` inside the copy), then `overrides`.
+fn setup_env(build_dir: &Path, overrides: Option<&[(String, Option<String>)]>) -> (Vec<(String, String)>, Vec<String>) {
+    let mut set: Vec<(String, String)> = vec![
+        ("CARGO_TARGET_DIR".into(), path_text(&build_dir.join("cargo-target"))),
+        ("MIXDOG_ISOLATION_BUILD_DIR".into(), path_text(build_dir)),
+        ("GOCACHE".into(), path_text(&build_dir.join("go-cache"))),
+        ("PIP_CACHE_DIR".into(), path_text(&build_dir.join("pip-cache"))),
+        ("UV_CACHE_DIR".into(), path_text(&build_dir.join("uv-cache"))),
+        ("POETRY_CACHE_DIR".into(), path_text(&build_dir.join("poetry-cache"))),
+        ("PIPENV_CACHE_DIR".into(), path_text(&build_dir.join("pipenv-cache"))),
+        ("npm_config_cache".into(), path_text(&build_dir.join("npm-cache"))),
+    ];
+    let mut remove = child_env_removed();
+    for (name, value) in overrides.into_iter().flatten() {
+        set.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        remove.retain(|k| !k.eq_ignore_ascii_case(name));
+        match value {
+            Some(v) => set.push((name.clone(), v.clone())),
+            None => remove.push(name.clone()),
+        }
+    }
+    (set, remove)
 }
 
 fn worktree_root_from_admin_dir(admin_dir: &Path) -> Option<PathBuf> {

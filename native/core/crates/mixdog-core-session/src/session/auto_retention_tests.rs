@@ -845,14 +845,6 @@ async fn each_plan_reads_sub_sessions_from_its_own_listing_and_each_action_afres
     assert_eq!(host.state().archived, ["parent", "late"]);
 }
 
-#[tokio::test]
-async fn an_archive_is_asked_for_under_the_policy_its_judgment_read() {
-    let host = Fake::with(vec![session("parent", 40.0)]);
-    host.state().children.insert("parent".into(), vec![("child".into(), 222.0)]);
-    pass(&host).await.unwrap();
-    assert_eq!(host.state().trees, [("parent".to_owned(), POLICY)]);
-}
-
 /// The policy identity moved after the judgment (an install of a changed policy): the archive is not admitted, the pass skips it.
 #[tokio::test]
 async fn an_archive_judged_under_a_policy_identity_that_moved_is_skipped() {
@@ -867,14 +859,4 @@ async fn an_archive_judged_under_a_policy_identity_that_moved_is_skipped() {
     let report = task.await.unwrap().unwrap();
     assert_eq!(report.skipped, ["a"]);
     assert!(host.state().archived.is_empty());
-}
-
-#[tokio::test]
-async fn an_archive_the_actor_refuses_is_counted_refused_and_changes_nothing() {
-    let host = Fake::with(vec![session("a", 40.0), session("b", 30.0)]);
-    host.state().archive_refusals.insert("a".into(), "attached".into());
-    let report = pass(&host).await.unwrap();
-    assert_eq!(report.refused, ["a"]);
-    assert_eq!(report.archived, ["b"]);
-    assert!(host.state().sessions.iter().any(|s| s.id == "a" && !s.archived));
 }

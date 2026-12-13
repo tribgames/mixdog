@@ -16,7 +16,6 @@ use mixdog_agent::agent_tool::host::Registry;
 use mixdog_agent::agent_tool::host::Sessions;
 use mixdog_agent::agent_tool::idle_release::IdleRelease;
 use mixdog_agent::agent_tool::scope::Scope;
-use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::orch::agent::ClosedView;
 use mixdog_tools::orch::agent::HideFailed;
@@ -194,11 +193,7 @@ impl AgentSessions {
     /// idle agent row has a deadline a period after its row's time, checked again whenever the worker rows may have
     /// changed; at its deadline the agent is parked, one agent at a time. Node arms a timer per row; this waits for the
     /// earliest deadline on the registry's clock. Ends once the sessions are gone.
-    pub fn keep_idle_release(sessions: std::sync::Weak<Self>, board: JobBoard) -> impl std::future::Future<Output = ()> + Send + 'static {
-        Self::idle_release(sessions, board)
-    }
-
-    async fn idle_release(sessions: std::sync::Weak<Self>, board: JobBoard) {
+    pub async fn keep_idle_release(sessions: std::sync::Weak<Self>, board: JobBoard) {
         // A deadline past the longest wait looks at the rows again.
         const LONGEST_WAIT_MS: f64 = 3_600_000.0;
         let Some(first) = sessions.upgrade() else { return };
@@ -279,18 +274,7 @@ impl AgentSessions {
         });
         let Some(queued) = queued else { return false };
         // Before the abort: an aborted turn that settled first would start the next queued entry.
-        for queued_id in queued {
-            let op = format!("agent-cancel:{queued_id}:drop");
-            let request = mixdog_core_api::CoreRequest {
-                method: mixdog_core_api::ids::Method("thread/queue/delete"),
-                params: serde_json::json!({ "threadId": thread, "opId": op, "queuedId": queued_id, "restore": false }),
-                op: Some(mixdog_core_api::ids::OpId::from(op)),
-                ctx: mixdog_core_api::call::CallContext::internal("agent-cancel"),
-            };
-            if let Err(error) = handle.request(request).await {
-                tracing::warn!(thread = %thread, "a queued entry was not dropped at a job's cancel: {error:?}");
-            }
-        }
+        crate::session::close::drop_queued(&handle, thread, queued, "agent-cancel", "a job's cancel").await;
         handle.cell.abort(turn, &mixdog_agent::cancel::Abort::close_session(thread.as_str(), reason)).is_ok()
     }
 }

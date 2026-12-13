@@ -1,9 +1,8 @@
 //! Settings → Git: the CLI probes, guided install through the platform's package manager, the
 //! signed-in account, logout, and the project star.
 
-use std::time::Duration;
-
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use serde_json::json;
@@ -55,6 +54,13 @@ pub(crate) async fn auth_status(
 fn first_version(output: &str, prefix: &str) -> String {
     output.lines().find_map(|line| line.trim().strip_prefix(prefix)).and_then(|rest| rest.split_whitespace().next()).unwrap_or("").to_owned()
 }
+
+/// A failed `gh` run as the desktop words it: its trimmed stderr, else its trimmed stdout, else `fallback`.
+fn gh_failure(output: &crate::gh::client::GhOutput, fallback: &str) -> ScmFailure {
+    let detail = if output.stderr.trim().is_empty() { output.stdout.trim() } else { output.stderr.trim() };
+    ScmFailure::Command { domain: crate::error::GITHUB_DOMAIN, text: if detail.is_empty() { fallback.into() } else { detail.to_owned() } }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,12 +358,7 @@ impl Scm {
             other => other?,
         };
         if !output.success() {
-            let detail = if output.stderr.trim().is_empty() { &output.stdout } else { &output.stderr };
-            let detail = detail.trim();
-            return Err(ScmFailure::Command {
-                domain: crate::error::GITHUB_DOMAIN,
-                text: if detail.is_empty() { "gh could not read the signed-in user.".into() } else { detail.to_owned() },
-            });
+            return Err(gh_failure(&output, "gh could not read the signed-in user."));
         }
         let data: Value = serde_json::from_str(&output.stdout)
             .map_err(|_| ScmFailure::Command { domain: crate::error::GITHUB_DOMAIN, text: "gh returned an unreadable user payload.".into() })?;
@@ -393,11 +394,7 @@ impl Scm {
             result = self.github.output(&home, cancel, &with_user).await?;
         }
         if !result.success() {
-            let detail = if result.stderr.trim().is_empty() { result.stdout.trim() } else { result.stderr.trim() };
-            return Err(ScmFailure::Command {
-                domain: crate::error::GITHUB_DOMAIN,
-                text: if detail.is_empty() { "gh could not sign out.".into() } else { detail.to_owned() },
-            });
+            return Err(gh_failure(&result, "gh could not sign out."));
         }
         self.gh_status(cancel, true).await
     }

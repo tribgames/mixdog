@@ -222,23 +222,15 @@ where
     F: FnOnce(&InLane<L>) -> R + Send + 'static,
     R: Send + 'static,
 {
-    Box::new(move |answer: Answer| match answer {
-        Answer::Run => {
-            let proof = InLane::<L>::new();
-            let _ = tx.send(Ok(job(&proof)));
-        }
-        Answer::ShutDown => {
-            let _ = tx.send(Err(JobDropped::ShutDown));
-        }
-        Answer::Wedged => {
-            let _ = tx.send(Err(JobDropped::Wedged));
-        }
-        Answer::Cancelled => {
-            let _ = tx.send(Err(JobDropped::Cancelled));
-        }
-        Answer::NotStarted => {
-            let _ = tx.send(Err(JobDropped::NotStarted));
-        }
+    Box::new(move |answer: Answer| {
+        let outcome = match answer {
+            Answer::Run => Ok(job(&InLane::<L>::new())),
+            Answer::ShutDown => Err(JobDropped::ShutDown),
+            Answer::Wedged => Err(JobDropped::Wedged),
+            Answer::Cancelled => Err(JobDropped::Cancelled),
+            Answer::NotStarted => Err(JobDropped::NotStarted),
+        };
+        let _ = tx.send(outcome);
     })
 }
 
@@ -259,8 +251,8 @@ pub trait ThreadToken: sealed::Sealed + Copy + Send + Sync + 'static {
     }
 }
 
-macro_rules! lane_token {
-    ($(#[$doc:meta])* $name:ident => $kind:ident) => {
+macro_rules! token {
+    ($(#[$doc:meta])* $name:ident: $token:ident => $kind_type:ident::$kind:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug)]
         pub struct $name {
@@ -275,81 +267,59 @@ macro_rules! lane_token {
 
         impl sealed::Sealed for $name {}
 
-        impl LaneToken for $name {
-            const KIND: LaneKind = LaneKind::$kind;
+        impl $token for $name {
+            const KIND: $kind_type = $kind_type::$kind;
         }
     };
 }
 
-macro_rules! thread_token {
-    ($(#[$doc:meta])* $name:ident => $kind:ident) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, Debug)]
-        pub struct $name {
-            _private: (),
-        }
-
-        impl $name {
-            pub(crate) const fn mint() -> Self {
-                Self { _private: () }
-            }
-        }
-
-        impl sealed::Sealed for $name {}
-
-        impl ThreadToken for $name {
-            const KIND: ThreadKind = ThreadKind::$kind;
-        }
-    };
-}
-
-lane_token!(
+token!(
     /// cpu-interactive: bounded encodes and decodes on interactive paths.
-    CpuInteractive => CpuInteractive
+    CpuInteractive: LaneToken => LaneKind::CpuInteractive
 );
-lane_token!(
+token!(
     /// cpu-bulk: history-sized or unbounded CPU work.
-    CpuBulk => CpuBulk
+    CpuBulk: LaneToken => LaneKind::CpuBulk
 );
-lane_token!(
+token!(
     /// io-interactive: byte-bounded read jobs only (RL §7.2).
-    InteractiveIo => InteractiveIo
+    InteractiveIo: LaneToken => LaneKind::InteractiveIo
 );
-lane_token!(
+token!(
     /// io-durability: writes and fsync; held by `DurabilityTask` and the settings writer.
-    DurabilityIo => DurabilityIo
+    DurabilityIo: LaneToken => LaneKind::DurabilityIo
 );
-lane_token!(
+token!(
     /// io-maintenance: scans, inspection, backups, GC.
-    MaintenanceIo => MaintenanceIo
+    MaintenanceIo: LaneToken => LaneKind::MaintenanceIo
 );
-lane_token!(
+token!(
     /// io-spawn: process creation.
-    SpawnIo => SpawnIo
+    SpawnIo: LaneToken => LaneKind::SpawnIo
 );
-lane_token!(
+token!(
     /// io-pty: PTY I/O.
-    PtyIo => PtyIo
+    PtyIo: LaneToken => LaneKind::PtyIo
 );
-thread_token!(
+token!(
     /// The management listener thread.
-    ControlThread => Control
+    ControlThread: ThreadToken => ThreadKind::Control
 );
-thread_token!(
+token!(
     /// Computer-use session threads.
-    ComputerThread => Computer
+    ComputerThread: ThreadToken => ThreadKind::Computer
 );
-thread_token!(
+token!(
     /// WebRTC video encoder threads.
-    MediaThread => WebrtcMedia
+    MediaThread: ThreadToken => ThreadKind::WebrtcMedia
 );
-thread_token!(
+token!(
     /// SQLite writer threads (one per database).
-    SqliteWriterThread => SqliteWriter
+    SqliteWriterThread: ThreadToken => ThreadKind::SqliteWriter
 );
-thread_token!(
+token!(
     /// The effort judge's thread and the ONNX Runtime threads of its session.
-    JudgeThread => EffortJudge
+    JudgeThread: ThreadToken => ThreadKind::EffortJudge
 );
 
 /// Every token of the process, minted once by [`crate::install`].

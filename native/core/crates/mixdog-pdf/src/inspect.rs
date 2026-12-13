@@ -153,6 +153,8 @@ impl std::fmt::Display for InspectError {
     }
 }
 
+impl std::error::Error for InspectError {}
+
 /// A text cut to a byte budget (`boundedUtf8`'s answer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bounded {
@@ -410,16 +412,10 @@ fn char_boundary_from(text: &str, mut end: usize) -> usize {
 
 /// `value` cut to at most `max_chars` Unicode scalar values.
 fn bounded_chars(value: &str, max_chars: usize) -> (String, usize, bool) {
-    if max_chars == 0 {
-        return (String::new(), 0, !value.is_empty());
+    match value.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => (value[..byte_idx].to_owned(), max_chars, true),
+        None => (value.to_owned(), value.chars().count(), false),
     }
-    for (count, (byte_idx, _)) in value.char_indices().enumerate() {
-        if count == max_chars {
-            return (value[..byte_idx].to_owned(), max_chars, true);
-        }
-    }
-    let count = value.chars().count();
-    (value.to_owned(), count, false)
 }
 
 /// The page heading and the page's text cut to `remaining` characters of the output budget.
@@ -749,5 +745,3 @@ mod tests {
         }
     }
 }
-
-impl std::error::Error for InspectError {}

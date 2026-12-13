@@ -1,5 +1,4 @@
-//! The Rust transcript window against what the Node one does (tests/goldens/window.json, recorded by
-//! tests/recorders/record-window.mjs): `transcriptRenderWindow` over generated row tables, `resolveAnchorScrollOffset`,
+//! The Rust transcript window: `transcriptRenderWindow` over generated row tables, `resolveAnchorScrollOffset`,
 //! `transcriptSwapReturnsToTail` and the selection helpers; and the behaviours of `use-transcript-window.test.mjs` that do not
 //! need Ink (the shared selection geometry, the streaming high-water rows, the expanded aggregate rows, following the tail and
 //! holding the reading anchor while rows grow), over heights that come from the widgets.

@@ -65,9 +65,10 @@ pub fn fix_candidates(check: &RunnerResult) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct SuiteOptions {
     pub files: Vec<String>,
-    pub cwd: std::path::PathBuf,
+    pub cwd: PathBuf,
     /// `check` or `fix`; a fix without `apply` is a dry run (check only).
     pub mode: String,
     pub apply: bool,
@@ -117,8 +118,8 @@ fn request(engine: &Resolved, files: Vec<String>, o: &SuiteOptions) -> RunReques
     req
 }
 
-/// What the per-engine wrapper reports for a runner that threw (`run-engines.mjs:134-142`): the engine's id and
-/// source (not its version), nothing checked, and the error's message.
+/// What a runner that threw reports: the engine's id and source (not its version), nothing
+/// checked, and the error's message.
 fn thrown(engine: &Resolved, error: &str) -> Value {
     json!({"id": engine.id, "source": engine.source, "filesChecked": 0, "filesChanged": [], "diagnostics": [], "error": error})
 }

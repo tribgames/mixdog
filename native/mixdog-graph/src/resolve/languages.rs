@@ -124,10 +124,6 @@ fn resolve_relative_to_importer(rel: &str, spec: &str, file_set: &HashSet<String
     file_set.contains(&candidate).then_some(candidate)
 }
 
-fn resolve_bash_source(rel: &str, spec: &str, file_set: &HashSet<String>) -> Option<String> {
-    resolve_relative_to_importer(rel, spec, file_set)
-}
-
 // Lua `require "a.b"`: dots map to path separators, resolved against the
 // repo root as `a/b.lua` then `a/b/init.lua`.
 fn resolve_lua_require(spec: &str, file_set: &HashSet<String>) -> Option<String> {
@@ -172,10 +168,6 @@ fn resolve_dart_import(rel: &str, spec: &str, file_set: &HashSet<String>) -> Opt
         return None;
     }
     resolve_relative_to_importer(rel, &norm, file_set)
-}
-
-fn resolve_r_source(rel: &str, spec: &str, file_set: &HashSet<String>) -> Option<String> {
-    resolve_relative_to_importer(rel, spec, file_set)
 }
 
 // Solidity `import "…"` / `import {A} from "…"`. Three legs, in the order
@@ -316,15 +308,7 @@ pub(crate) fn resolve_rust_mod(rel: &str, spec: &str, file_set: &HashSet<String>
     if name.is_empty() {
         return None;
     }
-    let dir = rel_dir(rel);
-    let stem = file_stem_rel(rel).unwrap_or("");
-    let parent = if stem == "mod" || stem == "lib" || stem == "main" {
-        dir.to_string()
-    } else if dir.is_empty() {
-        stem.to_string()
-    } else {
-        format!("{dir}/{stem}")
-    };
+    let parent = rust_self_mod_dir(rel);
     [path_join_norm(&parent, &format!("{name}.rs")), path_join_norm(&parent, &format!("{name}/mod.rs"))].into_iter().find(|path| file_set.contains(path))
 }
 
@@ -480,10 +464,9 @@ pub(crate) fn resolve_graph_import(rel: &str, spec: &str, lang: &str, file_set: 
         "python" => resolve_py(rel, spec, file_set),
         "c" | "cpp" => resolve_include(rel, spec, file_set),
         "ruby" => resolve_ruby(rel, spec, file_set),
-        "bash" => resolve_bash_source(rel, spec, file_set),
+        "bash" | "r" => resolve_relative_to_importer(rel, spec, file_set),
         "lua" => resolve_lua_require(spec, file_set),
         "dart" => resolve_dart_import(rel, spec, file_set),
-        "r" => resolve_r_source(rel, spec, file_set),
         "php" => resolve_php_require(rel, spec, file_set),
         "zig" => resolve_zig(rel, spec, file_set),
         "rust" => resolve_rust_mod(rel, spec, file_set),

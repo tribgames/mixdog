@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
-use mixdog_store::schema::bounded::Digest;
 use mixdog_store::schema::migration::Contract;
 use mixdog_store::schema::migration::ItemKind;
 use mixdog_store::schema::migration::ItemState;
@@ -394,15 +393,8 @@ fn validate_store_bytes(kind: ItemKind, path: &Path, rel: &str, bytes: &[u8]) ->
         K::Goals => validate_goal(&value),
         K::Plugins => value.get("plugins").is_some_and(Value::is_array).then_some(()).ok_or_else(|| "plugin registry has no plugin list".to_owned()),
         K::ProjectConnectors => validate_project_connectors(&value),
-        K::Agents => {
-            if !value.is_object() {
-                Err("not a JSON object".to_owned())
-            } else {
-                mixdog_mcp::permissions::parse_connector_policy(value.get("connectors")).map(drop)
-            }
-        }
         K::Bots if rel == "bots/migration.json" => value.is_object().then_some(()).ok_or_else(|| "not a JSON object".to_owned()),
-        K::Bots => {
+        K::Agents | K::Bots => {
             if !value.is_object() {
                 Err("not a JSON object".to_owned())
             } else {
@@ -485,10 +477,6 @@ fn write_resumed_set_aside(cx: &ItemContext<'_>, primary: &SourceFile, bak: &Sou
 
 #[derive(Default)]
 pub struct StoresDriver;
-
-fn digest(hex: &str) -> Result<Digest> {
-    Ok(json::hex_digest(hex))
-}
 
 fn handles(kind: ItemKind) -> bool {
     matches!(kind, K::AttachmentBlobs | K::Skills | K::LedgerBackups | K::Retired | K::LedgerLegacyInputs) || STORES.iter().any(|s| s.kind == kind)
@@ -896,7 +884,7 @@ impl StoresDriver {
         if folded_config(&doc).is_some() {
             return Ok(Verdict::Quarantine { code: QuarantineCode::DigestMismatch, detail: "agent.compaction still holds legacy keys".into() });
         }
-        Ok(Verdict::Verified { digest: Some(digest(&durable::sha256_hex(&bytes))?) })
+        Ok(Verdict::Verified { digest: Some(json::hex_digest(&durable::sha256_hex(&bytes))) })
     }
 
     fn restore_pair(item: &ManifestItem) -> Result<(&SourceFile, &SourceFile)> {
@@ -980,7 +968,7 @@ impl StoresDriver {
         if !durable::exists(&aside_file)? || durable::hash_file(&aside_file)? != (primary.size, primary.sha256.clone()) {
             return Ok(Verdict::Quarantine { code: QuarantineCode::DigestMismatch, detail: format!("damaged {} was not set aside", primary.path) });
         }
-        Ok(Verdict::Verified { digest: Some(digest(&bak.sha256)?) })
+        Ok(Verdict::Verified { digest: Some(json::hex_digest(&bak.sha256)) })
     }
 
     fn verify_store(&self, cx: &ItemContext<'_>, item: &ManifestItem) -> Result<Verdict> {
@@ -1047,7 +1035,7 @@ impl StoresDriver {
         if let Some((code, detail)) = first_failure {
             return Ok(Verdict::Quarantine { code, detail });
         }
-        Ok(Verdict::Verified { digest: Some(digest(&sources_sha256(&item.sources))?) })
+        Ok(Verdict::Verified { digest: Some(json::hex_digest(&sources_sha256(&item.sources))) })
     }
 }
 impl ItemDriver for StoresDriver {
@@ -1157,7 +1145,7 @@ impl ItemDriver for StoresDriver {
         // Unread: a set-aside item reaches verification only staged unread through a link; one of its own is quarantined
         // as it is staged.
         if in_legacy_attachments(item) || in_legacy_skills(item) || is_set_aside_item(item) || (is_restore_item(item) && through_link(item, cx.roots)) {
-            let digest = (item.contract != Contract::Retire).then(|| digest(&sources_sha256(&item.sources))).transpose()?;
+            let digest = (item.contract != Contract::Retire).then(|| json::hex_digest(&sources_sha256(&item.sources)));
             return Ok(Verdict::Verified { digest });
         }
         if is_restore_item(item) {

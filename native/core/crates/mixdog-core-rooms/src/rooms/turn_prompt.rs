@@ -53,15 +53,7 @@ pub(crate) fn str_of<'a>(row: &'a Value, field: &str) -> &'a str {
     row.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
-/// JS truthiness of an optional value.
-pub(crate) fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as js_truthy;
 
 /// A JS truthy string field.
 fn text_field<'a>(row: &'a Value, field: &str) -> Option<&'a str> {

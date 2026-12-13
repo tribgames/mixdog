@@ -5,6 +5,8 @@ use std::error::Error;
 use std::io;
 
 use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::H2EndDetail;
+use mixdog_core_api::domain::provider::H2FrameSender;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use tokio_tungstenite::tungstenite;
@@ -70,7 +72,7 @@ pub fn describe_h2_end(err: &h2::Error) -> String {
     // to itself; a stream that fails with the peer's GOAWAY is one above it.
     let by = if err.is_remote() {
         " by=peer"
-    } else if err.is_library() {
+    } else if err.is_go_away() || err.is_reset() {
         " by=local"
     } else {
         ""
@@ -88,6 +90,62 @@ pub fn describe_h2_end(err: &h2::Error) -> String {
     };
     // Never the error's own text: it carries the peer's GOAWAY debug bytes, which are whatever the peer chose to send.
     cause
+}
+
+fn sanitize_local_reason(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).then(|| trimmed.to_owned())
+}
+
+/// Extracts `h2`'s own static ASCII debug reason from a locally-detected library GOAWAY error.
+/// Never reads peer-supplied debug bytes (`is_remote()` is excluded).
+fn h2_library_goaway_reason(err: &h2::Error) -> Option<String> {
+    if !err.is_library() || !err.is_go_away() {
+        return None;
+    }
+    let text = err.to_string();
+    let rest = text.strip_prefix("connection error detected: ")?;
+    let (_, quoted) = rest.rsplit_once(" (b\"")?;
+    let raw = quoted.strip_suffix("\")")?;
+    sanitize_local_reason(raw)
+}
+
+/// Frame-level facts of an HTTP/2 GOAWAY or RST_STREAM failure. `local_reason` is kept only when this side sent the
+/// frame; peer debug bytes are never carried.
+pub fn h2_end_detail(
+    err: &h2::Error,
+    connection_id: Option<u64>,
+    open_streams: Option<usize>,
+    local_reason: Option<String>,
+    headers_received: Option<bool>,
+) -> Option<H2EndDetail> {
+    if !(err.is_go_away() || err.is_reset() || err.reason().is_some()) {
+        return None;
+    }
+    let sender = if err.is_remote() {
+        Some(H2FrameSender::Peer)
+    } else if err.is_go_away() || err.is_reset() {
+        Some(H2FrameSender::Local)
+    } else {
+        None
+    };
+    let local_reason = (sender == Some(H2FrameSender::Local))
+        .then(|| local_reason.as_deref().and_then(sanitize_local_reason).or_else(|| h2_library_goaway_reason(err)))
+        .flatten();
+    Some(H2EndDetail { sender, code: err.reason().map_or(0, u32::from), local_reason, connection_id, open_streams, headers_received })
+}
+
+/// Walks an error chain for the first `h2::Error` and extracts only the frame-level facts that error proves.
+/// Fields unknown to the chain (`connection_id`, `open_streams`, and absent `headers_received`) stay `None`.
+pub fn h2_end_detail_from_chain(err: &(dyn Error + 'static), headers_received: Option<bool>) -> Option<H2EndDetail> {
+    let mut cursor: Option<&(dyn Error + 'static)> = Some(err);
+    while let Some(current) = cursor {
+        if let Some(h2) = current.downcast_ref::<h2::Error>() {
+            return h2_end_detail(h2, None, None, None, headers_received);
+        }
+        cursor = current.source();
+    }
+    None
 }
 
 /// A failed `reqwest` exchange. A connect error means no request byte
@@ -285,6 +343,37 @@ fn diagnose_io(io: &io::Error, is_connect: bool, phase: &str) -> ReqwestDiagnosi
     }
 }
 
+/// An HTTP/2 error's verdict: the GOAWAY or stream reset with its reason and sender, else the I/O (or TLS) failure under it,
+/// else a connection that ended without GOAWAY.
+fn diagnose_h2(h2: &h2::Error, is_connect: bool, phase: &str) -> ReqwestDiagnosis {
+    let who = if h2.is_library() {
+        " locally"
+    } else if h2.is_remote() {
+        " by server"
+    } else {
+        ""
+    };
+    let reason = h2_reason_text(h2.reason());
+    if h2.is_go_away() {
+        return ReqwestDiagnosis {
+            kind: ReqwestErrorKind::H2GoAway,
+            message: format!("HTTP/2 connection closed{who} (GOAWAY {reason}){phase}"),
+            timed_out: false,
+        };
+    }
+    if h2.is_reset() || h2.reason().is_some() {
+        return ReqwestDiagnosis { kind: ReqwestErrorKind::H2Reset, message: format!("HTTP/2 stream reset{who} ({reason}){phase}"), timed_out: false };
+    }
+    if let Some(io) = h2.get_io() {
+        let (inner_tls, specific_io) = inspect_io(io);
+        if let Some(tls) = inner_tls {
+            return diagnose_tls(tls);
+        }
+        return diagnose_io(specific_io, is_connect, phase);
+    }
+    ReqwestDiagnosis { kind: ReqwestErrorKind::ConnectionClosed, message: format!("HTTP/2 connection ended without GOAWAY{phase}"), timed_out: false }
+}
+
 /// Walks a typed error chain with `reqwest`'s coarse classification flags to produce a
 /// secret-free [`ReqwestDiagnosis`]. Never formats the outer `reqwest::Error` (which embeds URLs).
 pub fn diagnose_error_chain(
@@ -347,36 +436,7 @@ pub fn diagnose_error_chain(
     }
 
     if let Some(h2) = h2_err {
-        let who = if h2.is_library() {
-            " locally"
-        } else if h2.is_remote() {
-            " by server"
-        } else {
-            ""
-        };
-        let reason = h2_reason_text(h2.reason());
-        if h2.is_go_away() {
-            return ReqwestDiagnosis {
-                kind: ReqwestErrorKind::H2GoAway,
-                message: format!("HTTP/2 connection closed{who} (GOAWAY {reason}){phase}"),
-                timed_out: false,
-            };
-        }
-        if h2.is_reset() || h2.reason().is_some() {
-            return ReqwestDiagnosis { kind: ReqwestErrorKind::H2Reset, message: format!("HTTP/2 stream reset{who} ({reason}){phase}"), timed_out: false };
-        }
-        if let Some(io) = h2.get_io() {
-            let (inner_tls, specific_io) = inspect_io(io);
-            if let Some(tls) = inner_tls {
-                return diagnose_tls(tls);
-            }
-            return diagnose_io(specific_io, is_connect, phase);
-        }
-        return ReqwestDiagnosis {
-            kind: ReqwestErrorKind::ConnectionClosed,
-            message: format!("HTTP/2 connection ended without GOAWAY{phase}"),
-            timed_out: false,
-        };
+        return diagnose_h2(h2, is_connect, phase);
     }
 
     if let Some(tls) = tls_err {
@@ -448,7 +508,18 @@ pub fn provider_error_from_reqwest(err: &reqwest::Error, surface: Surface) -> Pr
     let message = surface.text(|| fault.to_string());
     let mut error = ProviderError::transport(fault, delivery);
     error.message = message;
+    error.h2_end = h2_end_detail_from_chain(err, (err.is_body() || err.is_decode()).then_some(true)).map(Box::new);
     error
+}
+
+pub fn fault_from_ws_error(err: &tungstenite::Error) -> TransportFault {
+    match err {
+        tungstenite::Error::Io(io) => fault_from_io(io, false),
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => TransportFault::Closed,
+        tungstenite::Error::Tls(_) => TransportFault::Tls,
+        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake) => TransportFault::Reset,
+        _ => TransportFault::Io { os_code: None },
+    }
 }
 
 #[cfg(test)]
@@ -636,15 +707,5 @@ mod tests {
         let d = diagnose_error_chain(&h2_err, false, true, false, false, false);
         assert_eq!(d.kind, ReqwestErrorKind::Tls);
         assert_eq!(d.message, "TLS certificate error (revoked)");
-    }
-}
-
-pub fn fault_from_ws_error(err: &tungstenite::Error) -> TransportFault {
-    match err {
-        tungstenite::Error::Io(io) => fault_from_io(io, false),
-        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => TransportFault::Closed,
-        tungstenite::Error::Tls(_) => TransportFault::Tls,
-        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake) => TransportFault::Reset,
-        _ => TransportFault::Io { os_code: None },
     }
 }

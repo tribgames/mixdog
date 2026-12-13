@@ -16,6 +16,8 @@ use serde_json::Value;
 
 use super::AgentRegistry;
 use super::Row;
+use super::rows::truthy;
+use super::status_rows::text;
 use crate::session::Clock;
 use crate::session::SessionDirectory;
 use mixdog_core_ports::ports::threads::ThreadState;
@@ -98,20 +100,6 @@ impl AgentWorkers {
     fn awaiting_user(&self, id: &str) -> bool {
         self.directory.handle(&ThreadId::from(id)).is_some_and(|handle| !handle.cell.approvals.load().is_empty())
     }
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
-
-/// `session.field || null` of a text field: a stamp may be stored as epoch milliseconds.
-fn text(session: &Row, key: &str) -> Option<String> {
-    session.get(key).filter(|v| truthy(Some(v))).map(mixdog_js::value_to_string)
 }
 
 /// A clock of the record, as stored: epoch milliseconds stay a number, text stays text.

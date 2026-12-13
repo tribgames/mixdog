@@ -16,6 +16,8 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::image_api::truthy;
+
 /// One selectable model of a lane (`{ id, label, controls, description?, requestModel?, brand? }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
@@ -155,16 +157,6 @@ fn google_lane(lane: &str) -> bool {
 
 fn grok_lane(lane: &str) -> bool {
     lane == "xai" || lane == "grok-oauth"
-}
-
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
 }
 
 fn methods_allow(row: &Value, method: &str) -> bool {
@@ -706,6 +698,31 @@ fn created_of(row: &Value) -> f64 {
     if n.is_nan() { 0.0 } else { n }
 }
 
+/// The settings a model of `kind` offers beyond its lane's set; `voices` are the Grok account's.
+fn model_controls(lane: &str, kind: &str, row: &Value, id: &str, voices: &Value) -> Value {
+    if image_api_lane(lane) {
+        return if kind == "video" { gateway_video_controls(lane, row) } else { image_api_controls(row) };
+    }
+    if grok_lane(lane) {
+        return match kind {
+            "video" => grok_video_controls(id, voices),
+            "audio" => json!({ "voices": voices, "maxReferences": 0 }),
+            _ => grok_image_controls(id),
+        };
+    }
+    if lane == "gemini" && id.starts_with("gemini-omni-") {
+        omni_controls(id)
+    } else if lane == "gemini" && kind == "audio" {
+        gemini_audio_controls(id)
+    } else if google_lane(lane) && kind == "image" {
+        google_image_controls(lane, id)
+    } else if lane == "openai" {
+        chatgpt_engine_controls(super::lanes::openai_image_controls(), id)
+    } else {
+        json!({})
+    }
+}
+
 /// `projectMediaModels(lane, rows)`.
 pub fn project_media_models(lane: &str, rows: &[Value]) -> Projected {
     if lane == super::dreamina::DREAMINA_LANE {
@@ -725,25 +742,7 @@ pub fn project_media_models(lane: &str, rows: &[Value]) -> Projected {
         if !seen.insert((kind, id.clone())) {
             continue;
         }
-        let controls = if image_api_lane(lane) {
-            if kind == "video" { gateway_video_controls(lane, row) } else { image_api_controls(row) }
-        } else if grok_lane(lane) {
-            match kind {
-                "video" => grok_video_controls(&id, &voices),
-                "audio" => json!({ "voices": voices, "maxReferences": 0 }),
-                _ => grok_image_controls(&id),
-            }
-        } else if lane == "gemini" && id.starts_with("gemini-omni-") {
-            omni_controls(&id)
-        } else if lane == "gemini" && kind == "audio" {
-            gemini_audio_controls(&id)
-        } else if google_lane(lane) && kind == "image" {
-            google_image_controls(lane, &id)
-        } else if lane == "openai" {
-            chatgpt_engine_controls(super::lanes::openai_image_controls(), &id)
-        } else {
-            json!({})
-        };
+        let controls = model_controls(lane, kind, row, &id, &voices);
         let advertised_order = if lane == "antigravity-oauth" && row.get("imageGeneration") == Some(&Value::Bool(true)) {
             Some(row.get("imageGenerationOrder").and_then(Value::as_u64).unwrap_or(row_index as u64))
         } else {
@@ -826,14 +825,16 @@ pub struct CatalogFailure {
     pub message: Option<String>,
 }
 
+/// The codes a catalog diagnostic answers, each with its [`catalog_message`].
+pub(super) const CATALOG_CODES: [&str; 6] =
+    ["MEDIA_BILLING_BLOCKED", "MEDIA_AUTH_REJECTED", "MEDIA_ACCESS_DENIED", "MEDIA_RATE_LIMITED", "MEDIA_CATALOG_TIMEOUT", "MEDIA_CATALOG_UNAVAILABLE"];
+
 /// `catalogDiagnostic(error)`: the safe `(code, message)`.
 pub fn catalog_diagnostic(failure: &CatalogFailure) -> (&'static str, &'static str) {
-    const KNOWN: [&str; 6] =
-        ["MEDIA_BILLING_BLOCKED", "MEDIA_AUTH_REJECTED", "MEDIA_ACCESS_DENIED", "MEDIA_RATE_LIMITED", "MEDIA_CATALOG_TIMEOUT", "MEDIA_CATALOG_UNAVAILABLE"];
-    let code = match failure.code.as_deref() {
-        Some(code) if KNOWN.contains(&code) => KNOWN.iter().find(|k| **k == code).copied().unwrap_or("MEDIA_CATALOG_UNAVAILABLE"),
-        _ if failure.timed_out => "MEDIA_CATALOG_TIMEOUT",
-        _ => "MEDIA_CATALOG_UNAVAILABLE",
+    let code = match failure.code.as_deref().and_then(|code| CATALOG_CODES.into_iter().find(|known| *known == code)) {
+        Some(code) => code,
+        None if failure.timed_out => "MEDIA_CATALOG_TIMEOUT",
+        None => "MEDIA_CATALOG_UNAVAILABLE",
     };
     (code, catalog_message(code).unwrap_or_default())
 }

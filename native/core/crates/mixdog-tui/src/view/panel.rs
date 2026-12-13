@@ -82,7 +82,7 @@ pub struct BtwSlot<'a> {
     pub state: &'a BtwPanelState,
 }
 
-/// Everything that can fill the slot; the first that is present in the order of the module comment shows.
+/// Everything that can fill the slot; the first present in [`PanelSlots::showing`]'s order shows.
 #[derive(Clone, Copy, Default)]
 pub struct PanelSlots<'a> {
     pub tool_approval: Option<ToolApprovalSlot<'a>>,

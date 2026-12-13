@@ -386,26 +386,25 @@ fn fields_key(fields: &[(String, String)]) -> String {
     mixdog_js::json_stringify(&Value::Array(sorted.iter().map(|(key, value)| json!([key, value])).collect()))
 }
 
-/// `hashDefinition(definition, { surfaceOnly: true })`.
-fn surface_hash(definition: &Definition) -> String {
-    let surface = json!([
+/// `hashDefinition(definition)` with the fields part given: empty for `{ surfaceOnly: true }`.
+fn hash_definition(definition: &Definition, fields: &str) -> String {
+    let parts = json!([
         one_line(Some(&Value::String(definition.name.clone()))),
         one_line(Some(&Value::String(definition.description.clone()))),
         normalize_text(&definition.body),
-        ""
+        fields
     ]);
-    digest(&mixdog_js::json_stringify(&surface))[..32].to_owned()
+    digest(&mixdog_js::json_stringify(&parts))[..32].to_owned()
+}
+
+/// `hashDefinition(definition, { surfaceOnly: true })`.
+fn surface_hash(definition: &Definition) -> String {
+    hash_definition(definition, "")
 }
 
 /// `hashDefinition(definition)`: every loader-visible field counts.
 fn definition_hash(definition: &Definition) -> String {
-    let full = json!([
-        one_line(Some(&Value::String(definition.name.clone()))),
-        one_line(Some(&Value::String(definition.description.clone()))),
-        normalize_text(&definition.body),
-        fields_key(&definition.fields)
-    ]);
-    digest(&mixdog_js::json_stringify(&full))[..32].to_owned()
+    hash_definition(definition, &fields_key(&definition.fields))
 }
 
 /// `packHashFromDir(dir, entry, id)`: `None` for a pack with no body.

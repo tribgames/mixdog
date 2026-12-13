@@ -231,9 +231,7 @@ fn caught_verdict(row: &mut Value) {
 /// A takeover code a step ended with, as the error that reaches the global takeover.
 fn takeover(row: &Value) -> Option<ComputerError> {
     let code = TAKEOVER_CODES.iter().copied().find(|code| row["code"] == *code)?;
-    let message = row["message"].as_str().unwrap_or_default();
-    let message = if message.starts_with(code) { message.to_owned() } else { format!("{code}: {message}") };
-    Some(ComputerError::Failed { code: code.into(), message })
+    Some(coded(code, row["message"].as_str().unwrap_or_default().to_owned()))
 }
 
 /// `windowTransitionRetargets`.
@@ -244,9 +242,13 @@ fn retargets(transition: &Value) -> bool {
 
 /// `input_cleanup_unconfirmed`, once: a hold failure that already leads with the code is not prefixed again.
 fn cleanup_unconfirmed(detail: String) -> ComputerError {
-    const CODE: &str = "input_cleanup_unconfirmed";
-    let message = if detail.starts_with(CODE) { detail } else { format!("{CODE}: {detail}") };
-    ComputerError::Failed { code: CODE.into(), message }
+    coded("input_cleanup_unconfirmed", detail)
+}
+
+/// The failure `code` with `detail` led by it, prefixed only when it does not already lead with it.
+fn coded(code: &str, detail: String) -> ComputerError {
+    let message = if detail.starts_with(code) { detail } else { format!("{code}: {detail}") };
+    ComputerError::Failed { code: code.into(), message }
 }
 
 /// `preflightRefusedReply`: no step ran, and the reply says so step by step so the caller can pick another delivery.
@@ -979,11 +981,9 @@ impl ProcessComputerBackend {
         let planned = plan(&steps, &window_id, &delivery, &self.config.session_id)?;
         if delivery != "foreground" {
             self.refresh_app_windows(cancel).await;
-        }
-        if delivery != "foreground"
-            && let Some(refused) = self.preflight(&planned, &window_id, cancel).await?
-        {
-            return Ok(vec![ToolPart::Text(preflight_refused(&window_id, &planned, &refused).to_string())]);
+            if let Some(refused) = self.preflight(&planned, &window_id, cancel).await? {
+                return Ok(vec![ToolPart::Text(preflight_refused(&window_id, &planned, &refused).to_string())]);
+            }
         }
         let ran = self.run_steps(&planned, &window_id, &delivery, space, cancel).await;
         // A sequence that stopped early (failed step, target transition, abort) never sends the last step that would end its hold,
@@ -1153,7 +1153,6 @@ impl ProcessComputerBackend {
             return Ok(result);
         }
         if delivery != "background" {
-            let action = text(&step, "action").to_owned();
             let before = computer_settle::before(self, &action, &step, cancel).await?;
             let mut result = self.call(step, cancel).await?;
             computer_settle::after(self, &action, before, &mut result, cancel).await?;

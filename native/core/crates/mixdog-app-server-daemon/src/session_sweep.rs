@@ -202,9 +202,7 @@ async fn prune_open(store: &dyn SweepStore, now: i64, mut candidates: Vec<(&Swee
     }
 }
 
-fn now_ms() -> i64 {
-    mixdog_rt::wall_clock!().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-}
+use mixdog_rt::time::wall_now_ms as now_ms;
 /// `startIdleCleanup`: one cycle per interval, the first after one interval, a cycle never
 /// overlapping the next. Returns once `stop` is cancelled. Needs the proof that startup (the
 /// ownership lock, the prior-owner verdict, the claim barrier, the migration) has finished: no

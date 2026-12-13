@@ -22,16 +22,7 @@ const HEAD_MAX_CHARS: f64 = 1_000.0;
 const TAIL_CHARS: f64 = 2_000.0;
 const LINE_MAX_CHARS: usize = 2_000;
 
-/// JavaScript `parseInt(text, 10)`: optional sign and leading digits.
-pub fn parse_int_prefix(text: &str) -> Option<i64> {
-    let trimmed = mixdog_js::js_trim_start(text);
-    let (sign, digits) = match trimmed.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
-    digits[..end].parse::<i64>().ok().map(|n| sign * n)
-}
+pub use mixdog_js::parse_int_prefix;
 
 /// What an omission marker reports.
 pub struct Omitted<'a> {

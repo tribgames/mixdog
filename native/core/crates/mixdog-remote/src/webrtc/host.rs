@@ -180,16 +180,16 @@ fn client_id_valid(id: &str) -> bool {
 }
 
 fn page_key(document_id: &Option<String>, geometry: &Option<Geometry>) -> String {
-    format!("{}|{}", document_id.as_deref().unwrap_or(""), geometry.as_ref().map_or(0, |g| g.generation))
+    picture_key(document_id.as_deref(), geometry.as_ref().map_or(0, |g| g.generation))
+}
+
+/// `documentId|generation`: what a page shows, and what a picture of it was taken of.
+fn picture_key(document_id: Option<&str>, generation: u64) -> String {
+    format!("{}|{generation}", document_id.unwrap_or(""))
 }
 
 fn viewer_key(client: &str, source_key: &str) -> String {
     format!("{client}\u{0}{source_key}")
-}
-
-/// A connection state that holds a peer connection.
-fn live(state: TransportState) -> bool {
-    matches!(state, TransportState::Negotiating | TransportState::Connected | TransportState::Promoting | TransportState::Webrtc)
 }
 
 struct Feed {
@@ -260,6 +260,7 @@ impl<V> Ordered<V> {
         self.0.iter().map(|(k, v)| (k, v))
     }
 }
+
 #[derive(Default)]
 struct State {
     viewers: Ordered<Arc<Entry>>,
@@ -273,7 +274,7 @@ struct State {
 impl State {
     /// Whether any viewer of the source holds a peer connection now.
     fn wanted(&self, source_key: &str) -> bool {
-        self.viewers.values().any(|e| e.source_key == source_key && live(*lock(&e.state)))
+        self.viewers.values().any(|e| e.source_key == source_key && lock(&e.state).holds_peer())
     }
 }
 
@@ -329,6 +330,7 @@ async fn deliver(env: Arc<dyn HostEnv>, mut items: mpsc::UnboundedReceiver<Queue
         let _ = done.send(());
     }
 }
+
 /// The effects of one viewer: its place in the host.
 struct Effects {
     shared: Arc<Shared>,
@@ -764,7 +766,7 @@ impl LiveHost {
                             feed.current_key = key.clone();
                             feed.frames_since_current = 0;
                         }
-                        if format!("{}|{}", picture.document_id.as_deref().unwrap_or(""), picture.generation) == key {
+                        if picture_key(picture.document_id.as_deref(), picture.generation) == key {
                             feed.frames_since_current += 1;
                         }
                         feed.delivered = Some(picture);

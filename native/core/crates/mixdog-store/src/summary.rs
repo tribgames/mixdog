@@ -5,12 +5,12 @@
 //! `lastMessageRoutine`) come from `MessageStats`, the per-session state the projection
 //! keeps.
 
+use mixdog_js::json_number as num;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
 use crate::fold::Fold;
-// `Fold` is only the source of a `CatalogHead`.
 use crate::schema::shared_header::HeaderFields;
 use crate::schema::shared_header::SharedHeader;
 use crate::sqlite::CatalogRow;
@@ -30,16 +30,7 @@ pub(crate) fn get<'a, H: HeaderFields + ?Sized>(h: &'a H, k: &str) -> Option<&'a
     h.field(k)
 }
 
-/// JS truthiness of a JSON value.
-pub(crate) fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// `value || null`.
 fn or_null(v: Option<&Value>) -> Value {
@@ -70,15 +61,18 @@ fn positive(v: Option<&Value>, fallback: f64) -> f64 {
     if n.is_finite() && n > 0.0 { n } else { fallback }
 }
 
-use mixdog_js::json_number as num;
-
 pub(crate) fn is_stored_session_id(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// The session's owner link, else its parent link: the first that is a stored session id (empty for neither).
+fn parent_link<H: HeaderFields + ?Sized>(h: &H) -> String {
+    [get(h, "ownerSessionId"), get(h, "parentSessionId")].into_iter().map(clean).find(|id| is_stored_session_id(id)).unwrap_or_default()
+}
+
 /// `isRootLeadSession`: a Lead whose owner/parent link is none or itself.
 pub fn is_root_lead_session<H: HeaderFields + ?Sized>(h: &H) -> bool {
-    let parent = [get(h, "ownerSessionId"), get(h, "parentSessionId")].into_iter().map(clean).find(|id| is_stored_session_id(id)).unwrap_or_default();
+    let parent = parent_link(h);
     clean(get(h, "agent")).to_lowercase() == "lead" && (parent.is_empty() || parent == clean(get(h, "id")))
 }
 
@@ -87,7 +81,7 @@ pub fn session_visibility<H: HeaderFields + ?Sized>(h: &H) -> &'static str {
     if is_root_lead_session(h) {
         return "ordinary";
     }
-    let parent = [get(h, "ownerSessionId"), get(h, "parentSessionId")].into_iter().map(clean).find(|id| is_stored_session_id(id)).unwrap_or_default();
+    let parent = parent_link(h);
     let id = clean(get(h, "id"));
     let declared = {
         let v = get(h, "visibility").filter(|v| truthy(Some(v))).or_else(|| get(h, "sessionVisibility"));

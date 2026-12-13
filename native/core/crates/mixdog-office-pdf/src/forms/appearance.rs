@@ -104,9 +104,7 @@ fn curve(x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) -> String {
     op("c", &[x1, y1, x2, y2, x3, y3])
 }
 
-fn truthy(number: f64) -> bool {
-    number != 0.0 && !number.is_nan()
-}
+use mixdog_js::truthy_number as truthy;
 
 /// The operator that ends a shape: fill and stroke, fill, stroke, or just close the path.
 fn paint(color: Option<Color>, border_color: Option<Color>, border_width: f64) -> String {

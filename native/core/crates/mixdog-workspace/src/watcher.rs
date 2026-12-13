@@ -817,7 +817,7 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
     let mut changed_all_roots = BTreeSet::new();
     let mut changed_non_ignored_roots = BTreeSet::new();
     let mut invalidate_ignore_roots = BTreeSet::new();
-    let mut ignore_candidates: Vec<(PathBuf, Vec<PathBuf>, PathBuf)> = Vec::new();
+    let mut ignore_candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
     for reported in &event.paths {
         // Matched by resolved root, whatever spelling the backend named the file in; each watch takes it in its own spelling: two
         // watches may name one folder through different links.
@@ -853,7 +853,7 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
                             invalidate_ignore_roots.insert(root_key.clone());
                             changed_non_ignored_roots.insert(root_key);
                         } else if !is_search_pruned_path(&relative) {
-                            ignore_candidates.push((root_key, sub.git_dirs.clone(), relative));
+                            ignore_candidates.push((root_key, relative));
                         }
                     }
                 }
@@ -877,7 +877,7 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
             os.ignore_matcher = None;
         }
     }
-    for (root_key, git_dirs, relative) in ignore_candidates {
+    for (root_key, relative) in ignore_candidates {
         if changed_non_ignored_roots.contains(&root_key) {
             continue;
         }
@@ -892,7 +892,7 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
             continue;
         }
         let matcher_root = os.real.clone();
-        let matcher = os.ignore_matcher.get_or_insert_with(|| RootIgnoreMatcher::for_search(&matcher_root, &git_dirs));
+        let matcher = os.ignore_matcher.get_or_insert_with(|| RootIgnoreMatcher::for_search(&matcher_root));
         if !matcher.is_search_noise(&relative) {
             changed_non_ignored_roots.insert(root_key);
         }

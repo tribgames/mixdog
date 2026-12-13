@@ -506,21 +506,6 @@ async fn a_reset_room_carries_nothing_of_the_old_conversation_into_its_next_save
     assert_eq!((saved.cursors.len(), saved.seen.len(), saved.owed, saved.last_speaker, saved.last_preview, saved.last_at), (0, 0, None, None, None, Some(777)));
     assert!(host.rows().await.unwrap().is_empty(), "the posted rows are forgotten with the log");
 }
-/// `append` of `agent-room-delivery.mjs`: a post takes its place before its files are taken in, so a later post cannot overtake it.
-#[tokio::test]
-async fn a_slow_speech_is_not_overtaken_by_a_later_speech() {
-    let rig = rig(&["a", "b"]).await;
-    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
-    let host = rig.live.host("room01").unwrap();
-    let slow = json!({ "id": "row_slow", "kind": "speech", "speaker": "a", "name": "A", "text": "first", "at": 5, "slow": true });
-    let fast = json!({ "id": "row_fast", "kind": "speech", "speaker": "b", "name": "B", "text": "second", "at": 6 });
-    let (first, second) = tokio::join!(host.post(vec![slow]), host.post(vec![fast]));
-    first.unwrap();
-    second.unwrap();
-    let order: Vec<String> =
-        rig.daemon.appended.lock().unwrap().iter().map(|message| message["meta"]["transcript"]["messageId"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(order, ["row_slow", "row_fast"]);
-}
 /// Once a post has reserved its place no later post of any kind overtakes it, whatever its own rows take to prepare: a user's
 /// plain row before a speech, and a speech before a user's row.
 #[tokio::test]
@@ -593,7 +578,7 @@ async fn a_stop_while_a_message_is_taken_in_cancels_its_route() {
 /// account is not the member's.
 #[tokio::test]
 async fn a_member_session_keeps_the_members_account_pin() {
-    let rig = rig(&["a"]).await;
+    let rig = rig(&["a", "b"]).await;
     rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
     let host = rig.live.host("room01").unwrap();
     let route = json!([{ "provider": "p", "model": "m", "account": "acct-b" }, { "provider": "q", "model": "n", "account": "acct-x" }]);

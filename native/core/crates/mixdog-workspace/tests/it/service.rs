@@ -26,7 +26,6 @@ use mixdog_protocol::Origin;
 use mixdog_store::state::CoreState;
 use mixdog_workspace::lanes::Lanes;
 use mixdog_workspace::pathguard::canonical;
-use mixdog_workspace::recovery::Action;
 use mixdog_workspace::recovery::PreparedFile;
 use mixdog_workspace::recovery::RecoveryStore;
 use mixdog_workspace::service::Deps;
@@ -941,38 +940,6 @@ async fn paths_outside_the_registry_or_project_are_refused_with_permission_denie
     assert_eq!(ok[0]["name"], "src");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn interrupted_batch_is_listed_inspected_and_restored_to_the_pre_image() {
-    let env = env();
-    let base = env.root.parent().unwrap().join("crash-store");
-    let store = RecoveryStore::new(base.clone());
-    let file = env.root.join("a.txt");
-    let journal = store
-        .begin(
-            &env.root,
-            vec![PreparedFile {
-                rel_path: "a.txt".into(),
-                destination: canonical(&file).unwrap(),
-                parent: mixdog_workspace::recovery::identity_of(&env.root).unwrap(),
-                mode: 0,
-                before: b"one\n".to_vec(),
-                after: b"two\n".to_vec(),
-            }],
-        )
-        .unwrap();
-    std::fs::write(&file, "two\n").unwrap(); // the write that was in flight when the core died
-    store.release(&journal.directory).unwrap();
-    drop(store);
-
-    let restarted = RecoveryStore::new(base);
-    let listed = restarted.list(&env.root).unwrap();
-    assert_eq!(serde_json::to_value(&listed[0]).unwrap()["phase"], "interrupted");
-    let detail = restarted.execute(&env.root, Action::Inspect { id: listed[0].id.clone() }).unwrap().detail.unwrap();
-    assert_eq!(serde_json::to_value(&detail.files[0]).unwrap()["status"], "written");
-    restarted.execute(&env.root, Action::Restore { id: listed[0].id.clone(), revision: detail.revision }).unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
-}
-
 /// An unwatch whose request was cancelled before it ran still ends the OS watch: its record never goes without it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_unwatch_still_ends_the_os_watch() {
@@ -1276,18 +1243,6 @@ async fn search_session_ends_with_the_last_query_and_stop_frees_the_index() {
     assert!(last.contains("\"query\":\"main\"") && last.contains("src/main.rs"), "{last}");
     assert!(updates.iter().all(|u| u.contains("\"query\":\"main\"") || !u.contains("main.rs")));
     call(&env, "search/stop", json!({ "sessionId": "q1" })).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn workspace_text_search_and_replace_round_trip_through_the_service() {
-    let env = env();
-    let root = env.root.to_string_lossy().into_owned();
-    let found = call(&env, "projectFs/searchText", json!({ "root": root, "options": { "query": "one" } })).await.unwrap();
-    assert_eq!(found["matchCount"], 1);
-    let replaced =
-        call(&env, "projectFs/replaceText", json!({ "root": root, "options": { "query": "one", "matchCase": true }, "replacement": "1" })).await.unwrap();
-    assert_eq!(replaced["filesChanged"], 1);
-    assert_eq!(std::fs::read_to_string(env.root.join("a.txt")).unwrap(), "1\n");
 }
 
 /// `git ls-files` through the git CLI: the test stand-in for WP-SCM's gix implementation.

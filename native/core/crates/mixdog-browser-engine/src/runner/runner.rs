@@ -48,6 +48,7 @@ use crate::actions::pointer;
 use crate::actions::registry::Action;
 use crate::actions::sequence::sequence;
 use crate::actions::target::ActionError;
+use crate::actions::target::text_of;
 use crate::actions::target::truthy;
 use crate::actions::upload;
 use crate::actions::upload::UploadError;
@@ -187,8 +188,6 @@ fn gone_facts(page_id: &str) -> PageFacts {
         refused_requests: None,
     }
 }
-
-// the engine
 
 /// What a page's replies remember: its latest observation (the ref set the agent addresses), the screenshot coordinates are
 /// expressed in, and what was already said.
@@ -443,6 +442,13 @@ impl Inner {
         self.ports.mirror.forget(page_id);
     }
 
+    /// The session's pages as the host lists them now, which the directory takes as the session's whole list.
+    async fn list_pages(&self, session: &str, cancel: &CancellationToken) -> Result<HostBrowserPagesListResult, HostCallError> {
+        let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, cancel).await?;
+        locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+        Ok(listed)
+    }
+
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
     async fn run_command(
         self: &Arc<Self>,
@@ -552,8 +558,7 @@ impl Inner {
         // It runs on the page it waited on or not at all, never on one that took that page's place.
         let aimed = ctx.hold.waited_on();
         if let Some(page_id) = &aimed {
-            let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, ctx.cancel.token()).await?;
-            locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+            let listed = self.list_pages(session, ctx.cancel.token()).await?;
             if !listed.pages.iter().any(|page| &page.page_id == page_id) {
                 return Err(RunError::Failed(PAGE_CLOSED_WAITING.to_owned()));
             }
@@ -567,8 +572,7 @@ impl Inner {
         }
         let tab = aimed.unwrap_or(tab);
         if action == Action::Status && tab.is_empty() && background_asked != Some(true) {
-            let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, ctx.cancel.token()).await?;
-            locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+            let listed = self.list_pages(session, ctx.cancel.token()).await?;
             if let Some(text) = status_without_visible_page(&listed.pages, listed.active_page_id.as_deref()) {
                 return Ok(ToolReply::text(text));
             }
@@ -682,8 +686,7 @@ impl Inner {
         let cancel = ctx.cancel.token();
         match action {
             Action::ListTabs => {
-                let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, cancel).await?;
-                locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+                let listed = self.list_pages(session, cancel).await?;
                 Ok(ToolReply::text(list_tabs_text(&listed.pages, listed.active_page_id.as_deref())))
             }
             Action::CloseTab => {
@@ -703,8 +706,7 @@ impl Inner {
                 if !all && requested.is_empty() {
                     return Err(RunError::Failed("a background tab name is required".to_owned()));
                 }
-                let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, cancel).await?;
-                locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+                let listed = self.list_pages(session, cancel).await?;
                 let mut targets: Vec<(String, String)> = Vec::new();
                 if all {
                     for page in &listed.pages {
@@ -857,8 +859,6 @@ impl SignInHints {
     }
 }
 
-// one command on one page
-
 /// Runs a future that cannot be pending (a reply built without a screenshot waits for nothing).
 fn finish_now<T>(operation: impl Future<Output = T>) -> T {
     let mut operation = pin!(operation);
@@ -936,10 +936,6 @@ fn ref_to_host(error: RefError) -> HostCallError {
 /// `boundedInteger` of the command contract: `fallback` for a value that is not a finite number.
 fn bounded(value: Option<&Value>, fallback: i64, min: i64, max: i64) -> i64 {
     value.and_then(Value::as_f64).filter(|number| number.is_finite()).map_or(fallback, |number| number.trunc() as i64).clamp(min, max)
-}
-
-fn text_of(value: Option<&Value>) -> String {
-    crate::actions::target::text_of(value)
 }
 
 #[cfg(test)]

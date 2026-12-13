@@ -1,7 +1,10 @@
-//! `classifyResultKind(result, false, toolName)` (`session/result-classification.mjs`): how Node turns the text a tool
-//! returned into `error`, `zero-match` or `normal`. A tool that returns `Error: …` instead of failing (the delegated-agent
-//! tool, the skill tools, text results of MCP servers) is an error call only through this; it is what puts such a call
-//! in `history/tool-failures.jsonl`.
+//! How the text a tool returned reads: `error`, `zero-match` or `normal`. A tool that returns `Error: …` instead of
+//! failing (the delegated-agent tool, the skill tools, text results of MCP servers) is an error call only through this;
+//! it is what puts such a call in `history/tool-failures.jsonl`.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 const ZERO_MATCH_PREFIXES: [&str; 11] = [
     "(no matches)",
@@ -25,9 +28,6 @@ pub enum ResultKind {
     Error,
     ZeroMatch,
 }
-
-use regex::Regex;
-use std::sync::LazyLock;
 
 // The expressions are Node's, flag for flag: `i` without `u` folds ASCII only (`(?i-u:…)`), `\b` is the ASCII word boundary
 // (`(?-u:\b)`), and `\s` is JavaScript's (Unicode space separators, line terminators and U+FEFF, not U+0085).
@@ -58,7 +58,7 @@ fn is_read_only_navigation_miss(tool: &str, text: &str) -> bool {
     READ_ONLY_NAVIGATION_TOOLS.contains(&tool.to_lowercase().as_str()) && !PERMISSION.is_match(text) && NAVIGATION_MISS.is_match(text)
 }
 
-/// `classifyResultKind(text, false, tool)`.
+/// The kind of `text`, a result of `tool`.
 pub fn classify_result_kind(text: &str, tool: &str) -> ResultKind {
     if is_read_only_navigation_miss(tool, text) {
         return ResultKind::ZeroMatch;

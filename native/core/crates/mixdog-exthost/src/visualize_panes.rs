@@ -180,6 +180,23 @@ fn without_paths(state: &Value) -> Value {
     state
 }
 
+/// The session state an event stores: the state's own hold fields dropped, and the event's hold (with its `heldSince`) in their
+/// place.
+fn with_event_hold(state: &Value, event: &serde_json::Map<String, Value>, hold: bool) -> Value {
+    let mut state = state.clone();
+    if let Some(fields) = state.as_object_mut() {
+        fields.swap_remove("held");
+        fields.swap_remove("heldSince");
+        if hold {
+            fields.insert("held".to_owned(), Value::Bool(true));
+            if let Some(since) = event.get("heldSince").filter(|since| since.is_i64()) {
+                fields.insert("heldSince".to_owned(), since.clone());
+            }
+        }
+    }
+    state
+}
+
 impl VisualizePanes {
     /// What the `hostState` `visualize` section carries for a value the desktop set; it never holds a host path, because a
     /// paired phone can subscribe to it. A snapshot is its states, path-free. An event keeps Node's shape: the state it
@@ -335,24 +352,12 @@ impl VisualizePanes {
             }
             Value::Object(event) => {
                 let Some(session) = event.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return };
-                if let Some(state) = event.get("state").and_then(host_state) {
-                    let event_held = held(value);
-                    if kept(state) || event_held {
-                        let mut state = state.clone();
-                        if let Some(fields) = state.as_object_mut() {
-                            fields.swap_remove("held");
-                            fields.swap_remove("heldSince");
-                            if event_held {
-                                fields.insert("held".to_owned(), Value::Bool(true));
-                                if let Some(since) = event.get("heldSince").filter(|since| since.is_i64()) {
-                                    fields.insert("heldSince".to_owned(), since.clone());
-                                }
-                            }
-                        }
-                        sessions.insert(session.to_owned(), state);
-                    } else {
-                        sessions.remove(session);
-                    }
+                let Some(state) = event.get("state").and_then(host_state) else { return };
+                let event_held = held(value);
+                if kept(state) || event_held {
+                    sessions.insert(session.to_owned(), with_event_hold(state, event, event_held));
+                } else {
+                    sessions.remove(session);
                 }
             }
             _ => {}

@@ -378,6 +378,7 @@ pub fn workspace_prompt_wants(facts: &WorkspaceFacts, cwd: &str, config_mode: Op
 fn workspace_plan<'a>(facts: &WorkspaceFacts, cwd: &'a str) -> Option<(ShellCalls<'a>, bool)> {
     (!facts.tool_free_role).then(|| (shell_calls(Some(cwd), None, facts.git_context), !(facts.skip_instruction_files || facts.agent_mode)))
 }
+
 /// The rule slices of `sessionRolePromptFields` that depend on the role.
 struct RoleFields {
     role_rules: String,
@@ -429,22 +430,24 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
     fields
 }
 
-/// Computes only [`OwnedSections`] without reading base/role rules, running shell/git/cwd probes,
-/// or assembling system prompt blocks.
-pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &PromptPaths, sources: &dyn PromptSources) -> OwnedSections {
-    let plan = Plan::of(input);
+/// The prompt's instruction files as its plan has them, before the profile's skip.
+fn instruction_files(input: &SessionPromptInput, plan: &Plan<'_>, sources: &dyn PromptSources) -> String {
+    match plan.instructions {
+        Instructions::None => String::new(),
+        Instructions::Given(text) => text.to_owned(),
+        Instructions::Load => sources.instruction_files(plan.config_mode, input.cwd),
+    }
+}
+
+/// `promptSettingsSections`: the Lead's meta and language parts, the workflow and orchestration a coding Lead carries,
+/// and `instruction_files` and the Core Memory less what the profile skips.
+fn sections_of(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths, sources: &dyn PromptSources, instruction_files: &str) -> OwnedSections {
     let lead_only = plan.lead;
     let lead_paths = LeadPaths { plugin_root: paths.plugin_root, data_dir: paths.data_dir, config: input.config, files: paths.files };
     let include_style = plan.include_style;
     let meta_context = if lead_only { build_lead_meta_content(&lead_paths, include_style) } else { String::new() };
     let locale = sources.system_locale();
     let language_context = if lead_only { build_lead_language_content(&lead_paths, include_style, &locale) } else { String::new() };
-    let config_mode = plan.config_mode;
-    let instruction_files = match plan.instructions {
-        Instructions::None => String::new(),
-        Instructions::Given(text) => text.to_owned(),
-        Instructions::Load => sources.instruction_files(config_mode, input.cwd),
-    };
     let part = |text| if input.owner_is_agent { "" } else { text };
     let coding_lead = !input.owner_is_agent && !input.agent_mode;
     let response_language = if lead_only {
@@ -454,6 +457,7 @@ pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &Promp
     };
     OwnedSections {
         meta: meta_context,
+        // A delegated worker gets no workflow pack (owner-approved difference from Node, B-12): its own rules carry the approval policy.
         workflow: part(input.workflow_context).to_owned(),
         workflow_id: part(input.workflow_id).to_owned(),
         workflow_name: None,
@@ -461,11 +465,18 @@ pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &Promp
         orchestration_mode: if coding_lead { input.orchestration_mode.to_owned() } else { String::new() },
         skills: input.skill_manifest.to_owned(),
         language: language_context,
-        instruction_files: if input.profile_skip.claudemd { String::new() } else { instruction_files },
+        instruction_files: if input.profile_skip.claudemd { String::new() } else { instruction_files.to_owned() },
         core_memory: if input.profile_skip.memory { String::new() } else { input.core_memory_context.to_owned() },
-        instruction_files_mode: sources.instruction_files_mode(config_mode),
+        instruction_files_mode: sources.instruction_files_mode(plan.config_mode),
         response_language,
     }
+}
+
+/// Computes only [`OwnedSections`] without reading base/role rules, running shell/git/cwd probes,
+/// or assembling system prompt blocks.
+pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &PromptPaths, sources: &dyn PromptSources) -> OwnedSections {
+    let plan = Plan::of(input);
+    sections_of(input, &plan, paths, sources, &instruction_files(input, &plan, sources))
 }
 
 /// `composeSessionSystem` + `seedSessionMessages` (without the reference-files messages, which
@@ -478,12 +489,8 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         build_base_rules(paths.files, paths.plugin_root, input.provider, input.model, input.rule_omit_tools, input.allow_tools, input.owner_is_agent)
     };
     let role = role_fields(input, &plan, paths, sources);
-    let lead_only = plan.lead;
-    let lead_paths = LeadPaths { plugin_root: paths.plugin_root, data_dir: paths.data_dir, config: input.config, files: paths.files };
-    let include_style = plan.include_style;
-    let meta_context = if lead_only { build_lead_meta_content(&lead_paths, include_style) } else { String::new() };
-    let locale = sources.system_locale();
-    let language_context = if lead_only { build_lead_language_content(&lead_paths, include_style, &locale) } else { String::new() };
+    let instruction_files = instruction_files(input, &plan, sources);
+    let sections = sections_of(input, &plan, paths, sources, &instruction_files);
     let mut shell_environment = match plan.shell {
         Some(calls) => shell_environment_context(calls, input.cwd_startup_entries, input.owner_is_agent, input.session_id, sources),
         None => String::new(),
@@ -499,27 +506,19 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         }
     }
     let environment_tail =
-        [shell_environment.as_str(), language_context.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(PART_SEPARATOR);
-    let config_mode = plan.config_mode;
-    let instruction_files = match plan.instructions {
-        Instructions::None => String::new(),
-        Instructions::Given(text) => text.to_owned(),
-        Instructions::Load => sources.instruction_files(config_mode, input.cwd),
-    };
+        [shell_environment.as_str(), sections.language.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(PART_SEPARATOR);
     let part = |text| if input.owner_is_agent { "" } else { text };
-    // A delegated worker gets no workflow pack (owner-approved difference from Node, B-12): its own rules carry the approval policy.
-    let workflow = part(input.workflow_context);
     let slices = Slices {
         skip: input.profile_skip,
         agent_rules: &injected_rules,
-        meta_context: &meta_context,
+        meta_context: &sections.meta,
         skill_manifest: input.skill_manifest,
         deferred_tool_manifest: "",
         skip_role_catalog: role.skip_role_catalog,
         skip_persona: role.skip_persona,
         agent: input.agent,
         provider: Some(input.provider),
-        workflow_context: workflow,
+        workflow_context: &sections.workflow,
         role_rules: &role.role_rules,
         orchestration_context: part(input.orchestration_context),
         lead_mode_rules: &role.lead_mode_rules,
@@ -533,30 +532,9 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         core_memory_context: input.core_memory_context,
         session_start_context: "",
         environment_context: &shell_environment,
-        language_context: &language_context,
+        language_context: &sections.language,
     };
     let composed = compose_system_prompt(&slices, sources);
-
-    let coding_lead = !input.owner_is_agent && !input.agent_mode;
-    let response_language = if lead_only {
-        build_lead_language(&lead_paths, &locale).map_or(Value::Null, |(id, name)| serde_json::json!({ "id": id, "name": name }))
-    } else {
-        Value::Null
-    };
-    let sections = OwnedSections {
-        meta: meta_context,
-        workflow: workflow.to_owned(),
-        workflow_id: part(input.workflow_id).to_owned(),
-        workflow_name: None,
-        orchestration: if coding_lead { input.orchestration_context.to_owned() } else { String::new() },
-        orchestration_mode: if coding_lead { input.orchestration_mode.to_owned() } else { String::new() },
-        skills: input.skill_manifest.to_owned(),
-        language: language_context,
-        instruction_files: if input.profile_skip.claudemd { String::new() } else { instruction_files },
-        core_memory: if input.profile_skip.memory { String::new() } else { input.core_memory_context.to_owned() },
-        instruction_files_mode: sources.instruction_files_mode(config_mode),
-        response_language: response_language.clone(),
-    };
     let some = |text: String| (!text.is_empty()).then_some(text);
     SessionPrompt {
         blocks: SystemBlocks {
@@ -569,8 +547,8 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         environment_tail,
         prompt_identity: prompt_identity(input),
         prompt_settings: sections.record(),
+        response_language: sections.response_language.clone(),
         sections,
-        response_language,
         profile_revision: String::new(),
     }
 }

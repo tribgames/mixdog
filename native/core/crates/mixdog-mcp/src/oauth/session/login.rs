@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
+use mixdog_core_api::domain::login::LoginState;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -40,7 +41,6 @@ use crate::oauth::protocol::pkce;
 use crate::oauth::protocol::random_state;
 use crate::oauth::shared::OAuthError;
 use crate::oauth::shared::missing_scopes;
-use mixdog_core_api::domain::login::LoginState;
 
 /// The OAuth error codes the SDK maps to a typed error (`OAUTH_ERRORS`), but `server_error`: a refresh refused
 /// with one of these ends the login, any other answer falls through to the browser.
@@ -150,15 +150,10 @@ impl Deadline {
     }
 }
 
+#[derive(Clone)]
 struct Abort {
     cancel: CancellationToken,
     deadline: Arc<Deadline>,
-}
-
-impl Clone for Abort {
-    fn clone(&self) -> Self {
-        Self { cancel: self.cancel.clone(), deadline: Arc::clone(&self.deadline) }
-    }
 }
 
 impl Abort {

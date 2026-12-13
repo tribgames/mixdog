@@ -39,11 +39,6 @@ pub fn maintenance_loop(kind: Option<&str>, tool_schema_profile: Option<&str>, s
     Some(if has_tools { MaintenanceLoop::ToolLoop } else { MaintenanceLoop::SingleRequest })
 }
 
-/// The scope a hidden maintenance role's requests carry.
-pub fn one_shot_scope(kind: Option<&str>) -> Option<String> {
-    (kind == Some("maintenance")).then(|| SHARED.to_owned())
-}
-
 /// The breakpoints of a session-less loop whose system prompt and tool schemas are the same bytes on every
 /// call (the explorers). Its readers are the parallel explorers of a fan-out and the next calls minutes
 /// later, so the prefix is written once on the 5m tier and no 1h write is paid; only an explicit-breakpoint
@@ -76,9 +71,6 @@ mod tests {
         assert_eq!(maintenance_loop(Some("maintenance"), None, None), Some(MaintenanceLoop::ToolLoop));
         assert_eq!(maintenance_loop(Some("worker"), Some("none"), None), None);
         assert_eq!(maintenance_loop(None, None, None), None);
-        assert_eq!(one_shot_scope(Some("maintenance")).as_deref(), Some("shared"));
-        assert_eq!(one_shot_scope(Some("worker")), None);
-        assert_eq!(one_shot_scope(None), None);
     }
 
     /// The shipped roles (`src/defaults/agents.json`): both shipped maintenance roles are tool-free

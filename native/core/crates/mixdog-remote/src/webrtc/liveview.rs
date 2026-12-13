@@ -615,16 +615,16 @@ async fn on_command(command: Command, live: &mut Live, emit: &impl Fn(LiveViewEv
             }
         }
         Command::Stats(reply) => {
-            let _ = reply.send(sender_stats(live).await);
+            let _ = reply.send(Some(sender_stats(live).await));
         }
     }
 }
 
-async fn sender_stats(live: &Live) -> Option<SenderStats> {
+async fn sender_stats(live: &Live) -> SenderStats {
     let report = live.pc.get_stats(Instant::now(), StatsSelector::None).await;
     let outbound = report.outbound_rtp_streams().next();
     let track = live.track.stats();
-    Some(SenderStats {
+    SenderStats {
         codec: "video/VP8",
         encoder_implementation: "libvpx",
         frames_encoded: track.frames_encoded,
@@ -635,7 +635,7 @@ async fn sender_stats(live: &Live) -> Option<SenderStats> {
         target_bitrate: outbound.map(|o| o.target_bitrate).filter(|b| *b > 0.0),
         bytes_sent: outbound.map_or(0, |o| o.sent_rtp_stream_stats.bytes_sent),
         candidate_pair: peer::selected_pair(live.pc.as_ref()).await,
-    })
+    }
 }
 
 #[cfg(test)]

@@ -113,8 +113,6 @@ pub struct ApplyOptions {
     pub disallowed: Vec<String>,
 }
 
-// ---- value helpers -------------------------------------------------------------------------------
-
 /// `clean`: `String(value ?? '').trim()`.
 pub(super) fn clean(value: Option<&Value>) -> String {
     match value {
@@ -124,15 +122,7 @@ pub(super) fn clean(value: Option<&Value>) -> String {
     }
 }
 
-pub(super) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(_) => true,
-    }
-}
+pub(super) use mixdog_js::truthy_opt as truthy;
 
 pub(super) fn map_mut(session: &mut Value) -> &mut Map<String, Value> {
     session.as_object_mut().expect("session object")
@@ -159,8 +149,6 @@ pub(super) fn unique(names: impl IntoIterator<Item = String>) -> Vec<String> {
 pub(super) fn tool_name(tool: &Value) -> String {
     clean(tool.get("name"))
 }
-
-// ---- ordering ------------------------------------------------------------------------------------
 
 fn route_rank(name: &str) -> u64 {
     ROUTE_TOOL_ORDER.iter().position(|n| *n == js_trim(name)).map_or(u64::MAX, |i| i as u64)
@@ -242,8 +230,6 @@ fn canonical_deferred_tool_names(catalog: &[Value], names: &[String]) -> Vec<Str
     sorted_names_by_measured_usage(unique(out))
 }
 
-// ---- policy --------------------------------------------------------------------------------------
-
 fn lower(value: &Value) -> String {
     if truthy(Some(value)) { mixdog_js::value_to_string(value).to_lowercase() } else { String::new() }
 }
@@ -311,8 +297,6 @@ pub(super) fn fixed_surface_session(session: &Value) -> bool {
 pub(super) fn fixed_surface_mode(mode: Option<&Value>, exposure: Option<&Value>) -> bool {
     matches!(mode.and_then(Value::as_str), Some("full" | "manifest" | "canonical")) && exposure.and_then(Value::as_str) != Some(TOOL_EXPOSURE_BRIDGE)
 }
-
-// ---- model edit dialect --------------------------------------------------------------------------
 
 fn gpt_family_model(model: &str) -> bool {
     let lowered = js_trim(model).to_lowercase();
@@ -431,8 +415,6 @@ pub(super) fn surviving_entries(session: &Value, retired: &dyn Fn(&Value) -> boo
 fn entry_names(session: &Value) -> HashSet<String> {
     ENTRY_KEYS.iter().flat_map(|key| session.get(*key).and_then(Value::as_array).into_iter().flatten()).map(tool_name).collect()
 }
-
-// ---- the surface ---------------------------------------------------------------------------------
 
 pub struct ToolSurface<'a> {
     pub host: &'a dyn SurfaceHost,
@@ -553,30 +535,35 @@ impl ToolSurface<'_> {
                 removed |= items.len() != before;
             }
         }
-        // A tool the turn-boundary notice would still announce, as added or as removed.
-        if let Some(Value::Object(delta)) = map.get_mut("pendingDeferredToolDelta") {
-            let mut changed = false;
-            if let Some(Value::Array(added)) = delta.get_mut("added") {
-                let before = added.len();
-                added.retain(|entry| kept_name(&clean(entry.get("name"))));
-                changed |= added.len() != before;
-            }
-            // A connected server's tool that left is still announced as removed; a built-in this build no longer has is not.
-            if let Some(Value::Array(gone)) = delta.get_mut("removed") {
-                let before = gone.len();
-                gone.retain(|name| name.as_str().is_none_or(|name| name.starts_with("mcp__") || self.host.defined(name)));
-                changed |= gone.len() != before;
-            }
-            let empty = |key: &str| delta.get(key).and_then(Value::as_array).is_none_or(Vec::is_empty);
-            if changed {
-                removed = true;
-                if empty("added") && empty("removed") {
-                    map.shift_remove("pendingDeferredToolDelta");
-                }
-            }
-        }
+        removed |= self.prune_pending_delta(map, &kept_name);
         let refreshed = lost.iter().any(|name| retired_at_once(name)) && self.refresh_retirement_texts(session);
         removed || carried || refreshed
+    }
+
+    /// A tool the turn-boundary notice (`pendingDeferredToolDelta`) would still announce, as added or as removed, that is gone
+    /// leaves it; a notice left with nothing goes. Whether it changed.
+    fn prune_pending_delta(&self, map: &mut Map<String, Value>, kept_name: &dyn Fn(&str) -> bool) -> bool {
+        let Some(Value::Object(delta)) = map.get_mut("pendingDeferredToolDelta") else { return false };
+        let mut changed = false;
+        if let Some(Value::Array(added)) = delta.get_mut("added") {
+            let before = added.len();
+            added.retain(|entry| kept_name(&clean(entry.get("name"))));
+            changed |= added.len() != before;
+        }
+        // A connected server's tool that left is still announced as removed; a built-in this build no longer has is not.
+        if let Some(Value::Array(gone)) = delta.get_mut("removed") {
+            let before = gone.len();
+            gone.retain(|name| name.as_str().is_none_or(|name| name.starts_with("mcp__") || self.host.defined(name)));
+            changed |= gone.len() != before;
+        }
+        if !changed {
+            return false;
+        }
+        let empty = |key: &str| delta.get(key).and_then(Value::as_array).is_none_or(Vec::is_empty);
+        if empty("added") && empty("removed") {
+            map.shift_remove("pendingDeferredToolDelta");
+        }
+        true
     }
 
     /// The stored entries of [`REFRESHED_WITH_RETIREMENT`] replaced by the registered definitions (the agent's for an agent-owned
@@ -1660,7 +1647,7 @@ mod tests {
         }
     }
 
-    /// Cause C regression (`deferred_select`): when `mcpStatus` reports `scopeOpen: false`, disconnected
+    /// When `mcpStatus` reports `scopeOpen: false`, disconnected
     /// servers belong to a session with no open MCP scope and must not be reported as "still connecting".
     #[test]
     fn render_tool_search_does_not_report_still_connecting_when_mcp_scope_is_closed() {

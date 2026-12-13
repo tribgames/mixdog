@@ -67,7 +67,7 @@ fn source_name(source: Source) -> &'static str {
     SOURCES.iter().find(|(_, s)| *s == source).map_or("", |(n, _)| n)
 }
 
-fn role_name(role: Role) -> &'static str {
+pub(crate) fn role_name(role: Role) -> &'static str {
     match role {
         Role::System => "system",
         Role::User => "user",
@@ -164,8 +164,6 @@ fn str_of<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
 fn pixels(row: &Value, key: &str) -> Option<u32> {
     row.get(key).and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok())
 }
-
-// ---- content ---------------------------------------------------------------------------------------
 
 fn part_of(part: &Value) -> Result<ContentPart, String> {
     let text = |key: &str| str_of(part, key).map(str::to_owned);
@@ -293,8 +291,6 @@ fn content_row(content: &Content) -> Value {
         Content::Parts(parts) => Value::Array(parts.iter().map(part_row).collect()),
     }
 }
-
-// ---- the other typed fields ------------------------------------------------------------------------
 
 fn tier_of(name: &str) -> Option<CacheTier> {
     match name {
@@ -480,8 +476,6 @@ pub fn message_of_owned(row: Value) -> Result<AgentMessage, (String, Value)> {
     }
 }
 
-// ---- writing ---------------------------------------------------------------------------------------
-
 fn set_or_remove(row: &mut Row, key: &str, value: Option<Value>) {
     match value {
         Some(value) => {
@@ -493,12 +487,21 @@ fn set_or_remove(row: &mut Row, key: &str, value: Option<Value>) {
     }
 }
 
-fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) -> Option<Value> {
+/// The `meta` of `m` over the stored `base`, rewriting only the parts that differ from `was` (the row's own reading); `None`
+/// when no part differs, so the stored `meta` stays as it is.
+fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) -> Option<Option<Value>> {
     let mut meta = match base {
         Some(Value::Object(o)) => o.clone(),
+        // A string `meta` is a bare source: the object form keeps it.
+        Some(Value::String(source)) => Map::from_iter([("source".to_owned(), json!(source))]),
         _ => Map::new(),
     };
-    let changed = |same: &dyn Fn(&AgentMessage) -> bool| was.is_none_or(|w| !same(w));
+    let mut any = false;
+    let mut changed = |same: &dyn Fn(&AgentMessage) -> bool| {
+        let differs = was.is_none_or(|w| !same(w));
+        any |= differs;
+        differs
+    };
     if changed(&|w| w.source == m.source) {
         set_or_remove(&mut meta, "source", m.source.map(|s| json!(source_name(s))));
         // The rows Compact writes in the runtime's name are marked synthetic, as Node marks them.
@@ -526,30 +529,12 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
     if changed(&|w| w.message_id == m.message_id && w.originals_missing == m.originals_missing && w.transcript_meta == m.transcript_meta && w.typed == m.typed)
     {
         let mut transcript = meta.get("transcript").and_then(Value::as_object).cloned().unwrap_or_default();
-        match &m.message_id {
-            Some(id) => {
-                transcript.insert("messageId".into(), json!(id));
-            }
-            None => {
-                transcript.shift_remove("messageId");
-            }
-        }
-        match m.originals_missing {
-            0 => {
-                transcript.shift_remove("originalImagesMissing");
-            }
-            lost => {
-                transcript.insert("originalImagesMissing".into(), json!(lost));
-            }
-        }
+        set_or_remove(&mut transcript, "messageId", m.message_id.as_ref().map(|id| json!(id)));
+        set_or_remove(&mut transcript, "originalImagesMissing", (m.originals_missing != 0).then(|| json!(m.originals_missing)));
         for (key, value) in m.transcript_meta.as_ref().and_then(Value::as_object).into_iter().flatten() {
             transcript.entry(key.clone()).or_insert_with(|| value.clone());
         }
-        if m.typed {
-            transcript.insert(TYPED.into(), json!(true));
-        } else {
-            transcript.shift_remove(TYPED);
-        }
+        set_or_remove(&mut transcript, TYPED, m.typed.then(|| json!(true)));
         set_or_remove(&mut meta, "transcript", (!transcript.is_empty()).then(|| Value::Object(transcript)));
     }
     if changed(&|w| w.effort == m.effort) {
@@ -558,11 +543,14 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
     if changed(&|w| w.compact_stub == m.compact_stub) {
         set_or_remove(&mut meta, "compactStub", m.compact_stub.as_ref().map(compact_stub_value));
     }
+    if !any {
+        return None;
+    }
     // A bare `hook` / `skill` source with nothing else is the string form.
     if base.is_none_or(Value::is_string) && meta.len() == 1 && matches!(m.source, Some(Source::Hook | Source::Skill)) {
-        return Some(json!(source_name(m.source.unwrap_or(Source::Hook))));
+        return Some(Some(json!(source_name(m.source.unwrap_or(Source::Hook)))));
     }
-    (!meta.is_empty()).then_some(Value::Object(meta))
+    Some((!meta.is_empty()).then_some(Value::Object(meta)))
 }
 
 fn replay_value(m: &AgentMessage, base: Option<&Value>) -> Option<Value> {
@@ -606,7 +594,7 @@ fn fresh_row(m: &AgentMessage) -> Row {
     set_or_remove(&mut row, "uiDiff", m.ui_diff.as_ref().map(|v| json!(v)));
     set_or_remove(&mut row, "toolMeta", m.tool_meta.clone());
     set_or_remove(&mut row, "agentTaskIds", m.agent_task_ids.as_ref().map(|ids| json!(ids)));
-    set_or_remove(&mut row, "meta", meta_row(m, None, None));
+    set_or_remove(&mut row, "meta", meta_row(m, None, None).flatten());
     row
 }
 
@@ -626,14 +614,13 @@ pub fn row_of(message: &AgentMessage) -> Value {
         row.insert("role".into(), json!(role_name(m.role)));
     }
     if m.content != w.content {
-        let body = content_row(&m.content);
         match row.get_mut("content") {
             Some(Value::Object(envelope)) if is_envelope(envelope) => {
                 let was = envelope.get("content").cloned().unwrap_or(Value::Null);
                 envelope.insert("content".into(), envelope_body(&m.content, &was));
             }
             _ => {
-                row.insert("content".into(), body);
+                row.insert("content".into(), content_row(&m.content));
             }
         }
     } else if let Some(held) = held {
@@ -690,18 +677,8 @@ pub fn row_of(message: &AgentMessage) -> Value {
     if message.agent_task_ids != was.agent_task_ids {
         set_or_remove(&mut row, "agentTaskIds", message.agent_task_ids.as_ref().map(|ids| json!(ids)));
     }
-    if (
-        message.source,
-        message.attempt,
-        &message.submission_ids,
-        &message.message_id,
-        message.originals_missing,
-        &message.transcript_meta,
-        &message.effort,
-        &message.compact_stub,
-    ) != (was.source, was.attempt, &was.submission_ids, &was.message_id, was.originals_missing, &was.transcript_meta, &was.effort, &was.compact_stub)
-    {
-        set_or_remove(&mut row, "meta", meta_row(message, base.get("meta"), Some(&was)));
+    if let Some(meta) = meta_row(message, base.get("meta"), Some(&was)) {
+        set_or_remove(&mut row, "meta", meta);
     }
     Value::Object(row)
 }
@@ -864,6 +841,37 @@ mod tests {
         let back = row_of(&message);
         assert_eq!(back["meta"], json!({ "transcript": { "appliedSkills": ["a"] } }));
         assert_eq!(message_of(&back).unwrap().message_id, None);
+    }
+
+    /// A message whose only change is whether a person typed it writes that into `meta.transcript`, the rest as stored.
+    #[test]
+    fn changing_only_typed_rewrites_the_transcript_mark() {
+        let row = json!({ "role": "user", "content": "hi", "meta": { "transcript": { "messageId": "m1", "typed": true } } });
+        let mut message = message_of(&row).unwrap();
+        assert!(message.typed);
+        message.typed = false;
+        let back = row_of(&message);
+        assert_eq!(back["meta"], json!({ "transcript": { "messageId": "m1" } }));
+        assert!(!message_of(&back).unwrap().typed);
+
+        let row = json!({ "role": "user", "content": "hi", "meta": { "attempt": 1 } });
+        let mut message = message_of(&row).unwrap();
+        message.typed = true;
+        let back = row_of(&message);
+        assert_eq!(back["meta"], json!({ "attempt": 1, "transcript": { "typed": true } }));
+        assert!(message_of(&back).unwrap().typed);
+
+        // A string `meta` is the bare source: the mark is added beside it, for the sources the string form shortens too.
+        for source in ["steering", "hook", "skill"] {
+            let row = json!({ "role": "user", "content": "hi", "meta": source });
+            let mut message = message_of(&row).unwrap();
+            message.typed = true;
+            let back = row_of(&message);
+            assert_eq!(back["meta"], json!({ "source": source, "transcript": { "typed": true } }), "{source}");
+            let again = message_of(&back).unwrap();
+            assert!(again.typed, "{source}");
+            assert_eq!(again.source, message.source, "{source}");
+        }
     }
 
     fn corpus() -> PathBuf {

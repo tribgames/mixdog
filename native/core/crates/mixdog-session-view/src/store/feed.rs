@@ -129,8 +129,6 @@ mod tests {
         assert!(heard(&[notification(json!({ "kind": "task" }), "done")]).is_empty());
     }
 
-    /// Defect caught: `Observing` (the production `ThreadReducer` returned by `StoreFeed::reducer`) fell back to the
-    /// cloning `ThreadReducer::apply_in_place` default instead of observing and mutating `SessionReducer` in place.
     #[test]
     fn observing_apply_in_place_observes_ui_open_and_mutates_state_in_place() {
         let feed = StoreFeed::new(16);

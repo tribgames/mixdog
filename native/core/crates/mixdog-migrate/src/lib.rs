@@ -9,7 +9,6 @@ pub mod journal;
 pub mod json;
 pub mod ledger;
 pub mod legacy_blobs;
-pub mod legacy_owner;
 pub mod plan;
 pub mod post_upgrade;
 pub mod run;

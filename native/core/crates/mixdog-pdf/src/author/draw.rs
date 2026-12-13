@@ -37,15 +37,7 @@ pub fn parse_color(value: &str) -> Result<[f64; 3], String> {
     Ok([channel(0), channel(2), channel(4)])
 }
 
-/// What JavaScript's `||` keeps: a value that is not undefined, null, false, 0, NaN or the empty string.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `pageSize(properties)`: `[width, height]` in points of the `pageSize` property (A4 when there is none), turned on its
 /// side by `orientation: "landscape"`.

@@ -17,7 +17,7 @@ impl WorkspaceService {
             return Err(WsError::invalid("Watch id is already in use."));
         }
         let watcher_id = format!("fs:{}", self.next_watch_id.fetch_add(1, Ordering::Relaxed));
-        let publisher = Arc::new(Publisher::create_ordered(self.search_feeds(), &format!("fs:{id}"), json!({})));
+        let publisher = Arc::new(Publisher::create_ordered(self.feeds.as_ref(), &format!("fs:{id}"), json!({})));
         // Unique watcher id per registration so routing is armed before `watcher.watch` without colliding with or
         // disturbing another connection's or an existing watch that uses the same client watchId.
         self.router.fs.lock().expect("fs watches").insert(watcher_id.clone(), WatchRoute { watch_id: id, publisher: publisher.clone() });

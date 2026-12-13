@@ -49,6 +49,9 @@ use super::review_diff::patch_omitted_file;
 use super::review_diff::review_diff_too_large;
 use super::tracker::PATCH_EDIT_MAX_BYTES;
 
+#[cfg(test)]
+mod ignore_tests;
+
 type R<T> = Result<T, String>;
 
 const COMMAND_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -71,6 +74,33 @@ fn plain(path: String) -> String {
         Some(rest) => format!(r"\\{rest}"),
         None => path.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(path),
     }
+}
+
+/// The `(path, blob oid)` of every `.gitignore`, root or nested, in `ls-tree -r -z` output.
+fn gitignore_blobs_in_tree_listing(ls_tree_z: &[u8]) -> Vec<(String, String)> {
+    let mut gitignore_entries: Vec<(String, String)> = Vec::new();
+    for entry in ls_tree_z.split(|b| *b == 0) {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let Ok(rel) = std::str::from_utf8(&entry[tab + 1..]) else {
+            continue;
+        };
+        if rel != ".gitignore" && !rel.ends_with("/.gitignore") {
+            continue;
+        }
+        let header = std::str::from_utf8(&entry[..tab]).unwrap_or("");
+        let mut parts = header.split_whitespace();
+        let _mode = parts.next();
+        let kind = parts.next();
+        let oid = parts.next();
+        if kind == Some("blob")
+            && let Some(oid) = oid
+        {
+            gitignore_entries.push((rel.to_owned(), oid.to_owned()));
+        }
+    }
+    gitignore_entries
 }
 
 /// `canonicalPath(value)`: `resolve` plus the symlinks of the nearest existing ancestor.
@@ -132,6 +162,17 @@ pub(super) fn nul_list(bytes: &[u8]) -> Vec<String> {
 
 fn literal_pathspec(path: &str) -> String {
     format!(":(literal){path}")
+}
+
+/// A read-only Git run: optional locks off, so the user's `.git` is never written to.
+pub(super) fn readonly_git_options(max_bytes: Option<u64>) -> GitOptions {
+    GitOptions { max_bytes, extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() }
+}
+
+/// The shadow repository's directory name for a root's key: the first 24 hex digits of its SHA-256.
+fn shadow_dir_name(key: &str) -> String {
+    let digest = Sha256::digest(key.as_bytes());
+    digest.iter().flat_map(|b| [b >> 4, b & 15]).take(24).map(|n| char::from_digit(n as u32, 16).expect("hex")).collect()
 }
 
 /// One recorded first state of a path (`baselineFiles`, or a pending tool baseline).
@@ -393,7 +434,7 @@ impl ShadowRepos {
     /// `repositoryRoot(worktree)`.
     pub(super) async fn repository_root(&self, worktree: &str) -> Option<String> {
         let cwd = nodepath::resolve_host(&[if clean(worktree).is_empty() { "." } else { clean(worktree) }]);
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         let out = self
             .shared
             .git
@@ -407,11 +448,20 @@ impl ShadowRepos {
         (!top.is_empty()).then(|| nodepath::resolve_host(&[&top]))
     }
 
+    /// `worktree`'s shadow repository under its capture lock, while the repository is still there.
+    async fn live_root(&self, worktree: &str) -> Option<(Arc<Root>, ChainGuard)> {
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+        Some((root, guard))
+    }
+
     pub(super) fn state_for_root(&self, root: &str) -> Arc<Root> {
         let key = shadow_key(root);
-        let digest = Sha256::digest(key.as_bytes());
-        let name: String = digest.iter().flat_map(|b| [b >> 4, b & 15]).take(24).map(|n| char::from_digit(n as u32, 16).expect("hex")).collect();
-        let git_dir = self.shared.store.join(name);
+        let git_dir = self.shared.store.join(shadow_dir_name(&key));
         let mut states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = states.get(&key)
             && state.git_dir == git_dir
@@ -494,9 +544,7 @@ impl ShadowRepos {
             }
         };
         for key in &keys {
-            let digest = Sha256::digest(key.as_bytes());
-            let name: String = digest.iter().flat_map(|b| [b >> 4, b & 15]).take(24).map(|n| char::from_digit(n as u32, 16).expect("hex")).collect();
-            add_dir(self.shared.store.join(name), &mut git_dirs);
+            add_dir(self.shared.store.join(shadow_dir_name(key)), &mut git_dirs);
         }
         let states: Vec<(String, Arc<Root>)> =
             self.shared.states.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -521,20 +569,14 @@ impl ShadowRepos {
         (removed, kept)
     }
 
-    /// Inspect `baseline_tree` of `worktree`'s shadow repository for `candidates` (`(rel_path, exists_on_disk)`).
     /// Compare `baseline_tree` and `current_tree` in `worktree`'s shadow repository via
     /// `diff-tree -r --no-renames -z`, preserving exact untrimmed native paths. Strictly read-only.
     pub(super) async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
         if clean(baseline_tree).is_empty() || clean(current_tree).is_empty() || baseline_tree == current_tree {
             return Some(Vec::new());
         }
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return None;
-        }
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let (root, _guard) = self.live_root(worktree).await?;
+        let opts = readonly_git_options(None);
         let mut args = vec!["--no-optional-locks".to_owned()];
         args.extend(root.shadow_args(&["diff-tree", "-r", "--no-renames", "-z", baseline_tree, current_tree], None).ok()?);
         let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
@@ -581,13 +623,8 @@ impl ShadowRepos {
         if clean(tree).is_empty() {
             return None;
         }
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return None;
-        }
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let (root, _guard) = self.live_root(worktree).await?;
+        let opts = readonly_git_options(None);
         let mut args = vec!["--no-optional-locks".to_owned()];
         args.extend(root.shadow_args(&["ls-tree", "-r", "-z", "--name-only", tree], None).ok()?);
         let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
@@ -597,50 +634,25 @@ impl ShadowRepos {
     /// Read a blob from `tree` in `worktree`'s shadow repository with checkout filters applied
     /// (`cat-file --filters <tree>:<rel_path>`). Strictly read-only, optional locks off.
     pub(super) async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
-        if clean(tree).is_empty() || rel_path.is_empty() {
-            return None;
-        }
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return None;
-        }
-        let opts = GitOptions {
-            max_bytes: Some(max_bytes.saturating_add(1)),
-            extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())],
-            ..GitOptions::default()
-        };
-        let spec = format!("{tree}:{rel_path}");
-        let mut args = vec!["--no-optional-locks".to_owned()];
-        args.extend(root.shadow_args(&["cat-file", "--filters", &spec], None).ok()?);
-        let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
-        if out.code != 0 || out.stdout.len() as u64 > max_bytes {
-            return None;
-        }
-        Some(out.stdout)
+        self.read_shadow_blob(worktree, tree, rel_path, max_bytes, "--filters").await
     }
 
     /// Read raw blob bytes from `tree` in `worktree`'s shadow repository without checkout/smudge
     /// filters (`cat-file blob <tree>:<rel_path>`). Strictly read-only, optional locks off.
     pub(super) async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.read_shadow_blob(worktree, tree, rel_path, max_bytes, "blob").await
+    }
+
+    /// `cat-file <mode> <tree>:<rel_path>`, up to `max_bytes`.
+    async fn read_shadow_blob(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64, mode: &str) -> Option<Vec<u8>> {
         if clean(tree).is_empty() || rel_path.is_empty() {
             return None;
         }
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return None;
-        }
-        let opts = GitOptions {
-            max_bytes: Some(max_bytes.saturating_add(1)),
-            extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())],
-            ..GitOptions::default()
-        };
+        let (root, _guard) = self.live_root(worktree).await?;
+        let opts = readonly_git_options(Some(max_bytes.saturating_add(1)));
         let spec = format!("{tree}:{rel_path}");
         let mut args = vec!["--no-optional-locks".to_owned()];
-        args.extend(root.shadow_args(&["cat-file", "blob", &spec], None).ok()?);
+        args.extend(root.shadow_args(&["cat-file", mode, &spec], None).ok()?);
         let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
         if out.code != 0 || out.stdout.len() as u64 > max_bytes {
             return None;
@@ -653,7 +665,7 @@ impl ShadowRepos {
     pub(super) async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
         let root_path = self.repository_root(worktree).await?;
         let root = self.state_for_root(&root_path);
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         let status_args: Vec<String> =
             ["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]
                 .into_iter()
@@ -677,8 +689,9 @@ impl ShadowRepos {
             let x = entry[0];
             let y = entry[1];
             let is_rename = matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C');
-            let orig_path = if is_rename { iter.next() } else { None };
-            let _ = orig_path;
+            if is_rename {
+                iter.next();
+            }
             // Ignored or deleted on disk (`D`) has nothing to copy from the working tree.
             if (x == b'!' && y == b'!') || y == b'D' || (x == b'D' && y == b' ') {
                 continue;
@@ -718,43 +731,17 @@ impl ShadowRepos {
         if clean(tree).is_empty() {
             return None;
         }
-        let root_path = self.repository_root(worktree).await?;
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return None;
-        }
+        let (root, _guard) = self.live_root(worktree).await?;
 
         // List every `.gitignore` blob (root or nested) in `tree`.
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         let mut ls_args = vec!["--no-optional-locks".to_owned()];
         ls_args.extend(root.shadow_args(&["ls-tree", "-r", "-z", tree], None).ok()?);
         let ls_out = root.run_args(ls_args, Vec::new(), &opts, true).await.ok()?;
         if ls_out.code != 0 {
             return None;
         }
-        let mut gitignore_entries: Vec<(String, String)> = Vec::new();
-        for entry in ls_out.stdout.split(|b| *b == 0) {
-            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
-                continue;
-            };
-            let Ok(rel) = std::str::from_utf8(&entry[tab + 1..]) else {
-                continue;
-            };
-            if rel != ".gitignore" && !rel.ends_with("/.gitignore") {
-                continue;
-            }
-            let header = std::str::from_utf8(&entry[..tab]).unwrap_or("");
-            let mut parts = header.split_whitespace();
-            let _mode = parts.next();
-            let kind = parts.next();
-            let oid = parts.next();
-            if kind == Some("blob")
-                && let Some(oid) = oid
-            {
-                gitignore_entries.push((rel.to_owned(), oid.to_owned()));
-            }
-        }
+        let gitignore_entries = gitignore_blobs_in_tree_listing(&ls_out.stdout);
 
         let seq = self.shared.temp_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let scratch = tmp_base.join(format!("check-ignore-{}-{seq}", std::process::id()));
@@ -876,20 +863,15 @@ impl ShadowRepos {
     /// normalized Git blobs. Compares the shadow index's cached `(size, mtime)` against live
     /// `lstat` so untouched files are skipped without reading their contents.
     pub(super) async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
-        let Some(root_path) = self.repository_root(worktree).await else {
+        let Some((root, _guard)) = self.live_root(worktree).await else {
             return Vec::new();
         };
-        let root = self.state_for_root(&root_path);
-        let _guard = root.lock().await;
-        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
-            return Vec::new();
-        }
         let has_eol_cfg = !root.st().line_ending_args.is_empty() || root.exists(&Path::new(&root.root).join(".gitattributes")).await;
         if !has_eol_cfg {
             return Vec::new();
         }
 
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         let args: Vec<String> = ["--no-optional-locks", "-c", "core.quotepath=false", "ls-files", "--debug"].into_iter().map(str::to_owned).collect();
         let Ok(out) = root.run_args(args, Vec::new(), &opts, true).await else {
             return Vec::new();
@@ -1083,7 +1065,7 @@ impl Root {
         let mut full = Vec::with_capacity(args.len() + 1);
         full.push("--no-optional-locks".to_owned());
         full.extend(args.iter().map(|a| (*a).to_owned()));
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         self.run_args(full, input, &opts, allow_failure).await
     }
 
@@ -1575,7 +1557,7 @@ impl Root {
         self.ensure_state().await?;
         let mut args = vec!["--no-optional-locks".to_owned()];
         args.extend(self.shadow_args(&["cat-file", "-t", tree], None)?);
-        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let opts = readonly_git_options(None);
         let out = self.run_args(args, Vec::new(), &opts, true).await?;
         Ok(out.code == 0 && clean(&String::from_utf8_lossy(&out.stdout)) == "tree")
     }

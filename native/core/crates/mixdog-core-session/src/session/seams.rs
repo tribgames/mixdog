@@ -7,9 +7,6 @@
 //! transcript projection; [`RunFactory`] by `mixdog-agent` (WP-AGENT); [`FeedFactory`] by
 //! `core::feed` (WP-FEED).
 
-// Transparent names for existing callback/record shapes; no ownership or ordering change.
-type RecordRewriter<'a> = dyn FnMut(&Record) -> Option<Record> + 'a;
-
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
@@ -48,6 +45,7 @@ use tokio::sync::watch;
 
 use super::run::RunPort;
 
+type RecordRewriter<'a> = dyn FnMut(&Record) -> Option<Record> + 'a;
 /// One record's log payload (FORMAT.md §5.1) and the blobs its body slot references, which
 /// are published before the record's barrier (FORMAT.md §4.4).
 #[derive(Clone, Debug)]

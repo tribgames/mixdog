@@ -218,14 +218,17 @@ pub fn reconcile_terminal_result(job: &JobHandle, value: &WorkerResult) {
     job.board.reconcile(&job.task_id, completion);
 }
 
+/// The job's report of `content`, under the route its meta holds ([`JobHandle::reported_identity`]).
+fn identity_report(job: &JobHandle, identity: &Map<String, Value>, content: &str) -> TaskResult {
+    let mut value = job.reported_identity(identity);
+    value.insert("content".into(), Value::String(content.to_owned()));
+    TaskResult::Json(Value::Object(value))
+}
+
 /// `reconcileJobCancelled`: the cancelled turn stopped; the owner's single `cancelled`
 /// notification goes out carrying what the turn produced (header-only when nothing).
 pub fn reconcile_cancelled(job: &JobHandle, identity: &Map<String, Value>, content: &str) {
-    let result = (!content.is_empty()).then(|| {
-        let mut value = job.reported_identity(identity);
-        value.insert("content".into(), Value::String(content.to_owned()));
-        TaskResult::Json(Value::Object(value))
-    });
+    let result = (!content.is_empty()).then(|| identity_report(job, identity, content));
     job.board.settle_cancelled(&job.task_id, result);
 }
 
@@ -249,12 +252,7 @@ pub fn reconcile_failed(job: &JobHandle, error: &TurnError, identity: &Map<Strin
     if job.terminal_value().is_some() {
         return;
     }
-    let report = error.carried_report.as_deref().filter(|r| !r.is_empty());
-    let result = report.map(|report| {
-        let mut value = job.reported_identity(identity);
-        value.insert("content".into(), Value::String(report.to_owned()));
-        TaskResult::Json(Value::Object(value))
-    });
+    let result = error.carried_report.as_deref().filter(|r| !r.is_empty()).map(|report| identity_report(job, identity, report));
     job.board.reconcile(
         &job.task_id,
         Completion {

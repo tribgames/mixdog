@@ -20,15 +20,7 @@ pub fn rectangles_overlap(left: [f64; 4], right: [f64; 4]) -> bool {
     left[0] < right[0] + right[2] && left[0] + left[2] > right[0] && left[1] < right[1] + right[3] && left[1] + left[3] > right[1]
 }
 
-/// JavaScript truthiness of an optional value.
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(_) => true,
-    }
-}
+pub(crate) use mixdog_js::truthy_opt as truthy;
 
 /// A caller places a field the way a PDF reader reports one: a rectangle and a kind. Both spellings reach the box the
 /// writer draws, so the field lands instead of failing as an empty one. Changes the field, as the source does.

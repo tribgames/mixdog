@@ -99,7 +99,6 @@ fn git_env() -> EnvSpec {
     EnvSpec { inherit: true, set: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], remove: Vec::new() }
 }
 
-/// `findRepositoryRoot`: the nearest ancestor holding `.git` (a directory, or a worktree's file).
 /// `_probeRepositoryChangeState`.
 async fn change_state(processes: &dyn ProcessManager, root: &Path) -> Option<String> {
     let args = ["--no-optional-locks", "-C", &root.to_string_lossy(), "status", "--porcelain=v1", "--untracked-files=normal"].map(str::to_owned).to_vec();
@@ -213,6 +212,7 @@ impl StartupProbes {
         futures::future::join_all(requests.iter().map(|request| self.run(observed, request, false))).await;
     }
 }
+
 /// `os.homedir()`: the environment's home folder when it is set and not empty, else the account's (the passwd entry on
 /// Unix, where HOME may be unset).
 fn resolve_home(env: Option<std::ffi::OsString>, account: impl FnOnce() -> Option<std::path::PathBuf>) -> std::path::PathBuf {
@@ -234,7 +234,6 @@ pub struct PromptFacts {
 impl PromptFacts {
     /// The facts from the process: the home folder, PATH, and the instruction-files override.
     pub fn from_process(plugin_root: std::path::PathBuf, data_dir: std::path::PathBuf, stored_instruction_files: Option<serde_json::Value>) -> Self {
-        // `os.homedir()`: the environment's home folder, else (Unix, HOME unset) the account's passwd entry.
         let home = resolve_home(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }), std::env::home_dir);
         Self { plugin_root, data_dir, home_dir: home, path_env: std::env::var("PATH").unwrap_or_default(), stored_instruction_files }
     }
@@ -384,10 +383,8 @@ mod tests {
     use std::process::Command;
 
     use mixdog_agent::env::Clock;
-    use mixdog_core_api::domain::tool::ToolIo;
 
     use super::*;
-    use crate::run_host::prompt_session::PromptPaths;
     use crate::run_host::prompt_session::SessionPrompt;
     use crate::run_host::prompt_session::SessionPromptInput;
     use crate::run_host::prompt_session::compose_session_prompt;
@@ -618,11 +615,7 @@ mod tests {
     /// A composition that meets a full io-interactive lane waits for room and composes; it is not refused.
     #[tokio::test]
     async fn a_composition_at_a_full_lane_waits_for_room() {
-        let tokens = mixdog_rt::testing::tokens();
-        let (io, probes) = probes_for(&tokens);
-        let observed = Arc::new(StartupObservations::new(Arc::new(Fixed)));
-        let data = tempfile::tempdir().unwrap();
-        let facts = Arc::new(PromptFacts::from_process(data.path().to_path_buf(), data.path().to_path_buf(), None));
+        let (io, probes, observed, facts, _data) = composition_parts();
         let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::InteractiveIo);
         let cancel = CancellationToken::new();
         let composing = compose(&io, &probes, &observed, facts, &cancel, tail_job(None, false));
@@ -646,11 +639,7 @@ mod tests {
         let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(repo.path()).output().unwrap().status.success(), "git {args:?}");
         git(&["init", "-q"]);
         std::fs::write(repo.path().join("note.txt"), "x").unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let (io, probes) = probes_for(&tokens);
-        let observed = Arc::new(StartupObservations::new(Arc::new(Fixed)));
-        let data = tempfile::tempdir().unwrap();
-        let facts = Arc::new(PromptFacts::from_process(data.path().to_path_buf(), data.path().to_path_buf(), None));
+        let (io, probes, observed, facts, _data) = composition_parts();
         let cwd = repo.path().to_string_lossy().into_owned();
         let tail = compose(&io, &probes, &observed, facts, &CancellationToken::new(), tail_job(Some(cwd), true)).await.unwrap();
         assert!(tail.contains("Git startup state:"), "{tail}");

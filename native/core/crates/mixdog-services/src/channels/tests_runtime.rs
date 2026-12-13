@@ -616,8 +616,7 @@ async fn automation_is_present_while_something_enabled_exists() {
 }
 
 /// A finished one-shot keeps its switch on and is never armed again, so the worker's start decision does not count it, as
-/// the worker's arming does not. Before, the decision counted every switched-on schedule, and the doctor reported a
-/// stopped worker with active automation while nothing was due.
+/// the worker's arming does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_one_shot_is_not_active_automation() {
     let e = env().await;
@@ -847,34 +846,11 @@ struct LoopbackServer {
     service: Arc<WebhookService>,
     tunnels: Arc<dyn TunnelStarter>,
     server: tokio::sync::Mutex<Option<WebhookServer>>,
-    /// Notified once the receiver is bound and its tunnel started (the relay identity is persisted).
-    bound: tokio::sync::Notify,
-    /// Notified once a stop has closed the receiver.
-    stopped: tokio::sync::Notify,
-    /// The save's reload held as [`LateReloads`] holds it, when the test holds it.
-    reloads: Option<Arc<LateReloads>>,
-    /// Set by the test: the next start is announced on `at_relisten` and waits for a `relisten_go` permit.
-    hold_relisten: std::sync::atomic::AtomicBool,
-    at_relisten: tokio::sync::Notify,
-    relisten_go: tokio::sync::Semaphore,
-    /// Set by the test: the receiver binds the settings' port (walking up as Node does) instead of an ephemeral one.
-    settings_port: std::sync::atomic::AtomicBool,
 }
 
 impl LoopbackServer {
-    fn new(service: Arc<WebhookService>, tunnels: Arc<dyn TunnelStarter>, reloads: Option<Arc<LateReloads>>) -> Self {
-        Self {
-            service,
-            tunnels,
-            server: tokio::sync::Mutex::new(None),
-            bound: Default::default(),
-            stopped: Default::default(),
-            reloads,
-            hold_relisten: Default::default(),
-            at_relisten: Default::default(),
-            relisten_go: tokio::sync::Semaphore::new(0),
-            settings_port: Default::default(),
-        }
+    fn new(service: Arc<WebhookService>, tunnels: Arc<dyn TunnelStarter>) -> Self {
+        Self { service, tunnels, server: tokio::sync::Mutex::new(None) }
     }
 
     async fn listening(&self) -> bool {
@@ -884,24 +860,13 @@ impl LoopbackServer {
 
 #[async_trait]
 impl WebhookListener for LoopbackServer {
-    async fn start(&self, settings: &WebhookSettings) -> Result<(), String> {
-        if self.hold_relisten.swap(false, Ordering::SeqCst) {
-            self.at_relisten.notify_one();
-            self.relisten_go.acquire().await.expect("the gate stays open").forget();
-        }
-        let port = if self.settings_port.load(Ordering::SeqCst) { settings.port.as_u64().expect("a numeric port") as u16 } else { 0 };
-        let mut server = WebhookServer::new(self.service.clone(), self.tunnels.clone(), port);
+    async fn start(&self, _: &WebhookSettings) -> Result<(), String> {
+        let mut server = WebhookServer::new(self.service.clone(), self.tunnels.clone(), 0);
         server.start().await?;
         let replaced = self.server.lock().await.replace(server);
         if let Some(mut old) = replaced {
             old.stop().await;
         }
-        if let Some(reloads) = &self.reloads {
-            // A reload still held goes on now; it finds the runtime up and the port kept, so the
-            // receiver goes on listening.
-            reloads.release_late();
-        }
-        self.bound.notify_one();
         Ok(())
     }
     async fn stop(&self) -> Result<(), String> {
@@ -909,93 +874,7 @@ impl WebhookListener for LoopbackServer {
         if let Some(mut server) = server {
             server.stop().await;
         }
-        self.stopped.notify_one();
         Ok(())
-    }
-}
-
-struct LateReloads {
-    inner: Arc<StateScheduleStore>,
-    init_released: std::sync::atomic::AtomicBool,
-    /// Notified when a read is held.
-    arrived: tokio::sync::Notify,
-    /// The held reads go on.
-    open: tokio::sync::watch::Sender<bool>,
-}
-
-impl LateReloads {
-    /// Lets the held reload go at the start's bind.
-    fn release_late(&self) {
-        self.open.send_replace(true);
-    }
-}
-
-#[async_trait]
-impl ScheduleStore for LateReloads {
-    async fn get(&self, name: &str) -> Result<Option<Schedule>, ScheduleError> {
-        self.inner.get(name).await
-    }
-    async fn list(&self) -> Result<Vec<Schedule>, ScheduleError> {
-        if !self.init_released.load(Ordering::SeqCst) {
-            self.arrived.notify_one();
-            self.open.subscribe().wait_for(|open| *open).await.expect("the gate lives as long as the store");
-        }
-        self.inner.list().await
-    }
-    async fn mark_fired(&self, name: &str, at: chrono::DateTime<chrono::Utc>) -> Result<(), ScheduleError> {
-        self.inner.mark_fired(name, at).await
-    }
-    async fn set_next_fire(&self, name: &str, at: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), ScheduleError> {
-        self.inner.set_next_fire(name, at).await
-    }
-    async fn advance_cursor(&self, name: &str, s: chrono::DateTime<chrono::Utc>, next: Option<chrono::DateTime<chrono::Utc>>) -> Result<bool, ScheduleError> {
-        self.inner.advance_cursor(name, s, next).await
-    }
-    async fn claim_run(
-        &self,
-        name: &str,
-        s: chrono::DateTime<chrono::Utc>,
-        started: chrono::DateTime<chrono::Utc>,
-        next: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<bool, ScheduleError> {
-        self.inner.claim_run(name, s, started, next).await
-    }
-    async fn mark_success(&self, name: &str, at: chrono::DateTime<chrono::Utc>) -> Result<(), ScheduleError> {
-        self.inner.mark_success(name, at).await
-    }
-    async fn mark_failure(&self, name: &str, at: chrono::DateTime<chrono::Utc>) -> Result<(), ScheduleError> {
-        self.inner.mark_failure(name, at).await
-    }
-    async fn mark_skipped(&self, name: &str, at: chrono::DateTime<chrono::Utc>) -> Result<(), ScheduleError> {
-        self.inner.mark_skipped(name, at).await
-    }
-    async fn mark_done(&self, name: &str) -> Result<(), ScheduleError> {
-        self.inner.mark_done(name).await
-    }
-    async fn set_deferred(&self, name: &str, until: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), ScheduleError> {
-        self.inner.set_deferred(name, until).await
-    }
-    async fn set_skipped_until(&self, name: &str, until: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), ScheduleError> {
-        self.inner.set_skipped_until(name, until).await
-    }
-}
-
-#[async_trait]
-impl ScheduleRecords for LateReloads {
-    async fn upsert(&self, def: &Schedule) -> Result<Schedule, ScheduleError> {
-        self.inner.upsert(def).await
-    }
-    async fn rename(&self, old: &str, def: &Schedule, timing_changed: bool) -> Result<Option<Schedule>, ScheduleError> {
-        self.inner.rename(old, def, timing_changed).await
-    }
-    async fn delete(&self, name: &str) -> Result<bool, ScheduleError> {
-        self.inner.delete(name).await
-    }
-    async fn set_enabled(&self, name: &str, enabled: bool) -> Result<Option<Schedule>, ScheduleError> {
-        self.inner.set_enabled(name, enabled).await
-    }
-    async fn record_delivery(&self, name: &str, run_id: &str, entry: Option<Value>) -> Result<(), ScheduleError> {
-        self.inner.record_delivery(name, run_id, entry).await
     }
 }
 
@@ -1027,7 +906,7 @@ async fn saving_a_webhook_leaves_the_hook_identity_and_the_setup_shows_the_publi
         Arc::new(|| 0),
     ));
     let tunnels = Arc::new(RelayTunnelStarter::new(tokens().durability_io, data.path().to_path_buf(), Some(relay.into())));
-    let listener = Arc::new(LoopbackServer::new(service.clone(), tunnels, None));
+    let listener = Arc::new(LoopbackServer::new(service.clone(), tunnels));
     let automation = Arc::new(WebhookAutomation::new(e.settings.clone(), service, listener));
     let scheduler =
         Scheduler::new(e.schedules.clone(), Arc::new(HomeScheduleRunner::new(e.routines.clone())), Arc::new(SystemClock), e.work.clone(), Tz::UTC, Vec::new());
@@ -1074,7 +953,7 @@ async fn the_receiver_follows_what_is_registered_unless_the_settings_say_otherwi
         Arc::new(|| 0),
     ));
     let tunnels = Arc::new(RelayTunnelStarter::new(tokens().durability_io, data.path().to_path_buf(), Some("off".into())));
-    let listener = Arc::new(LoopbackServer::new(service.clone(), tunnels, None));
+    let listener = Arc::new(LoopbackServer::new(service.clone(), tunnels));
     let automation = WebhookAutomation::new(e.settings.clone(), service, listener.clone());
     *e.settings.webhook.lock().unwrap() = WebhookSettings::default();
 

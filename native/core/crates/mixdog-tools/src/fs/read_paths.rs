@@ -78,14 +78,19 @@ pub(super) fn is_windows_device_path(p: &str) -> bool {
     WIN_RESERVED_BASENAMES.contains(&stem.as_str())
 }
 
+/// `p` past a leading `X:` drive.
+fn after_drive(p: &str) -> &str {
+    let bytes = p.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() { &p[2..] } else { p }
+}
+
 /// A component ending in a dot or space, or holding a colon after the drive: Win32 resolves a
 /// different path, or an alternate data stream.
 pub(super) fn has_unsafe_win32_component(p: &str) -> bool {
     if !cfg!(windows) || p.is_empty() {
         return false;
     }
-    let bytes = p.as_bytes();
-    let rest = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() { &p[2..] } else { p };
+    let rest = after_drive(p);
     rest.split(['\\', '/']).filter(|part| !part.is_empty()).any(|raw| {
         if raw.is_ascii() {
             return raw != "." && raw != ".." && (raw.ends_with(['.', ' ']) || raw.contains(':'));
@@ -131,8 +136,7 @@ pub(super) fn has_invalid_win32_chars(p: &str) -> bool {
     if !cfg!(windows) || p.is_empty() {
         return false;
     }
-    let bytes = p.as_bytes();
-    let rest = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() { &p[2..] } else { p };
+    let rest = after_drive(p);
     rest.split(['\\', '/']).filter(|part| !part.is_empty()).any(|part| part != "." && part != ".." && part.contains(['"', '<', '>', '|', '?', '*']))
 }
 
@@ -158,9 +162,7 @@ pub(super) fn posix_path_to_windows(p: &str, host: Host) -> String {
     if host != Host::Windows {
         return p.to_owned();
     }
-    let re = |cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str| -> &'static regex::Regex {
-        cell.get_or_init(|| regex::Regex::new(pattern).expect("a fixed pattern"))
-    };
+    let re = super::common::fixed_regex;
     if let Some(m) = re(&CYG, r"^/cygdrive/([a-zA-Z])/").captures(p) {
         return format!("{}:\\{}", &m[1], p[11..].replace('/', "\\"));
     }
@@ -239,9 +241,7 @@ pub(super) fn home_dir() -> Option<String> {
 pub(super) fn host_spelling(out: &str, host: Host) -> String {
     static POSIX_DRIVE_COLON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static POSIX_SHAPES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = |cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str| -> &'static regex::Regex {
-        cell.get_or_init(|| regex::Regex::new(pattern).expect("a fixed pattern"))
-    };
+    let re = super::common::fixed_regex;
     match host {
         Host::Windows => {
             if re(&POSIX_SHAPES, r"^(?:/[a-zA-Z]/|/cygdrive/[a-zA-Z]/|/mnt/[a-zA-Z]/|//)").is_match(out) {
@@ -256,11 +256,13 @@ pub(super) fn host_spelling(out: &str, host: Host) -> String {
         Host::Other => out.to_owned(),
     }
 }
+
 /// The order Node lists a directory in: the file system's own on Windows (NTFS keeps names in
 /// upper-cased UTF-16 order), libuv's `alphasort` (bytes) everywhere else.
 pub(super) fn dir_order_key(name: &str) -> Vec<u16> {
     if cfg!(windows) { name.to_uppercase().encode_utf16().collect() } else { name.bytes().map(u16::from).collect() }
 }
+
 /// The segments of an absolute forward-slash path as `path.resolve` leaves them: a drive keeps its place, repeated
 /// separators and `.` vanish, and `..` removes the previous segment (never the root).
 fn resolve_segments(path: &str) -> String {
@@ -278,6 +280,7 @@ fn resolve_segments(path: &str) -> String {
     }
     format!("{head}/{}", stack.join("/"))
 }
+
 /// `normalizeErrorMessage`'s `redact` of one absolute path (forward slashes): relative to `cwd`
 /// when under it, else behind the runtime, data, root or home prefix it lies under.
 pub(super) fn redact(raw: &str, cwd: Option<&str>) -> String {
@@ -313,6 +316,7 @@ pub(super) fn redact(raw: &str, cwd: Option<&str>) -> String {
     }
     fwd
 }
+
 /// `normalizeErrorMessage`'s pass over quoted absolute paths: each is redacted as `redact` does.
 pub(crate) fn normalize_error_message(msg: &str, cwd: Option<&str>) -> String {
     static QUOTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();

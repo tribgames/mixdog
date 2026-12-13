@@ -142,7 +142,7 @@ pub struct RegisteredEligibility(pub Arc<dyn RouteFacts>);
 
 impl RegisteredEligibility {
     fn now_ms() -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        mixdog_rt::time::now_ms_u64()
     }
 
     /// The quota stop the agent reported on the route with a known reset: `Some(Some(stop))` until the reset, `Some(None)`
@@ -312,7 +312,7 @@ pub fn port_message(error: &PortError) -> String {
 
 /// `isAgentOwner(session)`.
 fn is_agent_owner(session: &Value) -> bool {
-    session.get("owner").is_some_and(|o| mixdog_js::js_trim(&mixdog_js::value_to_string(o)).to_lowercase() == "agent")
+    session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner)
 }
 
 fn str_field(map: &Obj, keys: &[&str]) -> Option<String> {
@@ -342,13 +342,17 @@ enum VertexAdcStatus {
     NoLogin,
 }
 
+/// `name`'s trimmed value; `None` when unset or blank.
+fn env_value(env: &(dyn Fn(&str) -> Option<String> + Send + Sync), name: &str) -> Option<String> {
+    env(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 fn home_dir_from_env(env: &(dyn Fn(&str) -> Option<String> + Send + Sync)) -> Option<PathBuf> {
-    let var = |name: &str| env(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
+    if let Some(home) = env_value(env, "HOME").or_else(|| env_value(env, "USERPROFILE")) {
         return Some(PathBuf::from(home));
     }
     if cfg!(windows)
-        && let (Some(drive), Some(path)) = (var("HOMEDRIVE"), var("HOMEPATH"))
+        && let (Some(drive), Some(path)) = (env_value(env, "HOMEDRIVE"), env_value(env, "HOMEPATH"))
     {
         return Some(PathBuf::from(format!("{drive}{path}")));
     }
@@ -356,12 +360,11 @@ fn home_dir_from_env(env: &(dyn Fn(&str) -> Option<String> + Send + Sync)) -> Op
 }
 
 fn gcloud_dir_from_env(env: &(dyn Fn(&str) -> Option<String> + Send + Sync)) -> Option<PathBuf> {
-    let var = |name: &str| env(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    if let Some(dir) = var("CLOUDSDK_CONFIG") {
+    if let Some(dir) = env_value(env, "CLOUDSDK_CONFIG") {
         return Some(PathBuf::from(dir));
     }
     if cfg!(windows)
-        && let Some(appdata) = var("APPDATA")
+        && let Some(appdata) = env_value(env, "APPDATA")
     {
         return Some(PathBuf::from(appdata).join("gcloud"));
     }
@@ -428,8 +431,7 @@ fn resolve_vertex_project(
 ///   ADC (never falls back to metadata server on malformed/unreadable files); if missing, returns [`VertexAdcStatus::NoLogin`]
 ///   so metadata-server ADC may be used.
 fn vertex_adc_status(env: &(dyn Fn(&str) -> Option<String> + Send + Sync)) -> VertexAdcStatus {
-    let var = |name: &str| env(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    let explicit = var("GOOGLE_APPLICATION_CREDENTIALS");
+    let explicit = env_value(env, "GOOGLE_APPLICATION_CREDENTIALS");
     let path = match &explicit {
         Some(path) => PathBuf::from(path),
         None => {
@@ -550,7 +552,10 @@ async fn custom_additional_keys(
     Ok(found)
 }
 
-fn provider_entry<'a>(config: &'a Obj, provider: &str, lower: &str) -> Option<&'a Obj> {
+/// The providers whose credential is one API key in the key store.
+pub(super) const API_KEY_PROVIDERS: [&str; 9] = ["openai", "anthropic", "gemini", "google", "deepseek", "xai", "openrouter", "stepfun", "cursor-api"];
+
+pub(super) fn provider_entry<'a>(config: &'a Obj, provider: &str, lower: &str) -> Option<&'a Obj> {
     config.get("providers").and_then(Value::as_object).and_then(|providers| providers.get(provider).or_else(|| providers.get(lower))).and_then(Value::as_object)
 }
 
@@ -575,7 +580,7 @@ async fn provider_has_credentials_detailed(
     }
     let key_cfg = key_config_of(entry);
     match lower.as_str() {
-        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" => {
+        name if API_KEY_PROVIDERS.contains(&name) => {
             let store_id = if lower == "google" { "gemini" } else { lower.as_str() };
             let resolved = keys.resolve(store_id, &key_cfg).await.map_err(|error| error.message)?;
             Ok(!resolved.trim().is_empty())
@@ -709,7 +714,7 @@ pub(crate) async fn oauth_credential_fingerprint(
         let slot = store.current_slot(canonical).await;
         if canonical == "cursor-oauth"
             && slot == "default"
-            && let Some(token) = env("CURSOR_ACCESS_TOKEN").map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+            && let Some(token) = env_value(env, "CURSOR_ACCESS_TOKEN")
         {
             return Some(sha256_hex(&[b"oauth-override", canonical.as_bytes(), slot.as_bytes(), token.as_bytes()]));
         }
@@ -726,12 +731,12 @@ pub(crate) async fn oauth_credential_fingerprint(
         });
     }
     if canonical == "cursor-oauth"
-        && let Some(token) = env("CURSOR_ACCESS_TOKEN").map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+        && let Some(token) = env_value(env, "CURSOR_ACCESS_TOKEN")
     {
         return Some(sha256_hex(&[b"oauth-override", canonical.as_bytes(), b"default", token.as_bytes()]));
     }
     let path = OAUTH_OWN_FILES.iter().find(|(id, _, _)| *id == canonical).and_then(|(_, file, var_name)| {
-        if let Some(explicit) = env(var_name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+        if let Some(explicit) = env_value(env, var_name) {
             return Some(PathBuf::from(explicit));
         }
         let paths = Paths::resolve(Path::new("."), &|name| env(name).map(OsString::from), home_dir_from_env(env))?;
@@ -763,6 +768,10 @@ fn sha256_hex(parts: &[&[u8]]) -> String {
         hasher.update(part);
         hasher.update([0u8]);
     }
+    prefixed_hex(hasher)
+}
+
+fn prefixed_hex(hasher: Sha256) -> String {
     let digest = hasher.finalize();
     let mut out = String::with_capacity(7 + digest.len() * 2);
     out.push_str("sha256:");
@@ -790,7 +799,7 @@ pub(crate) async fn provider_credential_fingerprint(
     let entry = provider_entry(config, provider, &lower);
     let key_cfg = key_config_of(entry);
     match lower.as_str() {
-        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" => {
+        name if API_KEY_PROVIDERS.contains(&name) => {
             let store_id = if lower == "google" { "gemini" } else { lower.as_str() };
             let resolved = keys.resolve(store_id, &key_cfg).await.ok()?;
             let trimmed = resolved.trim();
@@ -839,14 +848,7 @@ pub(crate) async fn provider_credential_fingerprint(
                 hasher.update([0u8]);
                 hasher.update(extra.trim().as_bytes());
             }
-            let digest = hasher.finalize();
-            let mut out = String::with_capacity(7 + digest.len() * 2);
-            out.push_str("sha256:");
-            for byte in digest {
-                use std::fmt::Write;
-                let _ = write!(&mut out, "{byte:02x}");
-            }
-            Some(out)
+            Some(prefixed_hex(hasher))
         }
         _ => None,
     }
@@ -1091,7 +1093,7 @@ impl HopHost for RegistryHopHost {
     }
 
     async fn unavailable_cause(&self, provider: &str) -> (Option<String>, bool) {
-        (self.deps.facts.init_error(provider), mixdog_ai::service::admin_route::provider_switched_off(&self.config(), provider))
+        (self.deps.facts.init_error(provider), provider_switched_off(&self.config(), provider))
     }
 
     fn raw_context_window(&self, provider: &str, model: &str, route: &Value) -> Option<u64> {

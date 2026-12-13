@@ -195,7 +195,7 @@ pub struct Book {
 }
 
 fn hex(digest: &Digest) -> String {
-    digest.0.iter().map(|b| format!("{b:02x}")).collect()
+    mixdog_js::hex_encode(&digest.0)
 }
 
 fn unhex(text: &str) -> Option<Digest> {

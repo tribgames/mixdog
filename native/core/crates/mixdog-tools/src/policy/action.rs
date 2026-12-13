@@ -133,14 +133,6 @@ impl GrantKey {
             Self::Tool(_) | Self::BrowserSite(_) | Self::BrowserUploadSite(_) => true,
         }
     }
-
-    /// Whether a stored `allow` for this key may exist: any rememberable
-    /// action category (everything except payments and permanent deletes), a
-    /// rememberable tool, or an existing browser site key.
-    pub fn may_be_allowed(&self) -> bool {
-        self.rememberable()
-    }
-
     pub fn is_tool(&self) -> bool {
         matches!(self, Self::Tool(_))
     }

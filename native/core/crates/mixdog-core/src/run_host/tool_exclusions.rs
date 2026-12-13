@@ -47,6 +47,3 @@ pub fn request_begin(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, d
         refresh_surface(&directory, &thread);
     })
 }
-
-#[cfg(test)]
-mod tests {}

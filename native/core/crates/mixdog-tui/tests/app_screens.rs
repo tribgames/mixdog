@@ -39,8 +39,6 @@ fn rows_of(grid: &Grid) -> Vec<String> {
     (0..grid.height).map(|y| grid.row_text(y)).collect()
 }
 
-/// Every cell is the same glyph in the same style under the same link (a continuation cell only has to be one: Ink writes no
-
 fn text(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
 }
@@ -427,7 +425,7 @@ fn a_picker_replaces_the_prompt_area_with_its_title_items_and_help() {
 }
 
 #[test]
-fn the_slash_palette_lists_the_matching_commands_under_the_typed_text() {
+fn the_slash_palette_lists_the_matching_commands_in_order_above_the_typed_text() {
     let scene = json!({
         "state": { "items": conversation() },
         "promptDraft": "/mo",
@@ -442,7 +440,8 @@ fn the_slash_palette_lists_the_matching_commands_under_the_typed_text() {
     let monitor = find(&rows, "Watch a background job");
     let mode = find(&rows, "Switch the workflow mode");
     assert!(model < monitor && monitor < mode, "commands keep their order");
-    assert!(find(&rows, "/mo") > mode || rows.iter().filter(|row| row.contains("/mo")).count() >= 1);
+    let typed = rows.iter().rposition(|row| row.contains("/mo")).expect("the typed text is on the screen");
+    assert!(typed > mode, "the prompt holding the typed text is under the palette:\n{}", rows.join("\n"));
 }
 
 #[test]

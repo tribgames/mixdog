@@ -20,6 +20,7 @@ use super::config_values;
 use super::preserve;
 use super::session_metadata::SESSION_METADATA_FILE;
 use super::source;
+use super::source::resolve;
 use super::state_tables;
 use crate::error::Blocked;
 use crate::error::Result;
@@ -126,10 +127,6 @@ fn key_name(kind: ItemKind) -> String {
         Ok(serde_json::Value::String(name)) => name,
         other => unreachable!("an item kind serializes to a string, got {other:?}"),
     }
-}
-
-fn resolve(profile: &Path, relative: &str) -> std::path::PathBuf {
-    source::resolve(profile, relative)
 }
 
 /// The source entry of `relative` when it is a regular file; absent otherwise.

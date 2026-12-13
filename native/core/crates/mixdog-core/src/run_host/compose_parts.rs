@@ -107,8 +107,6 @@ pub type HopsBuilder = Box<dyn FnOnce(&Arc<SessionDirectory>, &Arc<dyn RouteFact
 /// HopSessions of a directory.
 pub type HopSessionsBuilder = Box<dyn FnOnce(&Arc<SessionDirectory>) -> Arc<dyn HopSessions> + Send>;
 
-// ---- the late directory ----------------------------------------------------------------------
-
 /// The session directory, bound once after the turn path builds it.
 #[derive(Default)]
 pub struct LateDirectory(OnceLock<Weak<SessionDirectory>>);
@@ -195,8 +193,6 @@ pub fn hook_scope(directory: Arc<LateDirectory>) -> mixdog_mcp::hook_bus::ScopeO
     Arc::new(move |session_id: &str| directory.live_header(session_id).and_then(|header| super::session_tools::header_scope(&header).map(str::to_owned)))
 }
 
-// ---- the rows the tool pool is built from ----------------------------------------------------
-
 pub struct EarlyIn {
     pub data_dir: PathBuf,
     pub durability: DurabilityIo,
@@ -253,8 +249,6 @@ pub fn early_rows(input: EarlyIn) -> EarlyRows {
         goal_titles,
     }
 }
-
-// ---- the rows that need the tool pool --------------------------------------------------------
 
 /// What the READY rows of `TurnPathParts` are built from, besides the process services.
 pub struct ReadyIn {
@@ -319,8 +313,6 @@ pub fn hops(
             .with_accounts(accounts)
     })
 }
-
-// ---- views over the late directory ------------------------------------------------------------
 
 fn unbound() -> PortError {
     PortError::Unavailable { capability: "session".into(), message: "the session directory is not up".into() }
@@ -453,8 +445,6 @@ impl mixdog_core_api::ApprovalSurfaces for LateApprovalSurfaces {
     }
 }
 
-// ---- rows with one owner each ------------------------------------------------------------------
-
 /// The secret slots and the service that fills them from the desktop: ONE `SecretSlots`, held by
 /// `SecretFill` (the handoff env) and by `approval/provideSecret`.
 pub struct SecretInput {
@@ -485,8 +475,6 @@ pub fn pending_rows(directory: &Arc<SessionDirectory>, clock: Arc<dyn mixdog_cor
 pub fn live_routes(config: Config, facts: Arc<dyn RouteFacts>) -> Arc<SessionRoutes> {
     Arc::new(SessionRoutes::new(move |request: &Route| resolve_route(&config.agent(), request, &|provider, full| facts.is_known(provider, full))))
 }
-
-// ---- the late cells' bound() checks -------------------------------------------------------------
 
 impl Bound for LateDirectory {
     fn cell(&self) -> &'static str {
@@ -806,7 +794,6 @@ pub fn config_hosts(input: ConfigHostsIn) -> Arc<ConfigHosts> {
         surface: input.surface,
     })
 }
-// ---- the whole TurnPathParts -----------------------------------------------------------------
 
 /// Every part another owner builds. The daemon fills it as each lands; nothing here has a default.
 pub struct Owed {

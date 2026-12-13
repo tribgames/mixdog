@@ -161,7 +161,6 @@ const SIGN_IN_HINT: &str = "sign in again in Providers";
 
 pub(crate) fn opencode_inference_reauth(mut error: ProviderError) -> ProviderError {
     if error.status == Some(401) && error.kind == mixdog_core_api::domain::provider::ErrorKind::Auth && !error.reauth_required {
-        error.kind = mixdog_core_api::domain::provider::ErrorKind::Auth;
         error.code = Some("invalid_grant".into());
         error.reauth_required = true;
         error.message = reauth_message(&CompatProfile::opencode_go(), "");

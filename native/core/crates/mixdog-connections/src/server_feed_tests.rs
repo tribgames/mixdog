@@ -157,7 +157,7 @@ fn ids(feed: &ServerFeed) -> Vec<String> {
     ids
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_feed_sessions_fold() {
     let client = stub(vec![(
         "thread/list",
@@ -194,7 +194,7 @@ async fn server_feed_sessions_fold() {
 }
 
 /// A row that left the server's list leaves the roster, but the session still exists: only a delete ends its run state.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_feed_unlisted_row_leaves_the_roster_without_ending_the_session() {
     let client = stub(vec![("thread/list", vec![Reply::Value(json!({ "data": [row("a", "kept", 10), row("b", "hidden", 20)] }))])]);
     let feed = ServerFeed::attach(client.clone());

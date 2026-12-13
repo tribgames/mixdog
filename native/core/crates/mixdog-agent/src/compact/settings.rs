@@ -102,15 +102,7 @@ pub fn adopt_session_compaction(session: &mut Doc, saved: &Doc) {
 static UNLIMITED_DURATION: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:unlimited|never)$", "i"));
 static DURATION: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(\d+(?:\.\d+)?)(ms|s|m|h)?$", ""));
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use mixdog_js::truthy;
 
 /// `clean(value)`: `String(value ?? '').trim()`.
 fn clean(value: Option<&Value>) -> String {

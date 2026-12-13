@@ -102,6 +102,11 @@ fn resolves_directly_via_winspawn(program: &str, env: &[(OsString, OsString)]) -
     directories.map(|dir| dir.join(&file)).any(|candidate| std::fs::symlink_metadata(&candidate).is_ok() && std::path::absolute(&candidate).is_ok())
 }
 
+/// The `cmd.exe` tail that runs `script` with `args`, refused as an invalid argument when it cannot be quoted safely.
+#[cfg(windows)]
+fn encode_batch(script: &str, args: &[String]) -> Result<String, ProcessError> {
+    encode_windows_batch_command(script, args).map_err(|reason| ProcessError::InvalidArgument { reason })
+}
 /// Resolves a Windows `CommandSpec::Argv` program to an absolute batch script path when it targets
 /// a `.cmd`/`.bat` (directly, via an explicit relative path against the manager's current directory
 /// just like `winspawn::resolve_program`, or via `PATHEXT` lookup on absolute `PATH` entries when
@@ -119,7 +124,7 @@ fn resolve_windows_batch_script(program: &str, env: &[(OsString, OsString)]) -> 
             return Ok(None);
         }
         // Validate forbidden characters before probing disk so unsafe paths report InvalidArgument.
-        encode_windows_batch_command(program, &[]).map_err(|reason| ProcessError::InvalidArgument { reason })?;
+        encode_batch(program, &[])?;
         if std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
             return Ok(Some(program.to_owned()));
         }
@@ -137,7 +142,7 @@ fn resolve_windows_batch_script(program: &str, env: &[(OsString, OsString)]) -> 
         if !looks_like_batch {
             return Ok(None);
         }
-        encode_windows_batch_command(program, &[]).map_err(|reason| ProcessError::InvalidArgument { reason })?;
+        encode_batch(program, &[])?;
         // Resolve explicit relative paths against the manager's current directory, matching `winspawn::resolve_program`.
         let abs = std::path::absolute(path).map_err(|e| ProcessError::Io { os_code: e.raw_os_error() })?;
         let abs_str = abs
@@ -145,7 +150,7 @@ fn resolve_windows_batch_script(program: &str, env: &[(OsString, OsString)]) -> 
             .into_os_string()
             .into_string()
             .map_err(|_| ProcessError::InvalidArgument { reason: "resolved Windows batch script path is not valid UTF-8".to_owned() })?;
-        encode_windows_batch_command(&abs_str, &[]).map_err(|reason| ProcessError::InvalidArgument { reason })?;
+        encode_batch(&abs_str, &[])?;
         if std::fs::metadata(&abs).is_ok_and(|m| m.is_file()) {
             return Ok(Some(abs_str));
         }
@@ -153,7 +158,7 @@ fn resolve_windows_batch_script(program: &str, env: &[(OsString, OsString)]) -> 
     }
 
     if looks_like_batch {
-        encode_windows_batch_command(program, &[]).map_err(|reason| ProcessError::InvalidArgument { reason })?;
+        encode_batch(program, &[])?;
     } else if resolves_directly_via_winspawn(program, env) {
         return Ok(None);
     }
@@ -185,7 +190,7 @@ impl Launch {
                 #[cfg(windows)]
                 if let Some(script) = resolve_windows_batch_script(program, env)? {
                     let shell = system_cmd_exe()?;
-                    let tail = encode_windows_batch_command(&script, args).map_err(|reason| ProcessError::InvalidArgument { reason })?;
+                    let tail = encode_batch(&script, args)?;
                     let launch = Self { program: shell, args: WINDOWS_BATCH_SWITCHES.iter().map(|s| (*s).to_owned()).collect(), raw_tail: Some(tail) };
                     if launch.command_line().encode_utf16().count() > WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16 {
                         return Err(ProcessError::InvalidArgument {

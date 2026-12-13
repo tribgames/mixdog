@@ -558,15 +558,23 @@ fn page_of(
         catalog.instructions_for(thread, &names)
     };
     let reserve = ContinueWith { names: encode_continuation(&vec![available.len(); docs.len()], &"f".repeat(16), 99_999_999) };
-    let build = |entries: &[Entry],
-                 missing: &[String],
-                 blocked: &[Blocked],
-                 matches: &[Match],
-                 omitted: &[String],
-                 instructions: &str,
-                 cont: Option<&ContinueWith>| {
-        serde_json::to_string(&Page { entries, missing, blocked, matches, omitted, mcp_instructions: instructions, note: DESCRIBE_NOTE, continue_with: cont })
-            .expect("page serializes")
+    let page_json = |entries: &[Entry], continue_with: Option<&ContinueWith>| {
+        let instructions = instructions_of(entries);
+        let page = Page {
+            entries,
+            missing: &missing,
+            blocked: &blocked,
+            matches: &matches,
+            omitted: &omitted,
+            mcp_instructions: &instructions,
+            note: DESCRIBE_NOTE,
+            continue_with,
+        };
+        serde_json::to_string(&page).expect("page serializes")
+    };
+    let fits_page = |entries: &[Entry]| {
+        let text = page_json(entries, Some(&reserve));
+        text.len() <= DESCRIBE_MAX_BYTES && estimate_tokens(&text) <= DESCRIBE_MAX_TOKENS
     };
 
     let mut entries: Vec<Entry> = Vec::new();
@@ -576,40 +584,14 @@ fn page_of(
         let doc = &docs[entry_index];
         if offset == 0 {
             let whole = || Entry::Whole { name: doc.name.clone(), schema_revision: doc.revision.clone(), complete: true, document: doc.value.clone() };
-            let mut trial = std::mem::take(&mut entries);
-            trial.push(whole());
-            let instr = instructions_of(&trial);
-            let page = Page {
-                entries: &trial,
-                missing: &missing,
-                blocked: &blocked,
-                matches: &matches,
-                omitted: &omitted,
-                mcp_instructions: &instr,
-                note: DESCRIBE_NOTE,
-                continue_with: Some(&reserve),
-            };
-            if fits(&page) {
-                entries = trial;
+            entries.push(whole());
+            if fits_page(&entries) {
                 entry_index += 1;
                 continue;
             }
-            trial.pop();
-            entries = trial;
+            entries.pop();
             // A document that fits on a page of its own starts the next page whole.
-            let alone = vec![whole()];
-            let instr = instructions_of(&alone);
-            let page = Page {
-                entries: &alone,
-                missing: &missing,
-                blocked: &blocked,
-                matches: &matches,
-                omitted: &omitted,
-                mcp_instructions: &instr,
-                note: DESCRIBE_NOTE,
-                continue_with: Some(&reserve),
-            };
-            if !entries.is_empty() && fits(&page) {
+            if !entries.is_empty() && fits_page(&[whole()]) {
                 next_position = Some((entry_index, 0));
                 break;
             }
@@ -625,17 +607,7 @@ fn page_of(
         let try_len = |len: usize, entries: &[Entry]| -> bool {
             let mut trial = entries.to_vec();
             trial.push(chunk_entry(len));
-            let instr = instructions_of(&trial);
-            fits(&Page {
-                entries: &trial,
-                missing: &missing,
-                blocked: &blocked,
-                matches: &matches,
-                omitted: &omitted,
-                mcp_instructions: &instr,
-                note: DESCRIBE_NOTE,
-                continue_with: Some(&reserve),
-            })
+            fits_page(&trial)
         };
         let (mut low, mut high) = (0usize, chars.len() - offset);
         while low < high {
@@ -668,8 +640,7 @@ fn page_of(
         }
         None => None,
     };
-    let instr = instructions_of(&entries);
-    Ok(build(&entries, &missing, &blocked, &matches, &omitted, &instr, continue_with.as_ref()))
+    Ok(page_json(&entries, continue_with.as_ref()))
 }
 
 pub struct LoadTool {

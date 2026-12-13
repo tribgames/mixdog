@@ -217,13 +217,12 @@ pub(crate) fn json_string(text: &str) -> String {
     out
 }
 
-/// The page report with the snapshot: the downloads this reply should mention are taken (marked reported) first.
-fn report_snapshot(
+/// The page report, with the snapshot when one is given: the downloads this reply should mention are taken (marked reported) first.
+fn page_report(
     ctx: &ReplyContext<'_>,
     page: &mut ReplyPage<'_>,
     ledgers: &mut PageLedgers,
-    payload: &BrowserSnapshotPayload,
-    brief_against: Option<&RefSet>,
+    snapshot: Option<(&BrowserSnapshotPayload, Option<&RefSet>)>,
 ) -> String {
     let downloads = take_downloads(page.downloads, &mut page.state.downloads_reported_at, page.download_reports, page.now_ms);
     let mut diagnostics = SnapshotDiagnostics {
@@ -232,21 +231,18 @@ fn report_snapshot(
         pending_file_chooser: page.facts.pending_file_chooser.as_ref(),
         ledgers,
     };
-    (ctx.redact)(&format_snapshot(payload, &mut diagnostics, &SnapshotExtras { downloads: &downloads, brief_against }))
+    let text = match snapshot {
+        Some((payload, brief_against)) => format_snapshot(payload, &mut diagnostics, &SnapshotExtras { downloads: &downloads, brief_against }),
+        None => format_page_report(&mut diagnostics, &SnapshotExtras { downloads: &downloads, brief_against: None }),
+    };
+    (ctx.redact)(&text)
 }
 
 /// The same page report without a snapshot, for a reply that keeps the caller's refs: whatever is new since the last report, or
 /// nothing (`reportPage`).
 pub fn page_report_text(ctx: &ReplyContext<'_>, page: &mut ReplyPage<'_>, ledgers: &mut PageLedgers) -> String {
     page.state.observe_facts(page.facts);
-    let downloads = take_downloads(page.downloads, &mut page.state.downloads_reported_at, page.download_reports, page.now_ms);
-    let mut diagnostics = SnapshotDiagnostics {
-        pending_dialog: page.facts.pending_dialog.as_ref(),
-        dismissed_dialog: page.state.dismissed.as_mut(),
-        pending_file_chooser: page.facts.pending_file_chooser.as_ref(),
-        ledgers,
-    };
-    (ctx.redact)(&format_page_report(&mut diagnostics, &SnapshotExtras { downloads: &downloads, brief_against: None }))
+    page_report(ctx, page, ledgers, None)
 }
 
 /// A value an `evaluate` returned as text, redacted and cut to `max_chars` UTF-16 units (`formatEvaluationValue`). `None` is what
@@ -297,6 +293,29 @@ fn document_changed(before: Option<&str>, after: Option<&str>, include_scroll: b
     Some(false)
 }
 
+fn completed_notes(effect: &ReplyEffect, opened: &[String]) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(settle_ms) = effect.settle_ms.filter(|ms| *ms != 0) {
+        notes.push(format!("Explicit settle completed after {settle_ms}ms."));
+    }
+    if effect.expected.is_some() {
+        if effect.preexisting_postcondition {
+            notes.push(
+                "Postcondition was already true before this action, so it proves nothing about it; the action executed once. \
+                 Verify with a condition only this action makes true."
+                    .to_owned(),
+            );
+        } else {
+            notes.push(format!("Postcondition met after {}ms; action executed once.", effect.postcondition_elapsed_ms));
+        }
+    }
+    if !opened.is_empty() {
+        let names: Vec<String> = opened.iter().map(|name| json_string(name)).collect();
+        notes.push(format!("Opened {} as a new page; act on it with that tab name, or call list_tabs for its URL.", names.join(", ")));
+    }
+    notes
+}
+
 /// What the reply says besides the snapshot: waits that completed, pages that opened, and a gesture the page visibly ignored.
 fn effect_notes(request: &ReplyRequest<'_>, page: &mut ReplyPage<'_>, capture: &SnapshotCapture<'_>, snapshot: &str) -> Vec<String> {
     let effect = &request.effect;
@@ -318,25 +337,7 @@ fn effect_notes(request: &ReplyRequest<'_>, page: &mut ReplyPage<'_>, capture: &
     let side_effect = !opened.is_empty() || snapshot.contains("Downloads since last report:");
     let same_address = effect.baseline.as_ref().is_some_and(|baseline| baseline.url == capture.payload.url);
     let unchanged = reacted == Some(false) && same_address && !side_effect && !proven;
-    let mut notes = Vec::new();
-    if let Some(settle_ms) = effect.settle_ms.filter(|ms| *ms != 0) {
-        notes.push(format!("Explicit settle completed after {settle_ms}ms."));
-    }
-    if effect.expected.is_some() {
-        if effect.preexisting_postcondition {
-            notes.push(
-                "Postcondition was already true before this action, so it proves nothing about it; the action executed once. \
-                 Verify with a condition only this action makes true."
-                    .to_owned(),
-            );
-        } else {
-            notes.push(format!("Postcondition met after {}ms; action executed once.", effect.postcondition_elapsed_ms));
-        }
-    }
-    if !opened.is_empty() {
-        let names: Vec<String> = opened.iter().map(|name| json_string(name)).collect();
-        notes.push(format!("Opened {} as a new page; act on it with that tab name, or call list_tabs for its URL.", names.join(", ")));
-    }
+    let mut notes = completed_notes(effect, &opened);
     if unchanged {
         notes.push(format!(
             "No observable change: the document, URL, and control values are the same as before this {action}. \
@@ -358,60 +359,36 @@ pub async fn build_reply(
     snapshot: Option<SnapshotCapture<'_>>,
     screenshot: Option<ScreenshotInput<'_>>,
 ) -> Result<ToolReply, ReplyError> {
-    let Some(capture) = snapshot else {
-        page.state.observe_facts(page.facts);
-        let effect = &request.effect;
-        let opened = page.state.take_new_popups(page.facts);
-        let mut notes = Vec::new();
-        if let Some(settle_ms) = effect.settle_ms.filter(|ms| *ms != 0) {
-            notes.push(format!("Explicit settle completed after {settle_ms}ms."));
-        }
-        if effect.expected.is_some() {
-            if effect.preexisting_postcondition {
-                notes.push(
-                    "Postcondition was already true before this action, so it proves nothing about it; the action executed once. \
-                     Verify with a condition only this action makes true."
-                        .to_owned(),
-                );
-            } else {
-                notes.push(format!("Postcondition met after {}ms; action executed once.", effect.postcondition_elapsed_ms));
-            }
-        }
-        if !opened.is_empty() {
-            let names: Vec<String> = opened.iter().map(|name| json_string(name)).collect();
-            notes.push(format!("Opened {} as a new page; act on it with that tab name, or call list_tabs for its URL.", names.join(", ")));
-        }
-        let report = page_report_text(ctx, page, ledgers);
-        let text = [notes.join(" "), report].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
-        let mut reply = ToolReply {
-            text,
-            outcome: Some(if effect.expected.is_some() && effect.preexisting_postcondition { ReplyOutcome::Inconclusive } else { ReplyOutcome::Completed }),
-            ..ToolReply::default()
-        };
-        if let Some(input) = screenshot {
-            attach_screenshot(ctx.files, &mut reply, input).await?;
-        }
-        return Ok(reply);
-    };
     page.state.observe_facts(page.facts);
-    // Deliberately NOT deduplicated against the previous snapshot. Identical page text is common precisely when a gesture
-    // reproduces the same result ("Mouse dragged" twice), and that text is the only evidence the gesture landed. Trading it for
-    // tokens would break the verify-after-dispatch contract, so repetition stays.
-    let brief_against = if request.brief { request.brief_against } else { None };
-    let report = report_snapshot(ctx, page, ledgers, capture.payload, brief_against);
     let effect = &request.effect;
-    if let Some(expected) = &effect.expected
-        && !effect.postcondition_matched
-    {
-        let action = if request.action.is_empty() { "browser" } else { request.action };
-        return Err(ReplyError::new(format!(
-            "Postcondition failed after {}ms; the {action} action executed once and was not retried. Expected {expected}.\n\n{report}",
-            effect.postcondition_elapsed_ms
-        )));
-    }
-    let notes = effect_notes(request, page, &capture, &report);
+    let text = match snapshot {
+        None => {
+            let opened = page.state.take_new_popups(page.facts);
+            let notes = completed_notes(effect, &opened);
+            let report = page_report(ctx, page, ledgers, None);
+            [notes.join(" "), report].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+        }
+        Some(capture) => {
+            // Deliberately NOT deduplicated against the previous snapshot. Identical page text is common precisely when a gesture
+            // reproduces the same result ("Mouse dragged" twice), and that text is the only evidence the gesture landed. Trading it for
+            // tokens would break the verify-after-dispatch contract, so repetition stays.
+            let brief_against = if request.brief { request.brief_against } else { None };
+            let report = page_report(ctx, page, ledgers, Some((capture.payload, brief_against)));
+            if let Some(expected) = &effect.expected
+                && !effect.postcondition_matched
+            {
+                let action = if request.action.is_empty() { "browser" } else { request.action };
+                return Err(ReplyError::new(format!(
+                    "Postcondition failed after {}ms; the {action} action executed once and was not retried. Expected {expected}.\n\n{report}",
+                    effect.postcondition_elapsed_ms
+                )));
+            }
+            let notes = effect_notes(request, page, &capture, &report);
+            if notes.is_empty() { report } else { format!("{}\n\n{report}", notes.join(" ")) }
+        }
+    };
     let mut reply = ToolReply {
-        text: if notes.is_empty() { report } else { format!("{}\n\n{report}", notes.join(" ")) },
+        text,
         outcome: Some(if effect.expected.is_some() && effect.preexisting_postcondition { ReplyOutcome::Inconclusive } else { ReplyOutcome::Completed }),
         ..ToolReply::default()
     };

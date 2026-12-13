@@ -42,18 +42,24 @@ use super::patch::change_path_key;
 use super::patch::clean;
 use super::patch::cmp_change_path;
 use super::patch::obj_str;
-use super::ports::GitOptions;
 use super::ports::ShadowDiffEntry;
 use super::ports::WorktreeBase;
 use super::recovery_fs;
 use super::recovery_fs::GuardedOpError;
-use super::recovery_fs::LiveInspect;
 use super::recovery_fs::StableReadResult;
 use super::review_diff::Obj;
 use super::service::Inner;
 use super::service::Tracker;
+use super::shadow::readonly_git_options;
 use super::tracker::PatchRoot;
 use super::undo_to_point::fs_ops;
+
+#[cfg(test)]
+mod phase_tests;
+mod plan;
+
+use plan::PlannedOp;
+use plan::intent_paths_for;
 
 /// Maximum per-file raw byte size captured for recovery (10 MiB, derived from `shadow::MAX_UNTRACKED_FILE_BYTES`).
 pub const RECOVERY_MAX_FILE_BYTES: u64 = super::shadow::MAX_UNTRACKED_FILE_BYTES as u64;
@@ -125,13 +131,10 @@ impl RecoveryPathEntry {
     }
 
     pub fn excluded_reason_and_detail(&self) -> Option<(RecoveryExcludedReason, String)> {
-        if let RecoveryPathState::Excluded { reason, detail } = &self.end {
-            return Some((*reason, if detail.is_empty() { reason.label().to_owned() } else { detail.clone() }));
-        }
-        if let RecoveryPathState::Excluded { reason, detail } = &self.start {
-            return Some((*reason, if detail.is_empty() { reason.label().to_owned() } else { detail.clone() }));
-        }
-        None
+        [&self.end, &self.start].into_iter().find_map(|state| match state {
+            RecoveryPathState::Excluded { reason, detail } => Some((*reason, if detail.is_empty() { reason.label().to_owned() } else { detail.clone() })),
+            _ => None,
+        })
     }
 
     pub fn has_earlier_version(&self) -> bool {
@@ -157,9 +160,7 @@ impl RecoveryPathEntry {
         }
         match &self.start {
             RecoveryPathState::Absent => matches!(self.end, RecoveryPathState::Present { .. }),
-            RecoveryPathState::Present { blob_stored, git_oid, .. } => {
-                *blob_stored || (self.clean_tracked_at_start && git_oid.as_deref().is_some_and(|o| !o.is_empty()))
-            }
+            RecoveryPathState::Present { .. } => self.has_earlier_version(),
             RecoveryPathState::Excluded { .. } => false,
         }
     }
@@ -844,6 +845,166 @@ fn is_gitignore_path(rel_path: &str) -> bool {
     rel_path == ".gitignore" || rel_path.ends_with("/.gitignore")
 }
 
+/// The exclusion `map` records for `rel`, under its exact spelling or its lookup `key`.
+fn excluded_lookup<'a>(map: &'a HashMap<String, super::ports::ExcludedPathEntry>, rel: &str, key: &str) -> Option<&'a super::ports::ExcludedPathEntry> {
+    map.get(rel).or_else(|| map.iter().find(|(k, _)| native_path_lookup_key(k) == key).map(|(_, v)| v))
+}
+
+/// A changed path recovery lists but cannot restore.
+fn excluded_path_entry(rel_path: String, reason: RecoveryExcludedReason, detail: String) -> RecoveryPathEntry {
+    RecoveryPathEntry {
+        rel_path,
+        start: RecoveryPathState::Excluded { reason, detail: detail.clone() },
+        end: RecoveryPathState::Excluded { reason, detail },
+        exactness: None,
+        clean_tracked_at_start: false,
+        mixed_with_tool_edit: false,
+        created_dirs: Vec::new(),
+        reapply_blob: None,
+        reapply_absent: false,
+        no_start_case_alias: false,
+        state: "applied".to_owned(),
+        status: "X".to_owned(),
+    }
+}
+
+/// The turn-end state the sealed `end_tree` holds: the live file's own fingerprint and mode while
+/// its bytes match the sealed ones, else the sealed bytes, so Undo leaves a post-seal edit or
+/// deletion untouched.
+fn sealed_end_state(
+    live: Option<&recovery_fs::LiveInspectMeta>,
+    end_raw: Option<&Vec<u8>>,
+    end_filt: Option<&Vec<u8>>,
+    git_oid: Option<String>,
+    end_git_mode: u32,
+) -> Option<RecoveryPathState> {
+    if let Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, lf_sha256, size, mode, .. }) = live {
+        let matches_raw = end_raw.is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
+        let matches_filt = end_filt.is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
+        let eol_active = end_raw.is_some() && end_filt.is_some() && end_raw != end_filt;
+        let matches_lf_norm = eol_active && end_raw.is_some_and(|b| recovery_fs::sha256_lf_normalized_hex(b) == *lf_sha256);
+        if matches_raw || matches_filt || matches_lf_norm {
+            return Some(RecoveryPathState::Present { sha256: sha256.clone(), size: *size, mode: Some(*mode), git_oid, blob_stored: false });
+        }
+    }
+    end_filt.or(end_raw).map(|sealed_bytes| RecoveryPathState::Present {
+        sha256: recovery_fs::sha256_hex(sealed_bytes),
+        size: sealed_bytes.len() as u64,
+        mode: Some(end_git_mode),
+        git_oid,
+        blob_stored: false,
+    })
+}
+
+/// The turn-start states the baseline's raw and checkout-filtered blobs give (the filtered one
+/// only when it differs).
+fn shadow_start_candidates(raw: Option<&Vec<u8>>, filtered: Option<&Vec<u8>>, mode: u32, git_oid: Option<String>) -> Vec<RecoveryPathState> {
+    let present = |bytes: &Vec<u8>| RecoveryPathState::Present {
+        sha256: recovery_fs::sha256_hex(bytes),
+        size: bytes.len() as u64,
+        mode: Some(mode),
+        git_oid: git_oid.clone(),
+        blob_stored: false,
+    };
+    let mut out = Vec::new();
+    if let Some(bytes) = raw {
+        out.push(present(bytes));
+    }
+    if let Some(bytes) = filtered
+        && raw != Some(bytes)
+    {
+        out.push(present(bytes));
+    }
+    out
+}
+
+/// The turn-end state a path's tool edits must explain: the sealed one, else a sealed deletion, else
+/// what the live file shows.
+fn tool_check_end_state(
+    sealed_end_present: Option<&RecoveryPathState>,
+    diff: Option<&ShadowDiffEntry>,
+    end_ex: Option<&super::ports::ExcludedPathEntry>,
+    became_ignored: bool,
+    live: Option<&recovery_fs::LiveInspectMeta>,
+) -> RecoveryPathState {
+    if let Some(p) = sealed_end_present {
+        p.clone()
+    } else if diff.is_some_and(|d| d.status == "D") && end_ex.is_none() && !became_ignored {
+        RecoveryPathState::Absent
+    } else {
+        match live {
+            Some(recovery_fs::LiveInspectMeta::Absent) | None => RecoveryPathState::Absent,
+            Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, size, mode, .. }) => RecoveryPathState::Present {
+                sha256: sha256.clone(),
+                size: *size,
+                mode: Some(*mode),
+                git_oid: diff.and_then(|d| d.new_oid.clone()),
+                blob_stored: false,
+            },
+            _ => RecoveryPathState::Excluded { reason: RecoveryExcludedReason::Unreadable, detail: "unavailable for tool check".to_owned() },
+        }
+    }
+}
+
+/// Recovery's turn-end state for a path, with `max_file_bytes` enforced. Excluded is strictly
+/// distinct from Absent: a live, unreadable, oversized or ignored file is never recorded as a deletion.
+fn recovery_end_state(
+    end_ex: Option<&super::ports::ExcludedPathEntry>,
+    became_ignored: bool,
+    diff: Option<&ShadowDiffEntry>,
+    sealed_end_present: Option<RecoveryPathState>,
+    live: Option<&recovery_fs::LiveInspectMeta>,
+    max_file_bytes: u64,
+) -> RecoveryPathState {
+    if let Some(ex) = end_ex {
+        RecoveryPathState::Excluded { reason: ex.reason, detail: ex.detail.clone() }
+    } else if became_ignored {
+        RecoveryPathState::Excluded { reason: RecoveryExcludedReason::IgnoredRuleChanged, detail: "file became ignored by ignore rules".to_owned() }
+    } else if diff.is_some_and(|d| d.status == "D") {
+        // Sealed `end_tree` recorded a deletion: even if the user recreated the file after
+        // seal, the expected turn-end state is `Absent`.
+        RecoveryPathState::Absent
+    } else if let Some(p) = sealed_end_present {
+        match &p {
+            RecoveryPathState::Present { size, .. } if *size > max_file_bytes => RecoveryPathState::Excluded {
+                reason: RecoveryExcludedReason::OverSizeLimit,
+                detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
+            },
+            _ => p,
+        }
+    } else {
+        match live {
+            Some(recovery_fs::LiveInspectMeta::Absent) | None => RecoveryPathState::Absent,
+            Some(recovery_fs::LiveInspectMeta::RegularFile { size, .. }) if *size > max_file_bytes => RecoveryPathState::Excluded {
+                reason: RecoveryExcludedReason::OverSizeLimit,
+                detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
+            },
+            Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, size, mode, .. }) => RecoveryPathState::Present {
+                sha256: sha256.clone(),
+                size: *size,
+                mode: Some(*mode),
+                git_oid: diff.and_then(|d| d.new_oid.clone()),
+                blob_stored: false,
+            },
+            Some(recovery_fs::LiveInspectMeta::OverSizeLimit { size }) => RecoveryPathState::Excluded {
+                reason: RecoveryExcludedReason::OverSizeLimit,
+                detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
+            },
+            Some(recovery_fs::LiveInspectMeta::Unreadable(d) | recovery_fs::LiveInspectMeta::SharingViolation(d)) => {
+                RecoveryPathState::Excluded { reason: RecoveryExcludedReason::Unreadable, detail: d.clone() }
+            }
+            Some(recovery_fs::LiveInspectMeta::NonRegular(d)) => {
+                RecoveryPathState::Excluded { reason: RecoveryExcludedReason::NonRegularFile, detail: d.clone() }
+            }
+            Some(recovery_fs::LiveInspectMeta::Unsafe(d)) => RecoveryPathState::Excluded { reason: RecoveryExcludedReason::UnsafePath, detail: d.clone() },
+            Some(recovery_fs::LiveInspectMeta::CaseAliasConflict { expected, found }) => RecoveryPathState::Excluded {
+                reason: RecoveryExcludedReason::UnsafePath,
+                detail: format!("case-insensitive alias conflict: expected {expected}, found {found}"),
+            },
+        }
+    }
+}
+
 /// RAII pin protecting one recovery blob digest from concurrent GC while in flight or being read.
 pub(super) struct RecoveryBlobPin {
     inner: Arc<Inner>,
@@ -991,10 +1152,6 @@ fn strip_recovery_blobs_in_record(record: &mut Obj) -> bool {
         }
     }
     changed
-}
-
-fn readonly_git_options(max_bytes: Option<u64>) -> GitOptions {
-    GitOptions { max_bytes, extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() }
 }
 
 /// Whether the file's last edit-tool step ended at `end_state`.
@@ -1402,6 +1559,15 @@ impl Inner {
                 let _ = fs_ops::sync_dir(&dir);
             })
             .await;
+    }
+
+    /// Updates `rel_path`'s row of the intent journal, when there is one, and writes it again.
+    async fn update_intent_path(&self, intent_opt: &mut Option<RecoveryIntentRecord>, rel_path: &str, update: impl FnOnce(&mut RecoveryIntentPath)) {
+        let Some(intent) = intent_opt else { return };
+        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == rel_path) {
+            update(ip);
+        }
+        let _ = self.write_intent_durable(intent).await;
     }
 
     /// Read the cached on-disk stat byte size of `rel_path` from the user's `.git/index`
@@ -1872,8 +2038,8 @@ impl Inner {
         }
         for rel in start_excluded.keys().chain(end_excluded.keys()) {
             let key = native_path_lookup_key(rel);
-            let s_ex = start_excluded.get(rel).or_else(|| start_excluded.iter().find(|(k, _)| native_path_lookup_key(k) == key).map(|(_, v)| v));
-            let e_ex = end_excluded.get(rel).or_else(|| end_excluded.iter().find(|(k, _)| native_path_lookup_key(k) == key).map(|(_, v)| v));
+            let s_ex = excluded_lookup(&start_excluded, rel, &key);
+            let e_ex = excluded_lookup(&end_excluded, rel, &key);
             let untouched_excluded = !diff_by_key.contains_key(&key)
                 && !tool_index_by_key.contains_key(&change_path_key(rel))
                 && matches!((s_ex, e_ex), (Some(a), Some(b)) if a.reason == b.reason && a.stamp.is_some() && a.stamp == b.stamp);
@@ -1966,6 +2132,10 @@ impl Inner {
         };
         let was_ignored_failed = was_ignored_opt.is_none() && !check_was_ignored.is_empty();
         let was_ignored = was_ignored_opt.unwrap_or_default();
+        let now_ignored_at =
+            |key: &str| now_ignored.contains(key) || (now_ignored_failed && check_now_ignored.iter().any(|p| native_path_lookup_key(p) == key));
+        let was_ignored_at =
+            |key: &str| was_ignored.contains(key) || (was_ignored_failed && check_was_ignored.iter().any(|p| native_path_lookup_key(p) == key));
 
         let mut budget = TurnBudgetTracker::new(max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes);
         let mut out_entries: Vec<RecoveryPathEntry> = Vec::new();
@@ -1978,23 +2148,7 @@ impl Inner {
                 let _ = write!(&mut hex, "{b:02x}");
             }
             let display = format!("<non-utf8:{hex}>");
-            out_entries.push(RecoveryPathEntry {
-                rel_path: display,
-                start: RecoveryPathState::Excluded {
-                    reason: RecoveryExcludedReason::UnsafePath,
-                    detail: "non-UTF-8 path cannot be safely restored".to_owned(),
-                },
-                end: RecoveryPathState::Excluded { reason: RecoveryExcludedReason::UnsafePath, detail: "non-UTF-8 path cannot be safely restored".to_owned() },
-                exactness: None,
-                clean_tracked_at_start: false,
-                mixed_with_tool_edit: false,
-                created_dirs: Vec::new(),
-                reapply_blob: None,
-                reapply_absent: false,
-                no_start_case_alias: false,
-                state: "applied".to_owned(),
-                status: "X".to_owned(),
-            });
+            out_entries.push(excluded_path_entry(display, RecoveryExcludedReason::UnsafePath, "non-UTF-8 path cannot be safely restored".to_owned()));
         }
 
         // Recognize pure tool renames (`oldPath -> path` with `status == "R"`, `revertable == true`):
@@ -2049,23 +2203,14 @@ impl Inner {
             if old_is_symlink != tool_start_is_symlink || new_is_symlink != tool_end_is_symlink {
                 continue;
             }
-            fn lookup_ex<'a>(map: &'a HashMap<String, super::ports::ExcludedPathEntry>, rel: &str, k: &str) -> Option<&'a super::ports::ExcludedPathEntry> {
-                map.get(rel).or_else(|| map.iter().find(|(ek, _)| native_path_lookup_key(ek) == k).map(|(_, v)| v))
-            }
-            let start_ex_old = lookup_ex(&start_excluded, old_path, &old_key);
-            let end_ex_old = lookup_ex(&end_excluded, old_path, &old_key);
-            let start_ex_new = lookup_ex(&start_excluded, new_path, &new_key);
-            let end_ex_new = lookup_ex(&end_excluded, new_path, &new_key);
-            let old_became_ignored = (now_ignored.contains(&old_key)
-                || (now_ignored_failed && check_now_ignored.iter().any(|p| native_path_lookup_key(p) == old_key)))
-                && !tracked_keys.contains(&super::shadow::shadow_key(old_path));
-            let old_was_ignored =
-                was_ignored.contains(&old_key) || (was_ignored_failed && check_was_ignored.iter().any(|p| native_path_lookup_key(p) == old_key));
-            let new_became_ignored = (now_ignored.contains(&new_key)
-                || (now_ignored_failed && check_now_ignored.iter().any(|p| native_path_lookup_key(p) == new_key)))
-                && !tracked_keys.contains(&super::shadow::shadow_key(new_path));
-            let new_was_ignored =
-                was_ignored.contains(&new_key) || (was_ignored_failed && check_was_ignored.iter().any(|p| native_path_lookup_key(p) == new_key));
+            let start_ex_old = excluded_lookup(&start_excluded, old_path, &old_key);
+            let end_ex_old = excluded_lookup(&end_excluded, old_path, &old_key);
+            let start_ex_new = excluded_lookup(&start_excluded, new_path, &new_key);
+            let end_ex_new = excluded_lookup(&end_excluded, new_path, &new_key);
+            let old_became_ignored = now_ignored_at(&old_key) && !tracked_keys.contains(&super::shadow::shadow_key(old_path));
+            let old_was_ignored = was_ignored_at(&old_key);
+            let new_became_ignored = now_ignored_at(&new_key) && !tracked_keys.contains(&super::shadow::shadow_key(new_path));
+            let new_was_ignored = was_ignored_at(&new_key);
             let has_non_size_ex = old_became_ignored
                 || old_was_ignored
                 || new_became_ignored
@@ -2085,42 +2230,10 @@ impl Inner {
             let end_git_mode = parse_git_mode(diff_new.and_then(|d| d.new_mode.as_deref()));
             let end_raw = self.worktrees.read_shadow_blob_raw(&snap_root, &end_tree, new_path, tool_max_bytes).await;
             let end_filt = self.worktrees.read_shadow_blob_filtered(&snap_root, &end_tree, new_path, tool_max_bytes).await;
-            let new_end_state = match live_map.get(&new_key) {
-                Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, lf_sha256, size, mode, .. }) => {
-                    let matches_raw = end_raw.as_ref().is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-                    let matches_filt = end_filt.as_ref().is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-                    let eol_active = end_raw.is_some() && end_filt.is_some() && end_raw != end_filt;
-                    let matches_lf_norm = eol_active && end_raw.as_ref().is_some_and(|b| recovery_fs::sha256_lf_normalized_hex(b) == *lf_sha256);
-                    if matches_raw || matches_filt || matches_lf_norm {
-                        RecoveryPathState::Present {
-                            sha256: sha256.clone(),
-                            size: *size,
-                            mode: Some(*mode),
-                            git_oid: diff_new.and_then(|d| d.new_oid.clone()),
-                            blob_stored: false,
-                        }
-                    } else if let Some(sealed_bytes) = end_filt.as_ref().or(end_raw.as_ref()) {
-                        RecoveryPathState::Present {
-                            sha256: recovery_fs::sha256_hex(sealed_bytes),
-                            size: sealed_bytes.len() as u64,
-                            mode: Some(end_git_mode),
-                            git_oid: diff_new.and_then(|d| d.new_oid.clone()),
-                            blob_stored: false,
-                        }
-                    } else {
-                        continue;
-                    }
-                }
-                _ => match end_filt.as_ref().or(end_raw.as_ref()) {
-                    Some(sealed_bytes) => RecoveryPathState::Present {
-                        sha256: recovery_fs::sha256_hex(sealed_bytes),
-                        size: sealed_bytes.len() as u64,
-                        mode: Some(end_git_mode),
-                        git_oid: diff_new.and_then(|d| d.new_oid.clone()),
-                        blob_stored: false,
-                    },
-                    None => continue,
-                },
+            let Some(new_end_state) =
+                sealed_end_state(live_map.get(&new_key), end_raw.as_ref(), end_filt.as_ref(), diff_new.and_then(|d| d.new_oid.clone()), end_git_mode)
+            else {
+                continue;
             };
             let old_git_mode = parse_git_mode(diff_old.and_then(|d| d.old_mode.as_deref()));
             let mut old_start_candidates: Vec<RecoveryPathState> = Vec::new();
@@ -2135,26 +2248,7 @@ impl Inner {
             } else {
                 let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, old_path, tool_max_bytes).await;
                 let filtered = self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, old_path, tool_max_bytes).await;
-                if let Some(ref bytes) = raw {
-                    old_start_candidates.push(RecoveryPathState::Present {
-                        sha256: recovery_fs::sha256_hex(bytes),
-                        size: bytes.len() as u64,
-                        mode: Some(old_git_mode),
-                        git_oid: diff_old.and_then(|d| d.old_oid.clone()),
-                        blob_stored: false,
-                    });
-                }
-                if let Some(ref bytes) = filtered
-                    && raw.as_ref() != Some(bytes)
-                {
-                    old_start_candidates.push(RecoveryPathState::Present {
-                        sha256: recovery_fs::sha256_hex(bytes),
-                        size: bytes.len() as u64,
-                        mode: Some(old_git_mode),
-                        git_oid: diff_old.and_then(|d| d.old_oid.clone()),
-                        blob_stored: false,
-                    });
-                }
+                old_start_candidates.extend(shadow_start_candidates(raw.as_ref(), filtered.as_ref(), old_git_mode, diff_old.and_then(|d| d.old_oid.clone())));
             }
             if old_start_candidates.iter().any(|sp| tool_segments_fully_explain_path(tool_obj, sp, &new_end_state)) {
                 explained_rename_keys.insert(old_key);
@@ -2171,13 +2265,12 @@ impl Inner {
             let is_eol_cand = eol_changed_keys.contains(&key);
             let live = live_map.get(&key);
             let tool_idx = tool_index_by_key.get(&change_path_key(rel)).copied();
-            let start_ex = start_excluded.get(rel).or_else(|| start_excluded.iter().find(|(k, _)| native_path_lookup_key(k) == key).map(|(_, v)| v));
-            let end_ex = end_excluded.get(rel).or_else(|| end_excluded.iter().find(|(k, _)| native_path_lookup_key(k) == key).map(|(_, v)| v));
+            let start_ex = excluded_lookup(&start_excluded, rel, &key);
+            let end_ex = excluded_lookup(&end_excluded, rel, &key);
 
             // Determine whether this path actually has anything to record for recovery.
-            let became_ignored = (now_ignored.contains(&key) || (now_ignored_failed && check_now_ignored.iter().any(|p| native_path_lookup_key(p) == key)))
-                && !tracked_keys.contains(&super::shadow::shadow_key(rel));
-            let was_ignored_before = was_ignored.contains(&key) || (was_ignored_failed && check_was_ignored.iter().any(|p| native_path_lookup_key(p) == key));
+            let became_ignored = now_ignored_at(&key) && !tracked_keys.contains(&super::shadow::shadow_key(rel));
+            let was_ignored_before = was_ignored_at(&key);
             let has_exclusion = start_ex.is_some() || end_ex.is_some() || became_ignored || was_ignored_before;
             if diff.is_none() && !is_eol_cand && !has_exclusion && tool_idx.is_none() {
                 continue;
@@ -2186,20 +2279,7 @@ impl Inner {
             // Validate native path safety (rejects `.git`, Windows aliases, NUL, etc.).
             if let Err(reason) = recovery_fs::validate_native_rel_path(rel) {
                 if diff.is_some() || has_exclusion {
-                    out_entries.push(RecoveryPathEntry {
-                        rel_path: rel.clone(),
-                        start: RecoveryPathState::Excluded { reason, detail: format!("unsafe path: {rel}") },
-                        end: RecoveryPathState::Excluded { reason, detail: format!("unsafe path: {rel}") },
-                        exactness: None,
-                        clean_tracked_at_start: false,
-                        mixed_with_tool_edit: false,
-                        created_dirs: Vec::new(),
-                        reapply_blob: None,
-                        reapply_absent: false,
-                        no_start_case_alias: false,
-                        state: "applied".to_owned(),
-                        status: "X".to_owned(),
-                    });
+                    out_entries.push(excluded_path_entry(rel.clone(), reason, format!("unsafe path: {rel}")));
                 }
                 continue;
             }
@@ -2271,26 +2351,13 @@ impl Inner {
                 }
             }
             if is_submodule || is_symlink_mode {
-                let detail = if is_submodule { "nested repository or submodule".to_owned() } else { "symlink or special file entry".to_owned() };
-                out_entries.push(RecoveryPathEntry {
-                    rel_path: rel.clone(),
-                    start: RecoveryPathState::Excluded { reason: RecoveryExcludedReason::UnsafePath, detail: detail.clone() },
-                    end: RecoveryPathState::Excluded { reason: RecoveryExcludedReason::UnsafePath, detail },
-                    exactness: None,
-                    clean_tracked_at_start: false,
-                    mixed_with_tool_edit: false,
-                    created_dirs: Vec::new(),
-                    reapply_blob: None,
-                    reapply_absent: false,
-                    no_start_case_alias: false,
-                    state: "applied".to_owned(),
-                    status: "X".to_owned(),
-                });
+                let detail = if is_submodule { "nested repository or submodule" } else { "symlink or special file entry" };
+                out_entries.push(excluded_path_entry(rel.clone(), RecoveryExcludedReason::UnsafePath, detail.to_owned()));
                 continue;
             }
 
             // Resolve the sealed end state against `end_tree` so post-seal edits or recreations
-            // are NEVER adopted as the turn's expected end state (Finding 4).
+            // are NEVER adopted as the turn's expected end state.
             let blob_read_limit = if tool_idx.is_some() { tool_max_bytes } else { max_file_bytes };
             let end_git_mode = parse_git_mode(diff.and_then(|d| d.new_mode.as_deref()));
             let present_in_end_tree = match diff {
@@ -2300,65 +2367,12 @@ impl Inner {
             let sealed_end_present: Option<RecoveryPathState> = if present_in_end_tree {
                 let end_raw = self.worktrees.read_shadow_blob_raw(&snap_root, &end_tree, rel, blob_read_limit).await;
                 let end_filt = self.worktrees.read_shadow_blob_filtered(&snap_root, &end_tree, rel, blob_read_limit).await;
-                match live {
-                    Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, lf_sha256, size, mode, .. }) => {
-                        let matches_raw = end_raw.as_ref().is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-                        let matches_filt = end_filt.as_ref().is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-                        let eol_active = end_raw.is_some() && end_filt.is_some() && end_raw != end_filt;
-                        let matches_lf_norm = eol_active && end_raw.as_ref().is_some_and(|b| recovery_fs::sha256_lf_normalized_hex(b) == *lf_sha256);
-                        if matches_raw || matches_filt || matches_lf_norm {
-                            // Live matches sealed `end_tree`: keep exact on-disk fingerprint & mode.
-                            Some(RecoveryPathState::Present {
-                                sha256: sha256.clone(),
-                                size: *size,
-                                mode: Some(*mode),
-                                git_oid: diff.and_then(|d| d.new_oid.clone()),
-                                blob_stored: false,
-                            })
-                        } else {
-                            // File was modified AFTER seal: expected end state MUST be the sealed
-                            // tree's state so Undo leaves the post-seal edit untouched.
-                            end_filt.as_ref().or(end_raw.as_ref()).map(|sealed_bytes| RecoveryPathState::Present {
-                                sha256: recovery_fs::sha256_hex(sealed_bytes),
-                                size: sealed_bytes.len() as u64,
-                                mode: Some(end_git_mode),
-                                git_oid: diff.and_then(|d| d.new_oid.clone()),
-                                blob_stored: false,
-                            })
-                        }
-                    }
-                    _ => {
-                        // Live was deleted or changed after seal while sealed `end_tree` has bytes.
-                        end_filt.as_ref().or(end_raw.as_ref()).map(|sealed_bytes| RecoveryPathState::Present {
-                            sha256: recovery_fs::sha256_hex(sealed_bytes),
-                            size: sealed_bytes.len() as u64,
-                            mode: Some(end_git_mode),
-                            git_oid: diff.and_then(|d| d.new_oid.clone()),
-                            blob_stored: false,
-                        })
-                    }
-                }
+                sealed_end_state(live, end_raw.as_ref(), end_filt.as_ref(), diff.and_then(|d| d.new_oid.clone()), end_git_mode)
             } else {
                 None
             };
 
-            let end_state_for_tool = if let Some(ref p) = sealed_end_present {
-                p.clone()
-            } else if diff.is_some_and(|d| d.status == "D") && end_ex.is_none() && !became_ignored {
-                RecoveryPathState::Absent
-            } else {
-                match live {
-                    Some(recovery_fs::LiveInspectMeta::Absent) | None => RecoveryPathState::Absent,
-                    Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, size, mode, .. }) => RecoveryPathState::Present {
-                        sha256: sha256.clone(),
-                        size: *size,
-                        mode: Some(*mode),
-                        git_oid: diff.and_then(|d| d.new_oid.clone()),
-                        blob_stored: false,
-                    },
-                    _ => RecoveryPathState::Excluded { reason: RecoveryExcludedReason::Unreadable, detail: "unavailable for tool check".to_owned() },
-                }
-            };
+            let end_state_for_tool = tool_check_end_state(sealed_end_present.as_ref(), diff, end_ex, became_ignored, live);
 
             // Determine start-state metadata.
             let shadow_k = super::shadow::shadow_key(rel);
@@ -2409,26 +2423,12 @@ impl Inner {
                 } else {
                     let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, rel, tool_max_bytes).await;
                     let filtered = self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, rel, tool_max_bytes).await;
-                    if let Some(ref bytes) = raw {
-                        preview_candidates.push(RecoveryPathState::Present {
-                            sha256: recovery_fs::sha256_hex(bytes),
-                            size: bytes.len() as u64,
-                            mode: Some(git_mode_for_preview),
-                            git_oid: diff.and_then(|d| d.old_oid.clone()),
-                            blob_stored: false,
-                        });
-                    }
-                    if let Some(ref bytes) = filtered
-                        && raw.as_ref() != Some(bytes)
-                    {
-                        preview_candidates.push(RecoveryPathState::Present {
-                            sha256: recovery_fs::sha256_hex(bytes),
-                            size: bytes.len() as u64,
-                            mode: Some(git_mode_for_preview),
-                            git_oid: diff.and_then(|d| d.old_oid.clone()),
-                            blob_stored: false,
-                        });
-                    }
+                    preview_candidates.extend(shadow_start_candidates(
+                        raw.as_ref(),
+                        filtered.as_ref(),
+                        git_mode_for_preview,
+                        diff.and_then(|d| d.old_oid.clone()),
+                    ));
                     cached_raw = Some(raw.filter(|b| b.len() as u64 <= max_file_bytes));
                     cached_filtered = Some(filtered.filter(|b| b.len() as u64 <= max_file_bytes));
                 }
@@ -2460,57 +2460,7 @@ impl Inner {
             }
 
             // Build recovery's turn-end state (enforcing `max_file_bytes` for recovery paths).
-            // Excluded is strictly distinct from Absent: never record a live/unreadable/oversized/ignored
-            // file as a deletion!
-            let end_state = if let Some(ex) = end_ex {
-                RecoveryPathState::Excluded { reason: ex.reason, detail: ex.detail.clone() }
-            } else if became_ignored {
-                RecoveryPathState::Excluded { reason: RecoveryExcludedReason::IgnoredRuleChanged, detail: "file became ignored by ignore rules".to_owned() }
-            } else if diff.is_some_and(|d| d.status == "D") {
-                // Sealed `end_tree` recorded a deletion: even if the user recreated the file after
-                // seal, the expected turn-end state is `Absent`.
-                RecoveryPathState::Absent
-            } else if let Some(p) = sealed_end_present {
-                match &p {
-                    RecoveryPathState::Present { size, .. } if *size > max_file_bytes => RecoveryPathState::Excluded {
-                        reason: RecoveryExcludedReason::OverSizeLimit,
-                        detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
-                    },
-                    _ => p,
-                }
-            } else {
-                match live {
-                    Some(recovery_fs::LiveInspectMeta::Absent) | None => RecoveryPathState::Absent,
-                    Some(recovery_fs::LiveInspectMeta::RegularFile { size, .. }) if *size > max_file_bytes => RecoveryPathState::Excluded {
-                        reason: RecoveryExcludedReason::OverSizeLimit,
-                        detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
-                    },
-                    Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, size, mode, .. }) => RecoveryPathState::Present {
-                        sha256: sha256.clone(),
-                        size: *size,
-                        mode: Some(*mode),
-                        git_oid: diff.and_then(|d| d.new_oid.clone()),
-                        blob_stored: false,
-                    },
-                    Some(recovery_fs::LiveInspectMeta::OverSizeLimit { size }) => RecoveryPathState::Excluded {
-                        reason: RecoveryExcludedReason::OverSizeLimit,
-                        detail: format!("file grew past {} bytes limit ({size} bytes)", max_file_bytes),
-                    },
-                    Some(recovery_fs::LiveInspectMeta::Unreadable(d) | recovery_fs::LiveInspectMeta::SharingViolation(d)) => {
-                        RecoveryPathState::Excluded { reason: RecoveryExcludedReason::Unreadable, detail: d.clone() }
-                    }
-                    Some(recovery_fs::LiveInspectMeta::NonRegular(d)) => {
-                        RecoveryPathState::Excluded { reason: RecoveryExcludedReason::NonRegularFile, detail: d.clone() }
-                    }
-                    Some(recovery_fs::LiveInspectMeta::Unsafe(d)) => {
-                        RecoveryPathState::Excluded { reason: RecoveryExcludedReason::UnsafePath, detail: d.clone() }
-                    }
-                    Some(recovery_fs::LiveInspectMeta::CaseAliasConflict { expected, found }) => RecoveryPathState::Excluded {
-                        reason: RecoveryExcludedReason::UnsafePath,
-                        detail: format!("case-insensitive alias conflict: expected {expected}, found {found}"),
-                    },
-                }
-            };
+            let end_state = recovery_end_state(end_ex, became_ignored, diff, sealed_end_present, live, max_file_bytes);
 
             // If this path had no diff, no EOL change, and no exclusion, skip.
             if diff.is_none() && !is_eol_cand && !has_exclusion && tool_idx.is_none() {
@@ -2923,677 +2873,8 @@ impl Inner {
         let abs_paths: Vec<String> = selected.iter().map(|p| nodepath::resolve_host(&[&rec.root, &p.rel_path])).collect();
         let _path_guards = self.acquire_abs_path_locks(&abs_paths).await;
 
-        let (max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes) = self.recovery_budgets();
-        let mut reapply_budget = TurnBudgetTracker::new(max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes);
-
         // Phase 1: Plan per-path operations, verify live state, and write reapply blobs BEFORE intent.
-        enum PlannedOp {
-            Skip(TurnUndoPathOutcome),
-            AlreadyDesired {
-                entry: RecoveryPathEntry,
-                reapply_absent: bool,
-            },
-            CreateAbsent {
-                entry: RecoveryPathEntry,
-                bytes: Vec<u8>,
-                mode: u32,
-                exactness: Option<RecoveryExactness>,
-                expected_after: RecoveryBlobRef,
-                reapply_absent: bool,
-            },
-            ReplacePresent {
-                entry: RecoveryPathEntry,
-                expected_before: RecoveryBlobRef,
-                new_bytes: Vec<u8>,
-                new_mode: u32,
-                exactness: Option<RecoveryExactness>,
-                expected_after: RecoveryBlobRef,
-                reapply_blob: Option<RecoveryBlobRef>,
-            },
-            RemovePresent {
-                entry: RecoveryPathEntry,
-                expected_before: RecoveryBlobRef,
-                exactness: Option<RecoveryExactness>,
-                reapply_blob: Option<RecoveryBlobRef>,
-            },
-        }
-
-        let mut planned: Vec<PlannedOp> = Vec::with_capacity(selected.len());
-        let mut pins: Vec<RecoveryBlobPin> = Vec::new();
-        let unverified: Vec<String> = selected.iter().filter(|p| !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
-        let start_aliases = self.start_case_alias_refusals(&rec.root, &rec.baseline_tree, &unverified).await;
-
-        for entry in selected {
-            if entry.state != target_from {
-                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                    path: entry.rel_path.clone(),
-                    old_path: None,
-                    status: TurnUndoPathStatus::AlreadyInTargetState,
-                    exactness: entry.exactness,
-                    earlier_version_available: entry.has_earlier_version(),
-                    earlier_blob_id: entry.start_blob_id(),
-                    detail: None,
-                    excluded_reason: None,
-                }));
-                continue;
-            }
-            if let Some((reason, detail)) = entry.excluded_reason_and_detail() {
-                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                    path: entry.rel_path.clone(),
-                    old_path: None,
-                    status: TurnUndoPathStatus::NotCaptured,
-                    exactness: None,
-                    earlier_version_available: entry.has_earlier_version(),
-                    earlier_blob_id: entry.start_blob_id(),
-                    detail: Some(detail),
-                    excluded_reason: Some(reason),
-                }));
-                continue;
-            }
-
-            let rid = root_id.clone();
-            let rp = entry.rel_path.clone();
-            let live = match self.run_recovery_read(move || recovery_fs::inspect_live_path(&rid, &rp, max_file_bytes)).await {
-                Ok(l) => l,
-                Err(e) => {
-                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                        path: entry.rel_path.clone(),
-                        old_path: None,
-                        status: TurnUndoPathStatus::LeftUntouchedConflict,
-                        exactness: entry.exactness,
-                        earlier_version_available: entry.has_earlier_version(),
-                        earlier_blob_id: entry.start_blob_id(),
-                        detail: Some(e),
-                        excluded_reason: None,
-                    }));
-                    continue;
-                }
-            };
-
-            if reverse {
-                // UNDO: live must match `entry.end`, target is `entry.start`.
-                match (&entry.start, &entry.end) {
-                    (RecoveryPathState::Present { .. }, RecoveryPathState::Absent) => {
-                        // Deleted during turn -> restore only if absent!
-                        let (start_bytes, start_mode, exactness) = match self.read_recovery_entry_start_bytes(&rec.root, &entry).await {
-                            Ok(v) => v,
-                            Err((reason, detail)) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::NotCaptured,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(detail),
-                                    excluded_reason: reason,
-                                }));
-                                continue;
-                            }
-                        };
-                        match live {
-                            LiveInspect::Absent => {
-                                let after_ref =
-                                    RecoveryBlobRef { sha256: recovery_fs::sha256_hex(&start_bytes), size: start_bytes.len() as u64, mode: start_mode };
-                                planned.push(PlannedOp::CreateAbsent {
-                                    entry,
-                                    bytes: start_bytes,
-                                    mode: start_mode,
-                                    exactness: Some(exactness),
-                                    expected_after: after_ref,
-                                    reapply_absent: false,
-                                });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            LiveInspect::CaseAliasConflict { expected, found } => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(format!("Windows case-insensitive alias conflict: expected {expected}, found {found}")),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            LiveInspect::RegularFile { .. } | LiveInspect::OverSizeLimit => {
-                                // User recreated the file (even with identical bytes!) -> leave untouched!
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some("changed after this turn (recreated)".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    (RecoveryPathState::Present { .. }, RecoveryPathState::Present { sha256: end_sha, size: end_size, .. }) => {
-                        // Modified during turn -> live must match `end`, save live for reapply, replace with `start`.
-                        let (start_bytes, start_mode, exactness) = match self.read_recovery_entry_start_bytes(&rec.root, &entry).await {
-                            Ok(v) => v,
-                            Err((reason, detail)) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::NotCaptured,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(detail),
-                                    excluded_reason: reason,
-                                }));
-                                continue;
-                            }
-                        };
-                        match live {
-                            LiveInspect::RegularFile { bytes: live_bytes, sha256: live_sha, size: live_size, mode: live_mode }
-                                if live_sha == *end_sha && live_size == *end_size =>
-                            {
-                                // Reserve & durably store live bytes for reapply BEFORE touching workspace.
-                                if reapply_budget.reserve_blob(&live_sha, live_size).is_err() {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedOverBudget,
-                                        exactness: Some(exactness),
-                                        earlier_version_available: true,
-                                        earlier_blob_id: entry.start_blob_id(),
-                                        detail: Some("cannot store replaced version for reapply (budget)".to_owned()),
-                                        excluded_reason: Some(RecoveryExcludedReason::BudgetExceeded),
-                                    }));
-                                    continue;
-                                }
-                                pins.push(RecoveryBlobPin::acquire(self, live_sha.clone()));
-                                if let Err(e) = self.write_recovery_blob_durable(&live_sha, &live_bytes).await {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                        exactness: Some(exactness),
-                                        earlier_version_available: true,
-                                        earlier_blob_id: entry.start_blob_id(),
-                                        detail: Some(format!("failed to store reapply blob: {e}")),
-                                        excluded_reason: None,
-                                    }));
-                                    continue;
-                                }
-                                let before_ref = RecoveryBlobRef { sha256: live_sha, size: live_size, mode: live_mode };
-                                let after_ref =
-                                    RecoveryBlobRef { sha256: recovery_fs::sha256_hex(&start_bytes), size: start_bytes.len() as u64, mode: start_mode };
-                                planned.push(PlannedOp::ReplacePresent {
-                                    entry,
-                                    expected_before: before_ref.clone(),
-                                    new_bytes: start_bytes,
-                                    new_mode: start_mode,
-                                    exactness: Some(exactness),
-                                    expected_after: after_ref,
-                                    reapply_blob: Some(before_ref),
-                                });
-                            }
-                            LiveInspect::Absent => {
-                                // User deleted the file after the turn: restoring loses nothing.
-                                let after_ref =
-                                    RecoveryBlobRef { sha256: recovery_fs::sha256_hex(&start_bytes), size: start_bytes.len() as u64, mode: start_mode };
-                                planned.push(PlannedOp::CreateAbsent {
-                                    entry,
-                                    bytes: start_bytes,
-                                    mode: start_mode,
-                                    exactness: Some(exactness),
-                                    expected_after: after_ref,
-                                    reapply_absent: true,
-                                });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            LiveInspect::CaseAliasConflict { expected, found } => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(format!("Windows case-insensitive alias conflict: expected {expected}, found {found}")),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: Some(exactness),
-                                    earlier_version_available: true,
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some("changed after this turn".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    (RecoveryPathState::Absent, RecoveryPathState::Present { sha256: end_sha, size: end_size, .. }) => {
-                        // Created during turn -> live must match `end`, save live for reapply, remove.
-                        match live {
-                            LiveInspect::RegularFile { bytes: live_bytes, sha256: live_sha, size: live_size, mode: live_mode }
-                                if live_sha == *end_sha && live_size == *end_size =>
-                            {
-                                if let Some(detail) = start_aliases.get(&entry.rel_path) {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                        exactness: Some(RecoveryExactness::ExactRaw),
-                                        earlier_version_available: false,
-                                        earlier_blob_id: None,
-                                        detail: Some(detail.clone()),
-                                        excluded_reason: None,
-                                    }));
-                                    continue;
-                                }
-                                if reapply_budget.reserve_blob(&live_sha, live_size).is_err() {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedOverBudget,
-                                        exactness: Some(RecoveryExactness::ExactRaw),
-                                        earlier_version_available: false,
-                                        earlier_blob_id: None,
-                                        detail: Some("cannot store removed version for reapply (budget)".to_owned()),
-                                        excluded_reason: Some(RecoveryExcludedReason::BudgetExceeded),
-                                    }));
-                                    continue;
-                                }
-                                pins.push(RecoveryBlobPin::acquire(self, live_sha.clone()));
-                                if let Err(e) = self.write_recovery_blob_durable(&live_sha, &live_bytes).await {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                        exactness: Some(RecoveryExactness::ExactRaw),
-                                        earlier_version_available: false,
-                                        earlier_blob_id: None,
-                                        detail: Some(format!("failed to store reapply blob: {e}")),
-                                        excluded_reason: None,
-                                    }));
-                                    continue;
-                                }
-                                let before_ref = RecoveryBlobRef { sha256: live_sha, size: live_size, mode: live_mode };
-                                planned.push(PlannedOp::RemovePresent {
-                                    entry,
-                                    expected_before: before_ref.clone(),
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    reapply_blob: Some(before_ref),
-                                });
-                            }
-                            LiveInspect::Absent => {
-                                // Created during turn and already deleted by the user: already at turn-start absence.
-                                planned.push(PlannedOp::AlreadyDesired { entry, reapply_absent: true });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            LiveInspect::CaseAliasConflict { expected, found } => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(format!("Windows case-insensitive alias conflict: expected {expected}, found {found}")),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some("changed after this turn".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    _ => {
-                        planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                            path: entry.rel_path.clone(),
-                            old_path: None,
-                            status: TurnUndoPathStatus::NotCaptured,
-                            exactness: None,
-                            earlier_version_available: false,
-                            earlier_blob_id: None,
-                            detail: Some("unsupported state transition".to_owned()),
-                            excluded_reason: None,
-                        }));
-                    }
-                }
-            } else {
-                // REAPPLY: live must equal what undo left (`entry.start`), target is `reapply_absent`
-                // or `reapply_blob` (when force-undo displaced user state), else `entry.end`.
-                let wants_absent = entry.reapply_absent || (matches!(entry.end, RecoveryPathState::Absent) && entry.reapply_blob.is_none());
-                match (&entry.start, wants_absent) {
-                    (RecoveryPathState::Present { sha256: start_sha, size: start_size, mode: start_mode, .. }, true) => {
-                        // Originally deleted (or user had deleted before force-undo): undo restored
-                        // start bytes -> reapply removes if live matches start.
-                        let (expected_sha, expected_size) = if !start_sha.is_empty() {
-                            (start_sha.clone(), *start_size)
-                        } else if let Ok((b, _, _)) = self.read_recovery_entry_start_bytes(&rec.root, &entry).await {
-                            (recovery_fs::sha256_hex(&b), b.len() as u64)
-                        } else {
-                            planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                path: entry.rel_path.clone(),
-                                old_path: None,
-                                status: TurnUndoPathStatus::NotCaptured,
-                                exactness: None,
-                                earlier_version_available: false,
-                                earlier_blob_id: None,
-                                detail: Some("cannot verify restored bytes for reapply".to_owned()),
-                                excluded_reason: None,
-                            }));
-                            continue;
-                        };
-                        match live {
-                            LiveInspect::RegularFile { sha256: live_sha, size: live_size, mode: live_mode, .. }
-                                if live_sha == expected_sha && live_size == expected_size =>
-                            {
-                                if let Some(detail) = start_aliases.get(&entry.rel_path) {
-                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                        path: entry.rel_path.clone(),
-                                        old_path: None,
-                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                        exactness: entry.exactness,
-                                        earlier_version_available: entry.has_earlier_version(),
-                                        earlier_blob_id: entry.start_blob_id(),
-                                        detail: Some(detail.clone()),
-                                        excluded_reason: None,
-                                    }));
-                                    continue;
-                                }
-                                let before_ref = RecoveryBlobRef { sha256: live_sha, size: live_size, mode: start_mode.unwrap_or(live_mode) };
-                                planned.push(PlannedOp::RemovePresent {
-                                    entry,
-                                    expected_before: before_ref,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    reapply_blob: None,
-                                });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: entry.exactness,
-                                    earlier_version_available: entry.has_earlier_version(),
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: entry.exactness,
-                                    earlier_version_available: entry.has_earlier_version(),
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some("changed after undo".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    (RecoveryPathState::Present { sha256: start_sha, size: start_size, mode: start_mode, .. }, false) => {
-                        // Originally modified (or user recreated before force-undo): undo restored
-                        // start bytes & saved reapply_blob -> reapply puts reapply_blob back.
-                        let Some(ref rb) = entry.reapply_blob else {
-                            planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                path: entry.rel_path.clone(),
-                                old_path: None,
-                                status: TurnUndoPathStatus::NotCaptured,
-                                exactness: None,
-                                earlier_version_available: entry.has_earlier_version(),
-                                earlier_blob_id: entry.start_blob_id(),
-                                detail: Some("reapply version was not captured".to_owned()),
-                                excluded_reason: None,
-                            }));
-                            continue;
-                        };
-                        pins.push(RecoveryBlobPin::acquire(self, rb.sha256.clone()));
-                        let rb_path = recovery_blob_path(self.store.root(), &rb.sha256);
-                        let rb_bytes = match self.disk.read(&rb_path).await {
-                            Ok(Some(b)) if b.len() as u64 == rb.size && recovery_fs::sha256_hex(&b) == rb.sha256 => b,
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::NotCaptured,
-                                    exactness: None,
-                                    earlier_version_available: entry.has_earlier_version(),
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some("reapply blob is missing or corrupt".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                                continue;
-                            }
-                        };
-                        let (expected_sha, expected_size) = if !start_sha.is_empty() {
-                            (start_sha.clone(), *start_size)
-                        } else if let Ok((b, _, _)) = self.read_recovery_entry_start_bytes(&rec.root, &entry).await {
-                            (recovery_fs::sha256_hex(&b), b.len() as u64)
-                        } else {
-                            planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                path: entry.rel_path.clone(),
-                                old_path: None,
-                                status: TurnUndoPathStatus::NotCaptured,
-                                exactness: None,
-                                earlier_version_available: false,
-                                earlier_blob_id: None,
-                                detail: Some("cannot verify restored bytes for reapply".to_owned()),
-                                excluded_reason: None,
-                            }));
-                            continue;
-                        };
-                        match live {
-                            LiveInspect::RegularFile { sha256: live_sha, size: live_size, mode: live_mode, .. }
-                                if live_sha == expected_sha && live_size == expected_size =>
-                            {
-                                let before_ref = RecoveryBlobRef { sha256: live_sha, size: live_size, mode: start_mode.unwrap_or(live_mode) };
-                                let after_ref = rb.clone();
-                                planned.push(PlannedOp::ReplacePresent {
-                                    entry,
-                                    expected_before: before_ref,
-                                    new_bytes: rb_bytes,
-                                    new_mode: after_ref.mode,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    expected_after: after_ref,
-                                    reapply_blob: None,
-                                });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: entry.exactness,
-                                    earlier_version_available: entry.has_earlier_version(),
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: entry.exactness,
-                                    earlier_version_available: entry.has_earlier_version(),
-                                    earlier_blob_id: entry.start_blob_id(),
-                                    detail: Some("changed after undo".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    (RecoveryPathState::Absent, false) => {
-                        // Originally created: undo removed file & saved reapply_blob -> reapply recreates only if absent.
-                        let Some(ref rb) = entry.reapply_blob else {
-                            planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                path: entry.rel_path.clone(),
-                                old_path: None,
-                                status: TurnUndoPathStatus::NotCaptured,
-                                exactness: None,
-                                earlier_version_available: false,
-                                earlier_blob_id: None,
-                                detail: Some("reapply version was not captured".to_owned()),
-                                excluded_reason: None,
-                            }));
-                            continue;
-                        };
-                        pins.push(RecoveryBlobPin::acquire(self, rb.sha256.clone()));
-                        let rb_path = recovery_blob_path(self.store.root(), &rb.sha256);
-                        let rb_bytes = match self.disk.read(&rb_path).await {
-                            Ok(Some(b)) if b.len() as u64 == rb.size && recovery_fs::sha256_hex(&b) == rb.sha256 => b,
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::NotCaptured,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some("reapply blob is missing or corrupt".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                                continue;
-                            }
-                        };
-                        match live {
-                            LiveInspect::Absent => {
-                                let after_ref = rb.clone();
-                                planned.push(PlannedOp::CreateAbsent {
-                                    entry,
-                                    bytes: rb_bytes,
-                                    mode: after_ref.mode,
-                                    exactness: Some(RecoveryExactness::ExactRaw),
-                                    expected_after: after_ref,
-                                    reapply_absent: false,
-                                });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some("changed after undo (file already exists)".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    (RecoveryPathState::Absent, true) => {
-                        // Originally created and user had already deleted before force-undo:
-                        // reapply expects the file to still be absent and marks applied.
-                        match live {
-                            LiveInspect::Absent => {
-                                planned.push(PlannedOp::AlreadyDesired { entry, reapply_absent: false });
-                            }
-                            LiveInspect::Unsafe(d) | LiveInspect::SharingViolation(d) | LiveInspect::NonRegular(d) | LiveInspect::Unreadable(d) => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some(d),
-                                    excluded_reason: None,
-                                }));
-                            }
-                            _ => {
-                                planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                                    path: entry.rel_path.clone(),
-                                    old_path: None,
-                                    status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                                    exactness: None,
-                                    earlier_version_available: false,
-                                    earlier_blob_id: None,
-                                    detail: Some("changed after undo (file already exists)".to_owned()),
-                                    excluded_reason: None,
-                                }));
-                            }
-                        }
-                    }
-                    _ => {
-                        planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
-                            path: entry.rel_path.clone(),
-                            old_path: None,
-                            status: TurnUndoPathStatus::NotCaptured,
-                            exactness: None,
-                            earlier_version_available: false,
-                            earlier_blob_id: None,
-                            detail: Some("unsupported state transition".to_owned()),
-                            excluded_reason: None,
-                        }));
-                    }
-                }
-            }
-        }
+        let (planned, pins) = self.plan_recovery_ops(&rec, &root_id, selected, target_from, reverse).await;
 
         // Crash test boundary 1: right after blobs are written, before intent is published.
         #[cfg(test)]
@@ -3603,64 +2884,7 @@ impl Inner {
 
         // Phase 2: Build and durably write intent journal (including pre-allocated private stage/
         // displacement sibling names) BEFORE the first filesystem effect.
-        let mut intent_paths: Vec<RecoveryIntentPath> = Vec::new();
-        let mut stage_names: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-        for op in &planned {
-            match op {
-                PlannedOp::Skip(_) | PlannedOp::AlreadyDesired { .. } => {}
-                PlannedOp::CreateAbsent { entry, expected_after, reapply_absent, .. } => {
-                    let leaf = entry.rel_path.rsplit('/').next().unwrap_or(&entry.rel_path);
-                    let sname = recovery_fs::unique_stage_name(leaf);
-                    stage_names.insert(entry.rel_path.clone(), (Some(sname.clone()), None));
-                    intent_paths.push(RecoveryIntentPath {
-                        rel_path: entry.rel_path.clone(),
-                        expected_before: None,
-                        expected_after: Some(expected_after.clone()),
-                        reapply_blob: None,
-                        reapply_absent: *reapply_absent,
-                        stage_name: Some(sname),
-                        disp_name: None,
-                        stage_file_id: None,
-                        completed: false,
-                        outcome: None,
-                    });
-                }
-                PlannedOp::ReplacePresent { entry, expected_before, expected_after, reapply_blob, .. } => {
-                    let leaf = entry.rel_path.rsplit('/').next().unwrap_or(&entry.rel_path);
-                    let sname = recovery_fs::unique_stage_name(leaf);
-                    let dname = recovery_fs::unique_stage_name("disp");
-                    stage_names.insert(entry.rel_path.clone(), (Some(sname.clone()), Some(dname.clone())));
-                    intent_paths.push(RecoveryIntentPath {
-                        rel_path: entry.rel_path.clone(),
-                        expected_before: Some(expected_before.clone()),
-                        expected_after: Some(expected_after.clone()),
-                        reapply_blob: reapply_blob.clone(),
-                        reapply_absent: false,
-                        stage_name: Some(sname),
-                        disp_name: Some(dname),
-                        stage_file_id: None,
-                        completed: false,
-                        outcome: None,
-                    });
-                }
-                PlannedOp::RemovePresent { entry, expected_before, reapply_blob, .. } => {
-                    let dname = recovery_fs::unique_stage_name("rm");
-                    stage_names.insert(entry.rel_path.clone(), (None, Some(dname.clone())));
-                    intent_paths.push(RecoveryIntentPath {
-                        rel_path: entry.rel_path.clone(),
-                        expected_before: Some(expected_before.clone()),
-                        expected_after: None,
-                        reapply_blob: reapply_blob.clone(),
-                        reapply_absent: false,
-                        stage_name: None,
-                        disp_name: Some(dname),
-                        stage_file_id: None,
-                        completed: false,
-                        outcome: None,
-                    });
-                }
-            }
-        }
+        let (intent_paths, stage_names) = intent_paths_for(&planned);
 
         let mut intent_opt = if !intent_paths.is_empty() {
             let intent = RecoveryIntentRecord {
@@ -3732,12 +2956,7 @@ impl Inner {
                             continue;
                         }
                     };
-                    if let Some(ref mut intent) = intent_opt {
-                        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == entry.rel_path) {
-                            ip.stage_file_id = stage_fid;
-                        }
-                        let _ = self.write_intent_durable(intent).await;
-                    }
+                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
                     let rid = root_id.clone();
                     let rp = entry.rel_path.clone();
                     #[cfg(test)]
@@ -3761,13 +2980,11 @@ impl Inner {
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
                         return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
                     }
-                    if let Some(ref mut intent) = intent_opt {
-                        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == entry.rel_path) {
-                            ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                            ip.outcome = Some(outcome.status);
-                        }
-                        let _ = self.write_intent_durable(intent).await;
-                    }
+                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
+                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
+                        ip.outcome = Some(outcome.status);
+                    })
+                    .await;
                     #[cfg(test)]
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
                         return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
@@ -3805,12 +3022,7 @@ impl Inner {
                             continue;
                         }
                     };
-                    if let Some(ref mut intent) = intent_opt {
-                        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == entry.rel_path) {
-                            ip.stage_file_id = stage_fid;
-                        }
-                        let _ = self.write_intent_durable(intent).await;
-                    }
+                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
                     let rid = root_id.clone();
                     let rp = entry.rel_path.clone();
                     let exp_sha = expected_before.sha256.clone();
@@ -3861,13 +3073,11 @@ impl Inner {
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
                         return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
                     }
-                    if let Some(ref mut intent) = intent_opt {
-                        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == entry.rel_path) {
-                            ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                            ip.outcome = Some(outcome.status);
-                        }
-                        let _ = self.write_intent_durable(intent).await;
-                    }
+                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
+                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
+                        ip.outcome = Some(outcome.status);
+                    })
+                    .await;
                     #[cfg(test)]
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
                         return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
@@ -3892,13 +3102,11 @@ impl Inner {
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
                         return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
                     }
-                    if let Some(ref mut intent) = intent_opt {
-                        if let Some(ip) = intent.paths.iter_mut().find(|p| p.rel_path == entry.rel_path) {
-                            ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                            ip.outcome = Some(outcome.status);
-                        }
-                        let _ = self.write_intent_durable(intent).await;
-                    }
+                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
+                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
+                        ip.outcome = Some(outcome.status);
+                    })
+                    .await;
                     #[cfg(test)]
                     if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
                         return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
@@ -3955,70 +3163,28 @@ impl Inner {
         exactness: Option<RecoveryExactness>,
         op_res: Result<Result<(), GuardedOpError>, String>,
     ) -> TurnUndoPathOutcome {
-        match op_res {
-            Ok(Ok(())) => TurnUndoPathOutcome {
-                path: entry.rel_path.clone(),
-                old_path: None,
-                status: TurnUndoPathStatus::RestoredInPlace,
-                exactness,
-                earlier_version_available: entry.has_earlier_version(),
-                earlier_blob_id: entry.start_blob_id(),
-                detail: exactness.map(|e| e.label().to_owned()),
-                excluded_reason: None,
-            },
-            Ok(Err(GuardedOpError::AlreadyExists)) => TurnUndoPathOutcome {
-                path: entry.rel_path.clone(),
-                old_path: None,
-                status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                exactness,
-                earlier_version_available: entry.has_earlier_version(),
-                earlier_blob_id: entry.start_blob_id(),
-                detail: Some("changed after this turn (recreated before placement)".to_owned()),
-                excluded_reason: None,
-            },
-            Ok(Err(GuardedOpError::ChangedAfterTurn(d))) => TurnUndoPathOutcome {
-                path: entry.rel_path.clone(),
-                old_path: None,
-                status: TurnUndoPathStatus::LeftUntouchedChangedAfterTurn,
-                exactness,
-                earlier_version_available: entry.has_earlier_version(),
-                earlier_blob_id: entry.start_blob_id(),
-                detail: Some(d),
-                excluded_reason: None,
-            },
+        let (status, detail) = match op_res {
+            Ok(Ok(())) => (TurnUndoPathStatus::RestoredInPlace, exactness.map(|e| e.label().to_owned())),
+            Ok(Err(GuardedOpError::AlreadyExists)) => {
+                (TurnUndoPathStatus::LeftUntouchedChangedAfterTurn, Some("changed after this turn (recreated before placement)".to_owned()))
+            }
+            Ok(Err(GuardedOpError::ChangedAfterTurn(d))) => (TurnUndoPathStatus::LeftUntouchedChangedAfterTurn, Some(d)),
             Ok(Err(GuardedOpError::SharingViolation(d) | GuardedOpError::Unsafe(d) | GuardedOpError::CaseAliasConflict(d) | GuardedOpError::Io(d))) => {
-                TurnUndoPathOutcome {
-                    path: entry.rel_path.clone(),
-                    old_path: None,
-                    status: TurnUndoPathStatus::LeftUntouchedConflict,
-                    exactness,
-                    earlier_version_available: entry.has_earlier_version(),
-                    earlier_blob_id: entry.start_blob_id(),
-                    detail: Some(d),
-                    excluded_reason: None,
-                }
+                (TurnUndoPathStatus::LeftUntouchedConflict, Some(d))
             }
             #[cfg(test)]
-            Ok(Err(GuardedOpError::SimulatedCrash(d))) => TurnUndoPathOutcome {
-                path: entry.rel_path.clone(),
-                old_path: None,
-                status: TurnUndoPathStatus::LeftUntouchedConflict,
-                exactness,
-                earlier_version_available: entry.has_earlier_version(),
-                earlier_blob_id: entry.start_blob_id(),
-                detail: Some(d),
-                excluded_reason: None,
-            },
-            Err(d) => TurnUndoPathOutcome {
-                path: entry.rel_path.clone(),
-                old_path: None,
-                status: TurnUndoPathStatus::LeftUntouchedConflict,
-                exactness,
-                earlier_version_available: entry.has_earlier_version(),
-                earlier_blob_id: entry.start_blob_id(),
-                detail: Some(d),
-                excluded_reason: None,
-            },
+            Ok(Err(GuardedOpError::SimulatedCrash(d))) => (TurnUndoPathStatus::LeftUntouchedConflict, Some(d)),
+            Err(d) => (TurnUndoPathStatus::LeftUntouchedConflict, Some(d)),
+        };
+        TurnUndoPathOutcome {
+            path: entry.rel_path.clone(),
+            old_path: None,
+            status,
+            exactness,
+            earlier_version_available: entry.has_earlier_version(),
+            earlier_blob_id: entry.start_blob_id(),
+            detail,
+            excluded_reason: None,
         }
     }
 

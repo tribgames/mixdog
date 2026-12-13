@@ -124,11 +124,8 @@ pub struct BrowserEnv {
     pub fallback_reason: Option<BrowserFallbackReason>,
 }
 
-/// Quotes one argument for Python's POSIX `shlex.split(entry, posix=True)`, keeping backslashes, spaces,
-/// double quotes, `$` and `%` verbatim while escaping embedded `'`.
-fn shlex_quote(raw: &str) -> String {
-    format!("'{}'", raw.replace('\'', r"'\''"))
-}
+// Python's POSIX `shlex.split` reads a POSIX single-quoted word the way a POSIX shell does.
+use mixdog_core_api::domain::command::posix_quote as shlex_quote;
 
 /// Formats `BROWSER` for Python's `webbrowser` (`os.environ["BROWSER"].split(os.pathsep)` then
 /// `shlex.split(entry, posix=True)`) so it invokes `exe` with [`BROWSER_HELPER_SUBCOMMAND`] and `%s`.
@@ -684,7 +681,7 @@ impl Authenticate {
             self.agents.sign_in_told(&self.preset, *sign_in, *epoch, probed).await;
         }
         if told.is_some() {
-            connection.close_gracefully(crate::shared::grace(0)).await;
+            connection.close_gracefully(self.agents.server_grace(0)).await;
         } else {
             connection.kill();
             connection.exited().cancelled().await;

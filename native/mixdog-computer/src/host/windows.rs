@@ -357,11 +357,11 @@ impl Host {
         let id = Some(info.id());
         if req.text("confirm") != "terminate" {
             let message = format!("terminating {} discards unsaved work; confirm=terminate is required and the user has to agree first", info.id());
-            return Ok(self.action_result("terminate_process", "none", "suspected_noop", false, &message, Some("confirmation_required"), "background", id));
+            return Ok(self.background_unavailable("terminate_process", &message, id, "confirmation_required", false));
         }
         if self.desktop.is_responding(info.handle) {
             let message = format!("window {} still answers; close it the ordinary way instead of killing its process", info.id());
-            return Ok(self.action_result("terminate_process", "none", "suspected_noop", false, &message, Some("window_still_responding"), "background", id));
+            return Ok(self.background_unavailable("terminate_process", &message, id, "window_still_responding", false));
         }
         self.authorize(req, info.handle)?;
         if let Err(error) = self.desktop.terminate(info.pid) {
@@ -412,14 +412,10 @@ impl Host {
         let parked = self.desktop.content_parked(info.handle) == Some(true);
         self.mark_own();
         if !self.desktop.focus(info.handle) {
-            return Ok(self.action_result(
+            return Ok(self.foreground_noop(
                 "focus_window",
-                "foreground",
-                "suspected_noop",
-                false,
                 &format!("could not bring window to foreground: {}", info.title),
-                Some("foreground_unavailable"),
-                "foreground",
+                "foreground_unavailable",
                 Some(info.id()),
             ));
         }
@@ -431,14 +427,10 @@ impl Host {
         }
         self.assert_continue()?;
         if self.desktop.foreground() != info.handle {
-            return Ok(self.action_result(
+            return Ok(self.foreground_noop(
                 "focus_window",
-                "foreground",
-                "suspected_noop",
-                false,
                 &format!("the foreground moved away from {} before focus settled", info.title),
-                Some("foreground_changed"),
-                "foreground",
+                "foreground_changed",
                 Some(info.id()),
             ));
         }

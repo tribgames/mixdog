@@ -23,6 +23,8 @@ use mixdog_tui_widgets::transcript::tool_failures::should_suppress_fully_failed_
 use mixdog_tui_widgets::transcript::{ItemCtx, render_item, render_item_flagged};
 use serde_json::Value;
 
+use crate::slash::notices::truthy;
+
 /// Entries of the height cache (a key and a count each).
 const ROW_CACHE_MAX_ENTRIES: usize = 65_536;
 /// Lines held by the rendered-lines cache; a settled item with more lines than this is not kept.
@@ -52,20 +54,9 @@ pub fn item_kind(item: &Value) -> &str {
     item.get("kind").and_then(Value::as_str).unwrap_or("")
 }
 
-/// JavaScript truthiness of a property.
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
-    }
-}
-
 /// Whether the item is a streaming assistant message (the growing tail).
 pub fn is_streaming_tail(item: &Value) -> bool {
-    item_kind(item) == "assistant" && truthy(item.get("streaming"))
+    item_kind(item) == "assistant" && item.get("streaming").is_some_and(truthy)
 }
 
 /// A tool card that is not done (`toolItemPendingForRows`): its clock-driven parts change on every tick, so its lines are
@@ -75,9 +66,9 @@ fn is_pending_tool(item: &Value) -> bool {
         return false;
     }
     let number = |key: &str| item.get(key).map_or(0.0, mixdog_js::to_number);
-    let wanted = if truthy(item.get("count")) { number("count") } else { 1.0 };
+    let wanted = if item.get("count").is_some_and(truthy) { number("count") } else { 1.0 };
     let count = wanted.max(1.0);
-    let done = if truthy(item.get("completedCount")) {
+    let done = if item.get("completedCount").is_some_and(truthy) {
         number("completedCount")
     } else if item.get("result").is_none_or(Value::is_null) {
         0.0
@@ -295,16 +286,17 @@ impl ItemHeights {
     fn streaming_rows(&mut self, item: &Value, params: &HeightParams) -> usize {
         let id = item_id(item);
         let exact_text = item.get("text").filter(|text| !text.is_null()).map(value_to_string).unwrap_or_default();
-        if let Some(id) = &id {
-            if let Some(at) = self.tail_estimates.iter().position(|(key, _)| key == id) {
-                let cached = &self.tail_estimates[at].1;
-                if cached.text == exact_text && cached.columns == params.columns && cached.tool_expanded == params.tool_output_expanded {
-                    let entry = self.tail_estimates.remove(at);
-                    let rows = entry.1.rows;
-                    self.tail_estimates.push(entry);
-                    return rows;
-                }
-            }
+        if let Some(id) = &id
+            && let Some(at) = self.tail_estimates.iter().position(|(key, _)| key == id)
+            && let cached = &self.tail_estimates[at].1
+            && cached.text == exact_text
+            && cached.columns == params.columns
+            && cached.tool_expanded == params.tool_output_expanded
+        {
+            let entry = self.tail_estimates.remove(at);
+            let rows = entry.1.rows;
+            self.tail_estimates.push(entry);
+            return rows;
         }
         let mut estimate_item = item.clone();
         if let Some(text) = item.get("text").and_then(Value::as_str) {

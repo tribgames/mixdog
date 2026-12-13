@@ -5,6 +5,7 @@
 //! A rejected credential gets one refreshed credential and one resend, which is
 //! part of getting a request accepted; retrying is above the adapter.
 
+use crate::providers::compat::adapter::raise_requesting;
 use crate::providers::compat::adapter::shared_first_byte_gate;
 use crate::providers::compat::adapter::stream_call;
 use crate::providers::first_byte::FirstByteSettings;
@@ -38,6 +39,12 @@ pub trait Rewriter: Send + Sync {
     }
 
     fn rewrite(&self, wire: WireRequest, request: &ModelRequest) -> Result<WireRequest, ProviderError>;
+
+    /// Whether this rewriter attaches fields that make the provider append to state a later request reads
+    /// or start an independent asynchronous run.
+    fn mutates_server_state(&self, _request: &ModelRequest) -> bool {
+        false
+    }
 }
 
 impl Rewriter for Arc<dyn Rewriter> {
@@ -47,6 +54,10 @@ impl Rewriter for Arc<dyn Rewriter> {
 
     fn rewrite(&self, wire: WireRequest, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         (**self).rewrite(wire, request)
+    }
+
+    fn mutates_server_state(&self, request: &ModelRequest) -> bool {
+        (**self).mutates_server_state(request)
     }
 }
 
@@ -60,6 +71,10 @@ pub struct RewriteCodec<R: Rewriter> {
 impl<R: Rewriter> RewriteCodec<R> {
     pub fn new(inner: Arc<dyn WireCodec>, rewriter: R) -> Self {
         Self { inner, rewriter }
+    }
+
+    pub fn mutates_server_state(&self, request: &ModelRequest) -> bool {
+        self.rewriter.mutates_server_state(request)
     }
 }
 
@@ -196,18 +211,25 @@ pub async fn run_attempt(
     label: &str,
     settings: &FirstByteSettings,
 ) -> Result<Box<dyn ModelStream>, ProviderError> {
+    run_attempt_with_state(codec, driver, credential, request, resend, label, settings, false).await
+}
+
+async fn run_attempt_with_state(
+    codec: &dyn WireCodec,
+    driver: &ModelDriver,
+    credential: &dyn Credential,
+    request: &ModelRequest,
+    resend: Option<&Resend>,
+    label: &str,
+    settings: &FirstByteSettings,
+    stateful: bool,
+) -> Result<Box<dyn ModelStream>, ProviderError> {
     // The credential first: a rewriter may read identity it loads.
     let mut attempt = credential.attempt().await?;
     let mut wire = codec.encode(request)?;
     let mut again = false;
     let mut refreshed = false;
-    // `requesting`: Chat Completions raises it for every attempt of its ladder (openai-compat-chat-send.mjs:276), the
-    // Messages wire (anthropic.mjs:300) and Responses (grok-oauth.mjs, openai-compat-xai-send.mjs:103) once before it.
-    if wire.url.ends_with("/chat/completions") {
-        request.options.send_identity.raise_stage("requesting");
-    } else {
-        request.options.send_identity.raise_requesting_once();
-    }
+    raise_requesting(&request.options.send_identity, &wire.url);
     loop {
         let mut sent = wire.clone();
         if let Some(header) = attempt.header.clone() {
@@ -219,7 +241,9 @@ pub async fn run_attempt(
         if head.is_success() {
             // `onStreamDelta('transport')` as the stream opens (`reportTransport`, openai-compat-chat-stream.mjs:75).
             identity.raise_transport();
-            return Ok(Box::new(DecodedStream::new(head.body, codec.decoder(request)).driven(handle, identity.clone())));
+            let stream = DecodedStream::new(head.body, codec.decoder(request)).driven(handle, identity.clone());
+            let stream = if stateful { stream.with_stateful_request(true) } else { stream };
+            return Ok(Box::new(stream));
         }
         let status = head.status;
         let rejected = head.read_all().await?;
@@ -269,6 +293,7 @@ pub struct HttpAdapter {
     retry_line: Option<mixdog_core_api::domain::provider::RetryLine>,
     /// The stream windows, from the environment as Node reads it.
     first_byte: FirstByteSettings,
+    mutates_state: Option<Arc<dyn Fn(&ModelRequest) -> bool + Send + Sync>>,
 }
 
 impl HttpAdapter {
@@ -286,7 +311,21 @@ impl HttpAdapter {
             resend: None,
             retry_line: None,
             first_byte: FirstByteSettings::process(),
+            mutates_state: None,
         }
+    }
+
+    pub fn from_rewrite<R: Rewriter + 'static>(
+        id: ProviderId,
+        codec: Arc<RewriteCodec<R>>,
+        http: Arc<dyn HttpSend>,
+        credential: Arc<dyn Credential>,
+        policy: RetryPolicy,
+    ) -> Self {
+        let check_codec = Arc::clone(&codec);
+        let mut adapter = Self::new(id, codec, http, credential, policy);
+        adapter.mutates_state = Some(Arc::new(move |request| check_codec.mutates_server_state(request)));
+        adapter
     }
 
     /// The stream windows of this adapter, when they are not the process environment's.
@@ -338,7 +377,18 @@ impl ProviderAdapter for HttpAdapter {
     }
 
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-        run_attempt(self.codec.as_ref(), &self.driver, self.credential.as_ref(), &request, self.resend.as_ref(), self.id.as_str(), &self.first_byte).await
+        let stateful = self.mutates_state.as_ref().is_some_and(|check| check(&request));
+        run_attempt_with_state(
+            self.codec.as_ref(),
+            &self.driver,
+            self.credential.as_ref(),
+            &request,
+            self.resend.as_ref(),
+            self.id.as_str(),
+            &self.first_byte,
+            stateful,
+        )
+        .await
     }
 
     fn models(&self) -> Option<&dyn ModelListing> {

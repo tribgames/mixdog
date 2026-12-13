@@ -338,6 +338,12 @@ impl Starting {
     pub(crate) fn new(agents: Arc<Agents>, preset: String) -> Self {
         Self { agents, preset }
     }
+
+    /// Holds `slot`, `preset`'s, against an update of its CLI; the caller holds the slots' lock.
+    fn hold(slot: &mut Slot, agents: &Arc<Agents>, preset: &str) -> Self {
+        slot.starting += 1;
+        Self::new(agents.clone(), preset.to_owned())
+    }
 }
 
 impl Drop for Starting {
@@ -665,65 +671,36 @@ impl Agents {
             None => Some(location.path.clone()),
         });
         let restrict_probe = preset_restricts_usage_children(preset);
+        let version_run = |program: String, args: Vec<String>, no_child_processes: bool| Launch {
+            program,
+            args,
+            env: preset.env.clone(),
+            env_remove: Vec::new(),
+            cwd: cwd.clone(),
+            no_child_processes,
+        };
         for program in std::iter::once(preset.command.clone()).chain(installed) {
-            if !restrict_probe {
-                let launch = Launch {
-                    program: program.clone(),
-                    args: preset.version_args.clone(),
-                    env: preset.env.clone(),
-                    env_remove: Vec::new(),
-                    cwd: cwd.clone(),
-                    no_child_processes: false,
+            if restrict_probe {
+                let scoop = self.resolve_scoop_shim(&program).await;
+                let restricted = match &scoop {
+                    Some(target) => version_run(target.path.clone(), target.args.iter().chain(&preset.version_args).cloned().collect(), true),
+                    None => version_run(program.clone(), preset.version_args.clone(), true),
                 };
-                match run_within(&self.parts.processes, launch, PROBE_LIMIT).await {
-                    Err(Fault::NotFound) => {}
-                    Ok(ran) => return Ok(Located { program, ran, usage_target: UsageTarget::Direct }),
-                    Err(fault) => return Err(fault),
+                // A probe that does not end is treated as one that failed: the unrestricted run below decides the check, so the
+                // limit can never cost an install its CLI.
+                match mixdog_rt::time::timeout(PROBE_LIMIT, run_to_exit(&self.parts.processes, restricted)).await {
+                    Ok(Err(Fault::NotFound)) if scoop.is_none() => continue,
+                    Ok(Ok(ran)) if version_answered(&ran) => {
+                        let usage_target = scoop.map_or(UsageTarget::Direct, UsageTarget::Scoop);
+                        return Ok(Located { program, ran, usage_target });
+                    }
+                    _ => {}
                 }
-                continue;
             }
-
-            let scoop = self.resolve_scoop_shim(&program).await;
-            let restricted = match &scoop {
-                Some(target) => {
-                    let mut args = target.args.clone();
-                    args.extend(preset.version_args.iter().cloned());
-                    Launch { program: target.path.clone(), args, env: preset.env.clone(), env_remove: Vec::new(), cwd: cwd.clone(), no_child_processes: true }
-                }
-                None => Launch {
-                    program: program.clone(),
-                    args: preset.version_args.clone(),
-                    env: preset.env.clone(),
-                    env_remove: Vec::new(),
-                    cwd: cwd.clone(),
-                    no_child_processes: true,
-                },
-            };
-            // A probe that does not end is treated as one that failed: the unrestricted run below decides the check, so the
-            // limit can never cost an install its CLI.
-            match mixdog_rt::time::timeout(PROBE_LIMIT, run_to_exit(&self.parts.processes, restricted)).await {
-                Ok(Err(Fault::NotFound)) if scoop.is_none() => continue,
-                Ok(Ok(ran)) if version_answered(&ran) => {
-                    let usage_target = match scoop {
-                        Some(target) => UsageTarget::Scoop(target),
-                        None => UsageTarget::Direct,
-                    };
-                    return Ok(Located { program, ran, usage_target });
-                }
-                _ => {}
-            }
-
-            let fallback = Launch {
-                program: program.clone(),
-                args: preset.version_args.clone(),
-                env: preset.env.clone(),
-                env_remove: Vec::new(),
-                cwd: cwd.clone(),
-                no_child_processes: false,
-            };
-            match run_within(&self.parts.processes, fallback, PROBE_LIMIT).await {
+            let usage_target = if restrict_probe { UsageTarget::Launcher } else { UsageTarget::Direct };
+            match run_within(&self.parts.processes, version_run(program.clone(), preset.version_args.clone(), false), PROBE_LIMIT).await {
                 Err(Fault::NotFound) => {}
-                Ok(ran) => return Ok(Located { program, ran, usage_target: UsageTarget::Launcher }),
+                Ok(ran) => return Ok(Located { program, ran, usage_target }),
                 Err(fault) => return Err(fault),
             }
         }
@@ -969,7 +946,7 @@ impl Agents {
                 () = mixdog_rt::time::sleep(PROBE_LIMIT) => Err(Fault::Start(format!("it did not open a session within {} s", PROBE_LIMIT.as_secs()))),
                 probed = open_probe(&connection, cwd, Some(preset.minimum_version)) => probed,
             };
-            connection.close_gracefully(crate::shared::grace(1)).await;
+            connection.close_gracefully(self.server_grace(1)).await;
             probed
         }
         .await;
@@ -1510,8 +1487,7 @@ impl Agents {
             if !slot.account.sign_out {
                 return Err(format!("{} offers no sign-out.", preset.label));
             }
-            slot.starting += 1;
-            (slot.program.clone().unwrap_or_else(|| Program::at(preset.command.clone())), Starting { agents: self.clone(), preset: preset.id.clone() })
+            (slot.program.clone().unwrap_or_else(|| Program::at(preset.command.clone())), Starting::hold(slot, self, &preset.id))
         };
         let Some(cwd) = AbsPath::new(self.parts.probe_cwd.clone()) else { return Err("ACP agents have no folder to start in.".to_owned()) };
         // A running shared or dedicated server is asked itself, held open for it however its sessions leave it; else a
@@ -1662,15 +1638,11 @@ impl Agents {
             let (asked, starting) = match source.usage.as_ref()? {
                 // A server started for the read alone is held against an update of the agent, as a run of the CLI is.
                 UsageReport::Server { command } => {
-                    let starting = (source.scope == ProcessScope::PerSessionServer).then(|| {
-                        slot.starting += 1;
-                        Starting { agents: self.clone(), preset: source.id.clone() }
-                    });
+                    let starting = (source.scope == ProcessScope::PerSessionServer).then(|| Starting::hold(slot, self, &source.id));
                     (Asked::Server(command.as_str()), starting)
                 }
                 UsageReport::Command { args, env_remove, no_child_processes } => {
-                    slot.starting += 1;
-                    let starting = Starting { agents: self.clone(), preset: source.id.clone() };
+                    let starting = Starting::hold(slot, self, &source.id);
                     let fallback_program = || slot.program.clone().unwrap_or_else(|| Program::at(source.command.clone()));
                     let (program, restrict_children) = match &slot.usage_target {
                         UsageTarget::Direct => (fallback_program(), *no_child_processes),

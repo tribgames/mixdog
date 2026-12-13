@@ -46,8 +46,6 @@ use serde_json::Value;
 use super::quota_usage::Measured;
 use super::quota_usage::QuotaReadings;
 
-// -- quotaUsable ----------------------------------------------------------------------------------
-
 /// `QUOTA_MEASUREMENT_TTL_MS` (host.ts): the usage cache's own live window.
 const QUOTA_WINDOW_MS: i64 = 60_000;
 
@@ -123,8 +121,6 @@ impl QuotaProbe for PcQuotaProbe {
     }
 }
 
-// -- resolveWireRoute -----------------------------------------------------------------------------
-
 pub struct PcWireRouter;
 
 fn unreadable(what: &str, value: &str) -> p::ProviderError {
@@ -146,8 +142,6 @@ impl WireRouter for PcWireRouter {
         Ok(Some(w::ProxyWireRoute { wire, source, profile_id: route.profile_id }))
     }
 }
-
-// -- providerConfig -------------------------------------------------------------------------------
 
 /// The registry the PC advertises: applied from the config, then read for its live adapters.
 #[async_trait]
@@ -193,6 +187,11 @@ pub struct RegistryCredentials {
 
 fn is_custom(entry: &Map<String, Value>) -> bool {
     entry.get("type").and_then(Value::as_str) == Some("custom")
+}
+
+/// The config enables the provider, or its credential probe could not run.
+fn enabled_in_config(configured: &Map<String, Value>) -> bool {
+    configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true))
 }
 
 /// `keyEnvironment`: a custom provider that names the variable its key lives in.
@@ -299,8 +298,7 @@ impl ProviderConfigSource for PcProviderConfig {
             let instance = live.iter().find(|(live_name, _)| live_name == name).map(|(_, adapter)| adapter);
             let configured = available.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
             let auth_state = self.credentials.auth_state(name, &configured).await?;
-            let configured_enabled = !(self.switched_off)(name)
-                && (configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true)));
+            let configured_enabled = !(self.switched_off)(name) && enabled_in_config(&configured);
             // Only the fields the public projection reads are carried: no key, URL or account leaves this map.
             let mut item = Map::new();
             for key in ["type", "name", "models", "modelOverrides"] {
@@ -339,17 +337,13 @@ impl ProviderLookup for PcProviderConfig {
         }
         let available = (self.providers)();
         let configured = available.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
-        let enabled = configured.get("enabled") == Some(&Value::Bool(true)) || configured.get("credentialProbeUnavailable") == Some(&Value::Bool(true));
-        if !enabled || self.credentials.auth_state(name, &configured).await.ok()? == "absent" {
+        if !enabled_in_config(&configured) || self.credentials.auth_state(name, &configured).await.ok()? == "absent" {
             return None;
         }
         self.apply_available(&available).await.ok()?;
         self.registry.get(name).await
     }
 }
-
-#[cfg(test)]
-mod tests {}
 
 #[cfg(test)]
 mod quota_window_tests {

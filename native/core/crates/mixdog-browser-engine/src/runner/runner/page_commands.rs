@@ -119,9 +119,7 @@ impl PageCtx {
 
     /// Single choke point for recording a host snapshot result as this page's latest refs.
     pub(super) fn record_snapshot(&self, result: &HostBrowserSnapshotResult) -> RefSet {
-        let refs = RefSet::from_payload(&result.snapshot_id, &result.payload)
-            .with_document(&result.document_id, result.revision)
-            .with_observation(result.observation.as_deref());
+        let refs = RefSet::from_snapshot(result);
         let mut state = self.state_lock();
         state.refs = Some(refs.clone());
         state.grounding = None;
@@ -451,8 +449,6 @@ impl PageCtx {
         }
     }
 
-    // the reply
-
     /// The reply of a command that observed the page (`snapshotResult`): the page settled, its postcondition verified, a snapshot
     /// taken and put into words, and the screenshot the command asked for bound to it.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
@@ -578,8 +574,6 @@ impl PageCtx {
         Ok(reply)
     }
 
-    // the actions
-
     /// What a page held by a dialog answers to an action that needs the page: input would queue behind the dialog and replay
     /// after handle_dialog.
     pub(super) fn dialog_block(&self, action: Action) -> Option<ToolReply> {
@@ -629,7 +623,7 @@ impl PageCtx {
         Box::pin(self.after_command(action, background, placement, hints, reply))
     }
 
-    /// Rule 4: resolves snapshot-free `target` specs through the dispatcher's own resolver before approval so probe
+    /// Resolves snapshot-free `target` specs through the dispatcher's own resolver before approval so probe
     /// and dispatch act on the exact same node. Single-target resolution errors fail closed immediately (matching
     /// `resolve_upload_target`); multi-step sequences leave later-appearing targets unset so approval marks them unresolved.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
@@ -676,9 +670,7 @@ impl PageCtx {
                 let raw_targets: Vec<Value> = fields.iter().filter_map(|f| f.get("target").filter(|t| !t.is_null()).cloned()).collect();
                 if raw_targets.len() == fields.len() {
                     let check = approval::approval_command(&self.thread, command, "");
-                    if let Err(err) = crate::approval::classify::plan(&self.inner.ports.approval_policy, &check) {
-                        return Err(err.into());
-                    }
+                    crate::approval::classify::plan(&self.inner.ports.approval_policy, &check)?;
                     let resolved = self.resolve_targets(&raw_targets).await?;
                     let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
                     adopt_resolved_targets(&mut cx, &resolved);
@@ -700,15 +692,8 @@ impl PageCtx {
         {
             // Let deny/invalid policy reject before touching the page.
             let check = approval::approval_command(&self.thread, command, "");
-            if let Err(err) = crate::approval::classify::plan(&self.inner.ports.approval_policy, &check) {
-                return Err(err.into());
-            }
-            let resolved = self.resolve_targets(std::slice::from_ref(&target)).await?;
-            let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
-            adopt_resolved_targets(&mut cx, &resolved);
-            if let Some(first) = resolved.first() {
-                command["ref"] = Value::String(first.ref_id.clone());
-            }
+            crate::approval::classify::plan(&self.inner.ports.approval_policy, &check)?;
+            self.adopt_target(command, &target, recovery, baseline).await?;
         }
         Ok(())
     }
@@ -716,7 +701,17 @@ impl PageCtx {
     /// An upload resolves its real target before the person is asked: a `target` becomes the ref the handler then uses.
     async fn resolve_upload_target(&self, command: &mut Value, recovery: &mut RefRecoveryContext, baseline: &mut Option<RefSet>) -> Result<(), RunError> {
         let Some(target) = command.get("target").filter(|target| !target.is_null()).cloned() else { return Ok(()) };
-        let resolved = self.resolve_targets(std::slice::from_ref(&target)).await?;
+        self.adopt_target(command, &target, recovery, baseline).await
+    }
+
+    async fn adopt_target(
+        &self,
+        command: &mut Value,
+        target: &Value,
+        recovery: &mut RefRecoveryContext,
+        baseline: &mut Option<RefSet>,
+    ) -> Result<(), RunError> {
+        let resolved = self.resolve_targets(std::slice::from_ref(target)).await?;
         let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
         adopt_resolved_targets(&mut cx, &resolved);
         if let Some(first) = resolved.first() {
@@ -770,20 +765,10 @@ impl PageCtx {
             } else {
                 // Step of a sequence not covered by a prior send approval: re-classify right before dispatch so steps
                 // that became sends after earlier steps ask before running.
-                self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
-                let bound = self.inner.approve(&self.thread, &mut command, Some(self), Some(&mut recovery), &self.cancel, &self.user_wait).await?;
-                if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
-                    recovery.approved_element_key = Some(key.clone());
-                }
-                bound
+                self.approve_on_page(action, &mut command, &mut recovery, &mut baseline).await?
             }
         } else {
-            self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
-            let bound = self.inner.approve(&self.thread, &mut command, Some(self), Some(&mut recovery), &self.cancel, &self.user_wait).await?;
-            if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
-                recovery.approved_element_key = Some(key.clone());
-            }
-            bound
+            self.approve_on_page(action, &mut command, &mut recovery, &mut baseline).await?
         };
         self.before_action(action, &command).await?;
         let options = |settle_action: bool, baseline: &Option<RefSet>| ReplyOptions {
@@ -824,6 +809,22 @@ impl PageCtx {
                 Err(RunError::Failed(format!("{} addresses the session, not a page", action.name())))
             }
         }
+    }
+
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
+    async fn approve_on_page(
+        &self,
+        action: Action,
+        command: &mut Value,
+        recovery: &mut RefRecoveryContext,
+        baseline: &mut Option<RefSet>,
+    ) -> Result<Option<Binding>, RunError> {
+        self.pre_resolve_approval_targets(action, command, recovery, baseline).await?;
+        let bound = self.inner.approve(&self.thread, command, Some(self), Some(recovery), &self.cancel, &self.user_wait).await?;
+        if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
+            recovery.approved_element_key = Some(key.clone());
+        }
+        Ok(bound)
     }
 
     // The boxed arms of `act`: each builds its future in a frame that is gone when it returns (see `execute_resolved_boxed`).
@@ -1004,9 +1005,7 @@ impl PageCtx {
         Box::pin(async move {
             let paths: Vec<String> =
                 command.get("paths").and_then(Value::as_array).map(|paths| paths.iter().map(|path| text_of(Some(path))).collect()).unwrap_or_default();
-            let ref_id = truthy(command.get("ref")).then(|| text_of(command.get("ref")));
-            let snapshot_id =
-                ref_id.as_deref().map(|id| snapshot_of_ref(id).to_owned()).or_else(|| self.latest_refs().map(|refs| refs.snapshot_id)).unwrap_or_default();
+            let (ref_id, snapshot_id) = self.upload_ref(command);
             let target = UploadTarget { page_id: &self.page_id, snapshot_id: &snapshot_id, ref_id: ref_id.as_deref() };
             let outcome = upload::upload_files(self.host(), &*self.inner.ports.files, &target, &paths, facts, approved, self.token()).await?;
             self.invalidate();
@@ -1152,11 +1151,16 @@ impl PageCtx {
         }
     }
 
-    /// The frame document that would receive an upload's files now, for the approval to bind.
-    pub(super) async fn upload_receiver(&self, command: &Value) -> Result<upload::Receiver, UploadError> {
+    fn upload_ref(&self, command: &Value) -> (Option<String>, String) {
         let ref_id = truthy(command.get("ref")).then(|| text_of(command.get("ref")));
         let snapshot_id =
             ref_id.as_deref().map(|id| snapshot_of_ref(id).to_owned()).or_else(|| self.latest_refs().map(|refs| refs.snapshot_id)).unwrap_or_default();
+        (ref_id, snapshot_id)
+    }
+
+    /// The frame document that would receive an upload's files now, for the approval to bind.
+    pub(super) async fn upload_receiver(&self, command: &Value) -> Result<upload::Receiver, UploadError> {
+        let (ref_id, snapshot_id) = self.upload_ref(command);
         let target = UploadTarget { page_id: &self.page_id, snapshot_id: &snapshot_id, ref_id: ref_id.as_deref() };
         upload::receiver(self.host(), &target, &self.page_facts(), self.token()).await
     }

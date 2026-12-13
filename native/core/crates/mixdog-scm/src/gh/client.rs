@@ -177,6 +177,10 @@ fn bounded(text: &str) -> String {
     scrub_credentials(&text.chars().take(DIAGNOSTIC_CHARS).collect::<String>())
 }
 
+fn unreadable_response() -> ScmFailure {
+    ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() }
+}
+
 #[async_trait]
 impl GhRunner for ProcessGh {
     fn forget_program(&self) {
@@ -223,6 +227,7 @@ impl GhRunner for ProcessGh {
         }
     }
 }
+
 pub struct GhClient {
     pub(crate) runner: Arc<dyn GhRunner>,
     locks: Arc<RepoLocks>,
@@ -239,13 +244,15 @@ type WriteQueued = Arc<dyn Fn(&str) + Send + Sync>;
 fn finish(request: &GithubRequest, command: &GhCommand, repo: &str, hostname: &str, raw: &str) -> Result<Value, ScmFailure> {
     let trimmed = raw.trim();
     let data: Value = if command.json && !trimmed.is_empty() {
-        serde_json::from_str(trimmed).map_err(|_| ScmFailure::Command {
-            domain: GITHUB_DOMAIN,
-            text: if command.mutation {
-                "The write completed, but its response was unreadable. Inspect remote state; do not replay the write.".into()
+        serde_json::from_str(trimmed).map_err(|_| {
+            if command.mutation {
+                ScmFailure::Command {
+                    domain: GITHUB_DOMAIN,
+                    text: "The write completed, but its response was unreadable. Inspect remote state; do not replay the write.".into(),
+                }
             } else {
-                "GitHub returned an unreadable response.".into()
-            },
+                unreadable_response()
+            }
         })?
     } else {
         Value::String(trimmed.to_owned())
@@ -614,8 +621,7 @@ impl GhClient {
             let mut probe = GhCommand::read(vec!["repo".into(), "view".into(), "--json".into(), "nameWithOwner".into()], Some(hostname.clone()));
             probe.json = true;
             let raw = run_text(self.runner.as_ref(), &probe, cwd, cancel).await?;
-            let value: Value = serde_json::from_str(&raw)
-                .map_err(|_| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() })?;
+            let value: Value = serde_json::from_str(&raw).map_err(|_| unreadable_response())?;
             let name = value.get("nameWithOwner").and_then(Value::as_str).unwrap_or("").to_owned();
             contract::github_repository(&name)?;
             request.fields.insert("repo".into(), Value::String(name));
@@ -651,8 +657,7 @@ impl GhClient {
             let number = request.number("number").unwrap_or(0);
             let pr_cmd = commands::api_get(format!("repos/{repo_name}/pulls/{number}"), &hostname);
             let pr_raw = run_text(self.runner.as_ref(), &pr_cmd, cwd, cancel).await?;
-            let pr_value: Value = serde_json::from_str(pr_raw.trim())
-                .map_err(|_| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() })?;
+            let pr_value: Value = serde_json::from_str(pr_raw.trim()).map_err(|_| unreadable_response())?;
             let head_sha = pr_value
                 .get("head")
                 .and_then(|head| head.get("sha"))
@@ -673,9 +678,25 @@ impl GhClient {
             other => other,
         })?;
         let mut response = finish(&request, &command, &repo_name, &hostname, &raw)?;
+        self.attach_follow_ups(&request, &repo_name, &hostname, cwd, cancel, &mut response).await?;
+        Ok(response)
+    }
+
+    /// The best-effort reads a `run.view` (its latest jobs) and a `cache.list` (the cache usage) add to their answer: a failed
+    /// one leaves the answer as it was, a cancelled one cancels the request.
+    async fn attach_follow_ups(
+        &self,
+        request: &GithubRequest,
+        repo_name: &str,
+        hostname: &str,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        response: &mut Value,
+    ) -> Result<(), ScmFailure> {
+        let action = request.action();
         if action == "run.view" {
             let run_id = request.number("id").unwrap_or(0);
-            let jobs_cmd = commands::api_get(format!("repos/{repo_name}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"), &hostname);
+            let jobs_cmd = commands::api_get(format!("repos/{repo_name}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"), hostname);
             match run_text(self.runner.as_ref(), &jobs_cmd, cwd, cancel).await {
                 Ok(jobs_raw) => {
                     if let Ok(jobs_json) = serde_json::from_str::<Value>(jobs_raw.trim())
@@ -693,7 +714,7 @@ impl GhClient {
                 Err(_) => {}
             }
         } else if action == "cache.list" {
-            let usage_cmd = commands::api_get(format!("repos/{repo_name}/actions/cache/usage"), &hostname);
+            let usage_cmd = commands::api_get(format!("repos/{repo_name}/actions/cache/usage"), hostname);
             match run_text(self.runner.as_ref(), &usage_cmd, cwd, cancel).await {
                 Ok(usage_raw) => {
                     if let Ok(usage_json) = serde_json::from_str::<Value>(usage_raw.trim())
@@ -715,7 +736,7 @@ impl GhClient {
                 Err(_) => {}
             }
         }
-        Ok(response)
+        Ok(())
     }
 
     async fn fetch_failed_job_logs(&self, repo: &str, run_id: u64, hostname: &str, cwd: &Path, cancel: &CancellationToken) -> Result<String, ScmFailure> {
@@ -723,8 +744,7 @@ impl GhClient {
         for page in 1u64..=5 {
             let jobs_cmd = commands::api_get(format!("repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}"), hostname);
             let raw = run_text(self.runner.as_ref(), &jobs_cmd, cwd, cancel).await?;
-            let json: Value = serde_json::from_str(raw.trim())
-                .map_err(|_| ScmFailure::Command { domain: GITHUB_DOMAIN, text: "GitHub returned an unreadable response.".into() })?;
+            let json: Value = serde_json::from_str(raw.trim()).map_err(|_| unreadable_response())?;
             let Some(jobs) = json.get("jobs").and_then(Value::as_array) else {
                 break;
             };
@@ -774,6 +794,7 @@ impl GhClient {
         Ok(out)
     }
 }
+
 /// A clone destination must be an explicit, absolute, new directory (`cloneDestination`, client.mjs).
 fn clone_destination(value: &str) -> Result<PathBuf, ScmFailure> {
     let invalid = || contract::type_error("Clone destination must be an explicit absolute new directory.");

@@ -105,7 +105,7 @@ pub mod client {
         HOST_KEYS_CHANGED_WHILE_CONFIRMING = "host-keys-changed-while-confirming", "The saved host keys changed while you were confirming this key, so it was not saved. Check the server again.";
         SAVED_ENTRY_REMOVAL_FAILED = "saved-entry-removal-failed", "The saved entry for {name} could not be removed.";
         SERVER_UPGRADE_REQUIRED = "server-upgrade-required", "The app on the server ({server}) does not offer the connection this app needs. Remove it from the server and connect again to install a matching version.";
-        HOST_KEY_MANUAL_EDIT ="host-key-manual-edit", "This host key is also listed in an entry the app did not add, or in several entries, so it cannot be replaced automatically. Edit the known_hosts file by hand, then try again. ({path})";
+        HOST_KEY_MANUAL_EDIT = "host-key-manual-edit", "This host key is also listed in an entry the app did not add, or in several entries, so it cannot be replaced automatically. Edit the known_hosts file by hand, then try again. ({path})";
         SSH_CONFIG_UNREADABLE = "ssh-config-unreadable", "ssh could not read its configuration for this address.";
         PROXY_HOST_UNREADABLE = "proxy-host-unreadable", "The host name cannot be read through a proxy.";
         NO_KEY_TO_SAVE = "no-key-to-save", "There is no key to save.";

@@ -355,14 +355,7 @@ impl ToolPolicy {
 
         let called = if call_name == name { resolved } else { rq.tools.resolve(rq.surface.mcp_scope.as_deref(), &call_name) };
         let kind = called.and_then(|tool| judged_kind(rq.facts, tool.as_ref(), &call_args));
-        let cx = GateCx {
-            facts: rq.facts,
-            settings: rq.settings,
-            store: self.store.as_ref(),
-            session_grants: rq.session_grants,
-            enricher: self.enricher.as_deref(),
-            mcp_scope: rq.surface.mcp_scope.as_deref(),
-        };
+        let cx = self.gate_cx(&rq, self.enricher.as_deref());
         let identity = self.connectors.tool_identity(&call_name);
         let verdict = decide(
             &cx,
@@ -436,14 +429,7 @@ impl ToolPolicy {
             HookAction::Deny => return Err(denied_by_hook(name, decision.reason.as_deref())),
             HookAction::Rewrite => return Err(denied(name, ToolErrorCode::DeniedByHook, " by hook: it changes this call before it runs")),
             HookAction::Ask => {
-                let cx = GateCx {
-                    facts: rq.facts,
-                    settings: rq.settings,
-                    store: self.store.as_ref(),
-                    session_grants: rq.session_grants,
-                    enricher: None,
-                    mcp_scope: rq.surface.mcp_scope.as_deref(),
-                };
+                let cx = self.gate_cx(&rq, None);
                 let identity = self.connectors.tool_identity(name);
                 let call = GateCall { name, identity: &identity, args: &rq.args, kind, hook: decision.action, hook_reason: decision.reason.as_deref() };
                 if let Some(reason) = unanswered_hook_ask(&cx, &call).await.map_err(|error| check_failed(name, &error.0))? {
@@ -460,6 +446,18 @@ impl ToolPolicy {
             return Err(asks(CONNECTOR_APPROVAL_REASON));
         }
         Ok(())
+    }
+
+    /// What the gate judges a call of `rq` with; `enricher` adds to the cards it builds.
+    fn gate_cx<'a>(&'a self, rq: &'a AuthorizeRequest<'_>, enricher: Option<&'a dyn CardEnricher>) -> GateCx<'a> {
+        GateCx {
+            facts: rq.facts,
+            settings: rq.settings,
+            store: self.store.as_ref(),
+            session_grants: rq.session_grants,
+            enricher,
+            mcp_scope: rq.surface.mcp_scope.as_deref(),
+        }
     }
 
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]

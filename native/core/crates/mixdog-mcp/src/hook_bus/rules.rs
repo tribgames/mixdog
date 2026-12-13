@@ -30,7 +30,7 @@ fn glob_regex(glob: &str) -> Option<JsRegex> {
 }
 
 fn primary_arg(tool_name: &str, input: &Value) -> String {
-    let text = |key: &str| input.get(key).filter(|v| !v.is_null()).map(js_string);
+    let text = |key: &str| input.get(key).filter(|v| !v.is_null()).map(value_to_string);
     if matches!(tool_name, "Bash" | "bash" | "shell") {
         return text("command").unwrap_or_default();
     }
@@ -44,20 +44,16 @@ fn matched_args(tool_name: &str, input: &Value) -> Vec<String> {
         && input.get("op").and_then(Value::as_str) == Some("move")
         && let Some(to) = input.get("to").filter(|v| !v.is_null())
     {
-        args.push(js_string(to));
+        args.push(value_to_string(to));
     }
     args
-}
-
-fn js_string(value: &Value) -> String {
-    value_to_string(value)
 }
 
 /// A handler's `if`: `Tool(glob)` against the tool and its primary argument. Events that are
 /// not tool events never pass a condition; an unparseable one passes.
 pub fn if_condition_passes(condition: Option<&Value>, event: &str, tool_name: &str, tool_input: &Value) -> bool {
     let Some(condition) = condition.filter(|c| !c.is_null()) else { return true };
-    let text = js_string(condition);
+    let text = value_to_string(condition);
     if js_trim(&text).is_empty() {
         return true;
     }
@@ -76,7 +72,7 @@ pub fn if_condition_passes(condition: Option<&Value>, event: &str, tool_name: &s
 /// The key two handlers share when they would run the same thing.
 pub fn dedupe_key(handler: &HookHandler) -> String {
     let raw = &handler.raw;
-    let text = |key: &str| raw.get(key).map(js_string).unwrap_or_default();
+    let text = |key: &str| raw.get(key).map(value_to_string).unwrap_or_default();
     let if_key = raw.get("if").filter(|v| !v.is_null()).map(|v| format!("|if:{}", json_stringify(v))).unwrap_or_default();
     match raw.get("type").and_then(Value::as_str).unwrap_or_default() {
         "command" => {
@@ -145,7 +141,7 @@ fn matches_list(pattern: Option<&Value>, value: &str) -> bool {
         single => vec![single],
     };
     items.iter().any(|item| {
-        let text = if item.is_null() { String::new() } else { js_trim(&js_string(item)).to_owned() };
+        let text = if item.is_null() { String::new() } else { js_trim(&value_to_string(item)).to_owned() };
         if text.is_empty() || text == "*" || text == "all" {
             return true;
         }
@@ -165,7 +161,7 @@ pub fn rule_matches(rule: &Value, subject: &Subject<'_>) -> bool {
         return false;
     }
     if let Some(cwd) = rule.get("cwd").filter(|c| !c.is_null() && c.as_str() != Some(""))
-        && !subject.cwd.contains(&js_string(cwd))
+        && !subject.cwd.contains(&value_to_string(cwd))
     {
         return false;
     }
@@ -177,7 +173,7 @@ pub fn rule_matches(rule: &Value, subject: &Subject<'_>) -> bool {
             Value::Array(list) => list.iter().collect(),
             single => vec![single],
         };
-        if !list.iter().any(|needle| haystack.contains(&js_string(needle))) {
+        if !list.iter().any(|needle| haystack.contains(&value_to_string(needle))) {
             return false;
         }
     }

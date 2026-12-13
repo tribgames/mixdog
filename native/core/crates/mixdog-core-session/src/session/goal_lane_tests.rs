@@ -808,7 +808,7 @@ async fn a_suppressed_entry_a_turn_takes_in_paints_no_row() {
     assert_eq!(items_after(true).await + 1, shown, "only the user prompt paints a row");
 }
 
-/// Finding 1 regression: when a Goal deadline closeout is queued at `next` priority ahead of a completion,
+/// When a Goal deadline closeout is queued at `next` priority ahead of a completion,
 /// `PreSend` will not deliver the completion (since the queue is not notification-only), so the session must not
 /// wake a running turn's passive wait. Once the blocking closeout is stopped, the completion becomes deliverable
 /// at `PreSend` and wakes the active wait.
@@ -895,7 +895,7 @@ async fn goal_closeout_blocks_completion_notification_wake_until_unblocked() {
     assert_eq!(delivered[0].content, "job-blocked finished.");
 }
 
-/// Regression: a Goal deadline warning is queued as a `next`-priority meta prompt deliverable at `PreSend`.
+/// A Goal deadline warning is queued as a `next`-priority meta prompt deliverable at `PreSend`.
 /// Arriving during an active wait it must wake the wait itself (not set a `user_pending` flag without releasing),
 /// must not block a subsequent completion from waking a later wait while undelivered, and `PreSend` delivers both.
 #[tokio::test(start_paused = true)]

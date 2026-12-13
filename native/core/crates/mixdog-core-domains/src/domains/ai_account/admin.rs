@@ -399,6 +399,17 @@ mod vertex_tests {
     }
 }
 
+/// Measures each account's quota now (four at a time, errors ignored).
+async fn measure_accounts(usage: &Arc<OAuthUsage>, provider: &str, ids: &[String], force: bool) {
+    for chunk in ids.chunks(4) {
+        futures::future::join_all(chunk.iter().map(|id| {
+            let route = RouteInfo { provider: provider.to_owned(), model: String::new(), account_id: id.clone() };
+            async move { usage.fetch_snapshot(&route, force).await }
+        }))
+        .await;
+    }
+}
+
 fn vault_failure(error: mixdog_ai::registry::keys::VaultError) -> Failure {
     Failure::error(error.message)
 }
@@ -457,15 +468,8 @@ impl ProviderAdmin {
         }
         let (usage, sweeps, provider) = (self.oauth_usage.clone(), self.usage_sweeps.clone(), provider.to_owned());
         drop(mixdog_rt::spawn("account-usage-sweep", mixdog_rt::TaskClass::Work, async move {
-            for chunk in due.chunks(4) {
-                futures::future::join_all(chunk.iter().map(|id| {
-                    let route = RouteInfo { provider: provider.clone(), model: String::new(), account_id: id.clone() };
-                    let usage = usage.clone();
-                    // Not forced: a measurement that just failed is not repeated before its backoff ends.
-                    async move { usage.fetch_snapshot(&route, false).await }
-                }))
-                .await;
-            }
+            // Not forced: a measurement that just failed is not repeated before its backoff ends.
+            measure_accounts(&usage, &provider, &due, false).await;
             sweeps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&provider);
         }));
     }
@@ -763,17 +767,6 @@ impl ProviderAdmin {
         self.list_provider_accounts(provider).await
     }
 
-    /// Measures each account's quota now (four at a time, errors ignored).
-    async fn measure_accounts(&self, provider: &str, ids: &[String], force: bool) {
-        for chunk in ids.chunks(4) {
-            futures::future::join_all(chunk.iter().map(|id| {
-                let route = RouteInfo { provider: provider.to_owned(), model: String::new(), account_id: id.clone() };
-                async move { self.oauth_usage.fetch_snapshot(&route, force).await }
-            }))
-            .await;
-        }
-    }
-
     pub async fn update_provider_accounts(&self, provider: &str, change: &Value) -> Result<Value, Failure> {
         // `{ refreshUsage: true }` re-measures every account now and changes nothing else.
         if change.get("refreshUsage") == Some(&Value::Bool(true)) && change.as_object().is_some_and(|c| c.len() == 1) {
@@ -783,7 +776,7 @@ impl ProviderAdmin {
                     .as_array()
                     .map(|rows| rows.iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect())
                     .unwrap_or_default();
-                self.measure_accounts(provider, &ids, true).await;
+                measure_accounts(&self.oauth_usage, provider, &ids, true).await;
             }
             return self.list_provider_accounts(provider).await;
         }

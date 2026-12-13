@@ -4,16 +4,13 @@
 use mixdog_js::{to_number_of, value_to_string};
 use mixdog_termtext::{StringWidthOptions, string_width};
 use mixdog_tui_style::Key;
-use mixdog_tui_style::figures::BULLET_OPERATOR;
 use mixdog_tui_style::theme::TURN_MARKER;
-use mixdog_view_model::card_model::terminal_status::OutcomeToneInput;
 use mixdog_view_model::card_model::{display_terminal_status, normalize_count_map, result_terminal_status, safe_inline_text};
 use mixdog_view_model::results::status::aggregate_raw_result_for_display;
 use mixdog_view_model::tool_surface::{AggregateHeaderOptions, format_aggregate_header};
 use serde_json::{Map, Value};
 
 use super::result_body::{ResultBody, render_result_body};
-use super::surface_detail::tool_status_color;
 use super::text_format::truncate_to_width;
 use super::{Card, call_line};
 use crate::{Line, Run, themed};
@@ -69,17 +66,10 @@ pub(crate) fn render_aggregate_card(card: &Card) -> Vec<Line> {
             reported => reported,
         }
     };
-    let dot_color = tool_status_color(&OutcomeToneInput {
-        pending: card.pending,
-        group_count: card.group_count,
-        call_failed_count: card.call_failed_count,
-        exit_failed_count: card.exit_failed_count,
-        terminal_status,
-        partial_mutation: card.partial_mutation,
-    });
+    let dot_color = card.dot_color(terminal_status);
     let dot_text = if card.pending && !card.blink_on { " " } else { TURN_MARKER };
 
-    let hint_text = format!(" {BULLET_OPERATOR} ctrl+o {}", if card.expanded { "collapse" } else { "expand" });
+    let hint_text = card.expand_hint();
     // The hint slot is reserved for the whole lifecycle so the clip point stays fixed when the hint appears.
     let avail = columns.saturating_sub(1 + 2 + string_width(&hint_text, StringWidthOptions::default())).max(1);
     let clipped_header = if string_width(&header_text, StringWidthOptions::default()) > avail { truncate_to_width(&header_text, avail) } else { header_text };

@@ -118,14 +118,13 @@ pub(super) fn clean(value: Option<&Value>) -> String {
     }
 }
 
-/// JS truthiness of an argument the tool schema types as a boolean.
-pub(super) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(_) => true,
+pub(super) use mixdog_js::truthy_opt as truthy;
+
+/// `row.<key> || fallback`.
+pub(super) fn or(row: &Value, key: &str, fallback: Value) -> Value {
+    match row.get(key) {
+        Some(value) if truthy(Some(value)) => value.clone(),
+        _ => fallback,
     }
 }
 

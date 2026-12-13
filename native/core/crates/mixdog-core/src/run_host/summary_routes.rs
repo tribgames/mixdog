@@ -35,17 +35,8 @@ pub struct MaintainerRoute {
 
 /// `String(route.effort || '').trim() || 'low'`: the effort a Maintainer route carries.
 pub fn maintainer_effort(effort: Option<&serde_json::Value>) -> String {
-    use serde_json::Value;
-    let text = match effort {
-        None | Some(Value::Null | Value::Bool(false)) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => String::new(),
-        Some(other) => mixdog_js::value_to_string(other),
-    };
-    match mixdog_js::js_trim(&text) {
-        "" => "low".to_owned(),
-        trimmed => trimmed.to_owned(),
-    }
+    let trimmed = super::summary_host::trimmed(effort);
+    if trimmed.is_empty() { "low".to_owned() } else { trimmed }
 }
 
 /// What the route plan reads from the runtime around it.
@@ -131,7 +122,6 @@ impl SummaryRoutes {
     }
 
     async fn session_route(&self) -> Result<SummaryRoute, SummaryFailure> {
-        // The window is the conversation's own only for its own model.
         let session = self.host.session();
         self.route(RouteStep::Session, &session.provider, Self::session_model(&session), false, None, session.account.as_deref()).await
     }

@@ -266,16 +266,20 @@ impl<'a> RealSources<'a> {
         store_bot.then(|| self.host.data_dir.join(BOTS_DIR).join(agent))
     }
 
+    /// The roots an agent's profile folder is looked for in: the data folder's, then the shipped tree's.
+    fn profile_roots(&self) -> [PathBuf; 2] {
+        [self.agents_dir(), self.host.plugin_root.join("agents")]
+    }
+
+    /// An agent's own folder: Mixy's for `lead`, else a store bot's.
+    fn own_dir(&self, agent: &str) -> Option<PathBuf> {
+        if agent == "lead" { Some(self.mixy_dir()) } else { self.store_bot_dir(agent) }
+    }
+
     /// The folder an agent's persona and manifest are read from: its own (Mixy's, a store bot's), else the first
     /// profile root holding its `AGENT.md`.
     fn profile_dir(&self, agent: &str) -> Option<PathBuf> {
-        let own = if agent == "lead" { Some(self.mixy_dir()) } else { self.store_bot_dir(agent) };
-        own.or_else(|| {
-            [self.agents_dir(), self.host.plugin_root.join("agents")]
-                .into_iter()
-                .map(|root| root.join(agent))
-                .find(|dir| self.files.exists(&dir.join("AGENT.md")))
-        })
+        self.own_dir(agent).or_else(|| self.profile_roots().into_iter().map(|root| root.join(agent)).find(|dir| self.files.exists(&dir.join("AGENT.md"))))
     }
 
     /// The `(root, folder)` pairs a profile stamp hashes; none where the stamp reads no file.
@@ -283,10 +287,9 @@ impl<'a> RealSources<'a> {
         if !valid_agent_id(agent) || (agent == "lead" && !mixy) {
             return Vec::new();
         }
-        let roots = [self.agents_dir(), self.host.plugin_root.join("agents")];
+        let roots = self.profile_roots();
         let mut dirs: Vec<(PathBuf, PathBuf)> = roots.iter().map(|root| (root.clone(), root.join(agent))).collect();
-        let own = if agent == "lead" { Some(self.mixy_dir()) } else { self.store_bot_dir(agent) };
-        if let Some(own) = own.filter(|own| *own != roots[0].join(agent)) {
+        if let Some(own) = self.own_dir(agent).filter(|own| *own != roots[0].join(agent)) {
             dirs.push((own.clone(), own));
         }
         dirs
@@ -558,7 +561,7 @@ fn executable_access(stats: &fs::Metadata) -> bool {
 }
 
 fn store_stub(hit: &str) -> bool {
-    static STUB: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static STUB: OnceLock<Regex> = OnceLock::new();
     STUB.get_or_init(|| Regex::new(r"(?i)[\\/]WindowsApps(?:[\\/]|\)|$)").expect("static pattern")).is_match(hit)
 }
 
@@ -799,6 +802,7 @@ impl PromptSources for RealSources<'_> {
     fn shell_tools_line(&self) -> String {
         self.shell_tools()
     }
+
     fn git_line(&self, cwd: Option<&str>) -> String {
         if !self.git_present() {
             return "- Git startup state: git is not installed here; git commands fail until something installs it.".to_owned();

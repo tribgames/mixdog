@@ -4,8 +4,6 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use mixdog_core_files::statusline_agents::RuntimeEntry;
 use mixdog_fsio::Unlaned;
@@ -68,9 +66,7 @@ impl BackgroundRun for ThreadBackground {
     }
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-}
+use mixdog_rt::time::now_ms_f64 as now_ms;
 
 /// The one statusline renderer of the process (`renderStatusline` and its caches).
 pub fn process_renderer() -> StatuslineRenderer {

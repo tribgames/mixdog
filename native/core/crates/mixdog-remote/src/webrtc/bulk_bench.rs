@@ -10,7 +10,7 @@
 //! the association held unsent on average, and the desktop association's own counters.
 //!
 //! Ignored by default: a timing measurement needs the machine to itself. From `native/core`:
-//! `D:\mixdog-build\tools\cargo-gate.ps1 nextest run -p mixdog-remote --lib -E 'test(/bulk_bench/)' --run-ignored only --no-capture`
+//! `cargo nextest run -p mixdog-remote --lib -E 'test(/bulk_bench/)' --run-ignored only --no-capture`
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -629,8 +629,6 @@ pub(super) fn print_row(row: &Row) {
     );
 }
 
-// ---- the relay carrier ------------------------------------------------------------------------------------------------
-
 /// The relay path: the desktop's real [`TransportSession`] (records split, sealed and windowed as in production, written by
 /// its relay writer), a pipe that hands each relay frame to the phone `rtt / 2` later and each of the phone's frames back
 /// the same, and a phone that takes the records into the transport's own [`Receiver`] and acks as it says. The relay's
@@ -834,8 +832,6 @@ async fn bulk_bench_direct_matrix() {
         print_row(&row);
     }
 }
-
-// ---- the transport over the direct carrier ----------------------------------------------------------------------------
 
 /// The direct path end to end: the desktop's real [`TransportSession`] opens its own direct carrier through the shim (the
 /// relay, a pipe with no delay, carries the signals and the records before the direct path opens), answers the phone's

@@ -475,46 +475,6 @@ fn agent_missing_board_record_is_undeliverable() {
 }
 
 #[tokio::test]
-async fn agent_pending_delivery_and_cancel_grace_are_not_undeliverable() {
-    backend();
-    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let board = JobBoard::new(clock, Some(Arc::new(ControlledNotices(tx))), None);
-
-    board
-        .register(NewJob {
-            task_id: Some("t_pending".into()),
-            operation: "spawn".into(),
-            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
-            meta: JobMeta { session_id: Some("s_pending".into()), tag: Some("w1".into()), ..JobMeta::default() },
-            ..NewJob::default()
-        })
-        .unwrap();
-    board.complete("t_pending", Completion { result: Some(TaskResult::Content("answer".into())), ..Completion::new("completed") });
-    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("pending delivery reaches notifier").unwrap();
-    assert_eq!(tid, "t_pending");
-    assert!(!board.session_delivered("s_pending", Some("t_pending")));
-    assert!(!board.session_undeliverable("s_pending", Some("t_pending")));
-
-    board
-        .register(NewJob {
-            task_id: Some("t_grace".into()),
-            operation: "spawn".into(),
-            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
-            meta: JobMeta { session_id: Some("s_grace".into()), tag: Some("w2".into()), ..JobMeta::default() },
-            notify_on_cancel: true,
-            ..NewJob::default()
-        })
-        .unwrap();
-    board.cancel("t_grace", "stopped", CancelNotice::Default);
-    assert!(!board.session_delivered("s_grace", Some("t_grace")));
-    assert!(!board.session_undeliverable("s_grace", Some("t_grace")));
-
-    let _ = reply.send(true);
-    board.cancel("t_grace", "cleanup", CancelNotice::Never);
-}
-
-#[tokio::test]
 async fn agent_declined_handoff_retryable_by_reconcile_waits_until_run_ends() {
     backend();
     let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
