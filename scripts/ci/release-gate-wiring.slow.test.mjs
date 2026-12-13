@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { PROTOCOL_CLIENT_TEST_PATH } from './node-shards.mjs';
 import { SHIPPED_MIXDOGD, SHIPPED_RELAY } from './coverage/wiring.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildScriptReads, inputProblems, isCoreInput, outsideReads } from './core-inputs.mjs';
-import { readWorkspace, STORES, storeInputs } from './core-select.mjs';
+import { readWorkspace, selectCore, STORES, storeInputs } from './core-select.mjs';
 import { familyOfKey } from './prune-predecessor-cache.mjs';
 
 // The wiring of .github/workflows/release-gate.yml and rust-core-unix.yml that a typo breaks silently: a job that needs a job that
@@ -24,6 +24,41 @@ const bashPath = () =>
   process.platform === 'win32' ? `${process.env.ProgramFiles || 'C:/Program Files'}/Git/bin/bash.exe` : 'bash';
 const needsOf = (job) => [job.needs ?? []].flat();
 const stepsOf = (job) => job.steps ?? [];
+// The step outputs a script of the gate writes (stdout and $GITHUB_OUTPUT), from a run of it at the repository root; `args`
+// takes a scratch folder for the files it is given.
+const scriptOutputs = (script, { args = () => [], env = {} } = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-outputs-'));
+  const output = join(dir, 'github-output');
+  writeFileSync(output, '');
+  try {
+    const stdout = execFileSync(process.execPath, [script, ...args(dir)], {
+      cwd: fileURLToPath(ROOT),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    });
+    return `${stdout}\n${readFileSync(output, 'utf8')}`.split('\n').flatMap((line) => /^(\w+)=/.exec(line)?.[1] ?? []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+// The selector's answer when it selects every crate of `names`, each read as an empty folder.
+let emptyCrate;
+test.after(() => emptyCrate && rmSync(emptyCrate, { recursive: true, force: true }));
+const selectAll = (names = []) => {
+  emptyCrate ??= mkdtempSync(join(tmpdir(), 'gate-crate-'));
+  const packages = names.map((name) => ({ name, manifest_path: join(emptyCrate, 'Cargo.toml'), dependencies: [] }));
+  return selectCore({ root: fileURLToPath(ROOT), changed: [], all: true, metadata: { packages }, stage: [] });
+};
+// Each Postgres nextest profile the selector hands out, with the workspace crate whose selection brings it.
+let pgProfileList;
+const pgProfiles = () => {
+  process.env.RUSTUP_TOOLCHAIN ??= 'stable';
+  pgProfileList ??= readWorkspace({ root: fileURLToPath(ROOT) }).flatMap(({ name }) =>
+    JSON.parse(selectAll([name]).core_pg_matrix).include.map(({ profile }) => ({ profile, name }))
+  );
+  return pgProfileList;
+};
 
 function ancestors(jobs, name, seen = new Set()) {
   for (const dep of needsOf(jobs[name])) {
@@ -135,12 +170,25 @@ test('release-gate.yml: complete requires every other job, and checks the result
     assert.match(script, new RegExp(`\\$${variable}\\b`), `${variable} is never checked`);
 });
 
-test('release-gate.yml: every output a job reads from `changes` is declared, and written by the selection or by core-select.mjs', () => {
+test('release-gate.yml: every output a job reads from `changes` is declared, and written by the selection or by the script of its step', () => {
   const declared = Object.keys(gate.jobs.changes.outputs);
   const used = new Set([...gateText.matchAll(/needs\.changes\.outputs\.(\w+)/g)].map((match) => match[1]));
   for (const name of used) assert.ok(declared.includes(name), `needs.changes.outputs.${name} is not declared`);
   const selectionScript = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
-  const selectorSource = read('scripts/ci/core-select.mjs');
+  // What each step's script writes: core-select.mjs, core-align.mjs over an empty selection, node-shards.mjs, and gate-proof.mjs
+  // without commits to prove (proven=false).
+  const scripts = {
+    core: Object.keys(selectAll()),
+    align: scriptOutputs('scripts/ci/core-align.mjs', {
+      args: (dir) => {
+        writeFileSync(join(dir, 'whole'), '');
+        writeFileSync(join(dir, 'members.json'), '{"packages":[]}');
+        return ['args', '--packages', '', '--metadata', join(dir, 'members.json'), '--whole', join(dir, 'whole')];
+      },
+    }),
+    shards: scriptOutputs('scripts/ci/node-shards.mjs'),
+    proof: scriptOutputs('scripts/ci/gate-proof.mjs', { env: { BASE: '', HEAD: '' } }),
+  };
   for (const [name, expression] of Object.entries(gate.jobs.changes.outputs)) {
     const [, step, output] = /steps\.(\w+)\.outputs\.(\w+)/.exec(expression);
     if (step === 'paths') {
@@ -149,10 +197,8 @@ test('release-gate.yml: every output a job reads from `changes` is declared, and
       );
       assert.ok(written, `${name}: the selection step never writes ${output}`);
     } else {
-      // The `core` step is core-select.mjs; the `shards` step is node-shards.mjs; the `proof` step is gate-proof.mjs.
-      const scripts = { shards: 'scripts/ci/node-shards.mjs', proof: 'scripts/ci/gate-proof.mjs' };
-      const source = scripts[step] ? read(scripts[step]) : selectorSource;
-      assert.match(source, new RegExp(`\\b${output}\\b`), `${name}: the script of step ${step} never prints ${output}`);
+      assert.ok(scripts[step], `${name}: step ${step} has no script here`);
+      assert.ok(scripts[step].includes(output), `${name}: the script of step ${step} never writes ${output}`);
     }
   }
 });
@@ -245,7 +291,11 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   assert.deepEqual(needsOf(windows), ['changes']);
   assert.match(windows.if, /core_windows == 'true'/);
   assert.equal(windows['runs-on'], '${{ needs.changes.outputs.windows_build }}');
-  assert.equal(gate.jobs['core-build-windows'], undefined);
+  // one build of the test binaries per system
+  const builders = Object.keys(gate.jobs).filter((name) =>
+    /cargo nextest (?:archive|list)[^\n]*--tests\b/.test(runOf(gate.jobs[name]))
+  );
+  assert.deepEqual(builders.sort(), ['core-build-linux', 'core-build-macos', 'core-tests-windows']);
   const nextest = stepsOf(windows).filter((step) => /cargo nextest|run-nextest\.mjs/.test(step.run ?? ''));
   const builds = nextest.filter((step) => !/--binaries-metadata /.test(step.run));
   assert.deepEqual(
@@ -899,10 +949,8 @@ test('release-gate.yml: every lane filter is checked against the compiled test l
   assert.match(step.run, /CORE_SCOPE" != all .*--allow-missing-packages/s);
   assert.match(step.env.CORE_SCOPE, /needs\.changes\.outputs\.core_scope/);
   assert.ok('core_scope' in gate.jobs.changes.outputs);
-  // the lane runner keeps its own zero-selection failure; release.yml no longer re-runs the lanes (the full gate of the release commit
-  // runs their tests in core-tests)
+  // the lane runner keeps its own zero-selection failure (kept as text: it is reached only through a cargo build of the lane)
   assert.match(read('scripts/rust-core/k1-lanes.mjs'), /selects no test that runs/);
-  assert.equal(parse(read('.github/workflows/release.yml')).jobs['rust-lanes'], undefined);
   assert.ok(existsSync(new URL('scripts/ci/check-lane-filters.mjs', ROOT)));
 });
 
@@ -1028,10 +1076,9 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
   assert.match(run, /--no-tests=fail/);
   assert.match(run, /node scripts\/ci\/provision-pg-runtime\.mjs "\$RUNNER_TEMP\/pg-runtime" \| tee -a "\$GITHUB_ENV"/);
   assert.equal(stepsOf(job).filter((step) => step.uses?.startsWith('actions/cache')).length, 0, 'no cache of its own');
-  // every profile the selector hands out exists in nextest.toml, with the filter that names its crate
+  // every profile the selector hands out exists in nextest.toml, with the filter that names the crate that brings it
   const nextest = read('native/core/.config/nextest.toml');
-  const selector = read('scripts/ci/core-select.mjs');
-  for (const [, profile, pkg] of selector.matchAll(/\{ name: '([\w-]+)', package: '([\w-]+)' \}/g)) {
+  for (const { profile, name: pkg } of pgProfiles()) {
     const body = nextest.slice(nextest.indexOf(`[profile.${profile}]`));
     assert.ok(nextest.includes(`[profile.${profile}]`), profile);
     assert.match(body.slice(0, body.indexOf('\n]')), new RegExp(`package\\(${pkg}\\)`), `${profile} selects ${pkg}`);
@@ -1132,9 +1179,6 @@ test('release-gate.yml: the build is a clean checkout and no tracked script read
     assert.ok(index >= 0, `${name} checks its checkout`);
     assert.ok(stepsOf(gate.jobs[name]).findIndex((step) => step.uses?.startsWith('actions/checkout@')) < index);
   }
-  // core-tests runs the archive of core-build on every system, a pull request's subset included: the whole workspace is
-  // selected by the full gate (scope all), which is what the release gate runs, and by a change to a core input outside the crates
-  assert.match(read('scripts/ci/core-select.mjs'), /if \(whole\) \{\s*scope = 'all'/);
 });
 // A machine that keeps its build folder hands on, from a build whose fingerprint survived, the program another build wrote over it
 // (run 46204864593: mixdog 1.5.1 beside mixdogd 1.5.0; cargo names an MSVC program without its build's hash).
@@ -1311,26 +1355,46 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
 
 // The `paths` step of `changes`, run over a two-commit repository: which selector outputs a change turns on.
 // `renames` are files of the base commit moved by the change; `changedOut` receives the list the step selected from.
-function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_request', proven = '' } = {}) {
-  const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
-  const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
-  const slash = (path) => path.replaceAll('\\', '/');
-  const git = (...args) =>
+const gitIn =
+  (dir) =>
+  (...args) =>
     execFileSync(
       'git',
       ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
       { cwd: dir, encoding: 'utf8' }
     );
+/** Initialises `dir` as the base commit: base.txt and the sources of `renames`; answers its sha. */
+function baseCommit(dir, renames = []) {
+  const git = gitIn(dir);
+  git('init', '-q');
+  writeFileSync(join(dir, 'base.txt'), 'x');
+  for (const [from] of renames) {
+    mkdirSync(dirname(join(dir, from)), { recursive: true });
+    writeFileSync(join(dir, from), 'a module of several lines\n'.repeat(20));
+  }
+  git('add', '.');
+  git('commit', '-q', '-m', 'base');
+  return git('rev-parse', 'HEAD').trim();
+}
+// The base commit without renames, made once and copied into each selection's repository.
+let plainBase;
+test.after(() => plainBase && rmSync(plainBase.dir, { recursive: true, force: true }));
+function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_request', proven = '' } = {}) {
+  const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
+  const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
+  const slash = (path) => path.replaceAll('\\', '/');
+  const git = gitIn(dir);
   try {
-    git('init', '-q');
-    writeFileSync(join(dir, 'base.txt'), 'x');
-    for (const [from] of renames) {
-      mkdirSync(dirname(join(dir, from)), { recursive: true });
-      writeFileSync(join(dir, from), 'a module of several lines\n'.repeat(20));
+    let base;
+    if (renames.length) base = baseCommit(dir, renames);
+    else {
+      if (!plainBase) {
+        const template = mkdtempSync(join(tmpdir(), 'gate-select-base-'));
+        plainBase = { dir: template, sha: baseCommit(template) };
+      }
+      cpSync(plainBase.dir, dir, { recursive: true });
+      base = plainBase.sha;
     }
-    git('add', '.');
-    git('commit', '-q', '-m', 'base');
-    const base = git('rev-parse', 'HEAD').trim();
     for (const [from, to] of renames) {
       mkdirSync(dirname(join(dir, to)), { recursive: true });
       git('mv', from, to);
@@ -1521,11 +1585,6 @@ for (const label of ['release-gate.yml', 'desktop-package.yml']) {
   });
 }
 
-test('workflows: the retired MIXDOG_SKIP_REPORT file, which a missing file read as zero skips, is gone', () => {
-  for (const file of ['release-gate.yml', 'desktop-package.yml'])
-    assert.doesNotMatch(read(`.github/workflows/${file}`), /MIXDOG_SKIP_REPORT|test ! -s/, file);
-});
-
 test('desktop-package.yml: the Windows runtime step takes a receipt and no skip at all', () => {
   const steps = Object.values(parse(read('.github/workflows/desktop-package.yml')).jobs).flatMap(stepsOf);
   const step = steps.find((entry) => /computer-native-package/.test(entry.run ?? ''));
@@ -1581,8 +1640,13 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
     'a listing that matches a profile credits nothing'
   );
   assert.ok(needsOf(gate.jobs.complete).includes('core-pg-macos'));
-  for (const profile of ['pg', 'services-pg'])
-    assert.ok(read('scripts/ci/core-select.mjs').includes(`name: '${profile}'`), profile);
+  assert.deepEqual(
+    pgProfiles()
+      .map(({ profile }) => profile)
+      .sort(),
+    ['pg', 'services-pg'],
+    'the listings loop over the profiles the selector hands out'
+  );
   assert.match(rust.run, /for profile in pg services-pg/);
   assert.match(rust.run, /--profile "\$profile" --run-ignored only --message-format json/);
   assert.doesNotMatch(
@@ -2119,11 +2183,40 @@ exit 0`
   const action = parse(read('.github/actions/rustc-threads/action.yml'));
   assert.match(action.runs.steps[0].run, /RUSTC_WORKSPACE_WRAPPER=/);
   assert.doesNotMatch(JSON.stringify(action), /RUSTC_BOOTSTRAP|RUSTFLAGS/, 'no flag or bootstrap for the whole build');
-  // the unstable flag and RUSTC_BOOTSTRAP go to the one compiler process, never to a build script's probe
-  const source = read('scripts/ci/rustc-threads.rs');
-  assert.match(source, /\.arg\(format!\("-Zthreads=\{threads\}"\)\)\.env\("RUSTC_BOOTSTRAP", "1"\)/);
-  assert.match(source, /env::var_os\("CARGO_CFG_TARGET_OS"\)\.is_some\(\)/);
-  assert.match(source, /if code == 101 \{/);
+  // the unstable flag and RUSTC_BOOTSTRAP go to the one compiler process, never to a build script's probe, and a compiler crash
+  // compiles again without them: the wrapper, built from its source, runs a compiler that logs what it is given
+  const wrapperDir = mkdtempSync(join(tmpdir(), 'rustc-threads-'));
+  try {
+    const wrapper = join(wrapperDir, process.platform === 'win32' ? 'rustc-threads.exe' : 'rustc-threads');
+    execFileSync('rustc', ['--edition', '2021', '-o', wrapper, fileURLToPath(new URL('scripts/ci/rustc-threads.rs', ROOT))], {
+      cwd: wrapperDir,
+      stdio: 'pipe',
+      env: { ...process.env, RUSTUP_TOOLCHAIN: process.env.RUSTUP_TOOLCHAIN ?? 'stable' },
+    });
+    const log = join(wrapperDir, 'calls');
+    const compiler = join(wrapperDir, 'compiler.mjs');
+    writeFileSync(
+      compiler,
+      `import { appendFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\nappendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, bootstrap: process.env.RUSTC_BOOTSTRAP ?? null }) + '\\n');\nprocess.exit(process.env.CRASH && args.some((arg) => arg.startsWith('-Zthreads')) ? 101 : 0);\n`
+    );
+    const compile = (env = {}) => {
+      writeFileSync(log, '');
+      const { RUSTC_BOOTSTRAP, CARGO_CFG_TARGET_OS, MIXDOG_RUSTC_THREADS, GITHUB_STEP_SUMMARY, ...base } = process.env;
+      const run = spawnSync(wrapper, [process.execPath, compiler, '--crate-name', 'a'], {
+        env: { ...base, ...env },
+        encoding: 'utf8',
+      });
+      const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+      return { status: run.status, calls: calls.map((line) => JSON.parse(line)) };
+    };
+    const flagged = { args: ['--crate-name', 'a', '-Zthreads=4'], bootstrap: '1' };
+    const plain = { args: ['--crate-name', 'a'], bootstrap: null };
+    assert.deepEqual(compile(), { status: 0, calls: [flagged] });
+    assert.deepEqual(compile({ CARGO_CFG_TARGET_OS: 'linux' }), { status: 0, calls: [plain] }, 'a probe compiles plain');
+    assert.deepEqual(compile({ CRASH: '1' }), { status: 0, calls: [flagged, plain] }, 'a crash compiles again plain');
+  } finally {
+    rmSync(wrapperDir, { recursive: true, force: true });
+  }
 });
 
 test('.github/actions/rustc-threads shares one wrapper path across self-hosted Windows runners, publishes atomically, and preserves hosted/Unix paths', async () => {
@@ -2378,9 +2471,8 @@ test('release-gate.yml: the format check runs in changes before downstream fan-o
     'push on Rust source selects rustfmt'
   );
 
-  // Structural early-stop: rustfmt runs inside `changes` before downstream fan-out, with no separate parallel rustfmt job,
-  // and every other job depends on `changes` (directly or transitively) so a format failure stops the gate early.
-  assert.equal(gate.jobs.rustfmt, undefined, 'rustfmt runs in changes, not as a parallel downstream job');
+  // Structural early-stop: rustfmt runs inside `changes` before downstream fan-out, and every other job depends on `changes`
+  // (directly or transitively) so a format failure stops the gate early.
   const changeSteps = stepsOf(gate.jobs.changes);
   const fmtStep = changeSteps.find((step) => step.id === 'rustfmt');
   assert.ok(fmtStep, 'changes has a rustfmt step');

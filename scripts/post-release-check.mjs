@@ -5,13 +5,13 @@
 //   - the release asset set matches the asset contract (release.yml
 //     "Verify complete hidden release"), and every url/sha512 listed in
 //     latest.yml, latest-mac.yml and latest-linux*.yml matches the uploaded assets
-//
-// `check-feed <feed> <file>...` holds one feed to the files beside it before they are uploaded (desktop-package.yml, Linux):
-// RELEASE_VERSION, and the files' own sizes and sha512.
 //   - mixdog resolves at the release version on npm (its native runtime archives are release assets)
 //   - production relay /app answers 200 and links an existing, published
 //     mobile-v* release
 //   - the effort-judge manifest release exists, is published, and is not Latest
+//
+// `check-feed <feed> <file>...` holds one feed to the files beside it before they are uploaded (desktop-package.yml, Linux):
+// RELEASE_VERSION, and the files' own sizes and sha512.
 //
 // Env: GITHUB_REPOSITORY, RELEASE_TAG (vX.Y.Z), RELAY_DOMAIN, GH_TOKEN.
 

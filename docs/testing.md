@@ -545,7 +545,7 @@ consumes it (the test runs the selection over a table of paths).
   generated tables marked `#[rustfmt::skip]` are left alone) before downstream jobs start. `core-real` starts directly from `changes` (never waiting on `mixdogd-linux`), builds the process-tree helper and
   runs its suites and the harness suites, and on Linux and macOS in a full gate (manual `full_gate` or a gate call)
   also builds (or on a `release` call downloads from `release.yml` `mixdogd`) and boots the shipping `mixdogd` — the same binary
-  `release.yml` `core-smoke` boots and the npm packages ship. Separately, `core-real-dev`
+  the npm packages ship. Separately, `core-real-dev`
   waits on `mixdogd-linux` and `core-real` via `needs:` (taking the Linux `tree-helper` artifact via `MIXDOG_TREE_HELPER`, with
   no second Rust install/build and no runner sitting idle polling) and smokes the development `mixdogd` on Linux for
   non-PR runs. `core-real` runs on a push or in the full gate whenever the core or `scripts/rust-core` and its neighbours changed (everything, in

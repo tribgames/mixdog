@@ -19,13 +19,16 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   await mkdir(join(root, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
+    'explicit-test-files.mjs',
     'gate-pass-record.mjs',
     'gate-scheduler.mjs',
     'gate-timing-reporter.mjs',
     'run-node-tests.mjs',
     'stale-temp.mjs',
+    'test-browser-pool.mjs',
     'test-failure-records.mjs',
     'test-failure-summary.mjs',
+    'test-timing-reporter.mjs',
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');

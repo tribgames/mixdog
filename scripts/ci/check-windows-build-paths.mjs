@@ -24,17 +24,18 @@ export function isCoveredBy(targetPath, exclusions) {
   });
 }
 
+// Matched in this order: a header naming more than one status takes the first.
+const LOG_STATUSES = [
+  ['removed', /\bremoved\b/i],
+  ['failed', /\bFAILED\b/],
+  ['added', /\badded\b/i],
+];
+
 /** Parses the `paths:` section written by defender-exclusions.ps1. */
 export function parseExclusionLog(text) {
   const lines = text.split(/\r?\n/);
   const header = lines[0]?.trim() ?? '';
-  const status = /\bremoved\b/i.test(header)
-    ? 'removed'
-    : /\bFAILED\b/.test(header)
-      ? 'failed'
-      : /\badded\b/i.test(header)
-        ? 'added'
-        : 'unknown';
+  const status = LOG_STATUSES.find(([, pattern]) => pattern.test(header))?.[0] ?? 'unknown';
   const paths = [];
   let inPaths = false;
   for (const line of lines.slice(1)) {

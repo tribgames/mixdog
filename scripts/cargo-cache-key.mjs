@@ -15,7 +15,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const CARGO_CACHE_SCHEMA = 1;
+const CARGO_CACHE_SCHEMA = 1;
 
 export function neutralCargoManifest(text) {
   return text.replace(/(\[workspace\.package\][\s\S]*?^\s*version\s*=\s*")[^"]+(")/m, (_, head, tail) => `${head}${tail}`);
@@ -35,7 +35,7 @@ const DEPENDENCY_TABLE = /^\[(?:target\.(?:'[^']*'|"[^"]*"|[^\]]+)\.)?(?:(?:dev|
  * select their versions' features), without comments or blank lines. Its own version, targets and metadata change only the
  * crate itself, which a dependency cache does not hold (scripts/ci/prune-core-target.mjs).
  */
-export function crateDependencyTables(text) {
+function crateDependencyTables(text) {
   const kept = [];
   let keep = false;
   for (const raw of text.split(/\r?\n/)) {
@@ -49,18 +49,18 @@ export function crateDependencyTables(text) {
 
 const isWorkspace = (text) => /^\[workspace(?:\.[^\]]+)?\]/m.test(text);
 
+function keyedText({ name, text, member = false }) {
+  if (name === 'Cargo.lock') return neutralCargoLock(text);
+  if (member && !isWorkspace(text)) return crateDependencyTables(text);
+  return neutralCargoManifest(text);
+}
+
 export function cargoCacheKey(files) {
   const digest = createHash('sha256');
   digest.update(`cargo-v${CARGO_CACHE_SCHEMA}`);
-  for (const { name, text, member = false } of files) {
+  for (const file of files) {
     digest.update('\0');
-    digest.update(
-      name === 'Cargo.lock'
-        ? neutralCargoLock(text)
-        : member && !isWorkspace(text)
-          ? crateDependencyTables(text)
-          : neutralCargoManifest(text)
-    );
+    digest.update(keyedText(file));
   }
   return digest.digest('hex');
 }

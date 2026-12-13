@@ -1,29 +1,5 @@
 // Frozen pre-optimization reference for differential tests and local probes.
 // This is deliberately not imported by product code.
-export function legacyTokenFloors(s) {
-  let floor = 0;
-  for (const match of s.matchAll(/[\x21-\x7e]{16,}/g)) {
-    floor += match[0].length * (match[0].length >= 64 ? 0.65 : 0.5);
-  }
-  const words = s.match(/\b(?=[A-Za-z0-9]{8,}\b)(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]+\b/g) || [];
-  if (words.length >= 3) {
-    const chars = words.reduce((sum, word) => sum + word.length, 0);
-    floor = Math.max(floor, chars * 0.5 + (s.length - chars) * 0.25);
-  }
-  const lines = s.split(/\r?\n/).filter((line) => line.trim());
-  const nonWhitespace = s.match(/\S/g)?.length || 0;
-  const structural = s.match(/[[\]{}":,=<>|\\]/g)?.length || 0;
-  const jsonLines = lines.filter((line) => /^\s*[[{].*[\]}],?\s*$/.test(line)).length;
-  if (
-    lines.length >= 3 &&
-    nonWhitespace > 0 &&
-    (jsonLines >= Math.ceil(lines.length / 2) || structural / nonWhitespace >= 0.12)
-  ) {
-    floor = Math.max(floor, nonWhitespace * 0.5 + (s.length - nonWhitespace) * 0.25);
-  }
-  return floor;
-}
-
 const text = (item) => {
   if (typeof item.text === 'string') return item.text;
   return item.text == null ? '' : String(item.text);

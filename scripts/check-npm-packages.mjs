@@ -97,7 +97,8 @@ export function mainProblems({ entries, version, platforms = PLATFORMS.map(({ ke
   const bin = { mixdog: 'bin/mixdog.mjs', 'mixdog-runtime': 'bin/mixdog-runtime.mjs' };
   if (JSON.stringify(manifest.bin) !== JSON.stringify(bin)) problems.push(`the package's bin is ${JSON.stringify(manifest.bin)}, not ${JSON.stringify(bin)}`);
   for (const path of LAUNCHER_FILES) if (!fileOf(entries, path)) problems.push(`the package lacks package/${path}`);
-  if (fileOf(entries, LEGACY_ENTRY) && fileOf(entries, LEGACY_ENTRY).data.toString('utf8') !== LEGACY_ENTRY_SOURCE)
+  const legacy = fileOf(entries, LEGACY_ENTRY);
+  if (legacy && legacy.data.toString('utf8') !== LEGACY_ENTRY_SOURCE)
     problems.push(`the package's ${LEGACY_ENTRY} is not the command an install made by 1.4.5 starts`);
   for (const entry of entries)
     if (PROGRAM_NAMES.has(entry.path.split('/').pop())) problems.push(`the package carries a native program: ${entry.path}`);
@@ -159,7 +160,7 @@ export function findTarball(dir) {
 }
 
 /** Extracts the tarball into `folder` without its `package/` prefix. */
-export function extractTarball(file, folder) {
+function extractTarball(file, folder) {
   for (const entry of readTarball(file)) {
     const path = join(folder, entry.path.replace(/^package\//, ''));
     mkdirSync(dirname(path), { recursive: true });

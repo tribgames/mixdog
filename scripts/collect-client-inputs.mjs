@@ -66,8 +66,6 @@ function filesOf([entry, filter]) {
   return out;
 }
 
-// ── protocol schema ──
-
 const requestSchema = readJson(`${PROTOCOL_DIR}/schema/client_request.json`);
 const notificationSchema = readJson(`${PROTOCOL_DIR}/schema/client_notification.json`);
 
@@ -133,17 +131,14 @@ function validate(defs, schema, v, at = '$') {
   return errs;
 }
 
-// ── schema -> example ──
-
 const OP_ID = (n) => `0190f3c2-7a31-7c00-8000-${String(n).padStart(12, '0')}`;
 /** A blob digest the core deserializes (`BlobDigest`: `sha256:` and 64 lowercase hex digits); the schema only says string. */
 const DIGEST = `sha256:${'0'.repeat(64)}`;
 let opCounter = 0;
+const CYCLE = Symbol('cycle');
 
 /** A value the schema accepts. `full` includes every optional property except the host-only ones (a connection's request
  *  carrying one is `invalidParams`). */
-const CYCLE = Symbol('cycle');
-
 function example(defs, schema, full, name = '', stack = []) {
   if (schema?.$ref) {
     if (stack.includes(schema.$ref)) return CYCLE;
@@ -203,8 +198,6 @@ function validateRow(row) {
   if (!m.params) return row.params === undefined ? [] : ['params given for a method without params'];
   return validate(m.defs, m.params, row.params);
 }
-
-// ── session actions (packages/protocol-client) ──
 
 const ACTION_ROUTE = 'packages/protocol-client/src/actions';
 const OVERRIDE_ARGS = {
@@ -313,8 +306,6 @@ async function sessionActionRows() {
   return { rows: out, problems, unrouted };
 }
 
-// ── what each client sends today ──
-
 const QUOTE = '[\'"`]';
 function literalsIn(text) {
   const found = new Set();
@@ -346,8 +337,6 @@ function derivedSenders() {
   }
   return out;
 }
-
-// ── edge rows ──
 
 const LONG_PROMPT = `${'Refactor the module and explain every step. '.repeat(5600)}END`.slice(0, 250_000);
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -599,8 +588,6 @@ const EDGES = [
     },
   ],
 ];
-
-// ── the fixture ──
 
 function edgeRows(derived) {
   return EDGES.map(([client, method, label, params]) => ({

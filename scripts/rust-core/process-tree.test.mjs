@@ -501,7 +501,11 @@ test('a command that cannot start rejects with its label and the spawn error cod
     message: /lane z could not run: spawn no-such-program-anywhere ENOENT/,
   });
   await assert.rejects(
-    runTree(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { label: 'lane h', deadlineMs: 3000 }),
+    runTree(process.execPath, ['-e', 'console.log("started"); setInterval(() => {}, 1000)'], {
+      label: 'lane h',
+      deadlineMs: 200,
+      deadlineAfter: (child) => firstData(child.stdout, 'the program starting'),
+    }),
     (error) => error.code === undefined && /lane h did not finish/.test(error.message)
   );
 });

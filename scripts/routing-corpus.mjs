@@ -257,7 +257,6 @@ const SHELL_EXEC_VERB =
 function isShellInspect(command) {
   const c = String(command || '');
   if (!c.trim()) return false;
-  // If the command also changes state or runs a program, it is legitimate.
   if (SHELL_EXEC_VERB.test(c)) return false;
   return SHELL_INSPECT_VERB.test(c);
 }
@@ -404,7 +403,6 @@ function buildCase(sid, toolRows) {
     flags.push('find_symbol_noscope');
   flags.push(...relookupFlags(sequence));
   observations.push(...sameIterationBatchObservations(sequence));
-  // shell used for filesystem inspection instead of dedicated tools
   if (sequence.some((s) => s.tool === 'shell' && isShellInspect(s.rawArgs?.command))) flags.push('shell_inspect');
 
   return {
@@ -559,7 +557,6 @@ function renderVs(before, after) {
   return L.join('\n');
 }
 
-// ---- main ----
 const tracePath = argValue('--trace') ? resolve(argValue('--trace')) : defaultTracePath();
 const sinceTs = parseSince(argValue('--since', null));
 const limit = Number.parseInt(argValue('--limit', '50'), 10) || 50;

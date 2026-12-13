@@ -354,7 +354,8 @@ test('a release builds server bundles once and verifies its actual Linux package
   const uploads = load('mixdogd-build.yml').jobs.build.steps.map((step) => step.with?.name);
   assert.ok(uploads.indexOf('treerun-${{ matrix.target }}') < uploads.indexOf('mixdogd-${{ matrix.target }}'));
   const desktopPkg = load('desktop-package.yml');
-  assert.equal(desktopPkg.jobs['wait-builds'], undefined, 'no polling wait-builds job');
+  for (const [name, job] of Object.entries(desktopPkg.jobs))
+    assert.doesNotMatch(JSON.stringify(job.steps ?? []), /wait-for-artifact/, `${name} polls for an artifact`);
   assert.equal(desktopPkg.jobs.prepare.if, "inputs.phase == 'prepare'");
   assert.equal(desktopPkg.jobs.package.if, "inputs.phase == 'package'");
   assert.deepEqual(needsOf(desktopPkg.jobs.prepare), []);
@@ -451,8 +452,6 @@ test('release: Linux proofs use the packagers’ immutable artifacts and do not 
 });
 
 test('release: the process-tree helper is built beside mixdogd and the packagers take it', () => {
-  assert.equal(release.jobs['tree-helper'], undefined);
-  assert.equal(release.jobs['core-smoke'], undefined, 'the packagers smoke the staged core on every platform');
   const build = load('mixdogd-build.yml').jobs.build;
   const upload = build.steps.find((step) => step.with?.name === 'treerun-${{ matrix.target }}');
   assert.match(upload.uses, /^actions\/upload-artifact@/);

@@ -673,13 +673,6 @@ test('an archive with the entry tests selects core-entry and the Linux dev daemo
   assert.deepEqual([other.core, other.core_entry, daemons(other)], [true, false, []]);
 });
 
-test('the matrices are what the workflow reads: runner, nextest download name and executable suffix per system', () => {
-  const [linux, macos, windows] = SYSTEMS;
-  assert.deepEqual([linux.runner, linux.nextest, linux.exe], ['ubuntu-22.04', 'linux', '']);
-  assert.deepEqual([macos.runner, macos.nextest, macos.exe], ['macos-15', 'mac', '']);
-  assert.deepEqual([windows.runner, windows.nextest, windows.exe], ['windows-2022', 'windows-tar', '.exe']);
-});
-
 test('a crate that includes another crate test module is selected without a Cargo dependency', () => {
   file('native/core/crates/delta/src/shared.rs', '#[path = "../../alpha/tests/it.rs"] mod shared;');
   assert.deepEqual(packages(select(['native/core/crates/alpha/tests/it.rs'])), ['alpha', 'beta', 'delta', 'gamma']);

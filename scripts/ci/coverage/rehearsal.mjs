@@ -67,7 +67,7 @@ const toNumber = (value) => {
 
 const sign = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
-const ASCII = /^[\x00-\x7f]*$/;
+const ASCII = /^[^\u0080-\uffff]*$/;
 
 /**
  * Two strings ordered without regard to case, by character code: ASCII only, and only where folding to upper and to lower case
@@ -477,6 +477,17 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
   // github.event.inputs of a dispatch are strings; a called workflow and a composite action see their caller's event.
   const dispatch = { [rehearsal.input]: 'true' };
 
+  // a default may be an expression: of the run's contexts, not of the caller's
+  const bindInputs = (declared, given, scope, convert) =>
+    Object.fromEntries(
+      Object.entries(declared).map(([key, spec]) => {
+        if (Object.hasOwn(given ?? {}, key)) return [key, convert(interpolate(given[key], scope))];
+        if (Object.hasOwn(spec ?? {}, 'default'))
+          return [key, convert(interpolate(spec.default, scopeOf({ inputs: {}, dispatch })))];
+        return [key, UNKNOWN];
+      })
+    );
+
   // A rehearsal signs and packages code no one merged: what it uploads is kept the one day GitHub allows at least.
   const retentionProblems = (label, step, scope) => {
     if (!/^actions\/upload-artifact[@/]/.test(step.uses ?? '')) return;
@@ -547,18 +558,7 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
       return writes;
     const action = actions[step.uses];
     if (!action) report(`${label} uses ${step.uses}, which does not exist`);
-    // a default may be an expression: of the run's contexts, not of the step's
-    const defaults = scopeOf({ inputs: {}, dispatch });
-    const inputs = Object.fromEntries(
-      Object.entries(action?.inputs ?? {}).map(([key, spec]) => [
-        key,
-        Object.hasOwn(step.with ?? {}, key)
-          ? asString(interpolate(step.with[key], scope))
-          : Object.hasOwn(spec ?? {}, 'default')
-            ? asString(interpolate(spec.default, defaults))
-            : UNKNOWN,
-      ])
-    );
+    const inputs = bindInputs(action?.inputs ?? {}, step.with, scope, asString);
     const inner = scopeOf({ inputs, dispatch });
     let ran = false;
     for (const innerStep of action?.runs?.steps ?? []) {
@@ -667,19 +667,7 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
                   return [[name, { secret, operation: passes.map((what) => what.operation).join('; or ') }]];
                 })
               );
-        const declared = workflows[callee]?.on?.workflow_call?.inputs ?? {};
-        const bound = Object.fromEntries(
-          Object.entries(declared).map(([key, spec]) => [
-            key,
-            unlessFalsy(
-              Object.hasOwn(job.with ?? {}, key)
-                ? interpolate(job.with[key], scope)
-                : Object.hasOwn(spec ?? {}, 'default')
-                  ? interpolate(spec.default, scopeOf({ inputs: {}, dispatch }))
-                  : UNKNOWN
-            ),
-          ])
-        );
+        const bound = bindInputs(workflows[callee]?.on?.workflow_call?.inputs ?? {}, job.with, scope, unlessFalsy);
         if (walk(callee, bound, [...callers, file], passed)) writes.add(name);
         continue;
       }

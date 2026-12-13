@@ -33,25 +33,22 @@ export function extractShardOption(nodeArgs) {
   return { shard, rest };
 }
 
+const isPositiveMs = (ms) => typeof ms === 'number' && Number.isFinite(ms) && ms > 0;
+const heaviestFirst = (a, b) => b.weight - a.weight || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+
 export function weightForFile(file, { weights = {}, dirDefaults = {}, defaultMs = 1000 } = {}) {
   const exact = weights[file];
-  if (typeof exact === 'number' && Number.isFinite(exact) && exact > 0) return exact;
+  if (isPositiveMs(exact)) return exact;
   let bestPrefix = '';
   let bestWeight = null;
   for (const [prefix, ms] of Object.entries(dirDefaults)) {
-    if (
-      typeof ms === 'number' &&
-      Number.isFinite(ms) &&
-      ms > 0 &&
-      file.startsWith(prefix) &&
-      prefix.length > bestPrefix.length
-    ) {
+    if (isPositiveMs(ms) && file.startsWith(prefix) && prefix.length > bestPrefix.length) {
       bestPrefix = prefix;
       bestWeight = ms;
     }
   }
   if (bestWeight !== null) return bestWeight;
-  return typeof defaultMs === 'number' && Number.isFinite(defaultMs) && defaultMs > 0 ? defaultMs : 1000;
+  return isPositiveMs(defaultMs) ? defaultMs : 1000;
 }
 
 /**
@@ -81,7 +78,7 @@ export function partitionWeighted(files, { count, weights = {}, dirDefaults = {}
     }
   }
 
-  unpinned.sort((a, b) => b.weight - a.weight || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  unpinned.sort(heaviestFirst);
 
   for (const entry of unpinned) {
     let target = 0;
@@ -92,11 +89,7 @@ export function partitionWeighted(files, { count, weights = {}, dirDefaults = {}
     buckets[target].load += entry.weight;
   }
 
-  return buckets.map((bucket) =>
-    bucket.entries
-      .sort((a, b) => b.weight - a.weight || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
-      .map((entry) => entry.file)
-  );
+  return buckets.map((bucket) => bucket.entries.sort(heaviestFirst).map((entry) => entry.file));
 }
 
 export function selectWeightedShard(files, { index, count, weights, dirDefaults, defaultMs, pins }) {

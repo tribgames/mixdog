@@ -346,7 +346,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   } else if (command === 'publish-desktop') {
     // A rehearsal's draft (release.yml DRAFT_TAG) is never published.
     if (!APP_TAG_RE.test(tag ?? '')) throw new Error(`${tag} is not an app release tag: its draft is never published`);
-    // Re-read immediately before the visibility change.
     publishDraft({ expected: desktopRecords(), names: DESKTOP_ASSET_NAMES, latest: true, notes: args[0] });
   } else {
     throw new Error(`Unknown release asset command: ${command}`);

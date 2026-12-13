@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -81,7 +81,7 @@ test.before(() => {
   // Run rustc with cwd outside the repository so rust-toolchain.toml is not consulted and no download occurs.
   execFileSync('rustc', ['--edition', '2021', '-O', DISPATCH_SRC, '-o', wrapperBin], { cwd: workDir, stdio: 'pipe' });
   execFileSync('rustc', ['--edition', '2021', stubFile, '-o', rustcStub], { cwd: workDir, stdio: 'pipe' });
-  execFileSync('rustc', ['--edition', '2021', stubFile, '-o', clippyStub], { cwd: workDir, stdio: 'pipe' });
+  copyFileSync(rustcStub, clippyStub);
 });
 
 test.after(() => {

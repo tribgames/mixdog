@@ -78,7 +78,7 @@ export const SYSTEMS = [
 const HACK = 'mixdog-workspace-hack';
 // The nextest profiles of the #[ignore]d tests that need a Postgres runtime (native/core/.config/nextest.toml), each with the one
 // crate whose tests it selects.
-export const PG_PROFILES = [
+const PG_PROFILES = [
   { name: 'services-pg', package: 'mixdog-services' },
   { name: 'pg', package: 'mixdog-app-server-daemon' },
 ];
@@ -330,25 +330,7 @@ const REAL = {
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
-function jobMatrices({
-  scope,
-  tests,
-  entry,
-  mixdogdDev,
-  mixdogdWindows,
-  windowsDaemonStored = false,
-  systems,
-  ownMachines,
-  release = false,
-}) {
-  // The dev daemon is its own job per system (`mixdogd-linux`, `mixdogd-windows`), beside the archive build rather than after it. The Linux entry scenarios
-  // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
-  // app against this run's Windows dev daemon.
-  const wantsDaemon = (system) =>
-    ((mixdogdDev || entry) && system.os === 'linux') || (mixdogdWindows && system.os === 'windows');
-  const mixdogd = SYSTEMS.filter(wantsDaemon).map(
-    ({ maxLegs, testsPerLeg, buildRunner, testRunner, daemonRunner, ...system }) => system
-  );
+function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsDaemonStored, systems, ownMachines, release }) {
   // One test job per system, each needing only its own system's archive.
   const test = {};
   const build = {};
@@ -378,6 +360,9 @@ function jobMatrices({
       of: legs,
     }));
   }
+  // The dev daemon is its own job per system (`mixdogd-linux`, `mixdogd-windows`), beside the archive build rather than after it. The Linux entry scenarios
+  // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
+  // app against this run's Windows dev daemon.
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
   // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` and
   // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds. A Windows daemon whose programs
@@ -407,7 +392,7 @@ function jobMatrices({
   };
   const mixdogdLinuxMatrix = daemonMatrixFor('linux', mixdogdDev || entry);
   const mixdogdWindowsMatrix = daemonMatrixFor('windows', mixdogdWindows);
-  return { mixdogd, mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build };
+  return { mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build };
 }
 
 // The crate that owns a path: the one with the deepest directory containing it.
@@ -618,7 +603,7 @@ export function selectCore({
         store_key_relay: storeKey({ root, crates, stage, packages: STORES.relay }),
       }
     : {};
-  const { mixdogd, mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
+  const { mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
     scope,
     tests,
     entry,
@@ -685,8 +670,8 @@ export function selectCore({
     core_entry: entry,
     core_tests: tests,
     core_build: scope !== 'none',
-    mixdogd_linux: mixdogd.some((system) => system.os === 'linux'),
-    mixdogd_windows: mixdogd.some((system) => system.os === 'windows'),
+    mixdogd_linux: mixdogdLinuxMatrix.length > 0,
+    mixdogd_windows: mixdogdWindowsMatrix.length > 0,
     mixdogd_matrix_linux: JSON.stringify({ include: mixdogdLinuxMatrix }),
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),

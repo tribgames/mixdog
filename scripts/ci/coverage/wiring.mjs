@@ -161,107 +161,106 @@ function gateCallProblems(workflows, plan, fail) {
   }
 }
 
+function matrixSizeOf(name, job, fail) {
+  try {
+    return matrixSize(job);
+  } catch (error) {
+    fail(`job ${name}: ${error.message}; use axes alone or an include list alone`);
+    return undefined;
+  }
+}
+
+function toleranceProblems(name, job, fail) {
+  if (job['continue-on-error']) fail(`job ${name} tolerates its own failure`);
+  for (const step of job.steps ?? [])
+    if (step['continue-on-error'])
+      fail(`job ${name} step ${JSON.stringify(step.name ?? step.uses)} tolerates its own failure`);
+}
+
 /** The gate itself: legs have producers, and the aggregator reconciles. */
 function gateJobProblems(workflows, plan, fail) {
   const gate = workflows['release-gate.yml'];
-  if (!gate) fail('release-gate.yml is missing');
-  else {
-    if (!gate.on?.workflow_call?.inputs?.ref?.required) fail('release-gate.yml must be callable with a required ref');
-    if (!gate.on?.workflow_call?.inputs?.gate?.required)
-      fail('release-gate.yml must be callable with a required gate name');
-    if (!needsOf(gate.jobs.complete).includes('inventory')) fail('release-gate.yml complete does not need inventory');
-    const jobsOfLegs = new Map();
-    for (const leg of plan.legs.filter((entry) => entry.workflow === 'release-gate.yml'))
-      jobsOfLegs.set(leg.job, [...(jobsOfLegs.get(leg.job) ?? []), leg]);
-    for (const [name, legs] of jobsOfLegs) {
-      const job = gate.jobs[name];
-      if (!job) {
-        fail(
-          `plan legs ${legs.map((leg) => leg.id).join(', ')} name the job ${name}, which release-gate.yml does not have`
-        );
-        continue;
-      }
-      let size;
-      try {
-        size = matrixSize(job);
-      } catch (error) {
-        fail(`job ${name}: ${error.message}; use axes alone or an include list alone`);
-      }
-      if (size !== undefined && size !== null && size !== legs.length)
-        fail(`job ${name} expands to ${size} matrix entries, the plan declares ${legs.length} legs for it`);
-      if (job['continue-on-error']) fail(`job ${name} tolerates its own failure`);
-      for (const step of job.steps ?? [])
-        if (step['continue-on-error'])
-          fail(`job ${name} step ${JSON.stringify(step.name ?? step.uses)} tolerates its own failure`);
-      const uploads = (job.steps ?? []).some((step) => step.uses === './.github/actions/upload-evidence');
-      if (!uploads) fail(`job ${name} has declared legs and no upload-evidence step`);
-      if (!job.env?.MIXDOG_LEG) fail(`job ${name} does not set MIXDOG_LEG`);
-      if (!needsOf(gate.jobs.complete).includes(name))
-        fail(`release-gate.yml complete does not need ${name}, a job of declared legs`);
-    }
-    // a list leg is one invocation of a job that uploads rust-lists-*, which `complete` waits for before it reads the listings
-    for (const leg of (plan.listLegs ?? []).filter((entry) => entry.workflow === 'release-gate.yml')) {
-      const job = gate.jobs[leg.job];
-      if (!job) {
-        fail(`plan list leg ${leg.id} names the job ${leg.job}, which release-gate.yml does not have`);
-        continue;
-      }
-      let size;
-      try {
-        size = matrixSize(job);
-      } catch (error) {
-        fail(`job ${leg.job}: ${error.message}; use axes alone or an include list alone`);
-      }
-      if (size !== 1) fail(`job ${leg.job} of the list leg ${leg.id} expands to ${size} matrix entries, not one`);
-      if (job['continue-on-error']) fail(`job ${leg.job} tolerates its own failure`);
-      for (const step of job.steps ?? [])
-        if (step['continue-on-error'])
-          fail(`job ${leg.job} step ${JSON.stringify(step.name ?? step.uses)} tolerates its own failure`);
-      if (
-        !(job.steps ?? []).some(
-          (step) => /^rust-lists-/.test(step.with?.name ?? '') && /upload-artifact@/.test(step.uses ?? '')
-        )
-      )
-        fail(`job ${leg.job} of the list leg ${leg.id} uploads no rust-lists artifact`);
-      if (!needsOf(gate.jobs.complete).includes(leg.job))
-        fail(`release-gate.yml complete does not need ${leg.job}, the job of a list leg`);
-    }
-    for (const [name, job] of Object.entries(gate.jobs)) {
-      if (typeof job.strategy?.matrix === 'string' && !(plan.dynamicMatrixJobs ?? []).includes(name))
-        fail(
-          `job ${name} has a matrix computed at run time that the plan does not list (dynamic matrices are pinned by the plan's legs and checked by the reconciliation)`
-        );
-    }
-    for (const event of ['pull_request', 'push'])
-      if (gate.on?.[event]?.paths || gate.on?.[event]?.['paths-ignore'])
-        fail(`release-gate.yml ${event} is path filtered`);
+  if (!gate) {
+    fail('release-gate.yml is missing');
+    return;
   }
+  if (!gate.on?.workflow_call?.inputs?.ref?.required) fail('release-gate.yml must be callable with a required ref');
+  if (!gate.on?.workflow_call?.inputs?.gate?.required) fail('release-gate.yml must be callable with a required gate name');
+  if (!needsOf(gate.jobs.complete).includes('inventory')) fail('release-gate.yml complete does not need inventory');
+  const jobsOfLegs = new Map();
+  for (const leg of plan.legs.filter((entry) => entry.workflow === 'release-gate.yml'))
+    jobsOfLegs.set(leg.job, [...(jobsOfLegs.get(leg.job) ?? []), leg]);
+  for (const [name, legs] of jobsOfLegs) {
+    const job = gate.jobs[name];
+    if (!job) {
+      fail(
+        `plan legs ${legs.map((leg) => leg.id).join(', ')} name the job ${name}, which release-gate.yml does not have`
+      );
+      continue;
+    }
+    const size = matrixSizeOf(name, job, fail);
+    if (size !== undefined && size !== null && size !== legs.length)
+      fail(`job ${name} expands to ${size} matrix entries, the plan declares ${legs.length} legs for it`);
+    toleranceProblems(name, job, fail);
+    const uploads = (job.steps ?? []).some((step) => step.uses === './.github/actions/upload-evidence');
+    if (!uploads) fail(`job ${name} has declared legs and no upload-evidence step`);
+    if (!job.env?.MIXDOG_LEG) fail(`job ${name} does not set MIXDOG_LEG`);
+    if (!needsOf(gate.jobs.complete).includes(name))
+      fail(`release-gate.yml complete does not need ${name}, a job of declared legs`);
+  }
+  // a list leg is one invocation of a job that uploads rust-lists-*, which `complete` waits for before it reads the listings
+  for (const leg of (plan.listLegs ?? []).filter((entry) => entry.workflow === 'release-gate.yml')) {
+    const job = gate.jobs[leg.job];
+    if (!job) {
+      fail(`plan list leg ${leg.id} names the job ${leg.job}, which release-gate.yml does not have`);
+      continue;
+    }
+    const size = matrixSizeOf(leg.job, job, fail);
+    if (size !== 1) fail(`job ${leg.job} of the list leg ${leg.id} expands to ${size} matrix entries, not one`);
+    toleranceProblems(leg.job, job, fail);
+    if (
+      !(job.steps ?? []).some(
+        (step) => /^rust-lists-/.test(step.with?.name ?? '') && /upload-artifact@/.test(step.uses ?? '')
+      )
+    )
+      fail(`job ${leg.job} of the list leg ${leg.id} uploads no rust-lists artifact`);
+    if (!needsOf(gate.jobs.complete).includes(leg.job))
+      fail(`release-gate.yml complete does not need ${leg.job}, the job of a list leg`);
+  }
+  for (const [name, job] of Object.entries(gate.jobs)) {
+    if (typeof job.strategy?.matrix === 'string' && !(plan.dynamicMatrixJobs ?? []).includes(name))
+      fail(
+        `job ${name} has a matrix computed at run time that the plan does not list (dynamic matrices are pinned by the plan's legs and checked by the reconciliation)`
+      );
+  }
+  for (const event of ['pull_request', 'push'])
+    if (gate.on?.[event]?.paths || gate.on?.[event]?.['paths-ignore'])
+      fail(`release-gate.yml ${event} is path filtered`);
 }
 
 /** release.yml publishes only through the gate. */
 function releaseProblems(workflows, fail) {
   const release = workflows['release.yml'];
-  if (release) {
-    const publish = release.jobs.publish;
-    if (!publish) fail('release.yml has no publish job');
-    else {
-      if (!needsOf(publish).includes('coverage-gate'))
-        fail('release.yml publish does not list coverage-gate in its needs');
-      if (publish.if !== undefined || publish['continue-on-error'])
-        fail('release.yml publish has an `if` or tolerates failure');
-    }
-    const caller = release.jobs['coverage-gate'];
-    if (caller?.uses !== './.github/workflows/release-gate.yml')
-      fail('release.yml coverage-gate does not call release-gate.yml');
-    if (caller?.with?.ref !== '${{ inputs.ref }}')
-      fail('release.yml coverage-gate must pass the immutable ref the run was started for');
-    if (Object.hasOwn(release.on?.workflow_call?.inputs ?? {}, 'run_critical'))
-      fail('release.yml still has a run_critical input: no input may stand for a verified gate');
+  if (!release) return;
+  const publish = release.jobs.publish;
+  if (!publish) fail('release.yml has no publish job');
+  else {
+    if (!needsOf(publish).includes('coverage-gate'))
+      fail('release.yml publish does not list coverage-gate in its needs');
+    if (publish.if !== undefined || publish['continue-on-error'])
+      fail('release.yml publish has an `if` or tolerates failure');
   }
+  const caller = release.jobs['coverage-gate'];
+  if (caller?.uses !== './.github/workflows/release-gate.yml')
+    fail('release.yml coverage-gate does not call release-gate.yml');
+  if (caller?.with?.ref !== '${{ inputs.ref }}')
+    fail('release.yml coverage-gate must pass the immutable ref the run was started for');
+  if (Object.hasOwn(release.on?.workflow_call?.inputs ?? {}, 'run_critical'))
+    fail('release.yml still has a run_critical input: no input may stand for a verified gate');
 }
 
 /** The one name a release's join evidence has: uploaded by the Windows package job, downloaded by name by the join. */
-export const JOIN_EVIDENCE = 'join-evidence-release-${{ inputs.ref }}-windows-desktop-package-1of1';
+const JOIN_EVIDENCE = 'join-evidence-release-${{ inputs.ref }}-windows-desktop-package-1of1';
 
 /** The release's own build of mixdogd (release.yml `mixdogd-unix`), which core-real boots on the release's call instead of building it again. */
 export const SHIPPED_MIXDOGD = 'mixdogd-${{ matrix.target }}';
@@ -302,8 +301,6 @@ const normalizeCommand = (text) =>
     .replace(/\\\r?\n\s*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-/** The reviewed content digest of a job: every key of its parsed YAML (comments are not part of it). */
-export const jobDigest = (job) => digestOf(job);
 
 function verdictProblems(workflows, plan, fail) {
   const gate = workflows['release-gate.yml'];
@@ -348,7 +345,7 @@ function verdictJobProblems(file, name, job, reviewed, wiring, fail) {
         `${file} ${name}: the reviewed command runs with the shell ${steps[at].shell}, not the default one that fails the step on its exit status`
       );
   }
-  const digest = jobDigest(job);
+  const digest = digestOf(job);
   if (digest !== reviewed.digest)
     fail(
       `${file} ${name} differs from the reviewed verdict job (digest ${digest}, reviewed ${reviewed.digest}): a change to the verdict is reviewed and pinned in plan.json wiring.verdictJobs`
@@ -392,10 +389,14 @@ function pinnedJobProblems(workflows, plan, fail) {
   for (const [ref, digest] of Object.entries(wiring.pinnedJobs ?? {})) {
     const [file, name] = ref.split('#');
     const job = workflows[file]?.jobs?.[name];
-    if (!job) fail(`pinned job ${ref} does not exist`);
-    else if (jobDigest(job) !== digest)
+    if (!job) {
+      fail(`pinned job ${ref} does not exist`);
+      continue;
+    }
+    const actual = digestOf(job);
+    if (actual !== digest)
       fail(
-        `${ref} differs from the reviewed job (digest ${jobDigest(job)}, reviewed ${digest}): release authorization and ref writes are pinned in plan.json wiring.pinnedJobs`
+        `${ref} differs from the reviewed job (digest ${actual}, reviewed ${digest}): release authorization and ref writes are pinned in plan.json wiring.pinnedJobs`
       );
   }
 }

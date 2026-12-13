@@ -3356,23 +3356,6 @@
     {
       "id": [
         "node",
-        "apps/desktop/src/main/secret-file.test.mjs",
-        "repeated secret reads verify the ACL without spawning a process; a widened ACL is tightened"
-      ],
-      "platform": "linux",
-      "kind": "skip",
-      "reasonCode": "uncoded",
-      "reasonText": "Windows only",
-      "owner": "release-engineering",
-      "reason": "Windows-only behaviour (skips on Linux and macOS)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["windows/desktop-computer/1of1#windows-only"]
-      }
-    },
-    {
-      "id": [
-        "node",
         "apps/desktop/src/main/window-mica.test.mjs",
         "real Mica windows keep a native window procedure that answers deactivation as activation"
       ],

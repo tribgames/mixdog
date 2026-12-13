@@ -15,7 +15,7 @@ const ITEM_SKIP_TO_END = new Set([
   'const',
 ]);
 
-export function tokenize(text) {
+function tokenize(text) {
   const tokens = [];
   const docs = [];
   let i = 0;
@@ -214,12 +214,8 @@ function skipItem(tokens, i, to) {
   while (j < to) {
     const t = tokens[j];
     if (t.t === 'p' && '([{'.includes(t.v)) {
-      const end = matching(tokens, j);
-      if (t.v === '{') {
-        j = end;
-        break;
-      }
-      j = end;
+      j = matching(tokens, j);
+      if (t.v === '{') break;
     } else if (t.t === 'p' && t.v === ';') break;
     j += 1;
   }
@@ -243,7 +239,6 @@ function parseItems(tokens, from, to, ctx, out) {
       attrs = [];
       continue;
     }
-    // visibility and qualifiers
     if (token.t === 'id' && token.v === 'pub') {
       i += 1;
       if (tokens[i]?.v === '(') i = matching(tokens, i) + 1;
@@ -308,7 +303,6 @@ function parseItems(tokens, from, to, ctx, out) {
       attrs = [];
       continue;
     }
-    // anything else (an unexpected token at item level): step over it
     i += 1;
     attrs = [];
   }
@@ -317,10 +311,11 @@ function parseItems(tokens, from, to, ctx, out) {
 const str = (attr) => attr.args.find((arg) => arg.t === 'str')?.v ?? '';
 
 /** Reads one `.rs` file and everything its `mod` declarations reach. */
-export function scanCrateRoot(root, files, read) {
+function scanCrateRoot(root, files, read) {
   const out = { errors: [], docTests: [], visited: new Set() };
   out.visit = (file, ctx) => {
-    if (out.visited.has(`${file}\u0000${ctx.include ? 'i' : ''}${ctx.modPath.join('::')}`)) {
+    const key = `${file}\u0000${ctx.include ? 'i' : ''}${ctx.modPath.join('::')}`;
+    if (out.visited.has(key)) {
       out.errors.push({
         code: 'module-reached-twice',
         path: file,
@@ -329,7 +324,7 @@ export function scanCrateRoot(root, files, read) {
       });
       return;
     }
-    out.visited.add(`${file}\u0000${ctx.include ? 'i' : ''}${ctx.modPath.join('::')}`);
+    out.visited.add(key);
     let tokens;
     try {
       const lexed = tokenize(read(file));
@@ -363,17 +358,12 @@ function isRustdocDoctest(info) {
 // A fenced block of a doc comment that rustdoc compiles is a doctest; nextest does not run it.
 function doctestsOf(file, docs) {
   const found = [];
-  let open = null;
+  let open = false;
   for (const doc of docs) {
     const fence = /^\s*(`{3,}|~{3,})\s*([^`]*)$/.exec(doc.text);
     if (!fence) continue;
-    if (open) {
-      open = null;
-      continue;
-    }
-    const isDoctest = isRustdocDoctest(fence[2]);
-    open = { line: doc.line };
-    if (isDoctest) found.push({ file, line: doc.line, info: fence[2].trim() });
+    open = !open;
+    if (open && isRustdocDoctest(fence[2])) found.push({ file, line: doc.line, info: fence[2].trim() });
   }
   return found;
 }
@@ -503,7 +493,6 @@ export function readPackages(tracked, read) {
   }
   return { packages, errors };
 }
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Packages, the doctest blocks of their lib targets, and the problems of the walk (orphan sources, unresolvable modules). */
 export function scanRust(tracked, read) {
@@ -534,7 +523,6 @@ export function scanRust(tracked, read) {
         );
     }
   }
-  // a `.rs` file under a package that no target reaches
   const roots = packages.map((pkg) => pkg.dir);
   for (const file of files) {
     if (reached.has(file)) continue;

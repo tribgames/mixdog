@@ -1,11 +1,13 @@
-import { readReceipts, receiptProblems } from '../receipt.mjs';
+import { receiptProblems } from '../receipt.mjs';
 import { digestOf, idKey, compareKeys, matchesAny } from './ids.mjs';
 import { OS_OF, allows } from './exceptions.mjs';
 import { isJoinObligation, obligationOf, planDigest } from './plan.mjs';
 import { listedSuites, listedTests } from './adapters.mjs';
 
 const FAILED = new Set(['fail', 'cancelled']);
-const isSkipped = (observation) => ['skip', 'todo', 'xfail', 'ignored'].includes(observation.status);
+/** A skipped status → the kind of exception that excuses it. */
+const SKIP_KIND = { skip: 'skip', todo: 'todo', xfail: 'todo', ignored: 'ignored' };
+const isSkipped = (observation) => Object.hasOwn(SKIP_KIND, observation.status);
 
 function unitKey(id) {
   const family = id[0].replace(/-suite$/, '');
@@ -29,7 +31,6 @@ export function reconcile({ manifest, plan, exceptions, receipts, context, rustL
   const fail = (text) => problems.push(text);
   const at = (ref) => obligationOf(plan, ref);
 
-  // ---- 0. the denominator and the plan it was routed by
   manifestProblems(manifest, plan, context, fail);
   /** the files and targets the inventory expects, by identity */
   const expected = new Map(manifest.units.map((unit) => [idKey(unit.id), unit]));
@@ -41,10 +42,8 @@ export function reconcile({ manifest, plan, exceptions, receipts, context, rustL
     manifest.classified.flatMap((entry) => ['node', 'python', 'shell'].map((family) => idKey([family, entry.path])))
   );
 
-  // ---- 1. artifacts
   const intact = artifacts(receipts, plan.legs, context, fail);
 
-  // ---- 2-3. observations, then the Rust targets against the runners' listings
   const { observed, passed, listings } = observations(intact, fail);
   const { dropped, promised } = rustListingProblems({
     manifest,
@@ -238,12 +237,7 @@ function skipProblems(observed, dropped, excepted, fail) {
         (observation.status === 'ignored' && dropped.has(`${observation.key}|${observation.at}`))
       )
         continue;
-      const kind =
-        observation.status === 'ignored'
-          ? 'ignored'
-          : observation.status === 'todo' || observation.status === 'xfail'
-            ? 'todo'
-            : 'skip';
+      const kind = SKIP_KIND[observation.status];
       const probe = {
         id: observation.id,
         platform: observation.os,
@@ -385,7 +379,8 @@ function parentReplacementProblems({ tuple, key, passed, usedAt, plan, at, fail 
           `no replacement: ${key} is excepted on ${tuple.platform} because ${idKey(parentId)} starts it, which did not pass in ${label}`
         );
 }
-/** The manifest is version 1, of this commit, intact, and routed by this plan. */
+
+/** The manifest is version 2, of this commit, intact, and routed by this plan. */
 function manifestProblems(manifest, plan, context, fail) {
   if (manifest.v !== 2) fail('the manifest is not version 2');
   if (manifest.sha !== context.sha) fail(`the manifest is for ${manifest.sha}, the release commit is ${context.sha}`);
@@ -552,9 +547,4 @@ export function reconcileJoin({ manifest, plan, exceptions, receipts, context })
       );
   }
   return [...new Set(problems)].sort(compareKeys);
-}
-
-/** Load every receipt under the given paths (a leg's files and their children folders). */
-export function loadReceipts(paths) {
-  return readReceipts(paths);
 }

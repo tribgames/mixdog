@@ -160,6 +160,18 @@ function appendChangedPaths(options, value) {
   options.changedPaths = [...(options.changedPaths ?? []), ...entries];
 }
 
+function changedSinceRef(ref) {
+  if (!ref || ref.startsWith('-')) throw new Error('--changed-since requires a git ref');
+  return ref;
+}
+
+function appendChangedPathsFile(options, file) {
+  if (!file || (file !== '-' && file.startsWith('--'))) {
+    throw new Error('--changed-paths-file requires a file path');
+  }
+  options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
+}
+
 export function parseArgs(argv) {
   const options = { lane: 'fast', list: false, nodeArgs: [], filters: [] };
   for (let index = 0; index < argv.length; index++) {
@@ -167,36 +179,19 @@ export function parseArgs(argv) {
     if (arg === '--lane') options.lane = argv[++index];
     else if (arg.startsWith('--lane=')) options.lane = arg.slice('--lane='.length);
     else if (arg === '--list') options.list = true;
-    // Opt-in only: an absent flag leaves the parsed options exactly as they
-    // were, so nothing downstream can branch on coverage, lane exclusion or
-    // re-runs by accident.
     else if (arg === '--coverage') options.coverage = true;
     // Two session-lane suites measure retention with `globalThis.gc` and skip without it; a lane that must run them passes this.
     else if (arg === '--expose-gc') options.nodeArgs.push(arg);
     else if (arg === '--changed') options.changed = true;
-    else if (arg === '--changed-since') {
-      const ref = argv[++index];
-      if (!ref || ref.startsWith('-')) throw new Error('--changed-since requires a git ref');
-      options.changedSince = ref;
-    } else if (arg.startsWith('--changed-since=')) {
-      const ref = arg.slice('--changed-since='.length);
-      if (!ref || ref.startsWith('-')) throw new Error('--changed-since requires a git ref');
-      options.changedSince = ref;
-    } else if (arg === '--changed-paths') appendChangedPaths(options, argv[++index]);
+    else if (arg === '--changed-since') options.changedSince = changedSinceRef(argv[++index]);
+    else if (arg.startsWith('--changed-since='))
+      options.changedSince = changedSinceRef(arg.slice('--changed-since='.length));
+    else if (arg === '--changed-paths') appendChangedPaths(options, argv[++index]);
     else if (arg.startsWith('--changed-paths=')) appendChangedPaths(options, arg.slice('--changed-paths='.length));
-    else if (arg === '--changed-paths-file') {
-      const file = argv[++index];
-      if (!file || (file !== '-' && file.startsWith('--'))) {
-        throw new Error('--changed-paths-file requires a file path');
-      }
-      options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
-    } else if (arg.startsWith('--changed-paths-file=')) {
-      const file = arg.slice('--changed-paths-file='.length);
-      if (!file || (file !== '-' && file.startsWith('--'))) {
-        throw new Error('--changed-paths-file requires a file path');
-      }
-      options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
-    } else if (arg === '--help' || arg === '-h') options.help = true;
+    else if (arg === '--changed-paths-file') appendChangedPathsFile(options, argv[++index]);
+    else if (arg.startsWith('--changed-paths-file='))
+      appendChangedPathsFile(options, arg.slice('--changed-paths-file='.length));
+    else if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--exclude-lane') options.excludeLanes = [...(options.excludeLanes ?? []), argv[++index]];
     else if (arg.startsWith('--exclude-lane='))
       options.excludeLanes = [...(options.excludeLanes ?? []), arg.slice('--exclude-lane='.length)];
@@ -330,20 +325,15 @@ export function skipReportArgs(env = process.env) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const leavesEvidence = Boolean(process.env.MIXDOG_RECEIPT) && !options.help && !options.list;
   // A run that leaves evidence for the release proof is one execution of each test: a re-run that turns a failure green would hide it.
-  if (
-    process.env.MIXDOG_RECEIPT &&
-    !options.help &&
-    !options.list &&
-    (options.rerunFailed ?? defaultRerunFailed()) > 0
-  ) {
+  if (leavesEvidence && (options.rerunFailed ?? defaultRerunFailed()) > 0) {
     throw new Error(
       '--rerun-failed and MIXDOG_TEST_RERUN_FAILED are not allowed in a run that leaves release evidence (MIXDOG_RECEIPT)'
     );
   }
-  const receipt =
-    process.env.MIXDOG_RECEIPT && !options.help && !options.list ? resolve(process.env.MIXDOG_RECEIPT) : null;
-  options.nodeArgs.push(...(options.help || options.list ? [] : skipReportArgs()));
+  const receipt = leavesEvidence ? resolve(process.env.MIXDOG_RECEIPT) : null;
+  options.nodeArgs.push(...(leavesEvidence ? skipReportArgs() : []));
   let threw = true;
   try {
     await run(options);
@@ -484,6 +474,7 @@ async function run(options) {
       coverage: options.coverage === true,
       rerunFailed: options.rerunFailed ?? defaultRerunFailed(),
       testTimeoutMs: options.lane === 'fast' ? DEFAULT_TEST_TIMEOUT_MS : LONG_TEST_TIMEOUT_MS,
+      orderByDuration: options.lane !== 'fast',
     }
   );
 }

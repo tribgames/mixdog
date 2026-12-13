@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { splitOptionArgs } from './explicit-test-files.mjs';
 import { pruneStaleTempDirs } from './stale-temp.mjs';
+import { startBrowserPool } from './test-browser-pool.mjs';
 import { FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
 import { classifyRerunOutcomes, formatFailureSummary } from './test-failure-summary.mjs';
+import { DURATIONS_ENV } from './test-timing-reporter.mjs';
 
 const SUMMARY_REPORTER = new URL('./test-summary-reporter.mjs', import.meta.url).href;
 const SPAWN_LEDGER = new URL('./test-spawn-ledger.mjs', import.meta.url).href;
@@ -63,6 +66,70 @@ export function balanceFileBatches(fileArgs, budget) {
   return balanced;
 }
 
+const isValidDuration = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+// Node runs the files of one `node --test` in path order, so a long file late in the alphabet held a lane's last
+// minutes alone. Once earlier runs recorded every file's time, the files are partitioned into `slots` queues balanced
+// by recorded time (each file dealt heaviest-first to the least-loaded queue, each queue then run one file at a time
+// by `node --test`). Null while any file lacks a valid non-negative record, when every file already has a slot of its
+// own, or when an option appears among the file arguments.
+export function durationQueues(fileArgs, durations, slots) {
+  if (slots < 2 || fileArgs.length <= slots || fileArgs.some((arg) => String(arg).startsWith('-'))) return null;
+  if (!durations || typeof durations !== 'object' || Array.isArray(durations)) return null;
+  if (!fileArgs.every((file) => isValidDuration(durations[file]))) return null;
+  const queues = Array.from({ length: slots }, () => ({ files: [], load: 0 }));
+  for (const file of [...fileArgs].sort((a, b) => durations[b] - durations[a])) {
+    const queue = queues.reduce((least, each) =>
+      each.load < least.load || (each.load === least.load && each.files.length < least.files.length) ? each : least
+    );
+    queue.files.push(file);
+    queue.load += durations[file];
+  }
+  const nonEmpty = queues.map((queue) => queue.files).filter((files) => files.length > 0);
+  return nonEmpty.length > 1 ? nonEmpty : null;
+}
+
+// Per invoking package, the time of each file's last run (scripts/lib/test-timing-reporter.mjs).
+const DURATIONS_STORE = join('node_modules', '.cache', 'mixdog-test-durations.json');
+
+// Only a queue balance hint: a store another run is writing, or one damaged, orders nothing.
+async function readDurations() {
+  try {
+    const parsed = JSON.parse(await readFile(DURATIONS_STORE, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const durationsPath = (recordsPath) => `${recordsPath}.durations.json`;
+
+// Merges what the run's reporters measured into the store; a package without node_modules keeps none.
+async function storeDurations(failureDir) {
+  if (!(await stat('node_modules').catch(() => null))) return;
+  const measured = {};
+  for (const name of await readdir(failureDir)) {
+    if (!name.endsWith('.durations.json')) continue;
+    const parsed = JSON.parse(await readFile(join(failureDir, name), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [file, ms] of Object.entries(parsed)) {
+        if (isValidDuration(ms)) measured[file] = ms;
+      }
+    }
+  }
+  if (Object.keys(measured).length === 0) return;
+  const existing = Object.fromEntries(
+    Object.entries(await readDurations()).filter(([, ms]) => isValidDuration(ms))
+  );
+  await mkdir(dirname(DURATIONS_STORE), { recursive: true });
+  const temporary = `${DURATIONS_STORE}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify({ ...existing, ...measured }));
+  await rename(temporary, DURATIONS_STORE).catch(async (error) => {
+    await rm(temporary, { force: true });
+    throw error;
+  });
+}
+
 const positiveInt = (value) => {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -88,6 +155,12 @@ export function testTimeoutArg(nodeArgs, env = process.env, defaultMs = DEFAULT_
 }
 
 const concurrencyFlag = (arg) => arg === '--test-concurrency' || arg.startsWith('--test-concurrency=');
+const shardFlag = (arg) => arg === '--test-shard' || arg.startsWith('--test-shard=');
+
+// A single named file runs on its own as before the pool existed; sharing only helps across multiple files.
+export function shouldStartBrowserPool(fileArgs) {
+  return splitOptionArgs(fileArgs).positional.length !== 1;
+}
 
 // The file-process count a run was given (flag or env), else Node's default.
 function concurrencyOf(runArgs, fileArgs) {
@@ -317,31 +390,25 @@ async function killOwned(anchors, { scratchDir }) {
 
 // Resolves { code, hung, pid } once the batch exited and its leftovers are gone.
 // `scratchDir` '' = leave the scratch-root sweep to the caller (side-by-side batches).
-function spawnBatch(args, env, { files, ledger, scratchDir, timeoutMs }) {
+function spawnBatch(args, env, { files, ledger, scratchDir, timeoutMs, activePids, isInterrupted }) {
+  if (isInterrupted?.()) {
+    return Promise.resolve({ code: 1, hung: '', pid: undefined, batch: null, reaped: false });
+  }
   return new Promise((resolve) => {
     const before = Date.now();
     const child = spawn(process.execPath, args, { stdio: 'inherit', env, detached: process.platform !== 'win32' });
     const since = Date.now();
+    if (child.pid) activePids?.add(child.pid);
     let hung = '';
     const watchdog = setTimeout(() => {
       hung = `hung after ${minutes(timeoutMs)} min: ${files.join(' ') || '(discovered files)'}`;
       console.error(`Test batch ${hung}; killing its process tree`);
       void killTree(child.pid);
     }, timeoutMs);
-    // A detached POSIX batch no longer gets the terminal's signals itself.
-    const forward = (signal) => {
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        /* already gone */
-      }
-    };
-    const signals = process.platform === 'win32' ? [] : ['SIGINT', 'SIGTERM'];
-    for (const signal of signals) process.on(signal, forward);
     const settle = async (code) => {
       const batch = { pid: child.pid, before, since, exited: Date.now() };
       clearTimeout(watchdog);
-      for (const signal of signals) process.off(signal, forward);
+      if (child.pid) activePids?.delete(child.pid);
       const cleanExit = !hung && code === 0;
       const reaped = await reapLeftovers(child, { batch, ledger, scratchDir, cleanExit });
       resolve({ code: hung ? 1 : code, hung, pid: child.pid, batch, reaped });
@@ -392,6 +459,7 @@ async function readFailureRecords(path) {
 // `rerunFailed` (0 = off): re-runs the failed files up to n times to name the flaky tests (failed, then
 // passed); the run keeps the first attempt's exit status.
 // `testTimeoutMs`: the per-file --test-timeout default (see testTimeoutArg).
+// `orderByDuration`: records each file's time and, once known, balances queues by recorded time (see durationQueues).
 export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   pruneStaleTempDirs(RUNNER_TEMP_PREFIXES);
   const outputDir = await mkdtemp(join(tmpdir(), TEST_LOG_PREFIX));
@@ -403,10 +471,60 @@ export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   // macOS aliases /var to /private/var, and child tools report the resolved cwd.
   const scratchDir = await realpath(await mkdtemp(join(tmpdir(), TEST_SCRATCH_PREFIX)));
   const batchAnchors = [];
+  const activePids = new Set();
   let status = 1;
+  let pool = null;
+  let interrupted = null;
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM'];
+  const onSignal = (signal) => {
+    const code = signal === 'SIGINT' || signal === 'SIGBREAK' ? 130 : 143;
+    if (interrupted !== null) {
+      // Second signal: exit immediately; pooled Chromes still exit via --remote-debugging-pipe.
+      process.exit(code);
+    }
+    interrupted = code;
+    process.exitCode = code;
+    void pool?.close();
+    for (const pid of activePids) {
+      if (process.platform === 'win32') void killTree(pid);
+      else {
+        try {
+          process.kill(-pid, signal);
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  };
+  const isInterrupted = () => interrupted !== null;
+  for (const signal of signals) process.on(signal, onSignal);
   try {
-    status = await executeRun(nodeArgs, fileArgs, options, { logPath, failureDir, scratchDir, batchAnchors });
+    if (!isInterrupted() && shouldStartBrowserPool(fileArgs)) {
+      pool = await startBrowserPool({ profileRoot: join(scratchDir, 'browser-pool') });
+      if (isInterrupted()) {
+        await pool.close();
+        pool = null;
+      }
+    }
+    if (!isInterrupted()) {
+      status = await executeRun(nodeArgs, fileArgs, options, {
+        logPath,
+        failureDir,
+        scratchDir,
+        batchAnchors,
+        activePids,
+        isInterrupted,
+        poolEnv: pool?.env ?? {},
+      });
+    }
+    if (interrupted !== null) {
+      status = interrupted;
+      process.exitCode = interrupted;
+    }
   } finally {
+    for (const signal of signals) process.off(signal, onSignal);
+    // Its browsers keep their profiles in scratchDir.
+    await pool?.close();
     await removeTempDir(failureDir);
     // Leftover processes are already killed when tracked; if a clean batch still
     // left a handle in scratchDir, sweep before retrying removal.
@@ -414,12 +532,12 @@ export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
       onBusy: () => killOwned(batchAnchors, { scratchDir }),
     });
     // A throw keeps the log too: the run did not pass.
-    if (status === 0) await removeTempDir(outputDir);
+    if (status === 0 && interrupted === null) await removeTempDir(outputDir);
   }
 }
 
 // The runner's argv and how the files split into batches that fit the argument budget.
-function planBatches(nodeArgs, fileArgs, { argBudget, testTimeoutMs }, logPath) {
+export function planBatches(nodeArgs, fileArgs, { argBudget = ARG_BUDGET, testTimeoutMs, durations = null }, logPath) {
   // The explicit entry also accepts Node options alongside its file paths.
   const concurrencyArg = testConcurrencyArg([...nodeArgs, ...fileArgs]);
   const timeoutArg = testTimeoutArg([...nodeArgs, ...fileArgs], process.env, testTimeoutMs);
@@ -439,7 +557,15 @@ function planBatches(nodeArgs, fileArgs, { argBudget, testTimeoutMs }, logPath) 
     argCost(`--test-reporter-destination=${logPath}`) +
     argCost('.999') + // the per-batch log suffix
     argCost('--test-concurrency=999'); // the per-batch share when batches overlap
-  const batches = balanceFileBatches(fileArgs, Math.max(argBudget - fixedCost, 1));
+  const budget = Math.max(argBudget - fixedCost, 1);
+  // An unweighted --test-shard is partitioned by Node per batch; splitting into duration queues would shard each queue
+  // independently and change shard membership between cold and warm caches.
+  const sharded = [...nodeArgs, ...fileArgs].some(shardFlag);
+  const queues = !sharded && durations ? durationQueues(fileArgs, durations, concurrencyOf(runArgs, fileArgs)) : null;
+  if (queues?.every((queue) => queue.reduce((total, file) => total + argCost(file), 0) <= budget)) {
+    return { runArgs, batches: queues, overlapped: true, batchRunArgs: () => oneAtATime(runArgs) };
+  }
+  const batches = balanceFileBatches(fileArgs, budget);
   // Batches run side by side (a sequential second batch idled the machine
   // behind the first one's slowest file), so the run's concurrency is split
   // across them instead of multiplied.
@@ -481,12 +607,14 @@ async function rerunFailures({
   hung,
   batchAnchors,
   exclusive,
+  isInterrupted,
 }) {
   const attempts = [];
   // Failure records name files relative to the working directory, with forward slashes.
   const exclusiveRecords = new Set(exclusive.map((file) => relative(process.cwd(), file).replaceAll('\\', '/')));
   let pending = failures;
   for (let attempt = 1; attempt <= rerunFailed && pending.length > 0; attempt += 1) {
+    if (isInterrupted?.()) break;
     const files = [...new Set(pending.map((record) => record.file))];
     console.error(`Re-running ${files.length} failed file(s): attempt ${attempt}/${rerunFailed}`);
     const attemptLog = `${logPath}.rerun-${attempt}`;
@@ -499,8 +627,10 @@ async function rerunFailures({
     );
     if (outcome.batch?.pid) batchAnchors.push(outcome.batch);
     if (outcome.hung) hung.push(outcome.hung);
-    await appendFile(logPath, await readFile(attemptLog));
+    const attemptText = await readFile(attemptLog).catch(() => '');
+    if (attemptText) await appendFile(logPath, attemptText);
     await rm(attemptLog, { force: true });
+    if (isInterrupted?.()) break;
     attempts.push({ files, failures: await readFailureRecords(attemptFailures) });
     pending = classifyRerunOutcomes(failures, attempts).failed;
   }
@@ -511,9 +641,13 @@ async function rerunFailures({
 // `phase` names the logs and records of a run that has more than one set of batches; '' = the only one.
 async function runBatches(
   { batches, overlapped, batchRunArgs },
-  { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors },
+  { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors, isInterrupted },
   phase = ''
 ) {
+  if (isInterrupted?.()) return { outcomes: [], failures: [], hung: [], status: 1 };
+  if (batches.length > 1 && batches.some((batch) => batch.length === 0)) {
+    throw new Error('runBatches received an empty batch alongside non-empty batches');
+  }
   let status = 0;
   const failures = [];
   const hung = [];
@@ -537,7 +671,8 @@ async function runBatches(
     const batchLog = batchLogOf(index);
     if (outcome.hung) hung.push(outcome.hung);
     if (batchLog !== logPath) {
-      await appendFile(logPath, await readFile(batchLog));
+      const batchText = await readFile(batchLog).catch(() => '');
+      if (batchText) await appendFile(logPath, batchText);
       await rm(batchLog, { force: true });
     }
     failures.push(...(await readFailureRecords(batchFailuresOf(index))));
@@ -546,7 +681,7 @@ async function runBatches(
   return { outcomes, failures, hung, status };
 }
 
-function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir }) {
+function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir, poolEnv, recordDurations, activePids, isInterrupted }) {
   // Node 24's test runner drops V8 flags from each test process's execArgv; the environment still reaches it.
   const heapOptions = nodeArgs.filter((arg) => HEAP_FLAG.test(arg));
   const nodeOptions = [process.env.NODE_OPTIONS, ...heapOptions].filter(Boolean).join(' ');
@@ -556,7 +691,9 @@ function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir }) {
     MIXDOG_TEST_OOXML_CACHE_DIR: process.env.MIXDOG_TEST_OOXML_CACHE_DIR || join(scratchDir, 'ooxml-cache'),
     // Always this run's own: a cached bundle never outlives the run that built it.
     MIXDOG_TEST_BUNDLE_CACHE_DIR: join(scratchDir, 'bundle-cache'),
+    ...poolEnv,
     [FAILURE_RECORDS_ENV]: recordsPath,
+    ...(recordDurations ? { [DURATIONS_ENV]: durationsPath(recordsPath) } : {}),
     ...(coverageDir ? { NODE_V8_COVERAGE: coverageDir } : {}),
     ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
   });
@@ -565,6 +702,8 @@ function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir }) {
     ledger: spawnLedgerPath(recordsPath),
     scratchDir: sweepScratch ? scratchDir : '',
     timeoutMs: positiveInt(process.env.MIXDOG_TEST_BATCH_TIMEOUT_MS) ?? DEFAULT_BATCH_TIMEOUT_MS,
+    activePids,
+    isInterrupted,
   });
   return { childEnv, batchOptions };
 }
@@ -572,28 +711,49 @@ function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir }) {
 async function executeRun(
   nodeArgs,
   fileArgs,
-  { argBudget = ARG_BUDGET, coverage = false, rerunFailed = 0, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS },
-  { logPath, failureDir, scratchDir, batchAnchors }
+  {
+    argBudget = ARG_BUDGET,
+    coverage = false,
+    rerunFailed = 0,
+    testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS,
+    orderByDuration = false,
+  },
+  { logPath, failureDir, scratchDir, batchAnchors, activePids, isInterrupted, poolEnv }
 ) {
   const exclusive = await exclusiveTestFiles(fileArgs);
+  if (isInterrupted()) return 1;
   const shared = fileArgs.filter((file) => !exclusive.includes(file));
+  const durations = orderByDuration ? await readDurations() : null;
+  if (isInterrupted()) return 1;
   const { runArgs, batches, overlapped, batchRunArgs } = planBatches(
     nodeArgs,
     shared,
-    { argBudget, testTimeoutMs },
+    { argBudget, testTimeoutMs, durations },
     logPath
   );
   const coverageDir = coverage ? await mkdtemp(join(tmpdir(), 'mixdog-v8-coverage-')) : '';
-  const { childEnv, batchOptions } = batchSpawnSettings(nodeArgs, { coverageDir, scratchDir });
-  const context = { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors };
+  if (isInterrupted()) {
+    if (coverageDir) await rm(coverageDir, { recursive: true, force: true });
+    return 1;
+  }
+  const { childEnv, batchOptions } = batchSpawnSettings(nodeArgs, {
+    coverageDir,
+    scratchDir,
+    poolEnv,
+    recordDurations: orderByDuration,
+    activePids,
+    isInterrupted,
+  });
+  const context = { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors, isInterrupted };
   const phases = [];
-  if (shared.length > 0 || exclusive.length === 0) {
+  if (!isInterrupted() && (shared.length > 0 || exclusive.length === 0)) {
     phases.push(await runBatches({ batches, overlapped, batchRunArgs }, context, exclusive.length ? 'shared-' : ''));
   }
   // The exclusive files run one at a time once every other file has ended.
-  if (exclusive.length > 0) {
+  if (exclusive.length > 0 && !isInterrupted()) {
     const plan = planBatches(nodeArgs, exclusive, { argBudget, testTimeoutMs }, logPath);
     for (const [index, batch] of plan.batches.entries()) {
+      if (isInterrupted()) break;
       const run = { batches: [batch], overlapped: false, batchRunArgs: () => oneAtATime(plan.runArgs) };
       phases.push(await runBatches(run, context, `exclusive-${index + 1}-`));
     }
@@ -603,24 +763,32 @@ async function executeRun(
   const hung = phases.flatMap((phase) => phase.hung);
   const status = phases.find((phase) => phase.status !== 0)?.status ?? 0;
 
-  const { attempts } = await rerunFailures({
-    failures,
-    rerunFailed,
-    runArgs,
-    childEnv,
-    batchOptions,
-    logPath,
-    failureDir,
-    hung,
-    batchAnchors,
-    exclusive,
-  });
+  const { attempts } = isInterrupted()
+    ? { attempts: [] }
+    : await rerunFailures({
+        failures,
+        rerunFailed,
+        runArgs,
+        childEnv,
+        batchOptions,
+        logPath,
+        failureDir,
+        hung,
+        batchAnchors,
+        exclusive,
+        isInterrupted,
+      });
   const { failed, flaky } = classifyRerunOutcomes(failures, attempts);
   process.exitCode = status;
+  if (orderByDuration && !isInterrupted()) {
+    await storeDurations(failureDir).catch((error) => console.error(`Test durations not recorded: ${error.message}`));
+  }
 
   if (coverageDir) {
-    const { reportCoverage } = await import('./coverage.mjs');
-    await reportCoverage(coverageDir);
+    if (!isInterrupted()) {
+      const { reportCoverage } = await import('./coverage.mjs');
+      await reportCoverage(coverageDir);
+    }
     await rm(coverageDir, { recursive: true, force: true });
   }
   const pids = outcomes.filter((outcome) => outcome.code !== 0 && outcome.pid).map((outcome) => outcome.pid);

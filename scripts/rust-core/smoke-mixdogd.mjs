@@ -223,6 +223,7 @@ const EXPECTED_ROW = {
   result_bytes_est: 49,
   result_lines_est: 1,
 };
+
 /**
  * The verdict on the spool after the scripted failure: exactly one row, and it is the provoked call's. Every stable field
  * is compared to EXPECTED_ROW, and the per-run values
@@ -262,6 +263,7 @@ export function judgeToolFailureRows(rows, run) {
     );
   return row;
 }
+
 // The module's own URL is the real path: a script named through a linked directory or drive is compared resolved too.
 if (
   process.argv[1] &&

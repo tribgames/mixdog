@@ -124,9 +124,10 @@ const crateDirOf = (file, manifests) => {
   return dir;
 };
 const outside = (path) => !path.startsWith('native/core/');
+const atRoot = (path) => path === '.' || path === '..' || path.startsWith('../');
 
 /** Which characters of a Rust source are code: not inside a comment, nor inside a string or character literal (its quotes are). */
-export function codeMap(text) {
+function codeMap(text) {
   const code = new Uint8Array(text.length).fill(1);
   let i = 0;
   while (i < text.length) {
@@ -223,12 +224,12 @@ export function reachesOf(file, text, crate) {
   const reaches = [];
   const code = codeMap(text);
   const lineAt = (index) => text.slice(0, index).split('\n').length;
-  const reach = (index, path) => {
-    const line = lineAt(index);
+  const push = (line, path) => {
     if (path === null) reaches.push({ line, review: 'include' });
-    else if (path === '.' || path === '..' || path.startsWith('../')) reaches.push({ line, review: 'root' });
+    else if (atRoot(path)) reaches.push({ line, review: 'root' });
     else reaches.push({ line, path });
   };
+  const reach = (index, path) => push(lineAt(index), path);
   const literal = (argument, dir) => {
     const value = /^\s*"([^"\\]*)"\s*,?\s*$/.exec(argument ?? '');
     return value ? posix.normalize(posix.join(dir, value[1])) : null;
@@ -283,7 +284,7 @@ export function reachesOf(file, text, crate) {
     const start = offset;
     offset += line.length + 1;
     const inCode = (match) => code[start + match.index] === 1;
-    const at = { line: index + 1 };
+    const lineNumber = index + 1;
     if (/^\s*\/\//.test(line)) return;
     if (/CARGO_MANIFEST_DIR/.test(line)) {
       const nth = /\.ancestors\(\)\s*\.nth\(\s*(\d+)\s*\)/.exec(line);
@@ -291,9 +292,7 @@ export function reachesOf(file, text, crate) {
       if (ups > 0) {
         let path = posix.normalize(posix.join(crate, ...Array(ups).fill('..')));
         for (const join of line.matchAll(/join\(\s*"([^"]+)"\s*\)/g)) path = posix.normalize(posix.join(path, join[1]));
-        reaches.push(
-          path === '.' || path === '..' || path.startsWith('../') ? { ...at, review: 'root' } : { ...at, path }
-        );
+        push(lineNumber, path);
       }
     }
     if (!joinsManifest || /include(?:_str|_bytes)?!|#\[path|fixture(?:_bytes|_const)?!|concat!/.test(line)) return;
@@ -304,9 +303,8 @@ export function reachesOf(file, text, crate) {
       for (const join of (match[2] ?? '').matchAll(/join\(\s*"([^"]+)"/g))
         path = posix.normalize(posix.join(path, join[1]));
       const ownBase = /CARGO_MANIFEST_DIR|manifest_dir|crate_dir/.test(line) || file.endsWith('/build.rs');
-      if (path === '.' || path === '..' || path.startsWith('../')) reaches.push({ ...at, review: 'root' });
-      else if (outside(path) || ownBase || ups < 2) reaches.push({ ...at, path });
-      else reaches.push({ ...at, review: 'base' });
+      if (atRoot(path) || outside(path) || ownBase || ups < 2) push(lineNumber, path);
+      else reaches.push({ line: lineNumber, review: 'base' });
     }
   });
   return reaches;

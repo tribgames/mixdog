@@ -143,14 +143,14 @@ function grepCoverage(call) {
       continue;
     }
     const anchored = tabRow ? null : /^(.+?)(?::(\d+):|-(\d+)-)/.exec(line);
-    if (anchored) add(anchored[1], Number(anchored[2] || anchored[3]));
-    else {
-      const omitted = tabRow || /^(\d+)(?::|-)/.exec(line);
-      if (omitted) {
-        const paths = groupPath ? [groupPath] : sectionPath ? [sectionPath] : argumentPaths;
-        for (const path of paths) add(path, Number(omitted[1]));
-      }
+    if (anchored) {
+      add(anchored[1], Number(anchored[2] || anchored[3]));
+      continue;
     }
+    const omitted = tabRow || /^(\d+)(?::|-)/.exec(line);
+    if (!omitted) continue;
+    const scoped = groupPath || sectionPath;
+    for (const path of scoped ? [scoped] : argumentPaths) add(path, Number(omitted[1]));
   }
   return coverage;
 }

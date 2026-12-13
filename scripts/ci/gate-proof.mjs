@@ -138,6 +138,34 @@ function expectedStamp(path, base, { app, graph, graphManifest, date }, provenan
   throw new Error('no writer of the deploy stamps it');
 }
 
+/** Why a changed file is not the base's copy with the release stamp alone. */
+function stampedContentProblems(changed, read, date, provenance) {
+  const problems = [];
+  let versions;
+  try {
+    versions = { ...transitions(read, changed), date };
+  } catch (error) {
+    return [`the stamped versions cannot be read: ${error.message}`];
+  }
+  const { app, graph } = versions;
+  if (!STRICT.test(app.to ?? '')) problems.push(`package.json's version ${JSON.stringify(app.to)} is not a release version`);
+  if (graph && !(STRICT.test(graph.to ?? '') && graph.to !== graph.from))
+    problems.push(`the graph tool's version does not move to a release version (${graph.from} -> ${graph.to})`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) problems.push(`the base commit's date ${JSON.stringify(date)} is not a day`);
+  for (const path of changed) {
+    try {
+      const expected = expectedStamp(path, read('base', path), versions, provenance);
+      const actual = read('head', path);
+      const same =
+        typeof expected === 'string' ? actual === expected : JSON.stringify(JSON.parse(actual)) === JSON.stringify(expected);
+      if (!same) problems.push(`${path} is not the base's copy with the release stamp alone`);
+    } catch (error) {
+      problems.push(`${path}: ${error.message}`);
+    }
+  }
+  return problems;
+}
+
 /**
  * Why the difference between two commits is more than a release stamp; none when it is one.
  * @param {object} options
@@ -161,34 +189,7 @@ export function stampProblems({ nameStatus, patch, read, date, graphRelease = nu
       problems.push(`${path} is not a file the deploy stamps`);
     else changed.add(path);
   }
-  if (changed.size) {
-    let versions;
-    try {
-      versions = { ...transitions(read, changed), date };
-    } catch (error) {
-      problems.push(`the stamped versions cannot be read: ${error.message}`);
-    }
-    if (versions) {
-      const { app, graph } = versions;
-      if (!STRICT.test(app.to ?? '')) problems.push(`package.json's version ${JSON.stringify(app.to)} is not a release version`);
-      if (graph && !(STRICT.test(graph.to ?? '') && graph.to !== graph.from))
-        problems.push(`the graph tool's version does not move to a release version (${graph.from} -> ${graph.to})`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) problems.push(`the base commit's date ${JSON.stringify(date)} is not a day`);
-      for (const path of changed) {
-        try {
-          const expected = expectedStamp(path, read('base', path), versions, { graphRelease, chain, tree });
-          const actual = read('head', path);
-          const same =
-            typeof expected === 'string'
-              ? actual === expected
-              : JSON.stringify(JSON.parse(actual)) === JSON.stringify(expected);
-          if (!same) problems.push(`${path} is not the base's copy with the release stamp alone`);
-        } catch (error) {
-          problems.push(`${path}: ${error.message}`);
-        }
-      }
-    }
-  }
+  if (changed.size) problems.push(...stampedContentProblems(changed, read, date, { graphRelease, chain, tree }));
   let path = null;
   let hunk = false;
   for (const raw of patch.split('\n')) {

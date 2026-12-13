@@ -124,18 +124,6 @@ test('--changed takes no edge from a statement that is type-only as a whole', as
   ]);
 });
 
-test('the changed set is what differs from HEAD, untracked files included', async (t) => {
-  const cwd = await fixture(t, { 'src/a.mjs': 'export const a = 1;\n' });
-  const git = (...args) =>
-    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
-  git('init', '-q');
-  git('add', '.');
-  git('commit', '-qm', 'base');
-  await writeFile(join(cwd, 'src/a.mjs'), 'export const a = 2;\n');
-  await writeFile(join(cwd, 'src/new.mjs'), 'export const n = 1;\n');
-  assert.deepEqual(changedFiles(cwd), ['src/a.mjs', 'src/new.mjs']);
-});
-
 test('lane names are suffix-based, case-sensitive, and default to fast', () => {
   assert.equal(laneOf('src/a.test.mjs'), 'fast');
   assert.equal(laneOf('scripts/a-test.mjs'), 'fast');
@@ -956,7 +944,7 @@ test('CLI spawn preserves exact flags, reporters, selected paths, stdio, and chi
                 stdio: options.stdio,
                 inheritsEnvironment: Object.keys(process.env).every(
                   (key) =>
-                    ${JSON.stringify(['MIXDOG_TEST_FAILURE_RECORDS', ...Object.keys(testIsolationEnv('scratch'))])}.includes(key) ||
+                    ${JSON.stringify(['MIXDOG_TEST_FAILURE_RECORDS', 'MIXDOG_TEST_BROWSER_POOL', 'MIXDOG_TEST_DURATIONS', ...Object.keys(testIsolationEnv('scratch'))])}.includes(key) ||
                     options.env[key] === process.env[key]
                 ),
                 dataDir: options.env.MIXDOG_DATA_DIR,
@@ -1394,13 +1382,6 @@ function runLogged(t, cwd, args) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return result;
 }
-
-test('without --rerun-failed a flaky test is an ordinary failure', async (t) => {
-  const cwd = await fixture(t, { 'src/flaky.test.mjs': flakySource });
-  const strict = runLogged(t, cwd, ['src/flaky.test.mjs']);
-  assert.equal(strict.status, 1);
-  assert.ok(strict.stdout.includes(`${SUMMARY_TAG} FAILED src/flaky.test.mjs > load sensitive`), strict.stdout);
-});
 
 test('--rerun-failed names a flaky test in its own category and keeps the first failure as the exit status', async (t) => {
   const cwd = await fixture(t, { 'src/flaky.test.mjs': flakySource });

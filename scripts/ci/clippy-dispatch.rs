@@ -216,6 +216,40 @@ fn is_warning_line(line: &str) -> bool {
     }
 }
 
+/// Copies the driver's stderr to ours line by line; true when one of the lines is a warning.
+fn forward_stderr(child_stderr: impl io::Read) -> io::Result<bool> {
+    let mut reader = BufReader::new(child_stderr);
+    let mut out = io::stderr().lock();
+    let mut buf = Vec::new();
+    let mut warned = false;
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => return Ok(warned),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+        let _ = out.write_all(&buf);
+        let _ = out.flush();
+        warned = warned || matches!(std::str::from_utf8(&buf), Ok(line) if is_warning_line(line));
+    }
+}
+
+fn record_warning(label: &str) -> Result<(), String> {
+    let path = env::var("MIXDOG_CLIPPY_WARNINGS_FILE").unwrap_or_default();
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(format!("warning in {label} but MIXDOG_CLIPPY_WARNINGS_FILE is not set"));
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{label}"))
+        .map_err(|error| format!("cannot record warning in {path}: {error}"))
+}
+
 fn main() {
     let mut args = env::args_os().skip(1);
     let rustc = args.next().unwrap_or_else(|| {
@@ -265,42 +299,15 @@ fn main() {
         }
     };
 
-    let mut warned = false;
-    let mut stderr_error: Option<io::Error> = None;
-    if let Some(child_stderr) = child.stderr.take() {
-        let mut reader = BufReader::new(child_stderr);
-        let mut out = io::stderr().lock();
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let _ = out.write_all(&buf);
-                    let _ = out.flush();
-                    if !warned {
-                        if let Ok(line) = std::str::from_utf8(&buf) {
-                            if is_warning_line(line) {
-                                warned = true;
-                            }
-                        }
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    stderr_error = Some(error);
-                    break;
-                }
-            }
+    let warned = match child.stderr.take().map_or(Ok(false), forward_stderr) {
+        Ok(warned) => warned,
+        Err(error) => {
+            eprintln!("clippy-dispatch: failed reading clippy-driver stderr: {error}");
+            let _ = child.kill();
+            let _ = child.wait();
+            exit(1);
         }
-    }
-
-    if let Some(error) = stderr_error {
-        eprintln!("clippy-dispatch: failed reading clippy-driver stderr: {error}");
-        let _ = child.kill();
-        let _ = child.wait();
-        exit(1);
-    }
+    };
 
     let code = match child.wait() {
         Ok(status) => status.code().unwrap_or(1),
@@ -311,24 +318,13 @@ fn main() {
     };
 
     if warned {
-        let path = env::var("MIXDOG_CLIPPY_WARNINGS_FILE").unwrap_or_default();
-        let path = path.trim();
         let label = if crate_name.is_empty() {
             pkg.clone()
         } else {
             format!("{pkg} ({crate_name})")
         };
-        if path.is_empty() {
-            eprintln!("clippy-dispatch: warning in {label} but MIXDOG_CLIPPY_WARNINGS_FILE is not set");
-            exit(if code == 0 { 1 } else { code });
-        }
-        let recorded = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut file| writeln!(file, "{label}"));
-        if let Err(error) = recorded {
-            eprintln!("clippy-dispatch: cannot record warning in {path}: {error}");
+        if let Err(problem) = record_warning(&label) {
+            eprintln!("clippy-dispatch: {problem}");
             exit(if code == 0 { 1 } else { code });
         }
     }

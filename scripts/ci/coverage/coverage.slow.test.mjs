@@ -1389,6 +1389,7 @@ test('release refs: no force, candidates only before the gate, and every sink ch
 
 test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues with no release and removes what it made: each way of breaking that fails the wiring', () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const loaded = loadWorkflows(root);
   const stepOf = (job, pattern) => job.steps.find((step) => pattern.test(step.run ?? '') || pattern.test(step.name ?? ''));
   const mutations = [
     [
@@ -1663,14 +1664,14 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     ],
   ];
   for (const [label, mutate, pattern] of mutations) {
-    const workflows = structuredClone(loadWorkflows(root));
+    const workflows = structuredClone(loaded);
     mutate(workflows);
     assert.match(wiringProblems(workflows, loadPlan(), loadActions(root)).join('\n'), pattern, label);
   }
   const actions = loadActions(root);
   actions['./.github/actions/assert-sha'].runs.steps.push({ run: 'git push origin HEAD:refs/heads/main', shell: 'bash' });
   assert.match(
-    wiringProblems(loadWorkflows(root), loadPlan(), actions).join('\n'),
+    wiringProblems(structuredClone(loaded), loadPlan(), actions).join('\n'),
     /\(\.\/\.github\/actions\/assert-sha step ""\) may push a branch or a tag in a rehearsal/,
     'a composite action a rehearsal runs pushes'
   );
@@ -1681,7 +1682,7 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     env: { RELEASE_TAG: '${{ inputs.expected }}' },
   });
   assert.match(
-    wiringProblems(loadWorkflows(root), loadPlan(), writing).join('\n'),
+    wiringProblems(structuredClone(loaded), loadPlan(), writing).join('\n'),
     /release\.yml#push-release-refs step "\.\/\.github\/actions\/assert-sha" \(\.\/\.github\/actions\/assert-sha step ""\) writes a release draft in a rehearsal under the tag an unknown value/,
     'a composite action a rehearsal runs writes the draft under a tag of its own inputs'
   );
@@ -1690,14 +1691,14 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
   assertSha.inputs = { ...assertSha.inputs, dispatched: { description: 'x', default: '${{ github.event.inputs.rehearsal }}' } };
   assertSha.runs.steps.push({ if: "inputs.dispatched == 'true'", run: 'git push origin HEAD:refs/heads/main', shell: 'bash' });
   assert.match(
-    wiringProblems(loadWorkflows(root), loadPlan(), defaulted).join('\n'),
+    wiringProblems(structuredClone(loaded), loadPlan(), defaulted).join('\n'),
     /\(\.\/\.github\/actions\/assert-sha step ""\) may push a branch or a tag in a rehearsal/,
     'a composite action step guarded by an input whose default is an expression'
   );
   const unreviewed = loadPlan();
   delete unreviewed.rehearsal.runs['release.yml#publish'];
   assert.match(
-    wiringProblems(loadWorkflows(root), unreviewed, actions).join('\n'),
+    wiringProblems(structuredClone(loaded), unreviewed, actions).join('\n'),
     /release\.yml#publish is a release sink a rehearsal may run/,
     'a sink that runs in a rehearsal is reviewed'
   );

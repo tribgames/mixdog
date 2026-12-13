@@ -1,7 +1,10 @@
+import { writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
 const SLOW_HINT_MS = 10_000;
 const TOP = 8;
+// Where the runner (scripts/lib/run-node-tests.mjs) takes each file's time from, to balance queues on later runs.
+export const DURATIONS_ENV = 'MIXDOG_TEST_DURATIONS';
 
 // Each test file runs in its own process; its top-level tests arrive as
 // nesting-0 events tagged with the file, so a file's time is the sum of its
@@ -19,6 +22,10 @@ export default async function* timingReporter(source) {
   }
   const files = [...byFile.values()];
   if (files.length === 0) return;
+  if (process.env[DURATIONS_ENV]) {
+    const times = files.map((entry) => [entry.file, Math.max(0, Math.round(entry.ms))]);
+    writeFileSync(process.env[DURATIONS_ENV], JSON.stringify(Object.fromEntries(times)));
+  }
   files.sort((a, b) => b.ms - a.ms);
   const total = files.reduce((sum, entry) => sum + entry.ms, 0);
   const lines = [

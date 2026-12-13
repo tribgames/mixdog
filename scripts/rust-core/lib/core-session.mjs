@@ -240,6 +240,7 @@ async function endChild(child, exited, ms = 15_000) {
   await endTree(child);
   await within(exited, ms, `the killed core (pid ${child.pid}) exiting`);
 }
+
 /** Keeps the last 40 lines of the child's output in `tail`; `exited` settles with its exit, `failIfExited` rejects with that output. */
 export function watchChild(child, tail) {
   for (const stream of ['stdout', 'stderr']) {
@@ -261,6 +262,7 @@ export function watchChild(child, tail) {
   failIfExited.catch(() => {});
   return { exited, failIfExited };
 }
+
 /**
  * Starts `bin serve` on the profile under `root` and connects to it.
  * @param {object} options

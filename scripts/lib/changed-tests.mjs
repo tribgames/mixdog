@@ -73,21 +73,19 @@ function collectFilesInDir(dir, out, visited = new Set()) {
   visited.add(realDir);
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_WALK_DIRS.has(entry.name)) collectFilesInDir(full, out, visited);
-    } else if (entry.isFile()) {
-      out.push(full);
-    } else if (entry.isSymbolicLink()) {
+    let target = entry;
+    if (entry.isSymbolicLink()) {
       try {
-        const stats = statSync(full);
-        if (stats.isDirectory()) {
-          if (!SKIP_WALK_DIRS.has(entry.name)) collectFilesInDir(full, out, visited);
-        } else if (stats.isFile()) {
-          out.push(full);
-        }
+        target = statSync(full);
       } catch {
         // Ignore dangling symlink.
+        continue;
       }
+    }
+    if (target.isDirectory()) {
+      if (!SKIP_WALK_DIRS.has(entry.name)) collectFilesInDir(full, out, visited);
+    } else if (target.isFile()) {
+      out.push(full);
     }
   }
 }
@@ -278,43 +276,43 @@ export function analyzeChangedTests(testFiles, changed, cwd = process.cwd(), { i
       if (!seen.has(target)) stack.push(target);
     }
   }
-  const affected = new Set();
-  const queue = [...changedSet].filter((file) => seen.has(file));
-  while (queue.length) {
-    const file = queue.pop();
-    if (affected.has(file)) continue;
-    affected.add(file);
-    queue.push(...(importers.get(file) || []));
-  }
+  const affected = importersClosure(
+    importers,
+    [...changedSet].filter((file) => seen.has(file))
+  );
   const affectedPreloads = preloadList.filter((file) => affected.has(file));
   const selected = affectedPreloads.length ? [...testFiles] : testFiles.filter((file) => affected.has(toPosix(file)));
   const unreached = [...changedSet].filter((file) => !seen.has(file));
   return { selected, unreached, affectedPreloads, seen, importers, testList, preloadList };
 }
 
-/** Test files in an analysis that reach one specific changed file (directly or through a preload). */
-export function reachingTestsFor(analysis, changedFile) {
-  const target = toPosix(changedFile);
-  if (!analysis.seen?.has(target)) return [];
+/** `starts` and every module that imports one of them, directly or not. */
+function importersClosure(importers, starts) {
   const reached = new Set();
-  const queue = [target];
+  const queue = [...starts];
   while (queue.length) {
     const file = queue.pop();
     if (reached.has(file)) continue;
     reached.add(file);
-    queue.push(...(analysis.importers.get(file) || []));
+    queue.push(...(importers.get(file) || []));
   }
+  return reached;
+}
+
+/** Test files in an analysis that reach one specific changed file (directly or through a preload). */
+export function reachingTestsFor(analysis, changedFile) {
+  const target = toPosix(changedFile);
+  if (!analysis.seen?.has(target)) return [];
+  const reached = importersClosure(analysis.importers, [target]);
   if (analysis.preloadList.some((file) => reached.has(file))) return [...analysis.testList];
   return analysis.testList.filter((file) => reached.has(file));
 }
 
 /**
- * The test files that reach a changed file through static imports (or a
- * `--import` preload), and the changed files no test or preload reaches.
+ * The test files that reach a changed file through static imports, and the
+ * changed files no test reaches.
  */
-export function selectChangedTests(testFiles, changed, cwd = process.cwd(), importsOfOrOptions) {
-  const options =
-    typeof importsOfOrOptions === 'function' ? { importsOf: importsOfOrOptions } : (importsOfOrOptions ?? {});
-  const { selected, unreached } = analyzeChangedTests(testFiles, changed, cwd, options);
+export function selectChangedTests(testFiles, changed, cwd = process.cwd(), importsOf) {
+  const { selected, unreached } = analyzeChangedTests(testFiles, changed, cwd, { importsOf });
   return { selected, unreached };
 }

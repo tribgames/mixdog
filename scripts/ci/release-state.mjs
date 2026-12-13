@@ -63,6 +63,17 @@ export function ensureDraft(repo, tag, ref, releases = listReleases(repo)) {
 
 /** How a rehearsal's draft tag (release.yml DRAFT_TAG) begins; no release tag does. */
 export const REHEARSAL_TAG_PREFIX = 'rehearsal-';
+const REHEARSAL_TAG_RUN = new RegExp(`^${REHEARSAL_TAG_PREFIX}(\\d+)-`);
+const CANDIDATE_REF_RUN = /^refs\/mixdog-candidates\/(\d+)\//;
+
+/** `test` of a run id, asked once per id. */
+function perRun(test) {
+  const answers = new Map();
+  return (id) => {
+    if (!answers.has(id)) answers.set(id, test(id));
+    return answers.get(id);
+  };
+}
 
 /** The ids of the releases of the listing that are drafts under the rehearsal's own tag; a public one there is refused. */
 export function rehearsalDrafts(releases, tag) {
@@ -85,27 +96,22 @@ export const REHEARSAL_RUN_TITLE = 'Release rehearsal';
  * @returns {{drafts: number[], refs: string[]}}
  */
 export function rehearsalLeftovers({ releases, refs, run, current }) {
-  const finished = new Map();
-  const leftBy = (id) => {
-    if (!id || id === String(current)) return false;
-    if (!finished.has(id)) {
-      const found = run(id);
-      finished.set(
-        id,
-        found?.status === 'completed' &&
-          found.path === '.github/workflows/deploy.yml' &&
-          String(found.display_title).startsWith(REHEARSAL_RUN_TITLE)
-      );
-    }
-    return finished.get(id);
-  };
+  const finishedRehearsal = perRun((id) => {
+    const found = run(id);
+    return (
+      found?.status === 'completed' &&
+      found.path === '.github/workflows/deploy.yml' &&
+      String(found.display_title).startsWith(REHEARSAL_RUN_TITLE)
+    );
+  });
+  const leftBy = (id) => Boolean(id) && id !== String(current) && finishedRehearsal(id);
   const drafts = [];
   for (const release of releases) {
-    if (!leftBy(new RegExp(`^${REHEARSAL_TAG_PREFIX}(\\d+)-`).exec(release.tag_name ?? '')?.[1])) continue;
+    if (!leftBy(REHEARSAL_TAG_RUN.exec(release.tag_name ?? '')?.[1])) continue;
     if (!release.draft) throw new Error(`release ${release.id} of ${release.tag_name} is public: a rehearsal publishes none`);
     drafts.push(release.id);
   }
-  return { drafts, refs: refs.map(({ ref }) => ref).filter((ref) => leftBy(/^refs\/mixdog-candidates\/(\d+)\//.exec(ref)?.[1])) };
+  return { drafts, refs: refs.map(({ ref }) => ref).filter((ref) => leftBy(CANDIDATE_REF_RUN.exec(ref)?.[1])) };
 }
 
 /** How long a finished Deploy run keeps its candidate refs: as long as its staging artifacts, which a re-run of it needs too. */
@@ -119,23 +125,22 @@ export const CANDIDATE_REF_DAYS = 7;
  * @returns {string[]}
  */
 export function staleCandidateRefs({ refs, run, now, days = CANDIDATE_REF_DAYS }) {
-  const stale = new Map();
-  const finishedLongAgo = (id) => {
-    if (!id) return false;
-    if (!stale.has(id)) {
-      const found = run(id);
-      const finished = Date.parse(found?.updated_at ?? '');
-      stale.set(
-        id,
-        found?.status === 'completed' &&
-          found.path === '.github/workflows/deploy.yml' &&
-          Number.isFinite(finished) &&
-          now - finished >= days * 24 * 60 * 60 * 1000
-      );
-    }
-    return stale.get(id);
-  };
-  return refs.map(({ ref }) => ref).filter((ref) => finishedLongAgo(/^refs\/mixdog-candidates\/(\d+)\//.exec(ref)?.[1]));
+  const finishedLongAgo = perRun((id) => {
+    const found = run(id);
+    const finished = Date.parse(found?.updated_at ?? '');
+    return (
+      found?.status === 'completed' &&
+      found.path === '.github/workflows/deploy.yml' &&
+      Number.isFinite(finished) &&
+      now - finished >= days * 24 * 60 * 60 * 1000
+    );
+  });
+  return refs
+    .map(({ ref }) => ref)
+    .filter((ref) => {
+      const id = CANDIDATE_REF_RUN.exec(ref)?.[1];
+      return Boolean(id) && finishedLongAgo(id);
+    });
 }
 
 // The jobs that run this file check out scripts/ci alone, so release-guard.mjs isHttp404 is not at hand: an explicit 404 only.
@@ -157,7 +162,7 @@ export function removeRehearsalDrafts(repo, tag) {
     releases: listReleases(repo),
     refs: JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/mixdog-candidates/`])),
     run: (id) => readRun(repo, id),
-    current: new RegExp(`^${REHEARSAL_TAG_PREFIX}(\\d+)-`).exec(tag)[1],
+    current: REHEARSAL_TAG_RUN.exec(tag)[1],
   });
   for (const id of leftovers.drafts) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
   for (const ref of leftovers.refs) gh(['api', '--method', 'DELETE', `repos/${repo}/git/${ref}`]);

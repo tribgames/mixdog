@@ -5,8 +5,8 @@ import { canonical, idKey } from './ids.mjs';
 
 export const EVIDENCE_VERSION = 2;
 /** Terminal outcomes. `pass` is the only one that is execution; `skip` needs an exact reviewed exception; the rest are failures. */
-export const STATUSES = new Set(['pass', 'fail', 'skip', 'todo', 'xfail', 'cancelled', 'ignored']);
-export const KINDS = new Set(['case', 'suite']);
+const STATUSES = new Set(['pass', 'fail', 'skip', 'todo', 'xfail', 'cancelled', 'ignored']);
+const KINDS = new Set(['case', 'suite']);
 /** The runners that write receipts (scripts/test.mjs and node-runner.mjs, run-nextest.mjs, run-receipt.mjs, run-shell-suite.mjs, run-doctest.mjs). */
 export const PRODUCERS = new Set(['node', 'nextest', 'unittest', 'shell', 'doctest']);
 
@@ -19,7 +19,7 @@ const FAMILIES = {
 };
 
 /** Why a record's identity does not fit the runner and kind that wrote it, or null. */
-export function identityProblem(producer, record) {
+function identityProblem(producer, record) {
   const rule = FAMILIES[producer]?.families[record.kind];
   if (!rule) return `a ${record.kind} record is not something a ${producer} runner writes`;
   const id = record.id;
@@ -30,7 +30,7 @@ export function identityProblem(producer, record) {
 }
 
 /** The commit the checkout the runner was started in is at: read from git, never from anything the workflow or the environment claims. */
-export function headSha(cwd = process.cwd()) {
+function headSha(cwd = process.cwd()) {
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
 }
 
@@ -53,12 +53,9 @@ export function envelopeFromEnv(
   };
 }
 
-/** A record as the trailer hashes it. */
-export const recordLine = (record) => canonical(record);
-
 export function contentHash(records) {
   const hash = createHash('sha256');
-  for (const record of records) hash.update(`${recordLine(record)}\n`);
+  for (const record of records) hash.update(`${canonical(record)}\n`);
   return hash.digest('hex');
 }
 

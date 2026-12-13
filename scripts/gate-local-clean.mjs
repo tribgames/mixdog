@@ -26,10 +26,12 @@ import {
   beginGateRun,
   endGateRun,
   gatePassFilePath,
+  processAlive as isProcessAlive,
   readGatePasses,
   resolveGitCommonDir,
 } from './lib/gate-pass-record.mjs';
 import { removeTempDirSync } from './lib/stale-temp.mjs';
+import { parseGithubRepo, parseJobsResponse, parseRunsResponse } from './release-dispatch.mjs';
 import { gh } from './release-guard.mjs';
 
 export const INSTALL_DIRS = Object.freeze(['.', 'apps/desktop', 'packages/protocol-client']);
@@ -89,17 +91,7 @@ export function parseGateWorktreeName(name) {
   return Number.isSafeInteger(pid) && pid > 0 ? { pid } : null;
 }
 
-export function isProcessAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // Only ESRCH proves no process holds this PID; EPERM means it exists under another owner.
-    return error?.code !== 'ESRCH';
-  }
-}
+export { isProcessAlive };
 
 // Each worktree `git worktree list --porcelain` names, with whether it is locked.
 export function parseWorktreeEntries(output) {
@@ -115,15 +107,15 @@ export function parseWorktreeEntries(output) {
   return entries;
 }
 
-export function parseWorktreeListPorcelain(output) {
-  return parseWorktreeEntries(output).map((entry) => entry.path);
-}
-
-export function isGateNoOpPath(filePath) {
-  const normalized = String(filePath ?? '')
+const repoPath = (filePath) =>
+  String(filePath ?? '')
     .replace(/\\/g, '/')
     .replace(/^\.\//, '');
-  return normalized === 'CHANGELOG.md' || CHANGELOG_LOCALE_RE.test(normalized) || DOCS_PATH_RE.test(normalized);
+const isChangelogPath = (normalized) => normalized === 'CHANGELOG.md' || CHANGELOG_LOCALE_RE.test(normalized);
+
+export function isGateNoOpPath(filePath) {
+  const normalized = repoPath(filePath);
+  return isChangelogPath(normalized) || DOCS_PATH_RE.test(normalized);
 }
 
 export function resolveMainCheckoutRoot(gitCommonDir, fallbackRoot) {
@@ -443,19 +435,6 @@ export function pruneStaleGateWorktrees({
   return { removed, failed, kept };
 }
 
-function parseGithubRepo(remoteUrl) {
-  const match = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(String(remoteUrl ?? '').trim());
-  return match ? match[1] : null;
-}
-
-function parseJsonPages(raw, key) {
-  const payload = JSON.parse(raw);
-  if (Array.isArray(payload)) {
-    return payload.flatMap((page) => (Array.isArray(page?.[key]) ? page[key] : []));
-  }
-  return Array.isArray(payload?.[key]) ? payload[key] : [];
-}
-
 export function checkCiFullGatePassed({ commitSha, repoRoot, gitRunner = defaultGit, ghRunner = gh }) {
   if (!SHA_RE.test(commitSha ?? '')) return null;
   let repo = null;
@@ -473,25 +452,27 @@ export function checkCiFullGatePassed({ commitSha, repoRoot, gitRunner = default
     return null;
   }
   try {
-    const runs = parseJsonPages(
-      ghRunner([
-        'api',
-        `repos/${repo}/actions/workflows/release-gate.yml/runs?head_sha=${encodeURIComponent(commitSha)}&per_page=20`,
-      ]),
-      'workflow_runs'
+    const runs = parseRunsResponse(
+      JSON.parse(
+        ghRunner([
+          'api',
+          `repos/${repo}/actions/workflows/release-gate.yml/runs?head_sha=${encodeURIComponent(commitSha)}&per_page=20`,
+        ])
+      )
     );
     for (const run of runs) {
       if (run.head_sha !== commitSha) continue;
       if (run.status !== 'completed' || run.conclusion !== 'success') continue;
       if (run.event !== 'push' && run.event !== 'workflow_dispatch') continue;
-      const jobs = parseJsonPages(
-        ghRunner([
-          'api',
-          '--paginate',
-          '--slurp',
-          `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
-        ]),
-        'jobs'
+      const jobs = parseJobsResponse(
+        JSON.parse(
+          ghRunner([
+            'api',
+            '--paginate',
+            '--slurp',
+            `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
+          ])
+        )
       );
       if (provesFull(run, jobs)) {
         return { source: 'ci', runId: run.id, htmlUrl: run.html_url ?? null };
@@ -559,12 +540,7 @@ export function checkCommitFastPreChecks({
     }
   }
 
-  const touchesChangelog = changedPaths.some((filePath) => {
-    const normalized = String(filePath ?? '')
-      .replace(/\\/g, '/')
-      .replace(/^\.\//, '');
-    return normalized === 'CHANGELOG.md' || CHANGELOG_LOCALE_RE.test(normalized);
-  });
+  const touchesChangelog = changedPaths.some((filePath) => isChangelogPath(repoPath(filePath)));
   if (touchesChangelog) {
     let englishText;
     try {
@@ -657,6 +633,14 @@ export function decideGateSkip({
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
+    const existingSince = (ancestor, changedPaths) => {
+      try {
+        return listDiff(ancestor, ['--diff-filter=d']);
+      } catch {
+        // Fall back to changedPaths when --diff-filter=d is unavailable.
+        return changedPaths;
+      }
+    };
 
     for (let i = 1; i < ancestors.length; i += 1) {
       const ancestor = ancestors[i];
@@ -668,18 +652,12 @@ export function decideGateSkip({
       }
       if (!changedPaths.every(isGateNoOpPath)) break;
       if (localPasses[ancestor]) {
-        let existingChangedPaths = changedPaths;
-        try {
-          existingChangedPaths = listDiff(ancestor, ['--diff-filter=d']);
-        } catch {
-          // Fall back to changedPaths when --diff-filter=d is unavailable.
-        }
         return {
           skip: true,
           reason: 'docs_only_since_local_pass',
           baseSha: ancestor,
           changedPaths,
-          existingChangedPaths,
+          existingChangedPaths: existingSince(ancestor, changedPaths),
           needsFastPreChecks: true,
           pass: localPasses[ancestor],
         };
@@ -691,18 +669,12 @@ export function decideGateSkip({
       for (const { ancestor, changedPaths } of docsOnlyCandidates) {
         const ciRun = checkCiPass(ancestor);
         if (!ciRun) continue;
-        let existingChangedPaths = changedPaths;
-        try {
-          existingChangedPaths = listDiff(ancestor, ['--diff-filter=d']);
-        } catch {
-          // Fall back to changedPaths when --diff-filter=d is unavailable.
-        }
         return {
           skip: true,
           reason: 'docs_only_since_ci_pass',
           baseSha: ancestor,
           changedPaths,
-          existingChangedPaths,
+          existingChangedPaths: existingSince(ancestor, changedPaths),
           needsFastPreChecks: true,
           ciRun,
         };
@@ -811,18 +783,17 @@ export async function runCleanLocalGate({
 
   const gateArgs = ['scripts/gate-local.mjs'];
   if (testConcurrency) gateArgs.push(`--test-concurrency=${testConcurrency}`);
+  const fastPreCheck = () =>
+    runFastPreChecks({
+      commitSha,
+      changedPaths: skipDecision.changedPaths,
+      existingChangedPaths: skipDecision.existingChangedPaths,
+      repoRoot,
+      gitRunner,
+    });
 
   if (dryRun) {
-    let preCheck = null;
-    if (skipDecision.skip && skipDecision.needsFastPreChecks) {
-      preCheck = runFastPreChecks({
-        commitSha,
-        changedPaths: skipDecision.changedPaths,
-        existingChangedPaths: skipDecision.existingChangedPaths,
-        repoRoot,
-        gitRunner,
-      });
-    }
+    const preCheck = skipDecision.skip && skipDecision.needsFastPreChecks ? fastPreCheck() : null;
     log(`[gate:local:clean] dry-run for commit ${commitSha.slice(0, 7)} (${commitSha})`);
     if (skipDecision.skip && preCheck && !preCheck.ok) {
       log(`[gate:local:clean] decision: fail fast pre-check (${preCheck.reason}): ${preCheck.message}`);
@@ -866,50 +837,29 @@ export async function runCleanLocalGate({
     log,
   });
 
+  const outcome = (fields) => ({
+    dryRun: false,
+    commitSha,
+    installDirs: [...INSTALL_DIRS],
+    dllDecision,
+    passFile,
+    skipDecision,
+    pruned,
+    ...fields,
+  });
+
   if (skipDecision.skip) {
     if (skipDecision.needsFastPreChecks) {
-      const preCheck = runFastPreChecks({
-        commitSha,
-        changedPaths: skipDecision.changedPaths,
-        existingChangedPaths: skipDecision.existingChangedPaths,
-        repoRoot,
-        gitRunner,
-      });
+      const preCheck = fastPreCheck();
       if (!preCheck.ok) {
         log(`[gate:local:clean] fast pre-check failed (${preCheck.reason}): ${preCheck.message}`);
-        return {
-          ok: false,
-          skipped: false,
-          dryRun: false,
-          commitSha,
-          worktreePath: null,
-          installDirs: [...INSTALL_DIRS],
-          dllDecision,
-          passFile,
-          skipDecision,
-          preCheck,
-          pruned,
-          exitCode: 1,
-        };
+        return outcome({ ok: false, skipped: false, worktreePath: null, preCheck, exitCode: 1 });
       }
     }
     log(
       `[gate:local:clean] skipped full suite: ${formatSkipReason(commitSha, skipDecision)}${skipDecision.needsFastPreChecks ? ' (fast pre-checks passed)' : ''}; pass --force to rerun`
     );
-    return {
-      ok: true,
-      skipped: true,
-      skipReason: skipDecision.reason,
-      dryRun: false,
-      commitSha,
-      worktreePath: null,
-      installDirs: [...INSTALL_DIRS],
-      dllDecision,
-      passFile,
-      skipDecision,
-      pruned,
-      exitCode: 0,
-    };
+    return outcome({ ok: true, skipped: true, skipReason: skipDecision.reason, worktreePath: null, exitCode: 0 });
   }
 
   // From here on the commit's earlier pass stands only if this run passes: registering the run withdraws it
@@ -935,7 +885,7 @@ export async function runCleanLocalGate({
   const onSignal = (signal) => {
     if (aborted) return;
     aborted = true;
-    const exitCode = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+    const exitCode = { SIGINT: 130, SIGHUP: 129 }[signal] ?? 143;
     void teardown().finally(() => onSignalExit(exitCode));
   };
   const onAbort = () => {
@@ -949,6 +899,7 @@ export async function runCleanLocalGate({
 
   const spawnTracked = (command, args, options) =>
     defaultSpawnAsync(command, args, options, { activeChildren, platform });
+  const abortedResult = () => outcome({ ok: false, aborted: true, worktreePath: targetWorktree, exitCode: 130 });
 
   try {
     log(`[gate:local:clean] creating detached worktree at ${targetWorktree} for ${commitSha.slice(0, 7)}`);
@@ -968,21 +919,7 @@ export async function runCleanLocalGate({
       platform,
       log,
     });
-    if (aborted) {
-      return {
-        ok: false,
-        aborted: true,
-        dryRun: false,
-        commitSha,
-        worktreePath: targetWorktree,
-        installDirs: [...INSTALL_DIRS],
-        dllDecision,
-        passFile,
-        skipDecision,
-        pruned,
-        exitCode: 130,
-      };
-    }
+    if (aborted) return abortedResult();
 
     if (dllDecision.copy) {
       const destDll = join(targetWorktree, NATIVE_DLL_REL);
@@ -1007,36 +944,11 @@ export async function runCleanLocalGate({
           stdio: 'inherit',
         });
 
-    if (aborted) {
-      return {
-        ok: false,
-        aborted: true,
-        dryRun: false,
-        commitSha,
-        worktreePath: targetWorktree,
-        installDirs: [...INSTALL_DIRS],
-        dllDecision,
-        passFile,
-        skipDecision,
-        pruned,
-        exitCode: 130,
-      };
-    }
+    if (aborted) return abortedResult();
 
     const ok = gateResult.code === 0;
     passed = ok;
-    return {
-      ok,
-      dryRun: false,
-      commitSha,
-      worktreePath: targetWorktree,
-      installDirs: [...INSTALL_DIRS],
-      dllDecision,
-      passFile,
-      skipDecision,
-      pruned,
-      exitCode: gateResult.code,
-    };
+    return outcome({ ok, worktreePath: targetWorktree, exitCode: gateResult.code });
   } finally {
     for (const sig of signals) process.off(sig, onSignal);
     abortSignal?.removeEventListener('abort', onAbort);

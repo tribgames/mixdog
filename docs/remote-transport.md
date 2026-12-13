@@ -1394,7 +1394,7 @@ Log lines (prefix `[mixdog-remote-transport]`):
 - These stay on the relay:
   - the hook leg (`apps/relay/server.mjs:738`);
   - feedback (`main/feedback-client.ts:5`);
-  - revocation (`main/remote-relay-device.ts:250-289`).
+  - revocation.
 
 **Phone writes and requests.**
 

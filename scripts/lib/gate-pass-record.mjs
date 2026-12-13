@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const GATE_PASS_FILENAME = 'mixdog-gate-passes.json';
+const GATE_PASS_FILENAME = 'mixdog-gate-passes.json';
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DEFAULT_MAX_ENTRIES = 50;
 
@@ -20,17 +20,17 @@ export function resolveGitCommonDir(cwd) {
   return result.status === 0 ? result.stdout.trim() || null : null;
 }
 
+const durationField = (durationMs) =>
+  typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0
+    ? { durationMs: Math.round(durationMs) }
+    : {};
+
 function validPasses(passes) {
   const valid = {};
   if (!passes || typeof passes !== 'object' || Array.isArray(passes)) return valid;
   for (const [sha, entry] of Object.entries(passes)) {
     if (!SHA_RE.test(sha) || !entry || typeof entry !== 'object' || typeof entry.passedAt !== 'string') continue;
-    valid[sha] = {
-      passedAt: entry.passedAt,
-      ...(typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0
-        ? { durationMs: Math.round(entry.durationMs) }
-        : {}),
-    };
+    valid[sha] = { passedAt: entry.passedAt, ...durationField(entry.durationMs) };
   }
   return valid;
 }
@@ -58,13 +58,14 @@ export function findGatePass(file, sha) {
   return readGatePasses(file)[sha] ?? null;
 }
 
-function processAlive(pid) {
+export function processAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
+    // Only ESRCH proves no process holds this PID; EPERM means it exists under another owner.
     return error?.code !== 'ESRCH';
   }
 }
@@ -148,12 +149,7 @@ function writeRecord(file, { passes, runs }) {
 }
 
 function addPass(record, sha, { passedAt, durationMs, maxEntries }) {
-  record.passes[sha] = {
-    passedAt,
-    ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0
-      ? { durationMs: Math.round(durationMs) }
-      : {}),
-  };
+  record.passes[sha] = { passedAt, ...durationField(durationMs) };
   record.passes = Object.fromEntries(
     Object.entries(record.passes)
       .sort(([, a], [, b]) => Date.parse(b.passedAt) - Date.parse(a.passedAt))

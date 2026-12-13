@@ -1414,7 +1414,7 @@ jobs:
           MIXDOG_SLOT=computer-live-activity MIXDOG_RECEIPT="$RECEIPTS/computer-live-activity.json" npm run test:slow --prefix apps/desktop -- src/renderer/live-activity-layout.slow.test.mjs src/renderer/workspace-tab-motion.slow.test.mjs
           # Windows-only files (ACLs, Windows PowerShell, the Windows crash handler, the App-Bound key import, the deploy
           # script's junction cleanup): every case of them skips on Linux and macOS.
-          MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs src/main/secret-file.test.mjs
+          MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs
           MIXDOG_SLOT=windows-only-slow MIXDOG_RECEIPT="$RECEIPTS/windows-only-slow.json" npm run test:slow --prefix apps/desktop -- src/main/crash-handler-watch.slow.test.mjs src/main/browser/profile-import-saved-key.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs
           MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs src/runtime/shared/file-permissions.test.mjs
       # A skipped or todo test outside scripts/ci/coverage/exceptions.json fails the job, and so does a receipt that is missing,

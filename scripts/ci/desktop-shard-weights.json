@@ -59,7 +59,6 @@
         "src/renderer/composer-voice-send.test.mjs": 7831,
         "src/renderer/remote-pairing-cancel.test.mjs": 7789,
         "src/renderer/skin-floating.test.mjs": 7757,
-        "src/renderer/session-goal-controls.test.mjs": 7664,
         "src/renderer/markdown-pipeline.test.mjs": 7438,
         "src/renderer/core-link-status.test.mjs": 7362,
         "scripts/i18n/catalog-state.test.mjs": 6989,

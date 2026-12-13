@@ -29,7 +29,7 @@ function flags(argv) {
   return out;
 }
 
-/** Receipt files below `dir`: every *.json outside a `.children` folder (reconcile follows those itself). */
+/** Receipt files below `dir`: every *.json outside a `.children` or `.parts` folder (reconcile follows those itself). */
 function receiptFiles(dir) {
   const out = [];
   const walk = (folder) => {

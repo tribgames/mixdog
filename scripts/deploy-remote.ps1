@@ -111,7 +111,7 @@ function Invoke-ReceiptHelper {
         [IO.File]::WriteAllText($payloadFile, ($Payload | ConvertTo-Json -Depth 10 -Compress), [Text.UTF8Encoding]::new($false))
         & node $deployReceiptHelper "--action=$Action" "--receipt=$resolvedReceiptPath" "--payloadFile=$payloadFile" | Out-Null
     }
-    catch {}
+    catch { Write-Debug "receipt helper $Action skipped: $_" }
     finally {
         Remove-Item -LiteralPath $payloadFile -Force -ErrorAction SilentlyContinue
     }
@@ -143,7 +143,6 @@ function Get-RelayBinaryDir([string]$cacheDir, [string]$gitRepo = $repo) {
         $fetchHandle = $null
         $runsById = @{}
         try {
-            # Run git fetch and all 3 gh run list workflow queries concurrently.
             $fetchHandle = Invoke-ProcessAsync -FilePath $gitCmd.Source `
                 -ArgumentList @('fetch', '--quiet', 'origin', 'main') -WorkingDirectory $gitRepo
             foreach ($workflow in $workflows) {
@@ -175,7 +174,7 @@ function Get-RelayBinaryDir([string]$cacheDir, [string]$gitRepo = $repo) {
                         }
                     }
                 }
-                catch {}
+                catch { Write-Debug "unreadable run list of ${workflow}: $_" }
             }
         }
         finally {
@@ -391,7 +390,7 @@ function Stop-EarlyCoreProcess {
     if ($Build.pid -and [int]$Build.pid -gt 0) {
         $existing = Get-Process -Id ([int]$Build.pid) -ErrorAction SilentlyContinue
         if ($existing) {
-            try { & taskkill.exe /T /F /PID ([int]$Build.pid) 2>&1 | Out-Null } catch {}
+            try { & taskkill.exe /T /F /PID ([int]$Build.pid) 2>&1 | Out-Null } catch { Write-Debug "early core build $($Build.pid) not ended: $_" }
         }
     }
     if ($Build.resultPath) { Remove-Item -LiteralPath $Build.resultPath -Force -ErrorAction SilentlyContinue }
@@ -512,7 +511,7 @@ try {
                 $marker = Get-Content -LiteralPath $rendererModeMarker -Raw | ConvertFrom-Json
                 $reusableMinified = ($marker.minified -eq $true)
             }
-            catch {}
+            catch { Write-Debug "unreadable renderer build marker: $_" }
         }
         if (-not $reusableMinified) {
             Step 'existing desktop renderer output lacks minified provenance; rebuilding minified renderer'
@@ -823,8 +822,8 @@ try {
 
     function Stop-VpsPrepRunspace {
         if ($script:vpsPrepPs) {
-            try { $script:vpsPrepPs.Stop() } catch {}
-            try { $script:vpsPrepPs.Dispose() } catch {}
+            try { $script:vpsPrepPs.Stop() } catch { Write-Debug "VPS prep runspace not stopped: $_" }
+            try { $script:vpsPrepPs.Dispose() } catch { Write-Debug "VPS prep runspace not disposed: $_" }
             $script:vpsPrepPs = $null
             $script:vpsPrepAsync = $null
         }
@@ -959,7 +958,7 @@ try {
                 throw
             }
             finally {
-                try { $vpsPrepPs.Dispose() } catch {}
+                try { $vpsPrepPs.Dispose() } catch { Write-Debug "VPS prep runspace not disposed: $_" }
                 $vpsPrepPs = $null
                 $vpsPrepAsync = $null
             }
@@ -1163,12 +1162,7 @@ catch {
     throw
 }
 finally {
-    if ($vpsPrepPs) {
-        try { $vpsPrepPs.Stop() } catch {}
-        try { $vpsPrepPs.Dispose() } catch {}
-        $vpsPrepPs = $null
-        $vpsPrepAsync = $null
-    }
+    if ($vpsPrepPs) { Stop-VpsPrepRunspace }
     if ($remoteNeedsCleanup -and -not $PlanOnly -and $remoteStageRoot -match '^/tmp/mixdog-relay-dev-stage-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') {
         & ssh -o BatchMode=yes -o ConnectTimeout=10 $SshHost `
             "rm -rf -- '$remoteStageRoot'" 2>$null
@@ -1181,7 +1175,7 @@ finally {
         try {
             & $pwshExe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $snapshotScript -RemoveSnapshotPath $snapshotRoot
         }
-        catch {}
+        catch { Write-Debug "frozen snapshot not removed: $_" }
     }
     if ($snapshotInfoPath) { Remove-Item -LiteralPath $snapshotInfoPath -Force -ErrorAction SilentlyContinue }
 }

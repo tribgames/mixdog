@@ -2,12 +2,37 @@
 // (48357130516: two jobs held 81:19 hosted runner-minutes waiting), and the app's refs move only once the hidden draft
 // holds the whole release.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { parse } from 'yaml';
 
 const load = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
+// Runs `release-assets.mjs verify-desktop` against a stub `gh` and prints every environment variable it read.
+const VERIFY_READS = `
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const script = ${JSON.stringify(fileURLToPath(new URL('./release-assets.mjs', import.meta.url)))};
+const url = pathToFileURL(script).href;
+const env = process.env;
+const reads = new Set();
+cp.execFileSync = (_cmd, args) =>
+  args.some((arg) => arg.endsWith('/assets?per_page=100'))
+    ? '[[]]'
+    : JSON.stringify({ id: 1, tag_name: env.RELEASE_TAG, target_commitish: env.RELEASE_REF, draft: true, prerelease: false });
+syncBuiltinESMExports();
+process.env = new Proxy(env, {
+  get: (target, key) => (typeof key === 'string' && new Error().stack.includes(url) && reads.add(key), target[key]),
+});
+process.argv = [process.argv[0], script, 'verify-desktop'];
+try {
+  await import(url);
+} catch {}
+process.stdout.write(JSON.stringify([...reads]));
+`;
 const release = load('release.yml');
 const build = load('mixdogd-build.yml');
 const needsOf = (job) => [job?.needs ?? []].flat();
@@ -111,10 +136,16 @@ test('the job that pushes the refs reads the complete draft itself, right before
   assert.equal(job.steps[verify].if, undefined, 'a rehearsal verifies its draft too');
   assert.ok(!job.steps.slice(verify + 1, push).some((step) => step.uses || /release-assets|upload/.test(step.run ?? '')));
   const env = job.steps[verify].env;
-  const records = readFileSync(new URL('./release-assets.mjs', import.meta.url), 'utf8');
-  const keys = /const desktopRecords = \(\) => \[\s*\.\.\.\[([\s\S]*?)\]/.exec(records)[1].match(/'[A-Z0-9_]+'/g);
-  for (const key of [...keys.map((k) => k.slice(1, -1)), 'SERVER_BUNDLES_MANIFEST', 'RELEASE_ID', 'RELEASE_TAG', 'RELEASE_VERSION'])
+  // The verifier runs on a stub draft with only this step's variables: each one it reads must be one the step sets.
+  const stub = Object.fromEntries(Object.keys(env).map((key) => [key, '[]']));
+  Object.assign(stub, { RELEASE_ID: '1', RELEASE_TAG: 'v0.0.0', RELEASE_REF: 'a'.repeat(40) });
+  if (process.env.SystemRoot) stub.SystemRoot = process.env.SystemRoot;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', VERIFY_READS], { env: stub, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const reads = JSON.parse(child.stdout);
+  for (const key of reads.filter((key) => !key.startsWith('GITHUB_')))
     assert.ok(env[key], `the verification reads ${key}`);
+  assert.ok(['SERVER_BUNDLES_MANIFEST', 'RELEASE_VERSION'].every((key) => reads.includes(key)), 'the verifier reached its records');
   // a job's outputs reach only the jobs that need it directly
   for (const value of Object.values(env))
     for (const [, dep] of String(value).matchAll(/needs\.([\w-]+)\.outputs/g))

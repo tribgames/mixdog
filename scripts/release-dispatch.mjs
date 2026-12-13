@@ -84,18 +84,20 @@ export function parseGithubRepo(remoteUrl) {
   return match ? match[1] : null;
 }
 
-export function parseRunsResponse(payload) {
+// One `gh api` answer, or the pages a `--paginate --slurp` call gives, as the entries of `key`.
+function pagedEntries(payload, key) {
   if (Array.isArray(payload)) {
-    return payload.flatMap((page) => (Array.isArray(page?.workflow_runs) ? page.workflow_runs : []));
+    return payload.flatMap((page) => (Array.isArray(page?.[key]) ? page[key] : []));
   }
-  return Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
+  return Array.isArray(payload?.[key]) ? payload[key] : [];
+}
+
+export function parseRunsResponse(payload) {
+  return pagedEntries(payload, 'workflow_runs');
 }
 
 export function parseJobsResponse(payload) {
-  if (Array.isArray(payload)) {
-    return payload.flatMap((page) => (Array.isArray(page?.jobs) ? page.jobs : []));
-  }
-  return Array.isArray(payload?.jobs) ? payload.jobs : [];
+  return pagedEntries(payload, 'jobs');
 }
 
 export function compareRunOrder(a, b) {
@@ -166,7 +168,6 @@ export function evaluateReleaseGate({
     .sort((a, b) => compareRunOrder(b, a));
   const latestTargetRun = targetRuns[0] ?? null;
 
-  // Refuse whenever a newer push gate for a later commit on the release branch is running.
   const newerRunningPush = deduped
     .filter((run) => {
       if (run.event !== 'push' || run.status === 'completed' || run.head_sha === targetSha) return false;
@@ -187,7 +188,6 @@ export function evaluateReleaseGate({
     };
   }
 
-  // Prefer a completed run that already satisfies gate-proof.mjs.
   for (const run of targetRuns) {
     if (run.status !== 'completed' || run.conclusion !== 'success') continue;
     const jobs = getJobsForRun(jobsByRunId, run.id) ?? [];
@@ -202,7 +202,6 @@ export function evaluateReleaseGate({
     }
   }
 
-  // Wait if a push (or manual full) gate for targetSha is still running.
   const activeTargetRuns = targetRuns.filter((run) => run.status !== 'completed');
   if (activeTargetRuns.length > 0) {
     const activeRun = activeTargetRuns.find((run) => run.event === 'push') ?? activeTargetRuns[0];
@@ -389,9 +388,7 @@ export async function runReleaseDispatch({
     for (const run of runs) {
       if (run.head_sha !== initialSha) continue;
       if (run.event !== 'push' && run.event !== 'workflow_dispatch') continue;
-      if (run.status === 'completed' && run.conclusion === 'success') {
-        jobsByRunId.set(run.id, fetchJobs(ghRunner, repo, run.id));
-      } else if (run.status !== 'completed') {
+      if (run.status !== 'completed' || run.conclusion === 'success') {
         jobsByRunId.set(run.id, fetchJobs(ghRunner, repo, run.id));
       }
     }
