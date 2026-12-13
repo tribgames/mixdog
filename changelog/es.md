@@ -5,100 +5,113 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
-Esta versión hace que un agente ACP continúe su turno en el modelo de respaldo cuando se agota su cuota, incorpora los modelos de los agentes ACP a Gestión de modelos y añade enlaces de sesión y ajustes de limpieza automática. También permite reanudar la reproducción y las descargas en el teléfono tras un corte de conexión, da más fluidez a las respuestas en streaming y corrige que la sesión en pantalla cambiara por sí sola y que la generación de imágenes nunca terminara.
+Esta versión optimiza el entorno de agentes con prompts y especificaciones de herramientas más ligeros, exploración más rápida y edición por líneas en menos turnos, y menor consumo de tokens —incluido el caché de prompts de Claude de 1 hora para subagentes—, junto con 15 temas de color y respaldo a mitad de tarea para agentes ACP.
 
 ### Nuevas funciones
 
-- **Respaldo de cuota a mitad de turno** — Se añadió que un agente ACP continúe su turno, con el trabajo hecho hasta el momento, en el modelo de respaldo cuando se agota su cuota; las sesiones nuevas usan el respaldo hasta el restablecimiento (#510).
-- **Enlaces de sesión** — Se añadió Enlace de la sesión al menú Copiar de cada sesión: un enlace `mixdog://session/<id>` que abre la sesión desde otras apps o desde una transcripción, incluida la AppImage de Linux (#519).
-- **Programaciones cron personalizadas** — Se añadió la opción Personalizado al editor de tareas programadas para escribir tu propia expresión cron, con un ejemplo mientras está vacío y los errores mostrados en el propio campo (#530).
-- **Tarjetas visuales de subagentes** — Se añadió una tarjeta en la conversación principal por cada visual que abre un subagente, para que puedas abrirlo desde donde empezó el trabajo.
-- **Copia y hora de los mensajes** — Se añadió un botón de copiar junto a cada mensaje enviado y una hora en los mensajes enviados y en las respuestas (#546, #532, thanks @Lahai-Roi).
-- **Buscar en la conversación** — Se añadió la búsqueda de una palabra en la conversación abierta, recorriendo sus coincidencias una a una. En el teléfono se abre desde el botón de búsqueda del encabezado (#532).
-- **Cuentas y límites de uso por modelo** — Se añadió elegir la cuenta que usa un modelo al seleccionarlo, y un límite de uso por cuenta a partir del cual toma el relevo la siguiente cuenta.
-- **Vocabulario de dictado** — Se añadió en Configuración › Voz una lista de nombres y términos cuya ortografía respeta el dictado (#551).
-- **Habilidades solo por invocación** — Se añadió la posibilidad de marcar una habilidad para que solo se ejecute cuando la invocas, sin que el agente la elija nunca por su cuenta (#335, #534).
-- **Dreamina CLI 1.5.2** — Se añadió compatibilidad con los comandos y opciones de la nueva Dreamina CLI, con el escalado de imágenes estándar y pro y sus opciones detalladas.
-- **Fondos transparentes en Nano Banana 3** — Se añadió la generación de imágenes con fondo transparente directamente en Nano Banana 3 conectado mediante clave API.
-- **Modelos de agentes ACP en Gestión de modelos** — Se añadieron los modelos de agentes ACP como Antigravity a Configuración › Gestión de modelos, con una tarjeta por servicio donde defines favoritos y visibilidad (#545, #532, thanks @Lahai-Roi).
-- **Ajustes de limpieza automática** — Se añadieron ajustes para decidir si los comandos terminados y los agentes completados o cerrados salen solos de la barra de estado. Si están desactivados, permanecen hasta que los borres (#547).
-- **Esfuerzo de razonamiento de DeepSeek** — Se añadió la elección del esfuerzo de razonamiento (none, low, high, max) para los modelos de DeepSeek (#532).
-- **Modelo del agente a petición** — Se añadió ejecutar un agente en el modelo que indiques, que se mantiene hasta que indiques otro.
-- **Más ajustes desde el chat** — Se añadió la posibilidad de pedir al agente que cambie las notificaciones (alcance, eventos, horas de silencio), el vocabulario de dictado, la vista de inicio, las pestañas de sesión, las sugerencias para el siguiente mensaje, el historial de desplazamiento de la terminal y la limpieza automática de comandos terminados. Tras un cambio, informa del valor anterior y de cuándo se aplica.
+- **Temas de color** — Se añadieron 15 temas junto a Integrado en Configuración › Apariencia › Tema de color: cinco originales de Mixdog y diez clásicos, cada uno ajustado para una buena legibilidad en modo claro y oscuro.
+- **Texto en negrita en las respuestas** — Se añadió `reply-bold` a los archivos de tema para que puedas elegir el color del texto en negrita en las respuestas (#561).
+- **Menú de envío** — Se añadieron «Insertar ahora» y «Ejecutar tras esta tarea» al mantener pulsado o hacer clic derecho en Enviar durante una respuesta. `Ctrl+Enter` sigue programando directamente.
+- **Hora de los mensajes y copia** — Se añadieron marcas de tiempo a los mensajes y respuestas, y el botón Copiar a tus mensajes y a las respuestas del chat de bots, también en teléfonos (#546, #532, #560, thanks @Lahai-Roi).
+- **Buscar en la conversación** — Se añadió la búsqueda con coincidencias siguiente y anterior en el chat actual. En teléfonos, toca Buscar en el encabezado (#532).
+- **Enlaces de sesión** — Se añadió Copiar › Enlace de la sesión para abrir una sesión desde otras apps o transcripciones mediante `mixdog://session/<id>`, incluida la AppImage de Linux (#519).
+- **Respaldo de cuota** — Se añadió el traspaso automático cuando un agente ACP alcanza su cuota a mitad de turno. El modelo de respaldo continúa el trabajo y atiende las sesiones nuevas hasta el restablecimiento (#510).
+- **Modelos ACP** — Se añadieron tarjetas de servicio en Configuración › Gestión de modelos para elegir favoritos y mostrar u ocultar modelos de agentes ACP como Antigravity (#545, #532, thanks @Lahai-Roi).
+- **Selección de cuenta** — Se añadieron un selector de cuenta para cada modelo y límites de uso por cuenta. Solo la rotación automática cambia a la siguiente cuenta al llegar al límite. Si fijas una ruta a una cuenta o la seleccionas manualmente, el trabajo se detiene y el editor de mensajes muestra el límite.
+- **Modo GPT-6.3 Persistent** — Se añadieron ∞ al final de Esfuerzo de razonamiento y `/persistent` solo para claves API de OpenAI, no para suscripciones de ChatGPT. ∞ muestra el tiempo transcurrido (#563).
+- **Esfuerzo de razonamiento de DeepSeek** — Se añadieron cuatro niveles de razonamiento para los modelos DeepSeek: none, low, high y max (#532).
+- **Selección de modelo del agente** — Se añadió la opción de indicar un modelo en el chat para que el agente siga usándolo hasta que pidas otro.
+- **Visuales de subagentes** — Se añadieron tarjetas en la conversación principal para volver a abrir visuales de subagentes.
+- **Habilidades bajo demanda** — Se añadió una opción para ejecutar una habilidad solo cuando la solicites explícitamente (#335, #534).
+- **Programaciones cron personalizadas** — Se añadió la opción Personalizado en el editor de programaciones con una expresión cron de ejemplo y errores junto al campo (#530).
+- **Limpieza automática** — Se añadieron ajustes para quitar automáticamente de la barra de estado los comandos terminados y los agentes completados o cerrados, o dejarlos hasta que los borres (#547).
+- **Vocabulario de dictado** — Se añadió un vocabulario en Configuración para enseñar al dictado cómo escribir nombres y términos (#551).
+- **Configuración desde el chat** — Se añadieron controles por chat para notificaciones, vocabulario de dictado, vista de inicio, pestañas de sesión, sugerencias del siguiente mensaje, historial de desplazamiento de la terminal y limpieza de comandos. Los agentes informan de los valores anteriores y de cuándo se aplican los cambios.
+- **Dreamina CLI 1.5.2** — Se añadió compatibilidad con nuevos comandos y opciones, incluidos controles detallados para el escalado de imágenes estándar y pro.
+- **Nano Banana 3** — Se añadieron fondos transparentes para las imágenes generadas con Nano Banana 3 mediante una clave API.
 
 ### Cambios
 
-- Se cambió Browser Use para que espere mientras usas su página en lugar de fallar, y para que retenga los clics y la escritura hasta que el agente haya vuelto a mirar la página.
-- Se cambiaron las tarjetas de la transcripción para que pasen suavemente a su nueva altura en lugar de saltar, conservando tu posición de lectura, y se corrigió que al cerrar el detalle de una herramienta apareciera brevemente su salida completa.
-- Se cambió la generación de medios para que Auto use el último generador que utilizaste, una fijación en los ajustes de Generación de medios (ahora el selector de Studio) prevalezca siempre y los agentes pregunten cuando no hay ninguno definido. Si no indicas ningún modelo, el agente no elige ni cambia por su cuenta el generador ni el carril, e informa de un carril bloqueado en lugar de pasar a otro.
-- Se cambió una imagen pedida con el fondo eliminado para que se entregue como terminada cuando el fondo no se puede eliminar, con una nota que indica que no es transparente y por qué.
-- Se ajustaron Visualize, Browser Use y Computer Use para que se inicien en el primer uso en lugar de al arrancar, y los procesos inactivos de agentes ACP para que se cierren tras diez minutos.
-- Se cambiaron las sesiones y los agentes nuevos para que empiecen en el primer modelo utilizable de la ruta configurada mientras el modelo principal ha alcanzado su cuota.
-- Se cambió el encabezado del panel lateral a una sola línea, se separaron la lista de cambios y los diffs por archivo en paneles distintos, y se añadió una confirmación antes de abrir un archivo en un programa externo.
-- Se cambiaron los agentes para que editen según el rango de líneas de la vista que leyeron, y se unificó el formato de números de línea de `read`, `grep` y similares. Un archivo sin cambios desde que se leyó se edita sin más comprobaciones, y una edición rechazada muestra las líneas en cuestión para que no haya que volver a leerlas. También se aceptan los números de línea que muestra `grep` o un resultado anterior de `edit`. Si el archivo ha cambiado, las líneas que siguen iguales se editan sin volver a leerlo.
-- Se cambió la solicitud de resumen de una compactación para que se registre como uso aparte del chat.
-- Se cambiaron los agentes para que reciban Core Memory, y se acortaron las frases repetidas en las reglas y descripciones de herramientas que se envían con cada solicitud.
-- Se ajustó la línea bajo una respuesta: su hora de finalización toma el tamaño de la hora de los mensajes enviados, y la frase de finalización conserva su propio tamaño.
-- Se cambiaron los agentes para que, tras una compactación, solo realicen trabajo irreversible como un commit o un push cuando lo hayas pedido, y no basándose solo en un resumen o una lista de tareas.
-- Se cambió el diagnóstico (`/doctor`) para que juzgue según el modelo y la cuenta que realmente usa la conversación actual, e informe de lo que no pudo comprobar como "no comprobado" en lugar de correcto. Una ejecución de diagnóstico no corrige ningún archivo ni inicia nada.
-- Se cambió una Dreamina CLI conectada anterior a 1.5.2 para que se actualice con su instalador oficial después de que Mixdog arranque, en cuanto no haya ninguna generación en curso. Si la actualización falla, la CLI antigua sigue funcionando y la actualización se ofrece en el conector junto con el motivo del fallo.
-- Se cambiaron los tiempos transcurridos y restantes a un mismo formato en todas partes (1m 05s, o 1:05 en espacios estrechos), incluidos los restablecimientos de uso y las esperas de reintento, con las unidades en tu idioma.
-- Se cambió una sesión a la que cambias para que aparezca en cuanto sus filas llenan la vista. Hasta entonces se mantiene la conversación que estabas leyendo, y la capa de carga solo aparece tras una breve espera.
-- Se cambiaron las lecturas de archivos, búsquedas, `git` y web de los agentes para que devuelvan más por llamada, de modo que los resultados se corten con menos frecuencia.
-- Se cambió la presentación de las respuestas en streaming para que los caracteres aparezcan uno a uno, a ritmo constante y con un efecto de fundido de principio a fin. El texto completo se muestra como máximo un cuarto de segundo después de terminar la respuesta. Si sigues la conversación, la vista baja suavemente hasta el texto nuevo en lugar de dar saltos, y la respuesta ya no se encoge y vuelve a crecer durante el streaming.
-- Se agilizaron las transferencias entre el teléfono y el PC: las descargas usan lectura anticipada, los adjuntos se envían sin codificación adicional y las transferencias grandes ya no retrasan los demás mensajes.
-- Se cambió la conexión del teléfono para que se reanude donde se quedó tras un corte breve o cuando la app vuelve a primer plano, sin recargar la conversación.
-- Se cambiaron las descargas al teléfono para que, si se corta la conexión, se reanuden donde se quedaron en cuanto se restablezca, en lugar de fallar. Si hay que descargar un archivo antes de mostrar la vista previa, esta muestra el progreso y un botón Cancelar.
-- Se cambió la reproducción de vídeo y audio en el teléfono (Studio, medios generados en la conversación, vistas previas de archivos y Visualize) para que se reanude en el mismo punto al recuperar la conexión o volver a la app desde segundo plano, incluso tras más de una hora de reproducción.
-- Se cambiaron los agentes para que lean archivos y busquen en ellos con sus propias herramientas en lugar de usar comandos como `cat`, `grep` o `Get-Content` en la shell.
-- Se cambió la importación de imágenes para que admita archivos PNG animados de gran tamaño y rechace los JPEG progresivos tan grandes que leerlos consumiría demasiada memoria.
+- Se ajustaron las reglas permanentes de los agentes y las especificaciones de herramientas para que sean más ligeras, de modo que los agentes usen menos tokens de prompt, dejen de releer archivos tras editarlos y terminen las tareas en menos turnos.
+- Se cambiaron los agentes para que reutilicen los números de línea de `read`, `grep` y `edit` en líneas sin cambios sin volver a leer archivos. Las ediciones rechazadas muestran las líneas afectadas.
+- Se cambió `edit` para que los agentes puedan mover, eliminar y sobrescribir archivos existentes directamente.
+- Se cambiaron las lecturas de archivos, búsquedas, `git` y consultas web para devolver más resultados de una vez, reduciendo los cortes.
+- Se cambiaron los agentes para que ejecuten Git y la CLI de GitHub (`gh`) desde la shell en lugar de las herramientas `git` y `github`, y gestionen los worktrees con una nueva herramienta `worktree` bajo demanda. Desaparece la preparación parcial dedicada; los agentes preparan parte de un archivo con un parche y `git apply --cached`.
+- Los hooks que coinciden con la herramienta `git` o `github` deben coincidir ahora con `shell` o `worktree`. Desactivar la función Git ya no detiene los comandos Git o `gh` en la shell. Una lista blanca de herramientas que incluya `git` sin `shell` obtiene solo `worktree`, y una que incluya `github` no obtiene nada en su lugar.
+- Los agentes necesitan ahora `gh` con sesión iniciada en el PC (`gh auth login` o Configuración › Git y GitHub) para trabajar con GitHub; `GH_TOKEN` y `GITHUB_TOKEN` no se pasan a la shell.
+- Se cambiaron los subagentes delegados en rutas de Claude para que usen caché de prompts de 1 hora, igual que el agente principal, reduciendo el consumo de tokens durante el trabajo con varios agentes.
+- Se ajustaron Visualize, Browser Use y Computer Use para iniciarse en el primer uso y los agentes ACP inactivos para desconectarse tras diez minutos.
+- Se ajustaron las respuestas a una columna de 768px con encabezados más ligeros y bloques de código más amplios. Las respuestas y el editor de mensajes usan texto de 14px; los globos enviados siguen el color del texto.
+- Se ajustaron las respuestas en streaming para aparecer con un fundido uniforme y mantenerse ancladas al final sin rebotar ni encogerse y expandirse a medida que llega el texto.
+- Se cambiaron las tarjetas de conversación para cambiar de tamaño suavemente sin perder tu lugar ni mostrar brevemente toda la salida al cerrar los detalles de una herramienta.
+- Se cambiaron las llamadas a herramientas para mostrarse como filas de herramientas en cuanto un agente las inicia, antes de que terminen de llegar sus argumentos, con una fila por llamada cuando se ejecutan varias a la vez.
+- Se cambiaron las respuestas fallidas para mostrar un titular breve, con el error completo en «Mostrar detalles».
+- Se ajustaron las horas de las respuestas para igualar el tamaño en los mensajes enviados sin cambiar el tamaño del texto de finalización.
+- Se cambió el dictado para mostrar una forma de onda en el botón Enviar y un botón aparte para descartar en lugar de la superposición de grabación y el cronómetro.
+- Se cambiaron los tiempos transcurridos y restantes para usar unidades coherentes en tu idioma, también en filas de herramientas truncadas, restablecimientos de uso y cuentas atrás de reintento.
+- Se cambió el cambio de sesión para mantener visible la conversación actual hasta que la siguiente llene la vista, mostrando una pantalla de carga solo en esperas más largas.
+- Se cambió el panel lateral para usar un encabezado de una sola línea, separar las listas de cambios de los diffs de archivos y preguntar antes de abrir archivos en apps externas.
+- Se cambió Configuración › Gestión de modelos para advertir de que el modo GPT-6.3 Persistent puede alcanzar los límites de uso antes (#563).
+- Se cambió Mixdog para instalar Gemini server 1.5.2 para Antigravity ACP, corrigiendo errores del servidor de descarga en instalaciones limpias de Windows. Configuración explica que el registro ahora distribuye un programa distinto (#566).
+- Se cambiaron las sesiones y agentes nuevos para empezar con el primer modelo disponible de tu ruta cuando el modelo principal alcanza su cuota.
+- Se cambió cómo gestionan los límites de cuota los agentes delegados. Si un agente se detiene al alcanzar su límite, su trabajo ya no se reinicia automáticamente cuando se restablece la cuota.
+- Se cambió Browser Use para esperar mientras usas la página y volver a comprobarla antes de hacer clic o escribir.
+- Se cambiaron las descripciones de herramientas para recomendar herramientas de archivo al leer y buscar. Los agentes aún pueden usar comandos de shell.
+- Se cambiaron los agentes para usar tu Core Memory y exigir tu solicitud explícita para acciones irreversibles como commits y pushes tras la compactación de la conversación.
+- Se cambiaron los informes de uso para listar los resúmenes de conversación por separado del chat.
+- Se cambió `/doctor` para comprobar el modelo y la cuenta del chat actual y marcar las comprobaciones no disponibles como «Sin comprobar», sin modificar archivos ni iniciar servicios.
+- Se cambió la generación de medios para usar el selector de Studio. Las fijaciones prevalecen sobre el último generador usado por Auto. Los agentes preguntan si no hay ninguno establecido e informan de las rutas bloqueadas en lugar de cambiar.
+- Se cambió Mixdog para reintentar solicitudes de medios tras breves límites de frecuencia, incluso después de reiniciar, salvo que el proveedor informe uso o expire la ventana de reintento.
+- Se cambió la generación de imágenes para entregar la imagen terminada aunque falle la eliminación del fondo, con una explicación de por qué el fondo no es transparente.
+- Se cambió Mixdog para actualizar versiones anteriores de Dreamina CLI a 1.5.2 en momentos de inactividad. Si la actualización falla, la versión anterior sigue funcionando y se muestra el motivo junto con la opción de reintentar.
+- Se cambió la importación de imágenes para aceptar PNG animados largos, rechazar JPEG progresivos demasiado grandes y usar los colores almacenados cuando un perfil de color es demasiado grande.
+- Se cambiaron los teléfonos para transferir archivos más rápido y con menos retrasos en los mensajes. Si el PC lo admite, el teléfono se reconecta sin recargar la conversación tras un corte breve o al volver a la app. Un núcleo de servidor por SSH aún puede necesitar una reconexión completa.
+- Se cambiaron las descargas en el teléfono para reanudarse tras reconectar. Las vistas previas de archivos ahora muestran el progreso de descarga y un botón Cancelar.
+- Se cambió la reproducción en el teléfono para reanudarse tras reconectar o volver a la app, incluso después de una hora, en Studio, el chat, las vistas previas de archivos y Visualize.
 
 ### Correcciones de errores
 
-- Se corrigió que la terminal se iniciara con un tamaño incorrecto y volviera a dibujar desordenada la salida anterior, también al abrirla desde el teléfono.
-- Se corrigió que Deshacer eliminara un archivo que el turno solo había renombrado cambiando mayúsculas y minúsculas; ahora conserva el archivo e indica que no se tocó.
-- Se corrigió que los clics y comprobaciones de un agente en una pestaña de Visualize restablecieran o cambiaran la página que estabas viendo; ahora se ejecutan fuera de pantalla.
-- Se corrigió que el editor de mensajes alternara entre su diseño de una línea y el de tarjeta hasta que la ventana fallaba, o que siguiera como tarjeta después de que el texto volviera a caber (#536).
-- Se corrigió que la imagen del skin se transparentara a través del texto de las tarjetas de pregunta en el chat de bots (#537).
-- Se corrigió que los agentes siguieran ejecutando llamadas a herramientas, o cancelaran la pregunta por su cuenta, mientras una pregunta en segundo plano esperaba tu respuesta (#535).
-- Se corrigió que las acciones de Browser Use fallaran después de que la página actualizara sus elementos, y que su comprobación de pagos tratara como páginas de pago las que no podía leer (#531, #533).
-- Se corrigió que la preparación de dependencias del worktree no pudiera iniciar `npm` en Windows, y que los scripts `.cmd` y `.bat` en rutas con espacios fallaran o recibieran argumentos alterados.
-- Se corrigió que alcanzar la cuota de un modelo bloqueara toda la cuenta y sus demás modelos; ahora solo se omiten los modelos que comparten esa cuota (#548).
-- Se corrigió que una reanudación que programaste tú mismo no se ejecutara con la reanudación automática desactivada, y que en el teléfono programar o cancelar una reanudación y continuar en otro modelo se aplicara a otra conversación.
-- Se corrigió que los agentes siguieran rechazando una acción que habías denegado aunque volvieras a pedirla.
-- Se corrigió que la conversación saltara al plegar o desplegar un pegado largo y después de deshacer por archivo.
-- Se corrigió que la marca de solo lectura en la lista de agentes pareciera un elemento desactivado.
-- Se corrigió que la app se congelara de vez en cuando, y que las sesiones no cambiaran, mientras se ejecutaban varios agentes.
-- Se corrigió que los archivos fuera del proyecto no se adjuntaran para un agente ni siquiera en una sesión con todos los permisos concedidos.
-- Se corrigió que la conversación se desplazara arriba y abajo cuando una tarjeta de pregunta desaparecía tras terminar la respuesta.
-- Se corrigió que los mensajes programados y en cola quedaran ocultos detrás del editor de mensajes.
-- Se corrigió que el encabezado del teléfono amontonara sus botones hasta impedir abrir el menú; la búsqueda y Visualize quedan fuera y el resto pasó al menú.
-- Se corrigió que el trabajo interrumpido no recibiera ningún aviso después de reiniciarse un núcleo que no respondía.
-- Se corrigió que la sesión en pantalla cambiara a otra, o que se cerrara su pestaña, sin que hicieras nada.
-- Se corrigió que la generación de imágenes de Dreamina esperara indefinidamente detrás de un trabajo anterior. Una solicitud vuelve con su número de trabajo en un tiempo fijo, y un trabajo ya pagado se recoge incluso después de reiniciar la app.
-- Se corrigió que los toques y deslizamientos no se registraran durante un momento tras abrir el panel izquierdo en el teléfono.
-- Se corrigió que la conversación se asentara en varios saltos al cambiar de sesión, con el editor de mensajes inutilizable y sin indicador de carga mientras tanto.
-- Se corrigió que Computer Use leyera y actuara sobre una imagen obsoleta de una ventana de Chrome totalmente cubierta por otra; ahora informa de que la ventana está cubierta, la trae al frente y vuelve a mirar (#554).
-- Se corrigió que un subagente enviara el mismo informe dos veces al terminar.
-- Se corrigió que la hora y el botón de copiar bajo una respuesta quedaran fuera de la fila en una pantalla estrecha con un tamaño de texto grande.
-- Se corrigió que la longitud de corte de una línea muy larga se mostrara distinta de su longitud real al leerla.
-- Se corrigió que la app del teléfono esperara decenas de segundos al iniciarse por un PC apagado. Con varios PC registrados, muestra la lista de PC de inmediato (#557).
-- Se corrigió que el tiempo bajo una respuesta volviera a contar desde cero, o que el trabajo apareciera como completado, mientras aún se ejecutaban agentes en segundo plano.
-- Se corrigió que la línea bajo una respuesta se moviera al enviar el siguiente mensaje.
-- Se corrigió que las llamadas a herramientas fallaran, o se mostraran como fallidas aunque hubieran funcionado: `git diff --no-index` con archivos que difieren, guardar una lista de tareas mientras el índice estaba ocupado y `edit` al crear un archivo nuevo.
-- Se corrigió que `code_graph` fallara en proyectos donde se siguen añadiendo archivos como capturas de pantalla.
-- Se corrigió que Visualize fallara o se quedara en blanco en el teléfono tras un corte de conexión. Ahora vuelve a cargarse en cuanto se restablece la conexión, ofrece la opción Reintentar si falla y reproduce el vídeo y el audio en streaming sin descargarlos antes por completo.
-- Se corrigió que en el teléfono la hora bajo tu mensaje enviado se superpusiera a los botones Copiar y Deshacer. Ahora los botones son más grandes para que sea más fácil tocarlos y la hora aparece a su lado (#552).
-- Se corrigió que un bot se negara a pasar una tarea que escribiste durante su turno al bot cuyo mensaje había iniciado ese turno, al interpretar por error que le estaba devolviendo la tarea (#553).
-- Se corrigió que el uso de Antigravity mostrara la cuota de otra cuenta y que se siguieran omitiendo sus modelos por falta de cuota después de iniciar sesión con otra cuenta fuera de Mixdog. Ahora se consulta el uso de la cuenta con la que se ejecuta el agente y cada modelo vuelve a ofrecerse en cuanto los datos de uso indican que hay cuota disponible.
-- Se corrigió que la conexión del teléfono se bloqueara al enviar muchos datos a la vez.
-- Se corrigió que la línea de cierre de un trabajo terminado apareciera tras una recuperación fallida pese a no haberse guardado, y que siguiera visible después de que Deshacer eliminara los turnos a los que correspondía.
-- Se corrigió que en el teléfono la lista de tableros de Studio recortara las filas por los lados y desplazara el número de elementos.
-- Se corrigió que las imágenes GIF y WebP de más de medio megabyte adjuntas desde el teléfono no mostraran miniatura. Si una imagen es demasiado grande para leerla de forma segura, sigue sin mostrarse la miniatura.
-
-### Otros
-
-- Se actualizó `serde_json` a 1.0.157 para resolver un aviso de la auditoría de dependencias (#542, #543, thanks @22nsuk).
+- Se corrigió que el deslizador de Contexto de la sesión mostrara 100 % o el valor de otro modelo, ignorara la misma selección y perdiera los límites exactos de tokens tras cambiar de modelo o reiniciar (#562).
+- Se corrigió que las pestañas de sesión mostraran el chat anterior hasta recargar. Las sesiones ilegibles ahora ofrecen Reintentar (#564).
+- Se corrigió que las sesiones cambiaran o las pestañas se cerraran solas, y que los chats saltaran al cambiar sin indicador de carga y con un editor de mensajes inutilizable.
+- Se corrigió que la app se congelara o se negara a cambiar de sesión mientras se ejecutaban varios agentes.
+- Se corrigió que las reanudaciones programadas manualmente no se ejecutaran con la reanudación automática desactivada, y que los controles del teléfono programaran, cancelaran o continuaran en otro modelo en el chat equivocado.
+- Se corrigió la falta de avisos de interrupción tras un reinicio y que los mensajes de finalización aparecieran tras una recuperación fallida o permanecieran después de Deshacer.
+- Se corrigió que todos los agentes se detuvieran al reintentar una respuesta interrumpida de Claude tras la compactación de la conversación (#550).
+- Se corrigió que las tarjetas de herramientas de agentes ACP aparecieran como detenidas o sobrescribieran tarjetas anteriores cuando una respuesta continuaba tras compactación, límites de salida, reintentos o traspaso.
+- Se corrigió que Deshacer eliminara archivos tras cambiar solo mayúsculas y minúsculas en carpetas que no distinguen entre ellas. Ahora deja el archivo intacto y explica por qué.
+- Se corrigió que la preparación de dependencias del worktree en Windows no pudiera iniciar `npm`, y que los scripts `.cmd` o `.bat` en rutas con espacios fallaran o recibieran argumentos alterados (#565).
+- Se corrigió que las terminales se abrieran con el tamaño incorrecto y corrompieran la salida anterior, también en teléfonos.
+- Se corrigió que el editor de mensajes cambiara de diseño repetidamente hasta bloquearse o permaneciera expandido cuando el texto cabía en una sola línea (#536).
+- Se corrigió que los mensajes en cola y programados desaparecieran detrás del editor de mensajes.
+- Se corrigió que la conversación saltara al contraer o expandir texto pegado, tras deshacer un cambio de archivo o cuando desaparecía una tarjeta de pregunta.
+- Se corrigió que la hora de la respuesta y Copiar se salieran en pantallas estrechas con texto grande, y que la fila se moviera al enviar otro mensaje.
+- Se corrigió que los temporizadores de respuesta se reiniciaran o mostraran la tarea completada mientras los agentes en segundo plano seguían trabajando.
+- Se corrigió que los agentes usaran más herramientas o cancelaran una pregunta pendiente en lugar de esperar tu respuesta (#535).
+- Se corrigió que los agentes rechazaran una acción previamente denegada después de solicitarla de nuevo explícitamente.
+- Se corrigió que los subagentes enviaran informes duplicados y no recibieran imágenes adjuntas a mensajes enviados durante una respuesta.
+- Se corrigió que los agentes no pudieran adjuntar archivos fuera del proyecto incluso con todos los permisos.
+- Se corrigió que los agentes de solo lectura parecieran desactivados en la lista de agentes.
+- Se corrigió que los bots rechazaran instrucciones escritas por ti durante un traspaso entre bots (#553).
+- Se corrigió que las imágenes de skin se transparentaran en las tarjetas de pregunta del chat de bots y que los enlaces y el texto secundario se vieran tenues en tus propios mensajes en modo claro (#537).
+- Se corrigió que `gpt-6.3-astra` no aceptara imágenes con una suscripción de ChatGPT (#559).
+- Se corrigió que la cuota de un modelo bloqueara otros modelos de la misma cuenta que no compartían su límite (#548).
+- Se corrigió que Antigravity mostrara la cuota de otra cuenta y omitiera modelos disponibles tras cambiar de cuenta fuera de Mixdog.
+- Se corrigió que los agentes delegados en sesiones existentes no cambiaran a un respaldo u omitieran modelos actualizados tras cambiar su modelo principal en Configuración.
+- Se corrigió que los trabajos de Dreamina esperaran indefinidamente detrás de solicitudes anteriores. Ahora obtienes un número de trabajo enseguida y puedes recuperar resultados pagados tras reiniciar.
+- Se corrigió que Browser Use fallara al actualizarse los elementos de la página y confundiera páginas ilegibles con solicitudes de pago (#531, #533).
+- Se corrigió que Computer Use actuara sobre imágenes obsoletas de ventanas de Chrome cubiertas. Ahora informa cuando una ventana está cubierta y vuelve a comprobarla cuando pasa al frente (#554).
+- Se corrigió que los agentes restablecieran o cambiaran tu página de Visualize al comprobar o hacer clic en otra pestaña.
+- Se corrigió la longitud incorrecta de líneas truncadas y los fallos de `code_graph` en proyectos donde se añadían archivos con frecuencia.
+- Se corrigió que fallaran o dieran falsos errores las comparaciones de archivos distintos con `git diff --no-index`, el guardado de una lista de tareas o la creación de archivos con `edit`.
+- Se corrigieron las largas esperas por un PC sin conexión y las conexiones congeladas durante transferencias pesadas. Si tienes varios PC guardados y el último usado aparece sin conexión al iniciar, el teléfono muestra la lista de PC (#557).
+- Se corrigió que la vista de pantalla del PC en el teléfono terminara con «La conexión con el PC ha finalizado» antes de mostrar vídeo. El registro del daemon ahora guarda el motivo por el que finalizó una vista de pantalla (#556).
+- Se corrigió que los encabezados saturados del teléfono bloquearan el menú y que los toques o deslizamientos fallaran brevemente tras abrir el panel izquierdo.
+- Se corrigió que los controles del editor de agentes del teléfono estuvieran deformados (Eliminar, Cancelar, Guardar, +, ×, arrastrar), que Cancelar se partiera a mitad de palabra en descargas de vista previa y que Reintentar y Cancelar aparecieran sin estilo en Visualize (#552).
+- Se corrigió que la hora de los mensajes se superpusiera a Copiar y Deshacer en teléfonos estrechos y se facilitó tocar ambos botones (#552).
+- Se corrigió que el banner de límite de uso dejara un punto suelto al principio de la segunda línea cuando la cuenta atrás de restablecimiento pasaba a otra línea en pantallas estrechas.
+- Se corrigió que Visualize quedara en blanco en teléfonos tras desconectarse. Ahora se recarga al reconectar, ofrece Reintentar si falla y reproduce vídeo y audio en streaming sin descargar archivos enteros.
+- Se corrigió que se recortaran filas de tableros de Studio y se desplazaran los contadores de elementos en teléfonos, así como la falta de miniaturas para adjuntos GIF y WebP de más de 0,5 MB.
 
 ## v1.5.5 - 2026-12-09
 

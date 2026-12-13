@@ -5,7 +5,7 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-This release adds 15 colour themes, lets ACP agents continue on a fallback model mid-task, and resumes downloads and playback when your phone reconnects.
+This release streamlines the agent harness with leaner prompts and tool specs, faster exploration and line-based editing in fewer turns, and lower token overhead including 1-hour Claude prompt caching for sub-agents, alongside 15 colour themes and mid-task fallback for ACP agents.
 
 ### New features
 
@@ -32,6 +32,15 @@ This release adds 15 colour themes, lets ACP agents continue on a fallback model
 
 ### Changes
 
+- Adjusted always-on agent rules and tool specs to be leaner so agents use fewer prompt tokens, stop rereading files after edits and finish tasks in fewer turns.
+- Changed agents to reuse line numbers from `read`, `grep` and `edit` for unchanged lines without rereading files. Rejected edits show the affected lines.
+- Changed `edit` so agents can move, delete and overwrite existing files directly.
+- Changed file reads, searches, `git` and web lookups to return more results at once, reducing cutoffs.
+- Changed agents to run Git and the GitHub CLI (`gh`) from the shell instead of the `git` and `github` tools, and to manage worktrees with a new on-demand `worktree` tool. Dedicated partial staging is gone; agents stage part of a file with a patch and `git apply --cached`.
+- Hooks that match the `git` or `github` tool must now match `shell` or `worktree`. Turning the Git feature off no longer stops Git or `gh` commands in the shell. A tool allow-list naming `git` without `shell` gets `worktree` only, and one naming `github` gains nothing in its place.
+- Agents now need `gh` signed in on the PC (`gh auth login` or Settings › Git & GitHub) for GitHub work; `GH_TOKEN` and `GITHUB_TOKEN` are not passed to the shell.
+- Changed delegated sub-agents on Claude routes to use 1-hour prompt caching, matching the main agent and cutting token usage during multi-agent work.
+- Adjusted Visualize, Browser Use and Computer Use to start on first use and idle ACP agents to disconnect after ten minutes.
 - Adjusted replies to a 768px column with lighter headings and roomier code blocks. Replies and composer use 14px text; sent bubbles follow the text colour.
 - Adjusted streaming replies to fade in evenly and stay anchored at the end without bouncing or shrinking and expanding as text arrives.
 - Changed conversation cards to resize smoothly without losing your place or flashing the full output when you close tool details.
@@ -47,14 +56,7 @@ This release adds 15 colour themes, lets ACP agents continue on a fallback model
 - Changed new sessions and agents to start with the first available model on your route when the primary model reaches its quota.
 - Changed how delegated agents handle quota limits. If an agent stops at its limit, its work no longer restarts automatically when the quota resets.
 - Changed Browser Use to wait while you use the page and check it again before clicking or typing.
-- Adjusted Visualize, Browser Use and Computer Use to start on first use and idle ACP agents to disconnect after ten minutes.
 - Changed tool descriptions to recommend file tools for reading and searching. Agents can still use shell commands.
-- Changed file reads, searches, `git` and web lookups to return more results at once, reducing cutoffs.
-- Changed agents to run Git and the GitHub CLI (`gh`) from the shell instead of the `git` and `github` tools, and to manage worktrees with a new on-demand `worktree` tool. Dedicated partial staging is gone; agents stage part of a file with a patch and `git apply --cached`.
-- Hooks that match the `git` or `github` tool must now match `shell` or `worktree`. Turning the Git feature off no longer stops Git or `gh` commands in the shell. A tool allow-list naming `git` without `shell` gets `worktree` only, and one naming `github` gains nothing in its place.
-- Agents now need `gh` signed in on the PC (`gh auth login` or Settings › Git & GitHub) for GitHub work; `GH_TOKEN` and `GITHUB_TOKEN` are not passed to the shell.
-- Changed agents to reuse line numbers from `read`, `grep` and `edit` for unchanged lines without rereading files. Rejected edits show the affected lines.
-- Changed `edit` so agents can move, delete and overwrite existing files directly.
 - Changed agents to use your Core Memory and require your explicit request for irreversible actions like commits and pushes after conversation compaction.
 - Changed usage reports to list conversation summaries separately from chat.
 - Changed `/doctor` to check the current chat’s model and account and mark unavailable checks “Not checked”, without changing files or starting services.
@@ -76,6 +78,7 @@ This release adds 15 colour themes, lets ACP agents continue on a fallback model
 - Fixed manually scheduled resumes not running with auto-resume off, and phone controls scheduling, cancelling or continuing on another model in the wrong chat.
 - Fixed missing interruption notices after a restart and completion messages appearing after failed recovery or remaining after Undo.
 - Fixed all agents stopping when an interrupted Claude reply retried after conversation compaction (#550).
+- Fixed ACP agent tool cards showing as stopped or overwriting earlier cards when a reply continued after compaction, output limits, retries or handover.
 - Fixed Undo deleting files after a case-only rename in case-insensitive folders. It now leaves the file untouched and tells you why.
 - Fixed Windows worktree dependency setup failing to launch `npm`, and `.cmd` or `.bat` scripts in paths containing spaces failing or receiving altered arguments (#565).
 - Fixed terminals opening at the wrong size and garbling earlier output, including on phones.
@@ -94,6 +97,7 @@ This release adds 15 colour themes, lets ACP agents continue on a fallback model
 - Fixed `gpt-6.3-astra` not accepting images with a ChatGPT subscription (#559).
 - Fixed one model’s quota blocking other models on the same account that didn’t share its limit (#548).
 - Fixed Antigravity showing another account’s quota and skipping available models after you switched accounts outside Mixdog.
+- Fixed delegated agents in existing sessions failing to switch to a fallback or skipping updated models after you changed their primary model in Settings.
 - Fixed Dreamina jobs waiting indefinitely behind earlier requests. You now get a job number promptly and can recover paid results after restarting.
 - Fixed Browser Use failing after page elements refreshed and mistaking unreadable pages for payment requests (#531, #533).
 - Fixed Computer Use acting on stale images of covered Chrome windows. It now reports when a window is covered and checks again once it’s in front (#554).
@@ -105,6 +109,7 @@ This release adds 15 colour themes, lets ACP agents continue on a fallback model
 - Fixed crowded phone headers blocking the menu and taps or swipes briefly failing after opening the left panel.
 - Fixed misshapen phone agent editor controls (Delete, Cancel, Save, +, ×, drag), Cancel wrapping mid-word in preview downloads and unstyled Retry and Cancel in Visualize (#552).
 - Fixed message times overlapping Copy and Undo on narrow phones and made both buttons easier to tap (#552).
+- Fixed the usage-limit banner leaving a stray dot at the start of the second line when the reset countdown wrapped on narrow screens.
 - Fixed Visualize staying blank on phones after disconnection. It reloads on reconnect, offers Retry on failure and streams video and audio without downloading entire files.
 - Fixed clipped Studio board rows and misplaced item counts on phones, and missing thumbnails for GIF and WebP attachments over 0.5 MB.
 

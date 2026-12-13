@@ -4,100 +4,113 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
-Bản phát hành này cho phép lượt của agent ACP tiếp tục trên mô hình dự phòng khi hết hạn mức, đưa các mô hình của agent ACP vào Quản lý mô hình, đồng thời bổ sung liên kết phiên và cài đặt tự động dọn. Trên điện thoại, việc phát nội dung và tải tệp tiếp tục từ chỗ bị gián đoạn khi có kết nối trở lại. Bản này cũng giúp câu trả lời hiển thị mượt hơn khi phát trực tuyến, sửa lỗi phiên đang xem tự thay đổi và lỗi tạo ảnh mãi không hoàn tất.
+Bản phát hành này tinh gọn khung điều phối agent với prompt và mô tả công cụ gọn nhẹ hơn, khám phá mã nhanh hơn và chỉnh sửa theo số dòng trong ít lượt hơn, đồng thời giảm chi phí token — bao gồm bộ nhớ đệm prompt Claude 1 giờ cho agent phụ — bên cạnh 15 giao diện màu và khả năng chuyển sang mô hình dự phòng giữa tác vụ cho agent ACP.
 
 ### Tính năng mới
 
-- **Chuyển sang mô hình dự phòng giữa lượt** — Bổ sung khả năng tiếp tục lượt của agent ACP, cùng phần việc đã làm, trên mô hình dự phòng khi hết hạn mức; các phiên mới dùng mô hình dự phòng cho đến khi hạn mức được đặt lại (#510).
-- **Liên kết phiên** — Bổ sung mục Liên kết phiên vào menu Sao chép của mỗi phiên: một liên kết `mixdog://session/<id>` mở phiên từ ứng dụng khác hoặc từ bản ghi hội thoại, kể cả trên Linux AppImage (#519).
-- **Lịch biểu cron tùy chỉnh** — Bổ sung tùy chọn Tùy chỉnh vào trình chỉnh sửa lịch biểu để nhập biểu thức cron của riêng bạn, kèm ví dụ khi ô còn trống và lỗi hiển thị ngay tại ô nhập (#530).
-- **Thẻ trực quan của agent phụ** — Bổ sung một thẻ trong cuộc trò chuyện chính cho mỗi nội dung trực quan mà agent phụ mở, để bạn có thể mở nó ngay tại nơi công việc bắt đầu.
-- **Sao chép tin nhắn và thời gian** — Bổ sung nút sao chép bên cạnh mỗi tin nhắn đã gửi, cùng thời gian trên tin nhắn đã gửi và câu trả lời (#546, #532, thanks @Lahai-Roi).
-- **Tìm trong cuộc trò chuyện** — Bổ sung tìm kiếm một từ trong cuộc trò chuyện đang mở và chuyển lần lượt qua các kết quả khớp. Trên điện thoại, tính năng này mở từ nút tìm kiếm ở thanh tiêu đề (#532).
-- **Tài khoản và giới hạn mức dùng theo mô hình** — Bổ sung khả năng chọn tài khoản mà mô hình sử dụng ngay khi bạn chọn mô hình đó, cùng giới hạn mức dùng cho từng tài khoản mà khi vượt qua thì tài khoản tiếp theo sẽ thay thế.
-- **Từ vựng đọc chính tả** — Bổ sung danh sách tên và thuật ngữ trong Cài đặt › Giọng nói để tính năng đọc chính tả viết đúng theo đó (#551).
-- **Kỹ năng chỉ chạy khi được gọi** — Bổ sung tùy chọn đánh dấu một kỹ năng chỉ chạy khi bạn gọi, agent không bao giờ tự chọn nó (#335, #534).
-- **Dreamina CLI 1.5.2** — Bổ sung hỗ trợ các lệnh và tùy chọn của Dreamina CLI mới, gồm phóng to ảnh tiêu chuẩn và pro cùng các tùy chọn chi tiết của chúng.
-- **Nền trong suốt trên Nano Banana 3** — Bổ sung tạo ảnh có nền trong suốt trực tiếp trên Nano Banana 3 được kết nối bằng khóa API.
-- **Mô hình của agent ACP trong Quản lý mô hình** — Bổ sung các mô hình của agent ACP như Antigravity vào Cài đặt › Quản lý mô hình dưới dạng một thẻ cho mỗi dịch vụ, nơi bạn đặt mục yêu thích và chế độ hiển thị (#545, #532, thanks @Lahai-Roi).
-- **Cài đặt tự động dọn** — Bổ sung cài đặt quyết định các lệnh đã xong và các agent đã hoàn tất hoặc đã đóng có tự rời khỏi thanh trạng thái hay không. Khi tắt, chúng sẽ ở lại cho đến khi bạn dọn (#547).
-- **Mức suy luận của DeepSeek** — Bổ sung lựa chọn mức suy luận (none, low, high, max) cho các mô hình DeepSeek (#532).
-- **Mô hình agent theo yêu cầu** — Bổ sung khả năng chạy agent trên mô hình bạn chỉ định, được giữ nguyên cho đến khi bạn chỉ định mô hình khác.
-- **Thêm cài đặt qua trò chuyện** — Bổ sung khả năng yêu cầu agent thay đổi thông báo (phạm vi, sự kiện, giờ yên lặng), từ vựng đọc chính tả, màn hình khởi động, thẻ phiên, gợi ý tin nhắn tiếp theo, bộ đệm cuộn của terminal và tự động dọn các lệnh đã xong. Sau khi thay đổi, agent báo giá trị trước đó và thời điểm thay đổi có hiệu lực.
+- **Giao diện màu** — Bổ sung 15 giao diện bên cạnh Tích hợp trong Cài đặt › Giao diện › Giao diện màu: năm giao diện nguyên bản của Mixdog và mười giao diện kinh điển, mỗi giao diện đều được tinh chỉnh để dễ đọc ở cả chế độ sáng và tối.
+- **Chữ đậm trong câu trả lời** — Bổ sung `reply-bold` vào các tệp giao diện để bạn chọn màu cho chữ đậm trong câu trả lời (#561).
+- **Menu gửi** — Bổ sung “Chèn ngay” và “Chạy sau tác vụ này” khi bạn nhấn giữ hoặc nhấp chuột phải vào nút Gửi trong lúc đang trả lời. `Ctrl+Enter` vẫn lên lịch trực tiếp.
+- **Thời gian và sao chép tin nhắn** — Bổ sung dấu thời gian cho tin nhắn và câu trả lời, cùng nút Sao chép cho tin nhắn của bạn và câu trả lời trong trò chuyện với bot, kể cả trên điện thoại (#546, #532, #560, thanks @Lahai-Roi).
+- **Tìm trong cuộc trò chuyện** — Bổ sung tính năng tìm kiếm với nút chuyển tới kết quả tiếp theo và trước đó trong cuộc trò chuyện hiện tại. Trên điện thoại, chạm vào Tìm kiếm trên thanh tiêu đề (#532).
+- **Liên kết phiên** — Bổ sung Sao chép › Liên kết phiên để mở một phiên từ ứng dụng khác hoặc từ bản ghi hội thoại qua `mixdog://session/<id>`, kể cả trong Linux AppImage (#519).
+- **Chuyển mô hình dự phòng khi hết hạn mức** — Bổ sung chuyển giao tự động khi agent ACP chạm hạn mức giữa lượt. Mô hình dự phòng tiếp tục công việc và xử lý các phiên mới cho đến khi hạn mức được đặt lại (#510).
+- **Mô hình ACP** — Bổ sung thẻ dịch vụ trong Cài đặt › Quản lý mô hình để chọn mục yêu thích và hiện hoặc ẩn các mô hình của agent ACP như Antigravity (#545, #532, thanks @Lahai-Roi).
+- **Chọn tài khoản** — Bổ sung bộ chọn tài khoản cho từng mô hình và giới hạn mức dùng theo từng tài khoản. Chỉ chế độ xoay vòng tự động mới chuyển sang tài khoản tiếp theo khi chạm giới hạn. Nếu bạn ghim tuyến vào một tài khoản hoặc chọn thủ công, công việc sẽ dừng và ô nhập sẽ hiển thị mức giới hạn.
+- **Chế độ GPT-6.3 Persistent** — Bổ sung ∞ ở cuối danh sách Mức suy luận và `/persistent` chỉ dành cho khóa API OpenAI, không áp dụng cho gói đăng ký ChatGPT. ∞ hiển thị thời gian đã trôi qua (#563).
+- **Mức suy luận của DeepSeek** — Bổ sung bốn mức suy luận cho các mô hình DeepSeek: none, low, high và max (#532).
+- **Chọn mô hình cho agent** — Bổ sung tùy chọn nêu tên một mô hình trong cuộc trò chuyện để agent tiếp tục dùng mô hình đó cho đến khi bạn yêu cầu mô hình khác.
+- **Nội dung trực quan của agent phụ** — Bổ sung thẻ trong cuộc trò chuyện chính để mở lại các nội dung trực quan từ agent phụ.
+- **Kỹ năng theo yêu cầu** — Bổ sung tùy chọn chỉ chạy một kỹ năng khi bạn yêu cầu rõ ràng (#335, #534).
+- **Lịch biểu cron tùy chỉnh** — Bổ sung tùy chọn Tùy chỉnh trong trình chỉnh sửa lịch biểu kèm biểu thức cron mẫu và thông báo lỗi bên cạnh ô nhập (#530).
+- **Tự động dọn** — Bổ sung cài đặt để tự động xóa các lệnh đã xong và các agent đã hoàn tất hoặc đã đóng khỏi thanh trạng thái, hoặc giữ nguyên cho đến khi bạn tự xóa (#547).
+- **Từ vựng đọc chính tả** — Bổ sung từ vựng trong Cài đặt để dạy tính năng đọc chính tả cách viết đúng tên riêng và thuật ngữ (#551).
+- **Thay đổi cài đặt qua trò chuyện** — Bổ sung điều khiển qua trò chuyện cho thông báo, từ vựng đọc chính tả, màn hình khởi động, thẻ phiên, gợi ý tin nhắn tiếp theo, bộ đệm cuộn terminal và dọn lệnh. Agent báo lại giá trị trước đó và thời điểm thay đổi có hiệu lực.
+- **Dreamina CLI 1.5.2** — Bổ sung hỗ trợ các lệnh và tùy chọn mới, gồm điều khiển chi tiết cho tính năng phóng to ảnh tiêu chuẩn và pro.
+- **Nano Banana 3** — Bổ sung nền trong suốt cho ảnh được tạo bằng Nano Banana 3 khi dùng khóa API.
 
 ### Thay đổi
 
-- Thay đổi Browser Use để chờ trong lúc bạn đang dùng trang của nó thay vì báo lỗi, và hoãn các thao tác nhấp và nhập cho đến khi agent xem lại trang.
-- Thay đổi các thẻ trong bản ghi hội thoại để chuyển mượt sang chiều cao mới thay vì giật ngay, giữ nguyên vị trí đọc của bạn, đồng thời sửa lỗi đóng phần chi tiết công cụ làm thoáng hiện toàn bộ đầu ra.
-- Thay đổi việc tạo phương tiện để chế độ Tự động dùng trình tạo bạn dùng gần nhất, mục ghim trong cài đặt Tạo phương tiện (nay là bộ chọn của Studio) luôn được ưu tiên, và agent sẽ hỏi khi chưa đặt gì. Khi bạn không chỉ định mô hình, agent không tự chọn hay chuyển trình tạo hoặc làn, và báo làn bị chặn thay vì chuyển sang làn khác.
-- Thay đổi để ảnh được yêu cầu xóa nền vẫn được giao như đã hoàn tất khi không thể xóa nền, kèm ghi chú rằng ảnh không trong suốt và lý do.
-- Điều chỉnh Visualize, Browser Use và Computer Use để khởi động ở lần dùng đầu tiên thay vì lúc mở ứng dụng, và các tiến trình agent ACP nhàn rỗi tự đóng sau mười phút.
-- Thay đổi để phiên mới và agent mới bắt đầu trên mô hình dùng được đầu tiên của tuyến đã cấu hình trong khi mô hình chính đang chạm hạn mức.
-- Thay đổi tiêu đề của bảng bên thành một dòng, tách danh sách thay đổi và diff theo từng tệp thành các bảng riêng, đồng thời thêm lời nhắc trước khi mở tệp bằng chương trình bên ngoài.
-- Thay đổi agent để chỉnh sửa theo phạm vi dòng của khung xem đã đọc, và thống nhất định dạng số dòng của `read`, `grep` và các công cụ tương tự. Tệp không thay đổi kể từ khi đọc sẽ được chỉnh sửa mà không cần kiểm tra thêm, và một lần chỉnh sửa bị từ chối sẽ hiển thị các dòng liên quan để không phải đọc lại. Nay agent cũng có thể dùng số dòng hiển thị trong kết quả của `grep` hoặc của lần gọi `edit` trước đó. Nếu tệp đã thay đổi, agent vẫn có thể sửa những dòng còn nguyên mà không cần đọc lại tệp.
-- Thay đổi để yêu cầu tóm tắt khi nén được ghi nhận vào mức dùng riêng biệt với trò chuyện.
-- Thay đổi để agent nhận Core Memory, đồng thời rút gọn các câu lặp lại trong quy tắc và mô tả công cụ được gửi kèm mỗi yêu cầu.
-- Điều chỉnh dòng bên dưới câu trả lời: thời gian hoàn tất có cùng cỡ chữ với thời gian trên tin nhắn đã gửi, còn cụm từ hoàn tất giữ cỡ chữ riêng.
-- Thay đổi agent sau khi nén để chỉ thực hiện các thao tác không thể hoàn tác như commit hay push khi bạn đã yêu cầu, chứ không chỉ dựa vào bản tóm tắt hoặc danh sách việc cần làm.
-- Thay đổi chẩn đoán (`/doctor`) để đánh giá dựa trên mô hình và tài khoản mà cuộc trò chuyện hiện tại thực sự dùng, và báo những gì không kiểm tra được là "chưa kiểm tra" thay vì bình thường. Một lần chạy chẩn đoán không sửa tệp nào và không khởi động gì.
-- Thay đổi để Dreamina CLI đã kết nối cũ hơn 1.5.2 được cập nhật bằng trình cài đặt chính thức sau khi Mixdog khởi động, khi không còn lượt tạo nào đang chạy. Nếu cập nhật thất bại, CLI cũ vẫn hoạt động và bản cập nhật được đề xuất trên trình kết nối kèm lý do thất bại.
-- Thay đổi thời gian đã trôi qua và thời gian còn lại sang một định dạng thống nhất ở mọi nơi (1 phút 05 giây, hoặc 1:05 ở chỗ hẹp), bao gồm cả thời điểm đặt lại mức dùng và thời gian chờ thử lại, với đơn vị theo ngôn ngữ của bạn.
-- Thay đổi để phiên bạn chuyển sang chỉ hiện ra khi các hàng của nó lấp đầy khung xem. Cuộc trò chuyện bạn đang đọc vẫn ở lại đến lúc đó, và lớp phủ đang tải chỉ xuất hiện sau một lúc chờ ngắn.
-- Thay đổi các thao tác đọc tệp, tìm kiếm, `git` và đọc web của agent để trả về nhiều hơn mỗi lần gọi, nhờ đó kết quả ít bị cắt ngắn hơn.
-- Thay đổi cách hiển thị câu trả lời phát trực tuyến để từng ký tự hiện dần lên với nhịp đều đặn từ đầu đến cuối. Toàn bộ nội dung hiện ra trong vòng một phần tư giây kể từ khi nhận xong câu trả lời. Khi bạn theo dõi cuộc trò chuyện, màn hình cuộn nhẹ xuống phần văn bản mới thay vì nhảy đột ngột, và câu trả lời không còn co lại rồi giãn ra khi đang hiển thị.
-- Tăng tốc độ truyền dữ liệu giữa điện thoại và PC: khi tải xuống, ứng dụng đọc trước phần dữ liệu tiếp theo, tệp đính kèm được gửi đi mà không cần mã hóa thêm, và việc truyền nhiều dữ liệu không còn làm chậm các tin nhắn khác.
-- Thay đổi để điện thoại tiếp tục từ chỗ bị gián đoạn sau khi mất kết nối trong giây lát hoặc khi ứng dụng trở lại từ chế độ nền, không cần tải lại cuộc trò chuyện.
-- Thay đổi để khi mất kết nối, các lượt tải xuống điện thoại không báo lỗi mà tiếp tục từ chỗ đã dừng ngay khi có kết nối trở lại. Nếu cần tải tệp xuống trước khi hiển thị, bản xem trước sẽ cho biết tiến độ tải và có nút Hủy.
-- Thay đổi để video và âm thanh trên điện thoại (trong Studio, nội dung đa phương tiện được tạo trong cuộc trò chuyện, bản xem trước tệp và Visualize) tiếp tục phát từ chỗ đã dừng sau khi kết nối lại hoặc khi ứng dụng trở lại từ chế độ nền, kể cả khi đã phát hơn một giờ.
-- Thay đổi để agent dùng công cụ riêng để đọc và tìm kiếm trong tệp thay vì chạy các lệnh như `cat`, `grep` hay `Get-Content` trong shell.
-- Thay đổi tính năng nhập ảnh để chấp nhận ảnh PNG động cỡ lớn và từ chối ảnh JPEG lũy tiến quá lớn nếu việc đọc ảnh cần quá nhiều bộ nhớ.
+- Điều chỉnh các quy tắc agent luôn bật và mô tả công cụ gọn nhẹ hơn để agent dùng ít token prompt hơn, không đọc lại tệp sau khi chỉnh sửa và hoàn thành tác vụ trong ít lượt hơn.
+- Thay đổi agent để tái sử dụng số dòng từ `read`, `grep` và `edit` cho các dòng chưa thay đổi mà không cần đọc lại tệp. Các lần chỉnh sửa bị từ chối sẽ hiển thị những dòng bị ảnh hưởng.
+- Thay đổi `edit` để agent có thể trực tiếp di chuyển, xóa và ghi đè các tệp hiện có.
+- Thay đổi thao tác đọc tệp, tìm kiếm, `git` và tra cứu web để trả về nhiều kết quả hơn trong một lần, giảm tình trạng bị cắt ngắn.
+- Thay đổi agent để chạy Git và GitHub CLI (`gh`) từ shell thay vì các công cụ `git` và `github`, đồng thời quản lý worktree bằng công cụ `worktree` theo yêu cầu mới. Chức năng staging một phần chuyên biệt đã bị loại bỏ; agent stage một phần tệp bằng bản vá và `git apply --cached`.
+- Các hook khớp với công cụ `git` hoặc `github` giờ phải khớp với `shell` hoặc `worktree`. Tắt tính năng Git không còn chặn các lệnh Git hoặc `gh` trong shell. Danh sách công cụ được phép có `git` nhưng không có `shell` sẽ chỉ nhận `worktree`, còn danh sách có `github` sẽ không nhận thêm công cụ nào thay thế.
+- Agent giờ cần `gh` đã đăng nhập trên PC (`gh auth login` hoặc Cài đặt › Git & GitHub) để làm việc với GitHub; `GH_TOKEN` và `GITHUB_TOKEN` không được truyền vào shell.
+- Thay đổi các agent phụ được ủy quyền trên tuyến Claude sang dùng bộ nhớ đệm prompt 1 giờ, khớp với agent chính và giảm mức dùng token khi làm việc đa agent.
+- Điều chỉnh Visualize, Browser Use và Computer Use khởi động ở lần dùng đầu tiên và các agent ACP nhàn rỗi ngắt kết nối sau mười phút.
+- Điều chỉnh câu trả lời theo cột rộng 768px với tiêu đề mảnh hơn và khối mã thoáng hơn. Câu trả lời và ô nhập dùng cỡ chữ 14px; bong bóng tin nhắn đã gửi đi theo màu chữ.
+- Điều chỉnh câu trả lời phát trực tuyến hiện dần đều và giữ neo ở cuối mà không bị nảy hay co giãn khi văn bản đến.
+- Thay đổi các thẻ cuộc trò chuyện đổi kích thước mượt mà mà không làm mất vị trí đọc hay nháy toàn bộ đầu ra khi bạn đóng phần chi tiết công cụ.
+- Thay đổi lệnh gọi công cụ xuất hiện dưới dạng hàng công cụ ngay khi agent bắt đầu gọi, trước khi đối số truyền xong, với mỗi lệnh một hàng khi chạy song song nhiều lệnh.
+- Thay đổi các câu trả lời thất bại hiển thị một tiêu đề ngắn, còn lỗi đầy đủ nằm dưới mục “Hiện chi tiết”.
+- Điều chỉnh dấu thời gian trên câu trả lời cùng kích thước với tin nhắn đã gửi mà không làm đổi kích thước văn bản hoàn tất.
+- Thay đổi tính năng đọc chính tả hiển thị dạng sóng trên nút Gửi và một nút hủy bỏ riêng thay cho lớp phủ ghi âm và bộ đếm thời gian.
+- Thay đổi thời gian đã trôi qua và thời gian còn lại dùng đơn vị nhất quán theo ngôn ngữ của bạn, kể cả trong các hàng công cụ bị cắt ngắn, thời điểm đặt lại mức dùng và đếm ngược thử lại.
+- Thay đổi việc chuyển phiên giữ nguyên cuộc trò chuyện hiện tại cho đến khi phiên tiếp theo lấp đầy khung xem, chỉ hiện màn hình đang tải khi phải chờ lâu hơn.
+- Thay đổi bảng bên dùng tiêu đề một dòng, tách danh sách thay đổi khỏi diff từng tệp và hỏi trước khi mở tệp trong ứng dụng bên ngoài.
+- Thay đổi Cài đặt › Quản lý mô hình cảnh báo rằng chế độ GPT-6.3 Persistent có thể chạm giới hạn mức dùng sớm hơn (#563).
+- Thay đổi Mixdog cài đặt máy chủ Gemini 1.5.2 cho Antigravity ACP, khắc phục lỗi máy chủ tải xuống trên bản cài Windows mới. Mục Cài đặt giải thích rằng kho lưu trữ hiện phân phối một chương trình khác (#566).
+- Thay đổi phiên mới và agent mới khởi đầu bằng mô hình khả dụng đầu tiên trên tuyến của bạn khi mô hình chính chạm hạn mức.
+- Thay đổi cách agent được ủy quyền xử lý giới hạn hạn mức. Nếu một agent dừng lại ở giới hạn, công việc của nó không còn tự động khởi động lại khi hạn mức được đặt lại.
+- Thay đổi Browser Use chờ trong khi bạn đang dùng trang và kiểm tra lại trang trước khi nhấp hoặc nhập.
+- Thay đổi mô tả công cụ khuyến nghị dùng công cụ tệp để đọc và tìm kiếm. Agent vẫn có thể dùng lệnh shell.
+- Thay đổi agent sử dụng Core Memory của bạn và yêu cầu bạn đề nghị rõ ràng cho các thao tác không thể hoàn tác như commit và push sau khi nén cuộc trò chuyện.
+- Thay đổi báo cáo mức dùng tách riêng phần tóm tắt cuộc trò chuyện khỏi phần trò chuyện.
+- Thay đổi `/doctor` kiểm tra mô hình và tài khoản của cuộc trò chuyện hiện tại và đánh dấu các mục không kiểm tra được là “Chưa kiểm tra”, mà không sửa tệp hay khởi động dịch vụ.
+- Thay đổi Tạo phương tiện dùng bộ chọn của Studio. Mục đã ghim ghi đè trình tạo dùng gần nhất của chế độ Tự động. Agent sẽ hỏi nếu chưa đặt gì và báo các tuyến bị chặn thay vì tự chuyển đổi.
+- Thay đổi Mixdog thử lại các yêu cầu tạo phương tiện sau các giới hạn tần suất ngắn, ngay cả sau khi khởi động lại, trừ khi nhà cung cấp báo đã tính mức dùng hoặc hết khung thời gian thử lại.
+- Thay đổi tính năng tạo ảnh vẫn giao ảnh hoàn chỉnh ngay cả khi xóa nền thất bại, kèm giải thích lý do nền không trong suốt.
+- Thay đổi Mixdog cập nhật các phiên bản Dreamina CLI cũ hơn lên 1.5.2 khi nhàn rỗi. Nếu cập nhật thất bại, phiên bản cũ vẫn hoạt động và hiển thị lý do cùng tùy chọn thử lại.
+- Thay đổi tính năng nhập ảnh chấp nhận ảnh PNG động dài, từ chối ảnh JPEG lũy tiến quá lớn và dùng màu đã lưu khi hồ sơ màu quá lớn.
+- Thay đổi điện thoại truyền tệp nhanh hơn và ít trễ tin nhắn hơn. Nếu PC hỗ trợ, điện thoại sẽ kết nối lại mà không cần tải lại cuộc trò chuyện sau khi mất mạng thoáng qua hoặc khi bạn quay lại ứng dụng. Lõi máy chủ qua SSH vẫn có thể cần kết nối lại hoàn toàn.
+- Thay đổi lượt tải xuống trên điện thoại tiếp tục sau khi kết nối lại. Bản xem trước tệp giờ hiển thị tiến độ tải xuống và nút Hủy.
+- Thay đổi việc phát lại trên điện thoại tiếp tục sau khi kết nối lại hoặc quay lại ứng dụng, kể cả sau một giờ, trong Studio, trò chuyện, xem trước tệp và Visualize.
 
 ### Sửa lỗi
 
-- Sửa lỗi terminal khởi động sai kích thước và vẽ lại đầu ra trước đó bị lộn xộn, kể cả khi mở từ điện thoại.
-- Sửa lỗi Hoàn tác xóa một tệp mà lượt đó chỉ đổi tên theo chữ hoa/chữ thường; nay tệp được giữ lại kèm thông báo rằng tệp không bị động đến.
-- Sửa lỗi các thao tác nhấp và kiểm tra của agent trong thẻ Visualize làm đặt lại hoặc chuyển trang bạn đang xem; nay chúng chạy ngoài màn hình.
-- Sửa lỗi ô nhập liên tục chuyển qua lại giữa bố cục một dòng và bố cục thẻ cho đến khi cửa sổ bị sập, hoặc vẫn ở dạng thẻ sau khi văn bản đã vừa trở lại (#536).
-- Sửa lỗi hình skin hiện xuyên qua chữ của thẻ câu hỏi trong trò chuyện với bot (#537).
-- Sửa lỗi agent tiếp tục gọi thêm công cụ, hoặc tự hủy câu hỏi, trong khi một câu hỏi nền đang chờ bạn trả lời (#535).
-- Sửa lỗi thao tác Browser Use thất bại sau khi trang làm mới các phần tử, và bước kiểm tra thanh toán coi là trang thanh toán cả những trang mà nó không đọc được thông tin thanh toán (#531, #533).
-- Sửa lỗi bước thiết lập phụ thuộc của worktree không khởi chạy được `npm` trên Windows, và các script `.cmd` và `.bat` trong đường dẫn có dấu cách bị lỗi hoặc nhận đối số bị thay đổi.
-- Sửa lỗi chạm hạn mức trên một mô hình chặn toàn bộ tài khoản và các mô hình khác của tài khoản đó; nay chỉ những mô hình dùng chung hạn mức đó bị bỏ qua (#548).
-- Sửa lỗi lần tiếp tục do chính bạn lên lịch không chạy khi tự động tiếp tục đang tắt, và việc lên lịch hoặc hủy tiếp tục cũng như tiếp tục trên mô hình khác bị áp dụng cho một cuộc trò chuyện khác trên điện thoại.
-- Sửa lỗi agent vẫn từ chối một thao tác bạn từng từ chối ngay cả khi bạn yêu cầu lại.
-- Sửa lỗi cuộc trò chuyện bị nhảy khi một đoạn dán dài được thu gọn hoặc mở rộng, và sau khi hoàn tác theo từng tệp.
-- Sửa lỗi dấu chỉ đọc trong danh sách agent trông giống một mục đã tắt.
-- Sửa lỗi ứng dụng thỉnh thoảng bị đứng và phiên không chuyển được khi nhiều agent đang chạy.
-- Sửa lỗi tệp bên ngoài dự án không đính kèm được cho agent ngay cả trong phiên đã cho phép mọi quyền.
-- Sửa lỗi cuộc trò chuyện xê dịch lên xuống khi thẻ câu hỏi biến mất sau khi câu trả lời kết thúc.
-- Sửa lỗi tin nhắn đã lên lịch và tin nhắn trong hàng đợi bị che sau ô nhập.
-- Sửa lỗi thanh tiêu đề trên điện thoại bị chen chúc nút đến mức không mở được menu; tìm kiếm và Visualize vẫn nằm ngoài, các nút còn lại được chuyển vào menu.
-- Sửa lỗi công việc bị gián đoạn không nhận được thông báo sau khi lõi không phản hồi được khởi động lại.
-- Sửa lỗi phiên đang xem tự chuyển sang phiên khác, hoặc thẻ của nó bị đóng, dù bạn không làm gì.
-- Sửa lỗi tạo ảnh Dreamina chờ vô tận phía sau một tác vụ trước đó. Nay yêu cầu trả về kèm số tác vụ trong một khoảng thời gian định sẵn, và tác vụ đã thanh toán vẫn được nhận kết quả ngay cả sau khi khởi động lại ứng dụng.
-- Sửa lỗi thao tác chạm và vuốt không được ghi nhận trong giây lát sau khi mở bảng bên trái trên điện thoại.
-- Sửa lỗi cuộc trò chuyện phải nhảy nhiều lần mới ổn định khi chuyển phiên, trong lúc đó ô nhập không dùng được và không có chỉ báo đang tải.
-- Sửa lỗi Computer Use đọc và thao tác dựa trên hình ảnh cũ của một cửa sổ Chrome bị cửa sổ khác che hoàn toàn; nay nó báo cửa sổ bị che, đưa cửa sổ lên trước và xem lại (#554).
-- Sửa lỗi agent phụ gửi cùng một báo cáo hai lần sau khi hoàn tất.
-- Sửa lỗi thời gian và nút sao chép bên dưới câu trả lời bị đẩy ra khỏi hàng trên màn hình hẹp với cỡ chữ lớn.
-- Sửa lỗi độ dài cắt bớt của một dòng rất dài hiển thị khác với độ dài thực của nó khi đọc.
-- Sửa lỗi ứng dụng điện thoại chờ hàng chục giây lúc khởi động cho một PC đang tắt. Khi đã đăng ký nhiều PC, ứng dụng hiển thị ngay danh sách PC (#557).
-- Sửa lỗi thời gian bên dưới câu trả lời bắt đầu lại từ đầu, hoặc công việc hiển thị là đã hoàn tất, trong khi các agent nền vẫn đang chạy.
-- Sửa lỗi dòng bên dưới câu trả lời bị dịch chuyển khi bạn gửi tin nhắn tiếp theo.
-- Sửa lỗi các lệnh gọi công cụ thất bại, hoặc hiển thị là thất bại dù đã thành công: `git diff --no-index` trên các tệp khác nhau, lưu danh sách việc cần làm khi index đang bận, và `edit` tạo tệp mới.
-- Sửa lỗi `code_graph` thất bại trong các dự án liên tục được thêm tệp, chẳng hạn ảnh chụp màn hình.
-- Sửa lỗi Visualize trên điện thoại báo lỗi hoặc vẫn trắng màn hình sau khi mất kết nối. Nay Visualize tự tải lại ngay khi có kết nối trở lại, hiển thị nút Thử lại nếu tải không thành công và phát video, âm thanh ngay khi nhận được dữ liệu thay vì chờ tải xuống toàn bộ.
-- Sửa lỗi thời gian bên dưới tin nhắn bạn đã gửi trên điện thoại chồng lên các nút Sao chép và Hoàn tác. Nay các nút lớn hơn để dễ chạm và thời gian nằm bên cạnh các nút (#552).
-- Sửa lỗi bot từ chối chuyển công việc bạn nhập trong lượt của nó cho bot đã gửi tin nhắn mở đầu lượt đó vì nhầm đây là thao tác trả lại công việc (#553).
-- Sửa lỗi phần mức dùng của Antigravity hiển thị hạn mức của tài khoản khác và các mô hình của Antigravity vẫn bị bỏ qua do hết hạn mức sau khi bạn đăng nhập bằng tài khoản khác bên ngoài Mixdog. Nay mức dùng được lấy từ tài khoản mà agent đang chạy và mô hình lại có thể được chọn ngay khi số liệu cho thấy tài khoản đó còn hạn mức.
-- Sửa lỗi kết nối với điện thoại bị treo khi gửi nhiều dữ liệu cùng lúc.
-- Sửa lỗi dòng báo hoàn tất công việc xuất hiện sau khi khôi phục thất bại dù chưa được lưu, và vẫn còn sau khi bạn dùng Hoàn tác để xóa các lượt tương ứng.
-- Sửa lỗi các hàng trong danh sách bảng của Studio trên điện thoại bị cắt ở mép và số lượng mục bị lệch vị trí.
-- Sửa lỗi ảnh GIF và WebP lớn hơn nửa megabyte đính kèm từ điện thoại không có hình thu nhỏ. Ảnh quá lớn để đọc một cách an toàn vẫn không có hình thu nhỏ.
-
-### Khác
-
-- Cập nhật `serde_json` lên 1.0.157 để xử lý cảnh báo kiểm tra bảo mật phụ thuộc (#542, #543, thanks @22nsuk).
+- Sửa lỗi thanh trượt Ngữ cảnh của phiên hiển thị 100% hoặc giá trị của mô hình khác, bỏ qua khi chọn lại cùng mức và làm mất giới hạn token chính xác sau khi đổi mô hình hoặc khởi động lại (#562).
+- Sửa lỗi các thẻ phiên hiển thị cuộc trò chuyện trước đó cho đến khi tải lại. Các phiên không đọc được giờ cung cấp nút Thử lại (#564).
+- Sửa lỗi phiên tự chuyển hoặc thẻ tự đóng, và cuộc trò chuyện bị nhảy khi chuyển đổi mà không có chỉ báo đang tải cùng ô nhập không dùng được.
+- Sửa lỗi ứng dụng bị đứng hoặc không chịu chuyển phiên khi nhiều agent đang chạy.
+- Sửa lỗi lượt tiếp tục lên lịch thủ công không chạy khi tắt tự động tiếp tục, và các nút điều khiển trên điện thoại lên lịch, hủy hoặc tiếp tục trên mô hình khác ở nhầm cuộc trò chuyện.
+- Sửa lỗi thiếu thông báo gián đoạn sau khi khởi động lại và thông báo hoàn tất xuất hiện sau khi khôi phục thất bại hoặc vẫn còn sau khi Hoàn tác.
+- Sửa lỗi toàn bộ agent dừng lại khi một câu trả lời Claude bị gián đoạn thử lại sau khi nén cuộc trò chuyện (#550).
+- Sửa lỗi thẻ công cụ của agent ACP hiển thị là đã dừng hoặc ghi đè các thẻ trước đó khi câu trả lời tiếp tục sau khi nén, chạm giới hạn đầu ra, thử lại hoặc chuyển giao.
+- Sửa lỗi Hoàn tác xóa tệp sau khi chỉ đổi chữ hoa/thường tên tệp trong thư mục không phân biệt chữ hoa/thường. Nay tệp được giữ nguyên và có thông báo lý do.
+- Sửa lỗi thiết lập phụ thuộc worktree trên Windows không khởi chạy được `npm`, và các script `.cmd` hoặc `.bat` trong đường dẫn có dấu cách bị lỗi hoặc nhận sai đối số (#565).
+- Sửa lỗi terminal mở sai kích thước và làm rối đầu ra trước đó, kể cả trên điện thoại.
+- Sửa lỗi ô nhập liên tục chuyển đổi bố cục cho đến khi sập hoặc vẫn mở rộng khi văn bản vừa trong một dòng (#536).
+- Sửa lỗi tin nhắn trong hàng đợi và đã lên lịch biến mất sau ô nhập.
+- Sửa lỗi cuộc trò chuyện bị nhảy khi thu gọn hoặc mở rộng văn bản dán, sau khi hoàn tác thay đổi tệp hoặc khi thẻ câu hỏi biến mất.
+- Sửa lỗi thời gian trả lời và nút Sao chép trượt khỏi màn hình hẹp khi cỡ chữ lớn, và hàng bị dịch chuyển khi bạn gửi tin nhắn khác.
+- Sửa lỗi bộ đếm thời gian trả lời khởi động lại hoặc hiển thị đã hoàn tất trong khi các agent nền vẫn đang làm việc.
+- Sửa lỗi agent dùng thêm công cụ hoặc hủy câu hỏi đang chờ thay vì đợi câu trả lời của bạn (#535).
+- Sửa lỗi agent từ chối một hành động từng bị từ chối trước đó sau khi bạn yêu cầu lại một cách rõ ràng.
+- Sửa lỗi agent phụ gửi báo cáo trùng lặp và không nhận được ảnh đính kèm trong tin nhắn gửi lúc đang trả lời.
+- Sửa lỗi agent không thể đính kèm tệp ngoài dự án ngay cả khi đã có đủ quyền.
+- Sửa lỗi agent chỉ đọc trông như bị vô hiệu hóa trong danh sách agent.
+- Sửa lỗi bot từ chối hướng dẫn bạn nhập cho chúng trong quá trình chuyển giao giữa các bot (#553).
+- Sửa lỗi ảnh skin hiện xuyên qua thẻ câu hỏi trong trò chuyện bot, và liên kết cùng chữ phụ quá mờ trong tin nhắn của bạn ở chế độ sáng (#537).
+- Sửa lỗi `gpt-6.3-astra` không nhận ảnh khi dùng gói đăng ký ChatGPT (#559).
+- Sửa lỗi hạn mức của một mô hình chặn các mô hình khác trên cùng tài khoản không dùng chung giới hạn đó (#548).
+- Sửa lỗi Antigravity hiển thị hạn mức của tài khoản khác và bỏ qua các mô hình khả dụng sau khi bạn chuyển tài khoản bên ngoài Mixdog.
+- Sửa lỗi agent được ủy quyền trong các phiên hiện có không chuyển sang mô hình dự phòng hoặc bỏ qua mô hình mới cập nhật sau khi bạn đổi mô hình chính trong Cài đặt.
+- Sửa lỗi tác vụ Dreamina chờ vô tận phía sau các yêu cầu trước đó. Nay bạn nhận số tác vụ nhanh chóng và có thể lấy lại kết quả đã thanh toán sau khi khởi động lại.
+- Sửa lỗi Browser Use thất bại sau khi phần tử trang được làm mới và nhầm các trang không đọc được là yêu cầu thanh toán (#531, #533).
+- Sửa lỗi Computer Use thao tác trên ảnh cũ của cửa sổ Chrome bị che khuất. Nay nó báo khi cửa sổ bị che và kiểm tra lại khi cửa sổ được đưa lên trước (#554).
+- Sửa lỗi agent đặt lại hoặc chuyển trang Visualize của bạn khi kiểm tra hoặc nhấp trong thẻ khác.
+- Sửa lỗi độ dài sai cho các dòng bị cắt ngắn và lỗi `code_graph` trong các dự án thường xuyên thêm tệp mới.
+- Sửa lỗi thất bại hoặc báo lỗi giả khi so sánh tệp khác nhau bằng `git diff --no-index`, lưu danh sách việc cần làm hoặc tạo tệp bằng `edit`.
+- Sửa lỗi chờ lâu một PC ngoại tuyến và kết nối bị đứng khi truyền dữ liệu lớn. Nếu bạn đã lưu nhiều PC và PC dùng gần nhất báo ngoại tuyến lúc khởi động, điện thoại sẽ hiện danh sách PC (#557).
+- Sửa lỗi chế độ xem màn hình PC trên điện thoại kết thúc với thông báo “Kết nối tới PC đã kết thúc” trước khi video xuất hiện. Nhật ký daemon giờ ghi lại lý do phiên xem màn hình kết thúc (#556).
+- Sửa lỗi thanh tiêu đề điện thoại quá chật làm chặn menu và thao tác chạm hoặc vuốt tạm thời không ăn sau khi mở bảng bên trái.
+- Sửa lỗi các nút điều khiển trình chỉnh sửa agent trên điện thoại bị biến dạng (Xóa, Hủy, Lưu, +, ×, kéo), chữ Hủy bị xuống dòng giữa từ trong lượt tải xem trước, và nút Thử lại cùng Hủy không có kiểu trong Visualize (#552).
+- Sửa lỗi thời gian tin nhắn chồng lên nút Sao chép và Hoàn tác trên điện thoại màn hình hẹp và làm cả hai nút dễ chạm hơn (#552).
+- Sửa lỗi biểu ngữ giới hạn mức dùng để lại dấu chấm thừa ở đầu dòng thứ hai khi bộ đếm đặt lại xuống dòng trên màn hình hẹp.
+- Sửa lỗi Visualize giữ nguyên màn hình trắng trên điện thoại sau khi ngắt kết nối. Nay nó tự tải lại khi kết nối lại, hiển thị Thử lại khi lỗi và phát trực tuyến video cùng âm thanh mà không cần tải toàn bộ tệp.
+- Sửa lỗi hàng bảng Studio bị cắt và số lượng mục bị lệch vị trí trên điện thoại, cùng lỗi thiếu hình thu nhỏ cho tệp đính kèm GIF và WebP lớn hơn 0.5 MB.
 
 ## v1.5.5 - 2026-12-09
 
