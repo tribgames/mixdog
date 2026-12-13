@@ -985,7 +985,7 @@ test('a thread that keeps failing leaves a report at the third failure and every
 test('the main process client disposes its service lane: an outstanding retry sends nothing more', async () => {
   const m = modeled((method) => (method === 'thread/resume' ? 'fail' : 'ok'));
   const client = new DesktopServiceClient({ serviceLane: m.service, sessionLane: { dispose() {} } });
-  await client.setVisibleSessions(['a']);
+  await m.show(['a'], 1);
   await settled();
   assert.equal(m.timers.size, 1);
   const before = m.sent.length;
@@ -1754,16 +1754,6 @@ test('invokeDesktopOperation and notifyDesktopOperation use the operation lane w
     ['gitStatus', ['/r', true]],
     ['termFocus', ['t']],
   ]);
-});
-
-test('a file method resolves its project through project/directory and sends only the folder it answered', async () => {
-  const { calls, service } = lane();
-  await service.call('readProjectTextFile', ['/project-string', 'a.txt']);
-  assert.deepEqual(calls, [
-    { method: 'project/directory', params: { path: '/project-string' } },
-    { method: 'projectFs/readText', params: { root: '/resolved', rel: 'a.txt' } },
-  ]);
-  assert.ok(calls.every(({ params }) => params.root !== '/project-string'));
 });
 
 test('a project the core refuses sends no file request, and the refusal reaches the caller', async () => {

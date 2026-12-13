@@ -180,7 +180,7 @@ test("a check's clauses and hint read in the UI's language", async () => {
   }
 });
 
-// A row from an older core carries no evidence: it shows its level alone. Before, it read "Passing · Not checked".
+// A row from an older core carries no evidence: it shows its level alone.
 test('a row without evidence names none', async () => {
   const { container, render, close } = await mountDoctor();
   try {

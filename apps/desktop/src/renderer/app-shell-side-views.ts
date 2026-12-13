@@ -334,51 +334,43 @@ function paneNavigationKey(leaves: readonly PaneLeaf[], focusedLeafId: string): 
   return JSON.stringify([focusedLeafId, leaves.map((leaf) => [leaf.id, leaf.activeKey])]);
 }
 
-export function useSideViewReordering(
-  sideOf: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['sideOf'],
-  moveGroup: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['moveGroup'],
-  moveView: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['moveView'],
+type SideLayout = ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+
+/** A drag move on the left rail; the view it lands on shows, drawer open. */
+function useLeftRailMove(
+  sideOf: SideLayout['sideOf'],
+  move: SideLayout['moveGroup'] | SideLayout['moveView'],
   setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'],
   applySidebarOpen: (open: boolean) => void
 ) {
-  const moveWorkbenchSideGroup = useCallback(
-    (
-      sourceRoot: WorkbenchSideViewId,
-      targetSide: WorkbenchSide,
-      targetRoot: WorkbenchSideViewId | null,
-      placement: WorkbenchSideViewPlacement
-    ) => {
-      // The pane-scoped right side is a fixed set (the pure move helpers refuse
-      // every cross-right move), so only the left rail actually reorders.
-      const sourceSide = sideOf(sourceRoot);
-      if (sourceSide === 'right' || targetSide === 'right') return;
-      moveGroup(sourceRoot, targetSide, targetRoot, placement);
-      const landedRoot = placement.startsWith('inside') && targetRoot ? targetRoot : sourceRoot;
-      setActiveSideViews((current) => (current.left === landedRoot ? current : { ...current, left: landedRoot }));
-      applySidebarOpen(true);
-    },
-    [applySidebarOpen, moveGroup, setActiveSideViews, sideOf]
-  );
-
-  const moveWorkbenchSideView = useCallback(
+  return useCallback(
     (
       sourceId: WorkbenchSideViewId,
       targetSide: WorkbenchSide,
       targetRoot: WorkbenchSideViewId | null,
       placement: WorkbenchSideViewPlacement
     ) => {
-      const sourceSide = sideOf(sourceId);
-      if (sourceSide === 'right' || targetSide === 'right') return;
-      moveView(sourceId, targetSide, targetRoot, placement);
-      const landedView = placement.startsWith('inside') && targetRoot ? targetRoot : sourceId;
-      setActiveSideViews((current) => (current.left === landedView ? current : { ...current, left: landedView }));
+      // The pane-scoped right side is a fixed set (the pure move helpers refuse
+      // every cross-right move), so only the left rail actually reorders.
+      if (sideOf(sourceId) === 'right' || targetSide === 'right') return;
+      move(sourceId, targetSide, targetRoot, placement);
+      const landed = placement.startsWith('inside') && targetRoot ? targetRoot : sourceId;
+      setActiveSideViews((current) => (current.left === landed ? current : { ...current, left: landed }));
       applySidebarOpen(true);
     },
-    [applySidebarOpen, moveView, setActiveSideViews, sideOf]
+    [applySidebarOpen, move, setActiveSideViews, sideOf]
   );
+}
 
+export function useSideViewReordering(
+  sideOf: SideLayout['sideOf'],
+  moveGroup: SideLayout['moveGroup'],
+  moveView: SideLayout['moveView'],
+  setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'],
+  applySidebarOpen: (open: boolean) => void
+) {
   return {
-    moveWorkbenchSideGroup,
-    moveWorkbenchSideView,
+    moveWorkbenchSideGroup: useLeftRailMove(sideOf, moveGroup, setActiveSideViews, applySidebarOpen),
+    moveWorkbenchSideView: useLeftRailMove(sideOf, moveView, setActiveSideViews, applySidebarOpen),
   };
 }

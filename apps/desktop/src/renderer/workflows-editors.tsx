@@ -126,37 +126,40 @@ export function useWorkflowEditors({
       showDesktopToast(t('Deleted agent "{{id}}".', { id }), 'success');
     }
   };
+  const saveMainRoute = async (target: RouteEditorTarget, route: RecordValue) => {
+    try {
+      const submitted = routeWithEditedFallbacks(route, target.route);
+      // Omitting parameters asks resolveRoute for the model's remembered tier.
+      // An unchanged Fast primary in a chain edit already has a speed.
+      const selection =
+        submitted.fast === true && submitted.modelParameters == null && Array.isArray(submitted.fallbacks)
+          ? { ...submitted, modelParameters: {} }
+          : submitted;
+      // setModelRoute discards route/set's value. Read the preset from the
+      // write itself, including the chain retained when fallbacks were omitted.
+      const result = await api!.invokeCapability!<RecordValue>({
+        capability: 'setRoute',
+        args: [modelRouteWrite(selection as unknown as DesktopModelSelection)],
+      });
+      const preset = record(result.value?.preset);
+      const saved = leadRouteFrom(record(result.value), [preset]);
+      if (preset.id === 'workflow-lead' && saved.provider && saved.model) {
+        const confirmed = { ...saved, fallbacks: preset.fallbacks ?? [] };
+        acknowledgeLeadRoute(api, confirmed);
+        setMainRoute(confirmed);
+      }
+      announceSetupChange('set_route');
+      setError('');
+      setRouteEditor(null);
+      showDesktopToast(t('Saved "{{name}}" route.', { name: target.label }), 'success');
+    } catch (reason) {
+      setError({ failed: t("Couldn't save the route."), error: reason });
+    }
+  };
   const saveRoute = async (route: RecordValue) => {
     if (!routeEditor) return;
     if (routeEditor.capability === 'setModelRoute') {
-      try {
-        const submitted = routeWithEditedFallbacks(route, routeEditor.route);
-        // Omitting parameters asks resolveRoute for the model's remembered tier.
-        // An unchanged Fast primary in a chain edit already has a speed.
-        const selection =
-          submitted.fast === true && submitted.modelParameters == null && Array.isArray(submitted.fallbacks)
-            ? { ...submitted, modelParameters: {} }
-            : submitted;
-        // setModelRoute discards route/set's value. Read the preset from the
-        // write itself, including the chain retained when fallbacks were omitted.
-        const result = await api!.invokeCapability!<RecordValue>({
-          capability: 'setRoute',
-          args: [modelRouteWrite(selection as unknown as DesktopModelSelection)],
-        });
-        const preset = record(result.value?.preset);
-        const saved = leadRouteFrom(record(result.value), [preset]);
-        if (preset.id === 'workflow-lead' && saved.provider && saved.model) {
-          const confirmed = { ...saved, fallbacks: preset.fallbacks ?? [] };
-          acknowledgeLeadRoute(api, confirmed);
-          setMainRoute(confirmed);
-        }
-        announceSetupChange('set_route');
-        setError('');
-        setRouteEditor(null);
-        showDesktopToast(t('Saved "{{name}}" route.', { name: routeEditor.label }), 'success');
-      } catch (reason) {
-        setError({ failed: t("Couldn't save the route."), error: reason });
-      }
+      await saveMainRoute(routeEditor, route);
       return;
     }
     const args =

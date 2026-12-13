@@ -688,7 +688,7 @@ test('a browser download whose file grew past the memory ceiling on a renewed le
 function laneWorker(size) {
   const asked = [];
   let failure = null;
-  const fetch = async (url, init) => {
+  const fetch = async (_url, init) => {
     const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
     const offset = Number(from);
     const length = Number(to) - offset + 1;

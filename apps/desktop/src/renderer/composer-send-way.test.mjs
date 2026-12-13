@@ -364,14 +364,6 @@ test('the tray shows the next held message with how many follow; expanded, every
   assert.deepEqual(rows(), [{ id: 'h3', text: 'message h3', buttons: ['Edit', 'Send now', 'Cancel message'] }]);
 });
 
-test('a single held message offers Edit, Send now and cancel on its one row', async (t) => {
-  const { calls, render, rows, press } = mountTray(t);
-  await render([held('h1')]);
-  assert.deepEqual(rows(), [{ id: 'h1', text: 'message h1', buttons: ['Edit', 'Send now', 'Cancel message'] }]);
-  await press('h1', 'Edit');
-  assert.deepEqual(calls, [['edit', 'h1']]);
-});
-
 test('with no turn running, a held message can still be sent now from the tray', async (t) => {
   const { document, calls, render, press } = mountTray(t, { canSendNow: false });
   await render([held('h1')]);

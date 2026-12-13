@@ -1,11 +1,15 @@
 import type { VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
-import { createResourceFailureReporter, resolvePageReference, resourceFailureReason } from './page-fetch-bridge';
+import {
+  createResourceFailureReporter,
+  resolvePageReference,
+  resourceFailureReason,
+  translateRangeError,
+} from './page-fetch-bridge';
 import {
   concat,
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
-  RemoteFileChangedError,
   RemoteFileMimeRejectedError,
   RemoteFileTooLargeError,
   type Call,
@@ -240,6 +244,27 @@ function parseSrcset(value: string): { url: string; descriptor: string }[] {
 
 const inertScriptText = (text: string): string => text.replace(/<\/(script)/gi, '<\\/$1');
 
+/** The file `outcome` loaded; null for a skipped or external reference, and for a failure, which is reported. */
+function loadedAsset(outcome: AssetOutcome | null, report: PageContext['report']): PageAsset | null {
+  if (!outcome || outcome.kind === 'skipped') return null;
+  if (outcome.kind !== 'loaded') {
+    report(outcome.path, outcome.reason, outcome.final);
+    return null;
+  }
+  return outcome.file;
+}
+
+/** `style`'s `url()`s wait for the media pass, which writes the inlined text back into it. */
+function queueCssUrls(node: FrameNode, style: Element, segments: CssSegment[]): void {
+  node.pendingCss.push({
+    segments,
+    escapeDepth: node.frameDepth,
+    apply: (next) => {
+      style.textContent = next;
+    },
+  });
+}
+
 /** Reads each project file at most once while bounding individual reads to the
  *  remaining document byte budget. */
 function createAssetLoader(
@@ -343,34 +368,20 @@ async function expandCssImports(
     const wrapperBytes = escapedBytes(prefix, escapeDepth) + escapedBytes(suffix, escapeDepth);
     const oldBytes = escapedBytes(match[0], escapeDepth);
     const outcome = await load(from, ref, maxRawForText(budget.remaining + oldBytes - wrapperBytes));
-    if (!outcome || outcome.kind === 'skipped') {
+    const file = loadedAsset(outcome, report);
+    if (!file || chain.includes(file.path)) {
       segments.push({ text: match[0], from });
       continue;
     }
-    if (outcome.kind !== 'loaded') {
-      report(outcome.path, outcome.reason, outcome.final);
-      segments.push({ text: match[0], from });
-      continue;
-    }
-    if (chain.includes(outcome.file.path)) {
-      segments.push({ text: match[0], from });
-      continue;
-    }
-    const importedText = getAssetText(outcome.file);
+    const importedText = getAssetText(file);
     const delta = wrapperBytes + escapedBytes(importedText, escapeDepth) - oldBytes;
     if (!budget.trySpend(delta)) {
-      report(outcome.file.path, srcdocLimitReason(), true);
+      report(file.path, srcdocLimitReason(), true);
       segments.push({ text: match[0], from });
       continue;
     }
     context.markInlined();
-    const nested = await expandCssImports(
-      importedText,
-      outcome.file.path,
-      [...chain, outcome.file.path],
-      escapeDepth,
-      context
-    );
+    const nested = await expandCssImports(importedText, file.path, [...chain, file.path], escapeDepth, context);
     if (prefix) segments.push({ text: prefix, from });
     segments.push(...nested);
     if (suffix) segments.push({ text: suffix, from });
@@ -390,15 +401,12 @@ function inlineCssUrls(
     const ref = match[1] ?? match[2] ?? match[3] ?? '';
     const oldBytes = escapedBytes(match[0], escapeDepth);
     const outcome = await load(from, ref, maxRawForDataUrl(budget.remaining + oldBytes));
-    if (!outcome || outcome.kind === 'skipped') return match[0];
-    if (outcome.kind !== 'loaded') {
-      report(outcome.path, outcome.reason, outcome.final);
-      return match[0];
-    }
-    const replacement = `url("${getAssetUrl(outcome.file)}")`;
+    const file = loadedAsset(outcome, report);
+    if (!file) return match[0];
+    const replacement = `url("${getAssetUrl(file)}")`;
     const delta = escapedBytes(replacement, escapeDepth) - oldBytes;
     if (!budget.trySpend(delta)) {
-      report(outcome.file.path, srcdocLimitReason(), true);
+      report(file.path, srcdocLimitReason(), true);
       return match[0];
     }
     markInlined();
@@ -421,6 +429,12 @@ function createModuleGraph(
   const modules = new Map<string, ModuleOutcome>();
   const bare = new Map<string, string>();
 
+  /** A bare specifier the import map names as a relative path: kept for the page's import map. */
+  const noteBare = (specifier: string): void => {
+    const target = mappedSpecifier(imports, specifier);
+    const mappedPath = RELATIVE_SPECIFIER.test(target) ? resolvePageReference(pagePath, target) : '';
+    if (mappedPath && !bare.has(specifier)) bare.set(specifier, mappedPath);
+  };
   const buildModuleUrl = async (
     path: string,
     chain: readonly string[],
@@ -445,9 +459,7 @@ function createModuleGraph(
     const rewritten = await replaceAsync(rawText, moduleSpecifiers(rawText), async (match) => {
       const specifier = match[3];
       if (!RELATIVE_SPECIFIER.test(specifier)) {
-        const target = mappedSpecifier(imports, specifier);
-        const mappedPath = RELATIVE_SPECIFIER.test(target) ? resolvePageReference(pagePath, target) : '';
-        if (mappedPath && !bare.has(specifier)) bare.set(specifier, mappedPath);
+        noteBare(specifier);
         return match[0];
       }
       const nestedPath = resolvePageReference(outcome.file.path, specifier);
@@ -484,9 +496,7 @@ function createModuleGraph(
     replaceAsync(source, moduleSpecifiers(source), async (match) => {
       const specifier = match[3];
       if (!RELATIVE_SPECIFIER.test(specifier)) {
-        const target = mappedSpecifier(imports, specifier);
-        const mappedPath = RELATIVE_SPECIFIER.test(target) ? resolvePageReference(pagePath, target) : '';
-        if (mappedPath && !bare.has(specifier)) bare.set(specifier, mappedPath);
+        noteBare(specifier);
         return match[0];
       }
       const path = resolvePageReference(from, specifier);
@@ -527,35 +537,24 @@ async function inlineStylesheets(node: FrameNode, context: PageContext): Promise
       link.getAttribute('href') || '',
       maxRawForText(budget.remaining + oldLinkBytes - wrapperBytes)
     );
-    if (!outcome || outcome.kind === 'skipped') continue;
-    if (outcome.kind !== 'loaded') {
-      report(outcome.path, outcome.reason, outcome.final);
-      continue;
-    }
-    const rawCss = getAssetText(outcome.file);
+    const file = loadedAsset(outcome, report);
+    if (!file) continue;
+    const rawCss = getAssetText(file);
     const delta = wrapperBytes + escapedBytes(rawCss, node.frameDepth) - oldLinkBytes;
     if (!budget.trySpend(delta)) {
-      report(outcome.file.path, srcdocLimitReason(), true);
+      report(file.path, srcdocLimitReason(), true);
       continue;
     }
     markInlined();
     style.textContent = rawCss;
     link.replaceWith(style);
     const segments = /@import/i.test(rawCss)
-      ? await expandCssImports(rawCss, outcome.file.path, [outcome.file.path], node.frameDepth, context)
-      : [{ text: rawCss, from: outcome.file.path }];
+      ? await expandCssImports(rawCss, file.path, [file.path], node.frameDepth, context)
+      : [{ text: rawCss, from: file.path }];
     if (segments.length > 1 || segments[0]?.text !== rawCss) {
       style.textContent = segments.map((segment) => segment.text).join('');
     }
-    if (segments.some((segment) => /url\(/i.test(segment.text))) {
-      node.pendingCss.push({
-        segments,
-        escapeDepth: node.frameDepth,
-        apply: (next) => {
-          style.textContent = next;
-        },
-      });
-    }
+    if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments);
   }
 
   for (const style of existingStyles) {
@@ -563,23 +562,9 @@ async function inlineStylesheets(node: FrameNode, context: PageContext): Promise
     if (/@import/i.test(raw)) {
       const segments = await expandCssImports(raw, node.pagePath, [node.pagePath], node.frameDepth, context);
       style.textContent = segments.map((segment) => segment.text).join('');
-      if (segments.some((segment) => /url\(/i.test(segment.text))) {
-        node.pendingCss.push({
-          segments,
-          escapeDepth: node.frameDepth,
-          apply: (next) => {
-            style.textContent = next;
-          },
-        });
-      }
+      if (segments.some((segment) => /url\(/i.test(segment.text))) queueCssUrls(node, style, segments);
     } else if (/url\(/i.test(raw)) {
-      node.pendingCss.push({
-        segments: [{ text: raw, from: node.pagePath }],
-        escapeDepth: node.frameDepth,
-        apply: (next) => {
-          style.textContent = next;
-        },
-      });
+      queueCssUrls(node, style, [{ text: raw, from: node.pagePath }]);
     }
   }
 }
@@ -619,15 +604,12 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
         // Inline text ignores `defer` and would run before the document it waits for.
         const oldSrcBytes = escapedBytes(rawSrc, node.frameDepth + 1);
         const outcome = await load(node.pagePath, rawSrc, maxRawForDataUrl(budget.remaining + oldSrcBytes));
-        if (!outcome || outcome.kind === 'skipped') continue;
-        if (outcome.kind !== 'loaded') {
-          report(outcome.path, outcome.reason, outcome.final);
-          continue;
-        }
-        const url = textDataUrl(getAssetText(outcome.file), 'text/javascript');
+        const file = loadedAsset(outcome, report);
+        if (!file) continue;
+        const url = textDataUrl(getAssetText(file), 'text/javascript');
         const delta = escapedBytes(url, node.frameDepth + 1) - oldSrcBytes;
         if (!budget.trySpend(delta)) {
-          report(outcome.file.path, srcdocLimitReason(), true);
+          report(file.path, srcdocLimitReason(), true);
           continue;
         }
         markInlined();
@@ -637,23 +619,20 @@ async function inlineScripts(node: FrameNode, context: PageContext): Promise<voi
       const oldText = script.textContent || '';
       const oldBytes = attrBytes('src', rawSrc, node.frameDepth) + escapedBytes(oldText, node.frameDepth);
       const outcome = await load(node.pagePath, rawSrc, maxRawForText(budget.remaining + oldBytes));
-      if (!outcome || outcome.kind === 'skipped') continue;
-      if (outcome.kind !== 'loaded') {
-        report(outcome.path, outcome.reason, outcome.final);
-        continue;
-      }
-      const rawText = getAssetText(outcome.file);
+      const file = loadedAsset(outcome, report);
+      if (!file) continue;
+      const rawText = getAssetText(file);
       const baseText = inertScriptText(rawText);
       const baseDelta = escapedBytes(baseText, node.frameDepth) - oldBytes;
       if (!budget.trySpend(baseDelta)) {
-        report(outcome.file.path, srcdocLimitReason(), true);
+        report(file.path, srcdocLimitReason(), true);
         continue;
       }
       markInlined();
       script.removeAttribute('src');
       script.textContent = baseText;
       if (isModule) {
-        const rewritten = await modules.rewriteTopLevel(rawText, outcome.file.path, [outcome.file.path]);
+        const rewritten = await modules.rewriteTopLevel(rawText, file.path, [file.path]);
         script.textContent = inertScriptText(rewritten);
       }
     } else if (isModule) {
@@ -697,32 +676,28 @@ async function inlineFrames(node: FrameNode, chain: readonly string[], context: 
     const outcome = await load(node.pagePath, raw, maxRawForText(budget.remaining + oldSrcAttrBytes), (mime) =>
       /html/i.test(mime)
     );
-    if (!outcome || outcome.kind === 'skipped') continue;
-    if (outcome.kind !== 'loaded') {
-      report(outcome.path, outcome.reason, outcome.final);
-      continue;
-    }
-    if (!/html/i.test(outcome.file.mime) || chain.includes(outcome.file.path)) continue;
-    const innerDoc = new DOMParser().parseFromString(getAssetText(outcome.file), 'text/html');
+    const file = loadedAsset(outcome, report);
+    if (!file || !/html/i.test(file.mime) || chain.includes(file.path)) continue;
+    const innerDoc = new DOMParser().parseFromString(getAssetText(file), 'text/html');
     const initialInnerHtml = serializeDocument(innerDoc);
     const delta =
       attrBytes('srcdoc', initialInnerHtml, node.frameDepth) +
       existingAttrAngleExtra(innerDoc, node.frameDepth + 1) -
       oldSrcAttrBytes;
     if (!budget.trySpend(delta)) {
-      report(outcome.file.path, srcdocLimitReason(), true);
+      report(file.path, srcdocLimitReason(), true);
       continue;
     }
     markInlined();
     const childNode: FrameNode = {
       doc: innerDoc,
-      pagePath: outcome.file.path,
+      pagePath: file.path,
       frameDepth: node.frameDepth + 1,
       pendingCss: [],
       children: [],
     };
     node.children.push({ frame, node: childNode });
-    await inlineStructureAndBehaviour(childNode, [...chain, outcome.file.path], context);
+    await inlineStructureAndBehaviour(childNode, [...chain, file.path], context);
   }
 }
 
@@ -746,15 +721,12 @@ async function inlineAttrMedia(
   const raw = element.getAttribute(attrName) || '';
   const oldBytes = escapedBytes(raw, frameDepth + 1);
   const outcome = await load(pagePath, raw, maxRawForDataUrl(budget.remaining + oldBytes));
-  if (!outcome || outcome.kind === 'skipped') return;
-  if (outcome.kind !== 'loaded') {
-    report(outcome.path, outcome.reason, outcome.final);
-    return;
-  }
-  const url = getAssetUrl(outcome.file);
+  const file = loadedAsset(outcome, report);
+  if (!file) return;
+  const url = getAssetUrl(file);
   const delta = escapedBytes(url, frameDepth + 1) - oldBytes;
   if (!budget.trySpend(delta)) {
-    report(outcome.file.path, srcdocLimitReason(), true);
+    report(file.path, srcdocLimitReason(), true);
     return;
   }
   markInlined();
@@ -818,20 +790,18 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
         candidate.url,
         maxRawForDataUrl(budget.remaining + oldUrlBytes - normExtra)
       );
-      if (outcome?.kind === 'loaded') {
-        const nextUrl = getAssetUrl(outcome.file);
-        const delta = normExtra + escapedBytes(nextUrl, attrDepth) - oldUrlBytes;
-        if (budget.trySpend(delta)) {
-          markInlined();
-          urls[index] = nextUrl;
-          currentBytes += delta;
-          changed = true;
-        } else {
-          report(outcome.file.path, srcdocLimitReason(), true);
-        }
-      } else if (outcome && outcome.kind !== 'skipped') {
-        report(outcome.path, outcome.reason, outcome.final);
+      const file = loadedAsset(outcome, report);
+      if (!file) continue;
+      const nextUrl = getAssetUrl(file);
+      const delta = normExtra + escapedBytes(nextUrl, attrDepth) - oldUrlBytes;
+      if (!budget.trySpend(delta)) {
+        report(file.path, srcdocLimitReason(), true);
+        continue;
       }
+      markInlined();
+      urls[index] = nextUrl;
+      currentBytes += delta;
+      changed = true;
     }
     if (changed) element.setAttribute('srcset', format());
   }
@@ -859,15 +829,7 @@ export async function buildPageSrcdocDetailed(
   options: BuildPageSrcdocOptions = {}
 ): Promise<BuildPageSrcdocResult> {
   const main = await readRemoteFile(call, [projectPath, relPath, accessToken], REMOTE_PREVIEW_MAX_BYTES).catch(
-    (error) => {
-      if (error instanceof RemoteFileTooLargeError) {
-        throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
-      }
-      if (error instanceof RemoteFileChangedError) {
-        throw new RemoteFileChangedError(t('This file changed while it was being read.'));
-      }
-      throw error;
-    }
+    translateRangeError
   );
   const rootDoc = new DOMParser().parseFromString(new TextDecoder().decode(concat(main.parts)), 'text/html');
   const initialBytes = escapedBytes(serializeDocument(rootDoc)) + existingAttrAngleExtra(rootDoc, 0);

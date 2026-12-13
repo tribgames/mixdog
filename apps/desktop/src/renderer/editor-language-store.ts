@@ -297,6 +297,37 @@ function dropStoppedServerDiagnostics(event: DesktopLspStatusEvent): boolean {
   return dropped;
 }
 
+/** A stopped server of an idle project takes its status with it, and a project-level stop every status of its language or
+ *  server in that project. */
+function removeStoppedProjectStatuses(event: DesktopLspStatusEvent, key: string, projectKey: string): boolean {
+  let removed = statuses.delete(key);
+  if (event.relPath) return removed;
+  for (const [entryKey, entry] of statuses) {
+    if (normalizeProjectPath(entry.projectPath) !== projectKey) continue;
+    if (entry.languageId !== event.languageId && !(event.server && entry.server === event.server)) continue;
+    statuses.delete(entryKey);
+    removed = true;
+  }
+  return removed;
+}
+
+function acceptLspStatus(event: DesktopLspStatusEvent): void {
+  const droppedDiagnostics = dropStoppedServerDiagnostics(event);
+  const key = statusKey(event.projectPath, event.languageId, event.relPath);
+  if (event.relPath && !isDocumentOwnedOrActive(event.projectPath, event.relPath)) {
+    if (statuses.delete(key) || droppedDiagnostics) publish();
+    return;
+  }
+  const projectKey = normalizeProjectPath(event.projectPath);
+  if (event.status === 'stopped' && !hasProjectDocumentOwner(projectKey) && !isActiveProject(projectKey)) {
+    const removed = removeStoppedProjectStatuses(event, key, projectKey);
+    if (droppedDiagnostics || removed) publish();
+    return;
+  }
+  statuses.set(key, event);
+  publish();
+}
+
 export function ensureEditorLanguageStore(): void {
   const api = window.mixdogDesktop ?? null;
   if (api === boundApi) return;
@@ -304,34 +335,7 @@ export function ensureEditorLanguageStore(): void {
   unsubscribeStatus?.();
   boundApi = api;
   unsubscribeDiagnostics = api?.subscribeLspDiagnostics?.(acceptLspDiagnostics) ?? null;
-  unsubscribeStatus =
-    api?.subscribeLspStatus?.((event) => {
-      const droppedDiagnostics = dropStoppedServerDiagnostics(event);
-      const key = statusKey(event.projectPath, event.languageId, event.relPath);
-      if (event.relPath && !isDocumentOwnedOrActive(event.projectPath, event.relPath)) {
-        if (statuses.delete(key) || droppedDiagnostics) publish();
-        return;
-      }
-      const projectKey = normalizeProjectPath(event.projectPath);
-      if (event.status === 'stopped' && !hasProjectDocumentOwner(projectKey) && !isActiveProject(projectKey)) {
-        let removed = statuses.delete(key);
-        if (!event.relPath) {
-          for (const [entryKey, entry] of statuses) {
-            if (
-              normalizeProjectPath(entry.projectPath) === projectKey &&
-              (entry.languageId === event.languageId || (event.server && entry.server === event.server))
-            ) {
-              statuses.delete(entryKey);
-              removed = true;
-            }
-          }
-        }
-        if (droppedDiagnostics || removed) publish();
-        return;
-      }
-      statuses.set(key, event);
-      publish();
-    }) ?? null;
+  unsubscribeStatus = api?.subscribeLspStatus?.(acceptLspStatus) ?? null;
 }
 
 /** A document's own open/sync answer carries its server state. Recorded like

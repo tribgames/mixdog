@@ -214,6 +214,10 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
     if (!browserHost) return { enabled: false, shown: false };
     return browserHost.browserPresentNative(requiredSessionId(sessionId), nativeRect(rect));
   });
+  const host = (feature: string): BrowserIpcHost => {
+    if (!browserHost) throw new Error(`${feature} is unavailable in this app surface.`);
+    return browserHost;
+  };
   const consumers = new Map<string, { owner: string; guest: number; pixels: boolean; sender: number }>();
   const watched = new WeakSet<Electron.WebContents>();
   const report = (owner: string, guest: number) => {
@@ -228,7 +232,7 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
   handle(
     DESKTOP_IPC.browserSetActiveGuest,
     (event, sessionId, webContentsId, active, pixels = active, pane = 'default') => {
-      if (!browserHost) throw new Error('Browser Use is unavailable in this app surface.');
+      host('Browser Use');
       const ownerSessionId = requiredSessionId(sessionId);
       const guestId = requiredGuestId(webContentsId);
       if (typeof active !== 'boolean') throw new TypeError('Browser guest activity is invalid.');
@@ -271,7 +275,7 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
     browserHost.releaseSession(pageId);
   });
   handle(DESKTOP_IPC.browserConfigureGuestViewport, (_event, sessionId, webContentsId, value) => {
-    if (!browserHost) throw new Error('Browser Use is unavailable in this app surface.');
+    const browser = host('Browser Use');
     const ownerSessionId = requiredSessionId(sessionId);
     const guestId = requiredGuestId(webContentsId);
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -314,7 +318,7 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
       touch: input.touch,
       userAgent,
     };
-    return browserHost.configureGuestViewport(ownerSessionId, guestId, config);
+    return browser.configureGuestViewport(ownerSessionId, guestId, config);
   });
   handle(DESKTOP_IPC.browserApprovalDecide, async (event, id, decision, reason) => {
     if (decideApproval) {
@@ -324,77 +328,46 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin, decideAp
     const { decideBrowserApproval } = await import('./browser/approval-dialog');
     decideBrowserApproval(event.sender, id, decision, reason);
   });
-  handle(DESKTOP_IPC.browserProfileImportSources, () => {
-    if (!browserHost) throw new Error('Browser profile import is unavailable in this app surface.');
-    return browserHost.browserImportSources();
-  });
-  handle(DESKTOP_IPC.browserProfileImportStart, (_event, value) => {
-    if (!browserHost) throw new Error('Browser profile import is unavailable in this app surface.');
-    return browserHost.browserImport(normalizeBrowserImportRequest(value));
-  });
-  handle(DESKTOP_IPC.browserCookieAutoImportStatus, () => {
-    if (!browserHost) throw new Error('Browser profile import is unavailable in this app surface.');
-    return browserHost.browserCookieAutoImportStatus();
-  });
-  handle(DESKTOP_IPC.browserCookieAutoImportConfigure, (_event, value) => {
-    if (!browserHost) throw new Error('Browser profile import is unavailable in this app surface.');
-    return browserHost.browserCookieAutoImportConfigure(normalizeCookieAutoImportRequest(value));
-  });
-  handle(DESKTOP_IPC.browserCookieAutoImportForgetKey, () => {
-    if (!browserHost) throw new Error('Browser profile import is unavailable in this app surface.');
-    return browserHost.browserCookieAutoImportForgetKey();
-  });
-  handle(DESKTOP_IPC.browserHistorySearch, (_event, query) => {
-    if (!browserHost) throw new Error('Browser history is unavailable in this app surface.');
-    return browserHost.browserHistorySearch(normalizeBrowserHistoryQuery(query));
-  });
-  handle(DESKTOP_IPC.browserCredentialSuggestions, (_event, sessionId) => {
-    if (!browserHost) throw new Error('Stored browser credentials are unavailable in this app surface.');
-    return browserHost.browserCredentialSuggestions(requiredSessionId(sessionId));
-  });
+  handle(DESKTOP_IPC.browserProfileImportSources, () => host('Browser profile import').browserImportSources());
+  handle(DESKTOP_IPC.browserProfileImportStart, (_event, value) =>
+    host('Browser profile import').browserImport(normalizeBrowserImportRequest(value))
+  );
+  handle(DESKTOP_IPC.browserCookieAutoImportStatus, () =>
+    host('Browser profile import').browserCookieAutoImportStatus()
+  );
+  handle(DESKTOP_IPC.browserCookieAutoImportConfigure, (_event, value) =>
+    host('Browser profile import').browserCookieAutoImportConfigure(normalizeCookieAutoImportRequest(value))
+  );
+  handle(DESKTOP_IPC.browserCookieAutoImportForgetKey, () =>
+    host('Browser profile import').browserCookieAutoImportForgetKey()
+  );
+  handle(DESKTOP_IPC.browserHistorySearch, (_event, query) =>
+    host('Browser history').browserHistorySearch(normalizeBrowserHistoryQuery(query))
+  );
+  handle(DESKTOP_IPC.browserCredentialSuggestions, (_event, sessionId) =>
+    host('Stored browser credentials').browserCredentialSuggestions(requiredSessionId(sessionId))
+  );
   handle(DESKTOP_IPC.browserCredentialFill, (_event, sessionId, credentialId, fillId) => {
-    if (!browserHost) throw new Error('Stored browser credentials are unavailable in this app surface.');
+    const browser = host('Stored browser credentials');
     if (fillId !== undefined && (typeof fillId !== 'string' || !/^secret_[A-Za-z0-9-]{8,80}$/.test(fillId))) {
       throw new TypeError('Saved-login fill binding is invalid.');
     }
-    return browserHost.browserCredentialFill(
-      requiredSessionId(sessionId),
-      normalizeBrowserCredentialId(credentialId),
-      fillId
-    );
+    return browser.browserCredentialFill(requiredSessionId(sessionId), normalizeBrowserCredentialId(credentialId), fillId);
   });
-  handle(DESKTOP_IPC.browserSignedInSites, () => {
-    if (!browserHost) throw new Error('Browser sign-ins are unavailable in this app surface.');
-    return browserHost.browserSignedInSites();
-  });
-  handle(DESKTOP_IPC.browserSignOutSite, (_event, site) => {
-    if (!browserHost) throw new Error('Browser sign-ins are unavailable in this app surface.');
-    return browserHost.browserSignOutSite(normalizeSignedInSite(site));
-  });
-  handle(DESKTOP_IPC.browserClearSignIns, () => {
-    if (!browserHost) throw new Error('Browser sign-ins are unavailable in this app surface.');
-    return browserHost.browserClearSignIns();
-  });
-  handle(DESKTOP_IPC.browserVaultLogins, () => {
-    if (!browserHost) throw new Error('Saved logins are unavailable in this app surface.');
-    return browserHost.browserVaultLogins();
-  });
-  handle(DESKTOP_IPC.browserVaultSave, (_event, input) => {
-    if (!browserHost) throw new Error('Saved logins are unavailable in this app surface.');
-    return browserHost.browserVaultSave(normalizeVaultLoginInput(input));
-  });
-  handle(DESKTOP_IPC.browserVaultDelete, (_event, id) => {
-    if (!browserHost) throw new Error('Saved logins are unavailable in this app surface.');
-    return browserHost.browserVaultDelete(requiredVaultLoginId(id));
-  });
-  handle(DESKTOP_IPC.browserLinkedSignIns, () => {
-    if (!browserHost) throw new Error('Saved logins are unavailable in this app surface.');
-    return browserHost.browserLinkedSignIns();
-  });
-  handle(DESKTOP_IPC.browserLinkedSignInDelete, (_event, id) => {
-    if (!browserHost) throw new Error('Saved logins are unavailable in this app surface.');
-    return browserHost.browserLinkedSignInDelete(requiredVaultLoginId(id, 'Linked sign-in'));
-  });
+  handle(DESKTOP_IPC.browserSignedInSites, () => host('Browser sign-ins').browserSignedInSites());
+  handle(DESKTOP_IPC.browserSignOutSite, (_event, site) =>
+    host('Browser sign-ins').browserSignOutSite(normalizeSignedInSite(site))
+  );
+  handle(DESKTOP_IPC.browserClearSignIns, () => host('Browser sign-ins').browserClearSignIns());
+  handle(DESKTOP_IPC.browserVaultLogins, () => host('Saved logins').browserVaultLogins());
+  handle(DESKTOP_IPC.browserVaultSave, (_event, input) =>
+    host('Saved logins').browserVaultSave(normalizeVaultLoginInput(input))
+  );
+  handle(DESKTOP_IPC.browserVaultDelete, (_event, id) => host('Saved logins').browserVaultDelete(requiredVaultLoginId(id)));
+  handle(DESKTOP_IPC.browserLinkedSignIns, () => host('Saved logins').browserLinkedSignIns());
+  handle(DESKTOP_IPC.browserLinkedSignInDelete, (_event, id) =>
+    host('Saved logins').browserLinkedSignInDelete(requiredVaultLoginId(id, 'Linked sign-in'))
+  );
   // A login takeover's sign-in window: only the takeover this PC saw for that
   // session (its page comes from the session state, never from the caller).
   const loginWindows = (sessionId: unknown, id: unknown) => {

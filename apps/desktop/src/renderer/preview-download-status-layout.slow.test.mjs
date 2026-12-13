@@ -149,12 +149,27 @@ async function stackedFailure() {
 }
 
 // The entry's sheets (bootstrap-styles.ts opens with ui/tokens.css, the .mx-button rules) and the pane's own.
-const styles = async () =>
-  [
-    await readFile(new URL('./ui/tokens.css', import.meta.url), 'utf8'),
-    await appStyles(),
-    await readFile(new URL('./visualize.css', import.meta.url), 'utf8'),
-  ].join('\n');
+let sheets;
+const styles = () =>
+  (sheets ??= (async () =>
+    [
+      await readFile(new URL('./ui/tokens.css', import.meta.url), 'utf8'),
+      await appStyles(),
+      await readFile(new URL('./visualize.css', import.meta.url), 'utf8'),
+    ].join('\n'))());
+
+let chrome;
+/** A fresh page of the file's one Chrome. */
+const openPage = async () => {
+  chrome ??= launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  return (await chrome).newPage();
+};
+test.after(async () => {
+  if (chrome) await (await chrome).close();
+});
 
 const frame = (id, width, html, height = 640) =>
   `<div id="${id}" style="display:flex;flex-direction:column;width:${width}px;height:${height}px">${html}</div>`;
@@ -187,15 +202,10 @@ const layout = (page) =>
     return out;
   });
 
-test('a preview downloading before it shows stacks its line, bar and one-line Cancel on every phone width and text size', async (t) => {
+test('a preview downloading before it shows stacks its line, bar and one-line Cancel on every phone width and text size', async () => {
   const { editor, downloading } = await surfaces();
   const css = await styles();
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage();
   for (const [width, phone] of [
     [280, true],
     [320, true],
@@ -227,15 +237,10 @@ test('a preview downloading before it shows stacks its line, bar and one-line Ca
   }
 });
 
-test('a failed reload in a stack of three video panes shows its whole Retry, a 36px target, on every phone width and text size', async (t) => {
+test('a failed reload in a stack of three video panes shows its whole Retry, a 36px target, on every phone width and text size', async () => {
   const stacked = await stackedFailure();
   const css = await styles();
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage();
   for (const width of [280, 320, 375, 412]) {
     await page.setViewport({ width, height: 568, hasTouch: true });
     for (const scale of ['', '--mx-ui-scale:1.5']) {
@@ -290,12 +295,7 @@ test('a failed reload in a stack of three video panes shows its whole Retry, a 3
 test('Visualize Retry / Cancel and the Session unavailable Retry read at 4.5:1 or more, the bar 3:1, dark and light', async (t) => {
   const { downloading, cancelled, unavailable } = await surfaces();
   const css = await styles();
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage();
   await page.setViewport({ width: 375, height: 1800, hasTouch: true });
   // The Session unavailable card lies over the conversation it stands in for.
   await page.setContent(

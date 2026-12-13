@@ -199,6 +199,7 @@ export function ImageLightbox({
   const item = items[Math.min(index, items.length - 1)];
   const zoomed = view.scale !== 1;
   const target = item.target;
+  const saveMode = lightboxSaveMode(item);
 
   useEffect(() => {
     if (typeof dialog.current?.showModal === 'function') dialog.current.showModal();
@@ -326,9 +327,9 @@ export function ImageLightbox({
           })}
         {item.openDefault &&
           button(t('Open in default app'), <ExternalLink size={16} aria-hidden="true" />, item.openDefault)}
-        {lightboxSaveMode(item) &&
+        {saveMode &&
           button(
-            lightboxSaveMode(item) === 'device' ? t('Download / Share') : t('Save as'),
+            saveMode === 'device' ? t('Download / Share') : t('Save as'),
             <Download size={16} aria-hidden="true" />,
             () => saveLightboxItem(sessionId, item)
           )}

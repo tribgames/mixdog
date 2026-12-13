@@ -138,7 +138,7 @@ export function useAutoEffortRoute(
 ) {
   const hostSupportsRouteAuto = hostRouteAutoEffort();
   const wantsMaster = hostSupportsRouteAuto && (capable || modelKnown);
-  const master = useAutoEffort(wantsMaster);
+  const master = useAutoEffortState(wantsMaster);
   const available = hostSupportsRouteAuto && masterActive(master);
   let autoEffort: { enabled: boolean; pending: boolean; unavailable?: boolean } | null = null;
   if (capable && available) autoEffort = { enabled: routeAutoEffortActive(effortAuto, master), pending: false };
@@ -182,23 +182,13 @@ export function cachedAutoEffortCapable(provider: string, model: string): boolea
 
 /** Live `displayEffortLabel` for a route. */
 export function useAutoEffortShown(capable: boolean, savedEffort: string, effortAuto?: boolean | null): boolean {
-  const master = useAutoEffort(capable);
+  const master = useAutoEffortState(capable);
   const autoOn = routeAutoEffortActive(effortAuto, master);
   return displayEffortLabel(savedEffort, { autoOn, capable }) !== null;
 }
 
 /** The Auto reasoning state (judge availability + legacy default); `wanted` triggers the first read. */
 export function useAutoEffortState(wanted: boolean): AutoEffortState | null {
-  return useAutoEffort(wanted);
-}
-
-/** The legacy feature switch is installed, supported and on; `wanted` triggers the first read. */
-export function useAutoEffortMasterOn(wanted: boolean): boolean {
-  return masterActive(useAutoEffort(wanted));
-}
-
-/** The switch state; `wanted` (the model supports it) triggers the first read. */
-function useAutoEffort(wanted: boolean): AutoEffortState | null {
   useEffect(() => {
     if (wanted && current === null) void refreshAutoEffort();
   }, [wanted]);

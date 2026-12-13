@@ -24,7 +24,7 @@ import {
   type WireFields,
 } from './connection';
 
-export const HOST_COMPUTER_PIXELS = 'host/computer/pixels';
+const HOST_COMPUTER_PIXELS = 'host/computer/pixels';
 
 export interface ComputerPixelsDeps {
   /** A request to the core (`blob/put`). */

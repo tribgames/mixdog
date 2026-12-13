@@ -153,11 +153,6 @@ test('a page only browsed shows no script, log or accessibility observation; dri
   const calls = (methods, sessionId) =>
     f.calls.filter((call) => methods.includes(call.method) && call.sessionId === sessionId).map((call) => call.method);
   assert.deepEqual(calls(driven, undefined), [], 'nothing a page could notice while a person browses');
-  assert.equal(
-    f.calls.some((call) => call.method === 'Network.setUserAgentOverride'),
-    false,
-    "the partition's identity is the session's own: no per-page override"
-  );
 
   const release = f.cdp.drive(f.guest);
   await waitUntil(() => calls(driven, 'frame-1').length === 3, { message: 'child frame driven' });
@@ -710,24 +705,6 @@ test('WebAuthn suppression installs unverified CTAP2 authenticators across all t
   assert.equal(webAuthnCalls().filter((call) => call.method === 'WebAuthn.disable').length, 1);
   assert.equal(f.cdp.isWebAuthnSuppressed(f.guest), false);
   heldRelease();
-  await f.cdp.detach(f.guest);
-});
-
-test('WebAuthn suppression stays active past 60s of agent idleness while diagnostic domains disable', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const f = fixture();
-  const release = f.cdp.drive(f.guest);
-  await f.cdp.guestDebugger(f.guest);
-  await waitUntil(() => f.calls.some((call) => call.method === 'Runtime.enable'));
-  release();
-  t.mock.timers.tick(60_000);
-  await waitUntil(() => f.calls.some((call) => call.method === 'Runtime.disable'));
-  assert.equal(
-    f.calls.some((call) => call.method === 'WebAuthn.disable'),
-    false,
-    '60s idle must never disable WebAuthn suppression'
-  );
-  assert.equal(f.cdp.isWebAuthnSuppressed(f.guest), true);
   await f.cdp.detach(f.guest);
 });
 

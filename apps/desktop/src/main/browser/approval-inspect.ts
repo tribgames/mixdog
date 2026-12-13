@@ -30,7 +30,7 @@ export interface ApprovalInspectTarget {
   point?: { x: number; y: number };
 }
 
-export interface InspectedFormField {
+interface InspectedFormField {
   label: string;
   value: string;
   masked: boolean;
@@ -113,8 +113,7 @@ export async function hasSensitiveSnapshotRisk(
     totalUnreadable += parsed.unreadableFrames;
   }
   const readChildFrames = Math.max(0, rawResults.length - 1);
-  if (totalUnreadable > readChildFrames) return true;
-  return false;
+  return totalUnreadable > readChildFrames;
 }
 
 /** Isolated-world function declaration that inspects `this` directly via `callRef`

@@ -176,7 +176,7 @@ for (const result of ['code', 'sections']) {
   });
 
   test(`a selection in a long tool result (${result}) holds every row between its ends, and frees them when it ends`, async (t) => {
-    const { page, errors, read, sameView, max, step } = await openPanels(t, result);
+    const { page, errors, read, max, step } = await openPanels(t, result);
     await page.evaluate(`window.scrollBoth(${8 * step})`);
     const selectedText = (id) =>
       page.evaluate(`(async () => {

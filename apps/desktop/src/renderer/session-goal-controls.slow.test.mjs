@@ -327,10 +327,9 @@ test('expanded Goal separates title, task copy, and supporting text with the exi
 
 const STOP_CONFIRM = '.session-goal-confirm .session-goal-actions button:last-child';
 
-// One bundle for the file's stop-confirmation checks: each built the same half-second bundle again.
 let stopConfirmationBundle;
 async function openStopConfirmation(t) {
-  const bundle = await (stopConfirmationBundle ??= build({
+  stopConfirmationBundle ??= build({
     // Vite-only `?worker` imports carry no esbuild meaning, and the capsule
     // never reaches a Monaco worker at runtime.
     plugins: [
@@ -383,7 +382,8 @@ async function openStopConfirmation(t) {
     format: 'iife',
     jsx: 'automatic',
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
-  }));
+  });
+  const bundle = await stopConfirmationBundle;
   const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
   const css = (
     await Promise.all(

@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { build } from 'esbuild';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -40,7 +41,7 @@ test('/goal and the add menu open the same goal editor without creating or faili
     },
     onFocusComposer: () => () => {},
   };
-  const directory = mkdtempSync(join(fileURLToPath(new URL('../../', import.meta.url)), '.goal-entry-'));
+  const directory = mkdtempSync(join(tmpdir(), 'goal-entry-'));
   const host = document.getElementById('root');
   const root = createRoot(host);
   try {
@@ -51,10 +52,21 @@ test('/goal and the add menu open the same goal editor without creating or faili
       bundle: true,
       platform: 'node',
       format: 'esm',
-      packages: 'external',
       jsx: 'automatic',
       loader: { '.css': 'empty' },
       plugins: [
+        {
+          // Packages stay outside the bundle, named by where this tree resolves them: the bundle, written outside the
+          // repository, shares this test's React.
+          name: 'packages-from-this-tree',
+          setup(pluginBuild) {
+            pluginBuild.onResolve({ filter: /^[^./]/ }, (args) =>
+              args.kind === 'entry-point'
+                ? undefined
+                : { path: args.path.startsWith('node:') ? args.path : import.meta.resolve(args.path), external: true }
+            );
+          },
+        },
         {
           // The side-question card renders markdown, and the attachment menu loads
           // the image viewer (whose MarkdownLink reaches lazy-widgets); both lead to

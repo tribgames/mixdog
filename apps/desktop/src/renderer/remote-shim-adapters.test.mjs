@@ -52,15 +52,13 @@ test('every file the adapter glob matches yields an adapter, in file-name order'
     adapters.every((adapter) => adapter && typeof adapter.group === 'string'),
     `adapters: ${JSON.stringify(groups)}`
   );
-  const matched = readdirSync(here)
-    .filter(
-      (name) =>
-        /^remote-protocol-.*\.ts$/.test(name) &&
-        name !== 'remote-protocol-queue.ts' &&
-        readFileSync(join(here, name), 'utf8').includes('export const adapter')
-    )
-    .sort();
-  assert.equal(adapters.length, matched.length, 'one adapter per adapter file, none from a helper file');
+  // Every module the glob's pattern names that exports an adapter, read from the modules themselves, in file-name order.
+  const exported = [];
+  for (const name of readdirSync(here).filter((file) => /^remote-protocol-.*\.ts$/.test(file)).sort()) {
+    const { adapter } = await import(pathToFileURL(join(here, name)).href);
+    if (adapter) exported.push(adapter.group);
+  }
+  assert.deepEqual(groups, exported, 'one adapter per adapter module, none from a helper module');
   assert.ok(groups.includes('chat'), `the chat adapter is in the table: ${JSON.stringify(groups)}`);
   for (const adapter of adapters) {
     const answered = [adapter.calls, adapter.fires, adapter.capabilities].reduce(
@@ -88,6 +86,8 @@ test('the router builds over the bundled table, which holds every request name t
   const held = new Set(
     adapters.flatMap((adapter) => [...Object.keys(adapter.calls ?? {}), ...Object.keys(adapter.fires ?? {})])
   );
+  // Read from the source: a member reaches only the request its arguments and the peer's flags pick, so calling the
+  // members would not list every name.
   const api = readFileSync(join(here, 'remote-shim-api.ts'), 'utf8');
   const named = [...api.matchAll(/\b(?:call|fire)(?:<[^()]*?>)?\(\s*'([A-Za-z]+)'/g)].map((match) => match[1]);
   assert.ok(named.length > 100, `the shim names ${named.length} requests`);

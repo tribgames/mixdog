@@ -1,5 +1,6 @@
 // The argument checks of the remote Files and editor calls before they reach the desktop (ipc-validation.ts), with the
 // same error texts. The phone's adapter makes them before it sends a protocol request.
+import { requireAllowedKeys } from './capability-request';
 import { DESKTOP_LSP_REQUEST_METHODS } from './contract-workspace';
 import { requiredString } from './remote-arguments';
 
@@ -55,10 +56,6 @@ export function textFileEncoding(value: unknown): TextFileEncoding | undefined {
   throw new TypeError('file encoding is invalid.');
 }
 
-const allowedKeys = (input: Record<string, unknown>, allowed: ReadonlySet<string>, name: string): void => {
-  if (Object.keys(input).some((key) => !allowed.has(key)))
-    throw new TypeError(`${name} contains an unsupported field.`);
-};
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -74,7 +71,7 @@ export interface WorkspaceSearchOptions {
 }
 export function workspaceSearchOptions(value: unknown): WorkspaceSearchOptions {
   if (!plainObject(value)) throw new TypeError('Workspace search options are invalid.');
-  allowedKeys(value, WORKSPACE_SEARCH_KEYS, 'Workspace search options');
+  requireAllowedKeys(value, WORKSPACE_SEARCH_KEYS, 'Workspace search options');
   const limit = value.maxResults === undefined ? 2_000 : value.maxResults;
   const query = requiredString(value.query, 'search query', 4_096);
   if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > 5_000)
@@ -123,7 +120,7 @@ const LSP_METHODS: ReadonlySet<string> = new Set(DESKTOP_LSP_REQUEST_METHODS);
 
 export function lspDocumentInput(value: unknown) {
   if (!plainObject(value)) throw new TypeError('LSP document input is invalid.');
-  allowedKeys(value, LSP_DOCUMENT_KEYS, 'LSP document input');
+  requireAllowedKeys(value, LSP_DOCUMENT_KEYS, 'LSP document input');
   if (value.kind !== 'open' && value.kind !== 'change' && value.kind !== 'save' && value.kind !== 'close') {
     throw new TypeError('LSP document kind is invalid.');
   }
@@ -150,7 +147,7 @@ export function lspDocumentInput(value: unknown) {
 
 export function lspRequestInput(value: unknown) {
   if (!plainObject(value)) throw new TypeError('LSP request input is invalid.');
-  allowedKeys(value, LSP_REQUEST_KEYS, 'LSP request input');
+  requireAllowedKeys(value, LSP_REQUEST_KEYS, 'LSP request input');
   const method = requiredString(value.method, 'LSP method', 128);
   if (!LSP_METHODS.has(method)) throw new TypeError('LSP method is unavailable.');
   const params = value.params === undefined ? {} : value.params;
@@ -170,7 +167,7 @@ export function workspaceTextWrites(value: unknown) {
     throw new TypeError('Workspace edit files are invalid.');
   return value.map((row) => {
     if (!plainObject(row)) throw new TypeError('Workspace edit file is invalid.');
-    allowedKeys(row, WORKSPACE_WRITE_KEYS, 'Workspace edit file');
+    requireAllowedKeys(row, WORKSPACE_WRITE_KEYS, 'Workspace edit file');
     if (
       typeof row.content !== 'string' ||
       row.content.length > MAX_TEXT_FILE_LENGTH ||

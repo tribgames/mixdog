@@ -84,6 +84,7 @@ export function StudioDetailPrompt({
 }) {
   const [promptClamped, setPromptClamped] = useState(false);
   const promptNode = useRef<HTMLParagraphElement>(null);
+  const copyLabel = copied ? t('Copied') : t('Copy');
 
   // Show all appears only when the line clamp actually cut the prompt.
   const prompt = asset.prompt;
@@ -111,14 +112,9 @@ export function StudioDetailPrompt({
               {promptOpen ? t('Show less') : t('Show all')}
             </button>
           ) : null}
-          <button
-            type="button"
-            aria-label={copied ? t('Copied') : t('Copy')}
-            title={copied ? t('Copied') : t('Copy')}
-            onClick={() => onCopyPrompt(asset)}
-          >
+          <button type="button" aria-label={copyLabel} title={copyLabel} onClick={() => onCopyPrompt(asset)}>
             <Copy size={12} aria-hidden="true" />
-            <span className="studio-detail-tool-label">{copied ? t('Copied') : t('Copy')}</span>
+            <span className="studio-detail-tool-label">{copyLabel}</span>
           </button>
           <button
             type="button"
@@ -216,6 +212,7 @@ export function StudioDetailActions({
   onUseAsReference: (asset: MediaAsset) => void;
 }) {
   const runCredits = asset.credits ? Math.round(asset.credits * mediaJobCount(asset)) : 0;
+  const ssh = isSshConnectionWindow();
   return (
     <div className="studio-detail-actions">
       <button
@@ -292,12 +289,12 @@ export function StudioDetailActions({
         <button
           type="button"
           className="studio-detail-folder"
-          aria-label={isSshConnectionWindow() ? t('Reveal in Files') : t('Folder')}
-          data-tooltip={isSshConnectionWindow() ? t('Reveal in Files') : t('Open folder')}
+          aria-label={ssh ? t('Reveal in Files') : t('Folder')}
+          data-tooltip={ssh ? t('Reveal in Files') : t('Open folder')}
           onClick={() => onOpenFolder(asset)}
         >
           <FolderOpen size={16} aria-hidden="true" />
-          <span>{isSshConnectionWindow() ? t('Reveal in Files') : t('Folder')}</span>
+          <span>{ssh ? t('Reveal in Files') : t('Folder')}</span>
         </button>
       )}
       <button

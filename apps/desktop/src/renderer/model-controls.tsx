@@ -645,12 +645,6 @@ export const ModelSelector = memo(function ModelSelector({
   // (`none:none`), then re-keys on the route: the superseded key must not
   // hold the boot cover waiting for a ready no render will report.
   useEffect(() => holdBootSurface('model-controls', modelBootKey), [modelBootKey]);
-  // An in-flight write no longer locks the controls. The selection is previewed
-  // locally the moment it is clicked, so disabling the picker until the runtime
-  // replied only made it look frozen — and swallowed the next click.
-  const modelUnavailable = modelDisabled;
-  const tuningUnavailable = tuningDisabled;
-  const displayedFast = fast;
   // The whole catalog, newest first per provider. Which rows /model lists is
   // Model management's call (selectableModels); a hidden model in use still
   // names the trigger from here.
@@ -755,7 +749,7 @@ export const ModelSelector = memo(function ModelSelector({
     modelChoice = false,
     write = () => window.mixdogDesktop.setModelRoute(selection, sessionId) as Promise<unknown>
   ) => {
-    if (modelUnavailable) return false;
+    if (modelDisabled) return false;
     if (onDraftModelSelection) {
       onDraftModelSelection(selection);
       return true;
@@ -785,14 +779,15 @@ export const ModelSelector = memo(function ModelSelector({
         provider,
         model,
         effort,
-        fast: displayedFast,
+        fast,
         effortAuto,
         modelParameters: selectedModelParameters,
         contextPercent: ownContextPercent,
         exactContextField,
       }),
       !(option.provider === provider && option.model === model)
-    ); // The /model row menu saves through Model management's own capability; the
+    );
+  // The /model row menu saves through Model management's own capability; the
   // list updates at once and the re-read that follows confirms it.
   const setModelPreference = async (option: DesktopModelOption, change: Omit<ModelPreferenceChange, 'model'>) => {
     const api = window.mixdogDesktop;
@@ -809,7 +804,7 @@ export const ModelSelector = memo(function ModelSelector({
     }
   };
   const changeSpeed = async (speed: RouteSpeed) => {
-    if (tuningUnavailable) return;
+    if (tuningDisabled) return;
     const offersTier = modelOffersUltrafast(known);
     const next = speedRouteFields(speed, modelParameters ?? {}, offersTier);
     await route(
@@ -827,9 +822,9 @@ export const ModelSelector = memo(function ModelSelector({
     );
   };
   const changeEffort = async (effort: string) => {
-    if (tuningUnavailable) return;
+    if (tuningDisabled) return;
     const nextFast = fastCapable
-      ? modelFastAvailable(known, effort, selectedModelParameters) && displayedFast
+      ? modelFastAvailable(known, effort, selectedModelParameters) && fast
       : undefined;
     // A picked level is explicit: it turns the route's Auto effort off (the
     // runtime's setEffort does the same), or Auto would replace it next turn.
@@ -845,7 +840,7 @@ export const ModelSelector = memo(function ModelSelector({
         ...ownContextFields,
       },
       false,
-      nextFast === false && displayedFast
+      nextFast === false && fast
         ? undefined
         : async () => {
             const result = await window.mixdogDesktop.invokeCapability<string | false>({
@@ -860,12 +855,12 @@ export const ModelSelector = memo(function ModelSelector({
   };
 
   const changeContext = async (nextContextPercent: number, nextContextTokens?: number) => {
-    if (!known || !maxContextWindow || tuningUnavailable) return;
+    if (!known || !maxContextWindow || tuningDisabled) return;
     await route({
       provider,
       model,
       ...(effort ? { effort } : {}),
-      ...(fastControlVisible ? { fast: displayedFast } : {}),
+      ...(fastControlVisible ? { fast: fast } : {}),
       ...carriedEffortAutoField,
       ...routedParameterFields,
       contextPercent: nextContextPercent,
@@ -874,12 +869,12 @@ export const ModelSelector = memo(function ModelSelector({
   };
   // This route's Auto reasoning switch: the route changes, never the master.
   const changeAutoEffort = async (enabled: boolean) => {
-    if (!known || tuningUnavailable || !provider || !model) return;
+    if (!known || tuningDisabled || !provider || !model) return;
     const selection: DesktopModelSelection = {
       provider,
       model,
       ...(effort ? { effort } : {}),
-      ...(fastControlVisible ? { fast: displayedFast } : {}),
+      ...(fastControlVisible ? { fast: fast } : {}),
       effortAuto: enabled,
       ...routedParameterFields,
       ...ownContextFields,
@@ -891,10 +886,10 @@ export const ModelSelector = memo(function ModelSelector({
     await route(selection);
   };
   const changeModelParameter = async (id: string, value: string) => {
-    if (!known || tuningUnavailable) return;
+    if (!known || tuningDisabled) return;
     const nextModelParameters = { ...selectedModelParameters, [id]: value };
     const nextFast = fastControlVisible
-      ? modelFastAvailable(known, effort, nextModelParameters) && displayedFast
+      ? modelFastAvailable(known, effort, nextModelParameters) && fast
       : undefined;
     await route({
       provider,
@@ -924,7 +919,7 @@ export const ModelSelector = memo(function ModelSelector({
         effort={displayEffort}
         turnEffort={notApplicable.has('effort') ? '' : turnEffort}
         effortOptions={notApplicable.has('effort') ? [] : known?.effortOptions || []}
-        fast={displayedFast && !notApplicable.has('fast')}
+        fast={fast && !notApplicable.has('fast')}
         fastVisible={fastControlVisible}
         fastAvailable={fastAvailable}
         contextVisible={maxContextWindow > 0 && !notApplicable.has('contextWindow')}
@@ -940,8 +935,8 @@ export const ModelSelector = memo(function ModelSelector({
         catalogRefreshing={catalogRefreshing}
         catalogError={catalogError}
         providerSetupError={providerSetupError}
-        modelDisabled={modelUnavailable}
-        tuningDisabled={tuningUnavailable}
+        modelDisabled={modelDisabled}
+        tuningDisabled={tuningDisabled}
         tooltip={
           catalogLoaded && selectableModels.length === 0 ? t('Add a provider to load models') : t('Choose model')
         }

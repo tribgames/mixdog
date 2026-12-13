@@ -1,6 +1,6 @@
 import type { ToolApprovalDecision } from './contract';
 
-export type PermissionScope = { id: string; kind: string; label: string };
+type PermissionScope = { id: string; kind: string; label: string };
 
 const ALWAYS_KINDS = ['allow_always', 'always'];
 const ONCE_KINDS = ['allow_once', 'once', 'allow_session', 'session', 'allow_scoped'];
@@ -40,10 +40,7 @@ function permissionScopesOf(approval: unknown): Record<string, unknown>[] {
 export function approvalAllowIsPointerOnly(approval: unknown): boolean {
   const request = recordOf(approval);
   if (!request) return false;
-  if (request.payment === true) {
-    return true;
-  }
-  if (request.kind === 'connector') return true;
+  if (request.payment === true || request.kind === 'connector') return true;
   const category = request.kind === 'outbound' ? String(recordOf(request.outbound)?.category || '') : '';
   if (category === 'payment' || category === 'delete') return true;
   const action = String(recordOf(request.args)?.action || '').toLowerCase();

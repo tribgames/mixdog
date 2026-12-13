@@ -252,15 +252,6 @@ test('a paired device shows the device group, not the PC group, and sends a test
   assert.equal(document.querySelector('[role="status"]').textContent, 'Sent to Galaxy S24.');
 });
 
-test('a failed write rolls the control back', async (t) => {
-  const made = makeApi(makeState(), { failWrites: true });
-  const { document } = await mountPanel(t, made);
-  await clickEl(checkbox(document, 'Taskbar flash'));
-  await settle();
-  assert.equal(made.calls.length, 1);
-  assert.equal(checkbox(document, 'Taskbar flash').checked, true);
-});
-
 /** An API whose writes and reads wait for the test to answer them. */
 function deferredApi(state) {
   const made = makeApi(state);
@@ -524,11 +515,13 @@ test('a failed first read shows the error with a retry that loads the panel', as
 });
 
 test('a failed write shows its error and rolls the control back', async (t) => {
-  const { document } = await mountPanel(t, makeApi(makeState(), { failWrites: true }));
+  const made = makeApi(makeState(), { failWrites: true });
+  const { document } = await mountPanel(t, made);
   const toggle = checkbox(document, 'Taskbar flash');
   assert.equal(toggle.checked, true);
   await clickEl(toggle);
   await settle();
+  assert.equal(made.calls.length, 1);
   assert.equal(checkbox(document, 'Taskbar flash').checked, true, 'rolled back');
   const alert = document.querySelector('[role="alert"]');
   assert.match(alert.textContent, /Couldn't save notification settings\./);

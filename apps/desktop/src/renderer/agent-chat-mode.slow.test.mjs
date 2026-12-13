@@ -767,13 +767,6 @@ test("a typing bubble right after the user's message carries the agent's face an
   assert.equal(fresh.dataset.side, 'agent');
 });
 
-test('while text streams the typing bubble stands for the reply and its words stay out', async (t) => {
-  const render = rowHarness(t);
-  const streamingNow = await showRows(render, HOME, [user('u1', DAY1), streamingTail('a2', true), THINKING]);
-  assert.ok(typingRowOf(streamingNow));
-  assert.doesNotMatch(streamingNow, />a2</);
-});
-
 test('a reply part opened before its first text paints no empty bubble: the typing bubble keeps its face and name', async (t) => {
   const render = rowHarness(t);
   const beforeText = await showRows(render, HOME, [user('u1', DAY1), streamingTail('', true), THINKING]);
@@ -863,14 +856,28 @@ test('a room draws the band the core supplies: a named speaker, the hand-off, or
   assert.equal(await speaker([prompt.item, s1.item, s2.item, roomPass]), null, 'a pass is no band');
 });
 
-test('the room band’s name is one truncated line', () => {
-  const css = readFileSync(new URL('./agent-chat.css', import.meta.url), 'utf8');
-  assert.match(
-    css,
-    /^\.mx-chat-name\[data-band\] \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis;/m,
-    'the band name is one truncated line'
-  );
-  assert.doesNotMatch(css, /mx-chat-name:empty/);
+test('the room band’s name is one truncated line, the same box whether it names someone or nobody', (t) => {
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('./agent-chat.css', import.meta.url), 'utf8');
+  document.head.append(style);
+  const named = document.createElement('div');
+  named.className = 'mx-chat-name';
+  named.setAttribute('data-band', '');
+  named.textContent = 'A member with a very long name';
+  const nobody = named.cloneNode(false);
+  document.body.append(named, nobody);
+  t.after(() => {
+    style.remove();
+    named.remove();
+    nobody.remove();
+  });
+  const box = (node) => {
+    const { display, height, overflow, whiteSpace, textOverflow } = window.getComputedStyle(node);
+    return { display, height, overflow, whiteSpace, textOverflow };
+  };
+  assert.equal(box(named).whiteSpace, 'nowrap', 'one line');
+  assert.equal(box(named).textOverflow, 'ellipsis', 'a long name is cut with an ellipsis');
+  assert.deepEqual(box(nobody), box(named), 'nobody deciding keeps the named box');
 });
 
 for (const phone of [false, true]) {

@@ -27,7 +27,7 @@ const PLATE_KNOTS = {
   panel: [0.72, 0.58, 0.4, 0.28, 0.1],
   card: [0.98, 0.93, 0.85, 0.76, 0.62],
 };
-export type SkinAmounts = Record<keyof typeof PLATE_KNOTS, number>;
+type SkinAmounts = Record<keyof typeof PLATE_KNOTS, number>;
 
 export function clampTransparency(value: number): number {
   return Number.isFinite(value) ? Math.round(Math.min(100, Math.max(0, value))) : DEFAULT_TRANSPARENCY;
@@ -55,7 +55,7 @@ export function plateAmounts(outer: number, main: number = outer): SkinAmounts {
     highest ink opacity each may use. */
 export const MARK_TARGETS = { rule: 1.5, edge: 2, edgeStrong: 3, fill: 1.15, fillStrong: 1.3 };
 const MARK_CAPS = { rule: 0.5, edge: 0.6, edgeStrong: 0.75, fill: 0.3, fillStrong: 0.4 };
-export type SkinMarks = Record<keyof typeof MARK_TARGETS, number>;
+type SkinMarks = Record<keyof typeof MARK_TARGETS, number>;
 
 const LIGHT_INK = '#ffffff';
 const DARK_INK = '#1a1a1a';
@@ -132,7 +132,7 @@ export function focalOfPoint(x: number, y: number): string {
   return `${pct(x)}% ${pct(y)}%`;
 }
 
-export type PlateTones = { tint: string; ink: string; muted: string };
+type PlateTones = { tint: string; ink: string; muted: string };
 
 /** The plate colour and its ink. `tint` follows the picture's cast and the
     theme; `light` / `dark` are cream / charcoal glass with a faint cast. */
@@ -236,7 +236,7 @@ function inkAlpha(ink: string, backdrops: string[], target: number, cap: number)
   return cap;
 }
 
-export type SkinPalette = PlateTones & {
+type SkinPalette = PlateTones & {
   accent: string;
   onAccent: string;
   /** Plate opacities after the card's contrast guard. */

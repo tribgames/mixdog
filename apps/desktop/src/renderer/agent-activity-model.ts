@@ -130,6 +130,11 @@ function sameShownRow(left: DesktopAgentPoolRow, right: DesktopAgentPoolRow): bo
   return shownFieldCount(left) === shownFieldCount(right);
 }
 
+/** One agent of one session, across the snapshots that list it. */
+function poolRowIdentity(row: DesktopAgentPoolRow): string {
+  return `${row.sessionId}\0${desktopAgentIdentity(row)}`;
+}
+
 /** `next` with each row that `same` finds unchanged replaced by its previous
  *  object; `previous` itself when no row changed. */
 function shareRows(
@@ -138,11 +143,10 @@ function shareRows(
   same: (prior: DesktopAgentPoolRow, row: DesktopAgentPoolRow) => boolean
 ): DesktopAgentPoolRow[] {
   if (!previous) return next;
-  const identity = (row: DesktopAgentPoolRow) => `${row.sessionId}\0${desktopAgentIdentity(row)}`;
-  const byIdentity = new Map(previous.map((row) => [identity(row), row]));
+  const byIdentity = new Map(previous.map((row) => [poolRowIdentity(row), row]));
   let changed = previous.length !== next.length;
   const shared = next.map((row, index) => {
-    const prior = byIdentity.get(identity(row));
+    const prior = byIdentity.get(poolRowIdentity(row));
     const kept = prior && same(prior, row) ? prior : row;
     if (kept !== previous[index]) changed = true;
     return kept;
@@ -155,10 +159,9 @@ function shareRows(
  *  move the elapsed backwards. A newer stamp is a new turn and wins. */
 function keepRunOrigin(previous: DesktopAgentPoolRow[] | null, next: DesktopAgentPoolRow[]): DesktopAgentPoolRow[] {
   if (!previous) return next;
-  const identity = (row: DesktopAgentPoolRow) => `${row.sessionId}\0${desktopAgentIdentity(row)}`;
-  const byIdentity = new Map(previous.map((row) => [identity(row), row]));
+  const byIdentity = new Map(previous.map((row) => [poolRowIdentity(row), row]));
   return next.map((row) => {
-    const prior = byIdentity.get(identity(row));
+    const prior = byIdentity.get(poolRowIdentity(row));
     if (!prior || !isActiveDesktopAgentEntry(prior) || !isActiveDesktopAgentEntry(row)) return row;
     const origin = timeMs(prior.turnStartedAt);
     if (!origin || timeMs(row.turnStartedAt) >= origin) return row;
@@ -180,7 +183,7 @@ const SETTLED_RUN_STATES: ReadonlySet<DesktopAgentActivityState> = new Set(['idl
 function withoutEndedRunPlans(runs: Map<string, AgentRun>, rows: DesktopAgentPoolRow[]): DesktopAgentPoolRow[] {
   const listed = new Set<string>();
   const shown = rows.map((row) => {
-    const key = `${row.sessionId}\0${desktopAgentIdentity(row)}`;
+    const key = poolRowIdentity(row);
     listed.add(key);
     const settled = SETTLED_RUN_STATES.has(desktopAgentActivityState(row));
     const run = runs.get(key);
@@ -490,7 +493,7 @@ export function poolRowKey(agent: DesktopAgentPoolRow, index: number): string {
   return String(agent.sessionId || agent.tag || agent.taskId || index);
 }
 
-function poolSessionId(agent: DesktopAgentPoolRow): string {
+export function poolSessionId(agent: DesktopAgentPoolRow): string {
   return String(agent.sessionId || '').trim();
 }
 

@@ -7,17 +7,28 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   globals: { navigator: { userAgent: 'Electron/41.0' } },
+  expose: ['Element', 'HTMLElement', 'Node', 'MutationObserver'],
 });
+window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 after(restore);
-// Breadcrumbs do not need Monaco's browser-only providers (same isolation as editor-external-opening).
+// Breadcrumbs do not need Monaco's browser-only providers (same isolation as editor-external-opening). The pane cell
+// reaches the lazy panes too: they draw nothing here.
+const LAZY_PANES = `data:text/javascript,${encodeURIComponent(
+  [
+    'const pane = () => null; const later = async () => {}; const none = () => {};',
+    'const deferred = { load: later };',
+    'export const editorPaneModule = deferred, terminalPaneModule = deferred, browserPaneModule = deferred;',
+    'export const DiffView = pane, TerminalPane = pane, BrowserPane = pane, SideMarkdownPreview = pane;',
+    'export const disposeTerminalPane = later, clearTerminalPane = later;',
+    'export const prefetchDiffView = later, prefetchTerminalPane = later, prefetchBrowserPane = later, prefetchEditorPane = later;',
+    'export const prefetchSurfaceForSelection = none, setEditorChunkFetch = none, scheduleEditorPanePrefetch = none;',
+    'export const cancelEditorPanePrefetch = none, _setEditorChunkFetchForTest = none;',
+  ].join('\n')
+)}`;
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    if (
-      specifier === './editor-monaco-providers' ||
-      specifier === './monaco-setup' ||
-      specifier === './lazy-widgets' ||
-      specifier.endsWith('.css')
-    ) {
+    if (specifier === './lazy-widgets') return { url: LAZY_PANES, shortCircuit: true };
+    if (specifier === './editor-monaco-providers' || specifier === './monaco-setup' || specifier.endsWith('.css')) {
       return next(new URL('./test-fixtures/editor-opening-deps.mjs', import.meta.url).href, context);
     }
     return next(specifier, context);
@@ -29,17 +40,6 @@ const readSource = async (name) => {
   const { readFile } = await import('node:fs/promises');
   return readFile(new URL(name, import.meta.url), 'utf8');
 };
-
-test('the editor pane renders no status bar of its own; the removed controls leave no CSS', async () => {
-  assert.doesNotMatch(await readSource('./EditorPane.lazy.tsx'), /<footer|editor-statusbar|editorStatusBar/);
-  const css = await readSource('./desktop/26-editor.css');
-  assert.doesNotMatch(css, /\.editor-statusbar/);
-  assert.doesNotMatch(
-    css,
-    /\.editor-view-toggle|\.editor-status-position|\.editor-status-language|\.editor-problems-action/
-  );
-  assert.match(css, /\.editor-problems-count b \{[^}]*min-width: 2ch;[^}]*tabular-nums/);
-});
 
 test('main tab: breadcrumbs + Save (dirty only) + ⋯ on top', async () => {
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -63,27 +63,64 @@ test('main tab: breadcrumbs + Save (dirty only) + ⋯ on top', async () => {
   assert.ok(dirty.includes('aria-label="Save"'));
   assert.ok(dirty.includes('dock-header-more'));
   assert.ok(dirty.indexOf('aria-label="Save"') < dirty.indexOf('dock-header-more'));
-  for (const gone of [
-    'editor-view-toggle',
-    'editor-status-position',
-    'editor-status-language',
-    'editor-problems-action',
-    'Reveal in Explorer"',
-  ])
-    assert.equal(dirty.includes(gone), false, gone);
   const clean = renderToStaticMarkup(React.createElement(EditorBreadcrumbs, { ...base, dirty: false }));
   assert.equal(clean.includes('aria-label="Save"'), false, 'Save only while dirty');
 });
 
 test('the main footer is the shared status row, fed by the same chrome, last row, text editors only', async () => {
   const { renderToStaticMarkup } = await import('react-dom/server');
+  // Kept as text: EditorPane mounts Monaco, which does not load under Node or jsdom.
   const editor = await readSource('./EditorPane.lazy.tsx');
   assert.match(editor, /import \{ SideFileStatusRow, sideFileHasFooter \} from '\.\/side-file-status-row'/);
   assert.match(editor, /const mainFooter = !onSideChrome && active && sideFileHasFooter\(fileChrome\)/);
   assert.match(editor, /createPortal\(footer, footerSlot\)/);
-  const workspace = await readSource('./PaneWorkspace.tsx');
-  assert.ok(workspace.indexOf('renderProblems?.(leaf, focused)') < workspace.indexOf('pane-footer-slot'));
-  assert.ok(workspace.indexOf('pane-footer-slot') < workspace.indexOf('renderSideDock?.(leaf, focused,'));
+  // The pane's cell: the Problems panel, the footer slot, then the side dock.
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react');
+  const { PaneWorkspace } = await import('./PaneWorkspace.tsx');
+  const { createPaneLeaf } = await import('./pane-layout.ts');
+  const leaf = createPaneLeaf({ kind: 'session', id: 's', title: 's' }, 'P');
+  const noop = () => {};
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      React.createElement(PaneWorkspace, {
+        workspace: {
+          layout: leaf,
+          leaves: [leaf],
+          restoredFromStorage: true,
+          focusedLeaf: leaf,
+          focusedLeafId: 'P',
+          focusLeaf: noop,
+          activateTab: noop,
+          setRatio: noop,
+        },
+        renderActive: () => null,
+        renderConversation: () => null,
+        onFocusSelection: noop,
+        renderProblems: () => React.createElement('section', { 'data-row': 'problems' }),
+        renderSideDock: () => React.createElement('aside', { 'data-row': 'dock' }),
+      })
+    )
+  );
+  const cell = host.querySelector('.pane-footer-slot').parentElement;
+  assert.deepEqual(
+    [...cell.children].map((child) => child.dataset.row ?? child.className).filter((row) => /problems|footer|dock/.test(row)),
+    ['problems', 'pane-footer-slot', 'dock']
+  );
+  // An empty slot takes no row; a portalled footer shows (pane-layout.css, as the app loads it).
+  const style = document.createElement('style');
+  style.textContent = await readSource('./pane-layout.css');
+  document.head.append(style);
+  const slot = cell.querySelector('.pane-footer-slot');
+  assert.equal(window.getComputedStyle(slot).display, 'none');
+  slot.append(document.createElement('footer'));
+  assert.notEqual(window.getComputedStyle(slot).display, 'none');
+  style.remove();
+  await act(async () => root.unmount());
+  host.remove();
   const { SideFileStatusRow, sideFileHasFooter } = await import('./side-file-status-row.tsx');
   const chrome = {
     editable: true,
@@ -108,8 +145,6 @@ test('the main footer is the shared status row, fed by the same chrome, last row
     'previews and binaries have no footer'
   );
   assert.equal(sideFileHasFooter(chrome), true);
-  const cell = await readSource('./pane-layout.css');
-  assert.match(cell, /\.pane-cell > \.pane-footer-slot:empty \{\s*display: none;/);
 });
 
 test('main tab header: Preview | Rich | Source switch, outline toggle and side preview live in the breadcrumb row', async () => {

@@ -435,25 +435,7 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
             const parsed = raw === null ? { resolved: false, unresolved: true } : parseInspectedDomFacts(raw);
             out[idx] = enrichWithRefSet(spec, parsed);
           } else if (spec.useActive || spec.point || spec.selector) {
-            let nextSpec = spec;
-            const g = spec.point ? state.peek(guest)?.visualGrounding : undefined;
-            if (
-              spec.point &&
-              g &&
-              g.imageWidth > 0 &&
-              g.imageHeight > 0 &&
-              g.viewportWidth > 0 &&
-              g.viewportHeight > 0
-            ) {
-              nextSpec = {
-                ...spec,
-                point: {
-                  x: spec.point.x * (g.viewportWidth / g.imageWidth),
-                  y: spec.point.y * (g.viewportHeight / g.imageHeight),
-                },
-              };
-            }
-            evalSpecs.push(nextSpec);
+            evalSpecs.push(spec.point ? { ...spec, point: scalePoint(spec.point) } : spec);
             evalIndices.push(idx);
           } else {
             // Target could not be resolved by the dispatcher's own resolver -> mark unresolved so approval asks.

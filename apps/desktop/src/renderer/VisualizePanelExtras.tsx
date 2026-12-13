@@ -1,5 +1,5 @@
 import { Code, Download, ExternalLink, History, Loader, Save, Undo2 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { VisualizePaneView, VisualizeSessionState } from '../shared/visualize';
 import { dismissDesktopToast, showDesktopToast, showNoticeToast } from './desktop-toasts';
@@ -183,14 +183,12 @@ export function visualizeTurnWorkAction(
   };
 }
 
-/** Toolbar actions and strips for the active `tab` (null = none open). */
+/** Toolbar actions for the active `tab` (null = none open). */
 export function useVisualizePanelExtras(
   sessionId: string,
-  _state: VisualizeSessionState,
   tab: Tab | null,
-  remote: boolean,
-  _active = true
-): { actions: DockAction[]; external: DockExternalOpen; strips: ReactNode; sourceOn: boolean } {
+  remote: boolean
+): { actions: DockAction[]; external: DockExternalOpen; sourceOn: boolean } {
   const tabId = tab?.id ?? '';
   const [sourceTabs, setSourceTabs] = useState<ReadonlySet<string>>(new Set());
   // One toast at a time per panel; a newer outcome replaces the previous one.
@@ -349,5 +347,5 @@ export function useVisualizePanelExtras(
     });
   }
 
-  return { actions, external, strips: null, sourceOn };
+  return { actions, external, sourceOn };
 }

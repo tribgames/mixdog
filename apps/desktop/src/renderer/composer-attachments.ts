@@ -731,6 +731,9 @@ function classifyComposerFile(file: File, displayName: string): ClassifiedCompos
   return { kind: 'text', mimeKind: reportedType };
 }
 
+const composerFileDisplayName = (file: File): string =>
+  file.name || (file.type.startsWith('image/') ? 'Pasted image' : 'Pasted file');
+
 /** Upper bound on how much of a combined per-turn budget `file` can consume
  *  once read, or null when it is certain to be rejected on its own. Used so
  *  concurrent ingestion reserves combined budgets in user selection order. */
@@ -738,19 +741,17 @@ export function maxAttachmentReservation(
   file: File
 ): { kind: ComposerAttachment['kind']; maxDataLength: number } | null {
   if (file.size === 0) return null;
-  const displayName = file.name || (file.type.startsWith('image/') ? 'Pasted image' : 'Pasted file');
-  const classified = classifyComposerFile(file, displayName);
+  const classified = classifyComposerFile(file, composerFileDisplayName(file));
   if (classified.kind === 'image') {
     if (!SUPPORTED_IMAGE_TYPES.test(classified.mimeType) || file.size > MAX_IMAGE_FILE_BYTES) return null;
     return { kind: 'image', maxDataLength: MAX_PROMPT_IMAGE_BASE64_LENGTH };
   }
-  if (classified.kind === 'pdf') {
-    if (file.size > MAX_PDF_FILE_BYTES) return null;
-    return { kind: 'pdf', maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL) };
-  }
-  if (classified.kind === 'office') {
-    if (file.size > MAX_OFFICE_FILE_BYTES) return null;
-    return { kind: 'office', maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL) };
+  if (classified.kind === 'pdf' || classified.kind === 'office') {
+    if (file.size > (classified.kind === 'pdf' ? MAX_PDF_FILE_BYTES : MAX_OFFICE_FILE_BYTES)) return null;
+    return {
+      kind: classified.kind,
+      maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL),
+    };
   }
   if (file.size > MAX_INLINE_FILE_BYTES) return null;
   return { kind: 'text', maxDataLength: file.size };
@@ -767,7 +768,7 @@ export async function attachmentFromFile(
   }
 ): Promise<ComposerAttachment | null> {
   const { id, cancelled = () => false } = options;
-  const displayName = file.name || (file.type.startsWith('image/') ? 'Pasted image' : 'Pasted file');
+  const displayName = composerFileDisplayName(file);
   const input: AttachmentInput = { file, id, displayName, cancelled };
   if (file.size === 0) {
     throw new RejectedComposerFileError(t('{{name}}: the file is empty.', { name: displayName }));

@@ -186,7 +186,7 @@ export function ShellsSection({
               onSelect={setSelectedJob}
             />
           ))}
-          <StateColumnSizer element="li" clocks={widestClocks()} words={shellTerminalStateWords()} />
+          <StateColumnSizer element="li" words={shellTerminalStateWords()} />
         </ul>
       )}
     </RailSection>

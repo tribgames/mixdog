@@ -89,19 +89,13 @@ export class TerminalDataBufferer {
   flush(id: string, force = false): void {
     const buffered = this.pending.get(id);
     if (!buffered) return;
-    if (!this.canDeliver(id)) {
-      if (buffered.timer) clearTimeout(buffered.timer);
-      buffered.timer = null;
-      return;
-    }
     const inFlight = this.inFlightChars.get(id) || 0;
     const available = this.highWatermarkChars - inFlight;
-    if (!force && available <= 0) {
-      if (buffered.timer) clearTimeout(buffered.timer);
+    if (buffered.timer) clearTimeout(buffered.timer);
+    if (!this.canDeliver(id) || (!force && available <= 0)) {
       buffered.timer = null;
       return;
     }
-    if (buffered.timer) clearTimeout(buffered.timer);
     const joined = buffered.chunks.join('');
     const data = force ? joined : joined.slice(0, available);
     const remainder = force ? '' : joined.slice(data.length);

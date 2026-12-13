@@ -37,7 +37,7 @@ export const STORE_REFRESH_DEBOUNCE_MS = 400;
 export const STORE_REFRESH_MIN_GAP_MS = 2_000;
 const realTimers: RosterTimers = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms) };
 
-function valueEqual(a: unknown, b: unknown): boolean {
+export function rowsEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') {
     return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b);
@@ -48,7 +48,7 @@ function valueEqual(a: unknown, b: unknown): boolean {
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i += 1) {
-      if (!valueEqual(a[i], b[i])) return false;
+      if (!rowsEqual(a[i], b[i])) return false;
     }
     return true;
   }
@@ -63,17 +63,13 @@ function valueEqual(a: unknown, b: unknown): boolean {
     const lv = left[key];
     if (lv === undefined) continue;
     leftDefined += 1;
-    if (!Object.hasOwn(right, key) || !valueEqual(lv, right[key])) return false;
+    if (!Object.hasOwn(right, key) || !rowsEqual(lv, right[key])) return false;
   }
   let rightDefined = 0;
   for (let i = 0; i < rightKeys.length; i += 1) {
     if (right[rightKeys[i]] !== undefined) rightDefined += 1;
   }
   return leftDefined === rightDefined;
-}
-
-export function rowsEqual(a: unknown, b: unknown): boolean {
-  return valueEqual(a, b);
 }
 
 export function catalogEqual<S>(a: readonly S[] | null, b: readonly S[]): boolean {
@@ -145,6 +141,15 @@ export function createRosterFeed<S>(options: {
     else target.delete(id);
   };
 
+  /** The edges heard since the read began, and the archive changes still waiting for their rows, laid over `listed`. */
+  const overlayEdges = (listed: Map<string, ThreadRow>): void => {
+    for (const [id, row] of edges) apply(listed, id, row);
+    for (const [id, flag] of pendingArchive) {
+      const row = listed.get(id);
+      if (row && !edges.has(id)) listed.set(id, { ...row, archived: flag });
+    }
+  };
+
   /** `client` is the caller's own (a phone call's request carries that call's claim). */
   const list = (client: Pick<RosterClient, 'call'>, afresh = false): Promise<S[]> => {
     if (retired) return Promise.reject(remoteConnectionInterruptedError());
@@ -178,11 +183,7 @@ export function createRosterFeed<S>(options: {
         if (!cursor && first.show) {
           // The edges heard so far outrank the page, as they do the whole listing below.
           const early = new Map(listed);
-          for (const [id, row] of edges) apply(early, id, row);
-          for (const [id, flag] of pendingArchive) {
-            const row = early.get(id);
-            if (row && !edges.has(id)) early.set(id, { ...row, archived: flag });
-          }
+          overlayEdges(early);
           first.show(project(early.values()));
           first.shown = true;
         }
@@ -190,11 +191,7 @@ export function createRosterFeed<S>(options: {
       }
       // The read is over from here: a re-attachment announced after this point starts a read of its own, not this one's answer.
       reading = null;
-      for (const [id, row] of edges) apply(listed, id, row);
-      for (const [id, flag] of pendingArchive) {
-        const row = listed.get(id);
-        if (row && !edges.has(id)) listed.set(id, { ...row, archived: flag });
-      }
+      overlayEdges(listed);
       edges.clear();
       pendingArchive.clear();
       held = listed;
@@ -311,7 +308,7 @@ export function createRosterFeed<S>(options: {
         }
       });
       const offStore = client.store.subscribe((change) => {
-        // ppSnapshot names no feed (it is the app feed's own); a subscription change names it.
+        // appSnapshot names no feed (it is the app feed's own); a subscription change names it.
         if (change.type === 'subscription' && change.feedId !== 'app') return;
         if (change.type === 'subscription' && change.state === 'lost') {
           generation += 1;

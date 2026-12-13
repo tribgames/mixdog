@@ -52,7 +52,7 @@ export function useConversationFollowEffects({
     const previous = transcriptSwapRef.current;
     transcriptSwapRef.current = { sessionKey: transcriptSessionKey, count, generation: windowGeneration };
     // Session entry owns its own arm. A same-length head-id change is a lane
-    // republish, not compaction — that used to fire a second scrollToEnd.
+    // republish, not compaction.
     if (previous.sessionKey !== transcriptSessionKey) return;
     // A positioned window lets go of rows far from the reader, so fewer rows are no shrink of the transcript: a history
     // reset (a rewind, a clear) is one, and names itself.

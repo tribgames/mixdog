@@ -96,6 +96,10 @@ function quotaArgs(query: QuotaQuery): Row {
   };
 }
 
+function subscriptionName(provider: string, providerNames: Record<string, string>): string {
+  return subscriptionLabel(provider) ?? usageProviderLabel(resolveProviderDisplayName(provider, providerNames));
+}
+
 /** The width below which the window history spells its dates in numbers (the stylesheet's 900px block). */
 const COMPACT_HISTORY_QUERY = '(max-width: 900px)';
 
@@ -336,10 +340,7 @@ function QuotaTable({
                   aria-expanded={open}
                   onClick={() => setOpen((current) => !current)}
                 >
-                  <b>
-                    {subscriptionLabel(provider) ??
-                      usageProviderLabel(resolveProviderDisplayName(provider, providerNames))}
-                  </b>
+                  <b>{subscriptionName(provider, providerNames)}</b>
                   <ChevronDown className="stats-provider-chevron" aria-hidden="true" />
                 </button>
                 <div className="stats-provider-share" aria-hidden="true">
@@ -788,10 +789,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
 
   const subscriptionOptions = [...new Set(subscriptions.map((row) => String(row.provider || '')))]
     .sort((a, b) => Number(b === provider) - Number(a === provider) || subscriptionRank(a) - subscriptionRank(b))
-    .map((id) => ({
-      value: id,
-      label: subscriptionLabel(id) ?? usageProviderLabel(resolveProviderDisplayName(id, providerNames)),
-    }));
+    .map((id) => ({ value: id, label: subscriptionName(id, providerNames) }));
   const rosterRank = (row: Row) => (typeof row.accountRank === 'number' ? row.accountRank : Number.MAX_SAFE_INTEGER);
   const accountOptions = subscriptions
     .filter((row) => row.provider === provider && row.accountInRoster !== false)

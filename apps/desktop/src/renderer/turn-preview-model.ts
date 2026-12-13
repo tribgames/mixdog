@@ -24,8 +24,6 @@ export interface TurnPreviewFile {
   kind: Exclude<VisualizePaneKind, 'inline'>;
   /** The turn created it. */
   created: boolean;
-  /** Opened in the panel when the turn ends; a candidate is only listed. */
-  confident: boolean;
   /** Current applied/reverted/unknown state: changes only what the tile says and offers, never card kind. */
   state: TurnChangesFile['state'];
   badge: TurnPreviewBadge | null;
@@ -97,7 +95,6 @@ export function turnPreviewFiles(
       ...(outside ? { outside: true as const } : {}),
       kind,
       created,
-      confident: true,
       state: file.state,
       badge: turnPreviewBadge(created && file.state === 'applied'),
     });
@@ -117,14 +114,14 @@ export function turnPreviewBadgeFor(
   return file && !file.outsideTools ? turnPreviewBadge(file.status === 'A' && file.state === 'applied') : null;
 }
 
-/** The targets the turn's end opens, in order: every confident file, the one
+/** The targets the turn's end opens, in order: every file not undone, the one
  *  to show (the first the turn created, else the first) last, since each open
  *  brings its own tab up. */
 export function turnPreviewOpenOrder(previews: readonly TurnPreviewFile[]): string[] {
-  const confident = previews.filter((preview) => preview.confident && preview.state !== 'reverted');
-  const shown = confident.find((preview) => preview.created) ?? confident[0];
+  const due = previews.filter((preview) => preview.state !== 'reverted');
+  const shown = due.find((preview) => preview.created) ?? due[0];
   if (!shown) return [];
-  return [...confident.filter((preview) => preview !== shown), shown].map((preview) => preview.target);
+  return [...due.filter((preview) => preview !== shown), shown].map((preview) => preview.target);
 }
 
 const TURN_PREVIEW_PAGE_SIZE = 6;
@@ -187,7 +184,6 @@ export function turnPreviewOpenPending(sessionId: string, checkpointId: string):
   return pendingOpens.has(previewKey(sessionId, checkpointId));
 }
 
-// ── The files each card shows ────────────────────────────────────────────
 // What a turn's card shows as previews, per session + checkpoint: its
 // changed-files card lists none of them (as for the agent's own opens).
 const TURN_PREVIEWS_LIMIT = 500;

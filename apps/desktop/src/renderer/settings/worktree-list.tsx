@@ -156,7 +156,6 @@ type DeletedWorktree = {
   removed?: { branchDeleted?: boolean; preservedBranch?: { name: string; head: string }; recoveryRefs?: string[] };
 };
 
-/** The wording of a finished worktree deletion: what happened to the branch and where the commits stay. */
 /** A failed list read: a typed refusal states itself under the headline; an
  *  untyped cause stays behind details. */
 function WorktreeReadError({ reason }: { reason: unknown }) {
@@ -172,6 +171,7 @@ function WorktreeReadError({ reason }: { reason: unknown }) {
   );
 }
 
+/** The wording of a finished worktree deletion: what happened to the branch and where the commits stay. */
 function deletedWorktreeMessage(deleted: DeletedWorktree | null, name: string): string {
   const kept = deleted?.removed?.preservedBranch;
   let message: string;
@@ -310,7 +310,7 @@ export function WorktreeList({ active = true }: { active?: boolean }) {
                     </th>
                   </tr>
                 )}
-                {(rows ?? [])
+                {rows
                   .filter((row) => row.projectPath === project)
                   .map((row) => (
                     <WorktreeRow

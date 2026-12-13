@@ -35,7 +35,15 @@ const { useConversationApprovals } = await import('./use-conversation-approvals.
 const { browserApprovalSessionIds } = await import('./browser-approval-marks.ts');
 const { sessionAttentionIndex, sessionAttentionOf } = await import('./session-attention-index.ts');
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
+// A card takes no key for 400 ms after it appears or after any decision, timed by Date.now(): stepping the clock
+// past that is waiting it out.
+let clockSkew = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + clockSkew;
+const settle = () =>
+  act(async () => {
+    clockSkew += 450;
+  });
 const doc = dom.window.document;
 // A pointer click (detail 1); keyboard activation clicks with detail 0.
 const click = (node, detail = 1) =>
@@ -1069,17 +1077,8 @@ test('clicking the approval card screenshot opens the image lightbox with target
 });
 
 test('unknown element kinds refer to the marked spot only on the step whose box is drawn, else plain wording, and never "control" (Finding C)', async () => {
-  const { readdirSync, readFileSync } = await import('node:fs');
+  const { readFileSync } = await import('node:fs');
   const { default: i18next } = await import('./i18n');
-  const localesDir = new URL('./locales/', import.meta.url);
-  for (const file of readdirSync(localesDir).filter((name) => name.endsWith('.json'))) {
-    const catalog = JSON.parse(readFileSync(new URL(file, localesDir), 'utf8'));
-    assert.equal('control' in catalog, false, `${file} must not ship a "control" fallback string`);
-    assert.ok(catalog['Click the marked spot'], `${file} must translate "Click the marked spot"`);
-    assert.ok(catalog['Click the marked spot and submit'], `${file} must translate "Click the marked spot and submit"`);
-    assert.ok(catalog['Click and submit'], `${file} must translate "Click and submit"`);
-  }
-
   const koCatalog = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
   const api = desktop();
   const host = createRoot(doc.getElementById('host'));

@@ -180,6 +180,24 @@ export function usePanelWidthDrag({
   };
 }
 
+/** How wide a diff drag may preview before the layout clamps it: the room the
+ *  dock around `container` leaves its sibling column. */
+function diffPreviewMax(container: HTMLElement | null, startWidth: number, minWidth: number, maxWidth: number): number {
+  const dock = container?.closest<HTMLElement>('.pane-side-dock');
+  if (!dock) return maxWidth;
+  const dockWidth = dock.clientWidth;
+  if (dock.dataset.expanded === 'true' && dockWidth > 0) {
+    return Math.max(minWidth, Math.min(maxWidth, dockWidth - minWidth));
+  }
+  const cellWidth = dock.parentElement?.clientWidth ?? 0;
+  if (cellWidth <= 0) return maxWidth;
+  const siblingWidth = dockWidth > startWidth ? dockWidth - startWidth : minWidth;
+  const overlayRoom = paneOverlayRoom(cellWidth);
+  const bottom = dock.dataset.placement === 'bottom';
+  const avail = bottom ? cellWidth - 2 : overlayRoom < minWidth * 2 ? cellWidth : overlayRoom;
+  return Math.max(minWidth, Math.min(maxWidth, Math.round(avail - siblingWidth)));
+}
+
 /**
  * Drag-resize of the diff pair column. A cancel restores the preference as it
  * stood when the gesture began; a commit persists the dragged width through
@@ -245,22 +263,7 @@ export function useDiffColumnResize({
       const container =
         event.currentTarget.closest<HTMLElement>('.pane-dock-diff-column') ?? event.currentTarget.parentElement;
       const startWidth = getDiffWidth();
-      let previewMax = maxWidth;
-      const dock = container?.closest<HTMLElement>('.pane-side-dock') ?? null;
-      if (dock) {
-        const expanded = dock.dataset.expanded === 'true';
-        const bottom = dock.dataset.placement === 'bottom';
-        const dockWidth = dock.clientWidth;
-        const cellWidth = dock.parentElement?.clientWidth ?? 0;
-        const siblingWidth = dockWidth > startWidth ? dockWidth - startWidth : minWidth;
-        if (expanded && dockWidth > 0) {
-          previewMax = Math.max(minWidth, Math.min(maxWidth, dockWidth - minWidth));
-        } else if (cellWidth > 0) {
-          const overlayRoom = paneOverlayRoom(cellWidth);
-          const avail = bottom ? cellWidth - 2 : overlayRoom < minWidth * 2 ? cellWidth : overlayRoom;
-          previewMax = Math.max(minWidth, Math.min(maxWidth, Math.round(avail - siblingWidth)));
-        }
-      }
+      const previewMax = diffPreviewMax(container, startWidth, minWidth, maxWidth);
       diffResizeGesture.begin(event);
       diffResizeStart.current = { x: event.clientX, width: startWidth, pref: diffPref, previewMax, container };
       diffDragPending.current = null;
@@ -298,6 +301,38 @@ export function useDiffColumnResize({
   };
 }
 
+function frameCoalesced(measure: () => void): { schedule(): void; cancel(): void } {
+  let frame: number | null = null;
+  const raf =
+    typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : typeof globalThis.requestAnimationFrame === 'function'
+        ? globalThis.requestAnimationFrame
+        : null;
+  const cancelRaf =
+    typeof window.cancelAnimationFrame === 'function'
+      ? window.cancelAnimationFrame.bind(window)
+      : typeof globalThis.cancelAnimationFrame === 'function'
+        ? globalThis.cancelAnimationFrame
+        : null;
+  return {
+    schedule: () => {
+      if (!raf) {
+        measure();
+        return;
+      }
+      if (frame !== null) return;
+      frame = raf(() => {
+        frame = null;
+        measure();
+      });
+    },
+    cancel: () => {
+      if (frame !== null && cancelRaf) cancelRaf(frame);
+    },
+  };
+}
+
 /** The dock measures its own pane cell while mounted so opening a dock
  *  resolves exact inline/overlay geometry on the opening commit. The first
  *  measure runs in the layout effect before first paint; subsequent
@@ -316,35 +351,12 @@ export function useDockCellWidth(
     const measure = () => setCellWidth((current) => (current === cell.clientWidth ? current : cell.clientWidth));
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
-    let frame: number | null = null;
-    const raf =
-      typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame.bind(window)
-        : typeof globalThis.requestAnimationFrame === 'function'
-          ? globalThis.requestAnimationFrame
-          : null;
-    const cancelRaf =
-      typeof window.cancelAnimationFrame === 'function'
-        ? window.cancelAnimationFrame.bind(window)
-        : typeof globalThis.cancelAnimationFrame === 'function'
-          ? globalThis.cancelAnimationFrame
-          : null;
-    const scheduleMeasure = () => {
-      if (!raf) {
-        measure();
-        return;
-      }
-      if (frame !== null) return;
-      frame = raf(() => {
-        frame = null;
-        measure();
-      });
-    };
-    const observer = new ResizeObserver(scheduleMeasure);
+    const scheduled = frameCoalesced(measure);
+    const observer = new ResizeObserver(scheduled.schedule);
     observer.observe(cell);
     return () => {
       observer.disconnect();
-      if (frame !== null && cancelRaf) cancelRaf(frame);
+      scheduled.cancel();
     };
   }, [hostRef, active]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `measureSignal` is not read inside; its change must re-measure the cell
@@ -537,31 +549,8 @@ export function useDockRoomHeight(hostRef: RefObject<HTMLDivElement | null>, act
       const next = paneDockRoom(host);
       setRoom((current) => (current === next ? current : next));
     };
-    let frame: number | null = null;
-    const raf =
-      typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame.bind(window)
-        : typeof globalThis.requestAnimationFrame === 'function'
-          ? globalThis.requestAnimationFrame
-          : null;
-    const cancelRaf =
-      typeof window.cancelAnimationFrame === 'function'
-        ? window.cancelAnimationFrame.bind(window)
-        : typeof globalThis.cancelAnimationFrame === 'function'
-          ? globalThis.cancelAnimationFrame
-          : null;
-    const scheduleMeasure = () => {
-      if (!raf) {
-        measure();
-        return;
-      }
-      if (frame !== null) return;
-      frame = raf(() => {
-        frame = null;
-        measure();
-      });
-    };
-    const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure);
+    const scheduled = frameCoalesced(measure);
+    const resizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduled.schedule);
     const observeRows = () => {
       if (!resizes) return;
       resizes.disconnect();
@@ -581,7 +570,7 @@ export function useDockRoomHeight(hostRef: RefObject<HTMLDivElement | null>, act
     return () => {
       rows?.disconnect();
       resizes?.disconnect();
-      if (frame !== null && cancelRaf) cancelRaf(frame);
+      scheduled.cancel();
     };
   }, [hostRef, active]);
   return room;

@@ -58,7 +58,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { refreshStaleLocalBinaries } from '../../../scripts/native-release-status.mjs';
-import { JS_RUNTIME_MANIFEST, OFFICE_TEMPLATES_DIR, ortBinaryDir, stageOfficeTemplates } from './core-layout.mjs';
+import {
+  JS_RUNTIME_MANIFEST,
+  OFFICE_TEMPLATES_DIR,
+  ORT_LIBRARY_FILE,
+  ortBinaryDir,
+  stageOfficeTemplates,
+} from './core-layout.mjs';
 import { writeDevInstall } from './dev-core-install.mjs';
 import {
   assertSupportedUnitPlatform,
@@ -88,8 +94,8 @@ const desktopDir = fileURLToPath(new URL('..', import.meta.url));
 const repoDir = resolve(desktopDir, '..', '..');
 const supervisorScript = fileURLToPath(new URL('./dev-isolated-supervisor.mjs', import.meta.url));
 const NAME = /^[a-z0-9][a-z0-9-]{0,47}$/i;
-export const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
-export const DEFAULT_START_TIMEOUT_MS = 300_000;
+const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_START_TIMEOUT_MS = 300_000;
 /** Where the runtime defines the idle-agent parking period (`IDLE_RELEASE_MS`). */
 export const RUNTIME_IDLE_RELEASE_SOURCE = 'native/core/crates/mixdog-agent/src/agent_tool/idle_release.rs';
 const FALLBACK_IDLE_MS = 600_000;
@@ -121,10 +127,9 @@ export const DEFAULT_IDLE_MS = (() => {
     return FALLBACK_IDLE_MS;
   }
 })();
-export const DEFAULT_CAPTURE_NAME = 'capture';
 /** The only relay an isolated instance may dial: one on this machine. */
 const LOOPBACK_RELAY = /^ws:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}\/?$/;
-export const CDP_PORT_RANGE = Object.freeze([9400, 9899]);
+const CDP_PORT_RANGE = Object.freeze([9400, 9899]);
 const RESERVED_PORTS = new Set([DEV_DEBUG_PORT, devRendererPortFor(DEV_DEBUG_PORT)]);
 
 const HELP_TEXT = `Usage (from apps/desktop):
@@ -308,7 +313,7 @@ export async function allocatePorts(
   throw new Error(`No free CDP/renderer port pair in ${range[0]}-${range[1]}.`);
 }
 
-export async function portIsFree(port) {
+async function portIsFree(port) {
   try {
     await assertDebugPortAvailable(port);
     return true;
@@ -317,7 +322,7 @@ export async function portIsFree(port) {
   }
 }
 
-const insideDir = (path, parent) => {
+export const insideDir = (path, parent) => {
   const rel = relative(resolve(parent), resolve(path));
   return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[a-z]:/i.test(rel));
 };
@@ -475,7 +480,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Call the running supervisor's loopback control endpoint, or null when absent/unreachable.
  *  Loopback TCP fails immediately with ECONNREFUSED/ECONNRESET if the supervisor is not running. */
-export async function querySupervisor(lease, path, { method = 'GET', body, signal } = {}) {
+async function querySupervisor(lease, path, { method = 'GET', body, signal } = {}) {
   if (!Number.isInteger(lease?.controlPort) || !lease?.controlToken) return null;
   try {
     const response = await fetch(`http://127.0.0.1:${lease.controlPort}${path}`, {
@@ -500,19 +505,6 @@ export async function findLeaseByPort(root, cdpPort) {
   if (!Number.isInteger(port)) return null;
   const leases = await readLeases(root);
   return leases.find((lease) => lease.cdpPort === port && !leaseIsStale(lease)) ?? null;
-}
-
-/** Reset and persist the idle timestamp of an isolated instance (identified by CDP port or name). */
-export async function touchInstance(root, portOrName) {
-  const leases = await readLeases(root);
-  const asPort = Number(portOrName);
-  const lease = leases.find(
-    (entry) =>
-      !leaseIsStale(entry) && (entry.name === portOrName || (Number.isInteger(asPort) && entry.cdpPort === asPort))
-  );
-  if (!lease) return null;
-  const status = await querySupervisor(lease, '/touch', { method: 'POST' });
-  return { lease, status };
 }
 
 /** The DevTools endpoint of the instance's phone browser, which its supervisor starts with `command` on the first call
@@ -631,7 +623,7 @@ export async function cleanupStoppedInstance(root, name, { devProfileDir, killed
   return stopInstance(root, lease, { devProfileDir, skipControlStop: true, preKilled: killed });
 }
 
-export async function readLeases(root) {
+async function readLeases(root) {
   const names = await readdir(leasesDir(root)).catch(() => []);
   const leases = [];
   for (const file of names.filter((entry) => entry.endsWith('.json'))) {
@@ -896,7 +888,7 @@ const ACCOUNT_FILE = /^provider-accounts\/([a-z0-9-]+)\/([a-z0-9-]+)\.json$/;
 const MAX_ACCOUNTS = 20;
 
 /** Where instances keep sign-ins: always the kept profile's own folder, which the kept dev app never reads. */
-export const carryStoreDir = (devProfileDir) => join(devProfileDir, CARRY_DIR);
+const carryStoreDir = (devProfileDir) => join(devProfileDir, CARRY_DIR);
 
 /** The provider an instance credential file belongs to, or null for anything else. */
 function credentialProvider(rel) {
@@ -1378,11 +1370,27 @@ export async function instanceEnv({ instanceDir, cdpPort, rendererPort, appDir, 
   return env;
 }
 
+const pathFold = (platform) => (p) =>
+  platform === 'win32' ? resolve(p).replaceAll('/', '\\').toLowerCase() : resolve(p);
+
+function readDepInfoRule(text) {
+  const colon = text.indexOf(': ');
+  if (colon < 0) return null;
+  const sources = text
+    .slice(colon + 2)
+    .split(/\r?\n/, 1)[0]
+    .trim()
+    .split(/(?<!\\) /)
+    .map((item) => item.replaceAll('\\ ', ' '))
+    .filter(Boolean);
+  return { target: text.slice(0, colon).trim().replaceAll('\\ ', ' '), sources };
+}
+
 /** Records the native desktop crate outputs and their Cargo dep-info inputs (`mixdog-main-native`,
  *  and `mixdog-window` on Windows) into `build-inputs.json` so native edits invalidate reuse. */
 export async function recordNativeBuildInputs(manifestPath, { repo = repoDir, platform = process.platform } = {}) {
   const crates = ['mixdog-main-native', ...(platform === 'win32' ? ['mixdog-window'] : [])];
-  const fold = (p) => (platform === 'win32' ? resolve(p).replaceAll('/', '\\').toLowerCase() : resolve(p));
+  const fold = pathFold(platform);
   const repoPrefix = fold(repo) + (platform === 'win32' ? '\\' : '/');
   const files = {};
   const addFile = (candidate) => {
@@ -1415,19 +1423,10 @@ export async function recordNativeBuildInputs(manifestPath, { repo = repoDir, pl
       } catch {
         continue;
       }
-      const colon = text.indexOf(': ');
-      if (colon < 0) continue;
-      const targetOut = text.slice(0, colon).trim().replaceAll('\\ ', ' ');
-      if (targetOut) addFile(targetOut);
-      const firstLine = text
-        .slice(colon + 2)
-        .split(/\r?\n/, 1)[0]
-        .trim();
-      const deps = firstLine
-        .split(/(?<!\\) /)
-        .map((item) => item.replaceAll('\\ ', ' '))
-        .filter(Boolean);
-      for (const dep of deps) {
+      const rule = readDepInfoRule(text);
+      if (!rule) continue;
+      if (rule.target) addFile(rule.target);
+      for (const dep of rule.sources) {
         if (fold(dep).startsWith(repoPrefix)) addFile(dep);
       }
     }
@@ -1555,7 +1554,7 @@ function formatCoreBuildCommand({ gatePath, platform = process.platform }) {
  *  local crate `Cargo.toml` in its dependency closure, using the newest of `<bin>`, `<bin>.d`, and
  *  cargo-gate's `<bin>.checked` stamp (cargo leaves `<bin>` and unchanged `<bin>.d` untouched on no-op builds).
  *  Returns `null` when up to date, or a structured warning describing the newer sources and build command. */
-export function inspectCoreBinaryFreshness(
+function inspectCoreBinaryFreshness(
   binPath,
   { repo = repoDir, gatePath = null, platform = process.platform } = {}
 ) {
@@ -1565,7 +1564,7 @@ export function inspectCoreBinaryFreshness(
   const stem = resolvedBin.replace(/\.exe$/i, '');
   const depInfo = `${stem}.d`;
   const checkedStamp = `${stem}.checked`;
-  const fold = (p) => (platform === 'win32' ? resolve(p).replaceAll('/', '\\').toLowerCase() : resolve(p));
+  const fold = pathFold(platform);
   const repoFolded = fold(repo);
   const repoPrefix = repoFolded + (platform === 'win32' ? '\\' : '/');
 
@@ -1578,18 +1577,9 @@ export function inspectCoreBinaryFreshness(
     statSync(depInfo).mtimeMs,
     existsSync(checkedStamp) ? statSync(checkedStamp).mtimeMs : 0
   );
-  const text = readFileSync(depInfo, 'utf8');
-  const colon = text.indexOf(': ');
-  if (colon < 0) return null;
-
-  const firstLine = text
-    .slice(colon + 2)
-    .split(/\r?\n/, 1)[0]
-    .trim();
-  const sources = firstLine
-    .split(/(?<!\\) /)
-    .map((entry) => entry.replaceAll('\\ ', ' '))
-    .filter(Boolean);
+  const rule = readDepInfoRule(readFileSync(depInfo, 'utf8'));
+  if (!rule) return null;
+  const { sources } = rule;
   const foreign = sources.filter((src) => {
     const low = fold(src);
     return (
@@ -1679,6 +1669,16 @@ export function assertFreshCoreBinary(binPath, options = {}) {
   if (warning) throw new Error(warning.message);
 }
 
+const canRunOn = (platform) => (path) => {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Resolves a dev-build `mixdogd` binary (taking target placement from cargo-gate's own configuration, never
  *  hard-coding machine paths and never auto-picking `native/core/target/release/mixdogd`).
  *  Returns `{ binary, staleWarning }` by default; throws when `requireFreshCore: true` and the binary is stale. */
@@ -1691,29 +1691,19 @@ export function resolveDevCore(
     targetDir,
     checkFreshness = true,
     requireFreshCore = false,
-    canRun = (path) => {
-      try {
-        if (!statSync(path).isFile()) return false;
-        if (platform !== 'win32') accessSync(path, constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    canRun = canRunOn(platform),
   } = {}
 ) {
   const resolvedGate = gatePath !== undefined ? gatePath : findCargoGateScript(env, { platform });
+  const checked = (binary) => {
+    const staleWarning = inspectCoreBinaryFreshness(binary, { repo, gatePath: resolvedGate, platform });
+    if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
+    return { binary, staleWarning };
+  };
   if (env.MIXDOGD_BIN) {
-    let staleWarning = null;
-    if (checkFreshness && canRun(env.MIXDOGD_BIN)) {
-      staleWarning = inspectCoreBinaryFreshness(env.MIXDOGD_BIN, {
-        repo,
-        gatePath: resolvedGate,
-        platform,
-      });
-      if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
-    }
-    return { binary: env.MIXDOGD_BIN, staleWarning };
+    return checkFreshness && canRun(env.MIXDOGD_BIN)
+      ? checked(env.MIXDOGD_BIN)
+      : { binary: env.MIXDOGD_BIN, staleWarning: null };
   }
   const exe = platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
   const gateTarget = targetDir !== undefined ? targetDir : queryCargoGateTarget(resolvedGate, { repo });
@@ -1723,18 +1713,7 @@ export function resolveDevCore(
     join(repo, 'native', 'core', 'target', 'debug', exe),
   ];
   for (const candidate of candidates) {
-    if (canRun(candidate)) {
-      let staleWarning = null;
-      if (checkFreshness) {
-        staleWarning = inspectCoreBinaryFreshness(candidate, {
-          repo,
-          gatePath: resolvedGate,
-          platform,
-        });
-        if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
-      }
-      return { binary: candidate, staleWarning };
-    }
+    if (canRun(candidate)) return checkFreshness ? checked(candidate) : { binary: candidate, staleWarning: null };
   }
   return { binary: null, staleWarning: null };
 }
@@ -1744,8 +1723,7 @@ export function resolveDevCoreBinary(env, options = {}) {
 }
 
 function findOrtLibrary(repo = repoDir, desktop = desktopDir, platform = process.platform, arch = process.arch) {
-  const fileName =
-    platform === 'win32' ? 'onnxruntime.dll' : platform === 'darwin' ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1';
+  const fileName = ORT_LIBRARY_FILE[platform] ?? ORT_LIBRARY_FILE.linux;
   const sub = join('onnxruntime-node', ortBinaryDir(platform, arch), fileName);
   for (const base of [join(desktop, 'node_modules'), join(repo, 'node_modules')]) {
     const candidate = join(base, sub);
@@ -1807,15 +1785,7 @@ export function assertCoreBinary(
     platform = process.platform,
     cwd = desktopDir,
     // Windows runs any file it can read; elsewhere a file without the execute bit fails the spawn (EACCES) like a missing one.
-    canRun = (path) => {
-      try {
-        if (!statSync(path).isFile()) return false;
-        if (platform !== 'win32') accessSync(path, constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    canRun = canRunOn(platform),
   } = {}
 ) {
   const bin = env.MIXDOGD_BIN || 'mixdogd';
@@ -2077,11 +2047,9 @@ function sourcesAreFresh(lease, { mode, phoneRelay, currentCoreStamp, checkBuild
 async function removeLockIfMatches(file, holder) {
   const current = await readJson(file).catch(() => null);
   if (!current) return true;
-  if (current.token === holder.token && current.startedAt === holder.startedAt && current.pid === holder.pid) {
-    await rm(file, { force: true }).catch(() => {});
-    return true;
-  }
-  return false;
+  if (!lockStillMatches(current, holder)) return false;
+  await rm(file, { force: true }).catch(() => {});
+  return true;
 }
 
 function lockStillMatches(current, holder) {

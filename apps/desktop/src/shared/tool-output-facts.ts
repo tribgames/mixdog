@@ -604,41 +604,40 @@ export function toolActivityFailureBody(body: string, error: string, failure: st
   return text || failure;
 }
 
-/** Pure structured parser for `<task-notification>` and `background task` envelopes. */
-export function parseBackgroundTaskEnvelope(text: string, waitResult = false): ParsedBackgroundTask | null {
-  const notification = parseTaskNotification(text);
-  if (notification) {
-    const error = String(notification.error || '');
-    const rawCode = String(notification.exitCode ?? '').trim();
-    const badExit = /^-?\d+$/.test(rawCode) && Number(rawCode) !== 0;
-    const status = String(notification.status || '');
-    const normalizedStatus = statusKey(status);
-    const timeout = /^(?:timeout|timed_out)$/.test(normalizedStatus);
-    const failed = badExit || timeout || normalizedStatus === 'failed';
-    const summary = String(notification.summary || '');
-    const shell = /^Shell task [^(]*\(exit [^)]*\)(?::\s*([\s\S]*))?$/.exec(summary);
-    const command = (shell?.[1] || '').trim();
-    return {
-      source: 'notification',
-      taskId: String(notification.taskId || ''),
-      status,
-      normalizedStatus,
-      surface: '',
-      label: '',
-      summary,
-      command,
-      shellSummary: Boolean(shell),
-      error,
-      code: badExit ? rawCode : '',
-      signal: '',
-      timeout,
-      failed,
-      running: false,
-      bodyText: toolActivityDropEmptySections(toolActivityStripInstructions(String(notification.result || ''))),
-    };
-  }
-  const lines = text.split('\n');
-  if ((lines[0] ?? '').trim() !== 'background task') return null;
+/** A nonzero numeric exit code as written, else ''. */
+function failedExitCode(raw: unknown): string {
+  const code = String(raw ?? '').trim();
+  return /^-?\d+$/.test(code) && Number(code) !== 0 ? code : '';
+}
+
+function notificationTask(notification: Record<string, unknown>): ParsedBackgroundTask {
+  const code = failedExitCode(notification.exitCode);
+  const status = String(notification.status || '');
+  const normalizedStatus = statusKey(status);
+  const timeout = /^(?:timeout|timed_out)$/.test(normalizedStatus);
+  const summary = String(notification.summary || '');
+  const shell = /^Shell task [^(]*\(exit [^)]*\)(?::\s*([\s\S]*))?$/.exec(summary);
+  return {
+    source: 'notification',
+    taskId: String(notification.taskId || ''),
+    status,
+    normalizedStatus,
+    surface: '',
+    label: '',
+    summary,
+    command: (shell?.[1] || '').trim(),
+    shellSummary: Boolean(shell),
+    error: String(notification.error || ''),
+    code,
+    signal: '',
+    timeout,
+    failed: Boolean(code) || timeout || normalizedStatus === 'failed',
+    running: false,
+    bodyText: toolActivityDropEmptySections(toolActivityStripInstructions(String(notification.result || ''))),
+  };
+}
+
+function backgroundBlockTask(lines: string[], waitResult: boolean): ParsedBackgroundTask {
   const meta = new Map<string, string>();
   let index = 1;
   for (; index < lines.length; index += 1) {
@@ -653,34 +652,39 @@ export function parseBackgroundTaskEnvelope(text: string, waitResult = false): P
     meta.set(match[1].toLowerCase(), match[2].trim());
   }
   const status = (meta.get('status') || '').toLowerCase();
-  const surface = meta.get('surface') || '';
-  const error = meta.get('error') || '';
-  const rawCode = String(meta.get('exit_code') ?? '').trim();
-  const badExit = /^-?\d+$/.test(rawCode) && Number(rawCode) !== 0;
+  const code = failedExitCode(meta.get('exit_code'));
   const normalizedStatus = statusKey(status);
   const timeout = meta.get('timed_out') === 'true' || /^(?:timeout|timed_out)$/.test(normalizedStatus);
   const signal = meta.get('signal') || '';
-  const failed = badExit || timeout || Boolean(signal) || normalizedStatus === 'failed';
   return {
     source: 'block',
     taskId: meta.get('task_id') || '',
     status,
     normalizedStatus,
-    surface,
+    surface: meta.get('surface') || '',
     label: meta.get('label') || '',
     summary: '',
     command: '',
     shellSummary: false,
-    error,
-    code: badExit ? rawCode : '',
+    error: meta.get('error') || '',
+    code,
     signal,
     timeout,
-    failed,
+    failed: Boolean(code) || timeout || Boolean(signal) || normalizedStatus === 'failed',
     running: status === 'running',
     bodyText: toolActivityDropEmptySections(
       toolActivityStripInstructions(lines.slice(index).join('\n'), false, waitResult)
     ),
   };
+}
+
+/** Pure structured parser for `<task-notification>` and `background task` envelopes. */
+export function parseBackgroundTaskEnvelope(text: string, waitResult = false): ParsedBackgroundTask | null {
+  const notification = parseTaskNotification(text);
+  if (notification) return notificationTask(notification);
+  const lines = text.split('\n');
+  if ((lines[0] ?? '').trim() !== 'background task') return null;
+  return backgroundBlockTask(lines, waitResult);
 }
 
 /** The closed row's reason: the first line of the error, cut to a short phrase. */

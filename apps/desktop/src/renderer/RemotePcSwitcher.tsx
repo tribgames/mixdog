@@ -369,13 +369,11 @@ export function RemotePcCard({ drawerOpen }: { drawerOpen: boolean }) {
     </div>
   );
   const head = (
-    <>
-      <span className="remote-pc-card-name">
-        <PcDot connected={connected} />
-        <span>{name}</span>
-        {others.length > 0 && <ChevronDown size={14} aria-hidden="true" />}
-      </span>
-    </>
+    <span className="remote-pc-card-name">
+      <PcDot connected={connected} />
+      <span>{name}</span>
+      {others.length > 0 && <ChevronDown size={14} aria-hidden="true" />}
+    </span>
   );
   return (
     <div className="remote-pc-card">

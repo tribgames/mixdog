@@ -299,10 +299,7 @@ function mergedLaneFrame(
   for (const field of LANE_SESSION_PRESENTATION_FIELDS) {
     if (merged[field] == null && prior[field] != null) merged[field] = prior[field];
   }
-  const sameRoute =
-    laneRouteText(prior, 'provider') === laneRouteText(merged, 'provider') &&
-    laneRouteText(prior, 'model') === laneRouteText(merged, 'model');
-  if (sameRoute) {
+  if (sameLaneRoute(prior, merged)) {
     for (const field of LANE_ROUTE_PRESENTATION_FIELDS) {
       if (merged[field] == null && prior[field] != null) merged[field] = prior[field];
     }
@@ -325,6 +322,13 @@ function mergedLaneFrame(
 function laneRouteText(snapshot: Snapshot | null, field: 'provider' | 'model' | 'effort'): string {
   const value = snapshot?.[field];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function sameLaneRoute(prior: Snapshot, next: Snapshot): boolean {
+  return (
+    laneRouteText(prior, 'provider') === laneRouteText(next, 'provider') &&
+    laneRouteText(prior, 'model') === laneRouteText(next, 'model')
+  );
 }
 
 /** A retention merge stays inside one session: a frame naming a different
@@ -386,12 +390,7 @@ const LANE_CONTEXT_WINDOW_FIELDS: ReadonlyArray<'contextWindow' | 'displayContex
 ];
 
 function laneFrameWithRetainedContextWindow(prior: Snapshot | null, next: Snapshot): Snapshot {
-  if (!prior || !sameLaneSession(prior, next)) return next;
-  if (
-    laneRouteText(prior, 'provider') !== laneRouteText(next, 'provider') ||
-    laneRouteText(prior, 'model') !== laneRouteText(next, 'model')
-  )
-    return next;
+  if (!prior || !sameLaneSession(prior, next) || !sameLaneRoute(prior, next)) return next;
   let merged: Snapshot | null = null;
   for (const field of LANE_CONTEXT_WINDOW_FIELDS) {
     const value = Number(next[field]) || 0;
@@ -579,6 +578,128 @@ function reportLaneDecision(
   }
 }
 
+/** The renderer cache budget enforced once the renderer is idle: at most one run waits at a time. */
+function createIdleBudgetEnforcement(): { schedule(): void; cancel(): void } {
+  let pendingBudgetCancel: (() => void) | null = null;
+  const cancelBudgetEnforcement = (): void => {
+    const cancel = pendingBudgetCancel;
+    pendingBudgetCancel = null;
+    cancel?.();
+  };
+  const scheduleBudgetEnforcement = (): void => {
+    if (pendingBudgetCancel) return;
+    const run = (): void => {
+      pendingBudgetCancel = null;
+      enforceRendererCacheBudget();
+    };
+    const host = idleScheduleHost();
+    if (typeof host.requestIdleCallback === 'function') {
+      const handle = host.requestIdleCallback(run, { timeout: SESSION_LANE_BUDGET_IDLE_TIMEOUT_MS });
+      pendingBudgetCancel = () => host.cancelIdleCallback?.(handle);
+      return;
+    }
+    const timer = setTimeout(run, SESSION_LANE_BUDGET_FALLBACK_MS);
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    pendingBudgetCancel = () => clearTimeout(timer);
+  };
+  return { schedule: scheduleBudgetEnforcement, cancel: cancelBudgetEnforcement };
+}
+
+/** Each session's shown feed position and who hears it move. */
+function createStreamPositions() {
+  const positions = new Map<string, DesktopStreamPosition>();
+  const positionListeners = new Map<string, Set<() => void>>();
+  const movePosition = (sessionId: string, position: DesktopStreamPosition): void => {
+    const held = positions.get(sessionId);
+    if (held && streamPositionReached(held, position)) return;
+    positions.set(sessionId, { epoch: position.epoch, seq: position.seq, order: position.order });
+    for (const listener of [...(positionListeners.get(sessionId) ?? [])]) listener();
+  };
+  return {
+    move: movePosition,
+    reached(sessionId: string, mark: DesktopStreamPosition): boolean {
+      const shown = positions.get(sessionId);
+      return shown !== undefined && streamPositionReached(shown, mark);
+    },
+    current: (sessionId: string): DesktopStreamPosition | null => positions.get(sessionId) ?? null,
+    subscribe(sessionId: string, listener: () => void): () => void {
+      let bucket = positionListeners.get(sessionId);
+      if (!bucket) {
+        bucket = new Set();
+        positionListeners.set(sessionId, bucket);
+      }
+      bucket.add(listener);
+      return () => {
+        bucket.delete(listener);
+        if (bucket.size === 0) positionListeners.delete(sessionId);
+      };
+    },
+    forget(sessionId: string): void {
+      positions.delete(sessionId);
+    },
+    clear(): void {
+      positions.clear();
+    },
+  };
+}
+
+/** The sessions whose lane waits on a tool approval (and of those, a question), followed from the cached lanes. */
+function createApprovalMembership(snapshots: SessionLaneCache) {
+  let approvals: ReadonlySet<string> = new Set();
+  let questions: ReadonlySet<string> = new Set();
+  const approvalListeners = new Set<() => void>();
+  const notifyApprovals = (): void => {
+    for (const listener of [...approvalListeners]) listener();
+  };
+  // Membership follows the lane's own toolApproval, so it costs one check per
+  // frame and notifies only when a session starts or stops waiting.
+  // A lane that left the cache (eviction, pruning, release) no longer carries
+  // its approval, so every path that can drop one reconciles here too.
+  const syncApprovals = (sessionId?: string): void => {
+    const next = new Set(approvals);
+    const nextQuestions = new Set(questions);
+    for (const id of approvals) {
+      if (snapshots.get(id)) continue;
+      next.delete(id);
+      nextQuestions.delete(id);
+    }
+    if (sessionId !== undefined) {
+      const pending = snapshots.get(sessionId)?.snapshot.toolApproval;
+      if (pending) next.add(sessionId);
+      else next.delete(sessionId);
+      if (pending?.kind === 'question') nextQuestions.add(sessionId);
+      else nextQuestions.delete(sessionId);
+    }
+    const approvalsSame = sameStringSet(next, approvals);
+    const questionsSame = sameStringSet(nextQuestions, questions);
+    if (approvalsSame && questionsSame) return;
+    if (!approvalsSame) approvals = next;
+    if (!questionsSame) questions = nextQuestions;
+    notifyApprovals();
+  };
+  return {
+    sync: syncApprovals,
+    notify: notifyApprovals,
+    approvals: (): ReadonlySet<string> => approvals,
+    questions: (): ReadonlySet<string> => questions,
+    subscribe(listener: () => void): () => void {
+      approvalListeners.add(listener);
+      return () => {
+        approvalListeners.delete(listener);
+      };
+    },
+    clear(): void {
+      if (approvals.size > 0) {
+        approvals = new Set();
+        questions = new Set();
+        notifyApprovals();
+      }
+    },
+  };
+}
+
 export function createSessionLaneStore({
   maxEntries = SESSION_LANE_CACHE_LIMIT,
   maxBytes = SESSION_LANE_CACHE_BYTE_LIMIT,
@@ -604,14 +725,8 @@ export function createSessionLaneStore({
   // session shows it after the seed.
   const kept = (sessionId: string): boolean => subscribed(sessionId) || shown.has(sessionId) || seeded.has(sessionId);
   /** Each session's shown feed position and who hears it move, and the sessions whose lane ended as gone. */
-  const positions = new Map<string, DesktopStreamPosition>();
-  const positionListeners = new Map<string, Set<() => void>>();
-  const movePosition = (sessionId: string, position: DesktopStreamPosition): void => {
-    const held = positions.get(sessionId);
-    if (held && streamPositionReached(held, position)) return;
-    positions.set(sessionId, { epoch: position.epoch, seq: position.seq, order: position.order });
-    for (const listener of [...(positionListeners.get(sessionId) ?? [])]) listener();
-  };
+  const streamPositions = createStreamPositions();
+  const movePosition = streamPositions.move;
   /** The position of an accepted state whose notification is still scheduled. */
   const notifiedAt = new Map<string, DesktopStreamPosition>();
   const ended = new Set<string>();
@@ -640,7 +755,7 @@ export function createSessionLaneStore({
   };
   const dropLaneMetadata = (sessionId: string): void => {
     decorator.forget?.(sessionId);
-    positions.delete(sessionId);
+    streamPositions.forget(sessionId);
     notifiedAt.delete(sessionId);
     newerSeen.delete(sessionId);
   };
@@ -658,65 +773,15 @@ export function createSessionLaneStore({
   });
   const notificationKeys = new Map<string, object>();
   let stop: (() => void) | null = null;
-  let pendingBudgetCancel: (() => void) | null = null;
-  const cancelBudgetEnforcement = (): void => {
-    const cancel = pendingBudgetCancel;
-    pendingBudgetCancel = null;
-    cancel?.();
-  };
-  const scheduleBudgetEnforcement = (): void => {
-    if (pendingBudgetCancel) return;
-    const run = (): void => {
-      pendingBudgetCancel = null;
-      enforceRendererCacheBudget();
-    };
-    const host = idleScheduleHost();
-    if (typeof host.requestIdleCallback === 'function') {
-      const handle = host.requestIdleCallback(run, { timeout: SESSION_LANE_BUDGET_IDLE_TIMEOUT_MS });
-      pendingBudgetCancel = () => host.cancelIdleCallback?.(handle);
-      return;
-    }
-    const timer = setTimeout(run, SESSION_LANE_BUDGET_FALLBACK_MS);
-    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
-    pendingBudgetCancel = () => clearTimeout(timer);
-  };
-  let approvals: ReadonlySet<string> = new Set();
-  let questions: ReadonlySet<string> = new Set();
-  const approvalListeners = new Set<() => void>();
+  const { schedule: scheduleBudgetEnforcement, cancel: cancelBudgetEnforcement } = createIdleBudgetEnforcement();
+  const approvalMembership = createApprovalMembership(snapshots);
+  const { notify: notifyApprovals, sync: syncApprovals } = approvalMembership;
   let shown: ReadonlySet<string> = new Set();
   let live: ReadonlySet<string> = new Set();
   const setLive = (next: ReadonlySet<string>): void => {
     if (sameStringSet(next, live)) return;
     live = next;
-    for (const listener of [...approvalListeners]) listener();
-  };
-  // Membership follows the lane's own toolApproval, so it costs one check per
-  // frame and notifies only when a session starts or stops waiting.
-  // A lane that left the cache (eviction, pruning, release) no longer carries
-  // its approval, so every path that can drop one reconciles here too.
-  const syncApprovals = (sessionId?: string): void => {
-    const next = new Set(approvals);
-    const nextQuestions = new Set(questions);
-    for (const id of approvals) {
-      if (snapshots.get(id)) continue;
-      next.delete(id);
-      nextQuestions.delete(id);
-    }
-    if (sessionId !== undefined) {
-      const pending = snapshots.get(sessionId)?.snapshot.toolApproval;
-      if (pending) next.add(sessionId);
-      else next.delete(sessionId);
-      if (pending?.kind === 'question') nextQuestions.add(sessionId);
-      else nextQuestions.delete(sessionId);
-    }
-    const approvalsSame = sameStringSet(next, approvals);
-    const questionsSame = sameStringSet(nextQuestions, questions);
-    if (approvalsSame && questionsSame) return;
-    if (!approvalsSame) approvals = next;
-    if (!questionsSame) questions = nextQuestions;
-    for (const listener of [...approvalListeners]) listener();
+    notifyApprovals();
   };
   const notificationKey = (sessionId: string): object => {
     let key = notificationKeys.get(sessionId);
@@ -737,6 +802,13 @@ export function createSessionLaneStore({
       for (const listener of [...bucket]) listener();
     }
     if (position) movePosition(sessionId, position);
+  };
+  // No pane holds a state to catch up with: a deferred notification is dropped and the position shows at once.
+  const notifyNow = (sessionId: string): void => {
+    const key = notificationKeys.get(sessionId);
+    if (key) cancelLayoutFrame(key);
+    notificationKeys.delete(sessionId);
+    notify(sessionId);
   };
   const apply = (update: DesktopSessionStateUpdate): void => {
     const sessionId = String(update?.sessionId || '');
@@ -815,15 +887,12 @@ export function createSessionLaneStore({
     if (prior) snapshots.delete(sessionId);
     // A genuine teardown ends the session's identity baseline and failure scope, and no answer seeds it again.
     if (!update.snapshot && update.laneEnd === 'gone') {
-      decorator.forget?.(sessionId);
+      dropLaneMetadata(sessionId);
       seeded.delete(sessionId);
-      positions.delete(sessionId);
-      notifiedAt.delete(sessionId);
-      newerSeen.delete(sessionId);
       markGone(sessionId);
       if (!ended.has(sessionId)) {
         ended.add(sessionId);
-        for (const listener of [...approvalListeners]) listener();
+        notifyApprovals();
       }
     }
     if (update.snapshot) {
@@ -957,11 +1026,7 @@ export function createSessionLaneStore({
     reportSessionReadFrame({ ...update, snapshot: nextSnapshot }, 'applied', performance.now() - readFrameStartedAt);
     noteStreamLaneFrame(sessionId, nextSnapshot?.streamingTail);
     if (!subscribed(sessionId)) {
-      const key = notificationKeys.get(sessionId);
-      if (key) cancelLayoutFrame(key);
-      notificationKeys.delete(sessionId);
-      // No pane holds a state to catch up with: the position shows at once.
-      notify(sessionId);
+      notifyNow(sessionId);
       return;
     }
     const key = notificationKey(sessionId);
@@ -1020,12 +1085,7 @@ export function createSessionLaneStore({
         bucket.delete(listener);
         if (bucket.size === 0) {
           listeners.delete(sessionId);
-          const key = notificationKeys.get(sessionId);
-          if (key) cancelLayoutFrame(key);
-          notificationKeys.delete(sessionId);
-          // The cancelled notification carried the deferred position: with no pane left to catch up, it shows at once, as in
-          // `apply` without a listener.
-          notify(sessionId);
+          notifyNow(sessionId);
           snapshots.release(sessionId);
           syncApprovals();
           // An unmounted lane that is no longer cached has nothing displayed
@@ -1038,8 +1098,8 @@ export function createSessionLaneStore({
       };
     },
     subscribedSessionIds: () => [...listeners.keys()],
-    approvalSessionIds: () => approvals,
-    questionSessionIds: () => questions,
+    approvalSessionIds: approvalMembership.approvals,
+    questionSessionIds: approvalMembership.questions,
     setShownSessionIds(sessionIds) {
       shown = new Set(sessionIds);
       // Every seed is settled: one a pane shows is kept as shown, one none shows may go like any such lane.
@@ -1050,12 +1110,7 @@ export function createSessionLaneStore({
     },
     liveSessionIds: () => live,
     sessionEnded: (sessionId) => ended.has(sessionId) && !snapshots.get(sessionId),
-    subscribeApprovals(listener) {
-      approvalListeners.add(listener);
-      return () => {
-        approvalListeners.delete(listener);
-      };
-    },
+    subscribeApprovals: approvalMembership.subscribe,
     evictInactive() {
       snapshots.evictInactive();
       pruneEnded();
@@ -1098,23 +1153,9 @@ export function createSessionLaneStore({
       seeded.add(sessionId);
       apply({ sessionId, snapshot, frameSource: 'live' });
     },
-    streamReached(sessionId, mark) {
-      const shown = positions.get(sessionId);
-      return shown !== undefined && streamPositionReached(shown, mark);
-    },
-    streamPosition: (sessionId) => positions.get(sessionId) ?? null,
-    subscribeStreamPosition(sessionId, listener) {
-      let bucket = positionListeners.get(sessionId);
-      if (!bucket) {
-        bucket = new Set();
-        positionListeners.set(sessionId, bucket);
-      }
-      bucket.add(listener);
-      return () => {
-        bucket.delete(listener);
-        if (bucket.size === 0) positionListeners.delete(sessionId);
-      };
-    },
+    streamReached: streamPositions.reached,
+    streamPosition: streamPositions.current,
+    subscribeStreamPosition: streamPositions.subscribe,
     sweepHidden,
     hiddenRows: () => snapshots.inactiveRows,
     stats: () => ({
@@ -1129,16 +1170,12 @@ export function createSessionLaneStore({
       notificationKeys.clear();
       snapshots.clear();
       seeded.clear();
-      positions.clear();
+      streamPositions.clear();
       notifiedAt.clear();
       ended.clear();
       gone.clear();
       decorator.clear();
-      if (approvals.size > 0) {
-        approvals = new Set();
-        questions = new Set();
-        for (const listener of [...approvalListeners]) listener();
-      }
+      approvalMembership.clear();
       newerSeen.clear();
       setLive(new Set());
     },

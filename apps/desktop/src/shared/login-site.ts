@@ -4,11 +4,17 @@ const BROWSER_SITE_PREFIX = 'browser_site:';
 const BROWSER_UPLOAD_SITE_PREFIX = 'browser_upload_site:';
 const BROWSER_SITE_LIMIT = 180;
 
+/** A hostname's registrable domain from the public suffix list (private suffixes included), or the host itself when it
+ *  has none; '' for no host. */
+function registrableHost(hostname: string): string {
+  const host = hostname.replace(/\.+$/, '').toLowerCase();
+  return host && (getDomain(host, { allowPrivateDomains: true }) || host);
+}
+
 /** The site a page belongs to, as cards name it: its registrable domain from
  *  the public suffix list (private suffixes included, so `user.github.io` stays
  *  itself and `a.example.co.kr` reads `example.co.kr`). IP addresses, localhost
- *  and other hosts without one read as the host itself (with non-default port
- *  when present). */
+ *  and other hosts without one read as the host itself. */
 export function loginSiteLabel(url: string): string {
   let parsed: URL;
   try {
@@ -16,9 +22,7 @@ export function loginSiteLabel(url: string): string {
   } catch {
     return url;
   }
-  const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
-  if (!host) return url;
-  return getDomain(host, { allowPrivateDomains: true }) || host;
+  return registrableHost(parsed.hostname) || url;
 }
 
 /** Registrable origin (`scheme://registrable-domain[:port]`) of an `http`/`https`
@@ -32,9 +36,8 @@ export function registrableOrigin(raw: string): string {
     return '';
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-  const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
-  if (!host) return '';
-  const siteHost = getDomain(host, { allowPrivateDomains: true }) || host;
+  const siteHost = registrableHost(parsed.hostname);
+  if (!siteHost) return '';
   const port = parsed.port ? `:${parsed.port}` : '';
   const origin = `${parsed.protocol}//${siteHost}${port}`;
   return origin.length <= BROWSER_SITE_LIMIT ? origin : '';

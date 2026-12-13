@@ -3,39 +3,6 @@ import test from 'node:test';
 
 import { createTurnIndexer, turnCardsRevealed } from './conversation-turn-index.ts';
 import { noteCarried } from './list-carry.ts';
-import { visualizeTurnEndAt } from './visualize-card-model.ts';
-
-// The per-turn reads the row renderer made before the index existed, kept
-// verbatim as the reference the index must agree with.
-function referenceTurnEndedAt(rows, turnKey) {
-  let at = 0;
-  for (const row of rows) {
-    if (row.turnKey !== turnKey) continue;
-    if (row._tag === 'ToolActivity') at = Math.max(at, visualizeTurnEndAt(row.items));
-    else if ('item' in row && row.item) {
-      at = Math.max(at, Number(row.item.completedAt ?? row.item.at ?? row.item.startedAt) || 0);
-    }
-  }
-  return at;
-}
-
-function referenceReplyText(rows, turnKey) {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index];
-    if (row._tag === 'AssistantPart' && row.turnKey === turnKey && row.item.kind === 'assistant') {
-      return String(row.item.text || '');
-    }
-  }
-  return '';
-}
-
-function referenceChanges(rows, turnKey) {
-  const found = rows.find(
-    (other) =>
-      other.turnKey === turnKey && (other._tag === 'AssistantPart' || other._tag === 'Error') && other.turnChanges
-  );
-  return found ? found.turnChanges : undefined;
-}
 
 const open = (id, target, tab, at, done = true) => ({
   id,
@@ -88,20 +55,23 @@ const transcript = () => [
   { ...replyRow('t1', 'late part of the first turn', 40, changes1), key: 'late' },
 ];
 
-test('the index agrees with the per-turn reads it replaced, turn by turn', () => {
+test('each turn reads its last reply, its latest time and its changes from its own rows', () => {
   const { turnIndexOf } = createTurnIndexer();
-  const rows = transcript();
-  const index = turnIndexOf(rows);
+  const index = turnIndexOf(transcript());
   assert.deepEqual([...index.keys()], ['t1', 't2', 't3', 't4']);
-  for (const [turnKey, turn] of index) {
-    assert.equal(turn.replyText, referenceReplyText(rows, turnKey), `${turnKey} replyText`);
-    assert.equal(turn.endedAt, referenceTurnEndedAt(rows, turnKey), `${turnKey} endedAt`);
-    assert.equal(turn.changes, referenceChanges(rows, turnKey), `${turnKey} changes`);
+  // [replyText, endedAt, changes]
+  const expected = {
+    t1: ['late part of the first turn', 40, changes1],
+    t2: ['Final [two](docs/two.md) and [one](docs/one.md).', 18, changes2],
+    t3: ['', 23, changes3],
+    t4: ['No changes here.', 31, undefined],
+  };
+  for (const [turnKey, [replyText, endedAt, changes]] of Object.entries(expected)) {
+    const turn = index.get(turnKey);
+    assert.equal(turn.replyText, replyText, `${turnKey} replyText`);
+    assert.equal(turn.endedAt, endedAt, `${turnKey} endedAt`);
+    assert.equal(turn.changes, changes, `${turnKey} changes`);
   }
-  // Pin the transcript's own shape so the comparison above is not vacuous.
-  assert.equal(index.get('t2').replyText, 'Final [two](docs/two.md) and [one](docs/one.md).');
-  assert.equal(index.get('t2').changes, changes2);
-  assert.equal(index.get('t1').changes, changes1, 'a later row of the turn still carries its changes');
 });
 
 test('the index is built once per rows array', () => {

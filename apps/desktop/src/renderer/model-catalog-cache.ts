@@ -75,6 +75,7 @@ function modelOption(value: unknown): DesktopModelOption | null {
   if (!provider || !model) return null;
   const hasResolvedEffort = 'resolvedEffort' in option;
   const resolvedEffort = readResolvedEffort(option.resolvedEffort);
+  const savedEffortAuto = readEffortAuto(option.savedEffortAuto);
   return {
     provider,
     model,
@@ -98,9 +99,7 @@ function modelOption(value: unknown): DesktopModelOption | null {
     ...(typeof option.savedEffort === 'string' ? { savedEffort: option.savedEffort } : {}),
     ...(hasResolvedEffort ? { resolvedEffort } : {}),
     ...(typeof option.savedFast === 'boolean' ? { savedFast: option.savedFast } : {}),
-    ...(readEffortAuto(option.savedEffortAuto) !== undefined
-      ? { savedEffortAuto: readEffortAuto(option.savedEffortAuto) }
-      : {}),
+    ...(savedEffortAuto !== undefined ? { savedEffortAuto } : {}),
     ...(typeof option.savedContextPercent === 'number' && Number.isFinite(option.savedContextPercent)
       ? { savedContextPercent: option.savedContextPercent }
       : {}),

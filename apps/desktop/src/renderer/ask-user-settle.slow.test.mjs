@@ -442,8 +442,19 @@ test('questions answered with the reader scrolled up: the rows above the card st
   await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
   // The reader scrolls up with the wheel, a notch at a time, until the view no longer follows its end.
   for (let notch = 0; notch < 10 && (await page.evaluate(() => window.fixture.following())); notch += 1) {
+    // The notch's scroll lets go of the end in the scroll handler (use-transcript-follow.ts handleWheel): waited out to
+    // its scrollend, then the frame that commits it.
+    await page.evaluate(() => {
+      window.notchScrolled = new Promise((resolve) =>
+        document
+          .querySelector('.transcript')
+          .addEventListener('scrollend', () => requestAnimationFrame(() => requestAnimationFrame(resolve)), {
+            once: true,
+          })
+      );
+    });
     await page.mouse.wheel({ deltaY: -150 });
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await page.evaluate(() => window.notchScrolled);
   }
   assert.equal(await page.evaluate(() => window.fixture.following()), false, 'the reader left the end');
   const steps = settling(QUESTIONS, { last: PICKS.at(-1), result: answers, order: 'reply first' });

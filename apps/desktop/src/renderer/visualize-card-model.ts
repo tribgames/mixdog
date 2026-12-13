@@ -113,7 +113,7 @@ export interface VisualizeCardCall {
 /** Who opened the card a conversation keeps of an open a session working for it made (the core's `openedBy`, owner_opens.rs):
  *  that session's own call of it, the tabs the desktop showed, and the launch the work belongs to (the conversation's call that
  *  launched it, in its turn). */
-export interface VisualizeOpener {
+interface VisualizeOpener {
   callId: string;
   tabs: readonly { id: string; target: string }[];
   launchCallId: string;
@@ -247,10 +247,7 @@ function readVisualizeCardCalls(items: readonly TranscriptItem[]): VisualizeCard
     const { action, input } = callArgs(item);
     if (action !== 'open') continue;
     const content = inlineContentOf(input);
-    const raw = Array.isArray(input.targets) ? input.targets : [];
-    const targets = content
-      ? []
-      : raw.filter((target): target is string => typeof target === 'string' && target.trim() !== '');
+    const targets = content ? [] : namedTargets(input);
     if (!content && (!targets.length || targets.some((target) => URL_TARGET.test(target.trim())))) continue;
     const pending = !toolItemDone(item);
     // Another session's open names its tab and call itself: its reply's text may reach a paired phone cut.
@@ -315,9 +312,7 @@ function recordNewestTabCalls(
     if (!tabs) {
       tabs = new Map();
       registry.set(key, tabs);
-      if (limit !== undefined) {
-        while (registry.size > limit) registry.delete(registry.keys().next().value as string);
-      }
+      while (limit !== undefined && registry.size > limit) registry.delete(registry.keys().next().value as string);
     }
     const known = tabs.get(call.tabId);
     if (known && (known.id === call.id || known.at > call.at)) continue;
@@ -602,14 +597,18 @@ export function visualizeCardOwnVersion(
 // session, so later rows (check, capture, close…) name the page, not the id.
 const tabTitles = new Map<string, Map<string, string>>();
 
+/** The non-blank file targets an open named. */
+function namedTargets(input: Record<string, unknown>): string[] {
+  return Array.isArray(input.targets)
+    ? input.targets.filter((target): target is string => typeof target === 'string' && target.trim() !== '')
+    : [];
+}
+
 function openTitle(input: Record<string, unknown>): string {
   const content = asRecord(input.content);
   const label = typeof input.label === 'string' ? input.label.trim() : '';
   const contentTitle = typeof content?.title === 'string' ? content.title.trim() : '';
-  const targets = Array.isArray(input.targets)
-    ? input.targets.filter((target): target is string => typeof target === 'string' && target.trim() !== '')
-    : [];
-  return label || contentTitle || targets.join(', ');
+  return label || contentTitle || namedTargets(input).join(', ');
 }
 
 /** Remembers the titles of every tab the group's open calls named. */

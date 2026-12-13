@@ -382,8 +382,7 @@ export const SearchPane = memo(function SearchPane({
   onRenameEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
   onMoveEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
   /** The panel title row's action slot. With it, the tree's actions ride the
-   *  title row and the Names/Contents tabs keep the full width in both modes
-   *  — sharing their row, the tabs narrowed only while the tree showed. */
+   *  title row and the Names/Contents tabs keep the full width in both modes. */
   headerActionSlot?: HTMLElement | null;
 }) {
   // The tree's New File / New Folder / Refresh / Collapse All actions portal
@@ -452,9 +451,6 @@ export const SearchPane = memo(function SearchPane({
       <span className="sr-only" role="status">
         {pending ? t('Searching…') : ''}
       </span>
-      {/* Workspace open/add/save toolbar removed on purpose: Mixdog exposes
-        ONE Project concept — no multi-root workspace UI (Project has no
-        worktree isolation, so mixing the two confused). */}
       <div className="workbench-explorer-search">
         <label className="workbench-search-input">
           <Search size={14} aria-hidden="true" />

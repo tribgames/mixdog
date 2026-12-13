@@ -10,7 +10,7 @@ import {
 } from './tab-policy';
 import type { BackgroundPage } from './tabs-contract';
 
-export interface BackgroundReclaimHost {
+interface BackgroundReclaimHost {
   sessions: Pick<BrowserSessionRegistry, 'allBackgroundEntries' | 'currentGuest' | 'turnFinishedAt' | 'turnLive'>;
   isBackgroundBusy(sessionId: string, name: string): boolean;
   /** What only the live document has: a person's edits, a pending dialog or

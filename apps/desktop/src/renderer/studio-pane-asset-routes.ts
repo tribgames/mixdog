@@ -162,6 +162,14 @@ export function restoreStudioDraft(snapshot: StudioDraftSnapshot, setters: Studi
   setters.setAttachments(cloneStudioAttachments(snapshot.attachments));
 }
 
+export function studioDraftUndoAction(previous: StudioDraftSnapshot, setters: StudioDraftSetters) {
+  return { label: t('Undo'), run: () => restoreStudioDraft(previous, setters) };
+}
+
+function studioModelLabel(spec: ReturnType<typeof laneSpec>, model: string): string {
+  return spec?.models.find((entry) => entry.id === model)?.label || model;
+}
+
 /** Expected picture and clip counts recorded on an asset (0 when absent on older assets). */
 export function studioAssetExpectedInputs(asset: MediaAsset): { references: number; clips: number } {
   const count = (value: unknown) => {
@@ -210,8 +218,7 @@ function studioPictureVideoTarget(
     (choice) => studioModelRoom(modelControls(laneSpec(choice.lane, 'video'), choice.model), 'video').image > 0
   );
   if (!found) return null;
-  const spec = laneSpec(found.lane, 'video');
-  const modelLabel = spec?.models.find((entry) => entry.id === found.model)?.label || found.model;
+  const modelLabel = studioModelLabel(laneSpec(found.lane, 'video'), found.model);
   return { lane: found.lane.id, model: found.model, modelLabel };
 }
 
@@ -389,28 +396,15 @@ export function resolveStudioReuseRoute(
   const original = available.find((entry) => entry.id === asset.lane) ?? null;
   if (original) {
     const spec = laneSpec(original, asset.kind);
-    const exact = spec?.models.find((entry) => entry.id === asset.model);
-    if (exact) {
-      return {
-        available: true,
-        lane: original.id,
-        laneLabel: original.label,
-        model: exact.id,
-        modelLabel: exact.label || exact.id,
-        switched: false,
-        signedOut: false,
-        originalLaneLabel: original.label,
-      };
-    }
-    const fallbackModel = resolveStudioModel(spec, asset.model);
-    const fallbackLabel = spec?.models.find((entry) => entry.id === fallbackModel)?.label || fallbackModel;
+    const exact = Boolean(spec?.models.some((entry) => entry.id === asset.model));
+    const model = exact ? asset.model : resolveStudioModel(spec, asset.model);
     return {
       available: true,
       lane: original.id,
       laneLabel: original.label,
-      model: fallbackModel,
-      modelLabel: fallbackLabel,
-      switched: true,
+      model,
+      modelLabel: studioModelLabel(spec, model),
+      switched: !exact,
       signedOut: false,
       originalLaneLabel: original.label,
     };
@@ -424,13 +418,12 @@ export function resolveStudioReuseRoute(
   }
   const fallbackSpec = laneSpec(fallback, asset.kind);
   const fallbackModel = resolveStudioModel(fallbackSpec, '');
-  const fallbackLabel = fallbackSpec?.models.find((entry) => entry.id === fallbackModel)?.label || fallbackModel;
   return {
     available: true,
     lane: fallback.id,
     laneLabel: fallback.label,
     model: fallbackModel,
-    modelLabel: fallbackLabel,
+    modelLabel: studioModelLabel(fallbackSpec, fallbackModel),
     switched: true,
     signedOut,
     originalLaneLabel,
@@ -634,19 +627,15 @@ function buildStudioAssetRoutes(
       promptRef.current?.focus({ preventScroll: true });
       showToast(t('Switched to video with this audio.'), 'info', {
         groupKey: 'studio-draft-replace',
-        action: {
-          label: t('Undo'),
-          run: () =>
-            restoreStudioDraft(previous, {
-              setKind,
-              setLaneId,
-              setModel,
-              setRoutes,
-              setOptions,
-              setPrompt,
-              setAttachments,
-            }),
-        },
+        action: studioDraftUndoAction(previous, {
+          setKind,
+          setLaneId,
+          setModel,
+          setRoutes,
+          setOptions,
+          setPrompt,
+          setAttachments,
+        }),
       });
       return;
     }

@@ -1,7 +1,7 @@
 // The ONE place a theme role becomes --mx-* tokens. Private: theme files speak
 // roles (theme-file.ts), never token names, so the ~280 tokens can keep
 // changing without breaking anyone's theme.
-import { blend } from '../skin-color';
+import { flatten } from './reading-surfaces';
 import type { ResolvedTheme, ThemeRole } from './theme-file';
 
 /** `skin`: a skin owns the token while it is on (33-skin.css re-declares it
@@ -13,9 +13,6 @@ type Owner = 'skin';
 type TokenRule = { token: string; value?: (colors: Record<ThemeRole, string>) => string; owner?: Owner };
 
 const mix = (a: string, percent: number, b: string) => `color-mix(in srgb, ${a} ${percent}%, ${b})`;
-/** Alpha washes flattened over a plate, for rows that need an opaque fill. */
-const over = (wash: string, plate: string) =>
-  wash.length === 9 ? blend(wash.slice(0, 7), plate.slice(0, 7), parseInt(wash.slice(7), 16) / 255) : wash;
 
 const ROLE_TOKENS: Record<ThemeRole, TokenRule[]> = {
   background: [
@@ -46,11 +43,11 @@ const ROLE_TOKENS: Record<ThemeRole, TokenRule[]> = {
   'focus-ring': [{ token: '--mx-focus', owner: 'skin' }],
   hover: [
     { token: '--mx-hover', owner: 'skin' },
-    { token: '--mx-hover-opaque', value: (c) => over(c.hover, c.surface), owner: 'skin' },
+    { token: '--mx-hover-opaque', value: (c) => flatten(c.hover, c.surface.slice(0, 7)), owner: 'skin' },
   ],
   selected: [
     { token: '--mx-pressed', owner: 'skin' },
-    { token: '--mx-pressed-opaque', value: (c) => over(c.selected, c.surface), owner: 'skin' },
+    { token: '--mx-pressed-opaque', value: (c) => flatten(c.selected, c.surface.slice(0, 7)), owner: 'skin' },
   ],
   danger: [
     { token: '--mx-danger', owner: 'skin' },

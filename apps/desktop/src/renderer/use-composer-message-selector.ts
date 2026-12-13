@@ -75,9 +75,8 @@ export function useComposerMessageSelector({
   };
   const openSelector = () => {
     const asked = ++opening.current;
-    const fallback = Array.isArray(userMessages) ? userMessages : [];
     if (!sessionId || !window.mixdogDesktop?.listRewindTargets) {
-      show(fallback);
+      show(listed);
       return;
     }
     void storedRewindTargets(sessionId)
@@ -85,7 +84,7 @@ export function useComposerMessageSelector({
       .then((rows) => {
         if (asked !== opening.current) return;
         if (rows) setStored({ sessionId, rows });
-        show(rows ?? fallback);
+        show(rows ?? listed);
       });
   };
   const pickMessage = (messageId: string) => {

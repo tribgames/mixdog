@@ -545,12 +545,12 @@ export const validTranscriptHistoryPosition = (value: unknown): value is string 
 export type DesktopSessionFrameSource = 'live' | 'replay';
 export type DesktopSessionLaneEnd = 'gone' | 'unloaded' | 'disconnected';
 
-// Wire form of the `mixdog:state` push. Streaming publications replace the
+// Wire form of a session state push (main/state-delta.ts). Streaming publications replace the
 // full `items` array with an identity-prefix patch (settled transcript items
-// are immutable by identity in the host); the preload bridge reassembles the
+// are immutable by identity in the host); the decoder reassembles the
 // full snapshot before listeners see it, so renderers keep consuming
 // SessionSnapshot. A `base` mismatch (window reload, missed event) triggers a
-// `mixdog:state-resync` request and the host restarts from a full snapshot.
+// resync and the host restarts from a full snapshot.
 export interface DesktopStateItemsPatch {
   base: number;
   revision: number;

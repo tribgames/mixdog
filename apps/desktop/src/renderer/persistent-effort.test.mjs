@@ -589,7 +589,7 @@ test('the running mark follows the effort the turn resolved, and Auto replacing 
 
 test('under every shipped skin, on the desktop and the phone, every Persistent mark is drawn as the chip', async (t) => {
   const { SKIN_MANIFEST } = await import('./skin-manifest.ts');
-  // 33-skin.css's chip rule (persistent-ink-contrast.test.mjs holds it to this selector).
+  // 33-skin.css's chip rule (persistent-ink-contrast.slow.test.mjs reads what it paints in Chrome).
   const chip = 'html[data-mixdog-skin] :is(.persistent-label, .live-activity-persistent)';
   const { host } = await mountEditor(t, {
     model: 'gpt-chip',

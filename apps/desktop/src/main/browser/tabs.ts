@@ -35,7 +35,9 @@ export function createBrowserTabs(host: BrowserTabsHost) {
     return { text: `Tabs:\n${lines.join('\n')}` };
   }
 
-  function formatClosedBackgroundTabs(names: string[]): BrowserCommandResult {
+  function closePages(sessionId: string, pages: Array<[string, BackgroundPage]>): BrowserCommandResult {
+    for (const [name, page] of pages) destroyBackgroundPage(sessionId, name, page);
+    const names = pages.map(([name]) => name);
     if (names.length === 0) return { text: 'No background tabs are open.' };
     if (names.length === 1) return { text: `Closed background tab "${names[0]}".` };
     return { text: `Closed ${names.length} background tabs: ${names.map((name) => `"${name}"`).join(', ')}.` };
@@ -46,15 +48,10 @@ export function createBrowserTabs(host: BrowserTabsHost) {
     options: { tab?: string; tabs?: string[]; all?: boolean }
   ): BrowserCommandResult {
     if (options.all) {
-      const disposable = [...backgroundPages(sessionId)].filter(
-        ([, page]) => !page.window.isDestroyed() && page.kind !== 'user'
+      return closePages(
+        sessionId,
+        [...backgroundPages(sessionId)].filter(([, page]) => !page.window.isDestroyed() && page.kind !== 'user')
       );
-      const closed: string[] = [];
-      for (const [name, page] of disposable) {
-        destroyBackgroundPage(sessionId, name, page);
-        closed.push(name);
-      }
-      return formatClosedBackgroundTabs(closed);
     }
     const requested: string[] = [];
     if (options.tab && options.tab.trim()) requested.push(options.tab);
@@ -83,12 +80,7 @@ export function createBrowserTabs(host: BrowserTabsHost) {
         resolved.push(found);
       }
     }
-    const closed: string[] = [];
-    for (const [name, page] of resolved) {
-      destroyBackgroundPage(sessionId, name, page);
-      closed.push(name);
-    }
-    return formatClosedBackgroundTabs(closed);
+    return closePages(sessionId, resolved);
   }
 
   function closeBackgroundTab(sessionId: string, tab: string): BrowserCommandResult {

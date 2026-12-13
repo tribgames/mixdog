@@ -287,7 +287,7 @@ test('a search hit whose read around it is out when the connection drops: the ou
   assertAtEnd(all.slice(arrived), 'A:A-r300', 'connection lost under a hit');
 });
 
-// The page above a tail that does not fill the pane is no longer waited for: the tail is shown as it lands.
+// The page above a tail that does not fill the pane is not waited for: the tail is shown as it lands.
 test('a cold switch whose read of older rows is out when the connection drops: shown at its end with the rows it has as they land, and still there when the read ends', async (t) => {
   const p = await rig(t);
   await p.act(() => {

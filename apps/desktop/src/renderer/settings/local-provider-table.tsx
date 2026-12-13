@@ -11,6 +11,7 @@ import {
   installationActive,
   installationPercent,
   localProviderFileSize,
+  localProviderInstallations,
   runtimeLineJob,
 } from './local-provider-status';
 
@@ -30,9 +31,7 @@ const OPEN_JOB_STATES = ['running', 'cancelling', 'paused', 'failed'];
 
 export function localProviderTableRows(status: RecordValue): LocalProviderTableRow[] {
   const models = Array.isArray(status.models) ? status.models.map(record) : [];
-  const jobs = (Array.isArray(status.installations) ? status.installations.map(record) : []).filter((job) =>
-    OPEN_JOB_STATES.includes(String(job.state))
-  );
+  const jobs = localProviderInstallations(status).filter((job) => OPEN_JOB_STATES.includes(String(job.state)));
   const rows: LocalProviderTableRow[] = [];
   const runtime = jobs.find((job) => job.phase === 'runtime' && !runtimeLineJob(job));
   if (runtime) rows.push({ key: 'runtime', model: null, job: runtime });

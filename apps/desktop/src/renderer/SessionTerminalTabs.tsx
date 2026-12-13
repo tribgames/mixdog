@@ -95,7 +95,7 @@ export function terminalTabTitles(
   );
 }
 
-// ⋯ = "open a new tab with this shell" (the former chevron picker).
+// ⋯ = "open a new tab with this shell".
 function shellMenuActions(
   shells: ShellProfilesState,
   defaultShellLabel: string,

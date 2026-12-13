@@ -540,10 +540,6 @@ async function openDockPage(t) {
 test('dock changes and delayed rich rows preserve real browser geometry', async (t) => {
   const { page, errors } = await openDockPage(t);
 
-  // 640 sat between these two on the same side of the phone breakpoint
-  // (data-mixdog-mobile-tabs below 500), so it only repeated the desktop run.
-  // The pointer-hold and reduced-motion passes are viewport-independent logic
-  // (gesture window, motion preference), so they run once, on the desktop size.
   for (const [width, height] of [
     [1280, 800],
     [390, 844],

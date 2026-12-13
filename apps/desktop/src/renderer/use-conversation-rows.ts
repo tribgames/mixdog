@@ -75,18 +75,24 @@ function isNamedReplyOfEnd(end: TranscriptItem, other: TranscriptItem | null | u
   );
 }
 
+/** Whether two rows are of one turn by the first identity both name (`attemptId`, then `turnId`, then
+ *  `checkpointId`); null when they share none. */
+function sameTurnByIdentity(a: TranscriptItem, b: TranscriptItem): boolean | null {
+  const aAttempt = attemptOf(a);
+  const bAttempt = attemptOf(b);
+  if (aAttempt && bAttempt) return aAttempt === bAttempt;
+  const aTurn = turnIdOf(a);
+  const bTurn = turnIdOf(b);
+  if (aTurn && bTurn) return aTurn === bTurn;
+  const aCp = checkpointOf(a);
+  const bCp = checkpointOf(b);
+  if (aCp && bCp) return aCp === bCp;
+  return null;
+}
+
 function itemsHaveDistinctTurn(end: TranscriptItem, other: TranscriptItem | null | undefined): boolean {
   if (!other || isNamedReplyOfEnd(end, other)) return false;
-  const endAttempt = attemptOf(end);
-  const otherAttempt = attemptOf(other);
-  if (endAttempt && otherAttempt) return endAttempt !== otherAttempt;
-  const endTurn = turnIdOf(end);
-  const otherTurn = turnIdOf(other);
-  if (endTurn && otherTurn) return endTurn !== otherTurn;
-  const endCp = checkpointOf(end);
-  const otherCp = checkpointOf(other);
-  if (endCp && otherCp) return endCp !== otherCp;
-  return false;
+  return sameTurnByIdentity(end, other) === false;
 }
 
 function hasDistinctTurnAfter(
@@ -213,16 +219,7 @@ function isLiveOfEndedTurn(end: TranscriptItem | null, liveItem: TranscriptItem 
   if (end === null || !liveItem) return false;
   if (itemsHaveDistinctTurn(end, liveItem)) return false;
   if (end.finalAssistantId != null) return String(end.finalAssistantId) === String(liveItem.id);
-  const endAttempt = attemptOf(end);
-  const liveAttempt = attemptOf(liveItem);
-  if (endAttempt && liveAttempt) return endAttempt === liveAttempt;
-  const endTurn = turnIdOf(end);
-  const liveTurn = turnIdOf(liveItem);
-  if (endTurn && liveTurn) return endTurn === liveTurn;
-  const endCp = checkpointOf(end);
-  const liveCp = checkpointOf(liveItem);
-  if (endCp && liveCp) return endCp === liveCp;
-  return false;
+  return sameTurnByIdentity(end, liveItem) === true;
 }
 
 function isEndPassedByActivity(
@@ -270,41 +267,12 @@ function derivePreLifecycle(
   let knownEnds = pruneSet(prev.knownEnds, tailEnds);
   let activeEnds = pruneSet(prev.activeEnds, tailEnds);
   const shownCheckpoints = pruneSet(prev.shownCheckpoints, tailCheckpoints);
-  let knownCloned = knownEnds !== prev.knownEnds && knownEnds !== EMPTY_SET;
-  let activeCloned = activeEnds !== prev.activeEnds && activeEnds !== EMPTY_SET;
-  const addKnown = (id: unknown) => {
-    if (knownEnds.has(id)) return;
-    if (!knownCloned) {
-      knownEnds = new Set(knownEnds);
-      knownCloned = true;
-    }
-    (knownEnds as Set<unknown>).add(id);
-  };
-  const addActive = (id: unknown) => {
-    if (activeEnds.has(id)) return;
-    if (!activeCloned) {
-      activeEnds = new Set(activeEnds);
-      activeCloned = true;
-    }
-    (activeEnds as Set<unknown>).add(id);
-  };
-  const deleteActive = (id: unknown) => {
-    if (!activeEnds.has(id)) return;
-    if (!activeCloned) {
-      activeEnds = new Set(activeEnds);
-      activeCloned = true;
-    }
-    (activeEnds as Set<unknown>).delete(id);
-  };
   const rawClosing = pendingCount === 0 ? closingEnd(settledRowItems) : -1;
   if (!busy && !commandBusy) {
-    if (activeEnds.size > 0) {
-      activeEnds = EMPTY_SET;
-      activeCloned = true;
-    }
+    if (activeEnds.size > 0) activeEnds = EMPTY_SET;
     for (let index = settledRowItems.length - 1; index >= 0; index -= 1) {
       const item = settledRowItems[index];
-      if (item?.kind === 'turndone') addKnown(itemKey(item));
+      if (item?.kind === 'turndone') knownEnds = withSetItem(knownEnds, itemKey(item));
       else if (item?.kind === 'user' && !item.steered && isVisibleTranscriptItem(item)) break;
     }
     hydrated = true;
@@ -314,12 +282,12 @@ function derivePreLifecycle(
       const item = settledRowItems[index];
       if (item?.kind === 'turndone') {
         const id = itemKey(item);
-        addKnown(id);
+        knownEnds = withSetItem(knownEnds, id);
         if (
           index === rawClosing &&
           !isEndPassedByActivity(item, true, prev.idleEnd, arriving, liveItem, commandActivityStartedAt)
         ) {
-          addActive(id);
+          activeEnds = withSetItem(activeEnds, id);
         }
       } else if (item?.kind === 'user' && !item.steered && isVisibleTranscriptItem(item)) {
         break;
@@ -340,10 +308,10 @@ function derivePreLifecycle(
             commandActivityStartedAt
           ) || hasDistinctTurnAfter(settledRowItems, index, item, liveItem);
         if (!knownEnds.has(id)) {
-          addKnown(id);
-          if (!passed) addActive(id);
+          knownEnds = withSetItem(knownEnds, id);
+          if (!passed) activeEnds = withSetItem(activeEnds, id);
         } else if (passed) {
-          deleteActive(id);
+          activeEnds = withoutSetItem(activeEnds, id);
         }
       } else if (item?.kind === 'user' && !item.steered && isVisibleTranscriptItem(item)) {
         break;

@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
@@ -44,8 +41,6 @@ test('the markdown table card keeps its bottom hairline inside a transcript row'
     headless: true,
   });
   t.after(() => browser.close());
-  const outDir = join(tmpdir(), 'mixdog-table-ring');
-  mkdirSync(outDir, { recursive: true });
   const page = await browser.newPage();
   const rows = ['작업', '검토', '수정', '테스트', '배포'].map((name) => `<tr><td>${name}</td><td>완료</td></tr>`);
   for (const width of [900, 375]) {
@@ -77,10 +72,6 @@ test('the markdown table card keeps its bottom hairline inside a transcript row'
     const sideRing = await pixelAt(geometry.left - 1, (geometry.top + geometry.bottom) / 2);
     const bottomRing = await pixelAt(midX, geometry.bottom);
     const sheet = await pixelAt(geometry.left - 8, (geometry.top + geometry.bottom) / 2);
-    await page.screenshot({
-      path: join(outDir, `table-bottom-${width}.png`),
-      clip: { x: geometry.left - 8, y: geometry.bottom - 40, width: geometry.right - geometry.left + 16, height: 56 },
-    });
     assert.notDeepEqual(sideRing, sheet, `${width}px: the side ring is visible against the sheet`);
     assert.ok(
       geometry.rowBottom >= geometry.bottom + 1,
@@ -88,5 +79,4 @@ test('the markdown table card keeps its bottom hairline inside a transcript row'
     );
     assert.deepEqual(bottomRing, sideRing, `${width}px: bottom ring ${bottomRing} matches side ring ${sideRing}`);
   }
-  writeFileSync(join(outDir, 'done.txt'), 'ok');
 });

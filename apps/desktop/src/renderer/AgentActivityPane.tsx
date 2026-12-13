@@ -524,19 +524,18 @@ function selectAgentPaneRows({
       .sort((left, right) => Number(right.mixy) - Number(left.mixy) || right.at - left.at),
     botOrder
   );
+  // Without a search no title is built.
+  const sessionMatches = (session: DesktopSessionSummary): boolean =>
+    !needle || matches(sessionDisplayTitle(session, ''), session.preview, session.lastMessagePreview);
   // The agent page lists agents and their chats only: an ordinary coding
   // session's work stays with that session (agent-created task sessions are
   // listed with the other sessions, not under their contact).
-  const groupMatches = (group: (typeof groups)[number]): boolean =>
-    !needle || matches(sessionDisplayTitle(group.session, ''), group.session.preview, group.session.lastMessagePreview);
   const visibleGroups = groups.filter(
-    (group) => isAgentChatSession(group.ownerId) && !hiddenOwnerIds.has(group.ownerId) && groupMatches(group)
+    (group) =>
+      isAgentChatSession(group.ownerId) && !hiddenOwnerIds.has(group.ownerId) && sessionMatches(group.session)
   );
   const leadSessionListed = (session: DesktopSessionSummary): boolean =>
-    !isAgentChatSession(session.id) &&
-    !session.archived &&
-    !hiddenOwnerIds.has(session.id) &&
-    (!needle || matches(sessionDisplayTitle(session, ''), session.preview, session.lastMessagePreview));
+    !isAgentChatSession(session.id) && !session.archived && !hiddenOwnerIds.has(session.id) && sessionMatches(session);
   const leadRows = agentLeadRows(
     groups.filter((group) => leadSessionListed(group.session)),
     needsUser,

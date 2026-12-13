@@ -273,6 +273,13 @@ export function finishConnectorLogin(name: string): void {
   if (current && current.phase !== 'connected' && current.phase !== 'failed') markConnected(name);
 }
 
+/** A host row's or flow's failure, with its code when it carries one. */
+function codedFailure(record: Row): unknown {
+  return typeof record.errorCode === 'string' && record.errorCode
+    ? { message: String(record.error ?? ''), code: record.errorCode }
+    : record.error;
+}
+
 /** "Connected" only when the host's status confirms it. */
 async function confirm(key: string): Promise<void> {
   const current = states.get(key);
@@ -291,10 +298,7 @@ async function confirm(key: string): Promise<void> {
     return;
   }
   if (row?.error) {
-    const failure =
-      typeof row.errorCode === 'string' && row.errorCode
-        ? { message: String(row.error), code: row.errorCode }
-        : row.error;
+    const failure = codedFailure(row);
     fail(key, failure, '', mcpErrorWording(failure));
   } else {
     fail(key, new WordedError(t('Sign-in required')), '', t('Sign-in required'));
@@ -355,11 +359,7 @@ function follow(key: string, flowId: string): void {
       // A failed sign-in leaves the server and its id in place; 다시 시도
       // retries under the same id.
       const reason = next.errorCode === MCP_SCOPE_NOT_GRANTED ? 'scopeNotGranted' : String(next.reason || '');
-      const failure =
-        typeof next.errorCode === 'string' && next.errorCode
-          ? { message: String(next.error ?? ''), code: next.errorCode }
-          : next.error;
-      fail(key, failure, reason);
+      fail(key, codedFailure(next), reason);
     }
   };
   void step();

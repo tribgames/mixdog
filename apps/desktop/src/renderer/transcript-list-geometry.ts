@@ -1,17 +1,21 @@
-/** No distance band while the tail is owned: the pinned flag alone decides,
- *  so every append and measured-size delta is an end pin wherever the
- *  viewport sits. */
-export const SCROLL_END_THRESHOLD_PX = Number.POSITIVE_INFINITY;
+function pixelRatio(): number {
+  return typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1;
+}
+
+/** `value` rounded to the nearest device-pixel boundary. */
+export function roundToDevicePixel(value: number): number {
+  const dpr = pixelRatio();
+  return Math.round(value * dpr) / dpr;
+}
 
 /** Rounds a measured row height up to the next device-pixel boundary so the
  *  following row cannot sit over a sub-pixel bottom hairline. */
 export function ceilRowHeight(height: number): number {
   if (!Number.isFinite(height) || height <= 0) return 0;
   if (Number.isInteger(height)) return height;
-  const dpr =
-    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
+  const dpr = pixelRatio();
   const ceiled = Math.ceil(height * dpr - 1e-6) / dpr;
   return Math.max(height, ceiled);
 }

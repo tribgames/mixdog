@@ -60,12 +60,12 @@ if ($CoreBinary -and -not (Test-Path -LiteralPath $CoreBinary -PathType Leaf)) {
 }
 $desktopDir = Resolve-Path (Join-Path $PSScriptRoot '..')
 $repoRoot = Resolve-Path (Join-Path $desktopDir '../..')
-# Short on purpose: the tree carries deeply nested node_modules paths and a
-# long prefix pushes them past the 260-character limit that git's own delete
-# still honours.
 . (Join-Path $PSScriptRoot 'deploy-guard.ps1')
 # This deploy: its install claim, its snapshot's claim and its receipt carry the id.
 $deployId = [guid]::NewGuid().ToString('N')
+# Short on purpose: the tree carries deeply nested node_modules paths and a
+# long prefix pushes them past the 260-character limit that git's own delete
+# still honours.
 $snapshotRoot = Join-Path $env:TEMP ("mxsnap-" + $deployId.Substring(0, 8))
 $snapshotClaim = "$snapshotRoot.deploy.json"
 $deployStartedAtUtc = if ($env:MIXDOG_FASTDIRECT_STARTED_AT) {

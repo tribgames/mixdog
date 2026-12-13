@@ -112,7 +112,7 @@ export function groupToasts(records: readonly ToastRecord[]): ToastGroup[] {
       key: record.group,
       tone: record.tone,
       text: record.text,
-      hasDetail: previous?.hasDetail || false || record.hasDetail,
+      hasDetail: previous?.hasDetail || record.hasDetail,
       headline: record.headline,
       ...(record.action ? { action: record.action } : {}),
       count: (previous?.count || 0) + record.count,

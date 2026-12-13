@@ -1,4 +1,5 @@
 import { useCallback, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import type { DesktopLocalPathEntry } from '../shared/contract';
 import { attachmentMenuItems, type AttachmentMenuActions, type AttachmentMenuSource } from './attachment-menu';
 import { showErrorToast } from './desktop-toasts';
 import { startFileDownload } from './file-download-panel';
@@ -68,31 +69,27 @@ export type AttachmentOpenFile = (project: string, rel: string, line?: number, a
 export function desktopAttachmentActions(onOpenFile?: AttachmentOpenFile | null): AttachmentMenuActions {
   const api = window.mixdogDesktop;
   const remote = isRemoteHostRenderer();
+  const openRow = (row: DesktopLocalPathEntry | undefined) => {
+    if (!row?.projectPath || !row.relPath || !onOpenFile) throw new Error(t('Action failed'));
+    onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
+  };
   return {
     // Main writes the bytes to the session's attachment temp file and answers
     // its path; the side panel previews that file like any file link. A paired
     // device has no such file on the PC (and nothing to stage into).
     openInApp:
       !remote && api?.stageAttachmentFile && onOpenFile
-        ? async (url, name) => {
-            const row = await api.stageAttachmentFile!(url, name);
-            if (!row.projectPath || !row.relPath) throw new Error(t('Action failed'));
-            onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
-          }
+        ? async (url, name) => openRow(await api.stageAttachmentFile!(url, name))
         : undefined,
     openStored: async (stored, name) => {
       if (remote) {
-        const row = await api?.openSessionAttachment?.(stored.sessionId, stored.id);
-        if (!row?.projectPath || !row.relPath || !onOpenFile) throw new Error(t('Action failed'));
-        onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
+        openRow(await api?.openSessionAttachment?.(stored.sessionId, stored.id));
         return;
       }
       const attachment = await api?.readSessionAttachment?.(stored.sessionId, stored.id);
       if (!attachment) throw new Error(t('Action failed'));
       if (api?.stageAttachmentFile && onOpenFile) {
-        const row = await api.stageAttachmentFile(attachment.dataUrl, attachment.name || name);
-        if (!row.projectPath || !row.relPath) throw new Error(t('Action failed'));
-        onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
+        openRow(await api.stageAttachmentFile(attachment.dataUrl, attachment.name || name));
         return;
       }
       await openImageLightbox({ src: attachment.dataUrl, name });

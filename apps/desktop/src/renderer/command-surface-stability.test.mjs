@@ -13,8 +13,7 @@ test('cold context surfaces keep their explicitly addressed session', () => {
   assert.equal(commandSurfaceSessionId('context', '', { sessionId: 'snapshot-session' }), 'snapshot-session');
 });
 
-// A conversation's /doctor is about that conversation; Settings → Doctor names none, never the session on screen. Before,
-// the doctor surface dropped the session it was opened for.
+// A conversation's /doctor is about that conversation; Settings → Doctor names none, never the session on screen.
 test('the doctor surface names only the session that asked', () => {
   assert.equal(commandSurfaceSessionId('doctor', 'pane-1', { sessionId: 'other' }), 'pane-1');
   assert.equal(commandSurfaceSessionId('doctor', '', { sessionId: 'on-screen' }), '');

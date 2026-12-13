@@ -36,7 +36,7 @@ const reason = (error: unknown): string =>
 
 /** The agent's state in words: the status pill, its tone and what to do about it. A value the core left out
  *  leaves its sentence, never a blank in one. */
-export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: ExtensionItemTone; description: string } {
+function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: ExtensionItemTone; description: string } {
   const values = { name: agent.label, command: agent.command, version: agent.version, minimum: agent.minimumVersion };
   switch (agent.state) {
     case 'ready':

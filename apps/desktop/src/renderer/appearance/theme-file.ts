@@ -1,10 +1,11 @@
 // Theme files (Settings → Theme): the mixdog-theme/v1 format, read and
 // checked without touching the DOM. The ROLES are the public contract; how a
 // role lands on the app's --mx-* tokens is private to theme-tokens.ts.
-import { blend, contrastRatio, fitInk, TEXT_CONTRAST } from '../skin-color';
+import { contrastRatio, fitInk, TEXT_CONTRAST } from '../skin-color';
 import {
   type Backdrop,
   drawnContrast,
+  flatten,
   GUARDED_INKS,
   type Ink,
   INKS,
@@ -288,11 +289,6 @@ function distance(a: string, b: string): number {
   const channels = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
   const [x, y] = [channels(a), channels(b)];
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
-}
-
-/** `color` with its alpha flattened over `under` (opaque colors unchanged). */
-function flatten(color: string, under: string): string {
-  return color.length === 9 ? blend(color.slice(0, 7), under, parseInt(color.slice(7), 16) / 255) : color;
 }
 
 const reads = (ink: string, backdrops: readonly Backdrop[]) =>

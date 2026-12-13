@@ -25,15 +25,14 @@ const isAbortSignal = (value: unknown): value is AbortSignal =>
   'aborted' in value &&
   typeof (value as AbortSignal).addEventListener === 'function';
 
-export function createTerminalApi(
-  ctx: DirectContext,
-  options?: { deferredDetachTimeoutMs?: number }
-): Pick<DesktopApi, DirectKey<'terminal'>> & {
+type TerminalApi = Pick<DesktopApi, DirectKey<'terminal'>> & {
   isTerminalAttached(id: unknown): boolean;
   terminalFeedGeneration(id: unknown): number | null;
   terminalSessionGeneration(session: unknown): number | null;
   subscribeTabTermData(id: unknown, listener: (event: TerminalDataEvent, gen?: number) => void): () => void;
-} {
+};
+
+export function createTerminalApi(ctx: DirectContext, options?: { deferredDetachTimeoutMs?: number }): TerminalApi {
   const { connection } = ctx;
   const deferredDetachTimeoutMs = options?.deferredDetachTimeoutMs ?? DEFERRED_DETACH_TIMEOUT_MS;
   const dataListeners = new Set<(event: TerminalDataEvent, gen?: number) => void>();
@@ -215,13 +214,16 @@ export function createTerminalApi(
     feed?.flushPending();
     return unsubscribe;
   };
+  // Keystrokes and resizes take the fire-and-forget lane, and one sent while the link is down is dropped.
+  const notifyOrDrop = (route: ReturnType<typeof routeDesktopNotification>): void => {
+    try {
+      if (route) connection.notify(route.method, route.params);
+    } catch {
+      // dropped
+    }
+  };
 
-  const api: Pick<DesktopApi, DirectKey<'terminal'>> & {
-    isTerminalAttached(id: unknown): boolean;
-    terminalFeedGeneration(id: unknown): number | null;
-    terminalSessionGeneration(session: unknown): number | null;
-    subscribeTabTermData(id: unknown, listener: (event: TerminalDataEvent, gen?: number) => void): () => void;
-  } = {
+  const api: TerminalApi = {
     isTerminalAttached(id: unknown): boolean {
       return typeof id === 'string' && id.length > 0 && feed?.isAttached(id) === true;
     },
@@ -385,21 +387,10 @@ export function createTerminalApi(
       return (await ctx.call(method, params)) as Awaited<ReturnType<NonNullable<DesktopApi['termProfiles']>>>;
     },
     termWrite(id: unknown, data: unknown): void {
-      // Keystrokes take the fire-and-forget lane, and one sent while the link is down is dropped.
-      const route = routeDesktopNotification('termWrite', [id, data]);
-      try {
-        if (route) connection.notify(route.method, route.params);
-      } catch {
-        // dropped
-      }
+      notifyOrDrop(routeDesktopNotification('termWrite', [id, data]));
     },
     termResize(id: unknown, cols: unknown, rows: unknown): void {
-      const route = routeDesktopNotification('termResize', [id, cols, rows]);
-      try {
-        if (route) connection.notify(route.method, route.params);
-      } catch {
-        // dropped
-      }
+      notifyOrDrop(routeDesktopNotification('termResize', [id, cols, rows]));
     },
     termAcknowledge(id: unknown, charCount: unknown, gen?: unknown): void {
       feed?.acknowledge(String(id || ''), Number(charCount), typeof gen === 'number' ? gen : undefined);

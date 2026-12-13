@@ -336,23 +336,21 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
       navigatePage(host, guest, input);
       return;
     }
+    if (input.type === 'navigate' || input.type === 'back' || input.type === 'forward') {
+      await host.cdp.stopDriving?.(guest, signal);
+      assertCurrent();
+    }
     // A click or key in the page is the user taking it, not a stand-in.
     if (
       (input.type === 'pointer' && input.phase === 'mousePressed') ||
       // An address typed into the bar counts even if the load then fails.
       input.type === 'navigate' ||
-      input.type === 'back' ||
-      input.type === 'forward' ||
       input.type === 'key' ||
       input.type === 'text' ||
       input.type === 'composition' ||
       input.type === 'composition-end'
     ) {
-      if (input.type === 'navigate' || input.type === 'back' || input.type === 'forward') {
-        await host.cdp.stopDriving?.(guest, signal);
-        assertCurrent();
-      }
-      if (input.type !== 'back' && input.type !== 'forward') host.userTouched?.(sessionId, guest);
+      host.userTouched?.(sessionId, guest);
     }
     await dispatchPageInput(guest, input, assertCurrent, signal);
   };

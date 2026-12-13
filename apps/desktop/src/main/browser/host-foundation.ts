@@ -269,7 +269,7 @@ function createBrowserHostStorage(
 
 /** What one protocol connection's engine lane hands the browser while the connection is up
  *  (host/browser-engine/index.ts installBrowserEngine). */
-export interface EngineLaneBinding {
+interface EngineLaneBinding {
   ctx: EngineContext;
   leases: Leases;
   /** Where the CDP event router sends a page's events. */

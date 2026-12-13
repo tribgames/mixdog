@@ -46,7 +46,7 @@ export interface StudioAttachments<R extends StudioPictureLike = StudioPictureLi
 
 /** How the user last left a list of slots: how many it showed, in a room of how many. Kept items fill only room
  *  beyond it, never a place the user emptied. */
-export interface StudioArrangement {
+interface StudioArrangement {
   room: number;
   shown: number;
 }
@@ -83,9 +83,9 @@ export type StudioSlotItem<R extends StudioPictureLike = StudioPictureLike> =
   | { kind: 'video'; item: StudioClip }
   | { kind: 'audio'; item: StudioClip };
 
-export type StudioSlotOutcome = 'ok' | 'duplicate' | 'full' | 'invalid' | 'noop';
+type StudioSlotOutcome = 'ok' | 'duplicate' | 'full' | 'invalid' | 'noop';
 
-export interface StudioSlotResult<R extends StudioPictureLike = StudioPictureLike> {
+interface StudioSlotResult<R extends StudioPictureLike = StudioPictureLike> {
   state: StudioAttachments<R>;
   outcome: StudioSlotOutcome;
 }

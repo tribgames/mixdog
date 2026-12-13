@@ -134,9 +134,6 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
   const canConnect = typeof host?.githubCliLoginStart === 'function' && typeof host.githubCliLoginCancel === 'function';
   const cli = cliStatusView(loading, status);
 
-  // Same grammar as every other Extensions card: sections of item rows whose
-  // controls sit on the trailing edge, notes under them, previews as quiet
-  // blocks.
   return (
     <ExtensionSection
       title={t('GitHub')}
@@ -151,24 +148,24 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
           control={
             <>
               {!loading && !status?.installed && (
-                <ExtensionAction
-                  disabled={busyAny}
-                  onClick={() =>
-                    act('install', () =>
-                      host?.installGithubCli?.().then((next) => {
-                        setStatus(next);
-                        patchCachedGitPanelInfo(host, { status: next });
-                      })
-                    )
-                  }
-                >
-                  {busy === 'install' ? t('Installing…') : t('Install')}
-                </ExtensionAction>
-              )}
-              {!loading && !status?.installed && (
-                <ExtensionAction disabled={busyAny} onClick={() => open(CLI_DOWNLOAD_URL)}>
-                  {t('Download ↗')}
-                </ExtensionAction>
+                <>
+                  <ExtensionAction
+                    disabled={busyAny}
+                    onClick={() =>
+                      act('install', () =>
+                        host?.installGithubCli?.().then((next) => {
+                          setStatus(next);
+                          patchCachedGitPanelInfo(host, { status: next });
+                        })
+                      )
+                    }
+                  >
+                    {busy === 'install' ? t('Installing…') : t('Install')}
+                  </ExtensionAction>
+                  <ExtensionAction disabled={busyAny} onClick={() => open(CLI_DOWNLOAD_URL)}>
+                    {t('Download ↗')}
+                  </ExtensionAction>
+                </>
               )}
               {status?.installed && !status.authenticated && !flowLive && (
                 <ExtensionAction

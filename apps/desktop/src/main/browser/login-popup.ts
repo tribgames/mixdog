@@ -60,11 +60,6 @@ interface Entry {
   settling: boolean;
 }
 
-/** The shell preload. */
-function shellPreloadPath(): string {
-  return builtPreloadPath('browser-login.js');
-}
-
 const escapeHtml = (text: string): string => text.replace(/[&<>"']/gu, (char) => `&#${char.charCodeAt(0)};`);
 
 /** The trusted shell: only the bottom bar, in the app's theme. Electron's
@@ -128,7 +123,7 @@ function openLoginWindow(deps: Pick<BrowserLoginPopupDeps, 'parent' | 'preloadPa
     title: nativeT('Sign in'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#18181b' : '#f7f7f7',
     webPreferences: {
-      preload: deps.preloadPath ?? shellPreloadPath(),
+      preload: deps.preloadPath ?? builtPreloadPath('browser-login.js'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

@@ -29,9 +29,9 @@ import {
 import {
   cloneStudioDraft,
   resolveStudioReuseRoute,
-  restoreStudioDraft,
   studioAssetExpectedInputs,
   type StudioDraftSnapshot,
+  studioDraftUndoAction,
   studioMarkPictureAsset,
   type StudioReuseRoute,
 } from './studio-pane-asset-routes';
@@ -233,19 +233,15 @@ export function createStudioAssetActions({
 
   const undoAction = (previous: StudioDraftSnapshot | null) =>
     previous
-      ? {
-          label: t('Undo'),
-          run: () =>
-            restoreStudioDraft(previous, {
-              setKind,
-              setLaneId,
-              setModel,
-              setRoutes,
-              setOptions,
-              setPrompt,
-              setAttachments,
-            }),
-        }
+      ? studioDraftUndoAction(previous, {
+          setKind,
+          setLaneId,
+          setModel,
+          setRoutes,
+          setOptions,
+          setPrompt,
+          setAttachments,
+        })
       : undefined;
 
   const remove = (asset: MediaAsset) => {
@@ -345,93 +341,91 @@ export function createStudioAssetActions({
     return previous;
   };
 
+  const warnReuseEdit = (asset: MediaAsset, text: string) =>
+    showToast(text, 'warn', { groupKey: `studio-reuse-edit:${asset.id}` });
+
+  const reuseRetouch = async (asset: MediaAsset, edit: NonNullable<MediaAsset['edit']>) => {
+    const route = lanes?.length
+      ? resolveStudioReuseRoute(lanes, { kind: 'image', lane: asset.lane, model: asset.model })
+      : null;
+    if (route && !route.available) {
+      warnReuseEdit(
+        asset,
+        t('Sign in to {{provider}} or another provider to reuse this.', { provider: route.originalLaneLabel })
+      );
+      return;
+    }
+    const targetLaneId = route?.available ? route.lane : asset.lane;
+    const targetModel = route?.available ? route.model : asset.model;
+    if (route?.available && lanes?.length) {
+      const targetLane = lanes.find((entry) => entry.id === targetLaneId) ?? null;
+      const room = studioModelRoom(modelControls(laneSpec(targetLane, 'image'), targetModel), 'image');
+      if (room.image <= 0) {
+        warnReuseEdit(
+          asset,
+          t("Can't restore {{edit}}: {{model}} doesn't support reference images.", {
+            edit: studioEditLabel('retouch'),
+            model: route.modelLabel,
+          })
+        );
+        return;
+      }
+    }
+    let sourcePicture: StudioReference;
+    const sourceAsset: MediaAsset = { ...asset, id: edit.assetId, kind: 'image' };
+    try {
+      sourcePicture = await readStudioReference(mediaFile(sourceAsset, await readOriginalMedia(sourceAsset)));
+    } catch {
+      warnReuseEdit(
+        asset,
+        t("Can't restore {{edit}}: original image is missing.", { edit: studioEditLabel('retouch') })
+      );
+      return;
+    }
+    if (sourcePicture.base64) rememberPicture?.(sourceAsset, sourcePicture.base64);
+    const previous = replaceComposerDraft({
+      kind: 'image',
+      laneId: targetLaneId,
+      model: targetModel,
+      options: asset.options,
+      prompt: edit.instruction || asset.prompt,
+      references: [{ ...sourcePicture, assetId: edit.assetId }],
+      clips: [],
+    });
+    const switched = switchedRouteNotice(route);
+    const parts = [
+      ...(switched ? [switched] : []),
+      t('Loaded the original image and prompt instead. Generating will run a normal image generation.'),
+    ];
+    showToast(parts.join(' '), 'warn', {
+      groupKey: 'studio-draft-replace',
+      action: undoAction(previous),
+    });
+  };
+
   // Reuse restores the recipe into the composer — prompt, route, options and
   // references — to edit before the next run instead of repeating it as is.
   const reusePrompt = async (asset: MediaAsset) => {
+    if (asset.edit?.id === 'retouch') {
+      await reuseRetouch(asset, asset.edit);
+      return;
+    }
     if (asset.edit) {
-      if (asset.edit.id === 'retouch') {
-        const route = lanes?.length
-          ? resolveStudioReuseRoute(lanes, { kind: 'image', lane: asset.lane, model: asset.model })
-          : null;
-        if (route && !route.available) {
-          showToast(
-            t('Sign in to {{provider}} or another provider to reuse this.', {
-              provider: route.originalLaneLabel,
-            }),
-            'warn',
-            { groupKey: `studio-reuse-edit:${asset.id}` }
-          );
-          return;
-        }
-        const targetLaneId = route?.available ? route.lane : asset.lane;
-        const targetModel = route?.available ? route.model : asset.model;
-        if (route?.available && lanes?.length) {
-          const targetLane = lanes.find((entry) => entry.id === targetLaneId) ?? null;
-          const room = studioModelRoom(modelControls(laneSpec(targetLane, 'image'), targetModel), 'image');
-          if (room.image <= 0) {
-            showToast(
-              t("Can't restore {{edit}}: {{model}} doesn't support reference images.", {
-                edit: studioEditLabel('retouch'),
-                model: route.modelLabel,
-              }),
-              'warn',
-              { groupKey: `studio-reuse-edit:${asset.id}` }
-            );
-            return;
-          }
-        }
-        let sourcePicture: StudioReference;
-        const sourceAsset: MediaAsset = { ...asset, id: asset.edit.assetId, kind: 'image' };
-        try {
-          sourcePicture = await readStudioReference(mediaFile(sourceAsset, await readOriginalMedia(sourceAsset)));
-        } catch {
-          showToast(
-            t("Can't restore {{edit}}: original image is missing.", {
-              edit: studioEditLabel('retouch'),
-            }),
-            'warn',
-            { groupKey: `studio-reuse-edit:${asset.id}` }
-          );
-          return;
-        }
-        if (sourcePicture.base64) rememberPicture?.(sourceAsset, sourcePicture.base64);
-        const previous = replaceComposerDraft({
-          kind: 'image',
-          laneId: targetLaneId,
-          model: targetModel,
-          options: asset.options,
-          prompt: asset.edit.instruction || asset.prompt,
-          references: [{ ...sourcePicture, assetId: asset.edit.assetId }],
-          clips: [],
-        });
-        const switched = switchedRouteNotice(route);
-        const parts = [
-          ...(switched ? [switched] : []),
-          t('Loaded the original image and prompt instead. Generating will run a normal image generation.'),
-        ];
-        showToast(parts.join(' '), 'warn', {
-          groupKey: 'studio-draft-replace',
-          action: undoAction(previous),
-        });
-        return;
-      }
-      showToast(
+      warnReuseEdit(
+        asset,
         t("{{edit}} can't be loaded here. Use Regenerate or edit the original image.", {
           edit: studioEditLabel(asset.edit.id),
-        }),
-        'warn',
-        { groupKey: `studio-reuse-edit:${asset.id}` }
+        })
       );
       return;
     }
 
     if (asset.model.startsWith('edit:')) {
-      showToast(
+      warnReuseEdit(
+        asset,
         t("{{edit}} can't be loaded here. Open the original to edit again.", {
           edit: studioReworkLabel(asset.model) ?? t('Edit'),
-        }),
-        'warn',
-        { groupKey: `studio-reuse-edit:${asset.id}` }
+        })
       );
       return;
     }

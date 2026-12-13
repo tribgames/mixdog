@@ -48,11 +48,6 @@ export function routineFailureLine(summary: unknown, reason?: unknown, paused?: 
     : line;
 }
 
-/** A failed run's detail line. */
-function failureText(summary: string, reason?: unknown, paused?: unknown): string {
-  return routineFailureLine(summary, reason, paused);
-}
-
 /** A routine result (routine-result.mjs) as display text; null for every other notice. */
 export function routineNoticeText(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null;
@@ -76,7 +71,7 @@ export function routineNoticeText(value: unknown): string | null {
       : status === 'running'
         ? text || t('running…')
         : status === 'failed'
-          ? failureText(text, reason, paused)
+          ? routineFailureLine(text, reason, paused)
           : text;
   const label = kind === 'webhook' ? `🔗 ${t('Webhook')}` : `⏱ ${t('Schedule')}`;
   return `${label} · ${name}${detail ? ` — ${detail}` : ''}`;

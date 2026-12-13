@@ -28,7 +28,7 @@ import { ENGINE_ERROR, pageGone } from './errors';
 
 export const LOCAL_INPUT_QUIET_MS = 1_000;
 /** A pressed pointer the person never released stops holding the page after this long without input. */
-export const POINTER_GESTURE_EXPIRY_MS = COMMAND_TIMEOUT_MS;
+const POINTER_GESTURE_EXPIRY_MS = COMMAND_TIMEOUT_MS;
 const LOCAL_INPUT_TAKEOVER =
   'Browser command interrupted by local user input. An earlier action may have completed; do not replay it. Wait until the user is idle, then observe the page again.';
 /** A new `userInput` with a later `until` is sent only when it moved by this much. */

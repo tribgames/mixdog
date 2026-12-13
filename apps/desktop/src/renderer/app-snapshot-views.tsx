@@ -232,6 +232,110 @@ function samePreparingContextMeasurement(left: Snapshot, right: Snapshot): boole
   );
 }
 
+/** Prefetches the side panel's Context breakdown for the session a conversation shows; returns the object that owns
+ *  those prefetches. */
+function usePaneContextPrefetch({
+  sessionId,
+  hidden,
+  held,
+  lane,
+  live,
+  presentedFresh,
+  preparing,
+  paneLeafId,
+  surfaceVisible,
+  mobileSurface,
+}: {
+  sessionId: string;
+  hidden: boolean;
+  /** The conversation shows a held snapshot (`lane` is it), not the live lane. */
+  held: boolean;
+  lane: Snapshot | null;
+  live: boolean;
+  presentedFresh: boolean;
+  preparing: boolean;
+  paneLeafId: string;
+  surfaceVisible: boolean;
+  mobileSurface: boolean;
+}): object {
+  const railOpen = useSessionRailOpen(paneLeafId);
+  const wantsContextPrefetch =
+    !hidden &&
+    !held &&
+    surfaceVisible &&
+    !mobileSurface &&
+    railOpen &&
+    Boolean(sessionId) &&
+    !roomIdOfSession(sessionId);
+  const preparingContextLane = useSessionLane(
+    sessionId,
+    defaultSessionLaneStore,
+    samePreparingContextMeasurement,
+    presentedFresh && wantsContextPrefetch && !held
+  );
+  const contextLane = held
+    ? lane
+    : presentedFresh
+      ? live
+        ? preparingContextLane
+        : null
+      : ((sessionId ? defaultSessionLaneStore.get(sessionId) : null) ?? preparingContextLane ?? lane);
+  const laneContext = contextLane && wantsContextPrefetch ? contextMetrics(contextLane) : null;
+  const laneRouteKey = contextLane
+    ? contextRouteKey(
+        contextLane.sessionProvider ?? contextLane.provider,
+        contextLane.sessionModel ?? contextLane.model
+      )
+    : '';
+  const laneCompactEpoch = useEffectiveCompactEpoch(wantsContextPrefetch ? sessionId : '');
+  const laneReading = laneContext && laneContext.limit > 0 ? laneContext.used : undefined;
+  const laneSource = laneContext?.source;
+  const laneUpdatedAt = laneContext?.updatedAt ?? null;
+  const targetedPrefetchKey =
+    wantsContextPrefetch && laneReading !== undefined
+      ? `${sessionId}\0${laneReading ?? 'null'}\0${laneSource ?? ''}\0${laneUpdatedAt ?? ''}\0${laneRouteKey}\0${laneCompactEpoch ?? ''}`
+      : '';
+  const prefetchOwnerRef = useRef<object>({});
+  recordContextPrefetchOwnerReading(
+    prefetchOwnerRef.current,
+    sessionId,
+    wantsContextPrefetch ? laneReading : undefined
+  );
+  const armedTargetedKeyRef = useRef('');
+  if (!targetedPrefetchKey) armedTargetedKeyRef.current = '';
+  else if (
+    preparing &&
+    !hasDrawableContextStatus(sessionId, laneReading, {
+      source: laneSource,
+      updatedAt: laneUpdatedAt,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
+    })
+  ) {
+    armedTargetedKeyRef.current = targetedPrefetchKey;
+  }
+  const runTargetedPrefetch = Boolean(targetedPrefetchKey && armedTargetedKeyRef.current === targetedPrefetchKey);
+  // Start a targeted prefetch first when the lane is already known so it carries the full
+  // measurement, route, and epoch identity; the untargeted entry effect below shares a
+  // same-owner targeted prefetch or warms cold sessions whose lane has not arrived yet.
+  useLayoutEffect(() => {
+    if (!runTargetedPrefetch || laneReading === undefined) return undefined;
+    return prefetchContextStatus(sessionId, laneReading, {
+      source: laneSource,
+      updatedAt: laneUpdatedAt,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
+    });
+  }, [runTargetedPrefetch, sessionId, laneReading, laneRouteKey, laneCompactEpoch, laneSource, laneUpdatedAt]);
+  useLayoutEffect(() => {
+    if (!wantsContextPrefetch) return undefined;
+    return prefetchContextStatus(sessionId, undefined, { owner: prefetchOwnerRef.current });
+  }, [wantsContextPrefetch, sessionId]);
+  return prefetchOwnerRef.current;
+}
+
 export const PaneConversation = memo(function PaneConversation({
   focused,
   sessionId,
@@ -276,82 +380,18 @@ export const PaneConversation = memo(function PaneConversation({
     read: requestSessionRead,
   });
   const mobileSurface = useMobileRemoteSurface();
-  const railOpen = useSessionRailOpen(props.paneLeafId ?? '');
-  const surfaceVisible = props.surfaceVisible !== false;
-  const wantsContextPrefetch =
-    !hidden &&
-    !heldSnapshot &&
-    surfaceVisible &&
-    !mobileSurface &&
-    railOpen &&
-    Boolean(sessionId) &&
-    !roomIdOfSession(sessionId);
-  const preparingContextLane = useSessionLane(
+  const prefetchOwner = usePaneContextPrefetch({
     sessionId,
-    defaultSessionLaneStore,
-    samePreparingContextMeasurement,
-    presentedFresh && wantsContextPrefetch && !heldSnapshot
-  );
-  const contextLane = heldSnapshot
-    ? lane
-    : presentedFresh
-      ? live
-        ? preparingContextLane
-        : null
-      : ((sessionId ? defaultSessionLaneStore.get(sessionId) : null) ?? preparingContextLane ?? lane);
-  const laneContext = contextLane && wantsContextPrefetch ? contextMetrics(contextLane) : null;
-  const laneRouteKey = contextLane
-    ? contextRouteKey(
-        contextLane.sessionProvider ?? contextLane.provider,
-        contextLane.sessionModel ?? contextLane.model
-      )
-    : '';
-  const laneCompactEpoch = useEffectiveCompactEpoch(wantsContextPrefetch ? sessionId : '');
-  const laneReading = laneContext && laneContext.limit > 0 ? laneContext.used : undefined;
-  const laneSource = laneContext?.source;
-  const laneUpdatedAt = laneContext?.updatedAt ?? null;
-  const targetedPrefetchKey =
-    wantsContextPrefetch && laneReading !== undefined
-      ? `${sessionId}\0${laneReading ?? 'null'}\0${laneSource ?? ''}\0${laneUpdatedAt ?? ''}\0${laneRouteKey}\0${laneCompactEpoch ?? ''}`
-      : '';
-  const prefetchOwnerRef = useRef<object>({});
-  recordContextPrefetchOwnerReading(
-    prefetchOwnerRef.current,
-    sessionId,
-    wantsContextPrefetch ? laneReading : undefined
-  );
-  const armedTargetedKeyRef = useRef('');
-  if (!targetedPrefetchKey) armedTargetedKeyRef.current = '';
-  else if (
-    presentation.preparing &&
-    !hasDrawableContextStatus(sessionId, laneReading, {
-      source: laneSource,
-      updatedAt: laneUpdatedAt,
-      routeKey: laneRouteKey,
-      compactEpoch: laneCompactEpoch,
-      owner: prefetchOwnerRef.current,
-    })
-  ) {
-    armedTargetedKeyRef.current = targetedPrefetchKey;
-  }
-  const runTargetedPrefetch = Boolean(targetedPrefetchKey && armedTargetedKeyRef.current === targetedPrefetchKey);
-  // Start a targeted prefetch first when the lane is already known so it carries the full
-  // measurement, route, and epoch identity; the untargeted entry effect below shares a
-  // same-owner targeted prefetch or warms cold sessions whose lane has not arrived yet.
-  useLayoutEffect(() => {
-    if (!runTargetedPrefetch || laneReading === undefined) return undefined;
-    return prefetchContextStatus(sessionId, laneReading, {
-      source: laneSource,
-      updatedAt: laneUpdatedAt,
-      routeKey: laneRouteKey,
-      compactEpoch: laneCompactEpoch,
-      owner: prefetchOwnerRef.current,
-    });
-  }, [runTargetedPrefetch, sessionId, laneReading, laneRouteKey, laneCompactEpoch, laneSource, laneUpdatedAt]);
-  useLayoutEffect(() => {
-    if (!wantsContextPrefetch) return undefined;
-    return prefetchContextStatus(sessionId, undefined, { owner: prefetchOwnerRef.current });
-  }, [wantsContextPrefetch, sessionId]);
+    hidden,
+    held: Boolean(heldSnapshot),
+    lane,
+    live,
+    presentedFresh,
+    preparing: presentation.preparing,
+    paneLeafId: props.paneLeafId ?? '',
+    surfaceVisible: props.surfaceVisible !== false,
+    mobileSurface,
+  });
   const holdsList = mobileSurface && !presentation.preparing && !hidden && sessionId !== '' && lane === null;
   const listHeld = useTranscriptListGate(sessionId, holdsList);
   const coverIdRef = useRef(sessionId || 'draft');
@@ -562,7 +602,7 @@ export const PaneConversation = memo(function PaneConversation({
     presentation.ready();
   }, [presentation, handsOver]);
   return (
-    <ContextPrefetchOwnerContext.Provider value={prefetchOwnerRef.current}>
+    <ContextPrefetchOwnerContext.Provider value={prefetchOwner}>
       <Conversation
         snapshot={paneSnapshot}
         routeSnapshot={routeSnapshot}

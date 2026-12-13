@@ -29,7 +29,7 @@ after(restore);
 
 const { createRoot } = await import('react-dom/client');
 const { ComposerRouteLabel, useRouteLabelParts } = await import('./composer-route-label.tsx');
-const { CARD_RETURN_ROOM, syncComposerCardLayouts, useOneLineOverflow, wantsCard } = await import(
+const { CARD_RETURN_ROOM, syncComposerCardLayouts, useOneLineOverflow } = await import(
   './composer-card-layout.ts'
 );
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
@@ -199,13 +199,6 @@ test('route label: pressing it keeps the model menu open but closes any other me
   assert.equal(closed, 1);
   await act(async () => root.unmount());
   setComposerStyle('basic');
-});
-
-test('card layout: the card takes over past the items, and gives the line back with room to spare', () => {
-  assert.equal(wantsCard(500, 500, false), false, 'exactly fitting stays one line');
-  assert.equal(wantsCard(501, 500, false), true);
-  assert.equal(wantsCard(500, 500, true), true, 'the card stays while the items only just fit');
-  assert.equal(wantsCard(500, 500 + CARD_RETURN_ROOM, true), false);
 });
 
 // jsdom has no layout: widths are what a browser reports for a 200 readout

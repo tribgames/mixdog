@@ -44,6 +44,10 @@ interface MotionGate {
   statusPlacement: SidebarStatusPlacement;
 }
 
+function motionLive(gate: Pick<MotionGate, 'open' | 'panelActive' | 'sessionsReady'>): boolean {
+  return gate.open && !gate.panelActive && gate.sessionsReady;
+}
+
 function sectionKeyOf(section: Element | null): string {
   if (!section) return '';
   const status = section.getAttribute('data-status-group');
@@ -114,7 +118,7 @@ function collectVisibleItems(scroller: HTMLElement) {
   return { scrollerHeight: scrollerRect.height, elements };
 }
 
-export interface SidebarCategoryMotionHandle extends MotionGate {
+interface SidebarCategoryMotionHandle extends MotionGate {
   cancel(): void;
   /** Pre-commit snapshot invoked from `SidebarMotionCapture.getSnapshotBeforeUpdate`. */
   captureBeforeUpdate(prev: MotionGate, next: MotionGate): MotionSnapshot | null;
@@ -193,17 +197,7 @@ export function useSidebarCategoryMotionCapture({
 
   const captureBeforeUpdate = useCallback(
     (prev: MotionGate, next: MotionGate): MotionSnapshot | null => {
-      if (
-        !prev.open ||
-        prev.panelActive ||
-        !prev.sessionsReady ||
-        !next.open ||
-        next.panelActive ||
-        !next.sessionsReady ||
-        prev.statusPlacement === next.statusPlacement
-      ) {
-        return null;
-      }
+      if (!motionLive(prev) || !motionLive(next) || prev.statusPlacement === next.statusPlacement) return null;
       const scroller = scrollerRef.current;
       if (!scroller || scroller.clientHeight <= 0 || prefersReducedMotion(scroller)) return null;
       const { elements } = collectVisibleItems(scroller);
@@ -233,7 +227,7 @@ export function useSidebarCategoryMotionCapture({
 
   const prepareAfterMutation = useCallback(
     (snapshot: MotionSnapshot | null, next: MotionGate) => {
-      if (!next.open || next.panelActive || !next.sessionsReady) {
+      if (!motionLive(next)) {
         pendingSnapshotRef.current = null;
         cancel();
         return;
@@ -251,7 +245,7 @@ export function useSidebarCategoryMotionCapture({
   const playAfterScrollAnchor = useCallback(() => {
     const snapshot = pendingSnapshotRef.current;
     pendingSnapshotRef.current = null;
-    if (!snapshot || snapshot.to !== statusPlacement || !open || panelActive || !sessionsReady) return;
+    if (!snapshot || snapshot.to !== statusPlacement || !motionLive({ open, panelActive, sessionsReady })) return;
     const scroller = scrollerRef.current;
     if (!scroller || scroller.clientHeight <= 0 || prefersReducedMotion(scroller)) return;
     cancel();

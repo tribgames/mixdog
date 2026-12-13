@@ -1027,7 +1027,7 @@ html[data-mixdog-mobile-tabs] .pane-dock-diff-column {
 :root {
   /* The dock header row and the pane tab strip row share this height. */
   --mx-dock-header-height: 44px;
-  /* Codex-tight: the window frame already adds its own edge, so the sheets sit
+  /* The window frame already adds its own edge, so the sheets sit
      2px from the rail, the window edges and each other. */
   --mx-sheet-gap: 2px;
   --mx-sheet-radius: 10px;

@@ -364,14 +364,18 @@ export function ensurePendingRequestWatcher(api: StudioApi, host: MediaJobHostSt
   const gone = new Set<string>();
   const searching = new Set<string>();
 
+  const releasePerJobLeases = () => {
+    for (const lease of perJobLeases.values()) lease.release();
+    perJobLeases.clear();
+  };
+
   const teardown = () => {
     host.syncWatcher = undefined;
     unsubscribeMedia();
     unsubscribePushes();
     allJobsLease?.release();
     allJobsLease = null;
-    for (const lease of perJobLeases.values()) lease.release();
-    perJobLeases.clear();
+    releasePerJobLeases();
   };
 
   const syncPerJobLeases = () => {
@@ -422,10 +426,7 @@ export function ensurePendingRequestWatcher(api: StudioApi, host: MediaJobHostSt
           return;
         }
         allJobsSubscribed = true;
-        if (lease.isSnapshotReady()) {
-          for (const perLease of perJobLeases.values()) perLease.release();
-          perJobLeases.clear();
-        }
+        if (lease.isSnapshotReady()) releasePerJobLeases();
         check();
       },
       () => {
@@ -510,8 +511,7 @@ export function ensurePendingRequestWatcher(api: StudioApi, host: MediaJobHostSt
     if (!signal) return;
     if (signal.feedId === MEDIA_JOBS_FEED_ID) {
       if (signal.event === 'snapshot' && allJobsSubscribed) {
-        for (const lease of perJobLeases.values()) lease.release();
-        perJobLeases.clear();
+        releasePerJobLeases();
         // The store folds a snapshot before its lease turns ready, and a snapshot without the run changes nothing there.
         check();
       } else if (signal.event === 'absent') {

@@ -4,7 +4,7 @@ import { markdownWorkCounts } from './markdown-work-counts';
 import { createFenceScan, healStreamingMarkdownTail as healMarkdownTail } from '../shared/core-src/ui/streaming-markdown-heal.mjs';
 
 /** A scan of a growing text's fence lines (healStreamingMarkdownTail), kept while the text only grows. */
-export type FenceScan = object;
+type FenceScan = object;
 
 export const createHealFenceScan: () => FenceScan = createFenceScan;
 
@@ -28,7 +28,7 @@ interface StreamingMarkdownCache {
 }
 
 /** A block of a live reply that completed: it never changes again. */
-export interface FrozenMarkdownChunk {
+interface FrozenMarkdownChunk {
   text: string;
   /** Where it starts in the reply. */
   start: number;

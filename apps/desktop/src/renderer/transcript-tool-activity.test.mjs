@@ -1863,7 +1863,7 @@ test('the thinking spinner shows the runtime-resolved turn effort, falling back 
     );
     assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: null }), /Thinking$/);
     assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true }), /Thinking$/);
-    // A saved max/ultra no longer disables Auto: no stand-in either.
+    // A saved max/ultra does not disable Auto: no stand-in either.
     assert.match(await thinkingText({ ...capable, effort: 'max', effortAuto: true }), /Thinking$/);
     // Explicit manual choice (`effortAuto: false`) keeps the saved level even while the old switch is on.
     assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: false }), /Thinking \(High\)/);

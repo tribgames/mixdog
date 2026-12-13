@@ -29,7 +29,7 @@ import {
 } from './question-card-logic';
 import { useConversationReleaseHold } from './conversation-release';
 
-export type QuestionDecision = { approved: boolean; reason?: string; answers?: QuestionAnswer[] };
+type QuestionDecision = { approved: boolean; reason?: string; answers?: QuestionAnswer[] };
 
 interface CardKeyContext {
   live: MutableRefObject<{

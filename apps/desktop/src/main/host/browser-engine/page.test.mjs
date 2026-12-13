@@ -177,11 +177,14 @@ test('an aborted load is not a failure, a real one is -32000', async () => {
 });
 
 test('a dialog that opens during the load ends the wait', async () => {
-  const h = harness({ loadURL: () => new Promise(() => {}) });
+  const load = Promise.withResolvers();
+  const h = harness({ loadURL: () => load.promise });
   const pending = h.call('navigate', { pageId: 'p1', kind: 'url', url: 'example.org', expect: { documentId: DOC } });
   setTimeout(() => (h.state.pendingDialog = { type: 'alert', message: 'm', openedAt: 1 }), 10);
   const result = await pending;
   assert.equal(result.facts.pageId, 'p1');
+  // The load still runs; ending it releases the navigation deadline's timer, which would hold the process open.
+  load.resolve();
 });
 
 test('reload, back and forward act on the guest; a missing history entry is answered as a refusal line', async () => {

@@ -53,13 +53,21 @@ const REMOTE_DIFF_DIGEST_FIELD = 'uiDiffSummary';
 const REMOTE_OUTPUT_NOTES_FIELD = 'remoteOutputNotes';
 export type RemoteOutputNote = { kind: 'omitted'; at: number; omitted: number };
 
+/** `end` moved back off a high surrogate, so a head cut there keeps no half of a pair. */
+function headEndAt(text: string, end: number): number {
+  const last = text.charCodeAt(end - 1);
+  return last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+}
+
+/** `start` moved past a low surrogate, so a tail cut there keeps no half of a pair. */
+function tailStartAt(text: string, start: number): number {
+  const first = text.charCodeAt(start);
+  return first >= 0xdc00 && first <= 0xdfff ? start + 1 : start;
+}
+
 function capToolOutput(text: string): { text: string; note: RemoteOutputNote } {
-  let headEnd = REMOTE_TOOL_OUTPUT_HEAD_CHARS;
-  const lastHead = text.charCodeAt(headEnd - 1);
-  if (lastHead >= 0xd800 && lastHead <= 0xdbff) headEnd -= 1;
-  let tailStart = text.length - REMOTE_TOOL_OUTPUT_TAIL_CHARS;
-  const firstTail = text.charCodeAt(tailStart);
-  if (firstTail >= 0xdc00 && firstTail <= 0xdfff) tailStart += 1;
+  const headEnd = headEndAt(text, REMOTE_TOOL_OUTPUT_HEAD_CHARS);
+  const tailStart = tailStartAt(text, text.length - REMOTE_TOOL_OUTPUT_TAIL_CHARS);
   return {
     text: text.slice(0, headEnd) + text.slice(tailStart),
     note: { kind: 'omitted', at: headEnd, omitted: tailStart - headEnd },
@@ -76,8 +84,7 @@ function capHistoryOutput(text: string, lines: number): { text: string; note: Re
   }
   if (newline >= 0) end = Math.min(end, newline);
   if (end >= text.length) return null;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  end = headEndAt(text, end);
   return { text: text.slice(0, end), note: { kind: 'omitted', at: end, omitted: text.length - end } };
 }
 
@@ -218,14 +225,8 @@ function headCutRecord(record: Record<string, unknown>, cap: number): Record<str
     // A field cut before keeps its seam: its head is only ever shortened, so the note still names the one place text is missing.
     const seam = before > 0 && Number.isInteger(earlier?.at) ? Number(earlier?.at) : Infinity;
     const tailChars = Math.min(REMOTE_TOOL_OUTPUT_TAIL_CHARS, Math.floor(cap / 4));
-    let headEnd = Math.min(seam, cap - tailChars);
-    if (headEnd > 0) {
-      const last = value.charCodeAt(headEnd - 1);
-      if (last >= 0xd800 && last <= 0xdbff) headEnd -= 1;
-    }
-    let tailStart = value.length - tailChars;
-    const first = value.charCodeAt(tailStart);
-    if (tailChars > 0 && first >= 0xdc00 && first <= 0xdfff) tailStart += 1;
+    const headEnd = headEndAt(value, Math.min(seam, cap - tailChars));
+    const tailStart = tailStartAt(value, value.length - tailChars);
     cut ??= { ...record };
     cut[field] = value.slice(0, headEnd) + (tailChars > 0 ? value.slice(tailStart) : '');
     notes[field] = { kind: 'omitted', at: headEnd, omitted: tailStart - headEnd + before };

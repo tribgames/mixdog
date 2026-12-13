@@ -199,8 +199,5 @@ export function startupRestorePlan({ storedSessionId = '', storedSessionKnown = 
       ? { action: 'activate', sessionId: stored, clearStored: false }
       : { action: 'resume', sessionId: stored, clearStored: false };
   }
-  if (stored) {
-    return { action: 'fallback', sessionId: '', clearStored: true };
-  }
-  return { action: 'fallback', sessionId: '', clearStored: false };
+  return { action: 'fallback', sessionId: '', clearStored: Boolean(stored) };
 }

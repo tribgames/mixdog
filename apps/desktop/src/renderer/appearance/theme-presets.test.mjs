@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contrastRatio } from '../skin-color';
-import { readingSurfaceColors } from './reading-surfaces';
+import { contrastRatio, TEXT_CONTRAST } from '../skin-color';
+import { drawnContrast, INKS, inkBackdrops, inkColor, readingSurfaceColors, WASHES } from './reading-surfaces';
 import { parseThemeFile, resolveTheme, THEME_SCHEMA_URL } from './theme-file';
 import { BUILTIN_THEME_ID, findColorTheme, isPresetThemeId, THEME_PRESETS, themeCatalog } from './theme-presets';
 import { themeTokens } from './theme-tokens';
@@ -408,7 +408,34 @@ test('the contrast guard: originals keep their prose inks, every adjustment list
       assert.ok(!list.some((entry) => prose.some((role) => entry.startsWith(role))), key);
     }
   }
+  // A guard that fits further than it needs, moves an ink that already read, or swaps a hue still reads at 4.5:1
+  // everywhere: only the exact colours catch it.
   assert.deepEqual(adjustments, EXPECTED_ADJUSTMENTS);
+});
+
+test('the contrast guard: every ink it fits reads at 4.5:1 on every surface it names, as drawn', () => {
+  const washInk = Object.fromEntries(WASHES.map((wash) => [wash.name, wash.ink]));
+  for (const preset of THEME_PRESETS) {
+    const { theme } = parseThemeFile(preset.source);
+    for (const mode of ['dark', 'light']) {
+      const resolved = resolveTheme(theme, mode);
+      const tokens = Object.fromEntries(themeTokens(resolved).map(({ token, value }) => [token, value]));
+      for (const adjustment of resolved.adjustments) {
+        const ink = washInk[adjustment.role] ?? adjustment.role;
+        assert.ok(ink in INKS, `${preset.id} ${mode}: ${adjustment.role} is an ink or a wash under one`);
+        const color = inkColor(ink, tokens, mode);
+        const named = inkBackdrops(ink, tokens, mode).filter((backdrop) => adjustment.against.includes(backdrop.id));
+        assert.equal(named.length, adjustment.against.length, `${preset.id} ${mode} ${adjustment.role}: every surface`);
+        for (const backdrop of named) {
+          const ratio = drawnContrast(color, backdrop);
+          assert.ok(
+            ratio >= TEXT_CONTRAST,
+            `${preset.id} ${mode} ${adjustment.role}: ${color} on ${backdrop.id} at ${ratio.toFixed(2)}:1`
+          );
+        }
+      }
+    }
+  }
 });
 
 test('muted text stays visibly quieter than body text: body holds 1.25 times muted contrast on the canvas', () => {

@@ -3,7 +3,7 @@ import { t, uiFormatLocale } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { timeFormatOptions } from './time-format-preference';
 
-export type GoalDisplayStatus = NonNullable<GoalSnapshot['status']> | 'responding';
+type GoalDisplayStatus = NonNullable<GoalSnapshot['status']> | 'responding';
 
 type GoalExecutionSnapshot = Pick<Snapshot, 'busy' | 'commandBusy' | 'toolApproval' | 'shellJobs'>;
 
@@ -36,15 +36,14 @@ export function goalCompletedTimeLabel(goal: GoalSnapshot): string {
 function goalElapsedMs(goal: GoalSnapshot, clock: number): number {
   const snapshotUsed = Math.max(0, Number(goal.timeUsedMs) || 0);
   // Never above the cap, whatever an older runtime stored for a spent budget.
-  const limit = Math.max(0, Number(goal.timeLimitMs) || 0);
-  if (goal.status !== 'active') return limit > 0 ? Math.min(limit, snapshotUsed) : snapshotUsed;
+  const total = Math.max(0, Number(goal.timeLimitMs) || 0);
+  if (goal.status !== 'active') return total > 0 ? Math.min(total, snapshotUsed) : snapshotUsed;
   const snapshotAt = Number(goal.snapshotAt) || 0;
   let elapsed = snapshotUsed;
   if (snapshotAt > 0) {
     elapsed += Math.max(0, clock - snapshotAt);
   }
   const deadlineAt = Number(goal.deadlineAt) || 0;
-  const total = Math.max(0, Number(goal.timeLimitMs) || 0);
   if (snapshotAt <= 0 && deadlineAt > 0 && total > 0) {
     elapsed = Math.max(snapshotUsed, total - Math.max(0, deadlineAt - clock));
   }

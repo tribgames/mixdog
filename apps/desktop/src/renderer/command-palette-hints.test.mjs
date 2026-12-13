@@ -48,6 +48,9 @@ test('command palette shortcut hints show on desktop and are hidden on the phone
 });
 
 test('Quick Open # project symbols explains why results are empty when no project editor is open or LSP is unavailable', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   const typeQuery = async (props, query, desktop) => {
     window.mixdogDesktop = desktop;
     const host = document.createElement('main');
@@ -71,7 +74,9 @@ test('Quick Open # project symbols explains why results are empty when no projec
       setValue.call(input, query);
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 180)));
+    // Past the query's debounce, then a real task for the symbol request's answer.
+    await act(async () => void t.mock.timers.tick(180));
+    await act(async () => new Promise((resolve) => setImmediate(resolve)));
     const statusText = document.querySelector('.workbench-quick-results')?.textContent || '';
     await act(async () => reactRoot.unmount());
     host.remove();

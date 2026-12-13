@@ -1430,6 +1430,7 @@ test('a session switch remounts the slot at its true state, with no grace and no
 });
 
 test('a revisited session reserves its resting island height until its segments arrive', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, document, window } = mount(t);
   const { slot, presence, moving } = slotFixture(t, window, document);
   const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
@@ -1440,7 +1441,7 @@ test('a revisited session reserves its resting island height until its segments 
   const render = (sessionId, files) =>
     act(async () => root.render(React.createElement(ComposerIsland, { key: sessionId, sessionId, files })));
   await render('reserve-a', segment);
-  await firstFrame();
+  await elapse(t, 40);
   assert.equal(presence(), 'open');
   await render('reserve-b', null);
   assert.equal(presence(), 'closed', 'a session never shown mounts at its true state');
@@ -1448,9 +1449,9 @@ test('a revisited session reserves its resting island height until its segments 
   await render('reserve-a', pending);
   assert.equal(presence(), 'grace', 'the slot holds the session’s resting height');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
-  await firstFrame();
+  await elapse(t, 40);
   // A cold read outlasts the ordinary grace; the reservation still holds.
-  await sleep(ISLAND_COLLAPSE_GRACE_MS + 100);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS + 100);
   assert.equal(presence(), 'grace', 'the reserved height outlasts the ordinary grace');
   await render('reserve-a', segment);
   assert.equal(presence(), 'open');
@@ -3837,6 +3838,28 @@ function petSwitchPage(t) {
   );
 }
 
+/** In the page: resolves once the island shows its session's segments (the reads landed), its fit is applied, none of
+ *  it animates, and a frame passes with no new pet report (the publisher reports at most once a frame). */
+function defineIslandSettled(page) {
+  return page.evaluate(() => {
+    window.__islandSettled = async () => {
+      const segments = ['.composer-island-seg-branch', '.composer-island-seg-agents', '.turn-review-segment'];
+      for (let quiet = false; !quiet; ) {
+        const island = document.querySelector('.composer-island');
+        const ready =
+          island?.hasAttribute('data-fit') &&
+          segments.every((selector) => island.querySelector(selector)) &&
+          !document
+            .getAnimations()
+            .some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+        const sent = window.__sent.length;
+        await window.__frame();
+        quiet = ready && window.__sent.length === sent;
+      }
+    };
+  });
+}
+
 function resolvedImports(url) {
   return readFileSync(url, 'utf8').replace(/@import "(.+?)";/g, (_, spec) =>
     spec.endsWith('.css') ? resolvedImports(new URL(spec, url)) : ''
@@ -3847,10 +3870,10 @@ for (const width of [1100, 560, 480]) {
   test(`a session switch publishes the pinned pet only the island's fitted span (${width}px)`, async (t) => {
     const page = await petSwitchPage(t);
     await page.setViewport({ width, height: 800 });
+    await defineIslandSettled(page);
     const { sent } = await page.evaluate(async () => {
       window.__render('sw-a');
-      for (let i = 0; i < 60; i += 1) await window.__frame();
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await window.__islandSettled();
       const before = window.__sent.length;
       window.__render('sw-b');
       for (let i = 0; i < 40; i += 1) await window.__frame();
@@ -3871,6 +3894,7 @@ for (const width of [440, 480]) {
   test(`a switched-to island's first committed state is the fit of the island it replaced (${width}px)`, async (t) => {
     const page = await petSwitchPage(t);
     await page.setViewport({ width, height: 800 });
+    await defineIslandSettled(page);
     const result = await page.evaluate(async () => {
       const state = () => {
         const island = document.querySelector('.composer-island');
@@ -3887,8 +3911,7 @@ for (const width of [440, 480]) {
         };
       };
       window.__render('sw-a');
-      for (let i = 0; i < 60; i += 1) await window.__frame();
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await window.__islandSettled();
       const before = state();
       window.__render('sw-c');
       // The commit itself, before any frame or observer delivery.

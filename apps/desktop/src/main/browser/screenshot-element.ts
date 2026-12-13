@@ -4,9 +4,9 @@ import { nativeImage, type Rectangle, type WebContents } from 'electron';
 
 import { encodeBufferOffThread, looksLikeEncodedImage } from '../capture-image-worker';
 import { screenshotClipForElement } from './screenshot-clip';
-import { BrowserScreenshotRestoreError, encodeImage } from './screenshot-engines';
+import { BrowserScreenshotRestoreError, encodeImage, screenshotWithinBudget } from './screenshot-engines';
 import type { EncodedBrowserScreenshot, ScreenshotCropInput } from './screenshot-image';
-import { browserScreenshotBytesFitBudget, MAX_SCREENSHOT_BYTES, normalizeScreenshotOptions } from './screenshot-policy';
+import { MAX_SCREENSHOT_BYTES, normalizeScreenshotOptions } from './screenshot-policy';
 
 export type ScreenshotEncoding = { format?: unknown; quality?: unknown };
 
@@ -58,16 +58,7 @@ export function createElementCapture(capture: ScreenshotCapture) {
         maxBytes: MAX_SCREENSHOT_BYTES,
         signal,
       });
-      cropped =
-        encoded && browserScreenshotBytesFitBudget(encoded.bytes.length)
-          ? {
-              bytes: encoded.bytes,
-              width: encoded.width,
-              height: encoded.height,
-              mimeType: options.format === 'png' ? 'image/png' : 'image/jpeg',
-              fullPage: options.fullPage,
-            }
-          : null;
+      cropped = screenshotWithinBudget(encoded, options);
     } else {
       const source = shot.cropSource ?? nativeImage.createFromBuffer(shot.bytes);
       cropped = await encodeImage(source.crop(rect), options, signal);

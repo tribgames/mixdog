@@ -564,7 +564,7 @@ export const PROJECT_SESSION_PAGE_ROWS = 5;
 
 /** Drag-reorder props from usePersistedListOrder, spread on a section header
  *  or a project folder row. */
-export type ReorderProps = ReturnType<ReturnType<typeof usePersistedListOrder>['getReorderProps']>;
+type ReorderProps = ReturnType<ReturnType<typeof usePersistedListOrder>['getReorderProps']>;
 
 /** The heading/folder row is the grip; the whole section/folder group is the
  *  drop target, so releasing over its rows still reorders. */

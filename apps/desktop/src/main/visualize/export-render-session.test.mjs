@@ -181,8 +181,8 @@ const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 
 test('repeated off-screen renders and file snapshots share one non-persistent session', async () => {
-  await renderPageThumbnail('http://127.0.0.1:4100/a/', false);
-  await renderPageThumbnail('http://127.0.0.1:4100/b/', false);
+  await renderPageThumbnail('http://127.0.0.1:4100/a/', false, { quietMs: 5 });
+  await renderPageThumbnail('http://127.0.0.1:4100/b/', false, { quietMs: 5 });
   await inspectPageOffscreen('http://127.0.0.1:4100/c/', false, 'true');
   const file = join(tmpdir(), 'shared-partition-check.html');
   await renderFileSnapshot({
@@ -219,10 +219,10 @@ test('every render loads at an origin of its own, served from its page only whil
   const netFetchedBefore = netFetched.length;
   // Two at once, then one later: the same page each time.
   await Promise.all([
-    renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false),
-    renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false),
+    renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false, { quietMs: 5 }),
+    renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false, { quietMs: 5 }),
   ]);
-  await renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false);
+  await renderPageThumbnail('http://127.0.0.1:4100/tok/page.html', false, { quietMs: 5 });
   const origins = windows.map((window) => new URL(window.loaded).origin);
   assert.equal(new Set(origins).size, 3, `three renders, three origins: ${origins}`);
   for (const [index, window] of windows.entries()) {
@@ -375,7 +375,7 @@ test('a finished render removes its abort listener', async () => {
     addEventListener: (_type, listener) => listeners.add(listener),
     removeEventListener: (_type, listener) => listeners.delete(listener),
   };
-  await renderPageThumbnail('http://127.0.0.1:4100/signal/', false, { signal });
+  await renderPageThumbnail('http://127.0.0.1:4100/signal/', false, { signal, quietMs: 5 });
   assert.equal(listeners.size, 0);
 });
 

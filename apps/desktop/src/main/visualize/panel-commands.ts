@@ -36,12 +36,10 @@ export function createPanelCommands(
   /** The user selected `tab` with no turn running. */
   const select = (sessionId: string, state: SessionState, tab: TabState): void => {
     // Activating the tab already shown publishes nothing, but still captures a missing picture.
-    if (state.active === tab.id) {
-      ctx.thumbnails.whenMissing(sessionId, tab);
-      return;
+    if (state.active !== tab.id) {
+      state.active = tab.id;
+      ctx.publish(sessionId);
     }
-    state.active = tab.id;
-    ctx.publish(sessionId);
     ctx.thumbnails.whenMissing(sessionId, tab);
   };
   /** The user selected `tabId` of what the session shows during a turn: no request to see the turn's work. */

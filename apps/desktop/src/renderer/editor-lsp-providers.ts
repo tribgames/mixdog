@@ -160,54 +160,35 @@ export function registerLspCapabilityProviders(languageId: string, capabilities:
   registerLspOverlayProviders(languageId, capabilities);
 }
 
+async function peekLocations(
+  feature: 'typeDefinition' | 'declaration' | 'implementation',
+  model: import('monaco-editor').editor.ITextModel,
+  position: import('monaco-editor').Position
+) {
+  const context = lspContextFor(model.uri.toString(), feature);
+  if (!context) return [];
+  return preparePeekModels(
+    context,
+    model,
+    lspLocations(await context.requestLsp(`textDocument/${feature}`, { position: lspPosition(position) }), context)
+  );
+}
+
 /** A position, answered with the locations a peek widget can render. */
 function registerLspNavigationProviders(languageId: string, capabilities: LspCapabilities): void {
   if (capabilities?.typeDefinition && claimLspProviderFeature(languageId, 'typeDefinition')) {
     monaco.languages.registerTypeDefinitionProvider(languageId, {
-      async provideTypeDefinition(model, position) {
-        const context = lspContextFor(model.uri.toString(), 'typeDefinition');
-        if (!context) return [];
-        return preparePeekModels(
-          context,
-          model,
-          lspLocations(
-            await context.requestLsp('textDocument/typeDefinition', { position: lspPosition(position) }),
-            context
-          )
-        );
-      },
+      provideTypeDefinition: (model, position) => peekLocations('typeDefinition', model, position),
     });
   }
   if (capabilities?.declaration && claimLspProviderFeature(languageId, 'declaration')) {
     monaco.languages.registerDeclarationProvider(languageId, {
-      async provideDeclaration(model, position) {
-        const context = lspContextFor(model.uri.toString(), 'declaration');
-        if (!context) return [];
-        return preparePeekModels(
-          context,
-          model,
-          lspLocations(
-            await context.requestLsp('textDocument/declaration', { position: lspPosition(position) }),
-            context
-          )
-        );
-      },
+      provideDeclaration: (model, position) => peekLocations('declaration', model, position),
     });
   }
   if (capabilities?.implementation && claimLspProviderFeature(languageId, 'implementation')) {
     monaco.languages.registerImplementationProvider(languageId, {
-      async provideImplementation(model, position) {
-        const context = lspContextFor(model.uri.toString(), 'implementation');
-        if (!context) return [];
-        return preparePeekModels(
-          context,
-          model,
-          lspLocations(
-            await context.requestLsp('textDocument/implementation', { position: lspPosition(position) }),
-            context
-          )
-        );
-      },
+      provideImplementation: (model, position) => peekLocations('implementation', model, position),
     });
   }
 }
@@ -536,12 +517,7 @@ function registerLspEditProviders(languageId: string, capabilities: LspCapabilit
       async provideDocumentFormattingEdits(model, options) {
         const context = lspContextFor(model.uri.toString(), 'formatting');
         if (!context) return [];
-        const result = await context.requestLsp('textDocument/formatting', { options });
-        return (Array.isArray(result) ? result : []).flatMap((item) => {
-          const row = recordOf(item);
-          const range = monacoRange(row?.range);
-          return range && typeof row?.newText === 'string' ? [{ range, text: row.newText }] : [];
-        });
+        return lspTextEdits(await context.requestLsp('textDocument/formatting', { options }));
       },
     });
   }
@@ -550,15 +526,12 @@ function registerLspEditProviders(languageId: string, capabilities: LspCapabilit
       async provideDocumentRangeFormattingEdits(model, range, options) {
         const context = lspContextFor(model.uri.toString(), 'rangeFormatting');
         if (!context) return [];
-        const result = await context.requestLsp('textDocument/rangeFormatting', {
-          range: lspRange(range),
-          options,
-        });
-        return (Array.isArray(result) ? result : []).flatMap((item) => {
-          const row = recordOf(item);
-          const editRange = monacoRange(row?.range);
-          return editRange && typeof row?.newText === 'string' ? [{ range: editRange, text: row.newText }] : [];
-        });
+        return lspTextEdits(
+          await context.requestLsp('textDocument/rangeFormatting', {
+            range: lspRange(range),
+            options,
+          })
+        );
       },
     });
   }

@@ -27,6 +27,9 @@ export function rendererRecoveryDecision(
   };
 }
 
+const recordOf = (input: unknown): Record<string, unknown> =>
+  input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+
 function token(value: unknown, fallback: string, limit = 80): string {
   const normalized = String(value || '')
     .replace(/[^A-Za-z0-9_.:-]/g, '')
@@ -77,7 +80,7 @@ function noticeMessage(value: unknown): string {
 }
 
 export function normalizeRendererDiagnostic(input: unknown): Record<string, unknown> {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   const allowedPhases = new Set(['boundary', 'window-error', 'unhandled-rejection', 'notice', 'console']);
   const phase = allowedPhases.has(String(record.phase)) ? String(record.phase) : 'unknown';
   const details: Record<string, unknown> = {
@@ -115,7 +118,7 @@ export function normalizeRendererDiagnostic(input: unknown): Record<string, unkn
 }
 
 export function normalizeRendererLongTaskDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'long-task') return null;
   const durationMs = Number(record.durationMs);
   if (!Number.isFinite(durationMs) || durationMs < 50) return null;
@@ -129,7 +132,7 @@ export function normalizeRendererLongTaskDiagnostic(input: unknown): Record<stri
 export function normalizeRendererCoreLinkDiagnostic(
   input: unknown
 ): { event: string; fields: Record<string, unknown> } | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'core-link' || typeof record.event !== 'string' || !LINK_EVENTS.has(record.event)) return null;
   const fields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record).slice(0, 24)) {
@@ -151,7 +154,7 @@ const pixels = (value: unknown) => {
 };
 
 export function normalizeRendererFollowReleaseDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'follow-release') return null;
   const reason = followReason(record.reason);
   if (!reason) return null;
@@ -167,7 +170,7 @@ export function normalizeRendererFollowReleaseDiagnostic(input: unknown): Record
 }
 
 export function normalizeRendererFollowRearmDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'follow-rearm') return null;
   const reason = followReason(record.reason);
   if (!reason) return null;
@@ -175,7 +178,7 @@ export function normalizeRendererFollowRearmDiagnostic(input: unknown): Record<s
 }
 
 export function normalizeRendererWhatsNewDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'whats-new') return null;
   const event = String(record.event || '');
   if (!['taken', 'shown', 'skipped', 'failed'].includes(event)) return null;
@@ -209,7 +212,7 @@ const viewLabel = (value: unknown): string => {
 
 /** The focused pane's shown tab changed with no gesture of the user's behind it (renderer/view-change-log.ts). */
 export function normalizeRendererViewChangeDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'view-change') return null;
   const cause = (VIEW_CHANGE_CAUSES as readonly unknown[]).includes(record.cause) ? record.cause : 'unknown';
   return { from: viewLabel(record.from), to: viewLabel(record.to), cause };
@@ -218,7 +221,7 @@ export function normalizeRendererViewChangeDiagnostic(input: unknown): Record<st
 /** Every change of the focused pane's shown tab (renderer/view-change-log.ts `logViewObserved`). The stack keeps each
  *  frame's function and bundle position, without the install path. */
 export function normalizeRendererViewObservedDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'view-observed') return null;
   const stack = String(record.stack || '')
     .split('\n')
@@ -246,7 +249,7 @@ export function normalizeRendererViewObservedDiagnostic(input: unknown): Record<
 }
 
 export function normalizeRendererComposerActionDiagnostic(input: unknown): Record<string, unknown> | null {
-  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const record = recordOf(input);
   if (record.kind !== 'composer-action') return null;
   const actions = new Set(['submit', 'restore-queue', 'stop']);
   const sources = new Set([

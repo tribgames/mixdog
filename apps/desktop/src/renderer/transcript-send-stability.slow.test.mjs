@@ -22,6 +22,7 @@ const HARNESS = `
   import { pendingPromptTranscriptItems } from './conversation-prompt-items';
   import { useConversationComposerActions } from './conversation-support';
   import { useConversationOptimisticPromptRelease } from './use-conversation-optimistic-prompts';
+  import { transcriptUnsettled } from './test-support/transcript-settle.mjs';
 
   window.mixdogDesktop = {
     invokeCapability: async () => ({ value: {
@@ -57,6 +58,7 @@ const HARNESS = `
     const [busy, setBusy] = useState(false);
     const [draft, setDraft] = useState('one\\ntwo\\nthree');
     const viewport = useRef(null), content = useRef(null);
+    window.transcriptParts = { viewport, content };
     const scrollToEndRef = useRef(() => {}), setAnchorBottomRef = useRef(() => {});
     const follow = useTranscriptFollow({ viewport, content, sessionKey: SESSION, scrollToEndRef, setAnchorBottomRef });
     const armRef = useRef(follow.arm);
@@ -140,6 +142,31 @@ const HARNESS = `
     const box = element.getBoundingClientRect();
     return { top: box.top, bottom: box.bottom, height: box.height };
   };
+  // At rest after mounting: no finite animation runs, the list's rows in view hold their final boxes (the reveal's own
+  // rule, test-support/transcript-settle.mjs) and two frames read the same layout.
+  window.atRest = async () => {
+    let previous = '';
+    for (;;) {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      const running = document
+        .getAnimations()
+        .filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      const { viewport, content } = window.transcriptParts;
+      if (running.length || transcriptUnsettled(viewport.current, content.current)) {
+        previous = '';
+        continue;
+      }
+      const view = viewport.current;
+      const now = JSON.stringify([
+        view.scrollTop,
+        view.scrollHeight,
+        rect(document.querySelector('[data-timeline-key="fixture:h15"]')),
+        rect(document.querySelector('form.composer')),
+      ]);
+      if (now === previous) return;
+      previous = now;
+    }
+  };
   // Every painted frame: where the sent bubble, the last history row, the
   // composer and its field sit, and how far the transcript is from its end.
   // Read after the frame's layout and its resize observers (the list's and its
@@ -194,7 +221,7 @@ async function openPage(browser, bundle, styles, { phone }) {
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   await page.evaluate(() => window.mountFixture());
   await page.waitForSelector('[data-timeline-key="fixture:h15"]');
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await page.evaluate(() => window.atRest());
   return { page, errors };
 }
 

@@ -112,33 +112,6 @@ const failBranchAction = (error: unknown) => {
   else showLocalizedErrorToast(error);
 };
 
-/** A branch row menu's Merge or Remove worktree folder for `branch`, read and
- *  confirmed as the menu does (a notice or a refusal is a toast; a branch
- *  with nothing to merge into, or a folder the app does not manage, says so).
- *  `done` once the action went through, with the branch it merged into. */
-export async function runBranchRowAction(
-  projectPath: string,
-  branch: string,
-  action: Exclude<DesktopBranchManagementAction, 'delete-branch'>
-): Promise<{ done: boolean; target: string }> {
-  try {
-    const state = await invokeWorktree<DesktopBranchActionState>('inspectProjectBranch', [{ projectPath, branch }]);
-    const target = state.target ?? '';
-    if (action === 'remove-worktree' && state.kind !== 'managed') {
-      showDesktopToast(t('Only app-managed worktree folders can be removed.'), 'info');
-      return { done: false, target };
-    }
-    if (action === 'merge' && (!target || target === branch)) return { done: false, target };
-    if (!(await confirmBranchAction(projectPath, branch, action, target))) return { done: false, target };
-    const outcome = await manageBranch(projectPath, branch, action, state);
-    if (outcome?.notice) showDesktopToast(outcome.notice, 'info');
-    return { done: outcome !== null && !outcome.notice, target };
-  } catch (error) {
-    failBranchAction(error);
-    return { done: false, target: '' };
-  }
-}
-
 /** Opens a branch's working folder in the system's file manager (the row menu's Open folder). */
 export async function openBranchFolder(path: string): Promise<void> {
   try {
@@ -174,7 +147,6 @@ export function BranchRowActions({
   const setNotice = (text: string) => {
     if (text) showDesktopToast(text, 'info');
   };
-  const fail = failBranchAction;
   const show = async (at: { x: number; y: number; flipY: number; alignEnd: boolean }) => {
     if (busy) return;
     setAnchor(at);
@@ -184,7 +156,7 @@ export function BranchRowActions({
     try {
       setState(await invokeWorktree<DesktopBranchActionState>('inspectProjectBranch', [{ projectPath, branch }]));
     } catch (error) {
-      fail(error);
+      failBranchAction(error);
       setOpen(false);
     } finally {
       setBusy(false);
@@ -217,7 +189,7 @@ export function BranchRowActions({
         setOpen(false);
       }
     } catch (error) {
-      fail(error);
+      failBranchAction(error);
     } finally {
       setBusy(false);
     }
@@ -236,7 +208,7 @@ export function BranchRowActions({
       await navigator.clipboard.writeText(branch);
       setNotice(t('Copied'));
     } catch (error) {
-      fail(error);
+      failBranchAction(error);
     }
   };
   const lockedTitle = locked ? t("Can't switch while work is running") : undefined;

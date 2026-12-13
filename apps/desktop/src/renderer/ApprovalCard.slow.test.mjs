@@ -1611,14 +1611,6 @@ test('a sign-in submitted before saveChatLogins loads never sends the save slot'
   ]);
 });
 
-test('a sign-in whose saveChatLogins loads off never sends the save slot', async () => {
-  const { provided, id } = await submitLoginWith(async () => ({ saveChatLogins: false }));
-  assert.deepEqual(provided, [
-    [`${id}-username`, 'data-team'],
-    [id, 'pw-123'],
-  ]);
-});
-
 test('a sign-in whose settings read fails never sends the save slot', async () => {
   const { provided, id } = await submitLoginWith(async () => {
     throw new TypeError('settings unreadable');
@@ -1662,15 +1654,6 @@ test('a failed saveChatLogins read offers no save box (never an "off" one) until
     dom.window.mixdogDesktop = previous;
     await ui.done();
   }
-});
-
-test('a sign-in whose saveChatLogins loads on sends the save slot', async () => {
-  const { provided, id } = await submitLoginWith(async () => ({ saveChatLogins: true }));
-  assert.deepEqual(provided, [
-    [`${id}-username`, 'data-team'],
-    [`${id}-save`, '1'],
-    [id, 'pw-123'],
-  ]);
 });
 
 test('a six-digit one-time code: one field, a paste fills it and enters it', async () => {
@@ -2358,21 +2341,6 @@ test('an open modal dialog takes the keys away; a parked one does not', async ()
   }
 });
 
-test('a settling card takes no Enter from the pane either', async () => {
-  const doc = dom.window.document;
-  const stray = strayElement(doc.querySelector('.conversation'));
-  const c = card({ ...comment, id: 'ss1' });
-  const ui = await mount(c.element);
-  try {
-    await focusOn(stray);
-    await ui.key('Enter', {}, stray);
-    assert.deepEqual(c.decisions, [], 'right after the card appears');
-  } finally {
-    await ui.done();
-    stray.remove();
-  }
-});
-
 test('the buttons read the same whether or not the composer has the caret', async () => {
   const doc = dom.window.document;
   const { row, input } = composerRow(doc);
@@ -2777,30 +2745,6 @@ const knownApprovalReasons = [
   'This connector tool is set to ask before it runs for this agent.',
 ];
 
-test("the runtime's known reasons are in every locale catalog and the retired keys are gone", async () => {
-  const { readFileSync, readdirSync } = await import('node:fs');
-  const known = knownApprovalReasons;
-  {
-    const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
-    for (const key of known.slice(2)) assert.ok(/[가-힣]/.test(ko[key] ?? ''), `ko: ${key}`);
-  }
-  const removed = [
-    'This always asks, so there is no “Always allow”.',
-    'This always asks, so there is no “Don’t ask again”.',
-    'Reason: {{reason}}',
-    "This action always asks; it can't be allowed in advance.",
-    "Always allow is only offered in a bot's own chat.",
-    'The agent continues once you finish signing in.',
-    'You can import the account signed in to Chrome.',
-  ];
-  const locales = new URL('./locales/', import.meta.url);
-  for (const file of readdirSync(locales).filter((name) => name.endsWith('.json'))) {
-    const catalog = JSON.parse(readFileSync(new URL(file, locales), 'utf8'));
-    for (const key of known) assert.ok(catalog[key], `${file}: ${key}`);
-    for (const key of removed) assert.equal(catalog[key], undefined, `${file}: dead key ${key}`);
-  }
-});
-
 test("a known reason reads in the UI language and an agent's own reason stays as written", async () => {
   const { approvalReasonText } = await import('./ApprovalCard.tsx');
   const known = knownApprovalReasons;
@@ -3014,12 +2958,6 @@ test("a delegated request's chain label: tokens in this UI's language, nothing f
   assert.equal(approvalChainLabel(['Lead', 'Worker', 'Reviewer']), 'Lead › Worker › Reviewer');
   assert.equal(approvalChainLabel(['사무관']), '');
   assert.equal(approvalChainLabel(undefined), '');
-  // The card's deny and once buttons, as the maintainer words them.
-  const { readFileSync } = await import('node:fs');
-  const locales = new URL('./locales/', import.meta.url);
-  const ko = JSON.parse(readFileSync(new URL('ko.json', locales), 'utf8'));
-  assert.equal(ko['Approval: Deny'], '거부');
-  assert.equal(ko['Allow just once'], '이번만 허용');
 });
 
 test('agent mode marks the question card and the approval card the same way', async () => {

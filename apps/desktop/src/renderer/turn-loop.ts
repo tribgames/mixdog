@@ -26,22 +26,20 @@ const NO_TURN_LOOP: TurnLoop = { ends: new Map(), liveStartedAt: 0 };
 export const NO_LIVE_LOOP: LiveLoop = { runningStartedAt: 0, open: null };
 export const TurnLoopContext = createContext<TurnLoop>(NO_TURN_LOOP);
 
-const stamp = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-const count = (value: unknown): number =>
+const positive = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
 /** `running`: a turn runs now, or was just submitted. A turn admitted while a loop is open joins it (turn_loop.rs). */
 export function liveLoopOf(snapshot: Pick<Snapshot, 'spinner' | 'turnLoop'>, running: boolean): LiveLoop {
   const shown = snapshot.turnLoop;
-  const open = stamp(shown?.startedAt)
+  const open = positive(shown?.startedAt)
     ? {
-        startedAt: stamp(shown?.startedAt),
-        agents: count(shown?.running) + count(shown?.queued),
-        shells: count(shown?.shells),
+        startedAt: positive(shown?.startedAt),
+        agents: positive(shown?.running) + positive(shown?.queued),
+        shells: positive(shown?.shells),
       }
     : null;
-  const runningStartedAt = running ? stamp(snapshot.spinner?.loopStartedAt) || open?.startedAt || 0 : 0;
+  const runningStartedAt = running ? positive(snapshot.spinner?.loopStartedAt) || open?.startedAt || 0 : 0;
   if (!runningStartedAt && !open) return NO_LIVE_LOOP;
   return { runningStartedAt, open };
 }
@@ -61,10 +59,10 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
   const settled = new Map<number, number>();
   const ends: TranscriptItem[] = [];
   for (const item of items) {
-    const startedAt = stamp(item.loopStartedAt);
+    const startedAt = positive(item.loopStartedAt);
     if (!startedAt) continue;
     if (item.kind === 'turndone') ends.push(item);
-    const settledAt = stamp(item.loopSettledAt);
+    const settledAt = positive(item.loopSettledAt);
     if (settledAt && (item.kind === 'turndone' || item.kind === 'loopdone')) settled.set(startedAt, settledAt);
   }
   const liveStartedAt = live.runningStartedAt;
@@ -72,18 +70,18 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
   const byId = new Map<string, TurnLoopEnd>();
   ends.forEach((end, index) => {
     if (!end.id) return;
-    const startedAt = stamp(end.loopStartedAt);
+    const startedAt = positive(end.loopStartedAt);
     const settledAt = settled.get(startedAt);
     const open = live.open?.startedAt === startedAt && settledAt === undefined ? live.open : null;
-    const followed = ends.slice(index + 1).some((later) => stamp(later.loopStartedAt) === startedAt);
+    const followed = ends.slice(index + 1).some((later) => positive(later.loopStartedAt) === startedAt);
     // An open loop that waits on no agent or shell job waits on a report or continuation owed: a turn of it follows.
     const continues = followed || liveStartedAt === startedAt || Boolean(open && open.agents + open.shells === 0);
     // The end's own turn started at its end less its elapsed time; a loop started earlier had a turn before it.
-    const turnStartedAt = stamp(end.at) - Math.max(0, Number(end.elapsedMs) || 0);
+    const turnStartedAt = positive(end.at) - Math.max(0, Number(end.elapsedMs) || 0);
     byId.set(String(end.id), {
       startedAt,
       continues,
-      spans: stamp(end.at) > 0 && startedAt < turnStartedAt,
+      spans: positive(end.at) > 0 && startedAt < turnStartedAt,
       ...(settledAt === undefined ? {} : { settledAt }),
       waiting: open && !continues ? { shell: open.shells, agent: open.agents } : null,
     });
@@ -125,7 +123,7 @@ export function replyEndedAt(
   completion: TranscriptItem | undefined,
   loop: TurnLoopEnd | undefined
 ): number {
-  return (loop && !loop.continues ? stamp(loop.settledAt) : 0) || stamp(completion?.at) || stamp(item.at);
+  return (loop && !loop.continues ? positive(loop.settledAt) : 0) || positive(completion?.at) || positive(item.at);
 }
 
 export function useLiveLoopStart(): number {

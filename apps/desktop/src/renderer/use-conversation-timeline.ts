@@ -374,13 +374,11 @@ export function useConversationTimeline({
       if (at) readerAt?.(at.first, at.last);
       return;
     }
-    let askOlder = false;
-    if (root) {
-      const position = transcriptScrollPosition(root);
-      if (position.viewportHeight > 0 && position.maxScrollTop < 1) askOlder = true;
-      else if (!following && position.top <= Math.max(TRANSCRIPT_HISTORY_TOP_PX, position.viewportHeight))
-        askOlder = true;
-    }
+    const position = root ? transcriptScrollPosition(root) : null;
+    const askOlder =
+      position !== null &&
+      ((position.viewportHeight > 0 && position.maxScrollTop < 1) ||
+        (!following && position.top <= Math.max(TRANSCRIPT_HISTORY_TOP_PX, position.viewportHeight)));
     if (at) readerAt?.(at.first, at.last, askOlder);
     else if (askOlder) requestEarlierTranscript();
   }, [agentMode, following, readerAt, requestEarlierTranscript, viewport]);
@@ -429,7 +427,7 @@ export function useConversationTimeline({
     windowGeneration: readerAt ? windowGeneration : undefined,
   });
   // A jump the entry brings opens its place after the entry's arm, so it is called here, after it.
-  useTranscriptJump({ sessionId: draftMode || sessionKey === 'new-task' ? '' : sessionKey, leaveTail: follow.pause });
+  useTranscriptJump({ sessionId: draft ? '' : sessionKey, leaveTail: follow.pause });
   const olderHistoryCapped =
     agentMode &&
     Boolean(source.transcriptOlderCapped) &&

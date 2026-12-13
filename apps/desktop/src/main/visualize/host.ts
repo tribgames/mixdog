@@ -1,5 +1,5 @@
 import { basename, dirname } from 'node:path';
-import type { BrowserWindow, NativeImage, WebContents, WebFrameMain } from 'electron';
+import type { BrowserWindow, NativeImage, WebContents } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
 import { isSessionOnScreen } from '../screen-sessions';
@@ -18,6 +18,7 @@ import {
   framesShowPassword,
   inspectPageOffscreen,
   pageReadyScript,
+  pauseAbortable,
   RENDER_TIMEOUT_MS,
   renderPageExportDetailed,
   STABILITY_QUIET_MS,
@@ -63,19 +64,6 @@ export const REMOTE_ONLY_ANNOTATE = 'the tab is shown only on a paired remote de
  *  in the desktop window's panes. */
 const REMOTE_ONLY_INSPECT =
   'inspect reads the page in the Mixdog desktop window, and this tab is shown only on a paired remote device; ask the user to open the visualize panel on the desktop, then retry';
-
-/** `sleep` that ends early once `signal` aborts. */
-const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener('abort', done, { once: true });
-  });
 
 /** Races `promise` against `signal`; swallows late rejections after abort. */
 async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<{ ok: true; value: T } | { ok: false }> {
@@ -132,14 +120,12 @@ async function awaitPagesReady(window: BrowserWindow, tab: VisualizeTabView, sig
 async function showsPassword(window: BrowserWindow, tab: VisualizeTabView): Promise<boolean> {
   try {
     for (const { frames } of htmlPaneFrames(window, tab)) {
-      const seen = new Set<WebFrameMain>();
-      for (const root of frames) {
-        if (root.isDestroyed()) continue;
-        const subtree = Array.isArray(root.framesInSubtree) ? root.framesInSubtree : [root];
-        for (const frame of subtree) {
-          if (!frame.isDestroyed()) seen.add(frame);
-        }
-      }
+      const seen = new Set(
+        frames
+          .filter((root) => !root.isDestroyed())
+          .flatMap((root) => (Array.isArray(root.framesInSubtree) ? root.framesInSubtree : [root]))
+          .filter((frame) => !frame.isDestroyed())
+      );
       if (!seen.size || (await framesShowPassword([...seen]))) return true;
     }
     return false;
@@ -178,7 +164,7 @@ export async function settledBodyCapture(
   sessionId: string,
   tab: VisualizeTabView,
   signal: AbortSignal,
-  wait: (ms: number, signal: AbortSignal) => Promise<void> = pause,
+  wait: (ms: number, signal: AbortSignal) => Promise<void> = pauseAbortable,
   options: { checkPassword?: boolean } = {}
 ): Promise<BodyCaptureResult> {
   const empty: BodyCaptureResult = { image: null, refused: false, settled: false };
@@ -219,7 +205,7 @@ export async function settledBodyImage(
   sessionId: string,
   tab: VisualizeTabView,
   signal: AbortSignal,
-  wait: (ms: number, signal: AbortSignal) => Promise<void> = pause
+  wait: (ms: number, signal: AbortSignal) => Promise<void> = pauseAbortable
 ): Promise<NativeImage | null> {
   return (await settledBodyCapture(window, sessionId, tab, signal, wait)).image;
 }
@@ -262,7 +248,7 @@ export async function captureTabBody(
     if (tab.panes.some(isBufferedPane) && !ready.isReady() && !(await ready.waitReady(controller.signal))) {
       throw ended('the tab changed while it was being captured; capture it again');
     }
-    const { image } = await settledBodyCapture(window, sessionId, tab, controller.signal, pause, {
+    const { image } = await settledBodyCapture(window, sessionId, tab, controller.signal, pauseAbortable, {
       checkPassword: false,
     });
     if (!image) throw ended('the tab left the screen while it was being captured');
@@ -367,14 +353,15 @@ export function createDesktopVisualize(options: {
     watchPageRequests(contents.session.webRequest, service);
   };
 
+  /** What a capture waits on before the tab's switched-in revision is on screen. */
+  const tabReadiness = (sessionId: string, tab: VisualizeTabView) => ({
+    isReady: () => service.isTabReady(sessionId, tab.id, tab.revision),
+    waitReady: (signal: AbortSignal) => service.waitForTabReady(sessionId, tab.id, tab.revision, signal),
+  });
+
   /** PNG of the displayed tab body, once its switched-in revision is ready. */
-  const captureBody = async (sessionId: string, tab: VisualizeTabView): Promise<Buffer> => {
-    const window = requireWindow();
-    return captureTabBody(window, sessionId, tab, {
-      isReady: () => service.isTabReady(sessionId, tab.id, tab.revision),
-      waitReady: (signal) => service.waitForTabReady(sessionId, tab.id, tab.revision, signal),
-    });
-  };
+  const captureBody = async (sessionId: string, tab: VisualizeTabView): Promise<Buffer> =>
+    captureTabBody(requireWindow(), sessionId, tab, tabReadiness(sessionId, tab));
 
   /** Rasterized pages of a pane's PDF / Office file, by the editor's own rasterizer. */
   const documentPages: ExportRenderers['documentPages'] = async (file, pages) => {
@@ -400,13 +387,8 @@ export function createDesktopVisualize(options: {
 
   const service: VisualizeService = createVisualizeService({
     ...(options.versionsDirectory ? { versions: { directory: options.versionsDirectory } } : {}),
-    thumbnail: (sessionId, tab, targets, signal) => {
-      const window = liveWindow();
-      return cardThumbnail(window, sessionId, tab, targets, signal, {
-        isReady: () => service.isTabReady(sessionId, tab.id, tab.revision),
-        waitReady: (waitSignal) => service.waitForTabReady(sessionId, tab.id, tab.revision, waitSignal),
-      });
-    },
+    thumbnail: (sessionId, tab, targets, signal) =>
+      cardThumbnail(liveWindow(), sessionId, tab, targets, signal, tabReadiness(sessionId, tab)),
     // Audio and video need the panel (the capture fallback): no picture.
     async thumbnailOffscreen(_sessionId, tab, files, signal) {
       let provisional = false;

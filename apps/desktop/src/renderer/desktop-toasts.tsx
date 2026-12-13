@@ -305,6 +305,27 @@ function useToastLanePlacement(hasEntries: boolean, entryCount: number): LanePla
   return placement;
 }
 
+/** A host toast as the region shows it: a coded notice in this window's language. The main process owns the lasting-outage
+ *  toast and sends its English key. */
+function localizedHostToast(toast: Toast): Toast {
+  const coded = localizeSessionNotice(toast);
+  if (coded) {
+    return {
+      ...toast,
+      text: coded.text,
+      headline: true,
+      ...(coded.detail ? { details: coded.detail } : {}),
+    };
+  }
+  if (
+    toast.id === 'service-connection-stopped' &&
+    toast.text === 'The service connection has been lost for a while. Still retrying automatically.'
+  ) {
+    return { ...toast, text: t('The service connection has been lost for a while. Still retrying automatically.') };
+  }
+  return toast;
+}
+
 export function DesktopToastRegion({
   bridgeError,
   toasts,
@@ -316,25 +337,7 @@ export function DesktopToastRegion({
 }) {
   const [records, dispatch] = useReducer(reduceToasts, []);
   const hostToasts = [
-    // The main process owns the lasting-outage toast and sends its English key.
-    ...toasts.map((toast) => {
-      const coded = localizeSessionNotice(toast);
-      if (coded) {
-        return {
-          ...toast,
-          text: coded.text,
-          headline: true,
-          ...(coded.detail ? { details: coded.detail } : {}),
-        };
-      }
-      if (
-        toast.id === 'service-connection-stopped' &&
-        toast.text === 'The service connection has been lost for a while. Still retrying automatically.'
-      ) {
-        return { ...toast, text: t('The service connection has been lost for a while. Still retrying automatically.') };
-      }
-      return toast;
-    }),
+    ...toasts.map(localizedHostToast),
     ...(bridgeError ? [{ id: 'desktop-bridge', text: bridgeError, tone: 'error', lifetime: 'state' }] : []),
   ];
   const hostToken = JSON.stringify(hostToasts);

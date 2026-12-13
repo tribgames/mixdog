@@ -104,6 +104,10 @@ export function createPixelCapture(host: PixelCaptureHost, backendMemory?: Captu
         return unavailableCapture(captureAttempts, target.windowId, selected.unavailable!);
       }
       const { surface } = selected;
+      const unusableFrame = (issue: Parameters<typeof unavailableCapture>[2]) => {
+        sources.forgetBackend(command, target.windowId);
+        return unavailableCapture(captureAttempts, target.windowId, issue);
+      };
       const sourceSize = surface.image.getSize();
       const rawBitmap =
         sourceSize.width > 0 &&
@@ -129,10 +133,7 @@ export function createPixelCapture(host: PixelCaptureHost, backendMemory?: Captu
           undefined,
           captureSize
         );
-        if (qualityIssue) {
-          sources.forgetBackend(command, target.windowId);
-          return unavailableCapture(captureAttempts, target.windowId, qualityIssue);
-        }
+        if (qualityIssue) return unusableFrame(qualityIssue);
         const needsResize = sourceSize.width !== captureSize.width || sourceSize.height !== captureSize.height;
         const reuseEncodedPng =
           preserveOcrPixels && isDecodedBitmapImage(surface.image) ? surface.image.__encodedPng : undefined;
@@ -166,20 +167,12 @@ export function createPixelCapture(host: PixelCaptureHost, backendMemory?: Captu
           geometry.width || target.sourceWidth,
           geometry.height || target.sourceHeight
         );
-        if (qualityIssue) {
-          sources.forgetBackend(command, target.windowId);
-          return unavailableCapture(captureAttempts, target.windowId, qualityIssue);
-        }
+        if (qualityIssue) return unusableFrame(qualityIssue);
         jpeg = capturedImage.toJPEG(quality);
       }
 
       if (!jpeg || jpeg.length === 0) {
-        sources.forgetBackend(command, target.windowId);
-        return unavailableCapture(
-          captureAttempts,
-          target.windowId,
-          pixelUnavailable('empty_frame', 'capture could not encode a pixel frame')
-        );
+        return unusableFrame(pixelUnavailable('empty_frame', 'capture could not encode a pixel frame'));
       }
       assertExecutionNotAborted();
       const frame = screenshotFrame({

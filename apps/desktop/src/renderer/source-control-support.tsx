@@ -12,10 +12,9 @@ export interface SourceControlDiffRequest {
   untracked?: boolean;
 }
 
-export const indexOnly = (file: DesktopGitFile): boolean =>
-  !file.conflicted && file.index !== ' ' && file.index !== '?' && file.worktree === ' ';
-
 const stagedInIndex = (file: DesktopGitFile): boolean => !file.conflicted && file.index !== ' ' && file.index !== '?';
+
+export const indexOnly = (file: DesktopGitFile): boolean => stagedInIndex(file) && file.worktree === ' ';
 
 export const partiallyStaged = (file: DesktopGitFile): boolean =>
   stagedInIndex(file) && !file.untracked && file.worktree !== ' ';
@@ -75,8 +74,7 @@ export function pullRequestUrl(remoteUrl: string, branch: string): string {
 export function statusKind(file: DesktopGitFile): ScmStatusKind {
   if (file.conflicted) return 'conflicted';
   if (file.untracked) return 'new';
-  const value = file.index !== ' ' && file.index !== '?' ? file.index : file.worktree;
-  return scmStatusKind(value);
+  return scmStatusKind(stagedInIndex(file) ? file.index : file.worktree);
 }
 
 export function pathsFor(file: DesktopGitFile): string[] {
@@ -256,16 +254,14 @@ export function useRowWindow(
       offsetOf,
       total,
     });
-    if (height <= 0) {
-      const viewportGuess = typeof window === 'undefined' ? 800 : window.innerHeight;
+    const span = (viewHeight: number, measured: boolean) => {
       const start = Math.max(0, rowsStartingBefore(top, true) - 1 - SCM_ROW_OVERSCAN);
-      const end = Math.min(count, Math.max(start, rowsStartingBefore(top + viewportGuess, false) + SCM_ROW_OVERSCAN));
-      return window_(start, end, false);
-    }
+      const end = Math.min(count, Math.max(start, rowsStartingBefore(top + viewHeight, false) + SCM_ROW_OVERSCAN));
+      return window_(start, end, measured);
+    };
+    if (height <= 0) return span(typeof window === 'undefined' ? 800 : window.innerHeight, false);
     if (total <= height) return window_(0, count, true);
-    const start = Math.max(0, rowsStartingBefore(top, true) - 1 - SCM_ROW_OVERSCAN);
-    const end = Math.min(count, Math.max(start, rowsStartingBefore(top + height, false) + SCM_ROW_OVERSCAN));
-    return window_(start, end, true);
+    return span(height, true);
   }, [count, metrics, rowHeight, extents]);
 }
 

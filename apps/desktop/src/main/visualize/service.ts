@@ -355,6 +355,8 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     }
     return state;
   };
+  const tabOf = (sessionId: string, tabId: string) =>
+    sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
 
   let disposed = false;
   const releaseEpochs = new Map<string, number>();
@@ -514,18 +516,18 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     /** A displayed tab finished loading or swapping its buffered frame(s) for
      *  `revision`: takes at most one ready-driven capture for that revision. */
     reportTabReady(sessionId: string, tabId: string, revision?: number): void {
-      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      const tab = tabOf(sessionId, tabId);
       if (tab) thumbnails.onTabReady(sessionId, tab, revision ?? tab.revision);
     },
     /** Whether the renderer has already reported `revision` ready for `tabId`. */
     isTabReady(sessionId: string, tabId: string, revision: number): boolean {
-      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      const tab = tabOf(sessionId, tabId);
       return tab ? thumbnails.isReady(tab, revision) : false;
     },
     /** Resolves `true` once the renderer reports `revision` ready for `tabId`,
      *  or `false` if the tab is gone, moves to another revision, or `signal` aborts. */
     waitForTabReady(sessionId: string, tabId: string, revision: number, signal?: AbortSignal): Promise<boolean> {
-      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      const tab = tabOf(sessionId, tabId);
       return tab ? thumbnails.waitForReady(tab, revision, signal) : Promise.resolve(false);
     },
     /** See `createLeaseGuard`. */

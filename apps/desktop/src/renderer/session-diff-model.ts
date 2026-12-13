@@ -157,7 +157,7 @@ export function decodeSessionDiffFilePatch(value: unknown): SessionDiffFilePatch
   const reply = (value ?? null) as { patch?: unknown; patchOmitted?: unknown; reason?: unknown } | null;
   return {
     patch: typeof reply?.patch === 'string' ? reply.patch : '',
-    tooLarge: reply?.patchOmitted === true && reply.reason === PATCH_TOO_LARGE,
+    tooLarge: sessionDiffFileOmitted(reply),
   };
 }
 
@@ -471,14 +471,7 @@ export function sessionDiffFileSlice(parsed: ParsedSessionDiff, rel: string): st
 }
 
 function patchDigest(parts: readonly SessionDiffPart[]): string {
-  let hash = 0x811c9dc5;
-  for (const part of parts) {
-    for (let index = 0; index < part.patch.length; index += 1) {
-      hash = Math.imul(hash ^ part.patch.charCodeAt(index), 0x01000193);
-    }
-    hash = Math.imul(hash ^ 0x7c, 0x01000193);
-  }
-  return (hash >>> 0).toString(36);
+  return (parts.reduce((hash, part) => fnv(hash, part.patch), FNV_OFFSET) >>> 0).toString(36);
 }
 
 export function buildSessionDiffRows(result: SessionDiffResult | null): SessionDiffRow[] {

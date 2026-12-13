@@ -33,6 +33,7 @@ import { registerCdpSend } from './cdp-send';
 import { registerInputBatch } from './input-batch';
 import { createLeases, type Leases } from './lease';
 import { type PageHost, registerPage } from './page';
+import { ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS } from './methods';
 import { type PagesHost, registerPages } from './pages';
 import { registerRefCall } from './ref-call';
 import { registerRefMint } from './ref-mint';
@@ -85,7 +86,7 @@ export interface BrowserEngineOptions {
 }
 
 /** What `registerBrowserEngine` registers the handlers over. */
-export interface BrowserEngineDeps {
+interface BrowserEngineDeps {
   pages: PagesHost;
   page: PageHost;
   session: SessionDeps;
@@ -99,7 +100,7 @@ export interface BrowserEngineDeps {
 }
 
 /** Registers every engine method of the lane on `connection`. */
-export function registerBrowserEngine(connection: HostConnection, ctx: EngineContext, deps: BrowserEngineDeps): void {
+function registerBrowserEngine(connection: HostConnection, ctx: EngineContext, deps: BrowserEngineDeps): void {
   registerPages(connection, ctx, deps.pages);
   registerPage(connection, ctx, deps.page);
   registerCdpSend(connection, ctx, deps.cdpSend);
@@ -119,8 +120,6 @@ function liveGuests(sessions: BrowserEnginePorts['base']['sessions']): WebConten
     (guest) => !guest.isDestroyed()
   );
 }
-
-import { ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS } from './methods';
 
 export { ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS };
 

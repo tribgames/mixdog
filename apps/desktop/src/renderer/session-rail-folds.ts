@@ -21,7 +21,7 @@ export type SessionRailCategory = (typeof SESSION_RAIL_CATEGORIES)[number];
 /** The categories a session's panel shows folded until the user opens them; the others start open. */
 const FOLDED_BY_DEFAULT: readonly SessionRailCategory[] = ['agents', 'shells', 'changes', 'git'];
 
-export const SESSION_RAIL_ORDER_KEY = 'mixdog.desktop.session-rail-order.v1';
+const SESSION_RAIL_ORDER_KEY = 'mixdog.desktop.session-rail-order.v1';
 
 /** The stored arrangement, completed with the categories it does not name (a
  *  category added since it was written): each takes its default place, right
@@ -45,7 +45,7 @@ export function sessionRailOrder(stored: unknown): SessionRailCategory[] {
 }
 
 /** `moved` placed before or after `target`. */
-export function movedSessionRailOrder(
+function movedSessionRailOrder(
   order: readonly SessionRailCategory[],
   moved: SessionRailCategory,
   target: SessionRailCategory,

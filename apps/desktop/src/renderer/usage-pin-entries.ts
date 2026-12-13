@@ -1,6 +1,6 @@
 // The rail's pinned usage readout, split from SidebarUsage so the rail can
 // compute it from the cached snapshot in its first render instead of waiting
-// for the flyout chunk (the late stack used to shift the rail).
+// for the flyout chunk.
 import { t } from './i18n';
 import { record } from './record-utils';
 import { SUBSCRIPTIONS, type Subscription } from './subscription-providers';

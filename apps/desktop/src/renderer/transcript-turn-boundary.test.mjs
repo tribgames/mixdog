@@ -1,7 +1,7 @@
 // What stands around a turn's end, as the pane mounts it: the rows, the changed-files card and the reads the card makes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React, { act } from 'react';
+import { act } from 'react';
 import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
 import { turnOf } from './conversation-turn-index.ts';
 import { isRowVisuallyStreaming } from './transcript-row.tsx';
@@ -9,7 +9,6 @@ import { preloadMarkdownBody } from './markdown-body-loader.ts';
 import { claimTurnPreviewEnd, turnPreviewOpenPending } from './turn-preview-model.ts';
 import { resyncVisualizeStates, setVisualizePanelOnScreen } from './visualize-store.ts';
 
-const h = React.createElement;
 const settle = (ms = 20) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 
 const prompt = { kind: 'user', id: 'prompt', text: 'Change a file', at: 1_000 };

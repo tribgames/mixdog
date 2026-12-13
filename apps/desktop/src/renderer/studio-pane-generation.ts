@@ -345,6 +345,18 @@ export function createStudioGenerationActions({
     const taken: Record<StudioInput, number> = { image: 0, video: 0, audio: 0 };
     let cut = false;
     let shownCopies = 0;
+    const copiesEarlier = async (file: File) => {
+      for (const earlier of files) {
+        if (earlier.size === file.size && (await content(earlier)) === (await content(file))) return true;
+      }
+      return false;
+    };
+    const copiesShown = async (file: File) => {
+      for (const existing of shownContents) {
+        if (byteLength(existing) === file.size && (await content(file)) === existing) return true;
+      }
+      return false;
+    };
     // A copy of a file dropped before it, or of one shown, is dropped before the rest is cut to the model's room
     // for its kind; a kind the model takes none of is left out without taking another kind's place. Once every kind
     // is full, the rest is cut unread.
@@ -366,15 +378,8 @@ export function createStudioGenerationActions({
           cut = true;
           continue;
         }
-        let copy = false;
-        for (const earlier of files) {
-          if (!copy && earlier.size === file.size && (await content(earlier)) === (await content(file))) copy = true;
-        }
-        if (copy) continue;
-        for (const existing of shownContents) {
-          if (!copy && byteLength(existing) === file.size && (await content(file)) === existing) copy = true;
-        }
-        if (copy) {
+        if (await copiesEarlier(file)) continue;
+        if (await copiesShown(file)) {
           shownCopies += 1;
           continue;
         }
@@ -443,8 +448,6 @@ export function createStudioGenerationActions({
         setJobs((current) => [{ ...started, request }, ...current]);
         return true;
       }
-      // An empty answer must surface an error: silently returning would leave
-      // Generate looking like a dead button with nothing to read anywhere.
       setError(t("Couldn't start generation."));
     } catch (reason) {
       setError(rawNotice(reason));

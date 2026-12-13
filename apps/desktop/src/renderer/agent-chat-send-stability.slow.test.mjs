@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
 const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' };
@@ -194,25 +194,11 @@ const buildFixture = () =>
     }),
   ]));
 
-let sharedBrowser = null;
-const launchBrowser = () =>
-  (sharedBrowser ??= puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  }));
-
-after(async () => {
-  const browser = await sharedBrowser?.catch(() => null);
-  await browser?.close();
-});
-
 /** Mounts the fixture for `scenario` in real Chrome and samples every
  *  painted frame across one send. */
 async function sendFrames(t, scenario) {
   const [bundle, styles] = await buildFixture();
-  const browser = await launchBrowser();
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setViewport({ width: 1100, height: 700 });

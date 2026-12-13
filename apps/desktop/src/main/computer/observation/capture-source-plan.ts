@@ -116,8 +116,7 @@ function nativeContentBounds(window: BrowserWindow): Bounds | undefined {
  *  order applies still applies to the survivors of a failed preference.
  *
  *  A Windows window is read through its own surface first (PrintWindow, then
- *  WGC when that frame is black), as the cua reference does, and the
- *  compositor last: its thumbnail enumeration of every window failed on 66% of
+ *  WGC when that frame is black), and the compositor last: its thumbnail enumeration of every window failed on 66% of
  *  captures (~420 ms unavailable, or the 2 s timeout) and, when it worked,
  *  averaged ~550 ms against ~50 ms for PrintWindow and ~310 ms for WGC. Screens
  *  and platforms without native surfaces keep the compositor as the only path. */

@@ -276,7 +276,6 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
         viewport: window.innerWidth,
       };
     });
-  const widths = {};
   const tables = [
     { kind: 'token usage', render: () => window.renderStats(), rowCount: 3, speeds: ['93', '148', '93'] },
     { kind: 'subscription', render: (value) => window.renderQuota(value), rowCount: 3, arg: quota },
@@ -302,12 +301,6 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
       const layout = await measure();
       const label = `${kind} at ${width}px`;
       assert.ok(layout.fontLoaded, `the shipped UI font is loaded ${label}`);
-      widths[label] = {
-        table: layout.tableWidth,
-        wrap: layout.wrapClientWidth,
-        scroll: layout.wrapScrollWidth,
-        names: layout.rows.map((row) => row.nameWidth),
-      };
       const fastRows = layout.rows.filter((row) => row.fastText !== null);
       assert.ok(fastRows.length >= 2, `Fast rows are listed ${label}`);
       for (const row of fastRows) {
@@ -392,7 +385,6 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
       }
     }
   }
-  console.log('measured widths', JSON.stringify(widths));
   assert.deepEqual(errors, [], 'no renderer errors');
 });
 

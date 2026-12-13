@@ -82,7 +82,7 @@
 .session-sidebar,
 .session-sidebar-panels,
 .utility-dock {
-  /* Rail lists are flat rows, ChatGPT-desktop style: no plate and no outline at rest — the
+  /* Rail lists are flat rows: no plate and no outline at rest — the
      hover wash and the selected fill are the only surfaces a row wears. */
   --mx-rail-item-surface: transparent;
   --mx-rail-item-outline: transparent;
@@ -1033,7 +1033,6 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
    badge padding below moves its wrap; the body's fixed two-line floor above
    keeps the row height steady while the preview itself sizes to its lines. */
 .utility-dock .agent-chat-row[data-kind="contact"] .agent-contact-body > .agent-chat-preview {
-  grid-column: 1;
   grid-row: 2;
   min-width: 0;
   max-height: calc(2 * var(--agent-contact-preview-line));

@@ -9,7 +9,7 @@ import { useProviderModelCatalog } from './use-model-catalog';
 import { useModelSelection } from './use-model-selection';
 
 type AgentTierRoute = ReturnType<typeof cachedAgentTierRoute>;
-export type ConversationRoute = {
+type ConversationRoute = {
   provider: string;
   model: string;
   effort?: string;

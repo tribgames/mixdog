@@ -29,13 +29,9 @@ function isPlainObject(value) {
 
 function mergeStepObjects(previousSteps, nextSteps) {
   const merged = {};
-  if (isPlainObject(previousSteps)) {
-    for (const [key, value] of Object.entries(previousSteps)) {
-      if (value !== undefined) merged[key] = value;
-    }
-  }
-  if (isPlainObject(nextSteps)) {
-    for (const [key, value] of Object.entries(nextSteps)) {
+  for (const steps of [previousSteps, nextSteps]) {
+    if (!isPlainObject(steps)) continue;
+    for (const [key, value] of Object.entries(steps)) {
       if (value !== undefined) merged[key] = value;
     }
   }
@@ -64,30 +60,21 @@ function normalizeTimeline(entries) {
     }));
 }
 
-function sameInstant(left, right) {
-  const leftIso = normalizeIsoUtc(left);
-  const rightIso = normalizeIsoUtc(right);
-  if (!leftIso || !rightIso) return false;
-  return Date.parse(leftIso) === Date.parse(rightIso);
-}
-
 export function mergeDeployReceipt(previous, update, now = new Date()) {
   const nowIso = normalizeIsoUtc(now);
   const updateStartedAt = normalizeIsoUtc(update.startedAt);
   const previousStartedAt = isPlainObject(previous) ? normalizeIsoUtc(previous.startedAt) : null;
   const continuePrevious =
     isPlainObject(previous) &&
-    (Boolean(update.continuePrevious) ||
-      (updateStartedAt !== null && previousStartedAt !== null && sameInstant(updateStartedAt, previousStartedAt)));
+    (Boolean(update.continuePrevious) || (updateStartedAt !== null && updateStartedAt === previousStartedAt));
 
   const base = continuePrevious ? previous : null;
   const startedAt = (continuePrevious && previousStartedAt) || updateStartedAt || nowIso;
   const elapsedMs = Math.max(0, Math.round(Date.parse(nowIso) - Date.parse(startedAt)));
 
-  const snapshot = isPlainObject(update.snapshot)
-    ? mergeStepObjects(base?.snapshot, update.snapshot)
-    : isPlainObject(base?.snapshot)
-      ? mergeStepObjects(base.snapshot, null)
+  const snapshot =
+    isPlainObject(update.snapshot) || isPlainObject(base?.snapshot)
+      ? mergeStepObjects(base?.snapshot, update.snapshot)
       : null;
 
   const vps = mergeVpsSection(base?.vps, update.vps);
@@ -95,12 +82,13 @@ export function mergeDeployReceipt(previous, update, now = new Date()) {
   const timeline = normalizeTimeline(base?.timeline);
   const status = String(update.status || base?.status || 'running');
   const detail = update.detail !== undefined ? String(update.detail) : '';
+  const updatePid = update.pid != null ? Number(update.pid) : null;
 
   if (update.status) {
     timeline.push({
       status,
       at: nowIso,
-      ...(update.pid !== undefined && update.pid !== null ? { pid: Number(update.pid) } : {}),
+      ...(updatePid !== null ? { pid: updatePid } : {}),
       ...(detail ? { detail } : {}),
     });
   }
@@ -115,7 +103,7 @@ export function mergeDeployReceipt(previous, update, now = new Date()) {
     deployId: String(update.deployId || base?.deployId || ''),
     status,
     detail,
-    pid: update.pid !== undefined && update.pid !== null ? Number(update.pid) : (base?.pid ?? null),
+    pid: updatePid ?? base?.pid ?? null,
     startedAt,
     at: nowIso,
     elapsedMs,

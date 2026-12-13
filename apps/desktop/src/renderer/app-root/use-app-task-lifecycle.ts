@@ -250,12 +250,17 @@ export function useAppTaskLifecycle({
     setConversationHandoff(null);
   }, [pendingConversationHandoff, setConversationHandoff]);
 
+  /** This navigation outranks any open still in flight. */
+  const supersedeNavigation = useCallback(() => {
+    navigationEpoch.current += 1;
+    setRequestedSessionId('');
+    finishPendingConversationHandoff();
+  }, [finishPendingConversationHandoff, navigationEpoch, setRequestedSessionId]);
+
   const startTask = useCallback(
     (draft?: NavigationSelection, requestComposerFocus = true, projectless = false) => {
       closeSidebarForNavigation();
-      navigationEpoch.current += 1;
-      setRequestedSessionId('');
-      finishPendingConversationHandoff();
+      supersedeNavigation();
       const alreadyActive = selectionRef.current.kind === 'new';
       const revisit = draft?.kind === 'new';
       const nextSelection = revisit && draft ? draft : newDraftSelection();
@@ -278,15 +283,13 @@ export function useAppTaskLifecycle({
       activateSelection,
       closeSidebarForNavigation,
       effectiveDraftProjectPath,
-      finishPendingConversationHandoff,
       lastNewTaskPrefs,
-      navigationEpoch,
       newTaskDeferred,
       preferredDraftProjectPath,
       resetNewTaskDraft,
       selectionRef,
       setComposerFocusRequest,
-      setRequestedSessionId,
+      supersedeNavigation,
       tabs,
     ]
   );
@@ -352,9 +355,7 @@ export function useAppTaskLifecycle({
       lastNewTaskPrefs.current = { ...seeded, modelSelection: lastNewTaskPrefs.current?.modelSelection ?? null };
       persistDraftPanePrefs();
       setDraftPrefsVersion((value) => value + 1);
-      navigationEpoch.current += 1;
-      setRequestedSessionId('');
-      finishPendingConversationHandoff();
+      supersedeNavigation();
       if (ownerLeaf && ownerLeaf.id !== focusedLeafIdRef.current) {
         promoteSelectionInLeaf(ownerLeaf.id, draftSelection, sessionKey);
         registerWorkspaceSelection(draftSelection, t('New task'), sessionKey);
@@ -367,18 +368,16 @@ export function useAppTaskLifecycle({
       activateSelection,
       draftPanePrefs,
       effectiveDraftProjectPath,
-      finishPendingConversationHandoff,
       focusedLeafIdRef,
       inheritedDraftPrefs,
       lastNewTaskPrefs,
-      navigationEpoch,
       paneLeavesRef,
       persistDraftPanePrefs,
       promoteSelectionInLeaf,
       registerWorkspaceSelection,
       setComposerFocusRequest,
       setDraftPrefsVersion,
-      setRequestedSessionId,
+      supersedeNavigation,
     ]
   );
 
@@ -448,9 +447,7 @@ export function useAppTaskLifecycle({
           prepare: seedCreatedSessionLane,
           replace: (leafId, sel, title, sourceKey, focused) => {
             if (focused) {
-              navigationEpoch.current += 1;
-              setRequestedSessionId('');
-              finishPendingConversationHandoff();
+              supersedeNavigation();
               activateSelection(sel, title, sourceKey);
             } else {
               promoteSelectionInLeaf(leafId, sel, sourceKey);

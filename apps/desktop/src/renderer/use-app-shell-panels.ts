@@ -37,23 +37,20 @@ import { BOTTOM_SHEET_QUERY, NARROW_SHELL_QUERY, useResponsiveShellBands } from 
 
 const SIDEBAR_OPEN_KEY = 'mixdog.desktop-sidebar-open.v1';
 
+const withPanel = <T extends string>(current: ReadonlySet<T>, panel: T): ReadonlySet<T> =>
+  current.has(panel) ? current : new Set([...current, panel]);
+
 /** The rail destinations' mount, chunk-load and failure bookkeeping. */
 function useSidebarPanelRegistry() {
   const [mountedSidebarPanels, setMountedSidebarPanels] = useState<ReadonlySet<string>>(() => new Set());
   const mountSidebarPanel = useCallback((panel: string) => {
-    setMountedSidebarPanels((current) => {
-      if (current.has(panel)) return current;
-      return new Set([...current, panel]);
-    });
+    setMountedSidebarPanels((current) => withPanel(current, panel));
   }, []);
   const [loadedSidebarPanels, setLoadedSidebarPanels] = useState<ReadonlySet<string>>(() => new Set());
   const trackSidebarPanelModule = useCallback((panel: string, load: Promise<unknown>) => {
     void load
       .then(() => {
-        setLoadedSidebarPanels((current) => {
-          if (current.has(panel)) return current;
-          return new Set([...current, panel]);
-        });
+        setLoadedSidebarPanels((current) => withPanel(current, panel));
       })
       .catch(() => {
         /* an unresolved chunk simply stays cold */
@@ -72,10 +69,7 @@ function useSidebarPanelRegistry() {
     skills: createSkillsPane(),
   }));
   const markSidebarPanelFailed = useCallback((panel: SidebarPanelKey) => {
-    setFailedSidebarPanels((current) => {
-      if (current.has(panel)) return current;
-      return new Set([...current, panel]);
-    });
+    setFailedSidebarPanels((current) => withPanel<string>(current, panel));
   }, []);
   const retrySidebarPanel = useCallback(
     (panel: SidebarPanelKey) => {
@@ -352,12 +346,8 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
       if (!sidePanelToggleReady(event?.timeStamp)) return;
       const nextOpen = !sidebarOpenIntent.current;
       setSidebarIntent(nextOpen);
-      if (nextOpen) {
-        dismissBottomPanelForSheet('drawer');
-        applySidebarOpen(true);
-      } else {
-        applySidebarOpen(false);
-      }
+      if (nextOpen) dismissBottomPanelForSheet('drawer');
+      applySidebarOpen(nextOpen);
     },
     [applySidebarOpen, dismissBottomPanelForSheet, setSidebarIntent, sidePanelToggleReady]
   );

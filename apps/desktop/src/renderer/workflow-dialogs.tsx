@@ -52,8 +52,6 @@ export function agentBodyFromBrief(name: string, description: string): string {
     .join('\n\n');
 }
 
-// Reuse the canonical compact route editor so model, effort, and fast mode
-// match the existing options surface instead of drifting in a local copy.
 function RouteControls({
   label,
   route,
@@ -256,7 +254,7 @@ export function AgentEditorDialog({
               disabled={busy}
               onChange={(next) => {
                 setEnabled(next);
-                if (editing && !(next && !(route.provider && route.model))) onToggle?.(next, route);
+                if (editing && (!next || (route.provider && route.model))) onToggle?.(next, route);
               }}
             />
             <button type="button" aria-label={t('Close agent editor')} onClick={onCancel}>
@@ -319,7 +317,7 @@ export function AgentEditorDialog({
                 disabled={busy}
                 composerParity
                 accountPin
-                onChange={(selection) => setRoute(selection as unknown as RecordValue)}
+                onChange={setRoute}
               />
             </div>
           </div>
@@ -436,8 +434,7 @@ export function RouteEditorDialog({
                 composerParity={target.modelKind !== 'webSearch'}
                 ignoreSavedEffort={target.modelKind === 'webSearch'}
                 accountPin={target.modelKind !== 'webSearch'}
-                onChange={(selection) => {
-                  const picked = selection as unknown as RecordValue;
+                onChange={(picked) => {
                   setRoute(picked);
                   // An agent left off for want of a model is switched on by picking one.
                   if (usageEditable && !enabled && !routeChainComplete(target.route) && routeChainComplete(picked))

@@ -103,16 +103,13 @@ export function useSessionTerminalRunsHold(sessionId: string): void {
 /** A session terminal was closed for good (not restarted): no dot waits on it. Which of its runs was newest stays
  *  known for the session's rows. */
 export function forgetTerminalRun(sessionId: string, terminalId: string): void {
-  let changed = false;
   const ids = unseenRuns.get(sessionId);
-  if (ids?.has(terminalId)) {
-    const rest = new Set(ids);
-    rest.delete(terminalId);
-    if (rest.size) unseenRuns.set(sessionId, rest);
-    else unseenRuns.delete(sessionId);
-    changed = true;
-  }
-  if (changed) notify();
+  if (!ids?.has(terminalId)) return;
+  const rest = new Set(ids);
+  rest.delete(terminalId);
+  if (rest.size) unseenRuns.set(sessionId, rest);
+  else unseenRuns.delete(sessionId);
+  notify();
 }
 
 /** The dot on the dock's terminal button: running while any unseen run's

@@ -169,13 +169,22 @@ function McpPairListEditor({
   );
 }
 
+type AuthProbe = { url: string; auth: string; error: string; errorCode?: string };
+
+/** Why a probe could not tell how the server authenticates. */
+function probeFailureText(probe: AuthProbe): string {
+  if (!probe.error && !probe.errorCode) return t('Could not verify the connection. Try again.');
+  const error = { message: probe.error, code: probe.errorCode };
+  return mcpErrorWording(error) || (probe.auth === 'unreachable' ? t('Connection failed') : errorSummary(error));
+}
+
 /** Asks a not yet saved HTTP server how it authenticates once its URL settles;
  *  `recheck` runs the check at once (the URL field lost focus). */
 function useAuthProbe(
   probeUrl: string,
   onProbe: ((config: RecordValue) => Promise<RecordValue | undefined>) | undefined
 ) {
-  const [probe, setProbe] = useState<{ url: string; auth: string; error: string; errorCode?: string } | null>(null);
+  const [probe, setProbe] = useState<AuthProbe | null>(null);
   const [probing, setProbing] = useState(false);
   const [blurTick, setBlurTick] = useState(0);
   const flushProbeRef = useRef(false);
@@ -344,7 +353,9 @@ export function McpEditorDialog({
     server?.enabled !== false &&
     !mcpHasConfiguredAuth(config) &&
     (signedIn || !connection?.connected);
-
+  const connectionError = server?.error ? mcpErrorSummary(server.error) : '';
+  const connectionRawError = server?.error ? errorMessageText(server.error) : '';
+  const hasRawConnectionDetail = Boolean(connectionRawError && connectionRawError !== connectionError);
   // Add dialog: once the URL settles, ask the server how it authenticates.
   const authFilled =
     bearer.trim() !== '' || [...headers, ...envHeaders].some((row) => row.key.trim() !== '' || row.value.trim() !== '');
@@ -423,42 +434,35 @@ export function McpEditorDialog({
       }
     >
       {connection && server && (
-        (() => {
-          const connectionError = server.error ? mcpErrorSummary(server.error) : '';
-          const connectionRawError = server.error ? errorMessageText(server.error) : '';
-          const hasRawConnectionDetail = Boolean(connectionRawError && connectionRawError !== connectionError);
-          return (
-            <>
-              <ExtensionItemList>
-                <ExtensionItemRow
-                  icon={<Plug size={16} aria-hidden="true" />}
-                  title={t('Connection')}
-                  description={server.error ? connectionError : mcpRowDescription(server)}
-                  descriptionTitle={hasRawConnectionDetail ? connectionRawError : undefined}
-                  tone={connection.tone}
-                  control={
-                    oauthActions &&
-                    (!signedIn ? (
-                      <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                        {t('Connect')}
-                      </ExtensionAction>
-                    ) : (
-                      <>
-                        <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                          {t('Reconnect')}
-                        </ExtensionAction>
-                        <ExtensionAction danger disabled={busy} onClick={() => onDisconnect?.(name)}>
-                          {t('Disconnect')}
-                        </ExtensionAction>
-                      </>
-                    ))
-                  }
-                />
-              </ExtensionItemList>
-              {hasRawConnectionDetail && <NoticeDetailDisclosure details={[connectionRawError]} />}
-            </>
-          );
-        })()
+        <>
+          <ExtensionItemList>
+            <ExtensionItemRow
+              icon={<Plug size={16} aria-hidden="true" />}
+              title={t('Connection')}
+              description={server.error ? connectionError : mcpRowDescription(server)}
+              descriptionTitle={hasRawConnectionDetail ? connectionRawError : undefined}
+              tone={connection.tone}
+              control={
+                oauthActions &&
+                (!signedIn ? (
+                  <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
+                    {t('Connect')}
+                  </ExtensionAction>
+                ) : (
+                  <>
+                    <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
+                      {t('Reconnect')}
+                    </ExtensionAction>
+                    <ExtensionAction danger disabled={busy} onClick={() => onDisconnect?.(name)}>
+                      {t('Disconnect')}
+                    </ExtensionAction>
+                  </>
+                ))
+              }
+            />
+          </ExtensionItemList>
+          {hasRawConnectionDetail && <NoticeDetailDisclosure details={[connectionRawError]} />}
+        </>
       )}
       {editing ? scopeField : null}
       <ExtensionField
@@ -581,12 +585,7 @@ export function McpEditorDialog({
               (probeResult?.auth === 'none' && Boolean(probeResult.error || probeResult.errorCode))) && (
               <ExtensionNote tone="danger" role="status">
                 <span title={probeResult.error ? errorMessageText(probeResult.error) || undefined : undefined}>
-                  {probeResult.error || probeResult.errorCode
-                    ? mcpErrorWording({ message: probeResult.error || '', code: probeResult.errorCode }) ||
-                      (probeResult.auth === 'unreachable'
-                        ? t('Connection failed')
-                        : errorSummary({ message: probeResult.error || '', code: probeResult.errorCode }))
-                    : t('Could not verify the connection. Try again.')}
+                  {probeFailureText(probeResult)}
                 </span>
               </ExtensionNote>
             )}

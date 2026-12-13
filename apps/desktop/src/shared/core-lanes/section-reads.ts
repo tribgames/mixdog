@@ -131,14 +131,20 @@ export function visualizeRemoteViewing(snapshot: DesktopSectionsSnapshot, args: 
   return Array.isArray(shown) && shown.includes(String(args[0] || ''));
 }
 
-/** The core's `remote` section as the connection holds it. A section the core has not pushed is an error, never an empty
- *  answer; `null` is a section the core published as a stub (over the inline limit), whose detail is paged. */
-export function remoteSection(snapshot: DesktopSectionsSnapshot): unknown {
-  const entry = snapshot.entries.find((candidate) => candidate.section === 'remote' && candidate.key === null);
+/** The value of a whole section the connection holds. A section the core has not pushed is an error, never an empty
+ *  answer. */
+function pushedSection(snapshot: DesktopSectionsSnapshot, section: string): unknown {
+  const entry = snapshot.entries.find((candidate) => candidate.section === section && candidate.key === null);
   if (!entry) {
-    throw Object.assign(new Error('The core has not pushed section remote.'), { code: 'sectionUnavailable' });
+    throw Object.assign(new Error(`The core has not pushed section ${section}.`), { code: 'sectionUnavailable' });
   }
   return entry.value;
+}
+
+/** The core's `remote` section as the connection holds it; `null` is a section the core published as a stub (over the
+ *  inline limit), whose detail is paged. */
+export function remoteSection(snapshot: DesktopSectionsSnapshot): unknown {
+  return pushedSection(snapshot, 'remote');
 }
 
 /** A member of the `remote` section's value, as the remote-access operations return it (`remoteAccessInfo` is the
@@ -151,11 +157,5 @@ export function remoteMember(section: unknown, member: string): unknown {
 
 /** `termActivity`: Node answered `[{id, state}]` of the tabs with a known state; the section is `{<tabId>: state}`. */
 export function termActivity(snapshot: DesktopSectionsSnapshot): { id: string; state: unknown }[] {
-  const entry = snapshot.entries.find(
-    (candidate) => candidate.section === 'terminalActivity' && candidate.key === null
-  );
-  if (!entry) {
-    throw Object.assign(new Error('The core has not pushed section terminalActivity.'), { code: 'sectionUnavailable' });
-  }
-  return terminalActivityRows(entry.value);
+  return terminalActivityRows(pushedSection(snapshot, 'terminalActivity'));
 }

@@ -27,9 +27,6 @@ const KEY_UP_WINDOW_MS = 1_000;
 // A lifted finger that left the transcript above the end vouches for the
 // momentum scrolls that follow.
 const TOUCH_END_WINDOW_MS = 2_500;
-// A scroll moving down with no reader gesture behind it that ends this close to the end is the reader coming back:
-// follow re-engages on the spot.
-export const JUMP_CONTROL_PX = 200;
 const EDITABLE_TARGET =
   'input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
 // A finger that travels no more than this from where it landed is a tap.

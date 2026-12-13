@@ -226,7 +226,8 @@ export function stabilitySample(image: import('electron').NativeImage): Buffer {
   return typeof scaled.toBitmap === 'function' ? scaled.toBitmap() : scaled.toPNG();
 }
 
-const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
+/** `sleep` that ends early once `signal` aborts. */
+export const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise<void>((resolve) => {
     if (signal?.aborted) return resolve();
     const done = () => {
@@ -238,12 +239,10 @@ const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
     signal?.addEventListener('abort', done, { once: true });
   });
 
-/** In a page: whether it shows a password field (a sign-in form), which a
- *  card picture must never capture. Walks same-origin iframes (including
- *  `iframe srcdoc`) and statically parses opaque script-less `iframe[srcdoc]`
- *  HTML via `DOMParser` without running scripts in the frame. */
-export const VISIBLE_PASSWORD_SCRIPT = `(() => {
-  const visible = (el, view) => {
+/** In-page helpers both frame checks share: whether an element is visible, whether a frame's sandbox keeps it from
+ *  running script, and a document with every open shadow tree under it (a web component's field is as visible as any
+ *  other). */
+const FRAME_CHECK_HELPERS = `const visible = (el, view) => {
     const box = el.getBoundingClientRect();
     const style = view && view.getComputedStyle ? view.getComputedStyle(el) : getComputedStyle(el);
     return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
@@ -253,6 +252,18 @@ export const VISIBLE_PASSWORD_SCRIPT = `(() => {
     if (frame.sandbox && typeof frame.sandbox.contains === 'function') return !frame.sandbox.contains('allow-scripts');
     return !/(?:^|\\s)allow-scripts(?:\\s|$)/i.test(frame.getAttribute('sandbox') || '');
   };
+  const scopes = (root) => {
+    const out = [root];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...scopes(el.shadowRoot));
+    return out;
+  };`;
+
+/** In a page: whether it shows a password field (a sign-in form), which a
+ *  card picture must never capture. Walks same-origin iframes (including
+ *  `iframe srcdoc`) and statically parses opaque script-less `iframe[srcdoc]`
+ *  HTML via `DOMParser` without running scripts in the frame. */
+export const VISIBLE_PASSWORD_SCRIPT = `(() => {
+  ${FRAME_CHECK_HELPERS}
   const hasStaticSrcdocPassword = (html, depth = 0) => {
     if (depth > 8 || typeof DOMParser !== 'function') return true;
     const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
@@ -263,12 +274,6 @@ export const VISIBLE_PASSWORD_SCRIPT = `(() => {
       }
     }
     return false;
-  };
-  // A document and every open shadow tree under it: a web component's field is as visible as any other.
-  const scopes = (root) => {
-    const out = [root];
-    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...scopes(el.shadowRoot));
-    return out;
   };
   const hasPassword = (doc) => {
     if (!doc || typeof doc.querySelectorAll !== 'function') return false;
@@ -309,21 +314,7 @@ function verifyUnscriptedChildrenScript(counts: {
   okOther: number;
 }): string {
   return `(() => {
-    const visible = (el, view) => {
-      const box = el.getBoundingClientRect();
-      const style = view && view.getComputedStyle ? view.getComputedStyle(el) : getComputedStyle(el);
-      return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
-    };
-    const isScriptDisabled = (frame) => {
-      if (typeof frame.hasAttribute !== 'function' || !frame.hasAttribute('sandbox')) return false;
-      if (frame.sandbox && typeof frame.sandbox.contains === 'function') return !frame.sandbox.contains('allow-scripts');
-      return !/(?:^|\\s)allow-scripts(?:\\s|$)/i.test(frame.getAttribute('sandbox') || '');
-    };
-    const scopes = (root) => {
-      const out = [root];
-      for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...scopes(el.shadowRoot));
-      return out;
-    };
+    ${FRAME_CHECK_HELPERS}
     let scriptedSrcdoc = 0;
     let scriptedOther = 0;
     let coveredSrcdoc = 0;

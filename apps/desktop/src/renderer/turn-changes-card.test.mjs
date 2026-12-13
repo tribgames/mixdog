@@ -300,12 +300,17 @@ test('every file visualized: the visualize card carries the whole-turn Undo', as
 });
 
 test('pending retries with backoff and only then renders', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const view = await mountCard(t, {
     reply: (_request, calls) => (calls.length === 1 ? { ...ready([]), status: 'pending' } : ready([file('a.ts')])),
+    settled: false,
   });
+  const turn = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+  await turn();
   assert.equal(view.q('.turn-changes-card'), null);
   assert.equal(view.calls.length, 1);
-  await settle(500);
+  await act(async () => t.mock.timers.tick(400));
+  await turn();
   assert.equal(view.calls.length, 2);
   assert.ok(view.q('.turn-changes-card'));
 });
@@ -926,15 +931,6 @@ test('a single-file card follows the whole-turn disabled and reason rules', asyn
   });
 });
 
-test('hovering a row shows no diff popover and never fetches a patch', async (t) => {
-  const view = await mountCard(t, { reply: () => ready([file('a.ts'), file('b.ts')]) });
-  await act(async () => {
-    view.q('.turn-changes-file-main').dispatchEvent(new view.dom.window.MouseEvent('mouseover', { bubbles: true }));
-  });
-  await settle(300);
-  assert.equal(view.document.body.querySelector('[role="tooltip"]'), null);
-  assert.equal(view.calls.filter((call) => call.args[0]?.patch).length, 0);
-});
 test('a newer turndone for the checkpoint refetches', async (t) => {
   let files = [file('a.ts'), file('b.ts')];
   const view = await mountCard(t, { reply: () => ready(files) });

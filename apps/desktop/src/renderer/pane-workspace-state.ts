@@ -166,7 +166,7 @@ export function openInFocusedState(
     agentChatSlotKey(findPaneLeaf(prev.layout, prev.focusedLeafId), selection);
   let layout = openTabInPaneLeaf(prev.layout, prev.focusedLeafId, selection, slot || replaceKey, options);
   if (slot || options.front) layout = activateTabInPaneLeaf(layout, prev.focusedLeafId, navigationKey(selection));
-  return layout === prev.layout ? prev : { ...prev, layout };
+  return withLayout(prev, layout);
 }
 
 /** The pane's other agent chat that `selection` (an agent chat) replaces. */
@@ -407,9 +407,7 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
 
   const setRatio = useCallback(
     (path: string, ratio: number) => {
-      setState((prev) => {
-        return withLayout(prev, setPaneSplitRatio(prev.layout, path, ratio));
-      });
+      setState((prev) => withLayout(prev, setPaneSplitRatio(prev.layout, path, ratio)));
     },
     [setState]
   );
@@ -439,13 +437,7 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
       setState((prev) => {
         const leaf = findPaneLeaf(prev.layout, leafId);
         if (!leaf?.tabs.some((tab) => navigationKey(tab) === replaceKey)) return prev;
-        const layout = openTabInPaneLeaf(prev.layout, leafId, selection, replaceKey);
-        return layout === prev.layout
-          ? prev
-          : {
-              layout,
-              focusedLeafId: prev.focusedLeafId,
-            };
+        return withLayout(prev, openTabInPaneLeaf(prev.layout, leafId, selection, replaceKey));
       });
     },
     [setState]
@@ -455,18 +447,14 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
    *  activating, moving or refocusing anything. */
   const updateSelection = useCallback(
     (leafId: string, selection: WorkspaceSelection) => {
-      setState((prev) => {
-        return withLayout(prev, updateTabSelectionInPaneLeaf(prev.layout, leafId, selection));
-      });
+      setState((prev) => withLayout(prev, updateTabSelectionInPaneLeaf(prev.layout, leafId, selection)));
     },
     [setState]
   );
 
   const pinTab = useCallback(
     (leafId: string, key: string) => {
-      setState((prev) => {
-        return withLayout(prev, pinTabInPaneLeaf(prev.layout, leafId, key));
-      });
+      setState((prev) => withLayout(prev, pinTabInPaneLeaf(prev.layout, leafId, key)));
     },
     [setState]
   );
@@ -499,9 +487,7 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
 
   const reorderTab = useCallback(
     (leafId: string, sourceKey: string, target: string | number) => {
-      setState((prev) => {
-        return withLayout(prev, reorderTabInPaneLeaf(prev.layout, leafId, sourceKey, target));
-      });
+      setState((prev) => withLayout(prev, reorderTabInPaneLeaf(prev.layout, leafId, sourceKey, target)));
     },
     [setState]
   );
@@ -536,8 +522,8 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
       setState((prev) => {
         const leaf = createPaneLeaf(selection);
         const splitLayout = splitPaneLeaf(prev.layout, prev.focusedLeafId, direction, leaf);
-        const layout = splitLayout === prev.layout ? splitLayout : rebalancePaneAxes(splitLayout, direction);
-        return splitLayout === prev.layout ? prev : { layout, focusedLeafId: leaf.id };
+        if (splitLayout === prev.layout) return prev;
+        return { layout: rebalancePaneAxes(splitLayout, direction), focusedLeafId: leaf.id };
       });
     },
     [setState]

@@ -179,9 +179,8 @@ export function createSessionStates(connection: DirectContext['connection'], lan
       // `fresh`: the existing fold projected anew, with no transcript fetched (the held frame may show a request the client
       // no longer holds). Without a fold nothing is published; one bounded read is attempted, which no caller waits on.
       if (options?.fresh) {
-        const before = latest.get(id);
         session.requestSessionStateResync(id);
-        if (latest.get(id) !== before) return Promise.resolve(true);
+        if (latest.get(id) !== held) return Promise.resolve(true);
         return Promise.race([
           session.prefetchSession(id).catch(() => false),
           new Promise<boolean>((resolve) => setTimeout(resolve, SESSION_RECOVERY_COALESCE_MS, false)),

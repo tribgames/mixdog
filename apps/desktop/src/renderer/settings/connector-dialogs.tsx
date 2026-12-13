@@ -423,11 +423,8 @@ export function CustomConnectorDialog({
       announceConnectorsChanged();
       if (row?.authRequired === true) await startConnectorLogin(name, name);
       else if (row?.connected === true) showDesktopToast(t('Connected to {{name}}', { name }), 'success');
-      else if (row?.error) {
-        const worded = mcpErrorWording(row.error);
-        if (worded) showErrorToast(worded, row.error);
-        else showErrorToast(t("Couldn't connect {{name}}.", { name }), row.error);
-      }
+      else if (row?.error)
+        showErrorToast(mcpErrorWording(row.error) || t("Couldn't connect {{name}}.", { name }), row.error);
     } catch (reason) {
       setError(
         caughtNotice(reason, kind === 'plugin' ? t("Couldn't add the plugin.") : t("Couldn't add the MCP server."))

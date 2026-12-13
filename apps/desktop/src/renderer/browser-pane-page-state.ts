@@ -159,32 +159,24 @@ export function watchBrowserPageEvents(
     setPageFailure(null);
     setHistorySuggestions([]);
   };
-  view.addEventListener('tabs-changed', syncTabs);
-  view.addEventListener('did-attach', onAttach);
+  const listeners: ReadonlyArray<[string, (event: Event) => void]> = [
+    ['tabs-changed', syncTabs],
+    ['did-attach', onAttach],
+    ['did-navigate', onNavigate],
+    ['did-navigate-in-page', onNavigate],
+    ['did-start-loading', onStartLoading],
+    ['did-stop-loading', onStopLoading],
+    ['did-finish-load', onFinishLoading],
+    ['did-fail-load', onFailLoad],
+    ['render-process-gone', onRenderProcessGone],
+    ['unresponsive', onUnresponsive],
+    ['responsive', onResponsive],
+    ['fault-cleared', onFaultCleared],
+  ];
+  for (const [type, listener] of listeners) view.addEventListener(type, listener);
   syncTabs();
-  view.addEventListener('did-navigate', onNavigate);
-  view.addEventListener('did-navigate-in-page', onNavigate);
-  view.addEventListener('did-start-loading', onStartLoading);
-  view.addEventListener('did-stop-loading', onStopLoading);
-  view.addEventListener('did-finish-load', onFinishLoading);
-  view.addEventListener('did-fail-load', onFailLoad);
-  view.addEventListener('render-process-gone', onRenderProcessGone);
-  view.addEventListener('unresponsive', onUnresponsive);
-  view.addEventListener('responsive', onResponsive);
-  view.addEventListener('fault-cleared', onFaultCleared);
   return () => {
-    view.removeEventListener('tabs-changed', syncTabs);
-    view.removeEventListener('did-attach', onAttach);
-    view.removeEventListener('did-navigate', onNavigate);
-    view.removeEventListener('did-navigate-in-page', onNavigate);
-    view.removeEventListener('did-start-loading', onStartLoading);
-    view.removeEventListener('did-stop-loading', onStopLoading);
-    view.removeEventListener('did-finish-load', onFinishLoading);
-    view.removeEventListener('did-fail-load', onFailLoad);
-    view.removeEventListener('render-process-gone', onRenderProcessGone);
-    view.removeEventListener('unresponsive', onUnresponsive);
-    view.removeEventListener('responsive', onResponsive);
-    view.removeEventListener('fault-cleared', onFaultCleared);
+    for (const [type, listener] of listeners) view.removeEventListener(type, listener);
   };
 }
 

@@ -99,7 +99,7 @@ export interface ProjectEditorDialogHandle {
   warm(): void;
 }
 
-export interface ProjectEditorDialogProps {
+interface ProjectEditorDialogProps {
   /** A sidebar panel passes its activity: going inactive closes the dialog.
    *  A host outside the panels leaves it unset and is never auto-closed. */
   active?: boolean;

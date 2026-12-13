@@ -44,7 +44,7 @@ export function isConversationFindChord(event: KeyboardEvent, isMac = IS_MAC): b
 }
 
 /** The history above the rows held: its page is read on request. */
-export interface ConversationFindOlder {
+interface ConversationFindOlder {
   load(): void;
   reading: boolean;
 }
@@ -319,7 +319,7 @@ export function useConversationFind({
   };
 }
 
-export type ConversationFind = ReturnType<typeof useConversationFind>;
+type ConversationFind = ReturnType<typeof useConversationFind>;
 
 /** The find bar over a conversation: at its top right, or docked full width under the header on a phone. */
 export function ConversationFindBar({ find, docked = false }: { find: ConversationFind; docked?: boolean }) {

@@ -25,9 +25,9 @@ import {
   objectParams,
 } from './connection';
 
-export const HOST_COMPUTER_COMMAND = 'host/computer/command';
+const HOST_COMPUTER_COMMAND = 'host/computer/command';
 /** The executor a relayed command runs in, as a scope's report names it. */
-export const BRIDGE_COMMAND_EXECUTOR = 'bridge_command';
+const BRIDGE_COMMAND_EXECUTOR = 'bridge_command';
 
 /** What the command handler needs from the computer host (`answerBridgeCommand` and the bridge's request policy). */
 export interface ComputerCommandHost {

@@ -22,7 +22,7 @@ import type { RecordValue, Snapshot, TranscriptItem } from './desktop-types';
 import type { ConversationIsland } from './use-conversation-island';
 import type { ConversationSubmission } from './use-conversation-submission';
 import type { PendingPromptItem } from './conversation-prompt-items';
-import { PaneHandOverContext, sessionRailPlace, useSessionRailSlot } from './session-rail-layout';
+import { type PaneHandOver, PaneHandOverContext, sessionRailPlace, useSessionRailSlot } from './session-rail-layout';
 import { PanePresentationContext } from './pane-presentation';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { deferredModule, useDeferredModule } from './deferred-module';
@@ -186,6 +186,34 @@ function useRailHeld(shown: boolean): boolean {
   return !shown && held;
 }
 
+/** Freeze composer ownership on the outgoing freeze-frame of a handover so a
+ *  dock/rail change or late SessionRail module load never jumps the outgoing
+ *  composer before the incoming surface swaps in. The panel's own Activity
+ *  stays driven by the live `taken`, so an uncovered panel stays populated and
+ *  a covered panel pauses immediately. */
+function useComposerRailOwnership(taken: boolean, shown: boolean, handOver: PaneHandOver) {
+  const lastSettledRef = useRef({ taken, shown });
+  useLayoutEffect(() => {
+    if (handOver !== 'outgoing') lastSettledRef.current = { taken, shown };
+  }, [handOver, taken, shown]);
+  return handOver === 'outgoing' ? lastSettledRef.current : { taken, shown };
+}
+
+/** Re-measure the transcript dock inset after ComposerIsland and Composer run
+ *  their layout effects on entry, warm return, and rail ownership flips so the
+ *  transcript never paints with a stale pre-collapse inset. */
+function useDockInsetResync(onScreen: boolean, railShown: boolean): void {
+  const prevOnScreenRef = useRef(false);
+  const prevRailShownRef = useRef(railShown);
+  useLayoutEffect(() => {
+    const wasOnScreen = prevOnScreenRef.current;
+    prevOnScreenRef.current = onScreen;
+    const railFlipped = prevRailShownRef.current !== railShown;
+    prevRailShownRef.current = railShown;
+    if (onScreen && (!wasOnScreen || railFlipped)) syncTranscriptWidths({ dockInset: true });
+  }, [onScreen, railShown]);
+}
+
 /** The dock below the viewport: the island, the context bar, the review bar
  *  and the composer. */
 export function ConversationComposerDock(props: ConversationComposerDockProps) {
@@ -233,7 +261,6 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     invokeResult: actions.composerInvokeResult,
     applySnapshot: actions.composerApplySnapshot,
   });
-  const modelAside = contextIndicator;
   const routeProvider = String(draftModelSelection?.provider || routeSnapshot.provider || '');
   const routeModel = String(draftModelSelection?.model || routeSnapshot.model || '');
   const sameSessionModel =
@@ -348,23 +375,12 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     onScreen,
     handOver,
   });
-  // Freeze composer ownership on the outgoing freeze-frame of a handover so a
-  // dock/rail change or late SessionRail module load never jumps the outgoing
-  // composer before the incoming surface swaps in. Keep the panel's own
-  // Activity driven by live `railPlace.taken` so an uncovered panel stays
-  // populated and a covered panel pauses immediately.
-  const liveComposerRailTaken = railPlace.taken;
-  const liveComposerRailShown = Boolean(SessionRail) && liveComposerRailTaken;
-  const lastSettledComposerRailRef = useRef({ taken: liveComposerRailTaken, shown: liveComposerRailShown });
-  useLayoutEffect(() => {
-    if (handOver !== 'outgoing') {
-      lastSettledComposerRailRef.current = { taken: liveComposerRailTaken, shown: liveComposerRailShown };
-    }
-  }, [handOver, liveComposerRailTaken, liveComposerRailShown]);
-  const composerRailTaken =
-    handOver === 'outgoing' ? lastSettledComposerRailRef.current.taken : liveComposerRailTaken;
-  const composerRailShown =
-    handOver === 'outgoing' ? lastSettledComposerRailRef.current.shown : liveComposerRailShown;
+  const panelShown = Boolean(SessionRail) && railPlace.taken;
+  const { taken: composerRailTaken, shown: composerRailShown } = useComposerRailOwnership(
+    railPlace.taken,
+    panelShown,
+    handOver
+  );
   const railHost = SessionRail ? railPlace.host : null;
   // The panel portals into the sibling SessionRailCard outside the inert
   // conversation host: mark the outgoing rail host inert during handover so
@@ -377,26 +393,8 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     };
   }, [railHost, handOver]);
   const contextControls = Boolean(showProjectSelector) && !agentMode;
-  const panelShown = Boolean(SessionRail) && railPlace.taken;
   const railHeld = useRailHeld(panelShown);
-  // Re-measure the transcript dock inset after ComposerIsland and Composer run
-  // their layout effects on entry, warm return, and rail ownership flips so the
-  // transcript never paints with a stale pre-collapse inset.
-  const prevOnScreenRef = useRef(false);
-  const prevRailShownRef = useRef(composerRailShown);
-  useLayoutEffect(() => {
-    const wasOnScreen = prevOnScreenRef.current;
-    prevOnScreenRef.current = onScreen;
-    if (!onScreen) {
-      prevRailShownRef.current = composerRailShown;
-      return;
-    }
-    const railFlipped = prevRailShownRef.current !== composerRailShown;
-    prevRailShownRef.current = composerRailShown;
-    if (!wasOnScreen || railFlipped) {
-      syncTranscriptWidths({ dockInset: true });
-    }
-  }, [onScreen, composerRailShown]);
+  useDockInsetResync(onScreen, composerRailShown);
   let projectScope = routeProject;
   if (draftMode) projectScope = activeProjectPath;
   else if (held) projectScope = '';
@@ -496,7 +494,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
           draftMode={draftMode}
           onDraftModelSelection={onDraftModelSelection}
           onRoutePreferenceApplied={onRoutePreferenceApplied}
-          modelAside={held ? undefined : modelAside}
+          modelAside={held ? undefined : contextIndicator}
           sessionChoices={held ? undefined : sessionChoices}
           // Before the first message the pickers stand in for the readout; the panel's Info rows, while it shows.
           contextBar={

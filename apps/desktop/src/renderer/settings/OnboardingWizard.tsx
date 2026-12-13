@@ -725,9 +725,6 @@ function StarStep({ api }: { api: DesktopApi }) {
       .catch(() => open(MIXDOG_REPO_URL))
       .finally(() => setBusy(false));
   };
-  // A GitHub-repo-card composition (familiar, concrete) instead of a glowing
-  // poster tile; the glowing poster treatment looked like generic AI-generated
-  // artwork.
   return (
     <div className="onboarding-card">
       <div className="onboarding-card-head">

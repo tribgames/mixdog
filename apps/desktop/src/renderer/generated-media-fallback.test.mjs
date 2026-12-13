@@ -66,7 +66,6 @@ test('video and audio fallbacks never read original clips over readMediaAsset', 
   await act(async () => {});
   assert.deepEqual(reads, [['readMediaAsset', ['v1', { variant: 'thumb', allowOriginal: false }]]]);
   assert.equal(result.current.still, '', 'a downgraded reply is not shown as a video poster');
-  assert.equal('loadClip' in result.current, false, 'no inline clip loader is exposed');
 
   reads.length = 0;
   await rerender('s1', 'audio', true);

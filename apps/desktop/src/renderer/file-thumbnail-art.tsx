@@ -55,8 +55,6 @@ export function DocSheet({ tone, className = '' }: { tone: FileTone; className?:
   );
 }
 
-// ── Code minimap ────────────────────────────────────────────────────────────
-
 export type CodeStrokeKind = 'space' | 'string' | 'number' | 'comment' | 'keyword' | 'ident' | 'punct';
 export interface CodeStroke {
   kind: CodeStrokeKind;
@@ -123,8 +121,6 @@ function firstLines(text: string, count = MINIMAP_LINES): string[] {
 export function codeMinimapLines(text: string): CodeStroke[][] {
   return firstLines(text).map(codeStrokes);
 }
-
-// ── Prose minimap ───────────────────────────────────────────────────────────
 
 export interface TextRow {
   kind: 'heading' | 'line' | 'gap';
@@ -230,8 +226,6 @@ export function ContentMinimap({ text, rows, prose }: { text: string; rows?: Min
     <CodeMinimap lines={rows?.code ?? codeMinimapLines(text)} />
   );
 }
-
-// ── Table thumbnail ─────────────────────────────────────────────────────────
 
 const TABLE_ROWS = 9;
 const TABLE_COLUMNS = 5;

@@ -543,19 +543,17 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
         for (const window of [...windows]) window.notification(method, params);
         const feedId = scopedNotificationFeedId(notification);
         const route = feedId === undefined ? undefined : feedWatches.get(feedId);
-        if (route && feedId !== undefined) {
-          if (method === 'feed/closed' || method === 'feed/ended') {
-            dropFeed(feedId);
-          } else {
-            const { changes, snapshot } = scopedSectionUpdate(route, method, params);
-            if (changes.length || snapshot) {
-              for (const window of [...route.windows]) {
-                const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
-                if (windowChanges.length || snapshot) {
-                  window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
-                }
-              }
-            }
+        if (!route || feedId === undefined) return;
+        if (method === 'feed/closed' || method === 'feed/ended') {
+          dropFeed(feedId);
+          return;
+        }
+        const { changes, snapshot } = scopedSectionUpdate(route, method, params);
+        if (!changes.length && !snapshot) return;
+        for (const window of [...route.windows]) {
+          const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
+          if (windowChanges.length || snapshot) {
+            window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
           }
         }
       }

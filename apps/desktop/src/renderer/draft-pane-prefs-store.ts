@@ -45,18 +45,19 @@ export function submittedDraftRoute(prefs: ResolvedDraftPrefs | null | undefined
 
 type CapabilityReader = Parameters<typeof listPresetsShared>[0];
 
+const leadPresetOf = (presets: unknown): RecordValue =>
+  record((Array.isArray(presets) ? presets : []).find((entry) => record(entry).id === 'workflow-lead'));
+
 /** `{ fallbacks }` of the Lead preset (workflow-lead) in a presets list; nothing when it has none. */
 export function leadFallbacksOf(presets: unknown): { fallbacks?: RecordValue[] } {
-  const lead = (Array.isArray(presets) ? presets : []).find((entry) => record(entry).id === 'workflow-lead');
-  const fallbacks = record(lead).fallbacks;
+  const fallbacks = leadPresetOf(presets).fallbacks;
   return Array.isArray(fallbacks) && fallbacks.length ? { fallbacks: fallbacks as RecordValue[] } : {};
 }
 
 /** The Lead route the runtime uses for new sessions: the stored Lead preset
  *  (workflow-lead) when there is one, else the host's current route. */
 export function leadRouteFrom(snapshotRoute: RecordValue, presets: unknown): RecordValue {
-  const lead = (Array.isArray(presets) ? presets : []).find((entry) => record(entry).id === 'workflow-lead');
-  const stored = record(lead);
+  const stored = leadPresetOf(presets);
   if (!stored.provider || !stored.model) return snapshotRoute;
   const { id: _id, name: _name, type: _type, tools: _tools, ...route } = stored;
   // The preset stores no context window: the host's resolved one stands only
@@ -260,8 +261,7 @@ export function writeStoredDraftPanePrefs(entries: Map<string, DraftPanePrefs>, 
 }
 
 /** Explicit staging updates the inheritance source for FUTURE new tasks — but
- *  only the STAGED fields. Merging the whole entry rewound the cache to this
- *  pane's older values. Seeding the cache with an INFERRED project
+ *  only the STAGED fields. Seeding the cache with an INFERRED project
  *  would freeze it as an explicit choice; only staged fields may enter it. */
 export function stagedLastNewTaskPrefs(last: DraftPanePrefs | null, patch: Partial<DraftPanePrefs>): DraftPanePrefs {
   return {
@@ -274,9 +274,7 @@ export function stagedLastNewTaskPrefs(last: DraftPanePrefs | null, patch: Parti
 }
 
 /** The engine-derived fallback is captured ONCE per draft: it follows the
- *  FOCUSED engine and is null while a session pane owns focus, so a draft
- *  with no explicit choice re-rendered a different model on every focus swap
- *  and on the first public render of a freshly created New task pane. */
+ *  FOCUSED engine and is null while a session pane owns focus. */
 export function rememberSnapshotModelSeed(
   seeds: Map<string, DesktopModelSelection>,
   draftKey: string,
@@ -293,9 +291,7 @@ export function rememberSnapshotModelSeed(
 
 /** ONE display/restore rule for a draft's effective prefs (focused and
  *  unfocused): the entry's explicit values, with unset fields inheriting the
- *  last-used prefs. Without the shared rule a null-model entry showed
- *  "Select model" focused while the unfocused pane showed the inherited
- *  model. */
+ *  last-used prefs. */
 export function resolveDraftPrefs({
   entry,
   last,

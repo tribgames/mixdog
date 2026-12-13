@@ -29,8 +29,6 @@ const ALLOWLIST = new Map([
   ['main/connections/port-forward-store.ts', 'port-forwards.json store, awaiting its deletion'],
   ['main/connections/window-restore.ts', 'server-windows.json store, awaiting its deletion'],
   ['main/index.ts', 'pc-access-revokes.json path handed to the revoke queue, awaiting its deletion'],
-  ['main/notification-preferences.ts', 'notification-preferences.json store, awaiting its deletion'],
-  ['main/remote-relay-device.ts', 'relay-device identity and revocation files, awaiting their deletion'],
   ['main/ssh/ssh-host-store.ts', 'ssh-hosts.json store, awaiting its deletion'],
 ]);
 

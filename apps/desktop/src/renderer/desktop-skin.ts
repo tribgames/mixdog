@@ -322,7 +322,7 @@ export type SkinSettings = {
     override through the contrast guard. `none` paints the neutral theme.
     A user JSON theme's accent is the default accent (over the picture's);
     this device's accent override still wins, and the guard runs last. */
-export function skinVars(id: SkinId, settings: SkinSettings, theme: SkinTheme): Record<string, string> | null {
+export function skinVars(id: SkinId, settings: SkinSettings, theme: SkinTheme): Record<string, string> {
   const image = skinImage(id);
   const themeAccent = userThemeAccent(theme);
   const colors: { accent: string; cast: SkinCast; focal: string; picture?: string } = image
@@ -433,7 +433,7 @@ function paintCurrent(): void {
   root.dataset.mixdogSkinPlate = settings.plate;
   if (getSkinPhoto()) delete root.dataset.mixdogSkinPhoto;
   else root.dataset.mixdogSkinPhoto = 'off';
-  for (const [name, value] of Object.entries(skinVars(id, settings, currentSkinTheme()) ?? {})) {
+  for (const [name, value] of Object.entries(skinVars(id, settings, currentSkinTheme()))) {
     root.style.setProperty(name, value);
   }
 }
@@ -525,15 +525,15 @@ function extractColors(image: HTMLImageElement): {
         .padStart(2, '0')
     )
     .join('')}`;
-  if (castWeight === 0) {
-    return { accent, cast: castOfColor(accent), swatches: swatches.length ? swatches : [accent], picture };
-  }
   const hue = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
   return {
     accent,
-    picture,
-    cast: { hue: Math.round(hue), sat: Math.round((castSat / castWeight) * 100) },
+    cast:
+      castWeight === 0
+        ? castOfColor(accent)
+        : { hue: Math.round(hue), sat: Math.round((castSat / castWeight) * 100) },
     swatches: swatches.length ? swatches : [accent],
+    picture,
   };
 }
 

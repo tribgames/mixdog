@@ -823,21 +823,15 @@ function runWorkerJob(
       if (onAbort && signal) signal.removeEventListener('abort', onAbort);
     };
     if (signal) {
+      const aborted = () =>
+        signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'Image encoding cancelled'));
       onAbort = () => {
         if (!slot.pending.delete(id)) return;
         cleanup();
-        reject(
-          signal.reason instanceof Error
-            ? signal.reason
-            : new Error(String(signal.reason || 'Image encoding cancelled'))
-        );
+        reject(aborted());
       };
       if (signal.aborted) {
-        reject(
-          signal.reason instanceof Error
-            ? signal.reason
-            : new Error(String(signal.reason || 'Image encoding cancelled'))
-        );
+        reject(aborted());
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });

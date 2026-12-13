@@ -84,21 +84,11 @@ test('pending → failed → ask again re-sends the same question', async () => 
   assert.equal(controller.current().text, 'ok');
 });
 
-test('cancel while pending calls cancelSide and ignores the late result', async () => {
+test('ask then immediate close dispatches askSide before its cancel, both for the origin session, and ignores the late result', async () => {
   const { controller, calls, pending } = harness();
   const done = controller.ask('s1', 'q?');
   controller.close();
   assert.equal(controller.current(), null);
-  assert.deepEqual(calls.at(-1), { capability: 'cancelSide', sessionId: 's1' });
-  pending[0].resolve({ text: 'late' });
-  await done;
-  assert.equal(controller.current(), null);
-});
-
-test('ask then immediate close dispatches askSide before its cancel, both for the origin session', async () => {
-  const { controller, calls, pending } = harness();
-  const done = controller.ask('s1', 'q?');
-  controller.close();
   assert.deepEqual(calls, [
     { capability: 'askSide', sessionId: 's1', args: ['q?'] },
     { capability: 'cancelSide', sessionId: 's1' },

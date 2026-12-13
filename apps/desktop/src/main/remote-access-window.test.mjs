@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { remoteAccessInfoFromDescriptor } from './remote-access-window.ts';
@@ -37,23 +36,36 @@ test('a QR build failure answers null and is logged instead of rejecting', async
   assert.match(String(logged.mock.calls[0].arguments[0]), /pairing QR build failed/);
 });
 
-// The remote-access actions are the renderer's core-direct calls (renderer/core-direct/api-settings.ts), no longer functions of
-// the main process: each of the three that answer a card goes through `access`, which builds it with the guarded builder.
-test('every remote-access action of the window builds its card through the guarded path', async () => {
-  const source = await readFile(new URL('../renderer/core-direct/api-settings.ts', import.meta.url), 'utf8');
-  assert.match(
-    source,
-    /const access = async [^\n]*\{\n\s*const descriptor = await op\(name, args\);\n\s*const \{ remoteAccessInfoFromDescriptor \} = await import\('\.\.\/\.\.\/main\/remote-access-window\.ts'\);\n\s*return remoteAccessInfoFromDescriptor\(descriptor\);\n\s*\};/,
-    'access uses the guarded card builder'
-  );
-  assert.doesNotMatch(source, /buildRemoteAccessInfo\(/, 'the card is never built unguarded');
-  for (const [key, call] of [
-    ['rotateRemoteAccess', "access('remoteAccessRotate')"],
-    ['revokeRemoteAccessClient', "access('remoteAccessRevokeClient'"],
-    ['getRemoteAccessInfo', "access('remoteAccessInfo'"],
-  ]) {
-    const start = source.indexOf(`${key}: `);
-    assert.ok(start >= 0, `${key} is defined`);
-    assert.ok(source.slice(start, source.indexOf('\n', start)).includes(call), `${key} answers through access`);
-  }
+test('every remote-access action of the window answers null, not a rejection, when its card cannot be built', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const unbuildable = descriptor(`https://relay.example/d/${'x'.repeat(8_000)}/`);
+  const held = [{ section: 'remote', key: null, revision: 1, value: { disabled: false, info: unbuildable } }];
+  const replies = {
+    'remoteAccess/rotate': unbuildable,
+    'remoteAccess/revokeClient': unbuildable,
+    'remoteAccess/activate': { disabled: false, info: { ...unbuildable, enabled: true, connected: true } },
+  };
+  const connection = {
+    call: async (method) => replies[method],
+    notify() {},
+    attach: () => () => undefined,
+    snapshot: () => ({ status: 'ready', entries: held }),
+    whenSynced: async () => undefined,
+    whenAppSnapshot: async () => ({ status: 'ready', entries: held }),
+    onEvent: () => () => undefined,
+    onStoreChange: () => () => undefined,
+    client: () => ({ store: {} }),
+  };
+  const { createSettingsApi } = await import('../renderer/core-direct/api-settings.ts');
+  const api = createSettingsApi({
+    connection,
+    window: () => undefined,
+    pcClient: () => null,
+    call: connection.call,
+    setSender() {},
+  });
+  assert.equal(await api.rotateRemoteAccess(), null);
+  assert.equal(await api.revokeRemoteAccessClient('c1'), null);
+  assert.equal(await api.getRemoteAccessInfo(), null);
+  assert.equal(logged.mock.callCount(), 3);
 });

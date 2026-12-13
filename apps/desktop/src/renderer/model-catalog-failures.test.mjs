@@ -103,7 +103,7 @@ test('Model management explains an empty list in Korean instead of "No matching 
   }
 });
 
-// Regression: an empty list reads as loading only while its listing has not answered; one that answered with a cause that
+// an empty list reads as loading only while its listing has not answered; one that answered with a cause that
 // passes says it could not load them (asked again on its own), never loading without end and never "No matching models."
 test('Model management shows an empty list as loading only until its listing answers', () => {
   const pending = card('openai', state(['deepseek'], {}));
@@ -117,7 +117,7 @@ test('Model management shows an empty list as loading only until its listing ans
   assert.equal(card('deepseek', state([], failures)).includes('Loading models…'), false);
 });
 
-// Regression: a v1.5.0 daemon states its listing failures with the provider setup, not with the rows. A newer desktop
+// a v1.5.0 daemon states its listing failures with the provider setup, not with the rows. A newer desktop
 // connected to it shows that reason, never an empty list loading without end.
 test('Model management reads the reason a v1.5.0 host states with its provider setup', () => {
   const legacySetup = { ...setup, api: setup.api.map((row) => (row.id === 'deepseek' ? { ...row, catalogError: failures.deepseek } : row)) };
@@ -137,7 +137,6 @@ test('Model management reads the reason a v1.5.0 host states with its provider s
   );
 });
 
-// Regression: right after the app starts, before the first listing read answered, every provider read "0 / 0 shown".
 test('Model management shows providers as loading until the first listing read answers', async () => {
   const { modelManagementCatalogUnread, readModelManagementCatalog, heldModelManagementCatalogState } = await import(
     './model-catalog-cache.ts'
@@ -161,7 +160,7 @@ test('Model management shows providers as loading until the first listing read a
   assert.deepEqual(rows(), [true, true, false, true]);
 });
 
-// Regression: a told reason the app has no copy of its own for is headed by what failed, its own text kept behind
+// a told reason the app has no copy of its own for is headed by what failed, its own text kept behind
 // "Show details" instead of standing as an untranslated headline, and a sign-in remedy offers the Providers page.
 test('Model management heads an unworded reason with what failed and offers the sign-in it needs', () => {
   const config = {
@@ -181,8 +180,8 @@ test('Model management heads an unworded reason with what failed and offers the 
   assert.equal(card('deepseek', state([], failures)).includes('>Sign in<'), false, 'only where the host has a Providers page');
 });
 
-// Regression: an address that nothing answers at offers the Providers page, where the provider's address is set.
-// Regression: a console that lists no usable model reads as a short headline with its next step, in the app's own copy.
+// an address that nothing answers at offers the Providers page, where the provider's address is set.
+// a console that lists no usable model reads as a short headline with its next step, in the app's own copy.
 test('Model management words a console with no models as a headline and its next step', () => {
   const none = {
     'opencode-go': {

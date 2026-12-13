@@ -49,35 +49,42 @@ export function callSharingControlThread(client: Client): (method: string, param
   };
 }
 
-/** The lane over this call's client: its frames are this call's (the router's send claim). */
-function laneOf(client: Client) {
+type LaneSnapshot = Parameters<typeof createCapabilityLane>[0]['protocol']['snapshot'];
+
+/** The desktop's capability lane over `client` (one call's scoped client), reading its session state from `snapshot`. */
+export function phoneCapabilityLane(client: Client, snapshot: LaneSnapshot) {
   return createCapabilityLane({
     protocol: {
       call: callSharingControlThread(client),
-      // The sections the lane reads into a call's session state: the host's shell jobs, the remote channel's session and the
-      // config switches.
-      snapshot: () => ({
-        status: 'ready',
-        entries: [
-          ...client.store.sections('hostShellJobs'),
-          ...client.store.sections('hostState' as never),
-          ...client.store.sections('config'),
-        ],
-      }),
+      snapshot,
+      // `client/activity` is the desktop window's rate-limited presence ping; Node's phone never sent one.
       noteUserInput: () => undefined,
       noteDraftProviders: (providers) => {
         const normalized = [...new Set(providers.map((provider) => String(provider).trim()).filter(Boolean))].sort();
         client.notify('client/draftRoute', { providers: normalized });
       },
-      respond: (id, answer) => client.respond(id, answer as never),
+      respond: (id, answer) => client.respond(id as never, answer as never),
       pendingServerRequests: () => client.pendingServerRequests(),
     },
   });
 }
 
-/** What the page's rebuilt Error carried of a failed relay frame (remote-shim-dispatch.ts at b6f10295a): the message, the error's
- *  own string `code` and its public params as `details`. A lost or closed connection stays the client's error, which the router
- *  turns into the interruption. */
+/** The lane over this call's client: its frames are this call's (the router's send claim). */
+function laneOf(client: Client) {
+  // The sections the lane reads into a call's session state: the host's shell jobs, the remote channel's session and the
+  // config switches.
+  return phoneCapabilityLane(client, () => ({
+    status: 'ready',
+    entries: [
+      ...client.store.sections('hostShellJobs'),
+      ...client.store.sections('hostState' as never),
+      ...client.store.sections('config'),
+    ],
+  }));
+}
+
+/** A failed relay frame as the page's callers read it: the message, the error's own string `code` and its public params as
+ *  `details`. A lost or closed connection stays the client's error, which the router turns into the interruption. */
 function relayedError(error: unknown): unknown {
   const ended = (error as { detail?: { kind?: string } } | null)?.detail?.kind;
   if (ended === 'connectionLost' || ended === 'clientClosed' || !(error instanceof Error)) return error;

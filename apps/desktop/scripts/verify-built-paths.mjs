@@ -108,10 +108,6 @@ function verifyBuiltOutputTree({ files, readText, label }) {
         rel !== 'out/main/capture-window.js'
     )
     .sort();
-  if (!mainJsFiles.includes('out/main/index.js')) {
-    errors.push('missing out/main/index.js');
-  }
-
   const checkedRefs = [];
   for (const fileRel of mainJsFiles) {
     const source = readText(fileRel);

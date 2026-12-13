@@ -158,31 +158,31 @@ async function checkoutProjectCommit(projectPath: string, commit: string): Promi
   return t('HEAD is now at {{commit}} (detached).', { commit: String(result.commit || commit).slice(0, 8) });
 }
 
-async function guardedProjectCheckout(
-  input: DesktopSelectProjectBranchInput
-): Promise<DesktopSelectProjectBranchResult> {
+/** A worktree capability whose typed refusal becomes its readable text. */
+async function invokeWorded<T>(
+  capability: Parameters<typeof invokeWorktree>[0],
+  args: unknown[],
+  wording: { checkout?: boolean } = {}
+): Promise<T> {
   try {
-    return await invokeWorktree<DesktopSelectProjectBranchResult>('selectProjectBranch', [input]);
+    return await invokeWorktree<T>(capability, args);
   } catch (reason) {
     const failure = worktreeFailure(reason);
-    if (failure.code) throw new Error(worktreeFailureText(failure, { checkout: true }));
+    if (failure.code) throw new Error(worktreeFailureText(failure, wording));
     throw reason;
   }
+}
+
+function guardedProjectCheckout(input: DesktopSelectProjectBranchInput): Promise<DesktopSelectProjectBranchResult> {
+  return invokeWorded<DesktopSelectProjectBranchResult>('selectProjectBranch', [input], { checkout: true });
 }
 
 /** The dock merge through the runtime (mergeProjectBranch): `target` is the
  *  branch the user confirmed. A conflict changes nothing and is reported. */
 export async function mergeProjectBranch(projectPath: string, branch: string, target: string): Promise<string> {
-  let result: DesktopMergeProjectBranchResult;
-  try {
-    result = await invokeWorktree<DesktopMergeProjectBranchResult>('mergeProjectBranch', [
-      { projectPath, branch, target },
-    ]);
-  } catch (reason) {
-    const failure = worktreeFailure(reason);
-    if (failure.code) throw new Error(worktreeFailureText(failure));
-    throw reason;
-  }
+  const result = await invokeWorded<DesktopMergeProjectBranchResult>('mergeProjectBranch', [
+    { projectPath, branch, target },
+  ]);
   if (result.upToDate) return t('Already up to date.');
   if (!result.merged) {
     throw new Error(
@@ -336,9 +336,10 @@ function resetConfirmed(ctx: SourceControlActionContext, entry: DesktopGitLogEnt
       // Main refuses a --mixed reset over a dirty worktree (git-cli.ts GIT_RESET_DIRTY_CODE); a confirmed retry sends confirmedDirty.
       if (!isDirtyResetRefusal(reason)) throw reason;
       if (
-        !(await confirmAction(
-          `${t('A --mixed reset rewrites the index and will unstage your uncommitted changes. Continue anyway?')}\n\n${entry.shortHash}  ${commitTitle(entry)}`,
-          { danger: true }
+        !(await confirmCommit(
+          entry,
+          t('A --mixed reset rewrites the index and will unstage your uncommitted changes. Continue anyway?'),
+          true
         ))
       )
         return undefined;

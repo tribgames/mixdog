@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQuotaRemaining } from './ComposerIsland';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
@@ -50,12 +50,7 @@ function stopCopy(card: ComposerQuotaCardModel): { title: string; short?: string
   }
   if (card.hold?.kind === 'pinMissing') return { title: t('The pinned account was not found'), guidance };
   if (card.hold?.kind === 'pinnedLimit') return { title: t('The pinned account reached its limit'), guidance };
-  return {
-    title: t('Usage limit reached'),
-    guidance: card.otherAccount
-      ? t("Switch accounts or to another provider's model to continue now")
-      : t("Switch to another provider's model to continue now"),
-  };
+  return { title: t('Usage limit reached'), guidance };
 }
 
 function resumeCopy(card: ComposerQuotaCardModel, time: string, stopGuidance: string) {
@@ -148,6 +143,82 @@ function useShortTitle(
   return Boolean(short) && narrow;
 }
 
+const RESET_SEP = '· ';
+
+function fontKey(el: Element): string {
+  const style = getComputedStyle(el);
+  return `${style.fontSize}|${style.fontFamily}|${style.fontWeight}|${style.letterSpacing}`;
+}
+
+/** Whether the reset countdown wrapped below the heading. When wrapped, CSS hides the leading `· `
+ *  and keeps the heading on its own line so dropping the separator cannot pull the countdown back
+ *  up and oscillate; the full unwrapped width is kept until the row can fit it again. */
+function useResetWrapped(
+  rowRef: RefObject<HTMLDivElement | null>,
+  headRef: RefObject<HTMLSpanElement | null>,
+  titleRef: RefObject<HTMLElement | null>,
+  resetRef: RefObject<HTMLSpanElement | null>,
+  sepRef: RefObject<HTMLSpanElement | null>,
+  resetText: string,
+  displayedTitle: string
+): boolean {
+  const [wrapped, setWrapped] = useState(false);
+  const full = useRef({ text: '', font: '', width: 0, sepWidth: 0 });
+  const wrapFloor = useRef({ key: '', rowWidth: 0 });
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const head = headRef.current;
+    const titleEl = titleRef.current;
+    const reset = resetRef.current;
+    const sep = sepRef.current;
+    if (!resetText || !row || !head || !titleEl || !reset || !sep) {
+      setWrapped(false);
+      return undefined;
+    }
+    const measure = () => {
+      const rowWidth = row.getBoundingClientRect().width;
+      const resetWidth = reset.getBoundingClientRect().width;
+      if (rowWidth <= 0 || resetWidth <= 0) return;
+      const font = fontKey(reset);
+      const stateKey = `${resetText}\0${displayedTitle}\0${font}`;
+      if (wrapFloor.current.key !== stateKey) {
+        wrapFloor.current = { key: stateKey, rowWidth: 0 };
+      }
+      if (!wrapped) {
+        const sepWidth = sep.getBoundingClientRect().width;
+        full.current = { text: resetText, font, width: resetWidth, sepWidth };
+        const isWrapped = below(reset, head.getBoundingClientRect().bottom - 0.5);
+        wrapFloor.current = {
+          key: stateKey,
+          rowWidth: isWrapped ? Math.max(wrapFloor.current.rowWidth, rowWidth) : 0,
+        };
+        setWrapped(isWrapped);
+        return;
+      }
+      if (full.current.font !== font) {
+        setWrapped(false);
+        return;
+      }
+      const rowGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+      const headGap = Number.parseFloat(getComputedStyle(head).columnGap) || 0;
+      const iconWidth = head.firstElementChild?.getBoundingClientRect().width ?? 0;
+      const titleWidth = titleEl.getBoundingClientRect().width;
+      const headWidth = iconWidth + headGap + titleWidth;
+      const fullResetWidth =
+        full.current.text === resetText ? full.current.width : resetWidth + full.current.sepWidth;
+      setWrapped(rowWidth <= wrapFloor.current.rowWidth || rowWidth < headWidth + rowGap + fullResetWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(titleEl);
+    observer.observe(reset);
+    return () => observer.disconnect();
+  }, [rowRef, headRef, titleRef, resetRef, sepRef, resetText, displayedTitle, wrapped]);
+  return Boolean(resetText) && wrapped;
+}
+
 /** The quota stop as one pill line between the island and the prompt input; it has no close and leaves with the stop. */
 export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const remaining = useQuotaRemaining(card.resetAt);
@@ -159,8 +230,24 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const guideRef = useRef<HTMLSpanElement>(null);
   const guidanceHidden = useGuidanceOverflow(guideRef, [guidance, time, remaining]);
   const rowRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLSpanElement>(null);
   const titleRef = useRef<HTMLElement>(null);
+  const resetRef = useRef<HTMLSpanElement>(null);
+  const resetSepRef = useRef<HTMLSpanElement>(null);
   const shortTitle = useShortTitle(rowRef, titleRef, guideRef, title, short);
+  const displayedTitle = shortTitle && short ? short : title;
+  const resetText = time ? t('· {{remaining}} left', { remaining }) : '';
+  const hasResetSep = resetText.startsWith(RESET_SEP);
+  const resetLabel = hasResetSep ? resetText.slice(RESET_SEP.length) : resetText;
+  const resetWrapped = useResetWrapped(
+    rowRef,
+    headRef,
+    titleRef,
+    resetRef,
+    resetSepRef,
+    hasResetSep ? resetText : '',
+    displayedTitle
+  );
   return (
     <section
       className="composer-quota-card"
@@ -168,15 +255,25 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
       aria-describedby={guidanceHidden ? guidanceId : undefined}
       title={guidanceHidden ? guidance : undefined}
       data-guidance-hidden={guidanceHidden ? 'true' : undefined}
+      data-reset-wrapped={resetWrapped ? 'true' : undefined}
     >
       <div className="composer-quota-card-text" ref={rowRef}>
-        <span className="composer-quota-card-head">
+        <span className="composer-quota-card-head" ref={headRef}>
           <MxIcon name="warning" size={16} className="composer-quota-card-icon" aria-hidden="true" />
           <strong className="composer-quota-card-title" ref={titleRef}>
-            {shortTitle ? short : title}
+            {displayedTitle}
           </strong>
         </span>
-        {time ? <span className="composer-quota-card-reset">{t('· {{remaining}} left', { remaining })}</span> : null}
+        {time ? (
+          <span className="composer-quota-card-reset" ref={resetRef}>
+            {hasResetSep ? (
+              <span className="composer-quota-card-reset-sep" aria-hidden="true" ref={resetSepRef}>
+                {RESET_SEP}
+              </span>
+            ) : null}
+            {resetLabel}
+          </span>
+        ) : null}
         <span className="composer-quota-card-guide" ref={guideRef}>
           <span aria-hidden="true">· </span>
           <span id={guidanceId}>{guidance}</span>

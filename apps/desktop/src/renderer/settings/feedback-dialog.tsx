@@ -226,17 +226,12 @@ export function FeedbackDialog({
     setPhase('pending');
     void Promise.resolve()
       .then(() => submit(input))
-      .then(
-        (receipt) => {
-          if (receipt?.status !== 'accepted') throw new Error(t('Feedback was not accepted.'));
-          // A later submission is new feedback and gets a fresh id.
-          attemptRef.current = null;
-          if (mountedRef.current) setPhase('sent');
-        },
-        () => {
-          if (mountedRef.current) setPhase('error');
-        }
-      )
+      .then((receipt) => {
+        if (receipt?.status !== 'accepted') throw new Error(t('Feedback was not accepted.'));
+        // A later submission is new feedback and gets a fresh id.
+        attemptRef.current = null;
+        if (mountedRef.current) setPhase('sent');
+      })
       .catch(() => {
         if (mountedRef.current) setPhase('error');
       })

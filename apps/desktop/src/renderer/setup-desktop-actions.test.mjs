@@ -469,7 +469,7 @@ function petFixture({ created = true } = {}) {
 }
 
 test('botOverlay applies every field through the pet API and status desktop reads it back', async () => {
-  const { run, calls, status } = petFixture();
+  const { run, status } = petFixture();
   const start = await status();
   assert.deepEqual(start, {
     enabled: true,

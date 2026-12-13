@@ -179,6 +179,7 @@ export function useAppPaneChrome({
         paneId={leaf.id}
         trailing={stripTrailing?.(leaf)}
         onSelectTab={(tab) => {
+          paneWorkspace.focusLeaf(leaf.id);
           // The agent's name on its open home tab (the phone's thread header
           // too) opens its profile.
           if (
@@ -186,11 +187,9 @@ export function useAppPaneChrome({
             tab.selection.kind === 'session' &&
             isAgentHomeSessionId(tab.selection.id)
           ) {
-            paneWorkspace.focusLeaf(leaf.id);
             openAgentProfile(tab.selection.id);
             return;
           }
-          paneWorkspace.focusLeaf(leaf.id);
           paneWorkspace.activateTab(leaf.id, tab.key);
           navigateTab(tab, leaf.id);
         }}

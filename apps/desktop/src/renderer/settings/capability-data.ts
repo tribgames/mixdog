@@ -314,15 +314,7 @@ async function readAllCapabilitySettings(
     await Promise.all(
       prepared.map(async ({ key, request }) => {
         try {
-          publish(
-            key,
-            (
-              await invokeOrHeld(api, {
-                capability: request.capability,
-                args: request.args,
-              })
-            )?.value
-          );
+          publish(key, (await invokeOrHeld(api, request))?.value);
         } catch (reason) {
           publish(key, { error: errorMessage(reason) }, false);
         }
@@ -393,15 +385,7 @@ async function readAllCapabilitySettings(
         const entry = prepared.find((candidate) => candidate.key === key);
         if (!entry) return;
         try {
-          publish(
-            key,
-            (
-              await invokeOrHeld(api, {
-                capability: entry.request.capability,
-                args: entry.request.args,
-              })
-            )?.value
-          );
+          publish(key, (await invokeOrHeld(api, entry.request))?.value);
         } catch {
           // Keep the failure visible as a loading section rather than as "none".
         }

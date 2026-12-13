@@ -182,6 +182,19 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     const height = heightOf(this);
     return { x: 0, y: 0, top: 0, left: 0, right: 412, bottom: height, width: 412, height, toJSON() {} };
   };
+  // The client reads setImmediate when it schedules a turn: counted here, the turns it still owes are known.
+  const loopTurn = globalThis.setImmediate;
+  let turnsOwed = 0;
+  globalThis.setImmediate = (callback, ...args) => {
+    turnsOwed += 1;
+    return loopTurn(() => {
+      turnsOwed -= 1;
+      callback(...args);
+    });
+  };
+  t.after(() => {
+    globalThis.setImmediate = loopTurn;
+  });
   const { connect, sessionReducer } = await import('../../../../packages/protocol-client/src/index.ts');
   const { MockNetwork } = await import('../../../../packages/protocol-client/src/mock.ts');
   const { phoneChatAdapter } = await import('./remote-protocol-chat.ts');
@@ -238,8 +251,13 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     readTranscriptHistory: (sessionId, request) => adapter.calls.readTranscriptHistory([sessionId, request], host),
     invokeCapability: ISLAND_READ,
   };
+  /** Until the client has no loop turn of its fold left to run (client.ts `nextMacrotask`, a `setImmediate` under Node):
+   *  what the core sent is folded and handed to the pane. Then the pane's frames run. */
   const round = async () => {
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await act(async () => {
+      do await new Promise((resolve) => loopTurn(resolve));
+      while (turnsOwed > 0);
+    });
     await act(async () => {
       for (const [id, callback] of [...pane.frames]) {
         pane.frames.delete(id);

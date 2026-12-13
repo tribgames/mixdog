@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron';
 
-import { READ_REF_NODE_IDENTITY_FN, inspectApprovalTargets } from '../approval-inspect';
+import { inspectApprovalTargets } from '../approval-inspect';
 import { OFFSCREEN_VIEWPORT } from '../host-types';
 import { normalizeModifierMask, normalizeMouseButton } from '../input';
 import { redactBrowserText } from '../redaction';
@@ -9,7 +9,7 @@ import {
   browserScrollTextApplyExpression,
   browserScrollTextMatchExpression,
 } from '../scroll-text';
-import { mutateRef } from './ref-mutation';
+import { assertApprovedNode, mutateRef } from './ref-mutation';
 import { actionRef, dragRefs } from './target';
 import { type BrowserActionContext, defineBrowserActions } from './types';
 
@@ -62,16 +62,7 @@ export const pointerActions = defineBrowserActions({
     services.state.invalidateInteraction(guest);
     try {
       if (context.approvedElementKey && effectiveRef) {
-        const liveKey = await services.refActions.callRef<string>(
-          guest,
-          effectiveRef,
-          READ_REF_NODE_IDENTITY_FN,
-          [],
-          signal
-        );
-        if (!liveKey || liveKey !== context.approvedElementKey) {
-          throw new Error('Browser Use approval target changed; nothing was dispatched');
-        }
+        await assertApprovedNode(context, effectiveRef, context.approvedElementKey);
       }
       if (pointer === 'touch') {
         if (command.doubleClick || command.button !== undefined || command.modifiers !== undefined) {

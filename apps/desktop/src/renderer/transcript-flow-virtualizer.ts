@@ -43,10 +43,6 @@ export function flowMountedWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
   return true;
 }
 
-export function flowWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
-  return flowMountedWindowsEqual(a, b) && a.visibleStart === b.visibleStart && a.visibleEnd === b.visibleEnd;
-}
-
 /**
  * Pure geometry model for normal-flow spacer virtualization.
  *

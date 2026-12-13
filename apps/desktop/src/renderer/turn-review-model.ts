@@ -80,8 +80,6 @@ function analyzeTurnReviewPatch(patch: string) {
   if (cached) {
     return cached;
   }
-  // A bare `diff --git` header is not a file change (it used to render a
-  // misleading “+0 -0” row); analyzePatchFiles drops it.
   const analyzed = analyzePatchFiles(patch);
   if (patch.length <= TURN_REVIEW_PATCH_CACHE_ENTRY_MAX_CHARS) {
     turnReviewPatchCache.set(patch, analyzed);
@@ -90,6 +88,21 @@ function analyzeTurnReviewPatch(patch: string) {
 }
 
 const partIndexes = (entry: TurnReviewFileEntry): number[] => entry.parts.map((_, index) => index);
+
+function emptyEntry(): TurnReviewFileEntry {
+  return { additions: 0, deletions: 0, lineStats: false, status: '', binary: false, parts: [] };
+}
+
+function foldCounts(
+  target: TurnReviewFileEntry,
+  source: Pick<TurnReviewFileEntry, 'additions' | 'deletions' | 'lineStats' | 'status' | 'binary'>
+): void {
+  target.additions += source.additions;
+  target.deletions += source.deletions;
+  target.lineStats ||= source.lineStats;
+  target.status ||= source.status;
+  target.binary ||= source.binary;
+}
 
 /** `source` appended to `target`: its parts, and the order they and any
  *  digest rows came in. */
@@ -111,19 +124,8 @@ type AnalyzedFile = Omit<ReturnType<typeof analyzePatchFiles>[number], 'part'> &
 function summarizeAnalyzed(list: readonly AnalyzedFile[]): TurnReviewSummary {
   const files: TurnReviewSummary['files'] = new Map();
   for (const analyzed of list) {
-    const entry = files.get(analyzed.name) || {
-      additions: 0,
-      deletions: 0,
-      lineStats: false,
-      status: '',
-      binary: false,
-      parts: [],
-    };
-    entry.additions += analyzed.additions;
-    entry.deletions += analyzed.deletions;
-    entry.lineStats ||= analyzed.lineStats;
-    entry.status ||= analyzed.status;
-    entry.binary ||= analyzed.binary;
+    const entry = files.get(analyzed.name) || emptyEntry();
+    foldCounts(entry, analyzed);
     if (analyzed.part) {
       entry.parts.push(analyzed.part);
       entry.slots?.push(entry.parts.length - 1);
@@ -216,11 +218,7 @@ export function summarizeAuthoritativeTurnReview(filesInput: TurnReviewFile[], p
 }
 
 function foldEntry(target: TurnReviewFileEntry, entry: TurnReviewFileEntry): void {
-  target.additions += entry.additions;
-  target.deletions += entry.deletions;
-  target.lineStats ||= entry.lineStats;
-  target.status ||= entry.status;
-  target.binary ||= entry.binary;
+  foldCounts(target, entry);
   appendEntry(target, entry);
 }
 
@@ -232,14 +230,7 @@ export function mergeTurnReviewSummaries(summaries: TurnReviewSummary[]): TurnRe
     additions += summary.additions;
     deletions += summary.deletions;
     for (const [name, entry] of summary.files) {
-      const merged = files.get(name) || {
-        additions: 0,
-        deletions: 0,
-        lineStats: false,
-        status: '',
-        binary: false,
-        parts: [],
-      };
+      const merged = files.get(name) || emptyEntry();
       foldEntry(merged, entry);
       files.set(name, merged);
     }
@@ -345,15 +336,18 @@ const fileChanges = carriedSum((item: TranscriptItem, index: number) => {
   return hash ?? undefined;
 });
 
+function toolCallApplied(item: TranscriptItem): boolean {
+  const count = Math.max(1, Number(item.count || 1));
+  if (item.isError === true || Number(item.errorCount || 0) >= count) return false;
+  return parseToolArgs(item.args)?.dry_run !== true;
+}
+
 export function summarizeTurnReviewOperations(items: TranscriptItem[], turnStart: number) {
   let additions = 0;
   let deletions = 0;
   for (let index = turnStart + 1; index < items.length; index++) {
     const item = items[index];
-    if (item?.kind !== 'tool' || !toolPublishesPatch(item)) continue;
-    const count = Math.max(1, Number(item.count || 1));
-    if (item.isError === true || Number(item.errorCount || 0) >= count) continue;
-    if (parseToolArgs(item.args)?.dry_run === true) continue;
+    if (item?.kind !== 'tool' || !toolPublishesPatch(item) || !toolCallApplied(item)) continue;
     const result = item.result ?? item.rawResult ?? '';
     const summaryText = item.aggregate
       ? String(result)
@@ -456,9 +450,7 @@ function diffSource(item: TranscriptItem | undefined): 'patch' | 'written' | nul
     (item.aggregate === true && Object.keys(item.categories || {}).some((key) => key.startsWith('Patch|')));
   const written = !patchCard && !item.aggregate && String(item.name || '').toLowerCase() === 'write';
   if (!patchCard && !written) return null;
-  const count = Math.max(1, Number(item.count || 1));
-  if (item.isError === true || Number(item.errorCount || 0) >= count) return null;
-  if (parseToolArgs(item.args)?.dry_run === true) return null;
+  if (!toolCallApplied(item)) return null;
   return written ? 'written' : 'patch';
 }
 
@@ -505,25 +497,34 @@ function transcriptDiffSegments(items: TranscriptItem[]): TurnReviewDiffSegment[
       if (patch) segments.push(cwd ? { patch, cwd } : patch);
       continue;
     }
-    if (item.aggregate === true && Array.isArray(item.toolMembers) && item.toolMembers.length > 0) {
-      const members = flattenedToolActivityItems([item]).filter((member) => diffSource(member) === 'patch');
-      if (members.some((member) => itemCwd(member))) {
-        const before = segments.length;
-        for (const member of members) {
-          pushPatchSegment(segments, member, itemCwd(member) || cwd);
-        }
-        if (segments.length > before) continue;
-        const owner =
-          typeof item.uiDiffMemberId === 'string'
-            ? members.find((member) => String(member.id ?? '') === item.uiDiffMemberId)
-            : undefined;
-        pushPatchSegment(segments, item, (owner ? itemCwd(owner) : '') || cwd);
-        continue;
-      }
+    if (
+      item.aggregate === true &&
+      Array.isArray(item.toolMembers) &&
+      item.toolMembers.length > 0 &&
+      pushMemberSegments(segments, item, cwd)
+    ) {
+      continue;
     }
     pushPatchSegment(segments, item, cwd);
   }
   return segments;
+}
+
+/** False when no member of the card names a folder of its own: the card's diff is then read as one. */
+function pushMemberSegments(segments: TurnReviewDiffSegment[], item: TranscriptItem, cwd: string): boolean {
+  const members = flattenedToolActivityItems([item]).filter((member) => diffSource(member) === 'patch');
+  if (!members.some((member) => itemCwd(member))) return false;
+  const before = segments.length;
+  for (const member of members) {
+    pushPatchSegment(segments, member, itemCwd(member) || cwd);
+  }
+  if (segments.length > before) return true;
+  const owner =
+    typeof item.uiDiffMemberId === 'string'
+      ? members.find((member) => String(member.id ?? '') === item.uiDiffMemberId)
+      : undefined;
+  pushPatchSegment(segments, item, (owner ? itemCwd(owner) : '') || cwd);
+  return true;
 }
 
 /** The project-relative form of a diff file name: the folder is compared

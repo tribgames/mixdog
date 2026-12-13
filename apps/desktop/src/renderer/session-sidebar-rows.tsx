@@ -424,6 +424,12 @@ const SessionRow = React.memo(function SessionRow({
       finalizeOpen();
     }
   }, [confirmingDelete, deleting, editing, resume, finalizeOpen]);
+  const toggleFork = (event: React.SyntheticEvent) => {
+    finalizeOpen();
+    event.preventDefault();
+    event.stopPropagation();
+    onToggleFork?.(session.id);
+  };
   useComposerRenameShortcut(!editing && !confirmingDelete && !deleting, session, titleInput, onStartRename);
   const clearNativeDrag = useCallback(() => {
     const drag = nativeDrag.current;
@@ -573,18 +579,9 @@ const SessionRow = React.memo(function SessionRow({
                 ? t('Collapse forks of {{name}}', { name: label })
                 : t('Expand forks of {{name}}', { name: label })
             }
-            onClick={(event) => {
-              finalizeOpen();
-              event.preventDefault();
-              event.stopPropagation();
-              onToggleFork?.(session.id);
-            }}
+            onClick={toggleFork}
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return;
-              finalizeOpen();
-              event.preventDefault();
-              event.stopPropagation();
-              onToggleFork?.(session.id);
+              if (event.key === 'Enter' || event.key === ' ') toggleFork(event);
             }}
           >
             {forkExpanded ? (

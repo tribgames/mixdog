@@ -357,7 +357,6 @@ for (const [name, items, en, ko] of CASES) {
   });
 }
 
-// One call of each kind whose failure or stop, or whose row verb, used to change its wording.
 const ONE_LINE_CALLS = [
   ['read', { file_path: 'a.ts' }],
   ['view_image', { path: 'a.png' }],

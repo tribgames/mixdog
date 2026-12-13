@@ -15,6 +15,7 @@ const { NAME_SEARCH_LIMIT, useWorkspaceSearch } = await import('./use-workspace-
 const { SearchPane } = await import('./SearchPane.tsx');
 
 async function mount(t, projectPath, desktop) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   window.mixdogDesktop = desktop;
   const seen = { current: null };
   function Harness() {
@@ -33,12 +34,18 @@ async function mount(t, projectPath, desktop) {
   return seen;
 }
 
-const settleSearch = () => act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+// Past the query debounce, then one macrotask so the faked desktop reads resolve.
+const advance = (t, ms) =>
+  act(async () => {
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  });
+const settleSearch = (t) => advance(t, 200);
 
 test('a Names query settles with the file-name matches of each project', async (t) => {
   const seen = await mount(t, '/p', { searchProjectFiles: async (project, query) => [`${project}/${query}.ts`] });
   await act(async () => seen.current.setQuery('  foo '));
-  await settleSearch();
+  await settleSearch(t);
   assert.deepEqual(seen.current.settled, {
     projects: '/p',
     query: 'foo',
@@ -52,7 +59,7 @@ test('a Names query settles with the file-name matches of each project', async (
 
 test('a Contents query settles with the full-text results', async (t) => {
   const seen = await mount(t, '/p', {
-    searchWorkspaceText: async (project, options) => ({
+    searchWorkspaceText: async (_project, options) => ({
       files: [],
       matchCount: 3,
       limitHit: false,
@@ -63,7 +70,7 @@ test('a Contents query settles with the full-text results', async (t) => {
     seen.current.setSearchMode('contents');
     seen.current.setQuery('bar');
   });
-  await settleSearch();
+  await settleSearch(t);
   const { settled } = seen.current;
   assert.equal(settled.mode, 'contents');
   assert.equal(settled.error, '');
@@ -82,7 +89,7 @@ test('a Contents query where every project fails settles with the error message'
     seen.current.setSearchMode('contents');
     seen.current.setQuery('bar');
   });
-  await settleSearch();
+  await settleSearch(t);
   assert.equal(seen.current.settled.error, 'index offline');
   assert.deepEqual(seen.current.settled.contents, []);
 });
@@ -112,11 +119,11 @@ test('a search superseded by a newer query never settles', async (t) => {
     },
   });
   await act(async () => seen.current.setQuery('old'));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+  await advance(t, 150);
   await act(async () => seen.current.setQuery('new'));
-  await settleSearch();
+  await settleSearch(t);
   await act(async () => release());
-  await settleSearch();
+  await settleSearch(t);
   assert.equal(seen.current.settled.query, 'new');
   assert.deepEqual(seen.current.settled.names, [{ project: '/p', paths: ['new'], limitHit: false }]);
 });
@@ -128,12 +135,13 @@ test('a failed Names query settles with the error instead of looking like empty 
     },
   });
   await act(async () => seen.current.setQuery('foo'));
-  await settleSearch();
+  await settleSearch(t);
   assert.equal(seen.current.settled.error, 'scanner offline');
   assert.deepEqual(seen.current.settled.names, []);
 });
 
-test('SearchPane shows an error when file-name search fails and a limit notice when capped', async () => {
+test('SearchPane shows an error when file-name search fails and a limit notice when capped', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const mountPane = async (desktop) => {
     window.mixdogDesktop = desktop;
     const host = document.createElement('main');
@@ -148,7 +156,7 @@ test('SearchPane shows an error when file-name search fails and a limit notice w
       setValue.call(input, 'app');
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
-    await settleSearch();
+    await settleSearch(t);
     const detailsButton = [...host.querySelectorAll('button')].find((button) =>
       /Show details/i.test(button.textContent || '')
     );

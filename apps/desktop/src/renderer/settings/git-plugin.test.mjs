@@ -16,7 +16,7 @@ window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 const { BuiltInFeaturesPanel } = await import('./built-in-features-panel.tsx');
 const { GitPanel } = await import('./git-panel.tsx');
 
-test('Git & GitHub detail retains the saved account without commit-message settings or identity writes', async () => {
+test('Git & GitHub detail retains the saved account without identity writes', async () => {
   const changes = [];
   const api = {
     readSettings: async () => ({}),
@@ -51,8 +51,6 @@ test('Git & GitHub detail retains the saved account without commit-message setti
     assert.ok(dialog);
     assert.match(dialog.textContent, /Git & GitHub/);
     assert.match(dialog.textContent, /saved@example.com/);
-    assert.doesNotMatch(dialog.textContent, /Commit messages|Conventional Commits|AI instructions/);
-    assert.equal(dialog.querySelector('textarea'), null);
     assert.deepEqual(changes, []);
   } finally {
     await act(async () => root.unmount());
@@ -131,7 +129,7 @@ test('Git card on a gh-only machine shows a working switch (not Install) and the
     gitGlobalConfig: async () => ({ name: 'Saved Owner', email: 'saved@example.com' }),
   };
   const calls = [];
-  const run = async (capability, args, key, refresh, silent, errorMode) => {
+  const run = async (capability, args, _key, _refresh, _silent, errorMode) => {
     calls.push({ capability, args, errorMode });
     const nextEnabled = args[1];
     return {
@@ -220,7 +218,7 @@ test('Git toggle saves on a missing-git answer and shows the localized reason wh
     gitGlobalConfig: async () => ({ name: 'Saved Owner', email: 'saved@example.com' }),
   };
   const calls = [];
-  const run = async (capability, args, key, refresh, silent, errorMode) => {
+  const run = async (capability, args, _key, _refresh, _silent, errorMode) => {
     calls.push({ capability, args, errorMode });
     return {
       git: {

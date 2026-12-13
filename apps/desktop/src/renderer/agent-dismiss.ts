@@ -6,6 +6,7 @@ import {
   agentPoolStore,
   descendantsHavePendingWork,
   flattenAgentActivityNodes,
+  poolSessionId,
   type AgentActivityNode,
 } from './agent-activity-model';
 import {
@@ -22,20 +23,16 @@ import { timeMs } from './transcript-primitives';
  *  state is unknown are never cleared. */
 const CLEARABLE_AGENT_STATES: ReadonlySet<DesktopAgentActivityState> = new Set(['idle', 'done', 'failed', 'cancelled']);
 
-function agentSessionId(agent: DesktopAgentPoolRow): string {
-  return String(agent.sessionId || '').trim();
-}
-
 /** The session whose dismissed set holds the row: its root owner. */
 function agentDismissOwner(agent: DesktopAgentPoolRow): string {
-  return String(agent.ownerSessionId || '').trim() || agentSessionId(agent);
+  return String(agent.ownerSessionId || '').trim() || poolSessionId(agent);
 }
 
 /** One settled outcome of one agent: its session plus the settle identity the
  *  core fixed for that outcome (`settledAt`). New work settles under a new
  *  identity, so a cleared agent comes back as soon as it runs again. */
 function agentDismissKey(agent: DesktopAgentPoolRow): string {
-  const sessionId = agentSessionId(agent);
+  const sessionId = poolSessionId(agent);
   return sessionId ? `agent:${sessionId}@${timeMs(agent.settledAt)}` : '';
 }
 
@@ -43,7 +40,7 @@ function agentDismissKey(agent: DesktopAgentPoolRow): string {
  *  fixed an identity for. The owner's own Lead row is the group itself and
  *  always stays. */
 function clearableAgentRow(agent: DesktopAgentPoolRow): boolean {
-  const sessionId = agentSessionId(agent);
+  const sessionId = poolSessionId(agent);
   return (
     Boolean(sessionId) &&
     timeMs(agent.settledAt) > 0 &&

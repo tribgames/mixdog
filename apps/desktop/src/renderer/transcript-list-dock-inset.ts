@@ -1,4 +1,5 @@
 import { type MutableRefObject, type RefObject, useCallback, useLayoutEffect, useRef } from 'react';
+import { roundToDevicePixel } from './transcript-list-geometry';
 
 /** The viewport's own custom property for its inset: its scrollbar track,
  *  scroll-padding-bottom, clip-path, fade strip, and jump control stay clear
@@ -10,11 +11,7 @@ const DOCK_SIBLING = ':scope > .composer-region, :scope > .conversation-deleted-
 
 function quantizeDockPx(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  const dpr =
-    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
-  return Math.round(value * dpr) / dpr;
+  return roundToDevicePixel(value);
 }
 
 /** The height of a viewport's bottom the dock covers now, as the list last laid it out. */

@@ -359,12 +359,7 @@ export function StudioSliderPane({ slider }: { slider: StudioSliderRow }) {
         disabled={slider.disabled}
         aria-label={slider.label}
         aria-valuetext={value}
-        onChange={(event) => {
-          // Read the value BEFORE any state updater runs (chat-composer
-          // slider crash note: currentTarget clears by then).
-          const next = Number(event.currentTarget.value);
-          slider.onChange(next);
-        }}
+        onChange={(event) => slider.onChange(Number(event.currentTarget.value))}
       />
       <span>{value}</span>
     </label>

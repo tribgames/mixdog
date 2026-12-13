@@ -810,11 +810,7 @@ function ActiveConnectionPanel({ api }: { api: ConnectionPanelApi }) {
               ? t('This PC · Default name (computer name)')
               : t('This PC · Computer name {{name}}', { name: settings.defaultName })
           }
-          actions={
-            <button type="button" className="conn-btn conn-btn--sm" onClick={() => setDialog({ kind: 'rename-self' })}>
-              {t('Rename')}
-            </button>
-          }
+          actions={<SmallButton onClick={() => setDialog({ kind: 'rename-self' })}>{t('Rename')}</SmallButton>}
         />
         <div className="conn-row">
           <span className="conn-tile">

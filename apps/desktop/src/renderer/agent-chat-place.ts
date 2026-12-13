@@ -339,25 +339,22 @@ function walkHandoffs(places: readonly number[], placeRows: readonly TranscriptR
       const status = String(record.status);
       const line = status === 'working' ? progressLineOf(record) : '';
       if (line && sessionId && !progress.has(sessionId)) progress.set(sessionId, line);
-      if (status === 'blocked') {
-        if (!sessionId) {
+      if (status === 'blocked' && sessionId) {
+        const sendId = typeof record.sendId === 'string' ? record.sendId : '';
+        const ended = resolvedEnd(answered, after, sessionId, sendId);
+        const key = episodeKey(sessionId, ended);
+        if (episodeWaitSeen.has(key)) {
           hiddenReports.add(at);
         } else {
-          const sendId = typeof record.sendId === 'string' ? record.sendId : '';
-          const ended = resolvedEnd(answered, after, sessionId, sendId);
-          const key = episodeKey(sessionId, ended);
-          if (episodeWaitSeen.has(key)) {
-            hiddenReports.add(at);
-          } else {
-            episodeWaitSeen.add(key);
-            if (ended) waitEnded.set(at, ended.status);
-            if (!lineSessions.has(sessionId)) {
-              lineSessions.add(sessionId);
-              waitPrompts.add(at);
-            }
+          episodeWaitSeen.add(key);
+          if (ended) waitEnded.set(at, ended.status);
+          if (!lineSessions.has(sessionId)) {
+            lineSessions.add(sessionId);
+            waitPrompts.add(at);
           }
         }
       } else if (!TASK_REPORT_ENDED.has(status)) {
+        // A start, progress, or a wait that names no session.
         hiddenReports.add(at);
       }
       const ends = reportEnds(record);

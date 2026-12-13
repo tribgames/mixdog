@@ -47,6 +47,30 @@ const abortError = (): DOMException => new DOMException('The operation was abort
 const hostOfWindow = (): CapabilitiesHost | undefined =>
   (globalThis as { mixdogDesktopHost?: CapabilitiesHost }).mixdogDesktopHost;
 
+/** `invoke` settled by `signal` as well: an abort runs `cancel` and rejects with an AbortError at once. */
+function abortable<T>(invoke: () => Promise<T>, signal: AbortSignal, cancel: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      cancel();
+      reject(abortError());
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    invoke().then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (reason) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(reason);
+      }
+    );
+  });
+}
 export function createCapabilitiesApi(
   ctx: DirectContext,
   options: CapabilitiesApiOptions = {}
@@ -118,36 +142,16 @@ export function createCapabilitiesApi(
           VALUE_ONLY_CAPABILITIES.has(capability)
             ? (lane.invokeValue<T>(capability, callArgs, sessionId) as Promise<DesktopCapabilityResult<T>>)
             : lane.invoke<T>(capability, callArgs, sessionId);
-        let result: DesktopCapabilityResult<T>;
-        if (capability === 'transcribeAudio' && signal) {
-          result = await new Promise<DesktopCapabilityResult<T>>((resolve, reject) => {
-            const onAbort = (): void => {
-              try {
-                connection.notify('voice/transcription/cancel', takeId ? { takeId } : {});
-              } catch {
-                // Disconnected: closing the socket already cancels the server call.
-              }
-              reject(abortError());
-            };
-            if (signal.aborted) {
-              onAbort();
-              return;
-            }
-            signal.addEventListener('abort', onAbort, { once: true });
-            invoke().then(
-              (value) => {
-                signal.removeEventListener('abort', onAbort);
-                resolve(value);
-              },
-              (reason) => {
-                signal.removeEventListener('abort', onAbort);
-                reject(reason);
-              }
-            );
-          });
-        } else {
-          result = await invoke();
-        }
+        const result =
+          capability === 'transcribeAudio' && signal
+            ? await abortable(invoke, signal, () => {
+                try {
+                  connection.notify('voice/transcription/cancel', takeId ? { takeId } : {});
+                } catch {
+                  // Disconnected: closing the socket already cancels the server call.
+                }
+              })
+            : await invoke();
         if (result?.snapshot !== undefined) lastSnapshot = result.snapshot;
         if (SIGN_IN_CAPABILITIES.has(capability)) {
           const host = options.host ?? hostOfWindow();

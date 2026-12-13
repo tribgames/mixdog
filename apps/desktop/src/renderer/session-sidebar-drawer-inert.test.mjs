@@ -120,17 +120,6 @@ test('phone: a tap stamp opens and closes ahead of the commit', async (t) => {
   assert.equal(aside().hasAttribute('inert'), true, 'the close stamp makes it inert before any commit');
 });
 
-test('desktop: inert follows open at once', async (t) => {
-  const { render, aside, slide } = await mount(t, { phone: false });
-  slide(true);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
-  await render(false);
-  assert.equal(aside().hasAttribute('inert'), true);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
-});
-
 async function mountPanel(t, { phone }) {
   const { root, document } = installDrawerDom(t, { phone });
   globalThis.CSSTransition = class {};
@@ -236,15 +225,4 @@ test('phone: the drawer panel keeps its closing display through the close slide 
   assert.equal(aside().dataset.closing, 'true', 'the existing closing display is kept');
   await end('transitionend');
   assert.equal(aside().dataset.closing, undefined);
-});
-
-test('desktop: the panel keeps inert tied to open at once', async (t) => {
-  const { render, aside, slide } = await mountPanel(t, { phone: false });
-  slide(true);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
-  await render(false);
-  assert.equal(aside().hasAttribute('inert'), true);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
 });

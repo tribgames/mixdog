@@ -11,12 +11,12 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const ARTIFACT_SCHEMA = 2;
-export const CORE_PROFILE = 'release-local';
+const ARTIFACT_SCHEMA = 2;
+const CORE_PROFILE = 'release-local';
 export const CORE_BINARIES = ['mixdogd', 'mixdog-askpass'];
 /** Read by every core build whatever its sources include: the workspace (vendored crates, `.cargo` and the lock
  *  file among them) and the toolchain pin. The files a build reads outside these come from its dep-info. */
-export const CORE_ROOT_INPUTS = ['native/core', 'rust-toolchain.toml'];
+const CORE_ROOT_INPUTS = ['native/core', 'rust-toolchain.toml'];
 /** Ignored files a core build reads: the OAuth client mixdog-mcp's build script embeds when the environment names none
  *  (its dep-info names only the folder it watches). They never enter a commit: the build worktree gets a copy only its
  *  user can read (placePrivateInputs), and the key one digest of their bytes (privateInputsDigest). */
@@ -42,12 +42,12 @@ const TOOLCHAIN_FILES = ['rust-toolchain.toml', 'rust-toolchain'].flatMap((name)
 ]);
 /** Checked for uncommitted edits when the deploy runs outside a snapshot, before any artifact names them. */
 const CORE_INPUT_DIRS = ['native', 'src', 'apps/desktop/src/shared', 'apps/desktop/build'];
-export const BUILD_WORKTREE_NAME = 'mixdog-deploy-core';
+const BUILD_WORKTREE_NAME = 'mixdog-deploy-core';
 
 export const exeName = (name, platform = process.platform) => (platform === 'win32' ? `${name}.exe` : name);
 
 /** The one cargo invocation of a deploy: the two programs it installs, nothing else. */
-export function coreBuildArgs(profile = CORE_PROFILE) {
+function coreBuildArgs(profile = CORE_PROFILE) {
   return [
     'build',
     '--profile',
@@ -68,7 +68,7 @@ export function coreBuildArgs(profile = CORE_PROFILE) {
 /** Where the deploy keeps its build worktree and its artifacts: beside the build gate (its volume holds the targets),
  *  or under the user's local data without one. The worktree's folder name is what the gate names its target after,
  *  so every deploy builds in the same warm target. */
-export function deployLocations({ gate = '', env = process.env } = {}) {
+function deployLocations({ gate = '', env = process.env } = {}) {
   const root = env.MIXDOG_DEPLOY_BUILD_ROOT
     ? resolve(env.MIXDOG_DEPLOY_BUILD_ROOT)
     : gate
@@ -133,7 +133,7 @@ async function commitOf(repo, commit) {
 }
 
 /** The object of each path at `commit`: `<id> tree` for a directory, `<id> blob` for a file, `missing` for neither. */
-export async function objectIds(repo, commit, paths) {
+async function objectIds(repo, commit, paths) {
   const unique = [...new Set(paths)].sort();
   if (!unique.length) return {};
   const out = await gitWithInput(
@@ -150,7 +150,7 @@ export async function objectIds(repo, commit, paths) {
 }
 
 /** The variables of `env` a build's bytes depend on, with the ones its build scripts declared (`declared`). */
-export function keyedEnvNames(env, declared = []) {
+function keyedEnvNames(env, declared = []) {
   const names = new Set([...KEYED_ENV, ...declared]);
   for (const name of Object.keys(env)) {
     const upper = name.toUpperCase();
@@ -160,7 +160,7 @@ export function keyedEnvNames(env, declared = []) {
 }
 
 /** The variables the build scripts under `buildDir` (`<profile>/build`) declared they read. */
-export async function declaredEnv(buildDir) {
+async function declaredEnv(buildDir) {
   let entries = [];
   try {
     entries = await readdir(buildDir, { withFileTypes: true });
@@ -181,7 +181,7 @@ export async function declaredEnv(buildDir) {
 
 /** The compiler a build in `cwd` runs, as `rustc -vV` answers there: the toolchain rustup resolves (the pin or
  *  RUSTUP_TOOLCHAIN) or the one RUSTC names, with its commit, so a reinstalled toolchain of the same name differs. */
-export async function toolchainAt(cwd, env = process.env) {
+async function toolchainAt(cwd, env = process.env) {
   const { stdout } = await execFileAsync(env.RUSTC || 'rustc', ['-vV'], { cwd, env, windowsHide: true });
   return stdout.trim();
 }
@@ -206,7 +206,7 @@ async function toolchainOfCommit(repo, commit, scratch, env) {
 /** What of the environment changes the bytes cargo writes without being a file of the commit: the user's cargo config,
  *  the compiler, the keyed variables (one digest: the OAuth secret among them is never written out) and the private
  *  inputs (`privateDigest`, privateInputsDigest). */
-export async function buildEnvironment(
+async function buildEnvironment(
   env = process.env,
   { names = keyedEnvNames(env), toolchain = null, privateDigest = null } = {}
 ) {
@@ -231,7 +231,7 @@ const readIfPresent = (path) =>
   });
 
 /** One digest of the PRIVATE_INPUTS under `root`, each by the sha256 of its bytes or null where `root` has none. */
-export async function privateInputsDigest(root) {
+async function privateInputsDigest(root) {
   const files = {};
   for (const path of PRIVATE_INPUTS) {
     const bytes = await readIfPresent(join(root, ...path.split('/')));
@@ -280,7 +280,7 @@ export async function placePrivateInputs({ from, worktree, platform = process.pl
 /** The programs this build wrote, as cargo reported them (`--message-format=json`): the executable of each of
  *  CORE_BINARIES, inside `targetDir`. A target triple or another profile moves them, so an older program elsewhere in
  *  the warm target is never taken for this build's. */
-export function reportedPrograms(messages, targetDir) {
+function reportedPrograms(messages, targetDir) {
   const key = (path) => (process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path));
   const inside = key(targetDir) + sep;
   const found = {};
@@ -351,7 +351,7 @@ export function externalInputs(files, root) {
   return [...out].sort();
 }
 
-export async function readManifests(store) {
+async function readManifests(store) {
   let entries;
   try {
     entries = await readdir(store, { withFileTypes: true });
@@ -376,7 +376,7 @@ export async function readManifests(store) {
 }
 
 /** The artifact in `dir`, once every file it holds is the one its manifest recorded. */
-export async function verifyArtifact(dir) {
+async function verifyArtifact(dir) {
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
   for (const [name, expected] of Object.entries(manifest.files ?? {})) {
     const actual = await sha256File(join(dir, name));
@@ -431,7 +431,7 @@ export async function lookupArtifact({
 }
 
 /** The worktree holds exactly `commit`: its HEAD, and no file that differs from it, untracked ones included. */
-export async function assertWorktreeAt(worktree, commit) {
+async function assertWorktreeAt(worktree, commit) {
   const wanted = await commitOf(worktree, commit);
   const head = (await git(worktree, ['rev-parse', 'HEAD'])).trim();
   if (head !== wanted) throw new Error(`The core build worktree ${worktree} is at ${head}, not the deploy's ${wanted}`);
@@ -465,7 +465,7 @@ export async function prepareWorktree({ repo, worktree, commit, privateRoot = re
 }
 
 /** Keeps the newest `max` artifacts and any whose mixdogd is the one installed (`keepCore`, a sha256). */
-export async function pruneStore(store, { max = 4, keepCore = '' } = {}) {
+async function pruneStore(store, { max = 4, keepCore = '' } = {}) {
   let kept = 0;
   for (const manifest of await readManifests(store)) {
     if (keepCore && manifest.files?.[exeName('mixdogd', manifest.inputs?.platform)] === keepCore) continue;

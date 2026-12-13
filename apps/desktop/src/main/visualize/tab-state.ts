@@ -516,9 +516,8 @@ export function rekeyFileTab(
 /** Mark a file tab missing, clearing stale canonical target paths and migrating its key off
  *  any stale resolved destination onto its requested-path identity. */
 export function markFileTabMissing(state: Pick<SessionState, 'tabs' | 'history'> | undefined, tab: TabState): void {
-  if (tab.targets.length && tab.targets.every((target) => target.path)) {
-    tab.lastCanonicalKey = fileTargetsKey(tab.targets);
-  }
+  const canonicalKey = resolvedCanonicalKey(tab.targets);
+  if (canonicalKey) tab.lastCanonicalKey = canonicalKey;
   tab.missing = true;
   tab.targets = tab.targets.map((target) => ({ ...target, path: '' }));
   if (!state || !tab.targets.length) return;
@@ -540,9 +539,8 @@ export function installLivePanes(tab: TabState, panes: VisualizePaneView[], fiel
   tab.panes = panes;
   tab.missing = false;
   if (fields) Object.assign(tab, fields);
-  if (tab.targets.length && tab.targets.every((target) => target.path)) {
-    tab.lastCanonicalKey = fileTargetsKey(tab.targets);
-  }
+  const canonicalKey = resolvedCanonicalKey(tab.targets);
+  if (canonicalKey) tab.lastCanonicalKey = canonicalKey;
 }
 
 /** True when `tab`'s missing live files are part of what is currently displayed (live view or compare mode). */
@@ -600,9 +598,16 @@ export function shownLayout<T>(tab: TabState, old: T[], live: T[]): T[] {
 export function displayedPanes(tab: TabState): VisualizePaneView[] {
   const shown = tab.shown;
   if (!shown) return tab.panes;
-  const old = shown.panes.map((pane) => ({ ...pane, version: shown.n }));
-  return tab.compare ? interleave(old, tab.panes) : old;
+  return shownLayout(
+    tab,
+    shown.panes.map((pane) => ({ ...pane, version: shown.n })),
+    tab.panes
+  );
 }
+
+/** The file paths the tab draws, in `shownLayout` order. */
+export const shownFilePaths = (tab: TabState): string[] =>
+  shownLayout(tab, tab.shown?.targets ?? [], tab.targets).map((file) => file.path);
 
 function versionFields(
   tab: TabState

@@ -684,7 +684,7 @@ function PluginDetailDialog({
         String(open.description || '').trim() ||
         [String(open.version || '').trim(), String(open.sourceType || '').trim()].filter(Boolean).join(' · ')
       }
-      enabled={open.enabled !== false}
+      enabled={pluginOn}
       busy={busy}
       onToggle={(next) => void run('setPluginEnabled', [open, next])}
       footer={

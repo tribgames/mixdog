@@ -10,7 +10,7 @@ import type {
 import type { ComputerPermissions } from '../computer/shared/permissions';
 import { HOST_INVALID_PARAMS, HostRpcError, type HostConnection, objectParams } from './connection';
 
-export const HOST_COMPUTER_PERMISSIONS = 'host/computer/permissions';
+const HOST_COMPUTER_PERMISSIONS = 'host/computer/permissions';
 
 export interface ComputerPermissionReads {
   /** `readComputerPermissions`. */

@@ -39,8 +39,10 @@ function pathName(path: string | null | undefined): string {
   );
 }
 
-/** Holds the modal layer while open: Escape closes, Tab keeps focus in the input, focus returns on release. */
-function useSearchModalLayer(
+/** Holds the modal layer while a quick-access dialog is open: Escape closes, Tab keeps focus in the input, focus
+ *  returns on release. Lives here, in the startup bundle, so the lazily loaded workbench overlays share it without
+ *  pulling their chunk into startup. */
+export function useQuickAccessModalLayer(
   surfaceRef: RefObject<HTMLDivElement | null>,
   inputRef: RefObject<HTMLInputElement | null>,
   onCloseRef: { readonly current: () => void }
@@ -115,7 +117,7 @@ function SessionSearchDialog({ sessions, onOpenSession, onClose }: SessionSearch
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [rowLimit, setRowLimit] = useState(PAGE_ROWS);
 
-  useSearchModalLayer(surfaceRef, inputRef, onCloseRef);
+  useQuickAccessModalLayer(surfaceRef, inputRef, onCloseRef);
   const { contentHits, contentPending } = useSessionContentSearch(query);
 
   const matches = useMemo(

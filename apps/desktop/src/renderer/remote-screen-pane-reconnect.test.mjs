@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -32,8 +33,9 @@ const geometry = {
   pixelWidth: 1280,
   pixelHeight: 720,
 };
-const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
-const flush = () => act(async () => wait(10));
+/** Before a "nothing happened" check: the pane has no timer on these paths, what it would send goes out in promise
+ *  continuations and frames (here a 0 ms timeout), so a short turn of the loop proves the absence. */
+const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
 
 const peers = [];
 class FakeChannel {
@@ -62,8 +64,9 @@ class FakePeer {
     this.localDescription = description;
   }
   async addIceCandidate() {}
-  async getStats() {
-    return this.report;
+  getStats() {
+    this.statsRead = Promise.resolve(this.report);
+    return this.statsRead;
   }
   close() {
     this.closed = true;
@@ -133,13 +136,16 @@ async function goLive(host, n) {
       })
     )
   );
-  await flush();
-  await act(async () => peers.at(-1).connect());
-  await flush();
+  await waitFor(() => host.signals.some((signal) => signal.type === 'answer' && signal.connectionId === connectionId));
+  // The viewer checks the certificate in the stats it reads on the connected state, then takes the promote.
+  await act(async () => {
+    peers.at(-1).connect();
+    await peers.at(-1).statsRead;
+  });
   await act(async () =>
     host.listener(desktop({ type: 'promote', connectionId, generation: 1, inputEpoch: 2, geometryGeneration: 1 }))
   );
-  await flush();
+  await waitFor(() => document.querySelector('.remote-screen-picture')?.style.opacity === '1');
 }
 
 const readies = (host) => host.signals.filter((signal) => signal.type === 'ready').length;
@@ -167,7 +173,7 @@ test('regression: the screen pane survives the phone losing its connection and c
   );
   try {
     await act(async () => root.render(tree));
-    await flush();
+    await waitFor(() => readies(host) === 1);
     assert.equal(readies(host), 1, 'the view asks for the screen');
     await goLive(host, 1);
     assert.equal(document.querySelector('.remote-screen-picture').style.opacity, '1', 'live');
@@ -189,7 +195,7 @@ test('regression: the screen pane survives the phone losing its connection and c
       setRemoteConnectionState('connected');
       window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
     });
-    await flush();
+    await waitFor(() => readies(host) === 2);
     assert.equal(readies(host), 2, 'the view asks for the screen again by itself');
     assert.deepEqual(departures(host), [], 'the old viewer must not send a close over the new relay');
     assertSilent(element, 'until the new session pictures');
@@ -241,17 +247,17 @@ test('a session the PC ended because the phone’s connection left starts again;
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     await goLive(host, 3);
     await push({ state: 'stopped', reason: 'viewer-left', helper: 'not-needed', control: false });
-    await flush();
+    await waitFor(() => readies(host) === 2);
     assert.equal(readies(host), 2, 'asked again at once: the relay is up');
     assertSilent(element, 'after a viewer-left stop');
 
     await goLive(host, 4);
     const video = element.querySelector('video');
     await push({ state: 'stopped', reason: 'user', helper: 'not-needed', control: false });
-    await flush();
+    await waitFor(() => peers.at(-1).closed);
     assert.equal(peers.at(-1).closed, true, 'the host stop releases the receiving peer');
     assert.equal(video.srcObject, null, 'the detached video no longer retains the stream');
     await act(async () => window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT)));
@@ -274,7 +280,7 @@ test('regression: a deliberate stop overtaking a queued reconnect stands: no new
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     await goLive(host, 5);
     const before = readies(host);
     // A new relay connection queues a replacement; the PC's user stops the
@@ -338,19 +344,19 @@ test('regression: leaving the app and coming back does not undo a deliberate sto
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     await goLive(host, 6);
 
     // Live: away and back asks for the screen again, and it is live again.
     const live = readies(host);
     await setVisibility('hidden');
-    await flush();
+    await waitFor(() => departures(host).length === 1);
     assert.deepEqual(
       departures(host).map(({ connectionId }) => connectionId),
       ['conn0000000000000006']
     );
     await setVisibility('visible');
-    await flush();
+    await waitFor(() => readies(host) === live + 1);
     assert.equal(readies(host), live + 1, 'shown again: a new ready');
     await goLive(host, 7);
     await act(async () =>
@@ -388,10 +394,10 @@ test('regression: the app goes to the background, its relay session ends, and on
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     await goLive(host, 10);
     await setVisibility('hidden');
-    await flush();
+    await waitFor(() => departures(host).length === 1);
     // The phone suspends: its session ends and the shim loses the host's members.
     host.up = false;
     await act(async () => setRemoteConnectionState('connecting'));
@@ -411,7 +417,7 @@ test('regression: the app goes to the background, its relay session ends, and on
       setRemoteConnectionState('connected');
       window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
     });
-    await flush();
+    await waitFor(() => readies(host) === before + 1);
     assert.equal(readies(host), before + 1, 'asked again on the new session');
     await goLive(host, 11);
     assert.equal(element.querySelector('.remote-screen-picture')?.style.opacity, '1', 'live again');
@@ -432,18 +438,18 @@ test('a PC that ends the attempt before offering shows the error card; Try again
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     assert.equal(readies(host), 1);
     await act(async () =>
       host.listener(
         desktop({ type: 'close', connectionId: 'conn0000000000000012', generation: 1, reason: 'viewer-left' })
       )
     );
-    await flush();
+    await waitFor(() => /Could not connect to PC screen/.test(element.textContent));
     assert.match(element.textContent, /Could not connect to PC screen/);
     const again = [...element.querySelectorAll('button')].find((button) => button.textContent === 'Try again');
     await act(async () => again.click());
-    await flush();
+    await waitFor(() => readies(host) === 2);
     assert.equal(readies(host), 2, 'Try again asks the PC again');
     await goLive(host, 13);
     assert.equal(element.querySelector('.remote-screen-picture')?.style.opacity, '1', 'live after Try again');
@@ -480,7 +486,7 @@ test('regression: a late offer to a replacement a deliberate stop left unstarted
     await act(async () =>
       root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
     );
-    await flush();
+    await waitFor(() => readies(host) === 1);
     await goLive(host, 8);
     // A queued replacement, overtaken by the PC's user stopping the session
     // before React commits it (one batch).
@@ -501,7 +507,7 @@ test('regression: a late offer to a replacement a deliberate stop left unstarted
     // View again: the user asks for it, and the same offer is taken.
     const again = [...element.querySelectorAll('button')].find((button) => button.textContent === 'View again');
     await act(async () => again.click());
-    await flush();
+    await waitFor(() => readies(host) === before.readies + 1);
     assert.equal(readies(host), before.readies + 1, 'asked for again');
     await goLive(host, 9);
     assert.equal(peers.length, before.peers + 1, 'a peer for the asked-for session');

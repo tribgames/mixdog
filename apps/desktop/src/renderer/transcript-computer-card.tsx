@@ -22,6 +22,11 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
+function notify() {
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
 function claim(taskKey: string, owner: string) {
   let entry = notices.get(taskKey);
   if (!entry) {
@@ -42,8 +47,7 @@ function noteWindowSuccess(taskKey: string, groupKey: string, at: number) {
   }
   if (groups.get(groupKey) === at) return;
   groups.set(groupKey, at);
-  version += 1;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 function succeededAfter(taskKey: string, ownGroupKey: string, refusalAt: number) {
@@ -57,8 +61,7 @@ function dismiss(taskKey: string) {
   const entry = notices.get(taskKey);
   if (!entry) return;
   entry.dismissed = true;
-  version += 1;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 /** Under a group of tool calls: Linux refused a window action because the

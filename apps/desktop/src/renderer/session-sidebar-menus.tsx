@@ -51,9 +51,8 @@ interface ProjectMenuActions {
 export const afterMenu = (action: () => void) => () => window.setTimeout(action, 0);
 
 /** "Move to project" (the other projects, and a new one) and "Remove from
- *  project": the session menu's move, also the session panel's Project row.
- *  Nothing when there is nowhere to move. */
-export function projectMoveItems({
+ *  project": the session menu's move. Nothing when there is nowhere to move. */
+function projectMoveItems({
   sessionId,
   groups,
   currentKey,

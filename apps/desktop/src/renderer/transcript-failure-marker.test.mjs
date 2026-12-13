@@ -98,6 +98,7 @@ test('the latest overload is muted, heads alone and offers Retry with Switch mod
   const { notice, button, expand, retried } = await renderFailure(t, FAILURES.overloaded);
   assert.equal(notice.dataset.severity, 'transient');
   assert.equal(notice.querySelector('.error-notice-copy').textContent, 'The provider is busy right now.');
+  assert.doesNotMatch(notice.textContent, /overloaded_error/);
   const requests = [];
   const claim = (event) => {
     event.preventDefault();
@@ -109,6 +110,7 @@ test('the latest overload is muted, heads alone and offers Retry with Switch mod
   await act(async () => button('Retry').click());
   assert.deepEqual(retried, ['turn:u1']);
   assert.match(await expand(), /Try again in a moment, or switch to another model\./);
+  assert.deepEqual(rawDetails(notice), ['API 529 overloaded_error: Overloaded'], 'the provider sentence is detail');
 });
 
 test('a provider failure names the provider the turn ran on, keeping its severity, its next step behind details', async (t) => {
@@ -213,13 +215,6 @@ test('a typed rate limit heads alone; the wait it reported and the provider sent
   assert.match(details, /The provider asked to wait 1m 30s before retrying\./);
   assert.doesNotMatch(details, /Try again in/);
   assert.deepEqual(rawDetails(notice), [RATE_WORDS]);
-});
-
-test('an overload heads alone; the provider sentence is detail', async (t) => {
-  const { notice, expand } = await renderFailure(t, FAILURES.overloaded);
-  assert.doesNotMatch(notice.textContent, /overloaded_error/);
-  await expand();
-  assert.deepEqual(rawDetails(notice), ['API 529 overloaded_error: Overloaded']);
 });
 
 test('a notice that does not collapse keeps a busy or rate-limited provider sentence to itself', async (t) => {

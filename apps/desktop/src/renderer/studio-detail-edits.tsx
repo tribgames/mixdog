@@ -216,7 +216,7 @@ export function StudioDetailImageEdits({
             className="studio-detail-edit-engine"
             ariaLabel={t('Edit with')}
             tooltip={spend}
-            value={studioEditEngineKey(engine)}
+            value={engineKey}
             displayValue={engine.label}
             options={engines.map((entry) => ({
               value: studioEditEngineKey(entry),

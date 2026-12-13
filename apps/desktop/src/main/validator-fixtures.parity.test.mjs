@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import fs, { readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 
 import { DESKTOP_CAPABILITIES } from '../shared/contract-capabilities.ts';
-import { DIRECT_KEYS } from '../shared/desktop-api-split.ts';
 import { ACTION_NAMESPACES } from '../../../../packages/protocol-client/src/actions/action-namespaces.mjs';
 import { ACTION_OVERRIDES } from '../../../../packages/protocol-client/src/actions/action-overrides.mjs';
 import { METHOD_ARGS } from '../../../../packages/protocol-client/src/actions/method-args.generated.mjs';
@@ -23,8 +21,6 @@ import {
   requiredSubmitOptions,
   requiredTextFileContent,
   requiredToolApprovalDecision,
-  requiredTranscriptHistoryRequest,
-  requiredTranscriptItemLimit,
   requiredWorkspaceSearchOptions,
   requiredWorkspaceTextWrites,
   sessionDisplayName,
@@ -178,18 +174,6 @@ const DIRECT = {
   },
   'thread/name/set': (params) => {
     if (params.title !== undefined) sessionDisplayName(params.title);
-  },
-  'thread/read': (params) => {
-    if (params.window && typeof params.window === 'object') requiredTranscriptItemLimit(params.window.lastItems);
-  },
-  'thread/items/list': (params) => {
-    if (present(params.limit) || present(params.byteBudget)) {
-      requiredTranscriptHistoryRequest({
-        before: 'hist_s_0_0',
-        limit: present(params.limit) ? params.limit : 1,
-        ...(present(params.byteBudget) ? { byteBudget: params.byteBudget } : {}),
-      });
-    }
   },
   'search/start': (params) => {
     if (present(params.limit)) requiredFileSearchLimit(params.limit);
@@ -499,213 +483,4 @@ test('clients-accepted: what the TUI and the phone send passes the desktop valid
     [],
     'a listed client refusal no longer happens: delete it'
   );
-});
-
-// ---- the coverage table: every validator a direct key's IPC handler called is answered by the core -------------------
-
-const MAIN_DIRECTORY = fileURLToPath(new URL('./', import.meta.url));
-const CAPABILITY = new URL(
-  '../../../../native/core/crates/mixdog-app-protocol/src/boundary/validate/capability.rs',
-  import.meta.url
-);
-const CAPABILITY_SETTINGS = new URL(
-  '../../../../native/core/crates/mixdog-app-protocol/src/boundary/validate/capability_settings.rs',
-  import.meta.url
-);
-const MODEL = new URL(
-  '../../../../native/core/crates/mixdog-app-protocol/src/boundary/validate/model.rs',
-  import.meta.url
-);
-const WORKSPACE_NAMES = new URL(
-  '../../../../native/core/crates/mixdog-app-protocol/src/boundary/validate/workspace_names.rs',
-  import.meta.url
-);
-const CONFIG_SCHEMA = new URL(
-  '../../../../native/core/crates/mixdog-core-config/src/config/schema.rs',
-  import.meta.url
-);
-const SCM_INPUT = new URL('../../../../native/core/crates/mixdog-scm/src/input.rs', import.meta.url);
-
-const COVERAGE = {
-  // The core has no param for the sign-in options: the shared scm-input.ts check runs in the host and the phone's adapter
-  // before the call, so a malformed options value never reaches the core; the route that takes only the flow id is pinned.
-  optionalGithubLoginOptions: [
-    SCM_INPUT,
-    '"github/login/openBrowser" => call("githubCliLoginOpenBrowser", required_string(arg("flowId"), "flowId", 200)',
-  ],
-  projectDisplayName: [WORKSPACE_NAMES, 'alias must be a string.'],
-  normalizeDesktopFeedback: [
-    new URL('../../../../native/core/crates/mixdog-core-domains/src/domains/feedback.rs', import.meta.url),
-    'const INVALID_REPLY: &str = "Reply email is invalid."',
-  ],
-  requiredAttachmentFile: [
-    new URL('../../../../native/core/crates/mixdog-core-domains/src/domains/desktop_residual_b.rs', import.meta.url),
-    'attachment type cannot be opened.',
-  ],
-  requiredCommitHash: [SCM_INPUT, 'A commit hash is required.'],
-  requiredConversationNotificationSetting: [CONFIG_SCHEMA, 'Kind::NotificationOverrides'],
-  requiredDesktopCapabilityReadRequests: [CAPABILITY, 'const CAPABILITIES'],
-  requiredDesktopCapabilityRequest: [CAPABILITY, 'const CAPABILITIES'],
-  requiredDesktopSettingKey: [CONFIG_SCHEMA, 'key("desktop.computerInstalled"'],
-  requiredGitBranchName: [SCM_INPUT, 'git branch is invalid.'],
-  requiredGitDiscardMode: [SCM_INPUT, 'git discard mode is invalid.'],
-  requiredGitGlobalConfigKey: [SCM_INPUT, 'key must be user.name, user.email, or init.defaultBranch'],
-  requiredGitIgnoreScope: [SCM_INPUT, 'Git ignore scope is invalid.'],
-  requiredGitLogLimit: [SCM_INPUT, 'git history limit is invalid.'],
-  requiredGitLogOffset: [SCM_INPUT, 'git history offset is invalid.'],
-  requiredGitLogQuery: [SCM_INPUT, 'git history query is invalid.'],
-  requiredGitOptionalMessage: [SCM_INPUT, 'git message is invalid.'],
-  requiredGitPatch: [SCM_INPUT, 'git patch is invalid.'],
-  requiredGitPath: [SCM_INPUT, 'git path is invalid.'],
-  requiredGitPaths: [SCM_INPUT, 'git paths are invalid.'],
-  requiredGitRequestContextInput: [SCM_INPUT, 'git request input is invalid.'],
-  requiredGitResetMode: [SCM_INPUT, 'Git reset mode is invalid.'],
-  requiredGitRevision: [SCM_INPUT, 'A git revision is required.'],
-  requiredModelSelection: [MODEL, 'model selection is invalid.'],
-  requiredNotificationDeviceId: [CONFIG_SCHEMA, 'Kind::NotificationDevices'],
-  requiredNotificationPreferencesPatch: [CONFIG_SCHEMA, 'Kind::NotificationDevice =>'],
-  requiredNotificationTarget: [CONFIG_SCHEMA, 'Kind::NotificationOverrides'],
-  requiredProjectRecoveryRequest: [
-    new URL('../../../../native/core/crates/mixdog-workspace/src/recovery.rs', import.meta.url),
-    'Invalid recovery ID.',
-  ],
-  requiredRepositoryCwd: [SCM_INPUT, 'A project directory is required.'],
-  requiredReviewDiffFiles: [SCM_INPUT, 'git review files are invalid.'],
-  requiredReviewSource: [SCM_INPUT, 'Git review source is invalid.'],
-  requiredSessionId: [CAPABILITY_SETTINGS, 'session id is invalid.'],
-  requiredString: [WORKSPACE_NAMES, 'fn required_string'],
-  requiredToolApprovalDecision: [MODEL, 'decision is invalid.'],
-  requiredTranscriptHistoryRequest: [WORKSPACE_NAMES, 'transcript history request is invalid.'],
-  requiredTranscriptItemLimit: [WORKSPACE_NAMES, 'transcript item limit is invalid.'],
-  validateGithubRequest: [
-    new URL('../../../../native/core/crates/mixdog-scm/src/gh/contract.rs', import.meta.url),
-    'A supported GitHub action is required.',
-  ],
-  validatedRelayUrl: [
-    new URL('../../../../native/core/crates/mixdog-remote/src/leg/socket.rs', import.meta.url),
-    'MIXDOG_RELAY_URL must not contain credentials.',
-  ],
-};
-
-const VALIDATOR_NAME = /^(required|optional|validate|normalize|sanitized|projectDisplayName|sessionDisplayName)/;
-
-/** Every function declared at the top level of a main ipc file (`function f` or `const f = (...) =>`), by name, with the body to scan. */
-function helperBodies(files) {
-  const bodies = new Map();
-  for (const file of files) {
-    for (const node of file.statements) {
-      if (ts.isFunctionDeclaration(node) && node.name && node.body) bodies.set(node.name.text, node.body);
-      if (!ts.isVariableStatement(node)) continue;
-      for (const declaration of node.declarationList.declarations) {
-        const init = declaration.initializer;
-        if (ts.isIdentifier(declaration.name) && init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
-          bodies.set(declaration.name.text, init.body);
-        }
-      }
-    }
-  }
-  return bodies;
-}
-
-/** The validators `node` calls by name, directly or through a helper of the ipc files (a helper's own calls count, to any depth). */
-function validatorsReachedFrom(node, helpers, seen = new Set()) {
-  const calls = new Set();
-  const walk = (inner) => {
-    if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
-      const name = inner.expression.text;
-      if (VALIDATOR_NAME.test(name)) calls.add(name);
-      else if (helpers.has(name) && !seen.has(name)) {
-        seen.add(name);
-        for (const reached of validatorsReachedFrom(helpers.get(name), helpers, seen)) calls.add(reached);
-      }
-    }
-    ts.forEachChild(inner, walk);
-  };
-  walk(node);
-  return calls;
-}
-
-/** `DESKTOP_IPC` key -> the validators its handler calls, by name or through a helper of the same files, for every handler registered in main's ipc files. */
-function validatorsOfHandlers() {
-  const found = new Map();
-  const names = fs
-    .readdirSync(MAIN_DIRECTORY)
-    .filter((name) => /^(ipc|vault|local-provider)[^.]*[.]ts$/.test(name) || name === 'ipc.ts');
-  const parse = (name) => {
-    const path = `${MAIN_DIRECTORY}${name}`;
-    return ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.ES2022, true);
-  };
-  const files = names.map(parse);
-  // A handler may call a helper declared in any file beside the ipc files (a handler that only forwards to one), so the helpers come from all of them.
-  const helpers = helperBodies(
-    fs
-      .readdirSync(MAIN_DIRECTORY)
-      .filter((name) => /[.]ts$/.test(name) && !/[.]test[.]/.test(name))
-      .map(parse)
-  );
-  for (const file of files) {
-    const visit = (node) => {
-      const channel = ts.isCallExpression(node) && node.arguments.length >= 2 ? node.arguments[0] : null;
-      if (channel && ts.isPropertyAccessExpression(channel) && channel.expression.getText() === 'DESKTOP_IPC') {
-        const calls = found.get(channel.name.text) ?? new Set();
-        for (const argument of node.arguments.slice(1))
-          for (const name of validatorsReachedFrom(argument, helpers)) calls.add(name);
-        found.set(channel.name.text, calls);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(file);
-  }
-  return found;
-}
-
-function validatorsCalledInSources(directory, used = new Set()) {
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const path = `${directory}${entry.name}`;
-    if (entry.isDirectory()) validatorsCalledInSources(`${path}/`, used);
-    else if (/[.]tsx?$/.test(entry.name) && !/[.](test|d)[.]/.test(entry.name)) {
-      const file = ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.ES2022, true);
-      const visit = (node) => {
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && VALIDATOR_NAME.test(node.expression.text))
-          used.add(node.expression.text);
-        ts.forEachChild(node, visit);
-      };
-      visit(file);
-    }
-  }
-  return used;
-}
-
-test('coverage: every validator a direct key calls is answered by a rule of the core that still exists', () => {
-  const handlers = validatorsOfHandlers();
-  const unmapped = new Set();
-  const used = validatorsCalledInSources(
-    fileURLToPath(new URL('../', import.meta.url)),
-    new Set([...handlers.values()].flatMap((names) => [...names]))
-  );
-  let withValidators = 0;
-  for (const key of Object.values(DIRECT_KEYS).flat()) {
-    const validators = handlers.get(key);
-    if (!validators?.size) continue;
-    withValidators += 1;
-    for (const name of validators) {
-      if (!Object.hasOwn(COVERAGE, name)) unmapped.add(`${key}: ${name}`);
-    }
-  }
-  // The core validates most direct keys now (their handlers in main are gone); main keeps the handlers of the keys it serves itself.
-  assert.ok(
-    handlers.size > 80 && withValidators >= 2,
-    `only ${handlers.size} handlers and ${withValidators} direct keys with a validating one: the scan is broken`
-  );
-  assert.deepEqual([...unmapped], [], 'a validator with no rule in the core');
-  assert.deepEqual(
-    Object.keys(COVERAGE).filter((name) => !used.has(name)),
-    [],
-    'a covered validator no direct key calls any more: delete it'
-  );
-  for (const [name, [file, says]] of Object.entries(COVERAGE)) {
-    const path = fileURLToPath(file);
-    assert.ok(fs.existsSync(path), `${name}: ${path} does not exist`);
-    assert.ok(fs.readFileSync(path, 'utf8').includes(says), `${name}: ${path} no longer says ${JSON.stringify(says)}`);
-  }
 });

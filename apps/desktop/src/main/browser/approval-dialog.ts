@@ -103,7 +103,7 @@ const publishPendingSessions = (): void => {
   }
 };
 
-export interface BrowserApprovalHooks {
+interface BrowserApprovalHooks {
   /** The asking session's display name and working directory; empty when
    *  unknown. Never decides whether the session asks (that is its id). */
   resolveRequester?(sessionId: string): Promise<ApprovalRequester>;

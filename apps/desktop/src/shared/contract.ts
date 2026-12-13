@@ -97,7 +97,15 @@ import type {
   DesktopSshHostSettings,
   DesktopSshInspection,
   DesktopSshProgress,
+  DesktopSshServerLoginFlow,
+  DesktopSshServerLogins,
 } from './contract-ssh';
+import type {
+  DesktopConnectionLinkView,
+  DesktopConnectionNotice,
+  DesktopServerRestoreProgress,
+} from './contract-connection-link';
+import type { DesktopPortForward, DesktopServerPortsView } from './contract-server-ports';
 import type {
   DesktopBrowserCredentialFillResult,
   DesktopBrowserCredentialSuggestion,
@@ -615,8 +623,8 @@ export interface DesktopApi {
   ): Promise<{ sessionId: string; snapshot: SessionSnapshot | null }>;
   /** Settings → Connection: pairing QRs + URLs for the phone remote. Only
    *  the in-process desktop implements it (null while the bridge is off);
-   *  the remote shim omits it — a phone never needs its own pairing card. */
-  /** `activate: false` only reads: it never starts the relay or activates
+   *  the remote shim omits it — a phone never needs its own pairing card.
+   *  `activate: false` only reads: it never starts the relay or activates
    *  remote access on an install that has not used it yet. Default true. */
   getRemoteAccessInfo?(options?: { activate?: boolean }): Promise<DesktopRemoteAccessInfo | null>;
   /** The setup status reads any window of this Desktop answers (`setup/hostRequest`, sent to a Desktop window's own
@@ -698,20 +706,16 @@ export interface DesktopApi {
   subscribeSshCleanupProgress?(listener: (progress: DesktopSshCleanupProgress) => void): () => void;
   subscribeSshProgress?(listener: (progress: DesktopSshProgress) => void): () => void;
   /** The provider logins stored on a saved server (its window must be attached with server accounts). */
-  sshServerLogins?(id: string): Promise<import('./contract-ssh').DesktopSshServerLogins>;
+  sshServerLogins?(id: string): Promise<DesktopSshServerLogins>;
   /** Starts a subscription login on the server and opens it in this PC's browser. */
-  sshServerLoginBegin?(id: string, provider: string): Promise<import('./contract-ssh').DesktopSshServerLoginFlow>;
-  sshServerLoginStatus?(id: string, flowId: string): Promise<import('./contract-ssh').DesktopSshServerLoginFlow>;
+  sshServerLoginBegin?(id: string, provider: string): Promise<DesktopSshServerLoginFlow>;
+  sshServerLoginStatus?(id: string, flowId: string): Promise<DesktopSshServerLoginFlow>;
   /** A server login's later states, pushed by the server's core as it progresses (`login:<flowId>` feed). */
   subscribeSshServerLoginUpdated?(
-    listener: (update: { id: string; flow: import('./contract-ssh').DesktopSshServerLoginFlow }) => void
+    listener: (update: { id: string; flow: DesktopSshServerLoginFlow }) => void
   ): () => void;
   /** Completes a pending login with the address the browser was redirected to. */
-  sshServerLoginComplete?(
-    id: string,
-    flowId: string,
-    redirectUrl: string
-  ): Promise<import('./contract-ssh').DesktopSshServerLoginFlow>;
+  sshServerLoginComplete?(id: string, flowId: string, redirectUrl: string): Promise<DesktopSshServerLoginFlow>;
   sshServerLoginCancel?(id: string, flowId: string): Promise<void>;
   /** Stores an API key on the server. */
   sshServerLoginSaveKey?(id: string, provider: string, key: string): Promise<void>;
@@ -720,13 +724,9 @@ export interface DesktopApi {
   /** Deletes a custom provider (and its models) from the server. */
   sshServerLoginRemoveCustom?(id: string, provider: string): Promise<void>;
   /** A server window's link to its daemon; null in this PC's window. */
-  getConnectionLink?(): Promise<import('./contract-connection-link').DesktopConnectionLinkView | null>;
-  subscribeConnectionLink?(
-    listener: (view: import('./contract-connection-link').DesktopConnectionLinkView) => void
-  ): () => void;
-  subscribeConnectionNotice?(
-    listener: (notice: import('./contract-connection-link').DesktopConnectionNotice) => void
-  ): () => void;
+  getConnectionLink?(): Promise<DesktopConnectionLinkView | null>;
+  subscribeConnectionLink?(listener: (view: DesktopConnectionLinkView) => void): () => void;
+  subscribeConnectionNotice?(listener: (notice: DesktopConnectionNotice) => void): () => void;
   /** Reconnects this server window now; a stopped connection is opened again. */
   retryConnection?(): Promise<void>;
   /** Runs the waiting reconnect attempt now instead of after its countdown. */
@@ -738,21 +738,16 @@ export interface DesktopApi {
   /** "Reopen server windows when the app starts" (this PC's window only). */
   getReopenServerWindows?(): Promise<boolean>;
   setReopenServerWindows?(enabled: boolean): Promise<boolean>;
-  subscribeServerRestoreProgress?(
-    listener: (progress: import('./contract-connection-link').DesktopServerRestoreProgress) => void
-  ): () => void;
+  subscribeServerRestoreProgress?(listener: (progress: DesktopServerRestoreProgress) => void): () => void;
   /** The reopenings still running or failed when this window subscribed. */
-  getServerRestoreProgress?(): Promise<import('./contract-connection-link').DesktopServerRestoreProgress[]>;
+  getServerRestoreProgress?(): Promise<DesktopServerRestoreProgress[]>;
   /** Server window's Ports panel: the view as last pushed. */
-  listServerPorts?(): Promise<import('./contract-server-ports').DesktopServerPortsView>;
+  listServerPorts?(): Promise<DesktopServerPortsView>;
   /** The saved SSH servers or remote PCs, or which of them are open, changed: read the lists again. */
   subscribeHostListsChanged?(listener: () => void): () => void;
-  subscribeServerPorts?(listener: (view: import('./contract-server-ports').DesktopServerPortsView) => void): () => void;
+  subscribeServerPorts?(listener: (view: DesktopServerPortsView) => void): () => void;
   /** Forwards a server port to 127.0.0.1 on this PC (the same number when free, unless `localPort` is given). */
-  forwardServerPort?(
-    remotePort: number,
-    localPort?: number | null
-  ): Promise<import('./contract-server-ports').DesktopPortForward>;
+  forwardServerPort?(remotePort: number, localPort?: number | null): Promise<DesktopPortForward>;
   stopServerPortForward?(remotePort: number): Promise<void>;
   dismissServerPort?(port: number): Promise<void>;
   /** Opens http://127.0.0.1:<local>/ of an active forward in this PC's default browser. */
@@ -993,7 +988,6 @@ export interface DesktopApi {
   gitCherryPickCommit?(cwd: string, hash: string): Promise<string>;
   gitCreateTag?(cwd: string, tag: string, hash: string): Promise<string>;
   gitDeleteTag?(cwd: string, tag: string): Promise<string>;
-  /** Check out `hash` itself: a detached HEAD. */
   /**
    * Changes view: the working tree (incl. untracked) vs merge-base(default branch, HEAD)
    * for `branch` (default), or vs `HEAD` for `uncommitted`. Paths are repo-root-relative.

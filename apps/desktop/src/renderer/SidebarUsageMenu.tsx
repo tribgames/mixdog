@@ -1,5 +1,5 @@
 import { Check, MoreHorizontal } from 'lucide-react';
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
@@ -51,6 +51,21 @@ function RadioItem({
       ) : (
         <span className="row-overflow-label">{label}</span>
       )}
+    </button>
+  );
+}
+
+function CheckItem({
+  checked,
+  label,
+  ...button
+}: { checked: boolean; label: string } & Omit<ComponentProps<'button'>, 'type' | 'role' | 'children'>) {
+  return (
+    <button type="button" role="menuitemcheckbox" aria-checked={checked} {...button}>
+      <span className="row-overflow-check" aria-hidden="true">
+        {checked && <Check size={14} />}
+      </span>
+      <span className="row-overflow-label">{label}</span>
     </button>
   );
 }
@@ -192,37 +207,20 @@ export function SidebarUsageMenu({
             style={placement}
           >
             {phoneSheet && <PhoneSheetHead title={t('Usage menu')} />}
-            <button type="button" role="menuitemcheckbox" aria-checked={pinned} onClick={onTogglePin}>
-              <span className="row-overflow-check" aria-hidden="true">
-                {pinned && <Check size={14} />}
-              </span>
-              <span className="row-overflow-label">{t('Pin to rail')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={accountsExpanded}
+            <CheckItem checked={pinned} label={t('Pin to rail')} onClick={onTogglePin} />
+            <CheckItem
+              checked={accountsExpanded}
+              label={t('Expand all accounts')}
               data-usage-accounts-expand
               onClick={() => onAccountsExpandedChange?.(!accountsExpanded)}
-            >
-              <span className="row-overflow-check" aria-hidden="true">
-                {accountsExpanded && <Check size={14} />}
-              </span>
-              <span className="row-overflow-label">{t('Expand all accounts')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={railPercent}
+            />
+            <CheckItem
+              checked={railPercent}
+              label={t('Show percentage on rail')}
               disabled={!pinned}
               data-usage-rail-percent
               onClick={() => onRailPercentChange?.(!railPercent)}
-            >
-              <span className="row-overflow-check" aria-hidden="true">
-                {railPercent && <Check size={14} />}
-              </span>
-              <span className="row-overflow-label">{t('Show percentage on rail')}</span>
-            </button>
+            />
             {/* biome-ignore lint/a11y/useSemanticElements: <hr> default border/margin would change the styling. */}
             <div className="usage-menu-separator" role="separator" />
             <div className="usage-menu-group" role="presentation">

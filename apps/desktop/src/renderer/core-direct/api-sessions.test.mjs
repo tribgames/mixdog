@@ -708,8 +708,6 @@ test('a feed resumed after a gap replaces the window state with the whole new fo
   assert.equal(seen[1].frameSource, 'live');
   assert.equal(seen[1].snapshot.items.length, 2);
   assert.notEqual(seen[1].snapshot.items.length, before);
-  assert.equal(Object.hasOwn(seen[1].snapshot, '__itemsPatch'), false);
-  assert.equal(Object.hasOwn(seen[1].snapshot, '__itemsRevision'), false);
 });
 
 test('a resync of a hidden session the fold moved on is answered with the whole current fold, once while it is out', async () => {

@@ -347,7 +347,6 @@ export function useAppPersistentPaneSurfaces({
       }
     }
   }
-  pruneActivationLatch(activatedUtilitySurfaceKeys.current, isUtilitySelection);
   const paneUtilitySurfacePortals = [...utilitySurfaceDescriptors.values()].map((descriptor) => {
     const { key, leafId, selection: utilitySelection } = descriptor;
     const utilityActive = descriptor.active;

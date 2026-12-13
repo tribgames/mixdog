@@ -10,7 +10,7 @@ import { pageMediaPause } from './media-resume';
 import { paneMedia, paneVideo } from './visualize-comment-pane';
 import type { VisualizePin, VisualizeRegionTarget } from './visualize-feedback-store';
 
-export interface MediaState {
+interface MediaState {
   time: number;
   duration: number;
   paused: boolean;

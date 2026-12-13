@@ -133,12 +133,11 @@ export function transcriptRowInitialPrior(
   if (row._tag === 'Thinking') {
     return base + (leadsBand ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
-  const dividerStep = dividedAbove;
-  const stepBefore = !dividerStep && partAbove;
+  const stepBefore = !dividedAbove && partAbove;
   const afterChanges =
     stepBefore && (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
   let topPadding = 0;
-  if (dividerStep) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;
+  if (dividedAbove) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;
   else if (afterChanges) topPadding = TRANSCRIPT_AFTER_CHANGES_STEP_PX;
   else if (stepBefore) topPadding = TRANSCRIPT_PART_STEP_PX;
   return base + topPadding;
@@ -271,17 +270,15 @@ export function createTranscriptRowHeightStore(
       if (!(width > 0) || !(size >= 0)) return false;
       const rounded = Math.round(size);
       const key = keyAt(row, width, surface, variant);
-      if (persistentKey(row)) {
-        if (keys.get(key) !== rounded) {
-          keys.delete(key);
-          keys.set(key, rounded);
-          while (keys.size > KEY_LIMIT) {
-            const oldest = keys.keys().next().value;
-            if (oldest === undefined) break;
-            keys.delete(oldest);
-          }
-          scheduleSave();
+      if (persistentKey(row) && keys.get(key) !== rounded) {
+        keys.delete(key);
+        keys.set(key, rounded);
+        while (keys.size > KEY_LIMIT) {
+          const oldest = keys.keys().next().value;
+          if (oldest === undefined) break;
+          keys.delete(oldest);
         }
+        scheduleSave();
       }
       // One sample per row: a row re-measured on every streamed chunk or
       // toggle must not outvote the rest of its shape.

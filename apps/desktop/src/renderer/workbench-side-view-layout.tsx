@@ -69,6 +69,15 @@ type WorkbenchSideDragPayload = {
   id: WorkbenchSideViewId;
 };
 
+type WorkbenchSideMove = (
+  sourceId: WorkbenchSideViewId,
+  targetSide: WorkbenchSide,
+  targetRoot: WorkbenchSideViewId | null,
+  placement: WorkbenchSideViewPlacement
+) => void;
+
+type BarDrop = { root: WorkbenchSideViewId; placement: 'before' | 'after' };
+
 let activeWorkbenchSideDrag: WorkbenchSideDragPayload | null = null;
 
 /** The drag carries a side group or view this layout can seat. */
@@ -90,18 +99,8 @@ function dropSidePayload(
   side: WorkbenchSide,
   targetRoot: WorkbenchSideViewId | null,
   placement: WorkbenchSideViewPlacement,
-  onMoveGroup: (
-    sourceRoot: WorkbenchSideViewId,
-    targetSide: WorkbenchSide,
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ) => void,
-  onMoveView: (
-    sourceId: WorkbenchSideViewId,
-    targetSide: WorkbenchSide,
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ) => void
+  onMoveGroup: WorkbenchSideMove,
+  onMoveView: WorkbenchSideMove
 ): void {
   if (payload.type === 'group') onMoveGroup(payload.id, side, targetRoot, placement);
   else onMoveView(payload.id, side, targetRoot, placement);
@@ -151,14 +150,8 @@ export function workbenchSideBarDropTarget(
     end: number;
   }[],
   point: number,
-  previous: {
-    root: WorkbenchSideViewId;
-    placement: 'before' | 'after';
-  } | null
-): {
-  root: WorkbenchSideViewId;
-  placement: 'before' | 'after';
-} | null {
+  previous: BarDrop | null
+): BarDrop | null {
   const first = items[0];
   if (!first) return null;
   if (point <= first.start) return { root: first.root, placement: 'before' };
@@ -190,7 +183,7 @@ export function workbenchSideBarDropTarget(
  *  the bar's own before/after placements qualify. */
 function barDropHint(
   drop: { root: WorkbenchSideViewId; placement: WorkbenchSideViewPlacement } | null
-): { root: WorkbenchSideViewId; placement: 'before' | 'after' } | null {
+): BarDrop | null {
   const placement = drop?.placement;
   return drop && (placement === 'before' || placement === 'after') ? { root: drop.root, placement } : null;
 }
@@ -211,18 +204,8 @@ export function WorkbenchSideIconBar({
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   orientation: 'vertical' | 'horizontal';
   onSelect(id: WorkbenchSideViewId): void;
-  onMoveGroup(
-    sourceRoot: WorkbenchSideViewId,
-    targetSide: WorkbenchSide,
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ): void;
-  onMoveView(
-    sourceId: WorkbenchSideViewId,
-    targetSide: WorkbenchSide,
-    targetRoot: WorkbenchSideViewId | null,
-    placement: WorkbenchSideViewPlacement
-  ): void;
+  onMoveGroup: WorkbenchSideMove;
+  onMoveView: WorkbenchSideMove;
 }) {
   const [drop, setDrop] = useState<{
     root: WorkbenchSideViewId;
@@ -235,14 +218,7 @@ export function WorkbenchSideIconBar({
   // pane-scoped right strip neither starts a drag nor accepts one.
   const movable = side === 'left';
   const acceptsDrag = (event: ReactDragEvent<HTMLElement>): boolean => movable && carriesSideDrag(event);
-  const targetAt = (
-    clientX: number,
-    clientY: number,
-    previous: {
-      root: WorkbenchSideViewId;
-      placement: 'before' | 'after';
-    } | null
-  ) => {
+  const targetAt = (clientX: number, clientY: number, previous: BarDrop | null) => {
     const buttons = Array.from(barRef.current?.children ?? []) as HTMLButtonElement[];
     const items: Array<{
       root: WorkbenchSideViewId;
@@ -524,8 +500,8 @@ interface WorkbenchSidePanelProps {
   surfacesActive?: boolean;
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   onSelect(id: WorkbenchSideViewId): void;
-  onMoveGroup: Parameters<typeof WorkbenchSideIconBar>[0]['onMoveGroup'];
-  onMoveView: Parameters<typeof WorkbenchSideIconBar>[0]['onMoveView'];
+  onMoveGroup: WorkbenchSideMove;
+  onMoveView: WorkbenchSideMove;
   renderView(id: WorkbenchSideViewId, active: boolean, titleDragProps: WorkbenchSideTitleDragProps): ReactNode;
   /** Hidden views keep their last render until shown; a change of this key
    *  renders them once more. A function keys each view on its own. */

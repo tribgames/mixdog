@@ -4,7 +4,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { type IBufferLine, Terminal } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { beginBootSurface, reportBootSurfaceStage } from './boot-metrics';
@@ -53,14 +53,16 @@ import {
 import { emptyStateHost } from './empty-state-host';
 import { getTerminalScrollback, subscribeTerminalScrollback } from './terminal-scrollback-preference';
 import { isTerminalFindChord, TerminalFindBar, type TerminalSearch } from './TerminalFindBar';
+import { type TerminalLink, terminalLinksIn, terminalPathsOpenable } from './terminal-links';
+import { openTerminalLink, terminalLineCells, terminalLinkMenu } from './terminal-link-menu';
 import {
-  openTerminalPath,
-  type TerminalLink,
-  terminalLinksIn,
-  terminalPathsOpenable,
-  terminalSessionId,
-} from './terminal-links';
-import { openWebLink, reportOpenFailure } from './web-link-open';
+  clearTerminalViewState,
+  currentTerminalViewState,
+  readTerminalViewState,
+  type TerminalViewState,
+  terminalViewStateChanged,
+  writeTerminalViewState,
+} from './terminal-view-state';
 import { ScmContextMenu, pointerMenuPoint, type ScmContextMenuState } from './ScmContextMenu';
 
 const IS_LINUX =
@@ -121,111 +123,12 @@ type TerminalView = {
   /** xterm measured its cells with the configured face: it was loaded when xterm opened. */
   fontAtOpen: boolean;
 };
-interface TerminalViewState {
-  cols: number;
-  rows: number;
-  scrollY: number;
-  atBottom: boolean;
-}
 const terminalViews = new Map<string, TerminalView>();
 /** Last ensured shell profile per live tab so a shell change respawns its PTY even across remounts. */
 const terminalShells = new Map<string, string>();
 /** Views with an ensure/attach call in flight so an explicit close can dispose a late PTY answer. */
 const inflightViews = new Map<string, Set<TerminalView>>();
 const DOCK_TERMINAL_KEY = '__dock__';
-const TERMINAL_VIEW_STATE_KEY = 'mixdog.desktop-terminal-view.v1';
-
-/** Each tab's state as this window last wrote it, so an unchanged state never touches storage. */
-const persistedTerminalViewStates = new Map<string, TerminalViewState>();
-
-/** The per-terminal map every window shares under one key; unavailable or corrupt storage reads as empty. */
-function readStoredTerminalViewStates(): Record<string, Partial<TerminalViewState>> {
-  try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(TERMINAL_VIEW_STATE_KEY) || '{}');
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, Partial<TerminalViewState>>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Read fresh, change one tab's entry, write back: another window's entries are never overwritten from a stale copy. */
-function updateStoredTerminalViewStates(update: (states: Record<string, Partial<TerminalViewState>>) => boolean): void {
-  try {
-    const states = readStoredTerminalViewStates();
-    if (update(states)) window.localStorage.setItem(TERMINAL_VIEW_STATE_KEY, JSON.stringify(states));
-  } catch {
-    // Terminal geometry persistence is a convenience only.
-  }
-}
-
-function currentTerminalViewState(view: TerminalView): TerminalViewState {
-  const buffer = view.term.buffer.active;
-  return {
-    cols: view.term.cols,
-    rows: view.term.rows,
-    scrollY: buffer.viewportY,
-    atBottom: buffer.viewportY >= buffer.baseY,
-  };
-}
-
-/** A restore at the bottom ignores `scrollY`, so streaming output while pinned there changes nothing stored. */
-function terminalViewStateChanged(key: string, view: TerminalView): boolean {
-  const stored = persistedTerminalViewStates.get(key);
-  const next = currentTerminalViewState(view);
-  return (
-    !stored ||
-    stored.cols !== next.cols ||
-    stored.rows !== next.rows ||
-    stored.atBottom !== next.atBottom ||
-    (!next.atBottom && stored.scrollY !== next.scrollY)
-  );
-}
-
-function readTerminalViewState(key: string): TerminalViewState | null {
-  try {
-    const state = readStoredTerminalViewStates()[key];
-    if (
-      !state ||
-      typeof state.cols !== 'number' ||
-      !Number.isFinite(state.cols) ||
-      typeof state.rows !== 'number' ||
-      !Number.isFinite(state.rows) ||
-      typeof state.scrollY !== 'number' ||
-      !Number.isFinite(state.scrollY)
-    ) {
-      return null;
-    }
-    return {
-      cols: Math.max(2, Math.round(state.cols)),
-      rows: Math.max(1, Math.round(state.rows)),
-      scrollY: Math.max(0, Math.round(state.scrollY)),
-      atBottom: state.atBottom === true,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeTerminalViewState(key: string, view: TerminalView): void {
-  if (!terminalViewStateChanged(key, view)) return;
-  const next = currentTerminalViewState(view);
-  persistedTerminalViewStates.set(key, next);
-  updateStoredTerminalViewStates((states) => {
-    states[key] = next;
-    return true;
-  });
-}
-
-function clearTerminalViewState(key: string): void {
-  persistedTerminalViewStates.delete(key);
-  updateStoredTerminalViewStates((states) => {
-    if (!Object.hasOwn(states, key)) return false;
-    delete states[key];
-    return true;
-  });
-}
 
 const TERMINAL_FONT = '400 13px "JetBrains Mono Variable"';
 
@@ -751,53 +654,6 @@ function terminalSearch(key: string): TerminalSearch {
   };
 }
 
-/** A buffer line's text with the cell each character sits in (wide characters take two cells). */
-function terminalLineCells(line: IBufferLine): { text: string; cells: number[] } {
-  let text = '';
-  const cells: number[] = [];
-  for (let x = 0; x < line.length; x += 1) {
-    const cell = line.getCell(x);
-    if (!cell || cell.getWidth() === 0) continue;
-    const chars = cell.getChars() || ' ';
-    for (let i = 0; i < chars.length; i += 1) cells.push(x);
-    text += chars;
-  }
-  return { text, cells };
-}
-
-function openTerminalLink(terminalId: string, link: TerminalLink): void {
-  if (link.kind === 'url') {
-    // A new tab of the dock's own browser; the system browser where there is none.
-    void openWebLink(terminalSessionId(terminalId) || undefined, link.url, false, true).catch(reportOpenFailure);
-    return;
-  }
-  openTerminalPath(terminalId, { path: link.path, line: link.line, column: link.column });
-}
-
-function terminalLinkMenu(
-  terminalId: string,
-  link: TerminalLink,
-  point: { x: number; y: number }
-): ScmContextMenuState {
-  const url = link.kind === 'url';
-  return {
-    label: link.text,
-    ...point,
-    items: [
-      {
-        id: 'open',
-        label: url ? t('Open link') : t('Open in editor'),
-        onSelect: () => openTerminalLink(terminalId, link),
-      },
-      {
-        id: 'copy',
-        label: url ? t('Copy link') : t('Copy path'),
-        onSelect: () => void copyTextToClipboard(link.text).catch(() => undefined),
-      },
-    ],
-  };
-}
-
 function cssVar(name: string, fallback: string): string {
   if (typeof document === 'undefined') return fallback;
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -1210,8 +1066,6 @@ export default function TerminalPane({
         // disposed); retry scheduling must always run.
         if (!noticeShown) {
           noticeShown = true;
-          // Name the concrete failure. A bare "unavailable" hid a missing
-          // native PTY binding behind an endless retry loop.
           const summary = errorSummary(error);
           const raw = errorMessageText(error);
           const detail = raw && raw !== summary ? `${summary} (${raw})` : summary;
@@ -1223,8 +1077,6 @@ export default function TerminalPane({
           } catch {
             /* xterm disposed mid-failure */
           }
-          // A dead PTY host left NO trace in the desktop diagnostics log, so
-          // a terminal that never opened could only be diagnosed live.
           reportRendererFailure('unhandled-rejection', error, {
             components: ['TerminalPane'],
             failureCode: 'terminal-pty-unavailable',

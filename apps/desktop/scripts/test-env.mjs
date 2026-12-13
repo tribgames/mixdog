@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pruneStaleTempDirs, removeTempDirSync } from '../../../scripts/lib/stale-temp.mjs';
+import { BROWSER_POOL_ENV } from '../../../scripts/lib/test-browser-pool.mjs';
 import { installBoundedAssertions } from './bounded-assert.mjs';
 import { TEST_VIRTUAL_MODULES } from './test-virtual-modules.mjs';
 
@@ -67,11 +68,16 @@ const EMPTY_MODULE_URL = 'data:text/javascript,';
 // Image and video imports become Vite asset URLs at build time; under test they
 // resolve to a module whose default export is the specifier, the same string shape.
 const IMAGE_SPECIFIER = /\.(?:png|jpe?g|gif|webp|avif|svg|webm|mp4)$/i;
+const PUPPETEER_URL = new URL('./test-puppeteer.mjs', import.meta.url).href;
+const leaseBrowsers = Boolean(process.env[BROWSER_POOL_ENV]);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const url = pinnedReactUrls.get(specifier);
     if (url) return { url, shortCircuit: true };
     if (/\.css$/i.test(specifier)) return { url: EMPTY_MODULE_URL, shortCircuit: true };
+    if (leaseBrowsers && specifier === 'puppeteer-core' && context.parentURL !== PUPPETEER_URL) {
+      return { url: PUPPETEER_URL, shortCircuit: true };
+    }
     if (Object.hasOwn(TEST_VIRTUAL_MODULES, specifier)) {
       return { url: `data:text/javascript,${encodeURIComponent(TEST_VIRTUAL_MODULES[specifier])}`, shortCircuit: true };
     }

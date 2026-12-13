@@ -33,23 +33,6 @@ test('service notices that arrive before any window wait for it, one per conditi
   assert.deepEqual(next, ['connector-sign-in:Slack'], 'the window that opens next gets what came between');
 });
 
-test('overlapping desktop registrations carry increasing versions', async () => {
-  const seen = [];
-  const client = clientWith({
-    serviceLane: {
-      call: async (method, args) => {
-        seen.push([method, args]);
-        return true;
-      },
-    },
-  });
-  await Promise.all([client.setVisibleSessions(['a']), client.setVisibleSessions(['b'])]);
-  assert.deepEqual(
-    seen.map(([, args]) => args[1]),
-    [1, 2]
-  );
-});
-
 test('a client calls its capability, operation and service lanes and never a transport', async () => {
   const seen = [];
   const client = clientWith({

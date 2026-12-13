@@ -91,8 +91,8 @@ test('a shell job row carries its working directory', () => {
   assert.equal(
     backgroundJobRows({
       shellJobs: { count: 1, elapsedLabel: '', jobs: [{ taskId: 'a', command: 'x', cwd: '/w/p', startedAt: 1 }] },
-    })[0].taskId,
-    'a'
+    })[0].cwd,
+    '/w/p'
   );
 });
 

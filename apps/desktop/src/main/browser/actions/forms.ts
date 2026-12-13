@@ -1,7 +1,6 @@
 import { isSearchable } from '../../session-secrets';
-import { READ_REF_NODE_IDENTITY_FN } from '../approval-inspect';
 import { redactBrowserText } from '../redaction';
-import { mutateRef } from './ref-mutation';
+import { assertApprovedNode, mutateRef } from './ref-mutation';
 import { actionRef, adoptResolvedTargets } from './target';
 import { type BrowserActionContext, defineBrowserActions } from './types';
 
@@ -222,12 +221,7 @@ export const formActions = defineBrowserActions({
     if (ref && !refRecovery.source?.refs.has(ref)) {
       throw new Error('upload requires a ref from the latest snapshot; upload refs are never auto-recovered');
     }
-    if (ref && approvedElementKey) {
-      const liveKey = await services.refActions.callRef<string>(guest, ref, READ_REF_NODE_IDENTITY_FN, [], signal);
-      if (!liveKey || liveKey !== approvedElementKey) {
-        throw new Error('Browser Use approval target changed; nothing was dispatched');
-      }
-    }
+    if (ref && approvedElementKey) await assertApprovedNode(context, ref, approvedElementKey);
     await services.refActions.uploadRef(
       guest,
       ref,

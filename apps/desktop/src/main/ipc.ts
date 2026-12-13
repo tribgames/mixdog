@@ -5,7 +5,6 @@ import type {
   IpcMain,
   IpcMainEvent,
   IpcMainInvokeEvent,
-  PowerMonitor,
   Shell,
 } from 'electron';
 
@@ -62,7 +61,6 @@ interface DesktopIpcDependencies {
   ipcMain: DesktopIpcMain;
   dialog: Pick<Dialog, 'showOpenDialog'> & Partial<Pick<Dialog, 'showSaveDialog'>>;
   shell: Pick<Shell, 'openPath' | 'openExternal' | 'showItemInFolder' | 'trashItem'>;
-  powerMonitor?: Pick<PowerMonitor, 'on' | 'removeListener'>;
   settingsStore?: Pick<DesktopSettingsStore, 'readZoom' | 'updateZoom'>;
   /** Settings → Notifications: play the notification sound at the saved volume. */
   previewNotificationSound?: () => Promise<string>;
@@ -283,7 +281,6 @@ export function registerDesktopIpc(
     ipcMain,
     dialog,
     shell,
-    powerMonitor: powerMonitorRef,
     settingsStore,
     previewNotificationSound,
     browserHost,
@@ -397,16 +394,7 @@ export function registerDesktopIpc(
     signInFocus: connectionKind === 'local' ? createSignInFocus({ activate: () => raiseDesktopWindow(window) }) : null,
   });
 
-  const stateBridge = new DesktopStateBridge({
-    window,
-    host,
-    ipcMain,
-    handle,
-    powerMonitor: powerMonitorRef,
-    updater,
-    // A window with a core port reads and recovers state on that connection, even when the port has to reopen.
-    directCore: Boolean(corePort),
-  });
+  const stateBridge = new DesktopStateBridge({ window, host, handle, updater });
   // The renderer's direct lane: `window.mixdogCorePort.open({slot})` (preload/core-port.ts) asks for the port.
   if (corePort) {
     handle(CORE_PORT_OPEN_CHANNEL, (event, options) => {
@@ -438,12 +426,8 @@ export function registerDesktopIpc(
     })
   );
   const eventChannels = new Set<string>([
-    DESKTOP_IPC.state,
-    DESKTOP_IPC.sessionState,
-    DESKTOP_IPC.sessionStateResync,
     DESKTOP_IPC.sessionsChanged,
     DESKTOP_IPC.agentPoolChanged,
-    DESKTOP_IPC.stateResync,
     DESKTOP_IPC.updaterState,
     DESKTOP_IPC.perfLog,
     DESKTOP_IPC.rendererProbeLog,

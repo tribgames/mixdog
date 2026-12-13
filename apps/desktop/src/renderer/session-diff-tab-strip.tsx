@@ -5,7 +5,7 @@ import { markTabStripFades, scrollTabStripByWheel, useTabStripFades } from './ta
 import { fileBaseName } from './text-format';
 
 /** A file tab of the strip: the file it names, by an id of its own (a diff row is one). */
-export type SessionDiffTab = { id: string; path: string };
+type SessionDiffTab = { id: string; path: string };
 
 /** The header's tab strip, like the browser's and terminal's. The Changes
  *  panel and the file-diff panel never share it: the list shows its one

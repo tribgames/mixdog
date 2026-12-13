@@ -113,7 +113,7 @@ function useBodyFade(
 /** How a body's text fades in: its reply's timeline, where the offsets of its
  *  tree count from in the reply, and the text of the reply it shows [from,
  *  end) (`end`: by default all revealed so far). */
-export interface MarkdownAstFade {
+interface MarkdownAstFade {
   timeline: StreamFadeTimeline | null;
   offset: number;
   from: number;

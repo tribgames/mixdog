@@ -531,10 +531,7 @@ async function openInline(
   const key = inlineKey(content);
   if (user && viewsWithoutOpening(ctx, sessionId, key)) return { text: '' };
   const pane = await ctx.panes.inlinePaneFor(content);
-  if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-    ctx.tabs.releasePanes([pane]);
-    throw new Error(`visualize session "${sessionId}" was released`);
-  }
+  assertSessionHeld(ctx, sessionId, releaseEpoch, [pane]);
   const state = sessionOf(sessionId);
   let tab = state.tabs.find((candidate) => candidate.key === key);
   if (tab) {
@@ -585,6 +582,18 @@ async function openInline(
   });
 }
 
+/** Throws once the session was released since `releaseEpoch`, letting go of the panes the open prepared. */
+function assertSessionHeld(
+  ctx: Pick<OpenContext, 'isSessionReleased' | 'tabs'>,
+  sessionId: string,
+  releaseEpoch: number,
+  panes?: Parameters<OpenContext['tabs']['releasePanes']>[0]
+): void {
+  if (!ctx.isSessionReleased?.(sessionId, releaseEpoch)) return;
+  if (panes) ctx.tabs.releasePanes(panes);
+  throw new Error(`visualize session "${sessionId}" was released`);
+}
+
 function assertOpenTabActive(
   ctx: Pick<OpenContext, 'isSessionReleased' | 'tabs' | 'tabVersions'>,
   sessionId: string,
@@ -592,16 +601,11 @@ function assertOpenTabActive(
   tab: TabState,
   dropVersions: boolean
 ): void {
-  if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-    ctx.tabs.end(tab);
-    if (dropVersions) ctx.tabVersions.dropVersions(sessionId, tab.id);
-    throw new Error(`visualize session "${sessionId}" was released`);
-  }
-  if (tab.lifetime.signal.aborted) {
-    ctx.tabs.end(tab);
-    if (dropVersions) ctx.tabVersions.dropVersions(sessionId, tab.id);
-    throw new Error(`visualize tab "${tab.id}" was closed`);
-  }
+  const released = ctx.isSessionReleased?.(sessionId, releaseEpoch);
+  if (!released && !tab.lifetime.signal.aborted) return;
+  ctx.tabs.end(tab);
+  if (dropVersions) ctx.tabVersions.dropVersions(sessionId, tab.id);
+  throw new Error(released ? `visualize session "${sessionId}" was released` : `visualize tab "${tab.id}" was closed`);
 }
 
 /** `open` of a web URL: handed to the session's browser panel; the tab
@@ -658,9 +662,7 @@ export function createOpenActions(ctx: OpenContext) {
     const releaseEpoch = ctx.sessionReleaseEpoch?.(sessionId) ?? 0;
     const stamp = ctx.nextLoadStamp();
     const targets = await Promise.all(request.targets.map((target) => resolveVisualizeTarget(cwd, target)));
-    if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-      throw new Error(`visualize session "${sessionId}" was released`);
-    }
+    assertSessionHeld(ctx, sessionId, releaseEpoch);
     const web = targets.filter((target) => target.kind === 'url');
     if (web.length) {
       if (targets.length > 1) {
@@ -676,15 +678,9 @@ export function createOpenActions(ctx: OpenContext) {
     const key = fileTargetsKey(files);
     if (user && viewFileWithoutOpening(ctx, sessionId, cwd, files, key)) return { text: '' };
     const panes = await ctx.panes.preparePanes(files);
-    if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-      ctx.tabs.releasePanes(panes);
-      throw new Error(`visualize session "${sessionId}" was released`);
-    }
+    assertSessionHeld(ctx, sessionId, releaseEpoch, panes);
     const liveStat = await liveFilesFingerprint(files);
-    if (ctx.isSessionReleased?.(sessionId, releaseEpoch)) {
-      ctx.tabs.releasePanes(panes);
-      throw new Error(`visualize session "${sessionId}" was released`);
-    }
+    assertSessionHeld(ctx, sessionId, releaseEpoch, panes);
     const state = sessionOf(sessionId);
     const activeHold = user ? ctx.holds.get(sessionId) : undefined;
     const openCandidates = activeHold

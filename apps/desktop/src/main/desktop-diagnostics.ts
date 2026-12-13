@@ -46,6 +46,24 @@ export function createDesktopDiagnostics(
     }
   };
 
+  const rotateIfFull = async (nextBytes: number): Promise<void> => {
+    // Verify on-disk state once per rotation window so deleting the active log externally keeps `.1` intact.
+    currentBytes = await readActiveBytes();
+    if (currentBytes <= 0 || currentBytes + nextBytes <= maxBytes) return;
+    try {
+      await rm(`${filePath}.1`, { force: true });
+      await rename(filePath, `${filePath}.1`);
+      currentBytes = 0;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        currentBytes = 0;
+      } else {
+        currentBytes = null;
+        console.warn('Failed to rotate Mixdog desktop diagnostics:', error);
+      }
+    }
+  };
+
   const drain = async (): Promise<void> => {
     while (pending.length > 0) {
       let chunk: Array<{ line: string; bytes: number }> | null = null;
@@ -57,24 +75,7 @@ export function createDesktopDiagnostics(
         if (currentBytes === null) {
           currentBytes = await readActiveBytes();
         }
-        if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) {
-          // Verify on-disk state once per rotation window so deleting the active log externally keeps `.1` intact.
-          currentBytes = await readActiveBytes();
-          if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) {
-            try {
-              await rm(`${filePath}.1`, { force: true });
-              await rename(filePath, `${filePath}.1`);
-              currentBytes = 0;
-            } catch (error: unknown) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                currentBytes = 0;
-              } else {
-                currentBytes = null;
-                console.warn('Failed to rotate Mixdog desktop diagnostics:', error);
-              }
-            }
-          }
-        }
+        if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) await rotateIfFull(pending[0].bytes);
         const baseBytes = currentBytes ?? 0;
         let batchBytes = pending[0].bytes;
         let take = 1;

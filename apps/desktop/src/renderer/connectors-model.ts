@@ -56,7 +56,6 @@ export interface ConnectorGroups {
 }
 
 export const compareConnectorNames = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
-const byName = compareConnectorNames;
 
 /**
  * The host's MCP rows with a multi-account connector's one server (Gmail,
@@ -131,14 +130,14 @@ export function groupConnectors(servers: readonly Row[], plugins: readonly Row[]
   const owned = (server: Row) => text((server.owner as Row | undefined)?.kind) === 'plugin';
   const userServers = connectorAccountRows(servers.filter((server) => !owned(server) && server.source !== 'plugin'));
   const catalog = [...CONNECTOR_CATALOG]
-    .sort((a, b) => byName(a.name, b.name))
+    .sort((a, b) => compareConnectorNames(a.name, b.name))
     .map((entry) => {
       const mine = userServers.filter((server) => text(server.connector) === entry.id);
       return { entry, server: mine[0] ?? null, servers: mine };
     });
   const custom = userServers
     .filter((server) => !CONNECTOR_CATALOG.some((entry) => entry.id === text(server.connector)))
-    .sort((a, b) => byName(String(a.name), String(b.name)));
+    .sort((a, b) => compareConnectorNames(String(a.name), String(b.name)));
   const packages = plugins
     .filter(isConnectorPlugin)
     .map((plugin) => {
@@ -148,7 +147,9 @@ export function groupConnectors(servers: readonly Row[], plugins: readonly Row[]
         servers: servers.filter((server) => owned(server) && text((server.owner as Row | undefined)?.id) === id),
       };
     })
-    .sort((a, b) => byName(text(a.plugin.title) || text(a.plugin.name), text(b.plugin.title) || text(b.plugin.name)));
+    .sort((a, b) =>
+      compareConnectorNames(text(a.plugin.title) || text(a.plugin.name), text(b.plugin.title) || text(b.plugin.name))
+    );
   return { catalog, custom, packages };
 }
 

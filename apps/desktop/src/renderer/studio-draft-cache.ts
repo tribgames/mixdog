@@ -29,7 +29,7 @@ export interface StudioKindRoute {
   model: string;
 }
 
-export interface StudioRoutePreference {
+interface StudioRoutePreference {
   kind: MediaKind;
   routes: Partial<Record<MediaKind, StudioKindRoute>>;
 }

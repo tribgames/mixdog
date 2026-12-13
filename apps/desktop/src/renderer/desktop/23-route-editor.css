@@ -91,7 +91,6 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: hidden;
   padding: 4px;
   border: var(--mx-popup-border);
   border-radius: var(--mx-popup-radius);
@@ -132,7 +131,7 @@
   pointer-events: none;
   animation: route-popover-out var(--mx-motion-base) var(--mx-ease-exit) both;
 }
-/* Codex-style pill morph: the sheet grows OUT of the trigger pill, expanding
+/* Pill morph: the sheet grows OUT of the trigger pill, expanding
    in both axes from the pill's size (vars set inline per open), and shrinks
    back into it on close. Content fades in slightly after the surface. */
 .route-sheet {
@@ -257,7 +256,7 @@
   min-height: 36px;
   flex: 0 0 36px;
   display: grid;
-  /* Codex-style: short labels take only their own width so the value
+  /* Short labels take only their own width so the value
      (model name) gets the remaining room instead of truncating early. */
   grid-template-columns: max-content minmax(0, 1fr) 14px;
   column-gap: 8px;
@@ -332,7 +331,6 @@
 .route-sheet-row.route-sheet-toggle + .route-sheet-toggle {
   border-top: 0;
 }
-/* Codex-style submenu header + two-line speed options. */
 .route-sheet-flyout-title {
   flex: 0 0 auto;
   padding: 6px 10px 4px;
@@ -546,7 +544,7 @@
   overflow: auto;
   padding: 0;
 }
-/* Codex-style embedded catalog: flat single-line rows — no cards, no
+/* Embedded catalog: flat single-line rows — no cards, no
    descriptions; the check mark alone marks the active route. */
 .model-catalog-panel .model-list {
   gap: 6px;

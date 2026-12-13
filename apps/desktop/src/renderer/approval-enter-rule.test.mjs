@@ -33,8 +33,15 @@ const { createRoot } = await import('react-dom/client');
 const { ApprovalCard } = await import('./ApprovalCard.tsx');
 const { approvalEnterAllowsOnce, approvalAllowIsPointerOnly } = await import('../shared/approval-enter-rule.ts');
 
-// The card's keys wait out its settle window after it appears.
-const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
+// The card's keys wait out its 400 ms settle window after it appears, timed by Date.now(): stepping the clock past
+// it is waiting it out.
+let clockSkew = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + clockSkew;
+const settle = () =>
+  act(async () => {
+    clockSkew += 450;
+  });
 
 /** What a bare Enter on the card sends, with nothing focused. */
 async function enterOn(approval) {

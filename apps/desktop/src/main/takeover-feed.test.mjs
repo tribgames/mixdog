@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { waitUntil } from './bounded-wait.mjs';
 import { beginComputerOperation } from './human-only-approval.ts';
 import { createTakeoverFeed } from './takeover-feed.ts';
 import { createTakeoverStateHandler } from './takeover-state.ts';
 import { createTakeoverGate } from './takeover-gate.ts';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const screenHeld = () => {
+  try {
+    beginComputerOperation()();
+    return false;
+  } catch {
+    return true;
+  }
+};
 
 /** The window process's takeover wiring over the real gate, fed the way the core feeds it: server requests. */
 function rig() {
@@ -60,7 +68,7 @@ test('a takeover card the core times out ends the page it handed over and frees 
   request('a1', takeover());
   assert.equal(held('T'), true);
   assert.equal(held('U'), false, 'another session keeps working');
-  await sleep(5);
+  await waitUntil(() => calls.some((call) => call[0] === 'open'), 'the takeover panel to open');
   assert.deepEqual(calls, [
     ['login', 'T', null],
     ['end', 'T', 'a1'],
@@ -85,18 +93,18 @@ test('a takeover card the core times out ends the page it handed over and frees 
 test('a screen takeover that expires gives the screen back', async () => {
   const { request, resolved, dispose } = rig();
   request('s1', takeover({ surface: 'computer' }));
-  await sleep(5);
+  await waitUntil(screenHeld, 'the screen to be held');
   assert.throws(() => beginComputerOperation()(), /human-only approval is pending/);
   resolved('s1', 'T');
-  await sleep(10);
+  await waitUntil(() => !screenHeld(), 'the screen to be given back');
   assert.doesNotThrow(() => beginComputerOperation()());
   dispose();
 });
 
 test('a login takeover starts and ends its sign-in window with the card', async () => {
-  const { calls, request, resolved, dispose } = rig();
+  const { gate, calls, request, resolved, dispose } = rig();
   request('l1', takeover({ purpose: 'login', url: 'https://login.example.com/' }));
-  await sleep(5);
+  assert.equal(await gate.ready('T', 'l1'), true);
   assert.deepEqual(
     calls.find((call) => call[0] === 'login'),
     ['login', 'T', { id: 'l1', url: 'https://login.example.com/', tab: 'p1' }]
@@ -119,7 +127,7 @@ test('a replaced takeover is not ended by the late resolution of the one it repl
   const { calls, request, resolved, held, dispose } = rig();
   request('a1', takeover());
   request('a2', takeover({ tab: 'p2' }));
-  await sleep(5);
+  await waitUntil(() => calls.some((call) => call[0] === 'open' && call[2] === 'a2'), 'the second takeover to open');
   calls.length = 0;
   resolved('a1', 'T');
   assert.deepEqual(calls, []);

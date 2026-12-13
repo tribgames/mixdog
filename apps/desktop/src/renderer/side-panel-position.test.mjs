@@ -182,16 +182,22 @@ test('bottom mode renders the dock below the chat with a height edge instead of 
     assert.ok(edge);
     assert.equal(edge.getAttribute('aria-orientation'), 'horizontal');
     assert.equal(dock.querySelector('.workbench-side-panel-resize'), null);
+    // The app's sheets, in its order (bootstrap-styles.ts), seat the flagged cell's dock in the row under the chat.
+    const style = document.createElement('style');
+    style.textContent = ['./pane-layout.css', './pane-side-dock-bottom.css']
+      .map((sheet) => readFileSync(new URL(sheet, import.meta.url), 'utf8'))
+      .join('\n');
+    document.head.append(style);
+    const seat = window.getComputedStyle(dock);
+    assert.equal(seat.getPropertyValue('grid-column'), '1');
+    assert.equal(seat.getPropertyValue('grid-row'), '5');
+    assert.equal(
+      window.getComputedStyle(cell).getPropertyValue('grid-template-rows'),
+      'auto minmax(0, 1fr) auto auto auto'
+    );
   } finally {
     await cleanup();
   }
-  // The stylesheet seats a flagged cell's dock in the row under the chat.
-  const css = readFileSync(new URL('./pane-side-dock-bottom.css', import.meta.url), 'utf8');
-  assert.match(
-    css,
-    /\.pane-cell\[data-dock-placement="bottom"\] > \.pane-side-dock,[^{]*\{\s*grid-column: 1;\s*grid-row: 5;/
-  );
-  assert.match(css, /grid-template-rows: auto minmax\(0, 1fr\) auto auto auto;/);
 });
 
 test('right mode keeps the side column and its width edge', async () => {

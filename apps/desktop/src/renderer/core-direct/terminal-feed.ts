@@ -16,8 +16,6 @@ import {
   type TerminalSession,
 } from './terminal-session';
 
-export { isTerminalAttachCancelled, sessionOf, TerminalAttachCancelledError, type TerminalSession };
-
 /** `a` is a later terminal of the id than `b`, or another run's: what `b` was attached for does not show it. */
 const replaces = (a: TerminalId, b: TerminalId): boolean => (compareTerminals(a, b) ?? 1) > 0;
 const terminalKey = (terminal: TerminalId): string => `${terminal.core}\0${terminal.incarnation}`;
@@ -562,8 +560,7 @@ export function createTerminalFeed(
     buffer.release(tab);
     clearTerminalState(tab);
     attaching.delete(tab);
-    if (!shouldUnsubscribe) return;
-    enqueueUnsubscribe(tab);
+    if (shouldUnsubscribe) enqueueUnsubscribe(tab);
   };
 
   return {

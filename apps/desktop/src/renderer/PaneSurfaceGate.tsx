@@ -175,7 +175,7 @@ function useStableSurfaceReveal(ready: boolean, transitionKey: string | number =
  *  outlasts this grace puts the cover back. */
 export const SURFACE_HOLD_GRACE_MS = 300;
 
-export type SurfaceHoldSignal = {
+type SurfaceHoldSignal = {
   get(): boolean;
   set(hold: boolean): void;
   subscribe(listener: () => void): () => void;

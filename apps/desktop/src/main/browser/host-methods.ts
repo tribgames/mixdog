@@ -199,15 +199,15 @@ export function createBrowserSessionRelease(options: {
 }): BrowserHost['releaseSession'] {
   return (sessionId: string, releaseOptions: { restore?: boolean } = {}): void => {
     const ownerSessionId = browserSessionId(sessionId);
+    const unloaded = releaseOptions.restore === true;
     options.display.release(ownerSessionId);
     options.remote.releaseViewer(ownerSessionId);
-    if (releaseOptions.restore !== true) options.remote.forgetGeometry(ownerSessionId);
+    if (!unloaded) options.remote.forgetGeometry(ownerSessionId);
     options.presentationReads.release(ownerSessionId);
     options.nativeViews?.present(ownerSessionId, null);
     options.releaseLocal({ action: 'remote_control', session_id: ownerSessionId });
     options.pageSurface.release(ownerSessionId);
-    options.lifecycle.releaseSession(ownerSessionId, releaseOptions.restore === true);
-    const unloaded = releaseOptions.restore === true;
+    options.lifecycle.releaseSession(ownerSessionId, unloaded);
     options.taskLifecycle.forget(ownerSessionId, { keepTurn: unloaded });
     // An unloaded session's finished downloads are still listed for the user.
     if (!unloaded) options.downloadLedger.release(ownerSessionId);

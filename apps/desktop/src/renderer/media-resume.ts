@@ -10,7 +10,7 @@ interface Position {
   playing: boolean;
 }
 
-export interface MediaResumeOptions {
+interface MediaResumeOptions {
   /** The item failed on a live URL in a way asking again will not mend (a lease that ended): resolve its URL again. A promise
    *  settles once the new URL is set, and the URL left unchanged by then is the item's own failure; a renewal that only schedules
    *  the resolve returns nothing. */

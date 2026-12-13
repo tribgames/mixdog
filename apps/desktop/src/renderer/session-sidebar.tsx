@@ -632,6 +632,24 @@ function useSessionFolderDrop(
   // The native event a drop target already took, so the scroller above it
   // neither re-handles nor clears it.
   const claimedEvent = useRef<Event | null>(null);
+  const claimOver = (event: React.DragEvent<HTMLElement>, key: string) => {
+    event.preventDefault();
+    claimedEvent.current = event.nativeEvent;
+    event.dataTransfer.dropEffect = 'move';
+    setSessionDropKey(key);
+  };
+  const leave = (event: React.DragEvent<HTMLElement>, key: string) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setSessionDropKey((current) => (current === key ? '' : current));
+  };
+  const takeDrop = (event: React.DragEvent<HTMLElement>): string => {
+    event.preventDefault();
+    claimedEvent.current = event.nativeEvent;
+    const sessionId = draggedSessionId;
+    setSessionDropKey('');
+    setDragged(NO_DRAG);
+    return sessionId;
+  };
   const moveSession = (sessionId: string, projectPath: string) => {
     void onMoveSessionToProject?.(sessionId, projectPath).catch(() => {});
   };
@@ -645,23 +663,13 @@ function useSessionFolderDrop(
         setSessionDropKey('');
         return false;
       }
-      event.preventDefault();
-      claimedEvent.current = event.nativeEvent;
-      event.dataTransfer.dropEffect = 'move';
-      setSessionDropKey(group.key);
+      claimOver(event, group.key);
       return true;
     },
-    onDragLeave: (group: ProjectSessionGroup, event: React.DragEvent<HTMLElement>) => {
-      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-      setSessionDropKey((current) => (current === group.key ? '' : current));
-    },
+    onDragLeave: (group: ProjectSessionGroup, event: React.DragEvent<HTMLElement>) => leave(event, group.key),
     onDrop: (group: ProjectSessionGroup, event: React.DragEvent<HTMLElement>) => {
       if (!canDropSession(group)) return false;
-      event.preventDefault();
-      claimedEvent.current = event.nativeEvent;
-      const sessionId = draggedSessionId;
-      setSessionDropKey('');
-      setDragged(NO_DRAG);
+      const sessionId = takeDrop(event);
       updateProjectOpen((current) => withOpen(current, group.key, true));
       moveSession(sessionId, group.path);
       return true;
@@ -681,24 +689,13 @@ function useSessionFolderDrop(
     active: sessionDropKey === key,
     onDragOver: (event) => {
       if (!available) return false;
-      event.preventDefault();
-      claimedEvent.current = event.nativeEvent;
-      event.dataTransfer.dropEffect = 'move';
-      setSessionDropKey(key);
+      claimOver(event, key);
       return true;
     },
-    onDragLeave: (event) => {
-      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-      setSessionDropKey((current) => (current === key ? '' : current));
-    },
+    onDragLeave: (event) => leave(event, key),
     onDrop: (event) => {
       if (!available) return false;
-      event.preventDefault();
-      claimedEvent.current = event.nativeEvent;
-      const sessionId = draggedSessionId;
-      setSessionDropKey('');
-      setDragged(NO_DRAG);
-      drop(sessionId);
+      drop(takeDrop(event));
       return true;
     },
   });
@@ -756,6 +753,110 @@ function useSessionFolderDrop(
     setDraggedSession,
     setSessionDropKey,
   };
+}
+
+/** Where the sessions needing the user and the working ones sit: placed from the live rows, held like the catalog while
+ *  the reader scrolls. */
+function useSidebarStatusPlacement({
+  liveRows,
+  allRows,
+  attentionIndex,
+  workingSessionIds,
+  unreadSessionIds,
+  hiddenSections,
+  editor,
+  scrollHold,
+}: {
+  liveRows: ReturnType<typeof useSessionOrdering>['liveRows'];
+  allRows: ReturnType<typeof useSessionOrdering>['allRows'];
+  attentionIndex: ReturnType<typeof useSessionAttentionIndex>;
+  workingSessionIds: ReadonlySet<string> | undefined;
+  unreadSessionIds: ReadonlySet<string> | undefined;
+  hiddenSections: ReturnType<typeof useSidebarHiddenSections>['hiddenSections'];
+  editor: Pick<ReturnType<typeof useSessionEditor>, 'editingSessionId'>;
+  scrollHold: ReturnType<typeof useUserScrollHold>;
+}) {
+  const attentionOf = (sessionId: string) =>
+    sessionAttentionOf(attentionIndex, sessionId, {
+      running: workingSessionIds?.has(sessionId) === true,
+      unread: unreadSessionIds?.has(sessionId) === true,
+    });
+  const shownPlacingGroups = useMemo(
+    () => new Set(PLACING_GROUPS.filter((group) => !hiddenSections.has(group))),
+    [hiddenSections]
+  );
+  // The row being renamed stays in its group, so its editor is never remounted mid-word.
+  const renamingIds = useMemo(
+    () => new Set(editor.editingSessionId ? [editor.editingSessionId] : []),
+    [editor.editingSessionId]
+  );
+  const statusPlacementRef = useRef<SidebarStatusPlacement | undefined>(undefined);
+  statusPlacementRef.current = placeStatusSessions(
+    liveRows,
+    attentionOf,
+    shownPlacingGroups,
+    statusPlacementRef.current,
+    renamingIds
+  );
+  // Like the catalog: a session changes group once the reader's scroll is over.
+  const statusPlacement = scrollHold.hold('placement', statusPlacementRef.current);
+  const rowsById = useMemo(() => new Map(allRows.map((session) => [session.id, session])), [allRows]);
+  const statusRows = useCallback((ids: readonly string[]) => ids.flatMap((id) => rowsById.get(id) ?? []), [rowsById]);
+  const needsRows = useMemo(() => statusRows(statusPlacement.needs), [statusRows, statusPlacement.needs]);
+  const workingRows = useMemo(() => statusRows(statusPlacement.working), [statusRows, statusPlacement.working]);
+  return { attentionOf, statusPlacement, needsRows, workingRows };
+}
+
+/** How many of Recent's rows are rendered: a page more as the reader nears the end, and always down to the selected
+ *  session. */
+function useRecentRowLimit(recentRows: readonly DesktopSessionSummary[], selection: NavigationSelection) {
+  const [recentRowLimit, setRecentRowLimit] = useState(RECENT_SESSION_INITIAL_ROWS);
+  useEffect(() => {
+    if (selection.kind !== 'session') return;
+    const selectedIndex = recentRows.findIndex((session) => session.id === selection.id);
+    if (selectedIndex < recentRowLimit) return;
+    setRecentRowLimit(selectedIndex + 1);
+  }, [recentRowLimit, recentRows, selection]);
+  const revealMoreRecentRows = useCallback(
+    (wanted: number) => {
+      setRecentRowLimit((current) => nextSessionRowLimit(current, wanted, recentRows.length));
+    },
+    [recentRows.length]
+  );
+  const visibleRecentRows = recentRows.slice(0, recentRowLimit);
+  return { visibleRecentRows, revealMoreRecentRows };
+}
+
+/** The bot and group-room rows' context menus. */
+function useAgentRowMenus(
+  agents: ReturnType<typeof useSidebarAgents>,
+  openMenu: ReturnType<typeof useSidebarMenus>['openMenu']
+) {
+  // A bot row: the 봇 page's own contact menu (프로필 보기, 목록에서 숨기기).
+  const openAgentMenu = useStableEvent((contact: AgentContact, point: { x: number; y: number }) =>
+    openMenu({
+      label: t('Actions for {{title}}', { title: contact.name }),
+      ...point,
+      items: agentContactMenuItems(
+        contact,
+        {
+          onOpen: (row) => void agents.openAgent(row),
+          onProfile: agents.openAgentProfile,
+        },
+        {},
+        'sidebar'
+      ),
+    })
+  );
+  // A group room row: the room panel's own actions (agentRoomMenuItems).
+  const openRoomMenu = useStableEvent((row: SidebarRoomRow, point: { x: number; y: number }) =>
+    openMenu({
+      label: t('Actions for {{title}}', { title: row.name }),
+      ...point,
+      items: agentRoomMenuItems(row.room),
+    })
+  );
+  return { openAgentMenu, openRoomMenu };
 }
 
 interface SessionSidebarProps {
@@ -887,35 +988,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   } = useSessionOrdering(sessions, hasSessionSurface, showAgents, agents.contactHomeIds);
   const openState = useSidebarOpenState();
   const archivedRows = useMemo(() => allRows.filter((session) => session.archived), [allRows]);
-  const attentionOf = (sessionId: string) =>
-    sessionAttentionOf(attentionIndex, sessionId, {
-      running: workingSessionIds?.has(sessionId) === true,
-      unread: unreadSessionIds?.has(sessionId) === true,
-    });
-  const shownPlacingGroups = useMemo(
-    () => new Set(PLACING_GROUPS.filter((group) => !hiddenSections.has(group))),
-    [hiddenSections]
-  );
-  // The row being renamed stays in its group, so its editor is never remounted mid-word.
-  const renamingIds = useMemo(
-    () => new Set(editor.editingSessionId ? [editor.editingSessionId] : []),
-    [editor.editingSessionId]
-  );
-  const statusPlacementRef = useRef<SidebarStatusPlacement | undefined>(undefined);
-  statusPlacementRef.current = placeStatusSessions(
+  const { attentionOf, statusPlacement, needsRows, workingRows } = useSidebarStatusPlacement({
     liveRows,
-    attentionOf,
-    shownPlacingGroups,
-    statusPlacementRef.current,
-    renamingIds
-  );
-  // Like the catalog: a session changes group once the reader's scroll is over.
-  const statusPlacement = scrollHold.hold('placement', statusPlacementRef.current);
-  const rowsById = useMemo(() => new Map(allRows.map((session) => [session.id, session])), [allRows]);
-  const statusRows = useCallback((ids: readonly string[]) => ids.flatMap((id) => rowsById.get(id) ?? []), [rowsById]);
-  const needsRows = useMemo(() => statusRows(statusPlacement.needs), [statusRows, statusPlacement.needs]);
-  const workingRows = useMemo(() => statusRows(statusPlacement.working), [statusRows, statusPlacement.working]);
-  const [recentRowLimit, setRecentRowLimit] = useState(RECENT_SESSION_INITIAL_ROWS);
+    allRows,
+    attentionIndex,
+    workingSessionIds,
+    unreadSessionIds,
+    hiddenSections,
+    editor,
+    scrollHold,
+  });
   const sectionOrder = useSharedSidebarOrder(
     SIDEBAR_SECTION_PREFIX,
     'mixdog:session-sidebar-section-order',
@@ -979,19 +1061,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   );
   const [archivedRowLimit, setArchivedRowLimit] = useState(RECENT_SESSION_INITIAL_ROWS);
   const bulk = useBulkArchiveActions(archivedRows, onArchiveSession, archiveSession, onDeleteSession, guardBusy);
-  useEffect(() => {
-    if (selection.kind !== 'session') return;
-    const selectedIndex = recentRows.findIndex((session) => session.id === selection.id);
-    if (selectedIndex < recentRowLimit) return;
-    setRecentRowLimit(selectedIndex + 1);
-  }, [recentRowLimit, recentRows, selection]);
-  const revealMoreRecentRows = useCallback(
-    (wanted: number) => {
-      setRecentRowLimit((current) => nextSessionRowLimit(current, wanted, recentRows.length));
-    },
-    [recentRows.length]
-  );
-  const visibleRecentRows = recentRows.slice(0, recentRowLimit);
+  const { visibleRecentRows, revealMoreRecentRows } = useRecentRowLimit(recentRows, selection);
   const sessionReorder = useSessionRowReorder({
     favoriteRows,
     recentRows,
@@ -1078,30 +1148,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     onRenameProject,
     onOpenProjectSettings,
   });
-  // A bot row: the 봇 page's own contact menu (프로필 보기, 목록에서 숨기기).
-  const openAgentMenu = useStableEvent((contact: AgentContact, point: { x: number; y: number }) =>
-    openMenu({
-      label: t('Actions for {{title}}', { title: contact.name }),
-      ...point,
-      items: agentContactMenuItems(
-        contact,
-        {
-          onOpen: (row) => void agents.openAgent(row),
-          onProfile: agents.openAgentProfile,
-        },
-        {},
-        'sidebar'
-      ),
-    })
-  );
-  // A group room row: the room panel's own actions (agentRoomMenuItems).
-  const openRoomMenu = useStableEvent((row: SidebarRoomRow, point: { x: number; y: number }) =>
-    openMenu({
-      label: t('Actions for {{title}}', { title: row.name }),
-      ...point,
-      items: agentRoomMenuItems(row.room),
-    })
-  );
+  const { openAgentMenu, openRoomMenu } = useAgentRowMenus(agents, openMenu);
   const [rowReorders] = useState(createRowReorderCache);
   const rowContext: SessionRowContext = {
     rowReorders,

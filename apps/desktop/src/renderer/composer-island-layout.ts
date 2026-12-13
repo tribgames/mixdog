@@ -163,10 +163,11 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
     };
     // The width a form takes in this room. The capped worktree name squeezes
     // only against the room's own edge: no style holds the bot's reserve.
+    const needIn = (known: FormWidth, reserve: number) => known.width - (reserve > 0 ? 0 : known.squeeze);
     const needOf = (form: number, reserve: number) => {
       const known = widths[form] ?? readForm(form);
       widths[form] = known;
-      return known.width - (reserve > 0 ? 0 : known.squeeze);
+      return needIn(known, reserve);
     };
     // The fullest form that fits, read from the form shown outward. A wider
     // form than the one shown needs the expand margin; while a late segment's
@@ -191,9 +192,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       island.removeAttribute('data-measuring');
       return { next, fits };
     };
-    // Read as laid out: a segment still gliding to its place (useIslandGlide)
-    // paints past the pill's edge without overflowing it.
-    const overflows = () => withoutGlides(island, () => pill.scrollWidth > pill.clientWidth);
+    const overflows = () => pill.scrollWidth > pill.clientWidth;
     const fitPill = () => {
       // The widths are trusted only for what decides them, compared on every
       // path: a room change, the bot's reserve or the pill resizing may come
@@ -213,7 +212,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       fit = decided.next;
       rememberFit(fit, room);
       markLineStarts(pill);
-      const box = withoutGlides(island, () => pill.getBoundingClientRect());
+      const box = pill.getBoundingClientRect();
       writeRestSize(box.width, box.height, fit === LAST_FIT && !decided.fits);
     };
     const refit = () => {
@@ -241,16 +240,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       if (!widths.length) return;
       const reserve = petIslandReserveFor(island);
       const budget = room - 2 * reserve;
-      let fitted: FormWidth | null = null;
-      for (let form = 0; form <= LAST_FIT; form += 1) {
-        const known = widths[form];
-        if (!known) continue;
-        const need = known.width - (reserve > 0 ? 0 : known.squeeze);
-        if (need <= budget) {
-          fitted = known;
-          break;
-        }
-      }
+      const fitted = widths.find((known) => known && needIn(known, reserve) <= budget);
       if (fitted) {
         stage.style.setProperty(REST_WIDTH, `${Math.min(fitted.width, Math.max(0, budget))}px`);
         if (singleLineHeight > 0) stage.style.setProperty(REST_HEIGHT, `${singleLineHeight}px`);

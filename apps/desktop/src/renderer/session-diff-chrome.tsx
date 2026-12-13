@@ -127,7 +127,8 @@ export function sessionDiffMenuActions({
     disabled: refreshDisabled,
     onSelect: onRefresh,
   };
-  if (!file) return menuGroups([...(base ? [base] : []), refresh], modeActions, collapseActions);
+  const baseGroup = [...(base ? [base] : []), refresh];
+  if (!file) return menuGroups(baseGroup, modeActions, collapseActions);
   return menuGroups(
     [
       {
@@ -147,7 +148,7 @@ export function sessionDiffMenuActions({
       },
     ],
     modeActions,
-    [...(base ? [base] : []), refresh],
+    baseGroup,
     [{ id: 'changes-list', label: t('Changes list'), icon: FileDiff, onSelect: onShowList }]
   );
 }

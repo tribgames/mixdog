@@ -40,7 +40,6 @@ import {
   DESKTOP_LSP_REQUEST_METHODS,
   DESKTOP_READ_CAPABILITIES,
   type DesktopAbortOptions,
-  type DesktopTurnTakeover,
   type DesktopCapability,
   type DesktopCapabilityReadRequest,
   type DesktopCapabilityRequest,
@@ -53,12 +52,9 @@ import {
   type DesktopPromptContent,
   type DesktopSubmitOptions,
   type DesktopTextFileEncoding,
-  type DesktopTranscriptHistoryRequest,
   type DesktopWorkspaceTextWrite,
-  DESKTOP_TRANSCRIPT_HISTORY_PAGE_ITEMS,
   type ToolApprovalDecision,
 } from '../shared/contract';
-import { validTranscriptHistoryCursor, validTranscriptHistoryPosition } from '../shared/contract-session';
 import {
   canonicalPromptFileMimeType,
   MAX_PROMPT_FILE_BASE64_LENGTH,
@@ -385,7 +381,6 @@ const SUBMIT_OPTION_KEYS = new Set([
   'kickoff',
 ]);
 const ABORT_OPTION_KEYS = new Set(['restorePrompt', 'submissionId']);
-const TURN_TAKEOVER_KEYS = new Set(['opId', 'turnId', 'queuedId']);
 const NEW_TASK_DRAFT_KEYS = new Set(['projectPath', 'route', 'workflowId', 'orchestrationMode', 'worktree']);
 const MODEL_SELECTION_KEYS = new Set([
   'provider',
@@ -1070,57 +1065,6 @@ export function requiredFileSearchLimit(value: unknown): number {
   return value as number;
 }
 
-/** The most rows a session's shared transcript window retains: a growth
- *  request past it (an older client paging by window size) is held there.
- *  Deeper history is read by position (requiredTranscriptHistoryRequest). */
-export const TRANSCRIPT_WINDOW_MAX_ITEMS = 8_192;
-
-/** Absent (JSON transports carry an omitted argument as null): re-read the
- *  session's current transcript window without growing it. A larger window
- *  is held at TRANSCRIPT_WINDOW_MAX_ITEMS rows. */
-export function requiredTranscriptItemLimit(value: unknown): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!Number.isSafeInteger(value) || (value as number) < 1) {
-    throw new TypeError('transcript item limit is invalid.');
-  }
-  return Math.min(value as number, TRANSCRIPT_WINDOW_MAX_ITEMS);
-}
-
-const TRANSCRIPT_ROW_ID_MAX_CHARS = 512;
-
-/** A historical-position read: exactly one boundary row id (`before` or
- *  `after`), at most DESKTOP_TRANSCRIPT_HISTORY_PAGE_ITEMS rows, and an
- *  optional positive byte budget. */
-export function requiredTranscriptHistoryRequest(value: unknown): DesktopTranscriptHistoryRequest {
-  const input = value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
-  const id = input?.before ?? input?.after;
-  const both = input?.before != null && input?.after != null;
-  const limit = input?.limit;
-  const budget = input?.byteBudget;
-  if (
-    !input ||
-    both ||
-    typeof id !== 'string' ||
-    !id ||
-    id.length > TRANSCRIPT_ROW_ID_MAX_CHARS ||
-    !Number.isInteger(limit) ||
-    (limit as number) < 1 ||
-    (limit as number) > DESKTOP_TRANSCRIPT_HISTORY_PAGE_ITEMS ||
-    (budget !== undefined && budget !== null && (!Number.isSafeInteger(budget) || (budget as number) < 1)) ||
-    (input.position != null && !validTranscriptHistoryPosition(input.position)) ||
-    (input.cursor != null && !validTranscriptHistoryCursor(input.cursor))
-  ) {
-    throw new TypeError('transcript history request is invalid.');
-  }
-  return {
-    ...(input.before != null ? { before: id } : { after: id }),
-    limit: limit as number,
-    ...(typeof budget === 'number' ? { byteBudget: budget } : {}),
-    ...(typeof input.position === 'string' ? { position: input.position } : {}),
-    ...(typeof input.cursor === 'string' ? { cursor: input.cursor } : {}),
-  };
-}
-
 export function requiredSessionMessageCount(value: unknown): number {
   if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 10_000_000) {
     throw new TypeError('session message count is invalid.');
@@ -1179,10 +1123,7 @@ export function requiredPromptContent(value: unknown): DesktopPromptContent {
   let fileCount = 0;
   let hasContent = false;
   const content = value.map((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new TypeError('prompt part is invalid.');
-    }
-    const part = entry as Record<string, unknown>;
+    const part = plainRecord(entry, 'prompt part');
     if (part.type === 'text') {
       if (typeof part.text !== 'string') throw new TypeError('prompt text part is invalid.');
       textLength += part.text.length;
@@ -1275,25 +1216,10 @@ export function requiredAbortOptions(value: unknown): DesktopAbortOptions {
   return value as DesktopAbortOptions;
 }
 
-export function requiredTurnTakeover(value: unknown): DesktopTurnTakeover {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('turn takeover is invalid.');
-  }
-  const input = value as Record<string, unknown>;
-  requireAllowedKeys(input, TURN_TAKEOVER_KEYS, 'turn takeover');
-  requiredString(input.opId, 'turn takeover op id', 1_024);
-  requiredString(input.turnId, 'turn takeover turn id', 1_024);
-  requiredString(input.queuedId, 'turn takeover queued id', 1_024);
-  return value as DesktopTurnTakeover;
-}
-
 export function requiredNewTaskDraft(value: unknown): DesktopNewTaskDraft {
   if (value === undefined) return {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('new task draft is invalid.');
-  }
-  validateStructuredValue(value);
-  const input = value as Record<string, unknown>;
+  const input = plainRecord(value, 'new task draft');
+  validateStructuredValue(input);
   requireAllowedKeys(input, NEW_TASK_DRAFT_KEYS, 'new task draft');
   const projectPath = input.projectPath === undefined ? '' : requiredString(input.projectPath, 'projectPath');
   const route = input.route === undefined ? undefined : requiredModelSelection(input.route);
@@ -1304,9 +1230,7 @@ export function requiredNewTaskDraft(value: unknown): DesktopNewTaskDraft {
   }
   let worktree: DesktopNewTaskDraft['worktree'];
   if (input.worktree !== undefined) {
-    const value = input.worktree;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('worktree is invalid.');
-    const record = value as Record<string, unknown>;
+    const record = plainRecord(input.worktree, 'worktree');
     requireAllowedKeys(record, new Set(['confirmLarge', 'branch', 'create', 'fromDefault']), 'new task worktree');
     if (record.confirmLarge !== undefined && typeof record.confirmLarge !== 'boolean') {
       throw new TypeError('worktree.confirmLarge must be a boolean.');
@@ -1731,10 +1655,7 @@ export function requiredCapabilityReadRequestsUsing(
 }
 
 export function requiredModelSelection(value: unknown): DesktopModelSelection {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('model selection is invalid.');
-  }
-  const selection = value as Record<string, unknown>;
+  const selection = plainRecord(value, 'model selection');
   requireAllowedKeys(selection, MODEL_SELECTION_KEYS, 'model selection');
   const effort = selection.effort;
   const fast = selection.fast;
@@ -2116,10 +2037,7 @@ export function requiredTextFileEncoding(value: unknown): DesktopTextFileEncodin
 }
 
 export function requiredLspDocumentInput(value: unknown): DesktopLspDocumentInput {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('LSP document input is invalid.');
-  }
-  const input = value as Record<string, unknown>;
+  const input = plainRecord(value, 'LSP document input');
   requireAllowedKeys(input, LSP_DOCUMENT_KEYS, 'LSP document input');
   if (input.kind !== 'open' && input.kind !== 'change' && input.kind !== 'save' && input.kind !== 'close') {
     throw new TypeError('LSP document kind is invalid.');
@@ -2147,10 +2065,7 @@ export function requiredLspDocumentInput(value: unknown): DesktopLspDocumentInpu
 }
 
 export function requiredLspRequestInput(value: unknown): DesktopLspRequestInput {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('LSP request input is invalid.');
-  }
-  const input = value as Record<string, unknown>;
+  const input = plainRecord(value, 'LSP request input');
   requireAllowedKeys(input, LSP_REQUEST_KEYS, 'LSP request input');
   const method = requiredString(input.method, 'LSP method', 128);
   if (!LSP_REQUEST_METHOD_SET.has(method)) throw new TypeError('LSP method is unavailable.');
@@ -2173,10 +2088,7 @@ export function requiredWorkspaceTextWrites(value: unknown): DesktopWorkspaceTex
     throw new TypeError('Workspace edit files are invalid.');
   }
   return value.map((row) => {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) {
-      throw new TypeError('Workspace edit file is invalid.');
-    }
-    const record = row as Record<string, unknown>;
+    const record = plainRecord(row, 'Workspace edit file');
     requireAllowedKeys(record, WORKSPACE_WRITE_KEYS, 'Workspace edit file');
     if (
       typeof record.content !== 'string' ||
@@ -2210,8 +2122,6 @@ export function requiredWorkspaceSearchOptions(value: unknown): DesktopWorkspace
     maxResults: requiredWorkspaceSearchLimit(input.maxResults),
   };
 }
-
-// ---- Desktop pet (main/desktop-pet-window.ts) --------------------------------
 
 const PET_KEY_MAX = 256;
 const PET_NAME_MAX = 200;

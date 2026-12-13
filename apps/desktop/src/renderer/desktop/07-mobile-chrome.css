@@ -601,7 +601,6 @@ html[data-mixdog-mobile-tabs] {
 }
 html[data-mixdog-mobile-tabs] .sidebar-drawer-frame {
   position: fixed;
-  z-index: 150;
   top: 0;
   bottom: auto;
   left: 0;
@@ -791,7 +790,6 @@ html[data-mixdog-mobile-tabs] .sidebar-backdrop {
   display: block;
   position: fixed;
   inset: 0;
-  z-index: 149;
   border: 0;
   padding: 0;
   /* Plain neutral scrim and outside-tap catcher: one even dim over the page,

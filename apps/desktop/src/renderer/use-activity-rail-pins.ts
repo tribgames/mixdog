@@ -110,7 +110,7 @@ export function useActivityRailPins(api: PinsApi | undefined = window.mixdogDesk
           confirmed.current = { pins: DEFAULT_ACTIVITY_RAIL_PINS, revision: 0 };
           publishConfirmed();
         }
-        if (live && id === readId && state) receive(state);
+        if (state) receive(state);
       } catch (error) {
         // A background read that lapsed with the connection is not the user's to
         // act on: the cached pins stay, and the read repeats on the next

@@ -9,7 +9,7 @@ import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 import { captureRowMenuAnchor, positionRowMenu, useRowMenuClamp } from './row-menu-geometry';
-import { ENABLED_MENU_ITEM_SELECTOR, isContextMenuKey, pointerMenuPoint } from './ScmContextMenu';
+import { ENABLED_MENU_ITEM_SELECTOR, isContextMenuKey, moveMenuItemFocus, pointerMenuPoint } from './ScmContextMenu';
 import { type Submenu, SubmenuPanel, useSubmenu } from './submenu';
 
 type RowOverflowMenuEntry = {
@@ -120,21 +120,6 @@ function useRowOverflowDismiss({
       stopScrollDismiss();
     };
   }, [menuOpen]);
-}
-
-/** Roving focus over the items of the panel (menu or submenu) the key was pressed in. */
-function rowOverflowMenuKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-  const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR)];
-  if (!entries.length) return;
-  const current = Math.max(0, entries.indexOf(document.activeElement as HTMLButtonElement));
-  let next = -1;
-  if (event.key === 'ArrowDown') next = (current + 1) % entries.length;
-  else if (event.key === 'ArrowUp') next = (current - 1 + entries.length) % entries.length;
-  else if (event.key === 'Home') next = 0;
-  else if (event.key === 'End') next = entries.length - 1;
-  else return;
-  event.preventDefault();
-  entries[next]?.focus();
 }
 
 const hasCheckItems = (items: RowOverflowMenuEntry[]) => items.some((item) => item.checked !== undefined);
@@ -249,7 +234,7 @@ function renderRowOverflowPanel({
       role="menu"
       aria-label={t('{{label}} menu', { label })}
       data-phone-sheet={placement ? undefined : ''}
-      onKeyDown={rowOverflowMenuKeyDown}
+      onKeyDown={moveMenuItemFocus}
       style={placement}
     >
       {!placement && <PhoneSheetHead title={label} />}
@@ -264,7 +249,7 @@ function renderRowOverflowPanel({
           label={t('{{label}} menu', { label: parent.label })}
           title={parent.label}
           onBack={() => submenu.escape()}
-          onKeyDown={rowOverflowMenuKeyDown}
+          onKeyDown={moveMenuItemFocus}
         >
           {children.map((item, index) =>
             renderRowOverflowItem({ item, group: childGroups[index], checkGutter: childCheckGutter, setOpen })

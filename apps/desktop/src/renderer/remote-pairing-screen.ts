@@ -546,16 +546,18 @@ export const createRemotePairingScreen = (
         retryView(title || earlyUiT('You were disconnected'), message || earlyUiT('Your PC disconnected this device.'));
       const paint = (view: PairingView): void => paintPairingView(layer, style, view, onAction);
       const report: PairingReport = (event) => paint(eventView(event));
-      const start = (): void => {
+      // Superseding the run stops its polling; a retry starts a fresh one.
+      const supersede = (): void => {
         abortRun(layer);
         layer.dataset.run = String(Number(layer.dataset.run) + 1);
+      };
+      const start = (): void => {
+        supersede();
         report({ kind: 'waiting' });
         void requestApproval(deps, layer, report).catch(() => report(networkEvent()));
       };
       const cancel = (): void => {
-        // Superseding the run stops the polling; a retry starts a fresh one.
-        abortRun(layer);
-        layer.dataset.run = String(Number(layer.dataset.run) + 1);
+        supersede();
         clearPendingClaim(deps.claimStorageKey);
         paint(retryView(earlyUiT('Request canceled'), earlyUiT('Connect again to send a new request.')));
       };

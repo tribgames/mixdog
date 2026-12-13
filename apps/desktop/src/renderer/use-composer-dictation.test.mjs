@@ -560,15 +560,17 @@ test('a muted mic track stays preparing until it unmutes', async () => {
   });
 });
 
-test('a mic track that never unmutes records after a bounded wait', async () => {
+test('a mic track that never unmutes records after a bounded wait', async (t) => {
   await withDictation({ muted: true }, async (ctx) => {
     await ctx.openMic();
-    await ctx.fireStart();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await act(async () => ctx.recorder.onstart());
     assert.equal(ctx.hook.dictationState, 'preparing');
-    await act(async () => {
-      await tick(1_600);
-    });
+    await act(async () => t.mock.timers.tick(1_499));
+    assert.equal(ctx.hook.dictationState, 'preparing');
+    await act(async () => t.mock.timers.tick(1));
     assert.equal(ctx.hook.dictationState, 'recording');
+    t.mock.timers.reset();
   });
 });
 

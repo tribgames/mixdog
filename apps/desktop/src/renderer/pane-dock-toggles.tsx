@@ -156,6 +156,10 @@ export function PaneDockToggles({
       };
     }
   );
+  const toggleFiles = (shown: { active: boolean; onOpen(): void }) => {
+    if (shown.active) press('files', false, onClose);
+    else press('files', true, shown.onOpen);
+  };
   if (phone && files && isVisible('files')) {
     const pressed = pressedOf('files', files.active);
     overflowItems.unshift({
@@ -165,10 +169,7 @@ export function PaneDockToggles({
       checked: pressed,
       checkRole: 'menuitemcheckbox',
       active: pressed,
-      onSelect: () => {
-        if (files.active) press('files', false, onClose);
-        else press('files', true, files.onOpen);
-      },
+      onSelect: () => toggleFiles(files),
     });
   }
   const overflowTerminal = overflow.find(({ root }) => root === 'terminal');
@@ -203,10 +204,7 @@ export function PaneDockToggles({
           data-tooltip={
             files.active ? t('Close {{label}}', { label: filesLabel }) : t('Open {{label}}', { label: filesLabel })
           }
-          onClick={() => {
-            if (files.active) press('files', false, onClose);
-            else press('files', true, files.onOpen);
-          }}
+          onClick={() => toggleFiles(files)}
         >
           <FolderTree size={15} aria-hidden="true" />
         </button>
@@ -230,7 +228,6 @@ export function PaneDockToggles({
             }}
             onClick={toggle}
           >
-            {/* Claude Desktop tier: a 16px mark in a 28px slot, slots set 6px apart. */}
             <Icon size={15} aria-hidden="true" />
             {root === 'terminal' && terminalDot(active)}
           </button>

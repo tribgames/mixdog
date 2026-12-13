@@ -20,7 +20,6 @@ import {
 
 import {
   desktopJsRuntimeManifest,
-  desktopOrtLibraryPath,
   JS_RUNTIME_MANIFEST,
   stageOfficeTemplates,
   verifyRemotePayload,
@@ -43,7 +42,6 @@ const askpassName = (platform) => exeName('mixdog-askpass', platform);
  *  Runtime library) is core-layout.mjs; prepare-runtime fills `runtime.asar.unpacked/node_modules`. */
 export { JS_RUNTIME_MANIFEST };
 export const jsRuntimeManifest = desktopJsRuntimeManifest;
-export const ortLibraryPath = desktopOrtLibraryPath;
 
 /** A server payload is complete before it is archived (core-layout.mjs), and the release's server set is verified
  *  again with the same check before its assets are uploaded (verify-staged-package.mjs `verifyServerSet`). */
@@ -237,7 +235,7 @@ export async function adoptServerCores({ source, serversDir, targetDir, version 
  * that has the bundles and every platform's mixdogd checked them against it ([`adoptServerCores`]); here the manifest
  * is only required to be the one of a release of this version.
  */
-export async function takeServerManifest({ source, serversDir, version }) {
+async function takeServerManifest({ source, serversDir, version }) {
   const manifest = await prebuiltManifest(source);
   const problems = serverManifestProblems(manifest, { version });
   if (problems.length) throw new Error(`prebuilt server cores ${source} are refused:\n- ${problems.join('\n- ')}`);
@@ -293,7 +291,6 @@ if (invokedPath === import.meta.url) {
     // the manifest of a set another job already checked that way, without the bundles.
     const binary = argument('binary');
     if (binary) {
-      // Local deploy: the host core only, from `cargo build --release -p mixdog-cli -p mixdog-askpass` (no `<triple>` directory).
       await stageHostCore({
         binary: resolve(binary),
         runtimeDir: join(desktopDir, '.runtime'),

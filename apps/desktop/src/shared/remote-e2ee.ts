@@ -377,6 +377,16 @@ async function exportRawPublicKey(key: CryptoKey): Promise<string> {
   return base64UrlEncode(new Uint8Array(await cryptoApi().subtle.exportKey('raw', key)));
 }
 
+/** The HKDF input keying material of an ECDH shared secret. */
+async function ecdhKeyMaterial(privateKey: CryptoKey, peerPublicKey: string): Promise<CryptoKey> {
+  const sharedBits = await cryptoApi().subtle.deriveBits(
+    { name: 'ECDH', public: await importPublicKey(peerPublicKey) },
+    privateKey,
+    256
+  );
+  return cryptoApi().subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+}
+
 /** ECDH shared secret → HKDF-SHA-256 → non-extractable AES-GCM-256 key. */
 async function deriveAesGcmKey(
   privateKey: CryptoKey,
@@ -384,15 +394,9 @@ async function deriveAesGcmKey(
   salt: Uint8Array,
   info: Uint8Array
 ): Promise<CryptoKey> {
-  const sharedBits = await cryptoApi().subtle.deriveBits(
-    { name: 'ECDH', public: await importPublicKey(peerPublicKey) },
-    privateKey,
-    256
-  );
-  const keyMaterial = await cryptoApi().subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
   return cryptoApi().subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: arrayBuffer(salt), info: arrayBuffer(info) },
-    keyMaterial,
+    await ecdhKeyMaterial(privateKey, peerPublicKey),
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
@@ -402,12 +406,7 @@ async function deriveAesGcmKey(
 /** The session's resume key (HKDF purpose `resume`): an HMAC key used only
  *  for the proofs of a kept session's return on a new relay leg. */
 async function deriveResumeKey(input: SessionKeyMaterial): Promise<CryptoKey> {
-  const sharedBits = await cryptoApi().subtle.deriveBits(
-    { name: 'ECDH', public: await importPublicKey(input.peerPublicKey) },
-    input.privateKey,
-    256
-  );
-  const keyMaterial = await cryptoApi().subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  const keyMaterial = await ecdhKeyMaterial(input.privateKey, input.peerPublicKey);
   return cryptoApi().subtle.deriveKey(
     {
       name: 'HKDF',

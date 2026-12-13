@@ -11,38 +11,18 @@ import {
 } from 'react';
 
 import type { VisualizePaneView, VisualizeTabView } from '../shared/visualize';
+import { visualizeCommentHints, visualizeCommentKind, visualizeElementName } from '../shared/visualize-comment-kinds';
 import {
-  type VisualizeCommentCrop,
-  visualizeCommentHints,
-  visualizeCommentKind,
-  visualizeCommentPage,
-  visualizeElementName,
-  visualizeElementNouns,
-} from '../shared/visualize-comment-kinds';
-import {
-  intersectRect,
   postToPage,
   rectFromFractions,
-  rectOfBox,
   rectToFractions,
-  roundRect,
-  sameRect,
   spanRect,
-  type VisualizeFeedbackPageMessage,
-  type VisualizeFeedbackParentMessage,
   type VisualizeFeedbackRect,
-  type VisualizePageMeasure,
-  type VisualizePagePick,
-  visualizeFeedbackPageMessage,
 } from '../shared/visualize-feedback';
-import { tweakOps } from '../shared/visualize-tweaks';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
-import { loadImage } from './load-image';
-import { pageMediaPause, pageMediaSeek } from './media-resume';
 import { useMobileBack } from './mobile-back';
 import { takeVisualizeElementPin, useVisualizeElementPinPending } from './visualize-elements-store';
-import { openVisualizePageLink } from './visualize-store';
 import { useVisualizeCommentCardPlace, VisualizeCommentCard } from './visualize-comment-card';
 import { type CommentDraft, commentDraftLabel, fullNotice, pinElement } from './visualize-comment-draft';
 import { setActiveVisualizeKeyLayer, useVisualizeCommentKeys } from './visualize-comment-keys';
@@ -51,617 +31,46 @@ import {
   useVisualizePictureRelayout,
   VisualizeCommentMediaBar,
 } from './visualize-comment-media';
-import {
-  fractionStyle,
-  layerBox,
-  liveRegion,
-  mediaArea,
-  type PaneMedia,
-  paneFrame,
-  paneMedia,
-  paneVideo,
-  regionUnder,
-} from './visualize-comment-pane';
+import { fractionStyle, layerBox, liveRegion, paneFrame, paneVideo, regionUnder } from './visualize-comment-pane';
 import { useVisualizePickAnswers, type VisualizePickReason } from './visualize-comment-picks';
 import {
   beginVisualizeCapture,
-  claimVisualizeCapture,
-  consumeVisualizeChoiceGesture,
   createVisualizePickGate,
-  endVisualizeCapture,
-  proposeVisualizeChoice,
   takeVisualizeChoiceProposal,
   useVisualizeChoiceProposal,
   VISUALIZE_PROPOSAL_TTL_MS,
-  visualizeFreshCrop,
   visualizeProposalKey,
-  visualizeRequestId,
-  visualizeSameDescription,
-  visualizeSameMeasure,
 } from './visualize-feedback-gate';
 import {
-  addVisualizePin,
   peekVisualizePinOpen,
   removeVisualizePin,
   setVisualizeChoice,
-  setVisualizeChoiceImage,
   setVisualizePinImage,
   takeVisualizePinOpen,
   updateVisualizePinNote,
   useVisualizeFeedback,
   useVisualizePinOpenPending,
-  type VisualizeChoice,
   visualizeAnchorSeen,
-  visualizeChoiceQueued,
-  visualizePaneChoices,
   visualizePaneFile,
   visualizePaneMarkers,
   visualizePinsFull,
-  type VisualizePin,
-  type VisualizePinImage,
   type VisualizeRegionTarget,
 } from './visualize-feedback-store';
-import {
-  setVisualizeTweakDefs,
-  useVisualizeTweaksRevision,
-  visualizePaneTweaks,
-  visualizeTweakValues,
-  visualizeTweakVersion,
-} from './visualize-tweaks-store';
+import { addCommentPin, cropWithMarksHidden, requestVisualizeMeasure } from './visualize-feedback-capture';
 import './visualize-feedback.css';
 
-const MAX_CROP_EDGE = 1024;
+export {
+  captureVisualizeElementCrop,
+  captureVisualizeRegionCrop,
+  requestVisualizeDescription,
+} from './visualize-feedback-capture';
+export { useVisualizeFeedbackBridge } from './use-visualize-feedback-bridge';
+
 /** A pointer that moves farther than this (CSS px) drags a region instead of clicking. */
 const DRAG_PX = 5;
-const READY_ANSWER_MS = 200;
 const NOTICE_MS = 2_500;
-/** After the page is asked to hide its marks, before the shot. */
-const HIDE_SETTLE_MS = 60;
-/** How long the page has to answer a describe or measure request. */
-const DESCRIBE_TIMEOUT_MS = 500;
-/** How long a video has to land on a pin's time before its frame is cropped. */
-const SEEK_TIMEOUT_MS = 1_000;
 /** A video pin's region shows while the video is this close (s) to its time. */
 const PIN_TIME_WINDOW_S = 0.5;
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-const nextFrames = () =>
-  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-
-/** PNG of `source`'s area (source px), at most MAX_CROP_EDGE on its long
- *  edge, with `masks` (source px) painted over. Throws when the canvas may
- *  not be read (a cross-origin picture). */
-function encodeCrop(
-  source: CanvasImageSource,
-  area: VisualizeFeedbackRect,
-  masks: VisualizeFeedbackRect[] = []
-): VisualizePinImage | null {
-  if (area.width < 1 || area.height < 1) return null;
-  const scale = Math.min(1, MAX_CROP_EDGE / Math.max(area.width, area.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(area.width * scale));
-  canvas.height = Math.max(1, Math.round(area.height * scale));
-  const context = canvas.getContext('2d');
-  if (!context) return null;
-  context.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
-  context.fillStyle = '#000';
-  for (const mask of masks) {
-    context.fillRect((mask.x - area.x) * scale, (mask.y - area.y) * scale, mask.width * scale, mask.height * scale);
-  }
-  const url = canvas.toDataURL('image/png');
-  return { data: url.slice(url.indexOf(',') + 1), mimeType: 'image/png', width: canvas.width, height: canvas.height };
-}
-
-/** Desktop only: a screenshot of `area` (CSS px of this window) with the
- *  secret fields in `masks` (same space) painted over; null elsewhere. */
-async function captureWindowArea(
-  area: VisualizeFeedbackRect,
-  masks: VisualizeFeedbackRect[] = []
-): Promise<VisualizePinImage | null> {
-  const capture = window.mixdogDesktop?.visualizeCaptureRect;
-  const clipped = intersectRect(area, { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight });
-  if (!capture || !clipped) return null;
-  const image = await loadImage(`data:image/png;base64,${await capture(clipped)}`, 'the crop could not be decoded');
-  const ratio = image.naturalWidth / clipped.width;
-  return encodeCrop(
-    image,
-    { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight },
-    masks.map((mask) => ({
-      x: (mask.x - clipped.x) * ratio,
-      y: (mask.y - clipped.y) * ratio,
-      width: mask.width * ratio,
-      height: mask.height * ratio,
-    }))
-  );
-}
-
-/** One request to the page and its own answer, or null when none comes in time. */
-function askPage<T>(
-  frame: HTMLIFrameElement,
-  ask: (id: string) => VisualizeFeedbackParentMessage,
-  answer: (message: VisualizeFeedbackPageMessage, id: string) => T | null
-): Promise<T | null> {
-  const source = frame.contentWindow;
-  if (!source) return Promise.resolve(null);
-  const id = visualizeRequestId();
-  return new Promise((resolve) => {
-    const done = (value: T | null) => {
-      clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
-      resolve(value);
-    };
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== source) return;
-      const message = visualizeFeedbackPageMessage(event.data);
-      const value = message ? answer(message, id) : null;
-      if (value) done(value);
-    };
-    const timer = setTimeout(() => done(null), DESCRIBE_TIMEOUT_MS);
-    window.addEventListener('message', onMessage);
-    postToPage(frame, ask(id));
-  });
-}
-
-/** The page's fresh description of a pinned element (box and secret-field
- *  masks now), or null when it does not answer in time. */
-export function requestVisualizeDescription(
-  frame: HTMLIFrameElement,
-  selector: string
-): Promise<VisualizePagePick | null> {
-  return askPage(
-    frame,
-    (id) => ({ type: 'describe', id, selector }),
-    (message, id) => (message.type === 'picked' && message.id === id ? message.pick : null)
-  );
-}
-
-/** What lies in an area of the page (its viewport px) now: the elements
- *  wholly inside and the secret fields to mask, or null without an answer. */
-function requestVisualizeMeasure(
-  frame: HTMLIFrameElement,
-  rect: VisualizeFeedbackRect
-): Promise<VisualizePageMeasure | null> {
-  return askPage(
-    frame,
-    (id) => ({ type: 'measure', id, rect }),
-    (message, id) =>
-      message.type === 'measured' && message.id === id
-        ? { count: message.count, masks: message.masks, masksOverflow: message.masksOverflow, anchor: message.anchor }
-        : null
-  );
-}
-
-type CaptureArea = (area: VisualizeFeedbackRect, masks: VisualizeFeedbackRect[]) => Promise<VisualizePinImage | null>;
-
-async function capturePageArea<T extends { masks: VisualizeFeedbackRect[] }>(
-  target: HTMLIFrameElement,
-  area: VisualizeFeedbackRect,
-  before: T,
-  after: () => Promise<boolean>,
-  capture: CaptureArea
-): Promise<VisualizePinImage | null> {
-  const origin = rectOfBox(target.getBoundingClientRect());
-  const shift = (rect: VisualizeFeedbackRect) => ({ ...rect, x: origin.x + rect.x, y: origin.y + rect.y });
-  const shot = intersectRect(shift(area), origin);
-  if (!shot) return null;
-  const image = await capture(shot, before.masks.map(shift));
-  if (!image) return null;
-  const same = await after();
-  return same && sameRect(rectOfBox(target.getBoundingClientRect()), origin) ? image : null;
-}
-
-/** An element pin's crop: no crop without a fresh, complete answer for an
- *  element still where it was pinned, and the same answer after the shot. */
-export async function captureVisualizeElementCrop(
-  target: HTMLIFrameElement,
-  pick: VisualizePagePick,
-  capture: CaptureArea = captureWindowArea
-): Promise<VisualizePinImage | null> {
-  const before = await requestVisualizeDescription(target, pick.selector);
-  const plan = visualizeFreshCrop(pick, before);
-  if (!plan || !before) return null;
-  return capturePageArea(
-    target,
-    plan.view,
-    plan,
-    async () => visualizeSameDescription(before, await requestVisualizeDescription(target, pick.selector)),
-    capture
-  );
-}
-
-/** A dragged HTML area's crop: the same rule, on what lies in the area. */
-export async function captureVisualizeRegionCrop(
-  target: HTMLIFrameElement,
-  area: VisualizeFeedbackRect,
-  capture: CaptureArea = captureWindowArea
-): Promise<VisualizePinImage | null> {
-  const before = await requestVisualizeMeasure(target, area);
-  if (!before || before.masksOverflow) return null;
-  return capturePageArea(
-    target,
-    area,
-    before,
-    async () => visualizeSameMeasure(before, await requestVisualizeMeasure(target, area)),
-    capture
-  );
-}
-
-/** A picked option's thumbnail: the element pin rule, on the page's own
- *  answer for the picked element. */
-async function captureVisualizeChoiceCrop(
-  target: HTMLIFrameElement,
-  selector: string,
-  capture: CaptureArea = captureWindowArea
-): Promise<VisualizePinImage | null> {
-  const pick = await requestVisualizeDescription(target, selector);
-  return pick ? captureVisualizeElementCrop(target, pick, capture) : null;
-}
-
-/** A shot in a claimed capture slot (released here), with a page's marks
- *  (`frame`) hidden for it; `keep` gets the image as the marks come back. A
- *  failed shot: no image. */
-async function cropWithMarksHidden(
-  frame: HTMLIFrameElement | null,
-  crop: () => Promise<VisualizePinImage | null>,
-  keep: (image: VisualizePinImage) => void,
-  setCapturing: (on: boolean) => void = () => {}
-): Promise<void> {
-  let image: VisualizePinImage | null = null;
-  try {
-    if (frame) postToPage(frame, { type: 'hide' });
-    setCapturing(true);
-    await nextFrames();
-    if (frame) await sleep(HIDE_SETTLE_MS);
-    image = await crop();
-  } catch {
-    image = null;
-  } finally {
-    setCapturing(false);
-    if (frame) postToPage(frame, { type: 'show' });
-    endVisualizeCapture();
-  }
-  if (image) keep(image);
-}
-
-let choiceThumbnails = Promise.resolve();
-
-/** Picks' thumbnails, one after another in pick order: each waits for the
- *  capture slot, and a pick no longer queued by then gets none. */
-function queueChoiceThumbnail(
-  session: string,
-  choice: VisualizeChoice,
-  frame: HTMLIFrameElement,
-  selector: string
-): void {
-  choiceThumbnails = choiceThumbnails.then(async () => {
-    await claimVisualizeCapture();
-    if (!visualizeChoiceQueued(session, choice)) {
-      endVisualizeCapture();
-      return;
-    }
-    await cropWithMarksHidden(
-      frame,
-      () => captureVisualizeChoiceCrop(frame, selector),
-      (image) => setVisualizeChoiceImage(session, choice, image)
-    );
-  });
-}
-
-/** Pause a video on `time` (s), waiting briefly for it to get there. */
-async function settleVideo(video: HTMLVideoElement, time: number): Promise<void> {
-  pageMediaPause(video);
-  if (Math.abs(video.currentTime - time) < 0.05) return;
-  await new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      video.removeEventListener('seeked', done);
-      resolve();
-    };
-    const timer = setTimeout(done, SEEK_TIMEOUT_MS);
-    video.addEventListener('seeked', done);
-    pageMediaSeek(video, time);
-  });
-}
-
-/** An image or video-frame crop: drawn from the picture itself; a canvas the
- *  picture taints (cross-origin media) falls back to a window capture. */
-async function captureMediaArea(
-  element: PaneMedia,
-  natural: VisualizeFeedbackRect | null,
-  windowArea: VisualizeFeedbackRect
-): Promise<VisualizePinImage | null> {
-  if (natural) {
-    try {
-      const image = encodeCrop(element, natural);
-      if (image) return image;
-    } catch {
-      // A tainted canvas cannot be read: the window capture below shows the same pixels.
-    }
-  }
-  return captureWindowArea(windowArea);
-}
-
-function addCommentPin(
-  sessionId: string,
-  base: Omit<VisualizePin, 'id' | 'target'>,
-  draft: Extract<CommentDraft, { mode: 'new' }>,
-  {
-    cropKind,
-    layer,
-    frame,
-    windowArea,
-  }: {
-    cropKind: VisualizeCommentCrop;
-    layer: HTMLElement | null;
-    frame: HTMLIFrameElement | null;
-    windowArea: VisualizeFeedbackRect;
-  }
-): { added: VisualizePin | null; crop: () => Promise<VisualizePinImage | null> } {
-  const { pick } = draft;
-  if (pick) {
-    const added = addVisualizePin(sessionId, {
-      ...base,
-      target: {
-        type: 'element',
-        selector: pick.selector,
-        html: pick.html,
-        styles: pick.styles,
-        box: pick.box,
-        path: pick.path.map((node) => visualizeElementName(node, t)),
-      },
-    });
-    return { added, crop: async () => (frame ? captureVisualizeElementCrop(frame, pick) : null) };
-  }
-  const element = cropKind === 'image' || cropKind === 'video-frame' ? paneMedia(layer) : null;
-  const natural = element ? mediaArea(element, windowArea) : null;
-  const region: VisualizeRegionTarget = {
-    type: 'region',
-    view: roundRect(draft.rect),
-    ...(natural ? { image: natural } : {}),
-    ...(draft.time !== undefined ? { time: draft.time } : {}),
-    ...(draft.elements !== undefined ? { elements: draft.elements } : {}),
-    ...(draft.anchor ? { anchor: draft.anchor } : {}),
-  };
-  const added = addVisualizePin(sessionId, { ...base, target: region });
-  const crop = async () => {
-    if (cropKind === 'page') {
-      if (!frame) return null;
-      const origin = frame.getBoundingClientRect();
-      return captureVisualizeRegionCrop(frame, {
-        ...windowArea,
-        x: windowArea.x - origin.left,
-        y: windowArea.y - origin.top,
-      });
-    }
-    if (!element) return captureWindowArea(windowArea);
-    if (element instanceof HTMLVideoElement && draft.time !== undefined) await settleVideo(element, draft.time);
-    return captureMediaArea(element, natural, windowArea);
-  };
-  return { added, crop };
-}
-
-function settlePageChoice({
-  session,
-  shown,
-  pane,
-  index,
-  frame,
-  message,
-  commenting,
-  reset,
-}: {
-  session: string;
-  shown: VisualizeTabView;
-  pane: VisualizePaneView;
-  index: number;
-  frame: HTMLIFrameElement;
-  message: Extract<VisualizeFeedbackPageMessage, { type: 'choice' }>;
-  commenting(): boolean;
-  reset(): void;
-}): void {
-  const choice = {
-    tabId: shown.id,
-    tabLabel: shown.label,
-    pane: index,
-    file: visualizePaneFile(pane),
-    group: message.group,
-    choice: message.choice,
-    label: message.label,
-  };
-  const { selector } = message;
-  const queued = () => {
-    if (selector) queueChoiceThumbnail(session, choice, frame, selector);
-  };
-  void consumeVisualizeChoiceGesture({ sessionId: session, tabId: shown.id, pane: index }).then((spent) => {
-    if (spent) {
-      if (!setVisualizeChoice(session, choice, message.selected)) reset();
-      else if (message.selected) queued();
-      return;
-    }
-    // An unpick without a gesture leaves the queue as it is (the chip clears it).
-    const proposed =
-      message.selected &&
-      !commenting() &&
-      proposeVisualizeChoice(
-        visualizeProposalKey(session, shown.id, index),
-        { sessionId: session, choice, reset, queued },
-        performance.now()
-      );
-    if (!proposed) reset();
-  });
-}
-
-/** Wires the active tab's HTML panes to the feedback store: injects the page
- *  script on the desktop, answers page readiness, takes `data-choice` picks
- *  made with a real user gesture, mirrors Comment mode and the pin numbers
- *  into every page, and ends Comment mode on Esc. Pins come only from the
- *  Comment layer. */
-export function useVisualizeFeedbackBridge({
-  sessionId,
-  tab,
-  body,
-  comment,
-  setComment,
-}: {
-  sessionId: string;
-  tab: VisualizeTabView | null;
-  body: HTMLElement | null;
-  comment: boolean;
-  setComment(on: boolean): void;
-}): void {
-  const value = useVisualizeFeedback(sessionId);
-  const live = useRef({ sessionId, tab, comment, value, setComment });
-  live.current = { sessionId, tab, comment, value, setComment };
-
-  // A pin's composer card was clicked: its card is reopened in Comment mode.
-  const pinOpenPending = useVisualizePinOpenPending(sessionId, tab?.id ?? '');
-  useEffect(() => {
-    if (pinOpenPending && !live.current.comment) live.current.setComment(true);
-  }, [pinOpenPending]);
-
-  const stateFor = (index: number, withChoices: boolean): VisualizeFeedbackParentMessage => {
-    const current = live.current;
-    const tabId = current.tab?.id ?? '';
-    return {
-      type: 'state',
-      comment: current.comment,
-      markers: visualizePaneMarkers(current.value, tabId, index).markers,
-      ...(withChoices ? { choices: visualizePaneChoices(current.value, tabId, index) } : {}),
-      nouns: visualizeElementNouns(t),
-    };
-  };
-  const stateRef = useRef(stateFor);
-  stateRef.current = stateFor;
-
-  // The overrides the user set on a pane's declared tweaks (null: it has none).
-  const tweaksFor = (index: number): VisualizeFeedbackParentMessage | null => {
-    const { sessionId: session, tab: shown } = live.current;
-    const pane = shown?.panes[index];
-    if (!shown || !pane) return null;
-    const tweaks = visualizePaneTweaks(session, shown.id, index);
-    if (!tweaks.length) return null;
-    return {
-      type: 'tweaks',
-      ops: tweakOps(tweaks, visualizeTweakValues(session, shown.id, index, visualizeTweakVersion(shown, pane))),
-    };
-  };
-  const tweaksRef = useRef(tweaksFor);
-  tweaksRef.current = tweaksFor;
-  const tweaksRevision = useVisualizeTweaksRevision();
-
-  // Page → panel.
-  useEffect(() => {
-    if (!body) return;
-    const answered = new WeakMap<object, number>();
-    const onMessage = (event: MessageEvent) => {
-      const message = visualizeFeedbackPageMessage(event.data);
-      if (!message || !event.source) return;
-      const { sessionId: session, tab: shown } = live.current;
-      if (!shown) return;
-      let frame: HTMLIFrameElement | null = null;
-      let index = -1;
-      for (const cell of body.querySelectorAll<HTMLElement>('[data-visualize-pane]')) {
-        const candidate = cell.querySelector('iframe');
-        if (candidate?.contentWindow && candidate.contentWindow === event.source) {
-          frame = candidate;
-          index = Number(cell.dataset.visualizePane);
-          break;
-        }
-      }
-      const pane = shown.panes[index];
-      if (!frame || !pane || !visualizeCommentPage(pane.kind)) return;
-      const now = performance.now();
-      if (message.type === 'ready') {
-        if (now - (answered.get(event.source) ?? Number.NEGATIVE_INFINITY) < READY_ANSWER_MS) return;
-        answered.set(event.source, now);
-        postToPage(frame, stateRef.current(index, true));
-      } else if (message.type === 'tweaks') {
-        const defs = setVisualizeTweakDefs(session, shown.id, index, message.raw);
-        const replay = tweaksRef.current(index);
-        if (replay) postToPage(frame, replay);
-        if (defs && 'error' in defs) postToPage(frame, { type: 'tweaks-problem', reason: defs.error });
-      } else if (message.type === 'exit-comment') {
-        if (live.current.comment) live.current.setComment(false);
-      } else if (message.type === 'link') {
-        if (!live.current.comment) openVisualizePageLink(session, message.url, message.external);
-      } else if (message.type === 'choice') {
-        // Comment mode covers the pane: no page click can be a choice then.
-        if (live.current.comment) return;
-        const page = frame;
-        settlePageChoice({
-          session,
-          shown,
-          pane,
-          index,
-          frame: page,
-          message,
-          commenting: () => live.current.comment,
-          reset: () => postToPage(page, stateRef.current(index, true)),
-        });
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [body]);
-
-  // Desktop: main runs the page script in each loaded HTML pane (a remote
-  // client inlines it into the pane's document instead).
-  useEffect(() => {
-    const attach = window.mixdogDesktop?.visualizeFeedbackAttach;
-    if (!body || !attach) return;
-    const onLoad = (event: Event) => {
-      const frame = event.target;
-      if (!(frame instanceof HTMLIFrameElement)) return;
-      const cell = frame.closest<HTMLElement>('[data-visualize-pane]');
-      const { sessionId: session, tab: shown } = live.current;
-      const pane = cell && shown ? shown.panes[Number(cell.dataset.visualizePane)] : undefined;
-      if (!shown || !pane || !visualizeCommentPage(pane.kind)) return;
-      void attach(session, shown.id).catch(() => {});
-    };
-    body.addEventListener('load', onLoad, true);
-    return () => body.removeEventListener('load', onLoad, true);
-  }, [body]);
-
-  void tweaksRevision;
-  const pageKey =
-    body && tab
-      ? JSON.stringify([
-          tab.id,
-          tab.revision,
-          tab.panes.map((pane, index) =>
-            visualizeCommentPage(pane.kind) ? [pane.kind, pane.url, stateFor(index, false), tweaksFor(index)] : null
-          ),
-        ])
-      : '';
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pageKey is the re-send trigger; the messages are read through the live refs
-  useEffect(() => {
-    const shown = live.current.tab;
-    if (!body || !shown) return;
-    shown.panes.forEach((pane, index) => {
-      if (!visualizeCommentPage(pane.kind)) return;
-      const frame = body.querySelector<HTMLIFrameElement>(`[data-visualize-pane="${index}"] iframe`);
-      if (!frame) return;
-      postToPage(frame, stateRef.current(index, false));
-      const tweaks = tweaksRef.current(index);
-      if (tweaks) postToPage(frame, tweaks);
-    });
-  }, [body, pageKey]);
-
-  // Esc leaves Comment mode (inside a page, the page script reports it).
-  useEffect(() => {
-    if (!comment) return;
-    const section = body?.closest('.visualize-pane');
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target as Node | null;
-      if (target !== document.body && !(target && section?.contains(target))) return;
-      live.current.setComment(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [body, comment]);
-}
 
 export const VISUALIZE_COMMENT_HINT_SEEN_KEY = 'mixdog:visualize-comment-hint-seen';
 
@@ -757,12 +166,15 @@ export function VisualizeCommentLayer({
     setDraft(null);
     setNote('');
   };
+  /** Ask the page to describe the element `selector` names; its answer is taken as `reason` says. */
+  const describe = (target: HTMLIFrameElement, selector: string, reason: VisualizePickReason) => {
+    pickReason.current = reason;
+    postToPage(target, { type: 'describe', id: pickGate.request(performance.now()), selector });
+  };
   /** Ask the page to describe another element for the open draft. */
   const retarget = (selector: string) => {
     const target = paneFrame(layer.current);
-    if (!target) return;
-    pickReason.current = 'retarget';
-    postToPage(target, { type: 'describe', id: pickGate.request(performance.now()), selector });
+    if (target) describe(target, selector, 'retarget');
   };
   /** Alt+↑/↓: the draft's element widens or narrows, else the hover target does. */
   const step = (dir: 'up' | 'down') => {
@@ -782,8 +194,7 @@ export function VisualizeCommentLayer({
     const target = paneFrame(layer.current);
     if (!selector || !target) return;
     setDraft(null);
-    pickReason.current = 'open';
-    postToPage(target, { type: 'describe', id: pickGate.request(performance.now()), selector });
+    describe(target, selector, 'open');
   };
   const keys = useRef({ step, close, describePinOpen });
   keys.current = { step, close, describePinOpen };
@@ -825,8 +236,7 @@ export function VisualizeCommentLayer({
     if (!request || !target) return;
     if (draft && note.trim()) return;
     setDraft(null);
-    pickReason.current = 'click';
-    postToPage(target, { type: 'describe', id: pickGate.request(performance.now()), selector: request.selector });
+    describe(target, request.selector, 'click');
   }, [picks, comment, elementPinPending]);
 
   // A pin's composer card asked for that pin: reopen its comment card (a video

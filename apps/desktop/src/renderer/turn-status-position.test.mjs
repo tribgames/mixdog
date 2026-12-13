@@ -63,12 +63,14 @@ test('a reply with a changed-files card shows the turn’s end line under the ca
   assert.equal(row.querySelector('article.message .response-footer'), null, 'not in the message');
 });
 
-test('a row without cards keeps its footer inside the message', () => {
+test('a row without cards keeps its footer inside the message', async (t) => {
+  const { root, document } = mount(t);
   const row = project([reply, complete]).find((candidate) => candidate._tag === 'AssistantPart');
   assert.equal(row.turnChanges, undefined);
-  const node = rowChildren(row);
-  assert.deepEqual(Object.keys(node), ['assistantProps']);
-  assert.equal(node.assistantProps.footerAfterCards, undefined);
+  const node = rowChildren(row, { renderAssistantRow: (props) => React.createElement(TranscriptRow, props) });
+  await act(async () => root.render(node));
+  assert.ok(document.querySelector('article.message .response-footer .turn-status'), 'the end line is in the message');
+  assert.equal(document.querySelector('.response-footer-trailing'), null, 'no trailing footer');
 });
 
 function mount(t) {

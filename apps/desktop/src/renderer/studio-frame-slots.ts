@@ -20,7 +20,7 @@ export type StudioFrameSlot =
   | { kind: 'frame'; role: 'keyframe'; index: number };
 
 /** The pinned-frame slots read from `pictures`, and which empty slots must be filled before Generate runs. */
-export interface StudioFrameSlots<R = unknown> {
+interface StudioFrameSlots<R = unknown> {
   first: R | null;
   keyframes: (R | null)[];
   last: R | null;

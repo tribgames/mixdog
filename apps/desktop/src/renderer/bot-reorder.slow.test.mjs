@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -104,10 +103,13 @@ const DRAG = (selector, fromId, toId, release) => {
   }
 };
 
+// Set MIXDOG_QA_DIR to keep the screenshots.
+
 test('bots reorder by drag in the Bots page and the sidebar, one shared order, with a drop line', async (t) => {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const shots = process.env.MIXDOG_QA_DIR || join(tmpdir(), 'mixdog-qa', 'bot-reorder');
-  mkdirSync(shots, { recursive: true });
+  const shots = process.env.MIXDOG_QA_DIR || '';
+  if (shots) mkdirSync(shots, { recursive: true });
+  const shot = (name) => (shots ? page.screenshot({ path: join(shots, name) }) : undefined);
   const [bundle, styles] = await Promise.all([
     build({
       stdin: { resolveDir, loader: 'tsx', contents: PAGE },
@@ -183,13 +185,13 @@ test('bots reorder by drag in the Bots page and the sidebar, one shared order, w
       ])
     );
   assert.deepEqual(await order(PANE), ['lead', 'researcher', 'designer', 'editor', 'scribe']);
-  await page.screenshot({ path: join(shots, '1-before.png') });
+  await shot('1-before.png');
 
   // Mid-drag in the Bots page: Scribe held over Designer's top half.
   await page.evaluate(DRAG, PANE, 'scribe', 'designer', false);
   await page.waitForSelector(`${PANE} [data-drop-position]`);
   assert.deepEqual(await paneDropLine(), [['designer', 'before', true]]);
-  await page.screenshot({ path: join(shots, '2-dragging-pane.png') });
+  await shot('2-dragging-pane.png');
   await page.evaluate(() => {
     window.__drag.fire('drop', window.__drag.to);
     window.__drag.fire('dragend', window.__drag.from);
@@ -199,20 +201,20 @@ test('bots reorder by drag in the Bots page and the sidebar, one shared order, w
   );
   assert.deepEqual(await order(PANE), ['lead', 'researcher', 'scribe', 'designer', 'editor']);
   assert.deepEqual(await order(SIDE), ['lead', 'researcher', 'scribe', 'designer', 'editor'], 'the sidebar follows');
-  await page.screenshot({ path: join(shots, '3-after-pane-drop.png') });
+  await shot('3-after-pane-drop.png');
 
   // Mid-drag in the sidebar: Researcher held over editor (moves down → line below).
   await page.evaluate(DRAG, SIDE, 'researcher', 'editor', false);
   await page.waitForSelector(`${SIDE} [data-bot-drop]`);
   assert.deepEqual(await dropLine(SIDE), [['editor', 'after', true]]);
-  await page.screenshot({ path: join(shots, '4-dragging-sidebar.png') });
+  await shot('4-dragging-sidebar.png');
   // Mixy's row refuses it: no line there.
   await page.evaluate(() => {
     const mixy = document.querySelector('.sidebar-agents [data-agent-contact="lead"] button');
     window.__drag.fire('dragover', mixy);
   });
   assert.deepEqual(await dropLine(SIDE), []);
-  await page.screenshot({ path: join(shots, '5-mixy-refuses.png') });
+  await shot('5-mixy-refuses.png');
   await page.evaluate(() => {
     const mixy = document.querySelector('.sidebar-agents [data-agent-contact="lead"] button');
     window.__drag.fire('drop', mixy);

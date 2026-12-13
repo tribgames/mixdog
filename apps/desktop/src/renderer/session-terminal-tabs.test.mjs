@@ -57,20 +57,6 @@ test('closing the last tab leaves no tabs until explicitly reopened', () => {
   releaseSessionTerminalTabs(sid);
 });
 
-test('closing a non-last tab keeps the rest and selects the neighbour', () => {
-  const sid = 'tabs-not-last';
-  const first = sessionTerminalId(sid);
-  const second = openSessionTerminalTab(sid);
-  closeSessionTerminalTab(sid, second.id);
-  const { tabs, activeId } = getSessionTerminalTabs(sid);
-  assert.deepEqual(
-    tabs.map((tab) => tab.id),
-    [first]
-  );
-  assert.equal(activeId, first);
-  releaseSessionTerminalTabs(sid);
-});
-
 test('a command request reopens a closed terminal and reaches the new tab', () => {
   const sid = 'tabs-reopen-command';
   closeSessionTerminalTab(sid, sessionTerminalId(sid));

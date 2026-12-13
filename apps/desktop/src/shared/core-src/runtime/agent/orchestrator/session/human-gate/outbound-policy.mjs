@@ -44,12 +44,6 @@ export function isBrowserSiteAction(value) {
   );
 }
 
-/** The grant key of a tool's hook ask, or '' when that tool is never remembered. */
-export function toolActionOf(name) {
-  const key = `${TOOL_ACTION_PREFIX}${name}`;
-  return isToolAction(key) ? key : '';
-}
-
 /** Whether "don't ask again" (an `allow` grant) may exist for `kind`: an action
  *  kind other than a payment or permanent delete, a per-tool key, or an existing
  *  browser site key. */
@@ -57,10 +51,4 @@ export function isRememberableAction(kind) {
   return (
     (ACTION_KINDS.includes(kind) && !UNREMEMBERED_ACTIONS.has(kind)) || isToolAction(kind) || isBrowserSiteAction(kind)
   );
-}
-
-/** Whether `kind` is a payment or permanent delete: it asks every time,
- *  whatever else is allowed (also by the "Allow all actions" developer option). */
-export function isAlwaysAskAction(kind) {
-  return UNREMEMBERED_ACTIONS.has(kind);
 }

@@ -917,7 +917,7 @@ export const NO_REPLACEMENT: MarkdownReplacement = { count: 0, from: 0 };
 
 /** Where a live reply's parses run: off the render for completed blocks and for the open block, and the main-thread
  *  parser once it is loaded. */
-export interface LiveMarkdownParsers {
+interface LiveMarkdownParsers {
   readonly block: (text: string) => Promise<MarkdownAstRoot>;
   readonly open: (text: string) => Promise<MarkdownAstRoot>;
   readonly sync: () => ((text: string) => MarkdownAstRoot | null) | null;

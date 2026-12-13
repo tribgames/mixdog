@@ -263,7 +263,7 @@ function SoundVolumeRow({ api }: { api: NotificationsApi }) {
         <output>{`${volume}%`}</output>
         <ActionButton
           onClick={() =>
-            void Promise.resolve(saveVolume(volume))
+            void saveVolume(volume)
               .then(() => api.previewNotificationSound?.())
               .catch(() => {})
           }

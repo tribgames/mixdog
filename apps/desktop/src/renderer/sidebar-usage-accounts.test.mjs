@@ -86,6 +86,10 @@ const usageApi = {
 };
 
 const text = (node) => node?.textContent ?? null;
+/** One loop turn: every microtask a step queued has run. A roster read starts synchronously from the dashboard
+ *  publication or in the previous read's promise chain (usage-account-pools.ts), never on a timer, so a read not asked
+ *  by then is not asked. */
+const macrotask = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
 const claudeRow = () => document.querySelector('[data-usage-provider="claude"]');
 
 async function mountPanel(t, props = {}) {
@@ -248,12 +252,11 @@ test('account reads: users share one request per provider and only account provi
   // Two users, one provider that has accounts: a single read in flight.
   assert.deepEqual(asked, ['mimo-oauth']);
   await act(async () => release());
-  // Watchers that joined the first read do not cause a follow-up read.
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Watchers that joined the first read do not cause a follow-up read: it would start in the read's own promise chain.
+  await macrotask();
   assert.deepEqual(asked, ['mimo-oauth']);
   assert.deepEqual([...document.querySelectorAll('[data-probe]')].map(text), ['mimo-oauth#1|', 'mimo-oauth#1|']);
   // A new quota result for the provider rereads once for everyone.
-  await new Promise((resolve) => setTimeout(resolve, 5));
   await act(async () => {
     publishUsageDashboard(oauthDashboard('mimo-oauth', 10));
   });
@@ -314,7 +317,7 @@ test("account reads: a dashboard publication that leaves the provider's own row 
       publishUsageDashboard(both(pct));
     });
   }
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
+  await macrotask();
   assert.equal(asked.length, 1);
   // A window later the next publication rereads even with its row unchanged:
   // accounts changed on another device show up only in the roster.
@@ -330,7 +333,7 @@ test("account reads: a dashboard publication that leaves the provider's own row 
   await act(async () => {
     publishUsageDashboard(both(7));
   });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
+  await macrotask();
   assert.equal(asked.length, 2, 'once per window');
   // Its own row changing still rereads.
   await act(async () => {
@@ -426,11 +429,24 @@ test('rail: expanded accounts get their own slot with an index badge, the slot l
 });
 
 test('rail: scrolling without a data change does not rebuild entries or tooltips', async (t) => {
+  // Every roster the rail reads lands before the count starts: a late one is a data change.
+  let reading = 0;
+  const api = {
+    async invokeCapability(request) {
+      reading += 1;
+      try {
+        return await usageApi.invokeCapability(request);
+      } finally {
+        reading -= 1;
+      }
+    },
+  };
   await mountRail(t, {
     stored: { usageAccountsExpanded: true, usageRailSlotsThree: true, usageRailSlotsAll: false },
+    api,
   });
-  await waitFor(() => pinKeys().length === 3 && document.querySelector('.rail-usage-pin-mark > sup'));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
+  await waitFor(() => reading === 0 && pinKeys().length === 3 && document.querySelector('.rail-usage-pin-mark > sup'));
+  await macrotask();
   // Tooltips name each window ('weekly'): every entry built formats them.
   const original = i18next.t;
   let weekly = 0;

@@ -57,20 +57,10 @@ async function mount(t, commit, overrides = {}) {
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.HTMLElement.prototype.attachEvent = () => {};
   window.HTMLElement.prototype.detachEvent = () => {};
-  const legacyCalls = [];
   window.mixdogDesktop = {
     rendererDiagnostic() {},
     gitStatus: async () => renderedStatus,
     gitCommitPaths: commit,
-    // An older host must not re-enable the removed behavior.
-    readGitPreferences: async () => {
-      legacyCalls.push('preferences');
-      return { autoCommitMessage: true, commitPreset: 'conventional' };
-    },
-    gitGenerateCommitMessage: async () => {
-      legacyCalls.push('generation');
-      return { message: 'Generated message' };
-    },
   };
   const { SourceControlDock } = await import('./SourceControlDock.tsx');
   const { DESKTOP_TOAST_DISMISS_EVENT, DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
@@ -111,7 +101,6 @@ async function mount(t, commit, overrides = {}) {
     summary,
     description,
     button,
-    legacyCalls,
     toasts,
     dismissed,
     input: (element, value) =>
@@ -138,18 +127,11 @@ async function mount(t, commit, overrides = {}) {
   };
 }
 
-test('empty summaries never commit or generate a message, including with a legacy host', async (t) => {
+test('empty summaries never commit', async (t) => {
   const commits = [];
   const view = await mount(t, async (...args) => {
     commits.push(args);
   });
-  await act(async () =>
-    window.dispatchEvent(
-      new window.CustomEvent('mixdog:git-preferences-changed', {
-        detail: { autoCommitMessage: true, commitPreset: 'custom', commitExample: 'Legacy hint' },
-      })
-    )
-  );
   for (const summary of ['', '   ']) {
     await view.input(view.summary, summary);
     await view.input(view.description, 'A description alone is not a summary.');
@@ -159,7 +141,6 @@ test('empty summaries never commit or generate a message, including with a legac
     await view.accelerator(view.description, 'metaKey');
   }
   assert.deepEqual(commits, []);
-  assert.deepEqual(view.legacyCalls, []);
   assert.equal(view.summary.placeholder, 'Summary (required)');
 });
 
@@ -181,7 +162,6 @@ test('manual prose commits the selected files and clears the draft only after su
   await act(async () => pending.resolve());
   assert.equal(view.summary.value, '');
   assert.equal(view.description.value, '');
-  assert.deepEqual(view.legacyCalls, []);
 });
 
 test('a rejected manual commit preserves the draft and can be retried with Ctrl+Enter', async (t) => {
@@ -209,7 +189,6 @@ test('a rejected manual commit preserves the draft and can be retried with Ctrl+
   assert.equal(view.summary.value, '');
   assert.equal(view.toasts.length, 1);
   assert.equal(view.dismissed.length, 1); // the retry cleared the toast
-  assert.deepEqual(view.legacyCalls, []);
 });
 
 test('ahead rides the Push corner and behind rides the Fetch corner', async (t) => {
@@ -240,7 +219,6 @@ test('ahead rides the Push corner and behind rides the Fetch corner', async (t) 
   const fetchSection = view.host.querySelector('.dock-scm-toolbar-fetch');
   assert.ok(pushSection?.contains(badges[0]), 'ahead sits in the Push section');
   assert.ok(fetchSection?.contains(badges[1]), 'behind sits in the Fetch section');
-  assert.equal(view.host.querySelector('.dock-scm-sync'), null, 'the old band under the toolbar is gone');
   const pushButton = pushSection.querySelector('.dock-scm-remote-button');
   assert.ok(!pushButton.contains(badges[0]), 'the badge overlaps the button from outside its own clip');
   assert.match(pushButton.getAttribute('title'), /2 ahead/);

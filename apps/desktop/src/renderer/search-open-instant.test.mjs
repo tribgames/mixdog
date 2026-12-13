@@ -54,6 +54,12 @@ function mount(t) {
 
 const controlled = () => Promise.withResolvers();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Puts the test on mocked timers; the call it returns moves past the query debounce (use-workspace-search.ts). */
+function debounceClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => t.mock.timers.reset());
+  return () => act(async () => t.mock.timers.tick(150));
+}
 const type = (input, value) =>
   act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
@@ -63,6 +69,7 @@ const type = (input, value) =>
 
 test('typing a query keeps the tree, then the previous list, up until the next results land', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const searches = [];
   window.mixdogDesktop = {
     listProjectDir: async () => ROOT_ENTRIES.map((entry) => ({ ...entry })),
@@ -88,7 +95,7 @@ test('typing a query keeps the tree, then the previous list, up until the next r
   assert.deepEqual(empties(), []);
   assert.equal(explorer().getAttribute('aria-busy'), 'true');
   assert.equal(view.host.querySelector('[role="status"].sr-only').textContent, 'Searching…');
-  await act(async () => sleep(150));
+  await pastDebounce();
   assert.equal(searches.length, 1);
   assert.deepEqual(empties(), []);
 
@@ -99,7 +106,7 @@ test('typing a query keeps the tree, then the previous list, up until the next r
   await type(input, 'setx');
   assert.equal(view.host.querySelectorAll('.workbench-search-name-row').length, 2, 'previous list kept while pending');
   assert.deepEqual(empties(), []);
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () => searches[1].read.resolve([]));
   assert.deepEqual(empties(), ['No matching files.']);
   assert.equal(explorer().getAttribute('aria-busy'), null);
@@ -282,6 +289,7 @@ test('the Search entry prepares its root listing on open intent, shared with the
 
 test('leaving Search drops its results and resets the mode: Contents rows never show under the Names tab', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const searches = [];
   window.mixdogDesktop = {
     listProjectDir: async () => ROOT_ENTRIES.map((entry) => ({ ...entry })),
@@ -303,7 +311,7 @@ test('leaving Search drops its results and resets the mode: Contents rows never 
   const tabs = () => [...view.host.querySelectorAll('[role="tab"]')];
   await act(async () => tabs()[1].click());
   await type(view.host.querySelector('.workbench-search-input input'), 'export');
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () =>
     searches[0].read.resolve({
       matchCount: 1,
@@ -324,13 +332,14 @@ test('leaving Search drops its results and resets the mode: Contents rows never 
   await view.render(pane(true));
   assert.equal(view.host.querySelector('.workbench-search-file'), null, 'coming back never shows Contents rows');
   assert.equal(tabs()[0].getAttribute('aria-selected'), 'true');
-  await act(async () => sleep(150));
+  await pastDebounce();
   assert.equal(searches.at(-1).kind, 'names', 'the query is read again, in Names mode');
   assert.equal(view.host.querySelector('.workbench-search-file'), null);
 });
 
 test('while a new query is read the previous rows stay put but cannot be opened; they act again once results land', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const searches = [];
   const opened = [];
   window.mixdogDesktop = {
@@ -355,7 +364,7 @@ test('while a new query is read the previous rows stay put but cannot be opened;
   const list = () => view.host.querySelector('.workbench-search-results');
   const row = () => view.host.querySelector('.workbench-search-name-row');
   await type(input, 'set');
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () => searches[0].read.resolve(['src/a.ts']));
   assert.equal(list().hasAttribute('inert'), false);
   assert.equal(list().getAttribute('aria-busy'), null);
@@ -372,7 +381,7 @@ test('while a new query is read the previous rows stay put but cannot be opened;
   assert.deepEqual(opened, [], 'a stale row opens nothing');
   assert.equal(view.host.querySelectorAll('.workbench-search-name-row').length, 1, 'the rows stay in place');
 
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () => searches[1].read.resolve(['src/b.ts']));
   assert.equal(list().hasAttribute('inert'), false);
   await act(async () => row().click());
@@ -381,6 +390,7 @@ test('while a new query is read the previous rows stay put but cannot be opened;
 
 test('a long result list mounts the rows near its viewport, not every result', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const rowHeight = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight');
   Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 31 });
   t.after(() => Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', rowHeight));
@@ -415,7 +425,8 @@ test('a long result list mounts the rows near its viewport, not every result', a
     })
   );
   await type(view.host.querySelector('.workbench-search-input input'), 'file');
-  await act(async () => sleep(150));
+  await pastDebounce();
+  t.mock.timers.reset();
   const paths = Array.from({ length: 199 }, (_, index) => `src/file-${index}.ts`);
   await act(async () => searches[0].read.resolve(paths));
   const rows = [...view.host.querySelectorAll('.workbench-search-name-row')];
@@ -520,6 +531,7 @@ test('a failed root read is kept for the tree that opens next: its first frame s
 
 test('Names results are dropped on leaving Search and read again, in Names, on return; nothing is pending while closed', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const searches = [];
   window.mixdogDesktop = {
     listProjectDir: async () => ROOT_ENTRIES.map((entry) => ({ ...entry })),
@@ -535,7 +547,7 @@ test('Names results are dropped on leaving Search and read again, in Names, on r
   const busy = () => view.host.querySelector('.workbench-explorer').hasAttribute('aria-busy');
   await view.render(pane(true));
   await type(view.host.querySelector('.workbench-search-input input'), 'set');
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () => searches[0].read.resolve(['src/a.ts']));
   assert.ok(view.host.querySelector('.workbench-search-name-row'));
   assert.equal(busy(), false);
@@ -547,7 +559,7 @@ test('Names results are dropped on leaving Search and read again, in Names, on r
   await view.render(pane(true));
   assert.equal(view.host.querySelector('.workbench-search-name-row'), null, 'no stale rows on return');
   assert.equal(busy(), true, 'the requery is pending');
-  await act(async () => sleep(150));
+  await pastDebounce();
   assert.equal(searches.length, 2, 'the query is read again');
   await act(async () => searches[1].read.resolve(['src/b.ts']));
   assert.equal(view.host.querySelectorAll('.workbench-search-name-row').length, 1);
@@ -555,6 +567,7 @@ test('Names results are dropped on leaving Search and read again, in Names, on r
 
 test('switching Contents to Names while Search stays open never shows Contents rows under Names', async (t) => {
   resetExplorerRootCache();
+  const pastDebounce = debounceClock(t);
   const searches = [];
   window.mixdogDesktop = {
     listProjectDir: async () => ROOT_ENTRIES.map((entry) => ({ ...entry })),
@@ -576,7 +589,7 @@ test('switching Contents to Names while Search stays open never shows Contents r
   const tabs = () => [...view.host.querySelectorAll('[role="tab"]')];
   await act(async () => tabs()[1].click());
   await type(view.host.querySelector('.workbench-search-input input'), 'export');
-  await act(async () => sleep(150));
+  await pastDebounce();
   await act(async () =>
     searches[0].read.resolve({
       matchCount: 1,
@@ -591,7 +604,7 @@ test('switching Contents to Names while Search stays open never shows Contents r
   await act(async () => tabs()[0].click());
   assert.equal(tabs()[0].getAttribute('aria-selected'), 'true');
   assert.equal(view.host.querySelector('.workbench-search-file'), null, 'no Contents rows under Names');
-  await act(async () => sleep(150));
+  await pastDebounce();
   assert.equal(searches.at(-1).kind, 'names');
   await act(async () => searches.at(-1).read.resolve(['src/export.ts']));
   assert.equal(view.host.querySelector('.workbench-search-file'), null);

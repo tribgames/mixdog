@@ -431,27 +431,14 @@ export function FittedReadout({
         }
         return false;
       };
-      let squeezedSibling = false;
-      if (!button.hidden && siblings.length > 0) {
-        if (line.scrollWidth > lineWidth) {
-          squeezedSibling = true;
-        } else {
-          for (const child of siblings) {
-            if (isClipped(child as HTMLElement)) {
-              squeezedSibling = true;
-              break;
-            }
-          }
-        }
-      }
+      const squeezedSibling =
+        !button.hidden &&
+        siblings.length > 0 &&
+        (line.scrollWidth > lineWidth || siblings.some((child) => isClipped(child as HTMLElement)));
+      if (squeezedSibling) button.hidden = true;
       let others = 0;
-      if (squeezedSibling) {
-        button.hidden = true;
-        for (const child of siblings) others += child.getBoundingClientRect().width;
-        button.hidden = false;
-      } else {
-        for (const child of siblings) others += child.getBoundingClientRect().width;
-      }
+      for (const child of siblings) others += child.getBoundingClientRect().width;
+      if (squeezedSibling) button.hidden = false;
       const available =
         lineWidth -
         Number.parseFloat(lineStyle.paddingLeft) -

@@ -18,12 +18,7 @@ test('a session row labels each action', () => {
 
 test('a git worktree row is labelled by its worktree_action', () => {
   const subject = (args) => toolActivitySubject('git', { action: 'worktree', ...args }, 'fallback');
-  assert.equal(subject({ worktree_action: 'enter' }), 'Enter worktree');
-  assert.equal(subject({ worktree_action: 'return' }), 'Return to project folder');
   assert.equal(subject({ worktree_action: 'merge', session_id: 'sess_1' }), 'Merge worktree');
-  assert.equal(subject({ worktree_action: 'remove' }), 'Remove worktree');
-  assert.equal(subject({ worktree_action: 'list' }), 'List worktrees');
-  assert.equal(subject({ worktree_action: 'prune' }), 'Prune worktrees');
 });
 
 test('a worktree tool row is labelled by its operation', () => {

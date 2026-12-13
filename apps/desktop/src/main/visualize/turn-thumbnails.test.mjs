@@ -197,16 +197,15 @@ test('a turn starting while the previous turn flushes keeps its own span; versio
       return `http://127.0.0.1:1/${'t'.repeat(32)}/${target.label}`;
     },
   });
-  const edit = async (text) => {
+  const edit = (text) => {
     writeFileSync(join(t.cwd, 'site', 'a.html'), text);
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 100));
   };
   try {
     // Turn A opens the page (version 1) and edits it (version 2, made by its end's reload).
     await t.service.setTurnActive(SESSION, true);
     await t.run('open', { targets: ['site/a.html'] });
-    await edit('<h1>two</h1>');
+    edit('<h1>two</h1>');
     let release;
     gate = new Promise((resolve) => {
       release = resolve;
@@ -224,7 +223,7 @@ test('a turn starting while the previous turn flushes keeps its own span; versio
     await flushA;
     // Turn B edits the page again (version 3) and ends.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    await edit('<h1>three</h1>');
+    edit('<h1>three</h1>');
     await t.service.setTurnActive(SESSION, false);
     await t.service.settled();
 
@@ -447,11 +446,9 @@ test('a stale thumbnail from an earlier version does not block capturing the new
     await t.service.setShownSessions(['other-session']);
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>two</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await t.service.settled();
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>three</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await t.service.settled();
 
     // Version is now 3, but thumbnailVersion is still 1 (never shown as version 3's picture).
@@ -471,7 +468,6 @@ test('a stale thumbnail from an earlier version does not block capturing the new
     onScreen = false;
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>four</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await t.service.settled();
     assert.equal(await t.thumbnailOf('v1', 4), undefined);
     onScreen = true;
@@ -484,7 +480,6 @@ test('a stale thumbnail from an earlier version does not block capturing the new
     onScreen = false;
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>five</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await t.service.settled();
     assert.equal(await t.thumbnailOf('v1', 5), undefined);
     onScreen = true;
@@ -727,7 +722,6 @@ test('turn-end capture excludes compare mode and never saves a composite under a
     await t.service.setTurnActive(SESSION, true);
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>three</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 60));
     await t.service.setTurnActive(SESSION, false);
     await t.service.settled();
 
@@ -973,7 +967,6 @@ test('an on-screen password refusal is recorded per revision across resize, re-s
     hasPassword = false;
     writeFileSync(join(t.cwd, 'site', 'a.html'), '<h1>no password now</h1>');
     for (const onChange of changes) onChange();
-    await new Promise((resolve) => setTimeout(resolve, 30));
     await t.service.settled();
     assert.equal(onscreenCalls, 2, 'a new revision captures normally');
     assert.equal(t.shownTabs()[0].thumbnail, dataUrl('SAFE-NOW'));

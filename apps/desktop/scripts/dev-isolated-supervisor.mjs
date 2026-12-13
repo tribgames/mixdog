@@ -10,12 +10,12 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { registerHooks } from 'node:module';
 import { connect as netConnect, createServer as createNetServer } from 'node:net';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { createProcessGroup, getProcessCreationTimeMs, watchProcessExit } from './dev-isolated-job.mjs';
-import { cleanupStoppedInstance, updateLeaseLastUsed } from './dev-isolated.mjs';
+import { cleanupStoppedInstance, insideDir, updateLeaseLastUsed } from './dev-isolated.mjs';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -37,11 +37,6 @@ const MIME_TYPES = Object.freeze({
   '.map': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 });
-
-function insideDir(target, parent) {
-  const rel = relative(resolve(parent), resolve(target));
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[a-z]:/i.test(rel));
-}
 
 function startStaticRendererServer(rendererDir, port) {
   const root = resolve(rendererDir);
@@ -185,7 +180,7 @@ export function rewriteCdpJsonBody(raw, targetPort, listenPort) {
 
 /** Proxies HTTP + WebSocket CDP traffic from public `listenPort` to Electron's `targetPort`,
  *  rewriting `webSocketDebuggerUrl` and `devtoolsFrontendUrl` on `/json*` responses and reporting active/idle transitions. */
-export function startCdpProxy({
+function startCdpProxy({
   listenPort,
   targetPort,
   onActivityStart = () => {},
@@ -313,6 +308,11 @@ async function readBodyJson(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+function sendJson(res, status, payload, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+  res.end(JSON.stringify(payload));
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -323,12 +323,22 @@ async function main() {
     },
   });
   if (!values.config) throw new Error('--config is required.');
+  const notifyStarter = async (path, body) => {
+    if (!values['ready-port']) return;
+    await fetch(`http://127.0.0.1:${Number(values['ready-port'])}/${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${values['ready-token'] || ''}`,
+      },
+      body: JSON.stringify(body),
+    });
+  };
   const config = JSON.parse(readFileSync(values.config, 'utf8'));
   const {
     root,
     name,
     instanceDir,
-    profile,
     appDir,
     desktopDir,
     cdpPort,
@@ -496,13 +506,6 @@ async function main() {
     return persist ? persistLastUsed(new Date(lastUsedAt).toISOString()) : Promise.resolve();
   }
 
-  function markActivityEnd({ persist = true } = {}) {
-    lastUsedAt = Date.now();
-    const iso = new Date(lastUsedAt).toISOString();
-    armIdleIfQuiet();
-    return persist ? persistLastUsed(iso) : Promise.resolve();
-  }
-
   async function shutdown(reason, { exitAfter = true } = {}) {
     if (shuttingDown) return shuttingDown;
     shuttingDown = (async () => {
@@ -589,7 +592,7 @@ async function main() {
         void markActivityStart({ persist: true });
         socket.once('close', () => {
           activeRelaySockets = Math.max(0, activeRelaySockets - 1);
-          void markActivityEnd({ persist: true });
+          void resetIdle({ persist: true });
         });
       });
     }
@@ -599,7 +602,7 @@ async function main() {
       listenPort: cdpPort,
       targetPort: internalCdpPort,
       onActivityStart: () => void markActivityStart({ persist: true }),
-      onActivityEnd: () => void markActivityEnd({ persist: true }),
+      onActivityEnd: () => void resetIdle({ persist: true }),
     });
 
     const childEnv = {
@@ -650,51 +653,45 @@ async function main() {
     controlServer = createServer(async (req, res) => {
       const auth = req.headers.authorization || '';
       if (auth !== `Bearer ${controlToken}`) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'unauthorized' }));
+        sendJson(res, 401, { error: 'unauthorized' });
         return;
       }
       const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const close = { Connection: 'close' };
       try {
         if (req.method === 'GET' && url.pathname === '/status') {
           if (url.searchParams.get('touch') === '1') await resetIdle({ persist: true });
-          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-          res.end(JSON.stringify(statusPayload()));
+          sendJson(res, 200, statusPayload(), close);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/touch') {
           await resetIdle({ persist: true });
-          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-          res.end(JSON.stringify(statusPayload()));
+          sendJson(res, 200, statusPayload(), close);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/browser/phone') {
           const body = await readBodyJson(req);
           const command = Array.isArray(body?.command) ? body.command.filter((part) => typeof part === 'string') : [];
           if (command.length === 0) {
-            res.writeHead(400, { 'Content-Type': 'application/json', Connection: 'close' });
-            res.end(JSON.stringify({ error: 'command-required' }));
+            sendJson(res, 400, { error: 'command-required' }, close);
             return;
           }
           const browser = await phoneBrowserEndpoint(command);
-          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
-          res.end(JSON.stringify({ ok: true, ...browser }));
+          sendJson(res, 200, { ok: true, ...browser }, close);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/stop') {
           const result = await shutdown('requested', { exitAfter: false });
-          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.writeHead(200, { 'Content-Type': 'application/json', ...close });
           res.end(JSON.stringify(result), () => {
             controlServer.closeAllConnections?.();
             controlServer.close(() => process.exit(0));
           });
           return;
         }
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'not-found' }));
+        sendJson(res, 404, { error: 'not-found' });
       } catch (error) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: error?.message || 'internal-error' }));
+        sendJson(res, 500, { error: error?.message || 'internal-error' });
       }
     });
 
@@ -731,34 +728,16 @@ async function main() {
     process.once('SIGINT', () => void shutdown('SIGINT'));
     process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
-    if (values['ready-port']) {
-      await fetch(`http://127.0.0.1:${Number(values['ready-port'])}/ready`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${values['ready-token'] || ''}`,
-        },
-        body: JSON.stringify({
-          supervisorPid: process.pid,
-          supervisorCreated: getProcessCreationTimeMs(process.pid),
-          appPid: appChild.pid,
-          appCreated: appChild?.pid ? getProcessCreationTimeMs(appChild.pid) : null,
-          controlPort,
-          relayUrl: activeRelayUrl,
-        }),
-      });
-    }
+    await notifyStarter('ready', {
+      supervisorPid: process.pid,
+      supervisorCreated: getProcessCreationTimeMs(process.pid),
+      appPid: appChild.pid,
+      appCreated: appChild?.pid ? getProcessCreationTimeMs(appChild.pid) : null,
+      controlPort,
+      relayUrl: activeRelayUrl,
+    });
   } catch (error) {
-    if (values['ready-port']) {
-      await fetch(`http://127.0.0.1:${Number(values['ready-port'])}/error`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${values['ready-token'] || ''}`,
-        },
-        body: JSON.stringify({ error: error?.message || String(error) }),
-      }).catch(() => {});
-    }
+    await notifyStarter('error', { error: error?.message || String(error) }).catch(() => {});
     await shutdown('start-failed');
   }
 }

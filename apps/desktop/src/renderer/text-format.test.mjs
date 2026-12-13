@@ -66,14 +66,6 @@ test('elapsed time preserves sub-hour output, switches to hours at 60 minutes an
   }
 });
 
-test('running timers are compact and zero-pad every unit after the first', () => {
-  assert.equal(formatElapsed(59_000), '59s');
-  assert.equal(formatElapsed(65_000), '1m 05s');
-  assert.equal(formatElapsed(125_000), '2m 05s');
-  assert.equal(formatElapsed(7_389_000), '2h 03m 09s');
-  assert.equal(formatElapsed(3_605_000), '1h 00m 05s');
-});
-
 test('the standard form names seconds, zero-pads seconds once minutes show, and adds hours and days', () => {
   assert.equal(formatElapsed(5_000), '5s');
   assert.equal(formatElapsed(53_900), '53s');

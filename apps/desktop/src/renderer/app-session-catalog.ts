@@ -315,10 +315,10 @@ export function useSessionCatalog(
     document.addEventListener('visibilitychange', refreshOnReturn);
     // Schedule surfaces (Run now / save) announce new background sessions
     // immediately instead of waiting out the poll interval.
-    window.addEventListener('mixdog:sessions-refresh', refresh as EventListener);
+    window.addEventListener('mixdog:sessions-refresh', refresh);
     return () => {
       document.removeEventListener('visibilitychange', refreshOnReturn);
-      window.removeEventListener('mixdog:sessions-refresh', refresh as EventListener);
+      window.removeEventListener('mixdog:sessions-refresh', refresh);
     };
   }, [refreshSessions]);
 

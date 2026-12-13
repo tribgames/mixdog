@@ -143,37 +143,11 @@ test('a desktop Office conversion failure falls back to the binary notice withou
   const { root, session } = await mountSession(api, 'docs/deck.pptx');
   try {
     assert.match(session.current.documentError.error.message, /converter missing/);
+    assert.equal(session.current.preview, null);
     assert.equal(session.current.documentPreview, null);
     assert.equal(session.current.load.binary, true);
     assert.equal(session.current.error, '');
     assert.deepEqual(launched, []);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('a remote document that cannot be converted keeps the binary notice', async (t) => {
-  surface(t);
-  const api = {
-    previewDocumentPages: async () => {
-      throw new Error('LibreOffice is not installed');
-    },
-    readProjectFile: async () => ({
-      content: '',
-      mtimeMs: 11,
-      binary: true,
-      tooLarge: false,
-      encoding: 'utf8',
-    }),
-    readEditorBackup: async () => null,
-  };
-  const { root, session } = await mountSession(api, 'docs/budget.xlsx');
-  try {
-    assert.match(session.current.documentError.error.message, /LibreOffice/);
-    assert.equal(session.current.preview, null);
-    assert.equal(session.current.documentPreview, null);
-    assert.equal(session.current.load.binary, true, 'the binary notice is what stays on screen');
-    assert.equal(session.current.error, '', 'a missing viewer is not a load failure');
   } finally {
     await act(async () => root.unmount());
   }

@@ -67,9 +67,7 @@ function modelRouteRequest(model: DesktopModelOption, active: Record<string, unk
     else fast = model.fastPreferred;
   }
   const effortAuto = routeAutoEffortCapable(model)
-    ? isActiveRoute
-      ? readEffortAuto(active.effortAuto)
-      : readEffortAuto(model.savedEffortAuto)
+    ? readEffortAuto(isActiveRoute ? active.effortAuto : model.savedEffortAuto)
     : undefined;
   return {
     provider: model.provider,

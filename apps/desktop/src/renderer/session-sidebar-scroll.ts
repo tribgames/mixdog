@@ -30,7 +30,7 @@ export function nextSessionRowLimit(current: number, wanted: number, total: numb
  *  event. */
 const USER_SCROLL_IDLE_MS = 200;
 
-export interface UserScrollHold {
+interface UserScrollHold {
   /** Returns `value` as it stood when the reader started scrolling, until that
    *  scroll is over; every held slot lands together in one commit. */
   hold<T>(slot: string, value: T): T;
@@ -327,18 +327,15 @@ export function useSidebarListScroll({
     // An async scroll event echoing our own scrollTop compensation while a
     // category FLIP animation is running must not overwrite the settled layout
     // anchor with mid-transform coordinates.
-    if (
+    const echo =
       scroller &&
       scroller.dataset.sidebarMotion === '1' &&
       recentScrollAnchorRef.current &&
-      Math.abs(scroller.scrollTop - recentScrollAnchorRef.current.scrollTop) <= 0.5
-    ) {
-      revealWhenSentinelNear();
-      revealWhenArchivedSentinelNear();
-      return;
+      Math.abs(scroller.scrollTop - recentScrollAnchorRef.current.scrollTop) <= 0.5;
+    if (!echo) {
+      cancelMotion?.();
+      captureRecentScrollAnchor();
     }
-    cancelMotion?.();
-    captureRecentScrollAnchor();
     revealWhenSentinelNear();
     revealWhenArchivedSentinelNear();
   }, [

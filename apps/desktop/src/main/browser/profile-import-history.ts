@@ -124,14 +124,16 @@ export function invalidateImportedHistoryCache(historyFile: string): void {
 export async function readCachedImportedHistory(historyFile: string): Promise<BrowserHistoryEntry[]> {
   const slot = getCacheSlot(historyFile);
   const startGen = slot.generation;
+  const dropCachedIfCurrent = () => {
+    if (slot.generation !== startGen) return;
+    slot.cached = null;
+    clearSlotIdleTimer(slot);
+  };
   let identity: HistoryFileIdentity;
   try {
     identity = await cacheRuntime.stat(historyFile);
   } catch {
-    if (slot.generation === startGen) {
-      slot.cached = null;
-      clearSlotIdleTimer(slot);
-    }
+    dropCachedIfCurrent();
     return [];
   }
   if (slot.generation !== startGen) return [];
@@ -140,10 +142,7 @@ export async function readCachedImportedHistory(historyFile: string): Promise<Br
     armSlotIdleTimer(slot);
     return slot.cached.entries;
   }
-  if (slot.cached) {
-    slot.cached = null;
-    clearSlotIdleTimer(slot);
-  }
+  dropCachedIfCurrent();
 
   if (slot.inFlight && slot.inFlight.generation === startGen && sameFileIdentity(slot.inFlight.identity, identity)) {
     const entries = await slot.inFlight.promise;
@@ -158,22 +157,15 @@ export async function readCachedImportedHistory(historyFile: string): Promise<Br
       if (slot.generation !== startGen) return [];
       const parsed = cacheRuntime.parseJson(raw);
       if (!Array.isArray(parsed)) {
-        if (slot.generation === startGen) {
-          slot.cached = null;
-          clearSlotIdleTimer(slot);
-        }
+        dropCachedIfCurrent();
         return [];
       }
       const entries = parsed as BrowserHistoryEntry[];
-      if (slot.generation !== startGen) return [];
       slot.cached = { identity, entries };
       armSlotIdleTimer(slot);
       return entries;
     } catch {
-      if (slot.generation === startGen) {
-        slot.cached = null;
-        clearSlotIdleTimer(slot);
-      }
+      dropCachedIfCurrent();
       return [];
     } finally {
       if (currentInFlight && slot.inFlight === currentInFlight) {

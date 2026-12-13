@@ -242,7 +242,10 @@ export function sharedSidebarOrder(
 export function setSharedSidebarOrder(prefix: string, ids: readonly string[]): void {
   const next = () => [...current.filter((entry) => !entry.startsWith(prefix)), ...ids.map((id) => entryOf(prefix, id))];
   const api = hostApi();
-  if (!api || loaded) return commit(next());
+  if (!api || loaded) {
+    commit(next());
+    return;
+  }
   void loadBotOrder(api).then(() => (loaded ? commit(next()) : publish(next())));
 }
 

@@ -411,13 +411,15 @@ function sameLineEndings(contents) {
   );
 }
 
+function packagingManifestContents(path, contents) {
+  const resolvedPath = resolve(path);
+  if (resolvedPath !== desktopPackageManifest && resolvedPath !== repoPackageManifest) return null;
+  return Buffer.from(JSON.stringify(packagingManifestForFingerprint(JSON.parse(contents.toString('utf8')))));
+}
+
 async function contentsForFingerprint(path) {
   const contents = await contentsForFile(path);
-  const resolvedPath = resolve(path);
-  if (resolvedPath !== desktopPackageManifest && resolvedPath !== repoPackageManifest) {
-    return sameLineEndings(contents);
-  }
-  return Buffer.from(JSON.stringify(packagingManifestForFingerprint(JSON.parse(contents.toString('utf8')))));
+  return packagingManifestContents(path, contents) ?? sameLineEndings(contents);
 }
 
 async function hashFile(path) {
@@ -578,7 +580,7 @@ export async function hashTree(dir) {
 
 /** Whether the install holds exactly the core a plan names: both programs and the Office templates beside them. A
  *  core whose build has not finished has no files, so it is never the installed one. */
-export function coreInstalled(core, installed) {
+function coreInstalled(core, installed) {
   return Boolean(
     core?.files?.[coreExeName] &&
       core.files[coreExeName] === installed?.coreExe &&
@@ -587,7 +589,7 @@ export function coreInstalled(core, installed) {
   );
 }
 
-export const electronTargets = ['main', 'preload', 'renderer'];
+const electronTargets = ['main', 'preload', 'renderer'];
 
 /** Which Electron targets bundle a file that is no longer what the installed build bundled: `bundleInputs` are the
  *  repository files (sha256) Rollup reported for each target of the installed build. A target with no record is
@@ -623,16 +625,14 @@ export async function bundleChanges(bundleInputs, root = repoRoot) {
  *  scripts, anything else as it is. */
 async function bundledFileContents(path) {
   const contents = await readFile(path);
-  const resolvedPath = resolve(path);
-  if (resolvedPath !== desktopPackageManifest && resolvedPath !== repoPackageManifest) return contents;
-  return Buffer.from(JSON.stringify(packagingManifestForFingerprint(JSON.parse(contents.toString('utf8')))));
+  return packagingManifestContents(path, contents) ?? contents;
 }
 
 function fullPlan(changed) {
   return { full: true, targets: [], core: false, runtime: false, runtimeMode: 'none', changed };
 }
 
-const buildTargets = (changed) => ['main', 'preload', 'renderer'].filter((name) => changed[name]);
+const buildTargets = (changed) => electronTargets.filter((name) => changed[name]);
 
 /** What an incremental deploy touches. Anything the installed layout cannot take piecemeal (packaging, the
  *  runtime's dependency tree, a state or install this script did not write) is the complete directory build.
@@ -869,13 +869,12 @@ async function recordBundleInputs({ planPath, cacheRoot }) {
 }
 
 /** The installed files are the ones the last committed deploy recorded, its core the artifact it names. */
-export async function verifyInstalled({ installDir, statePath }) {
+async function verifyInstalled({ installDir, statePath }) {
   const state = await readState(statePath);
   if (!state) throw new Error(`No deploy state at ${statePath}`);
   const hashes = await installedHashes(installDir);
   const differs = Object.keys(hashes).filter((name) => state.installed?.[name] !== hashes[name]);
-  const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
-  if (state.coreArtifact?.files?.[coreName] && state.coreArtifact.files[coreName] !== hashes.coreExe) {
+  if (state.coreArtifact?.files?.[coreExeName] && state.coreArtifact.files[coreExeName] !== hashes.coreExe) {
     differs.push('coreArtifact');
   }
   if (differs.length) throw new Error(`${installDir} is not the deployed build (${differs.join(', ')} differ)`);

@@ -23,6 +23,7 @@ import { isPhoneSurfaceMarked } from './mobile-surface';
 import { acquireModalLayer } from './modal-layer';
 import { acquireTitleBarDim } from './titlebar-dim';
 import { emptyStateHost } from './empty-state-host';
+import { useQuickAccessModalLayer } from './SessionSearchDialog';
 
 export type WorkbenchQuickAccessMode = 'files' | 'commands';
 
@@ -252,32 +253,9 @@ export function WorkbenchQuickAccess({
   const projectSymbolMode = !commandMode && /^\s*#/.test(query);
   const projectSymbolQuery = query.replace(/^\s*#\s*/, '').trim();
 
+  useQuickAccessModalLayer(surfaceRef, inputRef, onCloseRef);
   useEffect(() => {
-    const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const shell = document.querySelector<HTMLElement>('.app-shell');
-    const layer = acquireModalLayer(shell ? [shell] : []);
-    layer.attachSurface(surfaceRef.current);
-    inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!layer.isTop()) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        inputRef.current?.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      layer.release();
-      prior?.focus({ preventScroll: true });
-    };
   }, []);
 
   useEffect(() => {

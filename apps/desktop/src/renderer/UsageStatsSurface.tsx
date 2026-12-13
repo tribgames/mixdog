@@ -385,8 +385,6 @@ export function UsageStatsBody({
   // A custom provider is named by what the user registered, not its generated id.
   const { values } = useSidebarReferences(window.mixdogDesktop, USAGE_REFERENCE_KEYS, true);
   const providerNames = useMemo(() => customProviderDisplayNames(values.providerSetup), [values.providerSetup]);
-  // Read initial data directly: an effect-based copy exposed an empty frame
-  // between the loading placeholder and the first real response.
   const { stats, view, busy, error, reload } = useUsageStatsReload(request, loaded);
   const initialPeriod = useMemo(() => {
     const toMs = Date.now();

@@ -81,6 +81,7 @@ try {
       });
       const child = spawnElectron(output, { env });
       let exitCode;
+      let progress = '';
       try {
         exitCode = await waitForChildExit(child, {
           timeoutMs: SUITE_LIMIT_MS,
@@ -88,9 +89,9 @@ try {
           signalMessage: (signal) => `browser core integration was terminated by ${signal}`,
         });
       } finally {
-        process.stdout.write(await readFile(progressPath, 'utf8').catch(() => ''));
+        progress = await readFile(progressPath, 'utf8').catch(() => '');
+        process.stdout.write(progress);
       }
-      const progress = await readFile(progressPath, 'utf8').catch(() => '');
       if (exitCode !== 0 || !progress.includes('integration passed')) {
         throw new Error(`browser core integration failed before its success marker (exit ${exitCode})`);
       }

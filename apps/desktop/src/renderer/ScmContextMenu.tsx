@@ -270,15 +270,14 @@ export function ScmContextMenu({
       event.stopPropagation();
       if (!submenu.escape()) onClose();
     };
-    const close = () => onClose();
     document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', keydown, true);
-    window.addEventListener('resize', close);
-    const stopScrollDismiss = closeOnUserScroll(close, inside);
+    window.addEventListener('resize', onClose);
+    const stopScrollDismiss = closeOnUserScroll(onClose, inside);
     return () => {
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', keydown, true);
-      window.removeEventListener('resize', close);
+      window.removeEventListener('resize', onClose);
       stopScrollDismiss();
       const back = returnFocusRef?.current ?? previous;
       // A menu closed because its surface left the screen leaves the keyboard to the surface shown now.
@@ -298,22 +297,10 @@ export function ScmContextMenu({
   const parent = state.items.find((item) => item.id === submenuId);
   const children = parent?.children;
 
-  // Roving focus over the items of the panel (menu or submenu) the key was pressed in.
+  // Roving focus over the items of the panel (menu or submenu) the key was pressed in; Tab leaves the menu.
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM_SELECTOR)];
-    if (!entries.length) return;
-    const current = Math.max(0, entries.indexOf(document.activeElement as HTMLButtonElement));
-    let next = -1;
-    if (event.key === 'ArrowDown') next = (current + 1) % entries.length;
-    else if (event.key === 'ArrowUp') next = (current - 1 + entries.length) % entries.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = entries.length - 1;
-    else if (event.key === 'Tab') {
-      onClose();
-      return;
-    } else return;
-    event.preventDefault();
-    entries[next]?.focus();
+    if (event.key !== 'Tab') return moveMenuItemFocus(event);
+    if (event.currentTarget.querySelector(ENABLED_MENU_ITEM_SELECTOR)) onClose();
   };
 
   return createPortal(

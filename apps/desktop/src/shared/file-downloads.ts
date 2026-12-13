@@ -65,8 +65,6 @@ export type FileDownloadSource =
    *  (`visualizeExport`); only the device it was rendered for may redeem it. */
   | { kind: 'export'; sessionId: string; exportId: string };
 
-export type FileDownloadSourceKind = FileDownloadSource['kind'];
-
 export interface FileDownloadRequest {
   source: FileDownloadSource;
   purpose: FileDownloadPurpose;

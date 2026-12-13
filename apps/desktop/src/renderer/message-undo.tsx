@@ -372,6 +372,33 @@ function touchesPath(file: { path: string; oldPath?: string }, normPath: string)
   );
 }
 
+type TurnChangesReply = Awaited<ReturnType<typeof invokeTurnChanges>>;
+
+/** Where one forced file's hand edits stand across its checkpoints' replies: reverted on one of them (Reapply can put
+ *  them back), applied on all, unknown for now, or out of reach. */
+function forcedFileState(
+  entry: ForcedFile,
+  replies: ReadonlyMap<string, TurnChangesReply>
+): 'reverted' | 'applied' | 'indeterminate' | 'unavailable' {
+  const cps = (entry.checkpoints ?? []).filter(Boolean);
+  if (cps.length === 0) return 'unavailable';
+  const normPath = normalizeChangePath(entry.path);
+  let reverted = false;
+  let allApplied = true;
+  for (const checkpointId of cps) {
+    const reply = replies.get(checkpointId);
+    if (!reply) return 'indeterminate';
+    if (reply.status === 'missing' || reply.status === 'none') return 'unavailable';
+    if (reply.status !== 'ready') return 'indeterminate';
+    const file = reply.files.find((item) => touchesPath(item, normPath));
+    if (!file || file.state === 'unknown') return 'unavailable';
+    if (file.state === 'reverted') reverted = true;
+    if (file.state !== 'applied') allApplied = false;
+  }
+  if (reverted) return 'reverted';
+  return allApplied ? 'applied' : 'unavailable';
+}
+
 async function probeForcedStatus(sessionId: string, files: readonly ForcedFile[]): Promise<ForcedStatus | undefined> {
   if (!window.mixdogDesktop?.invokeCapability || files.length === 0) return undefined;
   const checkpoints: string[] = [];
@@ -381,7 +408,7 @@ async function probeForcedStatus(sessionId: string, files: readonly ForcedFile[]
     }
   }
   if (checkpoints.length === 0) return 'unavailable';
-  const replies = new Map<string, Awaited<ReturnType<typeof invokeTurnChanges>>>();
+  const replies = new Map<string, TurnChangesReply>();
   try {
     for (const checkpointId of checkpoints) {
       replies.set(checkpointId, await invokeTurnChanges('getTurnChanges', [{ checkpointId }], sessionId));
@@ -389,57 +416,10 @@ async function probeForcedStatus(sessionId: string, files: readonly ForcedFile[]
   } catch {
     return undefined;
   }
-  let anyAvailable = false;
-  let anyIndeterminate = false;
-  let allReapplied = true;
-  for (const entry of files) {
-    const cps = (entry.checkpoints ?? []).filter(Boolean);
-    if (cps.length === 0) {
-      allReapplied = false;
-      continue;
-    }
-    const normPath = normalizeChangePath(entry.path);
-    let fileUnavailable = false;
-    let fileIndeterminate = false;
-    let fileReverted = false;
-    let fileAllApplied = true;
-    for (const checkpointId of cps) {
-      const reply = replies.get(checkpointId);
-      if (!reply) {
-        fileIndeterminate = true;
-        fileAllApplied = false;
-        break;
-      }
-      if (reply.status === 'missing' || reply.status === 'none') {
-        fileUnavailable = true;
-        fileAllApplied = false;
-        break;
-      }
-      if (reply.status !== 'ready') {
-        fileIndeterminate = true;
-        fileAllApplied = false;
-        break;
-      }
-      const file = reply.files.find((item) => touchesPath(item, normPath));
-      if (!file || file.state === 'unknown') {
-        fileUnavailable = true;
-        fileAllApplied = false;
-        break;
-      }
-      if (file.state === 'reverted') {
-        fileReverted = true;
-        fileAllApplied = false;
-      } else if (file.state !== 'applied') {
-        fileAllApplied = false;
-      }
-    }
-    if (!fileUnavailable && !fileIndeterminate && fileReverted) anyAvailable = true;
-    if (fileIndeterminate) anyIndeterminate = true;
-    if (!fileAllApplied) allReapplied = false;
-  }
-  if (anyAvailable) return 'available';
-  if (anyIndeterminate) return undefined;
-  return allReapplied ? 'reapplied' : 'unavailable';
+  const states = files.map((entry) => forcedFileState(entry, replies));
+  if (states.includes('reverted')) return 'available';
+  if (states.includes('indeterminate')) return undefined;
+  return states.every((state) => state === 'applied') ? 'reapplied' : 'unavailable';
 }
 
 const UNDO_OPS_KEY = 'mixdog:undo-ops';
@@ -621,7 +601,7 @@ export async function reapplyForcedFiles(sessionId: string, opId: string): Promi
     entries.push({ normPath, cps });
     if (cps.length === 0) missed.add(normPath);
   }
-  const replies = new Map<string, Awaited<ReturnType<typeof invokeTurnChanges>>>();
+  const replies = new Map<string, TurnChangesReply>();
   const live = holdSession(sessionId);
   updateSessionUndo(sessionId, { reapplying: true, reapplyError: undefined });
   try {

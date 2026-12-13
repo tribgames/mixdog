@@ -1,5 +1,5 @@
 // Code Tidy engine status and desktop settings.
-
+import type { BrowserPermissionPolicy } from './browser-permission-policy';
 /** Where a Code Tidy engine comes from: a managed download under the tools
  *  dir, a binary the host already provides (PATH/project), or nothing yet. */
 export type DesktopTidyEngineSource = 'managed' | 'host' | 'missing';
@@ -95,8 +95,6 @@ export function isSessionRetentionDays(key: SessionRetentionSettingKey, value: u
     key === 'sessionAutoArchiveDays' ? SESSION_AUTO_ARCHIVE_DAY_CHOICES : SESSION_AUTO_DELETE_DAY_CHOICES;
   return typeof value === 'number' && choices.includes(value);
 }
-
-import type { BrowserPermissionPolicy } from './browser-permission-policy';
 
 export type DesktopSettingKey =
   | 'autoClear'

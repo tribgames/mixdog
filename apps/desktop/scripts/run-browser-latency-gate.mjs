@@ -22,7 +22,7 @@ const CPU_LIMIT_PERCENT = 20;
 const ROW_PREFIX = 'latency-gate-row ';
 
 /** Median commandMs of the host path in the browser host integration harness (lat-a r1 summary.md, visible page, n=10). */
-export const BASELINE_COMMAND_MS = {
+const BASELINE_COMMAND_MS = {
   'navigate:root-fixture': 30.1,
   'snapshot:form': 1.4,
   'snapshot:frames': 1.3,
@@ -33,12 +33,12 @@ export const BASELINE_COMMAND_MS = {
   'click:no-iframe': 29.1,
 };
 /** A scenario passes while its median is within baseline + 10% + 5 ms. */
-export const allowedCommandMs = (baseline) => baseline * 1.1 + 5;
+const allowedCommandMs = (baseline) => baseline * 1.1 + 5;
 /** R3: events and bytes the core is sent per typed character. */
-export const MAX_EVENTS_PER_CHAR = 20;
-export const MAX_BYTES_PER_CHAR = 10 * 1024;
+const MAX_EVENTS_PER_CHAR = 20;
+const MAX_BYTES_PER_CHAR = 10 * 1024;
 
-export function median(values) {
+function median(values) {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   if (!sorted.length) return null;
   const middle = Math.floor(sorted.length / 2);
@@ -49,7 +49,7 @@ export function median(values) {
  * The verdicts of a run. `rows` are the harness rows, `timings` maps turn_id to the core's `browser_timing` payload.
  * Warmups are not measured. A scenario with a baseline fails when it has no measured call with a commandMs.
  */
-export function evaluate(rows, timings) {
+function evaluate(rows, timings) {
   const byScenario = new Map();
   for (const row of rows) {
     if (row.warmup) continue;
@@ -92,7 +92,7 @@ export function evaluate(rows, timings) {
 }
 
 /** The `browser_timing` rows of the core's agent trace by turn_id (payload: queueMs, commandMs, ...). */
-export function readTimings(traceText) {
+function readTimings(traceText) {
   const timings = new Map();
   for (const line of traceText.split(/\r?\n/)) {
     if (!line.startsWith('{')) continue;

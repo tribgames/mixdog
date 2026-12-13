@@ -114,11 +114,12 @@ export const adapter: PhoneProtocolAdapter = {
     const { ctx } = host;
     let unwire: (() => void) | undefined;
     const approvalMarks = createApprovalMarks(ctx);
+    const closeApproval = (id: string): void => {
+      ctx.browserApprovals.delete(id);
+      ctx.fanOut(ctx.browserApprovalListeners, { id, closed: true });
+    };
     const clearApprovals = (): void => {
-      for (const id of [...ctx.browserApprovals.keys()]) {
-        ctx.browserApprovals.delete(id);
-        ctx.fanOut(ctx.browserApprovalListeners, { id, closed: true });
-      }
+      for (const id of [...ctx.browserApprovals.keys()]) closeApproval(id);
     };
     const wire = (client: Client): void => {
       unwire?.();
@@ -131,10 +132,7 @@ export const adapter: PhoneProtocolAdapter = {
           ctx.browserApprovals.set(prompt.id, { prompt: event, answer });
           ctx.fanOut(ctx.browserApprovalListeners, event);
         },
-        (id) => {
-          ctx.browserApprovals.delete(id);
-          ctx.fanOut(ctx.browserApprovalListeners, { id, closed: true });
-        }
+        closeApproval
       );
       const offStore = client.store.subscribe((change) => {
         if (change.type === 'appSnapshot') {

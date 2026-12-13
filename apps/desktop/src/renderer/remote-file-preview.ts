@@ -12,7 +12,6 @@ import {
   rangeBytes,
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
-  RemoteFileChangedError,
   RemoteFileTooLargeError,
   releaseRemoteFileResume,
   shareRemoteFileResume,
@@ -21,6 +20,7 @@ import {
 } from './remote-file-range';
 import { t } from './i18n';
 import { isRemoteConnectionInterruptedError } from './remote-connection-state';
+import { translateRangeError } from './page-fetch-bridge';
 import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from './remote-page-inliner';
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
@@ -190,16 +190,6 @@ export function useBlobPreviewLease(url: string, onRevoked: () => void): BlobPre
 
 const BLOB_CACHE_LIMIT = 48;
 const BLOB_CACHE_MAX_CHARS = 24 * 1024 * 1024;
-
-function translateRangeError(error: unknown): never {
-  if (error instanceof RemoteFileTooLargeError) {
-    throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
-  }
-  if (error instanceof RemoteFileChangedError) {
-    throw new RemoteFileChangedError(t('This file changed while it was being read.'));
-  }
-  throw error;
-}
 
 /** The stop of a download the user cancelled. */
 export function previewCancelled(): Error {
@@ -505,22 +495,18 @@ function createBlobUrlCache() {
     },
   };
 
+  const revokeUrl = (url: string): void => {
+    if (liveBlobUrlOwners.get(url) === owner) liveBlobUrlOwners.delete(url);
+    recordRevokedBlobUrl(url);
+    URL.revokeObjectURL(url);
+  };
+
   const revokeEntry = (entry: BlobCacheEntry): void => {
     if (entry.resolvedUrl) {
-      const resolved = entry.resolvedUrl;
-      if (liveBlobUrlOwners.get(resolved) === owner) liveBlobUrlOwners.delete(resolved);
-      recordRevokedBlobUrl(resolved);
-      URL.revokeObjectURL(resolved);
+      revokeUrl(entry.resolvedUrl);
       return;
     }
-    void entry.url.then(
-      (value) => {
-        if (liveBlobUrlOwners.get(value) === owner) liveBlobUrlOwners.delete(value);
-        recordRevokedBlobUrl(value);
-        URL.revokeObjectURL(value);
-      },
-      () => {}
-    );
+    void entry.url.then(revokeUrl, () => {});
   };
 
   const evict = (key: string, entry: BlobCacheEntry): void => {
@@ -529,6 +515,14 @@ function createBlobUrlCache() {
     retainedChars -= entry.chars;
     revokeEntry(entry);
     if (!blobs.size) unregisterCaches();
+  };
+
+  const reclaim = (): void => {
+    if (!blobs.size) return;
+    for (const [entryKey, entry] of [...blobs]) {
+      if (isPinned(entryKey, entry)) continue;
+      evict(entryKey, entry);
+    }
   };
 
   const clearOnHidden = (): void => {
@@ -545,18 +539,7 @@ function createBlobUrlCache() {
     if (hasInflight || (hasEvictable && mediaSessionListeners.size > 0)) {
       needsRefreshOnVisible = true;
     }
-    for (const [entryKey, entry] of [...blobs]) {
-      if (isPinned(entryKey, entry)) continue;
-      evict(entryKey, entry);
-    }
-  };
-
-  const reclaim = (): void => {
-    if (!blobs.size) return;
-    for (const [entryKey, entry] of [...blobs]) {
-      if (isPinned(entryKey, entry)) continue;
-      evict(entryKey, entry);
-    }
+    reclaim();
   };
 
   const onVisibilityChange = (): void => {
@@ -761,6 +744,61 @@ export function createRemotePreviewApi(
 ): Pick<DesktopApi, 'previewProjectFile' | 'localPageSource' | 'captureFileSnapshot'> {
   const blobCache = createBlobUrlCache();
   const reads = new Map<string, SharedRead>();
+  /** The whole-file read every preview of `target`'s version under `key` shares, started now: it goes on from the bytes the
+   *  preview that starts it kept, and hands a lost connection's bytes to each preview still waiting on it. */
+  const startSharedRead = (
+    key: string,
+    target: [string, string, string | null],
+    mime: string,
+    download: PreviewDownloadOptions | undefined
+  ): Promise<{ url: string; bytes: number }> => {
+    const read: SharedRead = {
+      consumers: 0,
+      listeners: new Set(),
+      progress: null,
+      restarted: false,
+      resume: {},
+      controller: new AbortController(),
+      done: false,
+    };
+    reads.set(key, read);
+    if (download?.resume) shareRemoteFileResume(download.resume, read.resume);
+    const onProgress = (received: number, total: number): void => {
+      read.progress = [received, total];
+      for (const listener of [...read.listeners]) listener.onProgress?.(received, total);
+    };
+    const onRestart = (): void => {
+      read.restarted = true;
+      for (const listener of [...read.listeners]) listener.onRestart?.();
+    };
+    return readRemoteFile(downloadCall(call, read.controller.signal), target, REMOTE_PREVIEW_MAX_BYTES, {
+      onProgress,
+      onRestart,
+      resume: read.resume,
+    })
+      .catch((error: unknown) => {
+        if (isRemoteConnectionInterruptedError(error)) {
+          for (const listener of read.listeners) {
+            if (listener.resume) shareRemoteFileResume(read.resume, listener.resume);
+          }
+        }
+        return translateRangeError(error);
+      })
+      .then(({ parts }) => {
+        // Stopped as the last range came in: no URL nobody holds.
+        if (read.controller.signal.aborted) throw previewCancelled();
+        const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
+        return {
+          url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: mime })),
+          bytes: totalBytes,
+        };
+      })
+      .finally(() => {
+        read.done = true;
+        releaseRemoteFileResume(read.resume);
+        if (reads.get(key) === read) reads.delete(key);
+      });
+  };
   /** `url` for one preview of the shared read under `key`: its own progress and its own stop; the read stops with the last one. */
   const join = async (
     key: string,
@@ -807,56 +845,7 @@ export function createRemotePreviewApi(
         throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
       }
       const key = `${target.join('\0')}\0${meta.mtimeMs}:${meta.size}`;
-      const url = blobCache.getOrCreate(key, meta.size, () => {
-        const read: SharedRead = {
-          consumers: 0,
-          listeners: new Set(),
-          progress: null,
-          restarted: false,
-          resume: {},
-          controller: new AbortController(),
-          done: false,
-        };
-        reads.set(key, read);
-        // It goes on from the bytes the preview that starts it kept.
-        if (download?.resume) shareRemoteFileResume(download.resume, read.resume);
-        const onProgress = (received: number, total: number): void => {
-          read.progress = [received, total];
-          for (const listener of [...read.listeners]) listener.onProgress?.(received, total);
-        };
-        const onRestart = (): void => {
-          read.restarted = true;
-          for (const listener of [...read.listeners]) listener.onRestart?.();
-        };
-        return readRemoteFile(downloadCall(call, read.controller.signal), target, REMOTE_PREVIEW_MAX_BYTES, {
-          onProgress,
-          onRestart,
-          resume: read.resume,
-        })
-          .catch((error: unknown) => {
-            // Cut short by a lost connection: its bytes go to each preview still waiting on it, for its next load.
-            if (isRemoteConnectionInterruptedError(error)) {
-              for (const listener of read.listeners) {
-                if (listener.resume) shareRemoteFileResume(read.resume, listener.resume);
-              }
-            }
-            return translateRangeError(error);
-          })
-          .then(({ parts }) => {
-            // Stopped as the last range came in: no URL nobody holds.
-            if (read.controller.signal.aborted) throw previewCancelled();
-            const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
-            return {
-              url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: meta.mime })),
-              bytes: totalBytes,
-            };
-          })
-          .finally(() => {
-            read.done = true;
-            releaseRemoteFileResume(read.resume);
-            if (reads.get(key) === read) reads.delete(key);
-          });
-      });
+      const url = blobCache.getOrCreate(key, meta.size, () => startSharedRead(key, target, meta.mime, download));
       const read = reads.get(key);
       return {
         url: await (read ? join(key, read, url, download) : url),

@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
+import { waitFor } from '../test-support/wait-for.mjs';
 
 installTestDom(null, {
   html: '<!doctype html><html><body><main></main></body></html>',
@@ -116,6 +117,8 @@ const click = (el) => act(async () => el.dispatchEvent(new window.MouseEvent('cl
 const dialog = () => document.querySelector('[role="dialog"].settings-oauth-dialog');
 const footerClose = () => dialog()?.querySelector('footer button');
 const settle = (ms = 30) => act(async () => sleep(ms));
+const addAccount = () => document.querySelector('button[aria-label="Add account"]');
+const waitStep = () => dialog()?.querySelector('.settings-oauth-wait')?.textContent ?? '';
 
 async function openCompletedSignIn(t, { accounts, loseFeed = false }) {
   const host = daemon({ accounts });
@@ -127,9 +130,8 @@ async function openCompletedSignIn(t, { accounts, loseFeed = false }) {
   await act(async () =>
     root.render(React.createElement(CapabilitySettings, { api: host.api, category: 'providers', active: true }))
   );
-  await settle(50);
-  const add = document.querySelector('button[aria-label="Add account"]');
-  assert.ok(add, 'the GPT card offers Add account');
+  await waitFor(addAccount);
+  const add = addAccount();
   host.state.holdSetup = true;
   await click(add);
   assert.ok(dialog(), 'the sign-in dialog opened');
@@ -140,7 +142,7 @@ async function openCompletedSignIn(t, { accounts, loseFeed = false }) {
     if (loseFeed) feed.lose('flow-1');
     else feed.push('flow-1', { flowId: 'flow-1', state: 'complete' });
   });
-  await settle(30);
+  await waitFor(() => /Complete/.test(waitStep()));
   assert.ok(host.state.complete, 'the sign-in completed');
   assert.ok(dialog(), 'the completed step is on screen while the provider data refreshes');
   assert.match(dialog().querySelector('.settings-oauth-wait').textContent, /Complete/);
@@ -170,7 +172,7 @@ test('Close still works while another settings mutation keeps the page busy', as
     { id: 'a1', label: 'Second GPT', authenticated: true },
   ];
   await act(async () => window.dispatchEvent(new window.Event('mixdog:provider-accounts-changed')));
-  await settle(30);
+  await waitFor(() => document.querySelector('button[aria-label="Use account Second GPT"]'));
   // Switching account refreshes the provider setup as a held, non-silent mutation.
   await click(document.querySelector('button[aria-label="Use account Second GPT"]'));
   await settle(30);
@@ -220,8 +222,8 @@ async function openPendingSignIn(t) {
   await act(async () =>
     root.render(React.createElement(CapabilitySettings, { api: host.api, category: 'providers', active: true }))
   );
-  await settle(50);
-  await click(document.querySelector('button[aria-label="Add account"]'));
+  await waitFor(addAccount);
+  await click(addAccount());
   assert.ok(dialog(), 'the sign-in dialog opened');
   return host;
 }
@@ -263,7 +265,7 @@ test('a sign-in that fails to start keeps its classification and its raw cause',
   await act(async () =>
     root.render(React.createElement(CapabilitySettings, { api: host.api, category: 'providers', active: true }))
   );
-  await settle(50);
+  await waitFor(addAccount);
   const notice = () => document.querySelector('.error-notice');
   host.state.beginError = Object.assign(new Error('EACCES: permission denied, open token.json'), { code: 'EACCES' });
   await click(document.querySelector('button[aria-label="Add account"]'));

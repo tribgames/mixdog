@@ -61,8 +61,6 @@ function petApi(): PetApi | null {
   return api;
 }
 
-// ---- The setting -------------------------------------------------------------
-
 let config: DesktopPetConfig | null = null;
 let started = false;
 const listeners = new Set<() => void>();
@@ -168,8 +166,6 @@ export function resetDesktopPetConfigForTests(): void {
   listeners.clear();
 }
 
-// ---- Mixy's chat -------------------------------------------------------------
-
 /** The one chat the pet talks to: Mixy's home chat. */
 export const DESKTOP_PET_SESSION_ID = agentHomeSessionId(MIXY_AGENT_ID);
 
@@ -260,8 +256,6 @@ function PetPublish({ quiet }: { quiet: boolean }) {
   );
   return null;
 }
-
-// ---- The message box the pinned pet stands on ----------------------------------
 
 /** Frames the composer's box must hold still, after the last hint that it
  *  moved, before it is taken as settled (a follow-up render or a transition

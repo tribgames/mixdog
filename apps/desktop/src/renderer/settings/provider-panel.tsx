@@ -505,73 +505,77 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
     if (provider.authenticated && /^(valid|set|access only)$/i.test(status)) return 'Connected';
     return status || (provider.authenticated ? 'Connected' : 'Not connected');
   };
-  const renderApiProvider = (provider: RecordValue) => (
-    <ResourceRow
-      key={String(provider.id)}
-      title={providerLabel(provider)}
-      // Where the effective key comes from (a private file when there is no OS
-      // keychain, or an environment variable) is shown as the row's secondary text.
-      meta={rowMeta(provider)}
-      status={providerStatus(provider)}
-      actions={
-        <>
-          {!provider.authenticated && openKeyId !== String(provider.id) && (
-            <button
-              type="button"
-              className="settings-action"
-              data-provider-connect={String(provider.id)}
-              disabled={busy}
-              onClick={() => openKeyForm(String(provider.id))}
-            >
-              {t('Connect')}
-            </button>
-          )}
-          {typeof provider.url === 'string' &&
-            /^https:\/\//.test(provider.url) &&
-            (provider.authenticated || openKeyId === String(provider.id)) && (
-              <ActionButton disabled={busy} onClick={() => openKeyConsole(String(provider.url))}>
-                {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
+  const renderApiProvider = (provider: RecordValue) => {
+    const id = String(provider.id);
+    const keyFormOpen = !provider.authenticated && openKeyId === id;
+    return (
+      <ResourceRow
+        key={id}
+        title={providerLabel(provider)}
+        // Where the effective key comes from (a private file when there is no OS
+        // keychain, or an environment variable) is shown as the row's secondary text.
+        meta={rowMeta(provider)}
+        status={providerStatus(provider)}
+        actions={
+          <>
+            {!provider.authenticated && openKeyId !== id && (
+              <button
+                type="button"
+                className="settings-action"
+                data-provider-connect={id}
+                disabled={busy}
+                onClick={() => openKeyForm(id)}
+              >
+                {t('Connect')}
+              </button>
+            )}
+            {typeof provider.url === 'string' &&
+              /^https:\/\//.test(provider.url) &&
+              (provider.authenticated || openKeyId === id) && (
+                <ActionButton disabled={busy} onClick={() => openKeyConsole(String(provider.url))}>
+                  {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
+                </ActionButton>
+              )}
+            {keyFormOpen && provider.id === 'vertex-ai' && (
+              <VertexKeyForm
+                provider={provider}
+                mode={vertexModeFor(provider)}
+                busy={busy}
+                run={run}
+                onMode={setVertexMode}
+                onClose={() => closeKeyForm(id)}
+              />
+            )}
+            {keyFormOpen && provider.id !== 'vertex-ai' && (
+              <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(id)} />
+            )}
+            {/* A gcloud login that stopped working can still be switched off. */}
+            {Boolean(
+              provider.stored ||
+                (!provider.env && provider.authenticated) ||
+                (provider.authMode === VERTEX_ADC && provider.enabled === true)
+            ) && (
+              <ActionButton
+                danger
+                disabled={busy}
+                onClick={() => {
+                  confirm({
+                    title: t('Forget provider authentication?'),
+                    description: t('Remove the saved authentication for {{name}}.', { name: providerLabel(provider) }),
+                    confirmLabel: t('Forget'),
+                    danger: true,
+                    onConfirm: () => void run('forgetProviderAuth', [provider.id]),
+                  });
+                }}
+              >
+                {t('Forget')}
               </ActionButton>
             )}
-          {!provider.authenticated && openKeyId === String(provider.id) && provider.id === 'vertex-ai' && (
-            <VertexKeyForm
-              provider={provider}
-              mode={vertexModeFor(provider)}
-              busy={busy}
-              run={run}
-              onMode={setVertexMode}
-              onClose={() => closeKeyForm(String(provider.id))}
-            />
-          )}
-          {!provider.authenticated && openKeyId === String(provider.id) && provider.id !== 'vertex-ai' && (
-            <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(String(provider.id))} />
-          )}
-          {/* A gcloud login that stopped working can still be switched off. */}
-          {Boolean(
-            provider.stored ||
-              (!provider.env && provider.authenticated) ||
-              (provider.authMode === VERTEX_ADC && provider.enabled === true)
-          ) && (
-            <ActionButton
-              danger
-              disabled={busy}
-              onClick={() => {
-                confirm({
-                  title: t('Forget provider authentication?'),
-                  description: t('Remove the saved authentication for {{name}}.', { name: providerLabel(provider) }),
-                  confirmLabel: t('Forget'),
-                  danger: true,
-                  onConfirm: () => void run('forgetProviderAuth', [provider.id]),
-                });
-              }}
-            >
-              {t('Forget')}
-            </ActionButton>
-          )}
-        </>
-      }
-    />
-  );
+          </>
+        }
+      />
+    );
+  };
   const keychainIssue = record(setup.keychain);
   const keychainBlocked = typeof keychainIssue.message === 'string' && keychainIssue.message !== '';
   useKeychainRefresh(run);

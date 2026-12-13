@@ -5,8 +5,7 @@ import { OpenSelect } from '../OpenSelect';
 import { ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionSection } from './extension-detail';
 import type { LocalProviderActions } from './local-provider-actions';
 import { LocalProviderTable, localProviderTableRows } from './local-provider-table';
-import { record } from '../record-utils';
-import { runtimeLineJob } from './local-provider-status';
+import { localProviderInstallations, runtimeLineJob } from './local-provider-status';
 
 function localIdleLabel(seconds: number): string {
   if (seconds === 0) return t('Never');
@@ -23,7 +22,7 @@ export function LocalProviderModels({ status, actions }: { status: RecordValue; 
   const error = actions.error || String(status.installationCommandError || status.lastUnloadError || '');
   // A failure already shown on its table row, or on the runtime line, is not repeated on top.
   const rowErrors = new Set(rows.map((row) => (row.job?.state === 'failed' ? String(row.job.error || '') : '')));
-  for (const job of Array.isArray(status.installations) ? status.installations.map(record) : []) {
+  for (const job of localProviderInstallations(status)) {
     if (runtimeLineJob(job) && job.state === 'failed') rowErrors.add(String(job.error || ''));
   }
   return (

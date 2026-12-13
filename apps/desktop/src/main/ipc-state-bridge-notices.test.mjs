@@ -10,7 +10,6 @@ function bridge() {
   let serviceNotice = () => {};
   let destroyed = false;
   const instance = new DesktopStateBridge({
-    directCore: true,
     window: {
       isDestroyed: () => destroyed,
       webContents: {
@@ -26,7 +25,6 @@ function bridge() {
         return () => {};
       },
     },
-    ipcMain: new EventEmitter(),
     handle: () => {},
   });
   return {

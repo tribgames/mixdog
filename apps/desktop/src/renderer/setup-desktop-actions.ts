@@ -6,13 +6,13 @@ import {
   isSessionRetentionDays,
   isSessionRetentionSettingKey,
 } from '../shared/contract-settings';
+import { normalizeActivityRailPins } from '../shared/activity-rail-pins';
+import { DESKTOP_PET_SCALES, type DesktopPetConfig, type DesktopPetOption } from '../shared/desktop-pet';
 
 const SESSION_RETENTION_DAY_CHOICES = {
   sessionAutoArchiveDays: SESSION_AUTO_ARCHIVE_DAY_CHOICES,
   sessionAutoDeleteDays: SESSION_AUTO_DELETE_DAY_CHOICES,
 } as const;
-import { normalizeActivityRailPins } from '../shared/activity-rail-pins';
-import { DESKTOP_PET_SCALES, type DesktopPetConfig, type DesktopPetOption } from '../shared/desktop-pet';
 
 type Values = Record<string, unknown>;
 export interface SetupPreferences {

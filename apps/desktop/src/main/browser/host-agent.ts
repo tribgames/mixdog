@@ -255,7 +255,8 @@ export async function fillBoundLogin(
       const info = await host.inspect(guest, { form: 'login' }, signal);
       if (!stillAt()) throw new BrowserPageChangedError();
       if (!info.document || !info.targets?.length) return unfillable;
-      ({ targets, document } = { targets: info.targets, document: info.document });
+      targets = info.targets;
+      document = info.document;
       registry.bind(fillId, { ...binding, document, targets }, LOGIN_FILL_BINDING_MS);
     }
     const passwordStep = targets[0].type === 'password';

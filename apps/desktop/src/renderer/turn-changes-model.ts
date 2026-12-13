@@ -128,6 +128,11 @@ function count(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
+function fileStatusOf(value: unknown): TurnChangesFile['status'] {
+  const status = String(value || 'M').toUpperCase();
+  return (FILE_STATUSES.has(status) ? status : 'M') as TurnChangesFile['status'];
+}
+
 /** Normalized repository-relative path: forward slashes, no leading `./`. */
 export function normalizeChangePath(path: string): string {
   return String(path || '')
@@ -213,12 +218,11 @@ export function decodeTurnChangesReply(value: unknown): TurnChangesReply | null 
     const file = entry as Record<string, unknown>;
     const path = normalizeChangePath(String(file.path || ''));
     if (!path) return [];
-    const fileStatus = String(file.status || 'M').toUpperCase();
     return [
       {
         path,
         ...(typeof file.oldPath === 'string' && file.oldPath ? { oldPath: normalizeChangePath(file.oldPath) } : {}),
-        status: (FILE_STATUSES.has(fileStatus) ? fileStatus : 'M') as TurnChangesFile['status'],
+        status: fileStatusOf(file.status),
         additions: count(file.additions),
         deletions: count(file.deletions),
         ...(file.binary === true ? { binary: true } : {}),
@@ -264,13 +268,12 @@ export function decodeTurnEndChanges(
     if (!entry || typeof entry !== 'object') continue;
     const path = normalizeChangePath(String(entry.path || ''));
     if (!path) continue;
-    const fileStatus = String(entry.status || 'M').toUpperCase();
     const state: TurnChangesFile['state'] =
       entry.state === 'reverted' ? 'reverted' : entry.state === 'applied' ? 'applied' : 'unknown';
     files.push({
       path,
       ...(typeof entry.oldPath === 'string' && entry.oldPath ? { oldPath: normalizeChangePath(entry.oldPath) } : {}),
-      status: (FILE_STATUSES.has(fileStatus) ? fileStatus : 'M') as TurnChangesFile['status'],
+      status: fileStatusOf(entry.status),
       additions: count(entry.additions),
       deletions: count(entry.deletions),
       ...(entry.binary === true ? { binary: true } : {}),
@@ -464,7 +467,6 @@ export async function invokeTurnChanges(capability: TurnChangesCapability, args:
   return decoded;
 }
 
-// ── Session mutation epochs ──────────────────────────────────────────────
 // Undo/Reapply on one card can change what every other card of the session
 // reports, so a mutation bumps the session's epoch and every card refetches.
 const epochs = new Map<string, number>();
@@ -527,7 +529,6 @@ export function useTurnChangesEpoch(sessionId: string): number {
   );
 }
 
-// ── Reply cache ──────────────────────────────────────────────────────────
 // Settled replies per (session, checkpoint), each carrying its revision and
 // the turndone boundary + epoch it answered. `pending` is never cached.
 type CachedReply = { boundary: string; epoch: number; reply: TurnChangesReply };
@@ -592,11 +593,6 @@ export function prefetchTurnChanges(sessionId: string, checkpointId: string, bou
   readTurnChanges(sessionId, checkpointId, boundary, epoch).catch(() => undefined);
 }
 
-// ── The reply each card shows ────────────────────────────────────────────
-/** One transcript view's record, per (session, checkpoint), of the reply its changes card draws (its records', the
- *  read it took, or null for none). The turn's preview card in the same view draws its previews from that same reply,
- *  so a file is never in both cards or in neither, and the two change together. Each view (a pane) has its own: two
- *  panes on one session each draw what their own reader was shown. */
 type PendingTurnChanges = {
   label: string;
   count: number;
@@ -606,6 +602,10 @@ type PendingTurnChanges = {
 
 export type DrawnTurnChanges = ReturnType<typeof createDrawnTurnChanges>;
 
+/** One transcript view's record, per (session, checkpoint), of the reply its changes card draws (its records', the
+ *  read it took, or null for none). The turn's preview card in the same view draws its previews from that same reply,
+ *  so a file is never in both cards or in neither, and the two change together. Each view (a pane) has its own: two
+ *  panes on one session each draw what their own reader was shown. */
 export function createDrawnTurnChanges() {
   const drawn = new Map<string, { card: object; reply: TurnChangesReply | null }>();
   const pending = new Map<string, { card: object; summary: PendingTurnChanges }>();
@@ -823,7 +823,6 @@ export function useTurnChanges({
   };
 }
 
-// ── Presentation helpers ─────────────────────────────────────────────────
 const TURN_CHANGES_COLLAPSED_ROWS = 3;
 
 export function splitChangePath(path: string): { directory: string; base: string } {
@@ -1010,10 +1009,9 @@ export function recordedTurnChanges(
     const path = normalizeChangePath(name);
     if (!path) continue;
     const outside = isAbsolutePath(path) || path === '..' || path.startsWith('../');
-    const status = String(entry.status || 'M').toUpperCase();
     files.push({
       path,
-      status: (FILE_STATUSES.has(status) ? status : 'M') as TurnChangesFile['status'],
+      status: fileStatusOf(entry.status),
       additions: entry.additions,
       deletions: entry.deletions,
       ...(entry.binary ? { binary: true } : {}),
@@ -1034,6 +1032,48 @@ export function recordedTurnChanges(
 export type TurnRecord = { checkpointId: string; boundary: string };
 const NO_RECORD: TurnRecord = { checkpointId: '', boundary: '' };
 const turnRecordMaps = new WeakMap<readonly string[], Map<string, TurnRecord>>();
+
+function buildTurnRecords(items: readonly TranscriptItem[], turnKeys: readonly string[]): Map<string, TurnRecord> {
+  const checkpoints = new Map<string, string>();
+  const boundaries = new Map<string, string>();
+  const prompts = new Map<string, string>();
+  let openKeys: string[] = [];
+  let openPromptCheckpoint = '';
+  items.forEach((item, index) => {
+    const key = turnKeys[index] || '';
+    if (item?.kind === 'user') {
+      const steered = item.steered === true || Boolean(item.steer);
+      const id = item.checkpointId ?? item.id;
+      const promptId = id !== undefined && id !== null && id !== '' ? String(id) : '';
+      if (!steered) {
+        if (key && !prompts.has(key) && promptId) prompts.set(key, promptId);
+        openKeys = key ? [key] : [];
+        openPromptCheckpoint = promptId;
+      } else {
+        if (key && !openKeys.includes(key)) openKeys.push(key);
+        if (!openPromptCheckpoint && promptId) openPromptCheckpoint = promptId;
+      }
+      return;
+    }
+    if (key && !openKeys.includes(key)) openKeys.push(key);
+    if (item?.kind !== 'turndone' || item.archived === true) return;
+    const checkpointId =
+      typeof item.checkpointId === 'string' && item.checkpointId
+        ? item.checkpointId
+        : openPromptCheckpoint || prompts.get(key);
+    if (checkpointId) {
+      for (const openKey of openKeys) checkpoints.set(openKey, checkpointId);
+      const id = item.id;
+      boundaries.set(checkpointId, id !== undefined && id !== null ? String(id) : `${checkpointId}:${index}`);
+    }
+    openKeys = [];
+    openPromptCheckpoint = '';
+  });
+  return new Map(
+    [...checkpoints].map(([key, checkpointId]) => [key, { checkpointId, boundary: boundaries.get(checkpointId) ?? '' }])
+  );
+}
+
 export function turnRecordOf(
   items: readonly TranscriptItem[],
   turnKeys: readonly string[],
@@ -1041,48 +1081,7 @@ export function turnRecordOf(
 ): TurnRecord {
   let records = turnRecordMaps.get(turnKeys);
   if (!records) {
-    const checkpoints = new Map<string, string>();
-    const boundaries = new Map<string, string>();
-    const prompts = new Map<string, string>();
-    let openKeys: string[] = [];
-    let openPromptCheckpoint = '';
-    items.forEach((item, index) => {
-      const key = turnKeys[index] || '';
-      if (item?.kind === 'user') {
-        const steered = item.steered === true || Boolean(item.steer);
-        const id = item.checkpointId ?? item.id;
-        const promptId = id !== undefined && id !== null && id !== '' ? String(id) : '';
-        if (!steered) {
-          if (key && !prompts.has(key) && promptId) prompts.set(key, promptId);
-          openKeys = key ? [key] : [];
-          openPromptCheckpoint = promptId;
-        } else {
-          if (key && !openKeys.includes(key)) openKeys.push(key);
-          if (!openPromptCheckpoint && promptId) openPromptCheckpoint = promptId;
-        }
-      } else {
-        if (key && !openKeys.includes(key)) openKeys.push(key);
-        if (item?.kind === 'turndone' && item.archived !== true) {
-          const checkpointId =
-            typeof item.checkpointId === 'string' && item.checkpointId
-              ? item.checkpointId
-              : openPromptCheckpoint || prompts.get(key);
-          if (checkpointId) {
-            for (const openKey of openKeys) checkpoints.set(openKey, checkpointId);
-            const id = item.id;
-            boundaries.set(checkpointId, id !== undefined && id !== null ? String(id) : `${checkpointId}:${index}`);
-          }
-          openKeys = [];
-          openPromptCheckpoint = '';
-        }
-      }
-    });
-    records = new Map(
-      [...checkpoints].map(([key, checkpointId]) => [
-        key,
-        { checkpointId, boundary: boundaries.get(checkpointId) ?? '' },
-      ])
-    );
+    records = buildTurnRecords(items, turnKeys);
     turnRecordMaps.set(turnKeys, records);
   }
   return records.get(turnKey) ?? NO_RECORD;

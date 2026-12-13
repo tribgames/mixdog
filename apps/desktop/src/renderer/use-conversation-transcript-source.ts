@@ -49,11 +49,6 @@ export function useConversationTranscriptSource({
     history.historyActive ? null : (snapshot.streamingTail as TranscriptItem | null | undefined),
     settledItems
   );
-  const requestEarlierTranscript = history.requestEarlier;
-  const requestLaterTranscript = history.requestLater;
-  const transcriptReaderAt = history.readerAt;
-  const resetTranscriptToLive = history.resetToLive;
-  const transcriptHistoryActive = history.historyActive;
   const identity = useConversationTranscriptIdentity({
     transcriptSessionKey,
     transcriptPending,
@@ -68,13 +63,13 @@ export function useConversationTranscriptSource({
     activeStreamingTail,
     liveItemCount,
     settledRowItems,
-    requestEarlierTranscript,
-    requestLaterTranscript,
+    requestEarlierTranscript: history.requestEarlier,
+    requestLaterTranscript: history.requestLater,
     /** A positioned transcript's paging: told the first and last items in the reader's view; null for a window paged by
      *  scroll offsets (`requestEarlierTranscript`, `requestLaterTranscript`). */
-    transcriptReaderAt,
-    resetTranscriptToLive,
-    transcriptHistoryActive,
+    transcriptReaderAt: history.readerAt,
+    resetTranscriptToLive: history.resetToLive,
+    transcriptHistoryActive: history.historyActive,
     /** Older rows exist above the ones shown (undefined: the host does not say). */
     transcriptHasOlder: history.hasOlder,
     /** The rows shown begin with the conversation's first item (false while that is not known). */

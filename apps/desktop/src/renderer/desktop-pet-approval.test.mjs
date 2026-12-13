@@ -108,11 +108,14 @@ test('allow and deny from the bubble send the card rows, and a short result foll
   assert.match(ui.doc.querySelector('[data-full]').textContent, /restarts the app/);
   assert.equal(ui.doc.activeElement.getAttribute('aria-label'), 'Details', 'focus follows to the revealed text');
 
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(ui.doc.defaultView, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(ui.doc.defaultView, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   await ui.press('Allow for this agent');
   assert.deepEqual(ui.calls.decide, [['a1', 1]]);
   assert.equal(ui.doc.querySelector('.skin-companion-bubble').dataset.state, 'decided');
   assert.match(text(), /You allowed it/);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, DECISION_RESULT_MS + 100)));
+  await act(async () => t.mock.timers.tick(DECISION_RESULT_MS));
   assert.equal(ui.doc.querySelector('.skin-companion-decided'), null, 'the result goes away by itself');
 });
 

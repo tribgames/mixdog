@@ -113,7 +113,6 @@
   margin-left: auto;
   flex: 0 0 auto;
 }
-/* VSCode-style git decorations: tinted names + trailing status letter. */
 .dock-file-row.git-modified span {
   color: var(--mx-warning);
 }
@@ -140,7 +139,6 @@
 .dock-file-row.git-deleted .dock-file-badge {
   color: var(--mx-danger);
 }
-/* VSCode folder parity: a folder holding changes tints its name too. */
 .dock-file-row.git-dir-changed span {
   color: var(--mx-warning);
 }

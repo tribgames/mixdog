@@ -473,10 +473,6 @@ export interface VisualizeHostEvent {
   openUrl?: string;
 }
 
-/** Daemon desktop event carrying a client-safe `DesktopVisualizeEvent`; the
- *  relay forwards it on the visualize lane as REMOTE_VISUALIZE_CHANGED_EVENT. */
-export const VISUALIZE_REMOTE_DESKTOP_EVENT = 'visualize-remote-changed';
-export const REMOTE_VISUALIZE_CHANGED_EVENT = 'visualizeChanged';
 /** The push lane a remote client registers to receive visualize changes. */
 export const REMOTE_VISUALIZE_LANE = 'visualize';
 /** Page (window) event the visualize store raises whenever a session's panel

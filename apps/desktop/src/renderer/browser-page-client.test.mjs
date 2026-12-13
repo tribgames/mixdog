@@ -76,7 +76,6 @@ for (const mode of ['capture-failure', 'capture-pending', 'decode-failure']) {
 
 test('new native metadata cannot retarget input from old visible pixels', async () => {
   let latest = frame();
-  let finish;
   const sent = [];
   const client = createBrowserPageClient({
     sessionId: 's',

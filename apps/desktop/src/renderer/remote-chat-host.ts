@@ -32,7 +32,7 @@ export const READ_NOT_HELD = 'This row is not in the transcript this device hold
 export const STALE_SESSION_VIEW_MESSAGE =
   'This conversation changed on another device. Review the latest messages, then send again.';
 
-/** ipc-validation.ts: the page size of a historical-position read. */
+/** DESKTOP_TRANSCRIPT_HISTORY_PAGE_ITEMS: the page size of a historical-position read. */
 const HISTORY_PAGE_ITEMS = 512;
 const HISTORY_ROW_ID_MAX_CHARS = 512;
 /** session-service transcript-window.mjs: the newest rows read to judge what the connection has not been shown. */
@@ -60,7 +60,7 @@ function requiredString(value: unknown, name: string, maximum = 32_768): string 
   return text;
 }
 
-/** ipc-validation.ts requiredTranscriptHistoryRequest */
+/** The core's transcript history request check (boundary/validate/workspace_names.rs). */
 export function requiredTranscriptHistoryRequest(value: unknown): DesktopTranscriptHistoryRequest {
   const input = value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   const id = input?.before ?? input?.after;

@@ -21,6 +21,7 @@ import {
 } from './route-editor-panes';
 
 type RouteViewportBox = { left: number; top: number; width: number; height: number };
+type RouteTriggerRect = { left: number; right: number; top: number; bottom: number };
 
 /** One geometry for every pane opening: a second column beside the sheet
  *  where it fits — on its row, sized to its content up to `maxHeight` — and a
@@ -142,7 +143,7 @@ export function useRouteLayout({
   // A dropdown hangs from the trigger itself and may use the rest of its lane
   // (its `.route-editor` box: the field's row width) to the right of the chip.
   const dropdownAnchor = useCallback(
-    (triggerRect: { left: number; right: number; top: number; bottom: number }) => {
+    (triggerRect: RouteTriggerRect) => {
       const lane = trigger.current?.parentElement?.getBoundingClientRect();
       return lane && lane.width > 0
         ? {
@@ -159,12 +160,7 @@ export function useRouteLayout({
   // ...sized to the chip's natural label (never narrower than the chip) or the
   // open pane's own preferred width, whichever is wider.
   const dropdownBox = useCallback(
-    (
-      triggerRect: { left: number; right: number; top: number; bottom: number },
-      height: number,
-      bounds: RouteViewportBox,
-      paneWidth = 0
-    ) => {
+    (triggerRect: RouteTriggerRect, height: number, bounds: RouteViewportBox, paneWidth = 0) => {
       const chip = triggerRect.right - triggerRect.left;
       const natural = trigger.current ? naturalTriggerWidth(trigger.current) : ROUTE_PANEL_WIDTH;
       return routeDropdownBox(dropdownAnchor(triggerRect), height, bounds, Math.max(chip, natural, paneWidth));
@@ -204,7 +200,7 @@ export function useRouteLayout({
         }
         const height = routeDrillHeight(size.maxHeight, bounds);
         const box = dropdownBox(triggerRect, height, bounds, size.width);
-        return { box: next === 'model' ? box : routeContentFit(box), drilled: true };
+        return { box: size.catalog ? box : routeContentFit(box), drilled: true };
       }
       return routePaneLayout(nextSheet, viewport, size, rowTop);
     },
@@ -212,11 +208,7 @@ export function useRouteLayout({
   );
 
   const measureSheet = useCallback(
-    (
-      triggerRect: { left: number; right: number; top: number; bottom: number },
-      viewport: RouteViewportBox,
-      remeasure = false
-    ): RoutePanelBox => {
+    (triggerRect: RouteTriggerRect, viewport: RouteViewportBox, remeasure = false): RoutePanelBox => {
       if (dropdown) return dropdownBox(triggerRect, sheetHeight, dropdownViewport(viewport));
       if (rowWide) {
         const row = { left: triggerRect.left, width: triggerRect.right - triggerRect.left };

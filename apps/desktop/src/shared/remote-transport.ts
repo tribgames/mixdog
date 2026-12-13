@@ -187,12 +187,6 @@ export const REMOTE_TRANSPORT_BUFFER_HIGH_BYTES = RELAY_LEG_QUEUE_BYTES;
  *  so acks, pongs and repairs still go out while bulk holds the rest, and
  *  control alone is held only once the whole bound is used. */
 export const REMOTE_TRANSPORT_CONTROL_RESERVE_BYTES = REMOTE_TRANSPORT_BUFFER_LOW_BYTES;
-/** A phone leg counts as foreground for push suppression only while its
- *  session showed authenticated liveness within this span: the phone's own
- *  dead-socket verdict (renderer/remote-shim-liveness.ts:93 25 s silence
- *  probe + :85 10 s pong wait), so the PC gives up exactly when the phone
- *  does. A phone that reported `hidden` loses eligibility at once. */
-export const REMOTE_TRANSPORT_FOREGROUND_STALE_MS = 25_000 + 10_000;
 /** A carrier is promotable only if its negotiated SCTP max message size
  *  (`RTCSctpTransport.maxMessageSize`; +∞ when unlimited) takes the largest
  *  message this contract sends. */
@@ -744,6 +738,16 @@ export class RemoteTransportAssemblyPool {
   }
 }
 
+function joinParts(parts: readonly Uint8Array[], total: number): Uint8Array {
+  const whole = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    whole.set(part, offset);
+    offset += part.byteLength;
+  }
+  return whole;
+}
+
 /** The pool every assembler of this process shares by default (the
  *  desktop daemon: all sessions; a phone page: its one session). */
 export const remoteTransportAssemblyPool = new RemoteTransportAssemblyPool();
@@ -819,12 +823,7 @@ export class RemoteTransportMessageAssembler {
       this.partial = null;
       if (partial.bytes <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) fail('fragmented message size');
       if (partial.bytes > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES) fail('message size');
-      const whole = new Uint8Array(partial.bytes);
-      let offset = 0;
-      for (const part of partial.parts) {
-        whole.set(part, offset);
-        offset += part.byteLength;
-      }
+      const whole = joinParts(partial.parts, partial.bytes);
       partial.parts = [];
       this.free();
       return { state: 'complete', payload: JSON.parse(new TextDecoder().decode(whole)) as unknown };
@@ -1086,12 +1085,7 @@ export class RemoteTransportPartAssembler {
       this.partial = null;
       if (partial.bytes <= REMOTE_TRANSPORT_MAX_RECORD_PLAINTEXT_BYTES) fail('fragmented message size');
       if (partial.bytes > REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES) fail('message size');
-      const whole = new Uint8Array(partial.bytes);
-      let offset = 0;
-      for (const part of partial.parts) {
-        whole.set(part, offset);
-        offset += part.byteLength;
-      }
+      const whole = joinParts(partial.parts, partial.bytes);
       this.free();
       return { state: 'complete', bytes: whole };
     } catch (error) {

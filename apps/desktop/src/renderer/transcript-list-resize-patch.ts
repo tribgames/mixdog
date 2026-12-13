@@ -1,5 +1,3 @@
-import { isActiveResize, onActiveResizeEnd } from './resize-gesture';
-
 type TranscriptWidthSyncOptions = { dockInset?: boolean };
 
 /** Every mounted transcript's width re-measure. */
@@ -16,29 +14,5 @@ export function registerTranscriptWidthSync(sync: (options?: TranscriptWidthSync
   transcriptWidthSyncs.add(sync);
   return () => {
     transcriptWidthSyncs.delete(sync);
-  };
-}
-
-/** Runs `sync` whenever the box of `viewport` is laid out at another size (the sync itself passes over a size whose
- *  width it already holds); returns the end of the watch. */
-export function observeTranscriptWidth(viewport: Element | null, sync: () => void): () => void {
-  if (!viewport || typeof ResizeObserver !== 'function') return () => {};
-  let deferred = false;
-  const observer = new ResizeObserver(() => {
-    if (isActiveResize()) {
-      deferred = true;
-      return;
-    }
-    sync();
-  });
-  const stopResizeWatch = onActiveResizeEnd(() => {
-    if (!deferred) return;
-    deferred = false;
-    sync();
-  });
-  observer.observe(viewport);
-  return () => {
-    stopResizeWatch();
-    observer.disconnect();
   };
 }

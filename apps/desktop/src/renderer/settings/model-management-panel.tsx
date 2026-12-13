@@ -121,6 +121,27 @@ function providerKind(entry: RecordValue): string {
   return t('API key');
 }
 
+/** A custom provider's hidden models, id → display name: hidden on its row or by an override, unless an override shows
+ *  it again. */
+function customHiddenModels(entry: RecordValue): Map<string, string> {
+  const hiddenModels = new Map<string, string>();
+  if (entry.custom !== true) return hiddenModels;
+  for (const raw of Array.isArray(entry.models) ? entry.models : []) {
+    const row = record(raw);
+    if (typeof row.id === 'string' && row.hidden === true) {
+      hiddenModels.set(row.id, String(row.name || row.id));
+    }
+  }
+  for (const [model, raw] of Object.entries(record(entry.modelOverrides))) {
+    const over = record(raw);
+    if (over.hidden === true) {
+      hiddenModels.set(model, String(over.name || hiddenModels.get(model) || model).trim() || model);
+    }
+    if (over.hidden === false) hiddenModels.delete(model);
+  }
+  return hiddenModels;
+}
+
 /** Connected providers with their models (newest first) and saved states.
  *  Unconnected providers are not listed at all. `data.catalogState`, when a
  *  read said, is how each provider's listing ended, read with those models. */
@@ -152,25 +173,13 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     },
     source: option,
   });
+  // A host that states its failures with the rows is read from that one read; an older one states the reason with
+  // the provider setup, and every provider it lists has answered.
+  const failures = state?.failed ?? null;
   const providers: ManagedProvider[] = connected.map((entry) => {
     const id = String(entry.id || entry.provider || '');
     const hiddenFavorites = new Set(Array.isArray(entry.hiddenFavoriteModels) ? entry.hiddenFavoriteModels : []);
-    const hiddenModels = new Map<string, string>();
-    if (entry.custom === true) {
-      for (const raw of Array.isArray(entry.models) ? entry.models : []) {
-        const row = record(raw);
-        if (typeof row.id === 'string' && row.hidden === true) {
-          hiddenModels.set(row.id, String(row.name || row.id));
-        }
-      }
-      for (const [model, raw] of Object.entries(record(entry.modelOverrides))) {
-        const over = record(raw);
-        if (over.hidden === true) {
-          hiddenModels.set(model, String(over.name || hiddenModels.get(model) || model).trim() || model);
-        }
-        if (over.hidden === false) hiddenModels.delete(model);
-      }
-    }
+    const hiddenModels = customHiddenModels(entry);
     const models: ManagedModel[] = catalog
       .filter((option) => option.provider === id)
       .map((option) => managedRow(option, hiddenModels.has(option.model), hiddenFavorites));
@@ -186,9 +195,6 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
         saved: { shown: false, favorite: hiddenFavorites.has(model) },
       });
     }
-    // A host that states its failures with the rows is read from that one read; an older one states the reason with
-    // the provider setup, and every provider it lists has answered.
-    const failures = state?.failed ?? null;
     const reason = failures ? failures.get(id) : entry.catalogError;
     const failed = failures ? failures.has(id) : reason != null;
     const answered =
@@ -233,7 +239,6 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
   const agentEntries = [...agentGroups.values()]
     .map((group): ManagedProvider => {
       const models = group.options.map((option) => managedRow(option, false, emptyFavorites));
-      const failures = state?.failed ?? null;
       const reason = failures ? group.providers.map((pid) => failures.get(pid)).find((value) => value != null) : null;
       return {
         id: group.id,
@@ -420,7 +425,7 @@ const FILTERS: ReadonlyArray<readonly [ModelFilter, string]> = [
 
 const PAGE_SIZE = 100;
 
-export interface ProviderModelPreferenceChanges {
+interface ProviderModelPreferenceChanges {
   provider: string;
   changes: ModelPreferenceChange[];
 }

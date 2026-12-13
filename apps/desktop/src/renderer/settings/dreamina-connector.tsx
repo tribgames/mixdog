@@ -40,6 +40,11 @@ function creditsLine(status: DreaminaConnector | null): string {
   return `${t('Credits')} ${Number.isFinite(amount) ? amount.toLocaleString() : String(credits)}`;
 }
 
+/** The account's balance, or why it could not be read. */
+function balanceNote(status: DreaminaConnector | null): string {
+  return creditsLine(status) || (status?.accountError ? errorSummary(status.accountError) : '');
+}
+
 function isLiveConnected(status: DreaminaConnector | null): boolean {
   return Boolean(status?.connected && status.installed && status.signedIn);
 }
@@ -80,8 +85,7 @@ export function DreaminaConnectorRow({
   );
   if (view === 'connected') {
     tag = { label: t('Connected'), tone: 'ok' };
-    const balanceNote = creditsLine(status) || (status?.accountError ? errorSummary(status.accountError) : '');
-    line = [status?.account?.name, balanceNote].filter(Boolean).join(' · ');
+    line = [status?.account?.name, balanceNote(status)].filter(Boolean).join(' · ');
     action = <ExtensionAction onClick={onOpen}>{t('Manage')}</ExtensionAction>;
   } else if (view === 'pending') {
     action = (
@@ -161,6 +165,15 @@ function CreditLimit({ state, locked }: { state: DreaminaConnectorState; locked:
   );
 }
 
+function detailTitleStatus(view: ConnectorRowStatus, installed: boolean, reconnect: boolean) {
+  if (view === 'connected') return { label: t('Connected'), tone: 'ok' as const };
+  if (!installed) return { label: t('CLI not installed'), tone: 'muted' as const };
+  if (reconnect) return { label: t('Reconnect required'), tone: 'danger' as const };
+  if (view === 'failed') return { label: t("Couldn't connect"), tone: 'danger' as const };
+  if (view === 'pending') return undefined;
+  return { label: t('Not connected yet'), tone: 'muted' as const };
+}
+
 export function DreaminaConnectorDetail({
   state,
   locked,
@@ -176,17 +189,7 @@ export function DreaminaConnectorDetail({
   const connected = view === 'connected';
   const reconnect = needsReconnect(status);
   const installed = status?.installed !== false;
-  const titleStatus = connected
-    ? { label: t('Connected'), tone: 'ok' as const }
-    : !installed
-      ? { label: t('CLI not installed'), tone: 'muted' as const }
-      : reconnect
-        ? { label: t('Reconnect required'), tone: 'danger' as const }
-        : view === 'failed'
-          ? { label: t("Couldn't connect"), tone: 'danger' as const }
-          : view === 'pending'
-            ? undefined
-            : { label: t('Not connected yet'), tone: 'muted' as const };
+  const titleStatus = detailTitleStatus(view, installed, reconnect);
   let headerControl: ReactNode = null;
   if (view === 'pending') {
     headerControl = (
@@ -209,7 +212,6 @@ export function DreaminaConnectorDetail({
   }
   const signIn = status?.signIn;
   const accountName = status?.account?.name || t("Account information isn't available");
-  const balanceNote = creditsLine(status) || (status?.accountError ? errorSummary(status.accountError) : '');
   // The CLI holds the sign-in: signing out clears it on this computer and ends the connection with it.
   const accountItems = [
     ...(status?.signedIn
@@ -282,7 +284,9 @@ export function DreaminaConnectorDetail({
             <ExtensionItemRow
               icon={<ConnectorIcon id={ID} name={DREAMINA_NAME} />}
               title={accountName}
-              description={[balanceNote, status?.version ? `CLI ${status.version}` : ''].filter(Boolean).join(' · ')}
+              description={[balanceNote(status), status?.version ? `CLI ${status.version}` : '']
+                .filter(Boolean)
+                .join(' · ')}
               tone="ok"
               control={<RowOverflowMenu label={accountName} items={accountItems} />}
             />

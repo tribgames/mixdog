@@ -67,12 +67,15 @@ const runningSpinner = (startedAt, loopStartedAt) => ({
 
 test('a turn ending with its agents still running waits on the core’s count from the loop start, ticking, with no end time', async (t) => {
   const { document, show, advance } = mount(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.method(window, 'setInterval', (...args) => globalThis.setInterval(...args));
+  t.mock.method(window, 'clearInterval', (id) => globalThis.clearInterval(id));
   const footer = React.createElement(TranscriptResponseFooter, { item: reply, completion: first });
   await show([first], { snapshot: { turnLoop: agentsRunning } }, footer);
   assert.deepEqual(statuses(document), [`Waiting on 2 agents${formatElapsed(NOW - LOOP)}`]);
   assert.equal(document.querySelector('.response-time'), null, 'a loop still running has no end time');
   advance(5_000);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)));
+  await act(async () => t.mock.timers.tick(1_000));
   assert.deepEqual(statuses(document), [`Waiting on 2 agents${formatElapsed(NOW + 5_000 - LOOP)}`]);
 });
 

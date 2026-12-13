@@ -382,21 +382,25 @@ export function useComposerDictation({
     return true;
   }, []);
 
+  const cancelTranscription = useCallback((): boolean => {
+    const running = transcription.current;
+    if (!running) return false;
+    running.cancelled = true;
+    transcription.current = null;
+    running.abort();
+    setDictationState('idle');
+    return true;
+  }, []);
+
   const discardTakeOnVoiceLoss = useCallback(() => {
     cancelPendingAttempt();
-    const running = transcription.current;
-    if (running) {
-      running.cancelled = true;
-      transcription.current = null;
-      running.abort();
-      setDictationState('idle');
-    }
+    cancelTranscription();
     const active = dictationSession.current;
     if (!active) return;
     active.cancelled = true;
     discardRecorder(active.recorder);
     for (const track of active.stream?.getTracks() ?? []) track.stop();
-  }, [cancelPendingAttempt]);
+  }, [cancelPendingAttempt, cancelTranscription]);
   useVoiceStatus(setVoiceStatus, voiceAvailableRef, voiceGeneration, discardTakeOnVoiceLoss);
 
   const toggleDictation = useCallback(async () => {
@@ -639,20 +643,12 @@ export function useComposerDictation({
   // Discarding is its own path: `toggleDictation` always transcribes what it
   // stopped, so a take started by mistake had no way back (Esc).
   const cancelDictation = useCallback(() => {
-    if (cancelPendingAttempt()) return;
-    const running = transcription.current;
-    if (running) {
-      running.cancelled = true;
-      transcription.current = null;
-      running.abort();
-      setDictationState('idle');
-      return;
-    }
+    if (cancelPendingAttempt() || cancelTranscription()) return;
     const active = dictationSession.current;
     if (!active) return;
     active.cancelled = true;
     discardRecorder(active.recorder);
-  }, [cancelPendingAttempt]);
+  }, [cancelPendingAttempt, cancelTranscription]);
 
   /** Ends the take in the conversation it was started in: the mic is released and its words wait in that draft, never
    *  sent, while the composer gets an idle mic at once. */

@@ -168,7 +168,7 @@ export class BootReports implements BootReportSource {
             this.reporting.add(attempt);
           }
         }
-        this.settle();
+        this.emit();
       },
       succeeded: () => {
         end();
@@ -182,7 +182,7 @@ export class BootReports implements BootReportSource {
     const end = (): void => {
       ended = true;
       this.reporting.delete(attempt);
-      this.settle();
+      this.emit();
     };
     return attempt;
   }
@@ -235,10 +235,6 @@ export class BootReports implements BootReportSource {
     this.retried += 1;
     this.failure = null;
     this.blockedStart = null;
-    this.emit();
-  }
-
-  private settle(): void {
     this.emit();
   }
 

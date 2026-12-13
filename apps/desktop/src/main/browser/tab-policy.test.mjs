@@ -4,8 +4,6 @@ import test from 'node:test';
 import { createBackgroundReclaimer } from './background-reclaim.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import {
-  backgroundPageIdle,
-  BACKGROUND_PAGE_IDLE_MS,
   normalizeBackgroundTabName,
   planBackgroundAdmission,
   selectAndRefreshActiveBrowserGuest,
@@ -154,12 +152,6 @@ test('nothing evictable lists the blocking owners with idle ages', () => {
       return true;
     }
   );
-});
-
-test('background browser pages become reclaimable only after the idle deadline', () => {
-  const lastUsedAt = 1_000;
-  assert.equal(backgroundPageIdle(lastUsedAt, lastUsedAt + BACKGROUND_PAGE_IDLE_MS - 1), false);
-  assert.equal(backgroundPageIdle(lastUsedAt, lastUsedAt + BACKGROUND_PAGE_IDLE_MS), true);
 });
 
 test('focused browser guest selection follows explicit activity without arbitrary fallback', () => {

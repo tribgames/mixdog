@@ -910,22 +910,24 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // Below the chat the unit owns the cell's width (its two borders and the
   // panel's column aside): no conversation floor to leave beside it, so it
   // never overlays.
-  const layout = paneDockRailLayout({
-    cellWidth,
-    bottom,
-    sheetFrame,
-    rail: railWanted ? railPref : null,
-    dock: {
-      openNow,
-      mobileSheet,
-      diffShowing,
-      sessionSurfaceShowing: widthSurfaceShowing,
-      sessionMin: showing.agentSessionShowing ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH : PANE_SIDE_DOCK_MIN_WIDTH,
-      sessionPref: dockPref,
-      panelPref: dockPref,
-      diffPref,
-    },
-  });
+  const railLayoutFor = (panelPref: number, diffPrefValue: number) =>
+    paneDockRailLayout({
+      cellWidth,
+      bottom,
+      sheetFrame,
+      rail: railWanted ? railPref : null,
+      dock: {
+        openNow,
+        mobileSheet,
+        diffShowing,
+        sessionSurfaceShowing: widthSurfaceShowing,
+        sessionMin: showing.agentSessionShowing ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH : PANE_SIDE_DOCK_MIN_WIDTH,
+        sessionPref: panelPref,
+        panelPref,
+        diffPref: diffPrefValue,
+      },
+    });
+  const layout = railLayoutFor(dockPref, diffPref);
   const { width: railWidth, reserve: railReserve } = layout.rail;
   // A dock open at the pane's side covers the panel, and a pane with no room
   // for it beside the conversation hides it (paneDockRailLayout): it stays
@@ -952,24 +954,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       diffEl?.style.setProperty('--pane-dock-diff-width', `${columnWidth}px`);
       return;
     }
-    const resolvedDockPref = nextDockPref ?? dockPref;
-    const resolvedDiffPref = nextDiffPref ?? diffPref;
-    const previewLayout = paneDockRailLayout({
-      cellWidth,
-      bottom,
-      sheetFrame,
-      rail: railWanted ? railPref : null,
-      dock: {
-        openNow,
-        mobileSheet,
-        diffShowing,
-        sessionSurfaceShowing: widthSurfaceShowing,
-        sessionMin: showing.agentSessionShowing ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH : PANE_SIDE_DOCK_MIN_WIDTH,
-        sessionPref: resolvedDockPref,
-        panelPref: resolvedDockPref,
-        diffPref: resolvedDiffPref,
-      },
-    });
+    const previewLayout = railLayoutFor(nextDockPref ?? dockPref, nextDiffPref ?? diffPref);
     const previewOverlay = previewLayout.dock.overlay && !bottom;
     const previewAside = expandedAsideWidth(
       previewLayout.dock.baseAsideWidth,

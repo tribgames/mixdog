@@ -192,28 +192,19 @@ function scanEmphasisRuns(masked) {
     const afterPunctuation = isMarkdownPunctuation(after);
     const left = !afterSpace && (!afterPunctuation || beforeSpace || beforePunctuation);
     const right = !beforeSpace && (!beforePunctuation || afterSpace || afterPunctuation);
+    let runLength = length;
+    let canOpen = left;
+    let canClose = right;
     if (marker === '~') {
       // A single tilde is inert, but at the end it may be half of `~~`.
-      runs.push({
-        marker,
-        length: Math.min(length, 2),
-        canOpen: left && length >= 2,
-        canClose: right && length >= 2,
-        at,
-        end,
-      });
+      runLength = Math.min(length, 2);
+      canOpen = left && length >= 2;
+      canClose = right && length >= 2;
     } else if (marker === '_') {
-      runs.push({
-        marker,
-        length,
-        canOpen: left && (!right || beforePunctuation),
-        canClose: right && (!left || afterPunctuation),
-        at,
-        end,
-      });
-    } else {
-      runs.push({ marker, length, canOpen: left, canClose: right, at, end });
+      canOpen = left && (!right || beforePunctuation);
+      canClose = right && (!left || afterPunctuation);
     }
+    runs.push({ marker, length: runLength, canOpen, canClose, at, end });
     index = end;
   }
   return runs;
@@ -226,13 +217,7 @@ function closeEmphasis(text) {
   for (const run of runs) {
     let length = run.length;
     while (run.canClose && length > 0) {
-      let match = -1;
-      for (let index = open.length - 1; index >= 0; index -= 1) {
-        if (open[index].marker === run.marker) {
-          match = index;
-          break;
-        }
-      }
+      const match = open.findLastIndex((opener) => opener.marker === run.marker);
       if (match < 0) break;
       const opener = open[match];
       const used = Math.min(opener.length, length);

@@ -159,6 +159,14 @@ interface CarriedIndex {
   trailingTurn: TurnRows | undefined;
 }
 
+function isTurnPrompt(row: TranscriptRowModel): row is Extract<TranscriptRowModel, { _tag: 'UserMessage' }> {
+  return row._tag === 'UserMessage' && !row.item.steered && !row.item.steer;
+}
+
+function opensTurn(row: TranscriptRowModel): row is Extract<TranscriptRowModel, { _tag: 'UserMessage' }> {
+  return isTurnPrompt(row) && row.item.id != null;
+}
+
 function explicitRowCheckpointId(row: TranscriptRowModel): string {
   if (row._tag === 'AssistantPart') {
     if (row.turnChanges?.checkpointId) return row.turnChanges.checkpointId;
@@ -174,7 +182,7 @@ function explicitRowCheckpointId(row: TranscriptRowModel): string {
     if (row.turnChanges?.checkpointId) return row.turnChanges.checkpointId;
     return typeof row.item?.checkpointId === 'string' ? row.item.checkpointId : '';
   }
-  if (row._tag === 'UserMessage' && !row.item.steered && !row.item.steer) {
+  if (isTurnPrompt(row)) {
     return typeof row.item.checkpointId === 'string' ? row.item.checkpointId : '';
   }
   return '';
@@ -186,11 +194,32 @@ function turnCheckpointId(rows: readonly TranscriptRowModel[], start: number, tu
     const row = rows[scan] as TranscriptRowModel;
     const explicit = explicitRowCheckpointId(row);
     if (explicit) return explicit;
-    if (!promptFallback && row._tag === 'UserMessage' && !row.item.steered && !row.item.steer && row.item.id != null) {
-      promptFallback = String(row.item.id);
-    }
+    if (!promptFallback && opensTurn(row)) promptFallback = String(row.item.id);
   }
   return promptFallback;
+}
+
+/** Where a carried index re-reads from: the first row of the turn the change starts inside, when the rows from `from` on
+ *  (new or held) open or re-key that turn; otherwise `from`. */
+function carryStart(index: CarriedIndex, rows: readonly TranscriptRowModel[], from: number): number {
+  if (from <= 0) return from;
+  const held = index.rows;
+  const boundaryRow = rows[from - 1] as TranscriptRowModel;
+  const boundaryKey = boundaryRow.turnKey;
+  const firstRow = index.keyFirstRow.get(boundaryKey);
+  if (firstRow === undefined || firstRow >= from) return from;
+  if (boundaryRow._tag === 'TurnGap' && rows[from]?.turnKey === boundaryKey) return firstRow;
+  const boundaryTurn = index.turns.get(boundaryKey);
+  for (let scan = from; scan < rows.length && (rows[scan] as TranscriptRowModel).turnKey === boundaryKey; scan += 1) {
+    const row = rows[scan] as TranscriptRowModel;
+    const cp = explicitRowCheckpointId(row);
+    if ((cp && index.turnsByCheckpoint.get(cp) !== boundaryTurn) || opensTurn(row)) return firstRow;
+  }
+  for (let scan = from; scan < held.length && (held[scan] as TranscriptRowModel).turnKey === boundaryKey; scan += 1) {
+    const row = held[scan] as TranscriptRowModel;
+    if (explicitRowCheckpointId(row) || opensTurn(row)) return firstRow;
+  }
+  return from;
 }
 
 /** The per-turn index of a `rows` array. A list carried on from the one indexed before (list-carry.ts `noteCarried`) is
@@ -208,60 +237,14 @@ export function createTurnIndexer() {
   };
   const indexes = new WeakMap<readonly TranscriptRowModel[], CarriedIndex>();
 
-  /** Takes back what the rows from `from` on gave, then reads `rows` from there. */
-  function carry(index: CarriedIndex, rows: readonly TranscriptRowModel[], from: number): void {
+  /** Takes back what the rows from where `changedFrom` lands (carryStart) on gave, then reads `rows` from there. */
+  function carry(index: CarriedIndex, rows: readonly TranscriptRowModel[], changedFrom: number): void {
     const held = index.rows;
-    if (from > 0) {
-      const boundaryRow = rows[from - 1] as TranscriptRowModel;
-      const boundaryKey = boundaryRow.turnKey;
-      const firstRow = index.keyFirstRow.get(boundaryKey);
-      if (firstRow !== undefined && firstRow < from) {
-        const boundaryTurn = index.turns.get(boundaryKey);
-        let needsRewind = boundaryRow._tag === 'TurnGap' && rows[from]?.turnKey === boundaryKey;
-        if (!needsRewind && rows[from]?.turnKey === boundaryKey) {
-          for (
-            let scan = from;
-            scan < rows.length && (rows[scan] as TranscriptRowModel).turnKey === boundaryKey;
-            scan += 1
-          ) {
-            const row = rows[scan] as TranscriptRowModel;
-            const cp = explicitRowCheckpointId(row);
-            if (cp && index.turnsByCheckpoint.get(cp) !== boundaryTurn) {
-              needsRewind = true;
-              break;
-            }
-            if (row._tag === 'UserMessage' && !row.item.steered && !row.item.steer && row.item.id != null) {
-              needsRewind = true;
-              break;
-            }
-          }
-        }
-        if (!needsRewind && held[from]?.turnKey === boundaryKey) {
-          for (
-            let scan = from;
-            scan < held.length && (held[scan] as TranscriptRowModel).turnKey === boundaryKey;
-            scan += 1
-          ) {
-            const row = held[scan] as TranscriptRowModel;
-            if (
-              explicitRowCheckpointId(row) ||
-              (row._tag === 'UserMessage' && !row.item.steered && !row.item.steer && row.item.id != null)
-            ) {
-              needsRewind = true;
-              break;
-            }
-          }
-        }
-        if (needsRewind) from = firstRow;
-      }
-    }
+    const from = carryStart(index, rows, changedFrom);
     for (let at = from; at < held.length; at += 1) {
       const turnKey = (held[at] as TranscriptRowModel).turnKey;
       const turn = index.turns.get(turnKey);
-      if (turn && !turn.keepBefore(from)) {
-        index.turns.delete(turnKey);
-        index.keyFirstRow.delete(turnKey);
-      } else if ((index.keyFirstRow.get(turnKey) ?? -1) >= from) {
+      if ((turn && !turn.keepBefore(from)) || (index.keyFirstRow.get(turnKey) ?? -1) >= from) {
         index.turns.delete(turnKey);
         index.keyFirstRow.delete(turnKey);
       }

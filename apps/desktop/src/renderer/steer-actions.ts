@@ -16,7 +16,7 @@ import { parkComposerRecovery } from './use-composer-submission';
 import { uuidv7 } from '../../../../packages/protocol-client/src/client.ts';
 
 /** The composer's side of a message taken back from the transcript. */
-export type ComposerDraftHandoff = {
+type ComposerDraftHandoff = {
   /** The conversation the editor shows now: its identity scope (the
    *  session id for a session pane). */
   scope(): string;
@@ -36,7 +36,7 @@ export type ComposerDraftHandoff = {
   focus?(): void;
 };
 
-export type SteerActions = {
+type SteerActions = {
   /** A message waiting to be inserted: the running turn ends taken over by it, and it starts the next one. A message
    *  held for the turn's end: it goes into the running turn at its next step, without interrupting it, or starts the
    *  next turn when none runs. */

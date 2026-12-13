@@ -134,6 +134,7 @@ async function loadProfile(api: AgentProfileApi | undefined, agentId: string, se
       api?.invokeCapability?.<RecordValue>({ capability: 'getLeadStatus', args: [] }),
     ]);
     const lead = record(status?.value);
+    const leadFallbacks = routeSelection(lead.route).fallbacks;
     return {
       name: String(lead.name || '') || MIXY_DEFAULT_NAME,
       description: t('Primary assistant'),
@@ -142,7 +143,7 @@ async function loadProfile(api: AgentProfileApi | undefined, agentId: string, se
       // fallback models of Mixy's own route (bots/mixy).
       route: {
         ...(draftModelSelectionFromSnapshot(defaultSessionLaneStore.get(sessionId) ?? EMPTY_SNAPSHOT) ?? EMPTY_ROUTE),
-        ...(routeSelection(lead.route).fallbacks ? { fallbacks: routeSelection(lead.route).fallbacks } : {}),
+        ...(leadFallbacks ? { fallbacks: leadFallbacks } : {}),
       },
       persona: String(persona?.value || ''),
       // agents/lead/AGENT.md: Mixy's 일하는 방식; empty means none.
@@ -211,11 +212,11 @@ export function AgentProfileForm({
   const images = useAgentAvatarImages(agentId, profile.avatar);
   const custom = avatarKind === 'image';
   const draftChanged = AGENT_AVATAR_STATES.some((state) => draft[state] !== saved[state]);
-  let avatarChanged = profile.avatar.kind !== 'mascot';
-  if (custom) avatarChanged = !avatarChanged || draftChanged;
-  else if (!avatarChanged) {
-    avatarChanged = mascotLook(mascot) !== mascotLook(loadedMascot) || mascot.color !== loadedMascot.color;
-  }
+  const avatarChanged = custom
+    ? loadedKind === 'mascot' || draftChanged
+    : loadedKind !== 'mascot' ||
+      mascotLook(mascot) !== mascotLook(loadedMascot) ||
+      mascot.color !== loadedMascot.color;
   // Mixy's own look (기본 Mixy 모습) is its default: saved as no avatar.
   let avatarChange: RecordValue | null = isSignatureDefault(mascot) ? null : { ...mascot };
   if (custom) avatarChange = customAvatarPayload(draft);
@@ -621,7 +622,7 @@ export function AgentProfilePane({
         onReload={reload}
         onSave={(changes) => void save(changes)}
       />
-      {agentId === MIXY_AGENT_ID && <HeartbeatSwitch api={api} active={active} />}
+      {mixy && <HeartbeatSwitch api={api} active={active} />}
       <section className="agent-create-section agent-profile-connectors">
         <h3>{t('Connectors')}</h3>
         <ConnectorSwitchList api={api} kind="agent" target={agentId} active={active} />

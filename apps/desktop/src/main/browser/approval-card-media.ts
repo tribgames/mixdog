@@ -69,8 +69,8 @@ const PAGE_TITLE_MAX_CHARS = 200;
 const UPLOAD_THUMB_SIZE = 48;
 const UPLOAD_THUMB_JPEG_QUALITY = 75;
 const UPLOAD_THUMB_MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const UPLOAD_THUMB_MAX_FILES = 6;
-export const UPLOAD_THUMB_CONCURRENCY = 2;
+const UPLOAD_THUMB_MAX_FILES = 6;
+const UPLOAD_THUMB_CONCURRENCY = 2;
 const UPLOAD_THUMB_TOTAL_BUDGET_MS = 120;
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico']);
 
@@ -117,7 +117,7 @@ function tryDecodeUrlComponent(value: string): string {
 function canonicalHostPort(rawHost: string): string {
   const trimmed = rawHost.trim();
   if (!trimmed) return '';
-  if (/[.:\[\]]/.test(trimmed) || /\P{ASCII}/u.test(trimmed) || trimmed.toLowerCase() === 'localhost') {
+  if (/[.:[\]]/.test(trimmed) || /\P{ASCII}/u.test(trimmed) || trimmed.toLowerCase() === 'localhost') {
     try {
       const parsed = new URL(`http://${trimmed}`);
       const host = parsed.hostname.toLowerCase();

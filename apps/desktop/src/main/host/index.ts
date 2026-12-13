@@ -86,6 +86,12 @@ export function createDesktopHost(options: DesktopHostOptions) {
     return resolved instanceof Promise ? null : resolved;
   };
   const resolveBrowser = (): Promise<DesktopHostBrowserRole> => Promise.resolve().then(() => options.browser());
+  /** `use` on the browser now when it is loaded, otherwise once it resolves. */
+  const withBrowser = <T>(use: (role: DesktopHostBrowserRole) => T): T | Promise<Awaited<T>> => {
+    const loaded = peekBrowser();
+    // `then` flattens what `use` returns; the compiler types it as `T | Awaited<T>`.
+    return loaded ? use(loaded) : (resolveBrowser().then(use) as Promise<Awaited<T>>);
+  };
   const runner: BrowserCommandRunner = {
     execute: (command, signal) => {
       const loaded = peekBrowser();
@@ -102,51 +108,30 @@ export function createDesktopHost(options: DesktopHostOptions) {
   };
   // The engine methods are registered at construction (the connection's method table is fixed and `serves` is read at
   // claim); the browser is resolved when the core first calls one, and from then on the lane is on for this connection.
-  const engine = serveLazyBrowserEngine(
-    connection,
-    () => {
-      const loaded = peekBrowser();
-      return loaded ? loaded.engine : resolveBrowser().then((role) => role.engine);
-    },
-    {
-      transcript: options.browserEngineTranscript,
-    }
-  );
+  const engine = serveLazyBrowserEngine(connection, () => withBrowser((role) => role.engine), {
+    transcript: options.browserEngineTranscript,
+  });
   const commands = createBrowserCommandHost(
     connection,
     runner,
     {
-      remoteBrowserControl: (sessionId, control) => {
-        const loaded = peekBrowser();
-        return loaded
-          ? loaded.view.remoteBrowserControl(sessionId, control)
-          : resolveBrowser().then((role) => role.view.remoteBrowserControl(sessionId, control));
-      },
-      remote: (method, args) => {
-        const loaded = peekBrowser();
-        return loaded ? loaded.remote(method, args) : resolveBrowser().then((role) => role.remote(method, args));
-      },
+      remoteBrowserControl: (sessionId, control) =>
+        withBrowser((role) => role.view.remoteBrowserControl(sessionId, control)),
+      remote: (method, args) => withBrowser((role) => role.remote(method, args)),
     },
     engine.engineMode
   );
   const view = createBrowserView(
     connection,
     {
-      remoteBrowserStream: (sessionId, streamOptions) => {
-        const loaded = peekBrowser();
-        return loaded
-          ? loaded.view.remoteBrowserStream(sessionId, streamOptions)
-          : resolveBrowser().then((role) => role.view.remoteBrowserStream(sessionId, streamOptions));
-      },
+      remoteBrowserStream: (sessionId, streamOptions) =>
+        withBrowser((role) => role.view.remoteBrowserStream(sessionId, streamOptions)),
     },
     options.onBrowserViewFailed
   );
   const tabs = createBrowserTabsReporter(connection, () => peekBrowser()?.tabs ?? null);
   // Resolved per request: the browser is built after the host connection.
-  registerBrowserLiveControlHost(connection, () => {
-    const loaded = peekBrowser();
-    return loaded ? loaded.liveControl : resolveBrowser().then((role) => role.liveControl);
-  });
+  registerBrowserLiveControlHost(connection, () => withBrowser((role) => role.liveControl));
   const pageReport = createBrowserPageReporter(connection, (sessionId) => {
     try {
       return peekBrowser()?.view.streamedPage(sessionId) ?? null;

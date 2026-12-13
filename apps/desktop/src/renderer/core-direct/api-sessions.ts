@@ -72,7 +72,7 @@ export function sessionLanesOf(ctx: DirectContext): SessionLanes {
   return made;
 }
 
-/** ipc-validation.ts TRANSCRIPT_WINDOW_MAX_ITEMS: a read past it is held there. */
+/** The most rows a session's transcript window retains: a read past it is held there. */
 const TRANSCRIPT_WINDOW_MAX_ITEMS = 8_192;
 /** The name a window's own actions carry when the core names none (session-device.ts `hostDeviceName`'s blank case). */
 const DEFAULT_DEVICE_NAME = 'Main PC';

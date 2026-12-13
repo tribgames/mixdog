@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
@@ -69,9 +69,17 @@ const HARNESS = `
       }
     });
     const icon = card.querySelector('.composer-quota-card-icon').getBoundingClientRect();
+    const head = card.querySelector('.composer-quota-card-head');
     const heading = card.querySelector('.composer-quota-card-title');
+    const reset = card.querySelector('.composer-quota-card-reset');
+    const resetSep = card.querySelector('.composer-quota-card-reset-sep');
     if (icon.bottom <= heading.getBoundingClientRect().top + 0.5) cut.push('icon on a line of its own');
     const row = card.querySelector('.composer-quota-card-text');
+    const headBox = head.getBoundingClientRect();
+    const resetBox = reset ? reset.getBoundingClientRect() : null;
+    const cardStyle = getComputedStyle(card);
+    const cardInnerWidth =
+      card.clientWidth - (Number.parseFloat(cardStyle.paddingLeft) || 0) - (Number.parseFloat(cardStyle.paddingRight) || 0);
     return {
       title: heading.textContent,
       cut,
@@ -79,57 +87,98 @@ const HARNESS = `
       // at titleWidth + chrome).
       titleWidth: heading.scrollWidth,
       chrome: document.querySelector('.conversation').clientWidth - row.clientWidth,
+      cardInnerChrome: document.querySelector('.conversation').clientWidth - cardInnerWidth,
+      resetWrapped: Boolean(resetBox && resetBox.height > 0 && resetBox.top >= headBox.bottom - 0.5),
+      resetAttr: card.dataset.resetWrapped ?? null,
+      resetSepDisplay: resetSep ? getComputedStyle(resetSep).display : null,
+      resetLeftDelta: resetBox ? Math.abs(resetBox.left - headBox.left) : 0,
+      resetSepWidth: resetSep ? resetSep.getBoundingClientRect().width : 0,
+      headResetWidth: resetBox ? resetBox.right - headBox.left : 0,
     };
   };
   // The conversation's width in px, or null for the window's.
   window.setConversationWidth = (width) => {
     document.querySelector('.conversation').style.width = width === null ? '' : width + 'px';
   };
+  window.setUiScale = (scale) => {
+    if (scale === null) document.documentElement.style.removeProperty('--mx-ui-scale');
+    else document.documentElement.style.setProperty('--mx-ui-scale', String(scale));
+  };
+  // Counts attribute flips on the quota card over several animation frames to catch layout oscillation.
+  window.watchStability = (frames = 6) =>
+    new Promise((resolve) => {
+      const card = document.querySelector('.composer-quota-card');
+      let flips = 0;
+      const observer = new MutationObserver(() => {
+        flips += 1;
+      });
+      observer.observe(card, { attributes: true, attributeFilter: ['data-reset-wrapped'] });
+      let left = frames;
+      const next = () => {
+        if (left-- > 0) {
+          requestAnimationFrame(next);
+          return;
+        }
+        observer.disconnect();
+        resolve({ flips, card: window.readCard() });
+      };
+      requestAnimationFrame(next);
+    });
 `;
 
+// One bundle and one Chrome for the file; each test gets its own page.
+let shared = null;
+after(async () => {
+  if (shared) await (await shared).browser.close();
+});
+
 async function openFixture(t) {
-  const [bundle, styles] = await Promise.all([
-    build({
-      stdin: { resolveDir, loader: 'tsx', contents: HARNESS },
-      outfile: 'composer-quota-card-layout.js',
-      bundle: true,
-      write: false,
-      format: 'iife',
-      jsx: 'automatic',
-      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/renderer/"' },
-      loader,
-      plugins: [
-        {
-          name: 'worker-stub',
-          setup(builder) {
-            builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
-            builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
-              contents: 'export default class {};',
-              loader: 'js',
-            }));
+  shared ??= (async () => {
+    const [bundle, styles] = await Promise.all([
+      build({
+        stdin: { resolveDir, loader: 'tsx', contents: HARNESS },
+        outfile: 'composer-quota-card-layout.js',
+        bundle: true,
+        write: false,
+        format: 'iife',
+        jsx: 'automatic',
+        define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/renderer/"' },
+        loader,
+        plugins: [
+          {
+            name: 'worker-stub',
+            setup(builder) {
+              builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
+              builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
+                contents: 'export default class {};',
+                loader: 'js',
+              }));
+            },
           },
+        ],
+      }),
+      build({
+        stdin: {
+          resolveDir,
+          loader: 'css',
+          contents:
+            '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";',
         },
-      ],
-    }),
-    build({
-      stdin: {
-        resolveDir,
-        loader: 'css',
-        contents:
-          '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";',
-      },
-      outfile: 'composer-quota-card-layout.css',
-      bundle: true,
-      write: false,
-      loader,
-    }),
-  ]);
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
+        outfile: 'composer-quota-card-layout.css',
+        bundle: true,
+        write: false,
+        loader,
+      }),
+    ]);
+    const browser = await launchPuppeteerBrowser(puppeteer, {
+      ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+      headless: true,
+    });
+    return { bundle, styles, browser };
+  })();
+  const { bundle, styles, browser } = await shared;
   const page = await browser.newPage();
+  t.after(() => page.close());
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setContent(
@@ -187,8 +236,259 @@ test('the usage-cap banner fits a 320px phone composer in every language, its ti
     if (narrowed.cut.length) problems.push(`${language} narrowed: ${narrowed.cut.join(', ')}`);
     if (narrowed.title !== titles.short) problems.push(`${language} narrowed: "${narrowed.title}"`);
     if (widened.title !== titles.full) problems.push(`${language} widened: "${widened.title}"`);
+    if (widened.resetWrapped) problems.push(`${language} widened: reset stayed wrapped`);
+    if (widened.resetSepDisplay === 'none') problems.push(`${language} widened: reset separator stayed hidden`);
   }
   assert.deepEqual(problems, []);
+});
+
+test('the reset separator hides whenever the countdown wraps on narrow widths and returns without oscillating', async (t) => {
+  const page = await openFixture(t);
+  const resetAt = Date.now() + (26 * 60 + 15) * 60_000;
+  const pinnedCard = {
+    hold: { kind: 'pinnedLimit' },
+    resetAt,
+    otherAccount: false,
+    reserved: false,
+    busy: false,
+  };
+  const capCard = {
+    hold: { kind: 'cap', percent: 80 },
+    resetAt,
+    otherAccount: false,
+    reserved: false,
+    busy: false,
+  };
+  const problems = [];
+  const wrappedByWidth = { 320: new Set(), 360: new Set() };
+
+  for (const language of LANGUAGES) {
+    await page.evaluate((next) => window.setLanguage(next), language);
+    for (const [label, card] of [
+      ['pinned', pinnedCard],
+      ['cap', capCard],
+    ]) {
+      for (const width of [320, 360]) {
+        await page.setViewport({ width, height: 800 });
+        await page.evaluate((next) => window.mountCard(next), card);
+        await settled(page);
+        const { flips, card: shown } = await page.evaluate(() => window.watchStability(6));
+        for (const part of shown.cut) {
+          if (label === 'pinned' && part === 'composer-quota-card-title cut') continue;
+          problems.push(`${language} ${label} ${width}px: ${part}`);
+        }
+        if (flips > 0) problems.push(`${language} ${label} ${width}px: oscillated (${flips} flips)`);
+        if (shown.resetWrapped) {
+          wrappedByWidth[width].add(language);
+          if (shown.resetSepDisplay !== 'none') {
+            problems.push(`${language} ${label} ${width}px: wrapped reset kept separator (${shown.resetSepDisplay})`);
+          }
+          if (shown.resetAttr !== 'true') {
+            problems.push(`${language} ${label} ${width}px: missing data-reset-wrapped`);
+          }
+          if (shown.resetLeftDelta > 0.5) {
+            problems.push(`${language} ${label} ${width}px: wrapped reset misaligned by ${shown.resetLeftDelta}px`);
+          }
+        } else if (shown.resetSepDisplay === 'none') {
+          problems.push(`${language} ${label} ${width}px: unwrapped reset hid separator`);
+        }
+      }
+    }
+
+    // Wide desktop: reset stays on line 1 with the leading separator visible, then shrinks into the
+    // exact boundary where hiding `· ` alone would otherwise pull reset back up onto line 1 and oscillate.
+    await page.setViewport({ width: 1200, height: 800 });
+    await page.evaluate((next) => window.mountCard(next), pinnedCard);
+    const wide = await settled(page);
+    if (wide.resetWrapped) problems.push(`${language} 1200px: reset wrapped on wide viewport`);
+    if (wide.resetSepDisplay === 'none') problems.push(`${language} 1200px: reset separator hidden on wide viewport`);
+    if (wide.resetSepWidth <= 0) problems.push(`${language} 1200px: reset separator had zero width`);
+
+    const dangerWidth = Math.floor(wide.cardInnerChrome + wide.headResetWidth - wide.resetSepWidth / 2);
+    await page.evaluate((next) => window.setConversationWidth(next), dangerWidth);
+    await settled(page);
+    const { flips: dangerFlips, card: danger } = await page.evaluate(() => window.watchStability(6));
+    for (const part of danger.cut) problems.push(`${language} boundary ${dangerWidth}px: ${part}`);
+    if (dangerFlips > 0) problems.push(`${language} boundary ${dangerWidth}px: oscillated (${dangerFlips} flips)`);
+    if (!danger.resetWrapped) problems.push(`${language} boundary ${dangerWidth}px: reset pulled back onto line 1`);
+    if (danger.resetSepDisplay !== 'none') {
+      problems.push(`${language} boundary ${dangerWidth}px: separator visible while wrapped (${danger.resetSepDisplay})`);
+    }
+    if (danger.resetLeftDelta > 0.5) {
+      problems.push(`${language} boundary ${dangerWidth}px: wrapped reset misaligned by ${danger.resetLeftDelta}px`);
+    }
+
+    // Widening back restores line 1 and the visible `· ` separator.
+    await page.evaluate(() => window.setConversationWidth(null));
+    const restored = await settled(page);
+    if (restored.resetWrapped) problems.push(`${language} restored: reset stayed wrapped`);
+    if (restored.resetAttr !== null) problems.push(`${language} restored: data-reset-wrapped stayed set`);
+    if (restored.resetSepDisplay === 'none') problems.push(`${language} restored: separator stayed hidden`);
+  }
+
+  assert.ok(wrappedByWidth[320].has('en') && wrappedByWidth[320].has('ko'), 'en and ko wrap at 320px');
+  assert.ok(wrappedByWidth[360].has('en') && wrappedByWidth[360].has('ko'), 'en and ko wrap at 360px');
+  assert.deepEqual(problems, []);
+});
+
+test('the reset separator restores at the exact first fitting width regardless of approach direction', async (t) => {
+  const page = await openFixture(t);
+  const pinnedCard = {
+    hold: { kind: 'pinnedLimit' },
+    resetAt: Date.now() + (26 * 60 + 15) * 60_000,
+    otherAccount: false,
+    reserved: false,
+    busy: false,
+  };
+  const problems = [];
+
+  for (const language of LANGUAGES) {
+    await page.evaluate((next) => window.setLanguage(next), language);
+    await page.setViewport({ width: 1200, height: 800 });
+    await page.evaluate((next) => window.mountCard(next), pinnedCard);
+    const wide = await settled(page);
+    const estimate = Math.round(wide.cardInnerChrome + wide.headResetWidth);
+
+    // Locate the exact integer conversation width where inline (from 1200px) first transitions to wrapped.
+    let fitWidth = null;
+    for (let w = estimate + 4; w >= estimate - 4; w--) {
+      await page.evaluate(() => window.setConversationWidth(null));
+      await settled(page);
+      await page.evaluate((next) => window.setConversationWidth(next), w);
+      const probe = await settled(page);
+      if (probe.resetWrapped) {
+        fitWidth = w + 1;
+        break;
+      }
+    }
+    if (fitWidth === null) {
+      problems.push(`${language}: could not find wrap boundary near ${estimate}px`);
+      continue;
+    }
+
+    // Arriving at fitWidth - 1 from wide wraps cleanly without oscillating, and widening by 1px restores inline.
+    await page.evaluate(() => window.setConversationWidth(null));
+    await settled(page);
+    await page.evaluate((next) => window.setConversationWidth(next), fitWidth - 1);
+    await settled(page);
+    const { flips: wrapFlips, card: atWrap } = await page.evaluate(() => window.watchStability(6));
+    if (wrapFlips > 0) problems.push(`${language} wide->${fitWidth - 1}px: oscillated (${wrapFlips} flips)`);
+    if (!atWrap.resetWrapped || atWrap.resetSepDisplay !== 'none') {
+      problems.push(`${language} wide->${fitWidth - 1}px: expected wrapped with hidden separator`);
+    }
+
+    await page.evaluate((next) => window.setConversationWidth(next), fitWidth);
+    await settled(page);
+    const { flips: fitFlips, card: atFit } = await page.evaluate(() => window.watchStability(6));
+    if (fitFlips > 0) problems.push(`${language} ${fitWidth - 1}->${fitWidth}px: oscillated (${fitFlips} flips)`);
+    if (atFit.resetWrapped || atFit.resetAttr !== null || atFit.resetSepDisplay === 'none') {
+      problems.push(`${language} ${fitWidth - 1}->${fitWidth}px: stayed wrapped at first fitting width`);
+    }
+
+    // Arriving from 320px straight to fitWidth - 1 stays wrapped without oscillating, then fitWidth restores inline.
+    await page.evaluate((next) => window.setConversationWidth(next), 320);
+    await settled(page);
+    await page.evaluate((next) => window.setConversationWidth(next), fitWidth - 1);
+    await settled(page);
+    const { flips: upWrapFlips, card: upAtWrap } = await page.evaluate(() => window.watchStability(6));
+    if (upWrapFlips > 0) problems.push(`${language} 320->${fitWidth - 1}px: oscillated (${upWrapFlips} flips)`);
+    if (!upAtWrap.resetWrapped || upAtWrap.resetSepDisplay !== 'none') {
+      problems.push(`${language} 320->${fitWidth - 1}px: expected wrapped with hidden separator`);
+    }
+
+    await page.evaluate((next) => window.setConversationWidth(next), fitWidth);
+    await settled(page);
+    const { flips: upFitFlips, card: upAtFit } = await page.evaluate(() => window.watchStability(6));
+    if (upFitFlips > 0) problems.push(`${language} 320->${fitWidth - 1}->${fitWidth}px: oscillated (${upFitFlips} flips)`);
+    if (upAtFit.resetWrapped || upAtFit.resetAttr !== null || upAtFit.resetSepDisplay === 'none') {
+      problems.push(`${language} 320->${fitWidth - 1}->${fitWidth}px: stayed wrapped at first fitting width`);
+    }
+
+    await page.evaluate(() => window.setConversationWidth(null));
+  }
+
+  assert.deepEqual(problems, []);
+});
+
+test('the reset separator re-measures cleanly after UI scale changes while wrapped', async (t) => {
+  const page = await openFixture(t);
+  const pinnedCard = {
+    hold: { kind: 'pinnedLimit' },
+    resetAt: Date.now() + (26 * 60 + 15) * 60_000,
+    otherAccount: false,
+    reserved: false,
+    busy: false,
+  };
+
+  await page.evaluate(() => window.setLanguage('en'));
+  await page.setViewport({ width: 1200, height: 800 });
+
+  // Scenario 1: narrow to 460px at 125% UI scale (wraps), reset to 100%, then widen to 465px.
+  await page.evaluate(() => window.setUiScale(1.25));
+  await page.evaluate((next) => window.mountCard(next), pinnedCard);
+  await settled(page);
+  await page.evaluate(() => window.setConversationWidth(460));
+  const scaledWrapped = await settled(page);
+  assert.equal(scaledWrapped.resetWrapped, true, 'wraps at 460px under 125% UI scale');
+  assert.equal(scaledWrapped.resetSepDisplay, 'none', 'hides separator while wrapped at 125% UI scale');
+
+  await page.evaluate(() => window.setUiScale(null));
+  await settled(page);
+  await page.evaluate(() => window.setConversationWidth(465));
+  await settled(page);
+  const { flips: afterResetFlips, card: afterReset } = await page.evaluate(() => window.watchStability(6));
+  assert.equal(afterResetFlips, 0, 'does not oscillate after resetting UI scale');
+  assert.equal(afterReset.resetWrapped, false, 'unwraps at 465px after resetting UI scale to 100%');
+  assert.equal(afterReset.resetAttr, null, 'clears data-reset-wrapped at 465px');
+  assert.notEqual(afterReset.resetSepDisplay, 'none', 'restores separator at 465px');
+
+  // Compare with a fresh mount at 465px under 100% UI scale.
+  await page.evaluate((next) => window.mountCard(next), pinnedCard);
+  await page.evaluate(() => window.setConversationWidth(465));
+  const freshAt465 = await settled(page);
+  assert.equal(freshAt465.resetWrapped, false, 'fresh mount at 465px is inline');
+  assert.equal(afterReset.resetWrapped, freshAt465.resetWrapped);
+  assert.equal(afterReset.resetSepDisplay, freshAt465.resetSepDisplay);
+
+  // Scenario 2: reset UI scale from 125% to 100% while still wrapped at 360px, then widen to 100%'s first fit width.
+  await page.evaluate(() => window.setConversationWidth(null));
+  await page.evaluate((next) => window.mountCard(next), pinnedCard);
+  const wide100 = await settled(page);
+  const est100 = Math.round(wide100.cardInnerChrome + wide100.headResetWidth);
+  let fit100 = null;
+  for (let w = est100 + 4; w >= est100 - 4; w--) {
+    await page.evaluate(() => window.setConversationWidth(null));
+    await settled(page);
+    await page.evaluate((next) => window.setConversationWidth(next), w);
+    const probe = await settled(page);
+    if (probe.resetWrapped) {
+      fit100 = w + 1;
+      break;
+    }
+  }
+  assert.notEqual(fit100, null, 'found 100% UI scale exact wrap boundary');
+
+  await page.evaluate(() => window.setConversationWidth(null));
+  await page.evaluate(() => window.setUiScale(1.25));
+  await page.evaluate((next) => window.mountCard(next), pinnedCard);
+  await settled(page);
+  await page.evaluate(() => window.setConversationWidth(360));
+  const at360Scaled = await settled(page);
+  assert.equal(at360Scaled.resetWrapped, true, 'wraps at 360px under 125% UI scale');
+
+  await page.evaluate(() => window.setUiScale(null));
+  await settled(page);
+  const { flips: stillWrappedFlips, card: at360Unscaled } = await page.evaluate(() => window.watchStability(6));
+  assert.equal(stillWrappedFlips, 0, 'does not oscillate after resetting UI scale at 360px');
+  assert.equal(at360Unscaled.resetWrapped, true, 'stays wrapped at 360px under 100% UI scale');
+  assert.equal(at360Unscaled.resetSepDisplay, 'none', 'keeps separator hidden at 360px');
+
+  await page.evaluate((next) => window.setConversationWidth(next), fit100);
+  await settled(page);
+  const { flips: fit100Flips, card: atFit100 } = await page.evaluate(() => window.watchStability(6));
+  assert.equal(fit100Flips, 0, 'does not oscillate at 100% first fitting width');
+  assert.equal(atFit100.resetWrapped, false, 'restores inline at exact 100% first fitting width');
+  assert.notEqual(atFit100.resetSepDisplay, 'none', 'restores separator at exact 100% first fitting width');
 });
 
 test('a usage-cap banner with no known reset keeps its icon beside the title where the whole title fits only alone', async (t) => {

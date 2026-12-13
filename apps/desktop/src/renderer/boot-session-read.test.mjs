@@ -34,6 +34,11 @@ function fixture(t, { layout = null, file = null, remote = false, prefetchSessio
   });
 }
 
+/** Past one 120 ms retry pause on a mocked clock, once the failed attempt has settled. */
+async function backoff(t) {
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(120);
+}
 test('boot starts exactly one read for the restored session and the pane read joins it', async (t) => {
   const calls = [];
   const pending = Promise.withResolvers();
@@ -126,6 +131,7 @@ test('a remote renderer leaves the read to its view sync', (t) => {
 });
 
 test('host not ready at boot: the pane that joined the failed boot read still loads', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   fixture(t, {
     layout: storedLayout({ kind: 'session', id: 'early' }),
@@ -140,11 +146,14 @@ test('host not ready at boot: the pane that joined the failed boot read still lo
   startRestoredSessionReads();
   const paneRead = requestSessionRead('early');
   assert.equal(calls.length, 1, 'the pane joined the boot read');
+  await backoff(t);
+  await backoff(t);
   assert.equal(await paneRead, true, 'the boot read failed; the pane read its own');
   assert.equal(calls.length, 4, 'three failed boot attempts, then one fresh pane read');
 });
 
 test('a boot read that fails with nobody waiting leaves a later pane read a fresh request', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   fixture(t, {
     layout: storedLayout({ kind: 'session', id: 'flaky' }),
@@ -154,16 +163,22 @@ test('a boot read that fails with nobody waiting leaves a later pane read a fres
     },
   });
   startRestoredSessionReads();
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await backoff(t);
+  await backoff(t);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 3);
   assert.equal(await requestSessionRead('flaky'), true);
   assert.equal(calls.length, 4);
 });
 
 test('a pane that fails its own read is not retried again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   fixture(t, { prefetchSession: async (id) => calls.push(id) < 0 });
-  assert.equal(await requestSessionRead('plain'), false);
+  const read = requestSessionRead('plain');
+  await backoff(t);
+  await backoff(t);
+  assert.equal(await read, false);
   assert.equal(calls.length, 3);
 });
 

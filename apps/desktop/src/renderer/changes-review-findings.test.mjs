@@ -549,6 +549,7 @@ test('recheck 1: an offscreen file whose measured height becomes an estimate kee
   assert.equal(offsetInViewport(docks.stack(), 'src/f20.ts'), 0, 'f20 is still at the top');
 });
 
+// Timed: the first task's length is what holds input back, and the parse exposes no count of its work.
 test('recheck 2: the first task of a parse does not grow with the patch', async () => {
   const model = await import('./session-diff-model.ts');
   /** The synchronous first task of parsing a fresh result: the fastest of three. */

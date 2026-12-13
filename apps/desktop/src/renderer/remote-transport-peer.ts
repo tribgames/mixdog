@@ -404,10 +404,10 @@ const createPingBook = () => {
   };
 };
 
-/** Everything the parts of one peer share: the collaborators, the paths and the mutable session state. */
 /** One opened record: a legacy session's parsed payload, or a binary-record session's plaintext. */
 type Opened = { value: unknown } | { record: Uint8Array };
 
+/** Everything the parts of one peer share: the collaborators, the paths and the mutable session state. */
 interface PeerState {
   readonly options: RemoteTransportPeerOptions;
   readonly channel: RemoteTransportPeerOptions['channel'];
@@ -579,7 +579,7 @@ const carrierSend = (s: PeerState, path: Path, kind: 'app' | 'control', message:
   s.bytesSent += message.byteLength;
 };
 
-const ref = (s: PeerState, d: Direct): RemoteTransportSignalRef => ({
+const ref = (s: PeerState, d: Pick<Direct, 'connectionId' | 'generation'>): RemoteTransportSignalRef => ({
   v: REMOTE_TRANSPORT_VERSION,
   sessionId: s.sessionId,
   connectionId: d.connectionId,
@@ -598,6 +598,11 @@ const wakeRoom = (s: PeerState): void => {
   for (const resolve of s.roomWaiters.splice(0)) resolve();
 };
 const waitForRoom = (s: PeerState): Promise<void> => new Promise((resolve) => s.roomWaiters.push(resolve));
+
+const clearTimer = (s: PeerState): void => {
+  if (s.timer !== null) s.timers.clearTimeout(s.timer);
+  s.timer = null;
+};
 
 const schedule = (s: PeerState): void => {
   if (s.ended || !s.options.visible()) return;
@@ -1098,14 +1103,7 @@ const onControl = async (s: PeerState, box: Uint8Array, carrier: RemoteTransport
       else if (message.sessionId === s.sessionId) {
         s.heldSignals.push(message);
         // A suspension while the offer waits still names it, so the PC drops its side at once.
-        if (message.t === 'offer') {
-          s.lastRef = {
-            v: REMOTE_TRANSPORT_VERSION,
-            sessionId: s.sessionId,
-            connectionId: message.connectionId,
-            generation: message.generation,
-          };
-        }
+        if (message.t === 'offer') s.lastRef = ref(s, message);
       }
   }
 };
@@ -1381,8 +1379,7 @@ function closeSession(s: PeerState, told: RemoteTransportSignalRef | null = null
   for (const waiter of s.handWaiters.values()) waiter.fail(new Error('Relay transport session ended.'));
   s.handWaiters.clear();
   for (const carrier of s.departures.values()) carrier.end();
-  if (s.timer !== null) s.timers.clearTimeout(s.timer);
-  s.timer = null;
+  clearTimer(s);
   const d = s.direct;
   if (d) {
     const leave =
@@ -1411,8 +1408,7 @@ const confirm = (s: PeerState): void => {
 
 const hidden = (s: PeerState): void => {
   s.hiddenSeen = true;
-  if (s.timer !== null) s.timers.clearTimeout(s.timer);
-  s.timer = null;
+  clearTimer(s);
 };
 
 const wake = (s: PeerState): void => {
@@ -1463,8 +1459,7 @@ const park = async (s: PeerState, tell: boolean): Promise<void> => {
   if (s.ended) return;
   s.relayParked = true;
   if (s.direct) closePeer(s, s.direct, 'suspended');
-  if (s.timer !== null) s.timers.clearTimeout(s.timer);
-  s.timer = null;
+  clearTimer(s);
 };
 
 const resumeRelay = (s: PeerState): void => {

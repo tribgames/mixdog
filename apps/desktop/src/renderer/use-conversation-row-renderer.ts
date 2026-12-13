@@ -151,6 +151,10 @@ function arrivingAside(children: ReactNode, motionKey: unknown): ReactNode {
   return createElement(HeightSeat, { motionKey, arrives: true }, asideRow(children));
 }
 
+function withHandoffLines(handoffLines: ReactNode, node: ReactNode): ReactNode {
+  return handoffLines ? createElement(Fragment, null, handoffLines, node) : node;
+}
+
 /** What a room's band shows: the core's trailing typing row as supplied. A member's name, or nobody's while the
  *  supervisor chooses the next speaker (`room.speaker` empty), which keeps the band's footprint through the hand-off. The
  *  core publishes the row with the rows it goes with, so there is nothing to hold or infer here: no row, no band. */
@@ -255,13 +259,11 @@ function toolRoundAside(
   {
     connectorCards,
     handoffLines,
-    asideRow,
     cardKey,
     disclosureScope,
   }: {
     connectorCards: readonly ReactNode[] | null;
     handoffLines: ReactNode;
-    asideRow: (children: ReactNode) => ReactNode;
     /** The call holding the live card (askUserCardKey); undefined: no card. */
     cardKey: string | undefined;
     disclosureScope: string;
@@ -269,8 +271,7 @@ function toolRoundAside(
 ): ReactNode | undefined {
   const { asked, waiting } = splitAskUser(items, cardKey !== undefined, cardKey);
   if (asked.length || waiting) return undefined;
-  const withLines = (node: ReactNode): ReactNode =>
-    handoffLines ? createElement(Fragment, null, handoffLines, node) : node;
+  const withLines = (node: ReactNode): ReactNode => withHandoffLines(handoffLines, node);
   const terminalRuns = desktopToolActivityTerminalRuns(items).length > 0;
   if (connectorCards) {
     // A round that connected an account and ran a command keeps both; the command's line, there before the card, is
@@ -329,7 +330,6 @@ function thinkingBand(
     label,
     homeAgent,
     block,
-    asideRow,
   }: {
     inRoom: boolean;
     roomTyping: ReturnType<typeof roomTypingOf>;
@@ -337,7 +337,6 @@ function thinkingBand(
     label: ReturnType<typeof useRoomContacts>['label'];
     homeAgent: string;
     block: ReactNode;
-    asideRow: (children: ReactNode) => ReactNode;
   }
 ): ReactNode {
   const alone = block ? asideRow(block) : null;
@@ -648,7 +647,6 @@ export function useConversationRowRenderer({
         }
         return agentChatRow(targetRow, targetIndex, targetRows, seat, {
           rowNode,
-          asideRow,
           label: currentLabel,
           homeAgent,
           inRoom,
@@ -748,7 +746,6 @@ function agentChatRow(
   seat: TurnCardsSeat,
   {
     rowNode,
-    asideRow,
     label,
     homeAgent,
     inRoom,
@@ -760,7 +757,6 @@ function agentChatRow(
     waiting,
   }: {
     rowNode: (row: TranscriptRowModel) => ReactNode;
-    asideRow: (children: ReactNode) => ReactNode;
     label: ReturnType<typeof useRoomContacts>['label'];
     homeAgent: string;
     inRoom: boolean;
@@ -777,7 +773,7 @@ function agentChatRow(
   // No working status in a chat: while the agent works, a typing bubble
   // under its face (an approval it waits on docks above the composer).
   if (row._tag === 'Thinking') {
-    return thinkingBand(rows, index, { inRoom, roomTyping, questionCard, label, homeAgent, block, asideRow });
+    return thinkingBand(rows, index, { inRoom, roomTyping, questionCard, label, homeAgent, block });
   }
   const item = row._tag === 'AssistantPart' ? row.item : undefined;
   if (row._tag === 'AssistantPart' && agentReplyUnfinished(row.live, row.item)) {
@@ -801,13 +797,10 @@ function agentChatRow(
   // thread as members passed), so the list gives it no room (TranscriptList.tsx).
   if (roomPassIsQuiet(item) || taskReportHidden(rows, index, waiting) || routineReplyIsQuiet(item)) return null;
   const handoffLines = row._tag === 'ToolActivity' && block ? asideRow(block) : null;
-  const withLines = (node: ReactNode): ReactNode =>
-    handoffLines ? createElement(Fragment, null, handoffLines, node) : node;
   if (row._tag === 'ToolActivity') {
     const aside = toolRoundAside(row.items, rows, index, {
       connectorCards,
       handoffLines,
-      asideRow,
       cardKey,
       disclosureScope,
     });
@@ -864,7 +857,8 @@ function agentChatRow(
   const line = showChanges ? createElement(Fragment, null, bubble, seat.cards) : bubble;
   // A round that held an answered question: its connect card goes under the
   // question summary (a card-only round returned it above).
-  return withLines(
+  return withHandoffLines(
+    handoffLines,
     connectorCards ? createElement(Fragment, null, line, arrivingAside(connectorCards, connectorCards.length)) : line
   );
 }

@@ -21,7 +21,7 @@ import type { EngineContext } from './context';
 import { invalid, requireCurrentSnapshot } from './ref-call';
 import { registerEngineMethod } from './registry';
 
-export const HOST_BROWSER_SCREENSHOT = 'host/browser/screenshot';
+const HOST_BROWSER_SCREENSHOT = 'host/browser/screenshot';
 
 /** The largest encoded picture sent inline (128 KiB). */
 export const MAX_INLINE_SCREENSHOT_BYTES = 128 * 1024;

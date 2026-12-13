@@ -30,28 +30,29 @@ function getScopedFeedHost(sectionsApi: NonNullable<StudioApi['sections']>): Sco
   return host;
 }
 
+function trackLeaseReadiness(host: ScopedFeedHost, push: DesktopSectionsPush): void {
+  if (push.kind === 'status' && push.status !== 'ready') {
+    for (const lease of host.leases.values()) lease.snapshotReady = false;
+    return;
+  }
+  const signal = scopedFeedSignalOf(push);
+  const lease = signal ? host.leases.get(signal.feedId) : undefined;
+  if (!signal || !lease) return;
+  if (signal.event === 'snapshot') lease.snapshotReady = true;
+  else if (signal.event === 'reset') lease.snapshotReady = false;
+  else if (signal.event === 'absent') {
+    lease.absent = true;
+    lease.snapshotReady = false;
+    host.leases.delete(signal.feedId);
+  }
+}
+
 function attachScopedFeedHost(sectionsApi: NonNullable<StudioApi['sections']>, host: ScopedFeedHost): void {
   if (host.unsubscribe || typeof sectionsApi.subscribe !== 'function') return;
   let attaching = true;
   host.unsubscribe = sectionsApi.subscribe((push) => {
     if (attaching) return;
-    if (push.kind === 'status' && push.status !== 'ready') {
-      for (const lease of host.leases.values()) lease.snapshotReady = false;
-    } else {
-      const signal = scopedFeedSignalOf(push);
-      if (signal) {
-        const lease = host.leases.get(signal.feedId);
-        if (lease) {
-          if (signal.event === 'snapshot') lease.snapshotReady = true;
-          else if (signal.event === 'reset') lease.snapshotReady = false;
-          else if (signal.event === 'absent') {
-            lease.absent = true;
-            lease.snapshotReady = false;
-            host.leases.delete(signal.feedId);
-          }
-        }
-      }
-    }
+    trackLeaseReadiness(host, push);
     for (const listener of [...host.listeners]) listener(push);
   });
   attaching = false;

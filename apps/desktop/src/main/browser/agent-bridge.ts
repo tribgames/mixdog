@@ -42,7 +42,7 @@ export async function guardBrowserSecrets(
   }
 }
 
-export interface BrowserCommandRunnerOptions {
+interface BrowserCommandRunnerOptions {
   chains: Map<string, Promise<unknown>>;
   pendingReads: Map<string, Set<Promise<unknown>>>;
   execute: (command: BrowserCommand, signal: AbortSignal) => Promise<unknown>;
@@ -119,14 +119,6 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
           options.onDiagnostic?.('browser-bridge-turn-begin', { session: owner.slice(-8), turn });
           return { text: 'Browser turn started.' };
         }
-        // Only commands belonging to a real turn mark it live; turn-less calls
-        // (status, list_tabs, handoffs without a turn id) have no matching finish.
-        if (command.action !== 'finish_turn') {
-          const turn = Number(turn_id);
-          if (Number.isSafeInteger(turn) && turn > 0) {
-            options.beginTurn(browserSessionId(session_id), turn);
-          }
-        }
         if (command.action === 'finish_turn') {
           const owner = browserSessionId(session_id);
           assertBrowserTaskCleanupContext(session_id, turn_id, fields);
@@ -145,6 +137,12 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
               text: `Browser task cleanup complete: ${closed} temporary page(s) closed.`,
             };
           });
+        }
+        // Only commands belonging to a real turn mark it live; turn-less calls
+        // (status, list_tabs, handoffs without a turn id) have no matching finish.
+        const turn = Number(turn_id);
+        if (Number.isSafeInteger(turn) && turn > 0) {
+          options.beginTurn(browserSessionId(session_id), turn);
         }
         // Runtime-only, from the core that holds the user's value: check the bound page with no value
         // on the wire (`secret_precheck`), then fill it (`secret_fill`); each answers its outcome only.

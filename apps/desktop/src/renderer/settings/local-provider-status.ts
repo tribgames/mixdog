@@ -8,10 +8,13 @@ export function localProviderFileSize(bytes: unknown): string {
   return `${(value / 1_000_000_000).toFixed(1)} GB`;
 }
 
+export function localProviderInstallations(status: RecordValue): RecordValue[] {
+  return Array.isArray(status.installations) ? status.installations.map(record) : [];
+}
+
 export function localProviderInstallation(status: RecordValue, phase: string, modelId?: string): RecordValue {
-  const entries = Array.isArray(status.installations) ? status.installations.map(record) : [];
   return (
-    entries.find(
+    localProviderInstallations(status).find(
       (entry) => entry.phase === phase && entry.state === 'running' && (!modelId || entry.modelId === modelId)
     ) || {}
   );

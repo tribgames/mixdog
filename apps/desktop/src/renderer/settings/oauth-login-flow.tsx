@@ -71,7 +71,7 @@ function mergeFlowStatus(current: RecordValue | null, next: RecordValue): Record
   return merged;
 }
 
-export type OAuthWaitLabels = {
+type OAuthWaitLabels = {
   /** What the wait says while the sign-in starts and before its sign-in page has arrived. */
   startingLabel?: string;
   /** What the wait says once the sign-in page is shown and the user finishes in the browser. */
@@ -80,10 +80,13 @@ export type OAuthWaitLabels = {
   settlingLabel?: string;
 };
 
+/** The sign-in page still to open or paste from; none once the core settles a finished sign-in. */
+function signInPageUrl(flow: RecordValue | null | undefined): string {
+  return flow?.settling === true ? '' : String(flow?.manualUrl || flow?.url || '');
+}
+
 function oauthPasteKey(flow: RecordValue | null | undefined): string {
-  const settling = flow?.settling === true;
-  const url = settling ? '' : String(flow?.manualUrl || flow?.url || '');
-  return `${String(flow?.flowId || '')}\0${url}`;
+  return `${String(flow?.flowId || '')}\0${signInPageUrl(flow)}`;
 }
 
 /** Single source for a pending sign-in flow's phase text across both the dialog and any calling row. */
@@ -92,10 +95,9 @@ export function oauthWaitText(
   labels: OAuthWaitLabels = {},
   pasted = false
 ): string {
-  const settling = flow?.settling === true;
-  if (settling && labels.settlingLabel) return labels.settlingLabel;
+  if (flow?.settling === true && labels.settlingLabel) return labels.settlingLabel;
   if (pasted) return t('Waiting…');
-  const url = settling ? '' : String(flow?.manualUrl || flow?.url || '');
+  const url = signInPageUrl(flow);
   if (!url && labels.startingLabel) return labels.startingLabel;
   if (url && labels.waitingLabel) return labels.waitingLabel;
   return t('Waiting…');
@@ -228,15 +230,13 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     }
   };
   const close = () => {
-    const currentFlowId = String(flow?.flowId || '');
-    const currentState = String(flow?.state || '');
     completedFlowRef.current = '';
     setFlow(null);
     setErrorCause('');
     setPasteErrorState('');
     setPastedKey(null);
-    if (currentFlowId && currentState === 'pending') {
-      void options.run(options.cancelCapability, [currentFlowId], `oauth-cancel-${keyId}`, false);
+    if (flowId && flowState === 'pending') {
+      void options.run(options.cancelCapability, [flowId], `oauth-cancel-${keyId}`, false);
     }
   };
   const closeRef = useRef(close);
@@ -372,7 +372,7 @@ export function OAuthLoginDialog({
   const status = settingsStatus(String(flow.state || '') || 'pending');
   // Signed in, the core settles the sign-in: no page is left to open or paste from, and closing cancels nothing.
   const settling = flow.settling === true;
-  const url = settling ? '' : String(flow.manualUrl || flow.url || '');
+  const url = signInPageUrl(flow);
   const pending = !flow.state || flow.state === 'pending';
   const pasteKey = oauthPasteKey(flow);
   const pasted = pastedProp ?? (!paste?.error && localPastedKey === pasteKey);

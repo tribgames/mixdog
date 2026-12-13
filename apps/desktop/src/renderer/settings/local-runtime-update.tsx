@@ -1,5 +1,5 @@
 import { Square } from 'lucide-react';
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   LocalRuntimeUpdate as RuntimeUpdate,
   LocalRuntimeUpdateErrorCode,
@@ -11,7 +11,12 @@ import { record } from '../record-utils';
 import type { RecordValue } from './capability-data';
 import { ExtensionAction } from './extension-detail';
 import type { LocalProviderActions, LocalRuntimeCommand } from './local-provider-actions';
-import { installationActive, installationPercent, runtimeLineJob } from './local-provider-status';
+import {
+  installationActive,
+  installationPercent,
+  localProviderInstallations,
+  runtimeLineJob,
+} from './local-provider-status';
 
 const ERROR_LINES: Record<LocalRuntimeUpdateErrorCode, () => string> = {
   no_asset_for_platform: () => t('This release has no runtime build for this PC.'),
@@ -65,42 +70,10 @@ function commandFailureLine(command: LocalRuntimeCommand, failure: unknown): str
 /** A line this surface set from a command's answer, with the core's view when it was set. */
 type Outcome = ({ failed: LocalRuntimeCommand; failure: unknown } | { reverted: string }) & { view: string };
 
-/** The installed runtime's line in Info: its version, the update or revert
- *  action on the trailing edge, and one status line under it. */
-export function LocalRuntimeUpdate({
-  label,
-  status,
-  actions,
-}: {
-  label: string;
-  status: RecordValue;
-  actions: LocalProviderActions;
-}) {
-  const runtime = record(status.runtime);
-  const update = record(runtime.update) as Partial<RuntimeUpdate>;
-  const job = (Array.isArray(status.installations) ? status.installations.map(record) : []).find(runtimeLineJob);
-  const updating = update.state === 'updating';
-  const checking = update.state === 'checking';
-  // Moving to the pinned build is Mixdog's own step, not the user's update.
-  const migrating = !updating && job?.kind === 'pin_migration' && installationActive(job);
-  const paused = !updating && job?.kind === 'user_update' && job.state === 'paused';
-  const running = updating || checking || migrating;
-  const lastError = update.state === 'failed' ? update.lastError : null;
-  const failed = lastError ? JSON.stringify([lastError.operation, lastError.code, lastError.detail]) : '';
-  const view = `${running}\n${failed}`;
-  const latestView = useRef(view);
-  latestView.current = view;
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  // A newer core state replaces a line this surface set; a revert clearing a settled failure is its own effect.
-  useEffect(() => {
-    setOutcome((current) =>
-      !current || current.view === view || ('reverted' in current && !running && failed === '') ? current : null
-    );
-  }, [view, running, failed]);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+/** The control a click replaces (disabled while it runs, then swapped) hands focus to what takes its place: the
+ *  first enabled action inside `root`, else `status`. */
+function useFocusHandoff(rootRef: RefObject<HTMLDivElement | null>, statusRef: RefObject<HTMLDivElement | null>) {
   const hadFocus = useRef(false);
-  // The control a click replaces (disabled while it runs, then swapped) hands focus to what takes its place.
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root || !hadFocus.current) return;
@@ -135,7 +108,44 @@ export function LocalRuntimeUpdate({
       root.removeEventListener('focusin', enter);
       root.removeEventListener('focusout', leave);
     };
-  }, []);
+  }, [rootRef]);
+}
+
+/** The installed runtime's line in Info: its version, the update or revert
+ *  action on the trailing edge, and one status line under it. */
+export function LocalRuntimeUpdate({
+  label,
+  status,
+  actions,
+}: {
+  label: string;
+  status: RecordValue;
+  actions: LocalProviderActions;
+}) {
+  const runtime = record(status.runtime);
+  const update = record(runtime.update) as Partial<RuntimeUpdate>;
+  const job = localProviderInstallations(status).find(runtimeLineJob);
+  const updating = update.state === 'updating';
+  const checking = update.state === 'checking';
+  // Moving to the pinned build is Mixdog's own step, not the user's update.
+  const migrating = !updating && job?.kind === 'pin_migration' && installationActive(job);
+  const paused = !updating && job?.kind === 'user_update' && job.state === 'paused';
+  const running = updating || checking || migrating;
+  const lastError = update.state === 'failed' ? update.lastError : null;
+  const failed = lastError ? JSON.stringify([lastError.operation, lastError.code, lastError.detail]) : '';
+  const view = `${running}\n${failed}`;
+  const latestView = useRef(view);
+  latestView.current = view;
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  // A newer core state replaces a line this surface set; a revert clearing a settled failure is its own effect.
+  useEffect(() => {
+    setOutcome((current) =>
+      !current || current.view === view || ('reverted' in current && !running && failed === '') ? current : null
+    );
+  }, [view, running, failed]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  useFocusHandoff(rootRef, statusRef);
   const command = async (name: LocalRuntimeCommand, jobId?: string) => {
     setOutcome(null);
     const answer = await actions.runtime(name, jobId);

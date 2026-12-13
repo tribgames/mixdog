@@ -59,7 +59,6 @@ export function EditorPaneLoadingSurface({
   );
 }
 
-
 /** The question a password-protected document asks before it previews. The
  *  typed password lives in this field until it is submitted, then leaves with
  *  that one request; nothing else keeps it. */

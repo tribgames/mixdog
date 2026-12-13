@@ -387,14 +387,10 @@ function pruneAppliedPromptRestores(): void {
     const nextEntry = { ...entry };
     const nextTracked = { ...tracked };
     let changed = false;
-    if (tracked.offer && !tracked.offer.some(wasSubmittedHere)) {
-      delete nextEntry.offer;
-      delete nextTracked.offer;
-      changed = true;
-    }
-    if (tracked.reply && !tracked.reply.some(wasSubmittedHere)) {
-      delete nextEntry.reply;
-      delete nextTracked.reply;
+    for (const slot of ['offer', 'reply'] as const) {
+      if (!tracked[slot] || tracked[slot].some(wasSubmittedHere)) continue;
+      delete nextEntry[slot];
+      delete nextTracked[slot];
       changed = true;
     }
     if (!changed) continue;

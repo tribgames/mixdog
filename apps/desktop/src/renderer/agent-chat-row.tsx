@@ -106,8 +106,12 @@ export function _clearLiveRunAtForTest(): void {
   mountedLiveRuns.clear();
 }
 
+function routineRunId(item: TranscriptItem): string {
+  return String((item.routine as { runId?: unknown } | undefined)?.runId ?? '');
+}
+
 function routineAt(item: TranscriptItem): number {
-  const runId = String((item.routine as { runId?: unknown } | undefined)?.runId ?? '');
+  const runId = routineRunId(item);
   if (typeof item.at === 'number' && item.at > 0) {
     if (runId) liveRunAt.delete(runId);
     return item.at;
@@ -194,10 +198,7 @@ function invokeRoutineCapability(capability: string, args: unknown[]): void {
 export function AgentRoutineCard({ runs, sessionId }: { runs: readonly TranscriptItem[]; sessionId: string }) {
   const [opened, setOpened] = useState<number | null>(null);
   const liveRunKey = runs
-    .map((run) => {
-      if (!chatRoutineOf(run)?.running) return '';
-      return String((run.routine as { runId?: unknown } | undefined)?.runId ?? '');
-    })
+    .map((run) => (chatRoutineOf(run)?.running ? routineRunId(run) : ''))
     .filter(Boolean)
     .join('\0');
   useEffect(() => {

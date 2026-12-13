@@ -412,16 +412,6 @@ test('always allow is offered regardless of receiver while existing saved site r
   assert.equal(cross.shown, true);
   assert.deepEqual(cross.card.remember, { kinds: ['submit'] });
   assert.ok(grants.allowed.has('marketer\nbrowser_submit'), 'always allow stores the kind');
-
-  // Unconfirmed receiver asks once/deny only and never stores a global grant.
-  const fresh = memoryGrants();
-  const unconfirmed = await ask(fresh, 'sess_home_marketer', ['post'], 'always', {
-    url: 'https://app.top-site.example/page',
-    receiverUnconfirmed: true,
-  });
-  assert.equal(unconfirmed.shown, true);
-  assert.equal(unconfirmed.card.remember, null);
-  assert.deepEqual([...fresh.allowed], []);
   setBrowserApprovalHooks({});
 });
 

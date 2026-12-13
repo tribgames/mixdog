@@ -6,11 +6,9 @@ import React, {
   useLayoutEffect,
   useRef,
   useState,
-  type Dispatch,
   type FormEvent,
   type MutableRefObject,
   type ReactNode,
-  type SetStateAction,
 } from 'react';
 import type {
   DesktopAbortOptions,
@@ -26,17 +24,11 @@ import { useConversationReleaseHold } from './conversation-release';
 import { hasSendablePromptContent, shouldStopComposerGeneration } from './renderer-logic.mjs';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import { touchPrimaryPointer } from './surface-input-focus';
-// @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
-import { shouldFoldPastedText } from '../../../../src/tui/paste-text-policy.mjs';
 
-// Project-context pill, attachment budget and prompt history live in
-// composer-support.tsx.
 import {
   ATTACHMENT_ACCEPT,
   COMPOSER_PLACEHOLDERS,
-  pastedTextFields,
   attachmentUnread,
-  type ComposerAttachment,
 } from './composer-support';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
@@ -48,17 +40,12 @@ import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { useMessageUndo } from './message-undo';
 import { MessageUndoBand } from './MessageUndoBand';
 import {
-  composerAttachmentsCarryOver,
-  composerDraftAfterScopeChange,
-  composerScopeOpensFreshDraft,
   dropComposerDraft,
   noteComposerContent,
-  persistComposerDrafts,
   stashComposerAttachments,
   stashComposerDraft,
   stashComposerTags,
   stashedComposerDraft,
-  takeDraftPromotion,
   takeStashedComposerAttachments,
   setParkedPayloadStore,
 } from './composer-draft';
@@ -70,10 +57,9 @@ import { useComposerPromptRestore } from './use-composer-prompt-restore';
 import { type PressedMessage, type SubmittedDraft, useComposerSubmission } from './use-composer-submission';
 import { useComposerKeyboard } from './use-composer-keyboard';
 import { useComposerFocus } from './use-composer-focus';
-import { restoreDraftHandoff } from './composer-attachment-restore';
 import { useRemoteSendBlocked } from './RemoteConnectionBanner';
 import { draftToPark, leavePromptHistory, useComposerHistory } from './use-composer-history';
-import { type ComposerImeNewline, useComposerIme } from './use-composer-ime';
+import { useComposerIme } from './use-composer-ime';
 import { useComposerMessageSelector } from './use-composer-message-selector';
 import { useComposerNotice } from './use-composer-notice';
 import { useComposerPalettes } from './use-composer-palettes';
@@ -124,6 +110,10 @@ import { useVisualizeFeedback, visualizeFeedbackPending } from './visualize-feed
 import { ReplyQuoteBlocks } from './ReplyQuoteBlocks';
 import { onSideChatRequest, useReplyQuotes } from './reply-quotes';
 import { defaultParkedPayloadStore } from './composer-parked-payloads';
+import { handleComposerPaste } from './composer-paste';
+import { liveDraftText, switchComposerIdentity, usePersistDraftOnHide } from './composer-identity-switch';
+import { useComposerSteerHandoff } from './use-composer-steer-handoff';
+import { useLaneLanding } from './use-composer-lane-landing';
 
 // Chips of a conversation not shown keep their payloads in this window's store (memory on the remote surface).
 setParkedPayloadStore(defaultParkedPayloadStore());
@@ -141,141 +131,6 @@ function sampleKeystrokePaint(pending: MutableRefObject<boolean>) {
       if (ms >= 25) window.mixdogDesktop?.perfLog?.(`composer-keystroke paint=${ms.toFixed(0)}ms`);
     })
   );
-}
-
-function pastedFiles(clipboard: DataTransfer): File[] {
-  const itemFiles = Array.from(clipboard.items || [])
-    .filter((item) => item.kind === 'file')
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => Boolean(file));
-  return itemFiles.length ? itemFiles : Array.from(clipboard.files);
-}
-
-type ComposerAttachmentsApi = ReturnType<typeof useComposerAttachments>;
-
-/** Rich copies (Word, Excel, browsers) carry a rendered image beside their text, so files attach only when the clipboard holds no plain text. */
-function handleComposerPaste(
-  event: React.ClipboardEvent<HTMLTextAreaElement>,
-  {
-    attachFiles,
-    attachmentSequence,
-    insertAttachment,
-  }: {
-    attachFiles: ComposerAttachmentsApi['attachFiles'];
-    attachmentSequence: ComposerAttachmentsApi['attachmentSequence'];
-    insertAttachment: ComposerAttachmentsApi['insertAttachment'];
-  }
-) {
-  const text = event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
-  const files = text.trim() ? [] : pastedFiles(event.clipboardData);
-  if (files.length) {
-    event.preventDefault();
-    void attachFiles(files);
-    return;
-  }
-  if (!shouldFoldPastedText(text)) return;
-  const id = attachmentSequence.current++;
-  const inserted = insertAttachment({
-    id,
-    ...pastedTextFields(id, text),
-    kind: 'text',
-    mimeType: 'text/plain',
-    source: 'paste',
-    chipOnly: true,
-  });
-  if (inserted) event.preventDefault();
-}
-
-/** Identity-scope transition: park the text of the pane being left, then open
- *  the incoming one with what it parked, or, when the draft left became this
- *  session, with the text it holds. Every transient surface (palettes,
- *  selector, notice, drag) resets with it. Returns whether the draft left
- *  became the incoming session. */
-function switchComposerIdentity({
-  identityScope,
-  previousScope,
-  textarea,
-  draftRef,
-  composingRef,
-  suppressImeLineBreakRef,
-  imeNewlineRef,
-  historyNavigation,
-  attachmentsRef,
-  resetAttachments,
-  replaceAttachments,
-  palettes,
-  selector,
-  setDraft,
-  clearNotice,
-  setComposerFocused,
-  setDraggingFiles,
-}: {
-  identityScope: string;
-  previousScope: string;
-  textarea: { current: HTMLTextAreaElement | null };
-  draftRef: { current: string };
-  composingRef: { current: boolean };
-  suppressImeLineBreakRef: { current: boolean };
-  imeNewlineRef: { current: ComposerImeNewline };
-  historyNavigation: { current: { index: number; seed: string } };
-  attachmentsRef: { current: ComposerAttachment[] };
-  resetAttachments(): void;
-  replaceAttachments(attachments: ComposerAttachment[]): void;
-  palettes: { reset(): void; invalidateSearch(): void };
-  selector: { reset(): void };
-  setDraft: Dispatch<SetStateAction<string>>;
-  clearNotice(): void;
-  setComposerFocused(focused: boolean): void;
-  setDraggingFiles(dragging: boolean): void;
-}): boolean {
-  // Park the text the user typed in the tab being left, so returning to
-  // that tab hands it back instead of opening empty. A draft that became
-  // this session is never shown again: nothing is parked under it.
-  const promotingDraft = takeDraftPromotion(previousScope, identityScope);
-  const leavingElement = textarea.current;
-  if (promotingDraft) {
-    dropComposerDraft(previousScope);
-  } else {
-    stashComposerDraft(
-      previousScope,
-      document.activeElement === leavingElement && leavingElement ? leavingElement.value : draftRef.current
-    );
-  }
-  const typingElement = textarea.current;
-  const typingLive = document.activeElement === typingElement;
-  // A fresh New Task pane is the exception: it ALWAYS opens clean.
-  const freshDraft = composerScopeOpensFreshDraft(identityScope);
-  const parkedAttachments = takeStashedComposerAttachments(identityScope);
-  if (composerAttachmentsCarryOver({ freshDraft, promotingDraft, parkedCount: parkedAttachments.length })) {
-    stashComposerAttachments(previousScope, []);
-  } else {
-    stashComposerAttachments(previousScope, attachmentsRef.current);
-    resetAttachments();
-    replaceAttachments(parkedAttachments);
-  }
-  composingRef.current = false;
-  suppressImeLineBreakRef.current = false;
-  imeNewlineRef.current = { pending: null, done: false };
-  palettes.invalidateSearch();
-  setDraft((current) => {
-    const next = composerDraftAfterScopeChange({
-      currentDraft: current,
-      liveDomDraft: typingElement?.value ?? current,
-      typingLive,
-      stashedDraft: stashedComposerDraft(identityScope),
-      sameConversation: promotingDraft,
-    });
-    draftRef.current = next;
-    return next;
-  });
-  clearNotice();
-  // The same field can stay focused across the switch (a draft's first send), and no new focus event follows.
-  setComposerFocused(typingLive);
-  palettes.reset();
-  setDraggingFiles(false);
-  selector.reset();
-  leavePromptHistory(historyNavigation, attachmentsRef.current);
-  return promotingDraft;
 }
 
 export type ComposerProps = {
@@ -369,111 +224,6 @@ export type ComposerProps = {
    *  member who answers. */
   agentMode?: boolean;
 };
-
-// The document listener can survive many composer renders. Keep its
-// lexical environment separate from submit and the rest of the pane.
-function usePersistDraftOnHide(
-  identityScope: string,
-  textarea: React.RefObject<HTMLTextAreaElement | null>,
-  draftRef: React.RefObject<string>
-) {
-  useEffect(() => {
-    const save = (event: Event): void => {
-      if (event.type === 'visibilitychange' && document.visibilityState !== 'hidden') return;
-      const element = textarea.current;
-      stashComposerDraft(
-        identityScope,
-        document.activeElement === element && element ? element.value : draftRef.current
-      );
-      persistComposerDrafts();
-    };
-    document.addEventListener('visibilitychange', save);
-    window.addEventListener('pagehide', save);
-    return () => {
-      document.removeEventListener('visibilitychange', save);
-      window.removeEventListener('pagehide', save);
-    };
-  }, [identityScope, textarea, draftRef]);
-}
-
-/** A message taken back from the transcript (✕ on an unread bubble, an
- *  answer that did not go out) returns to this editor. While `held`, the
- *  transcript is the outgoing session's and this editor is not its own: none is lent. */
-function useComposerSteerHandoff({
-  held,
-  activeIdentityScope,
-  recoveryScopeRef,
-  draftRef,
-  attachmentsRef,
-  replaceAttachments,
-  restoredAttachments,
-  mergeRestoredAttachments,
-  setDraft,
-  historyNavigation,
-  textarea,
-  showNotice,
-  keepSubmissionId,
-}: {
-  held: boolean;
-  activeIdentityScope: { current: string };
-  recoveryScopeRef: { current: string };
-  draftRef: { current: string };
-  attachmentsRef: ComposerAttachmentsApi['attachmentsRef'];
-  replaceAttachments: ComposerAttachmentsApi['replaceAttachments'];
-  restoredAttachments: ComposerAttachmentsApi['restoredAttachments'];
-  mergeRestoredAttachments: ComposerAttachmentsApi['mergeRestoredAttachments'];
-  setDraft: Dispatch<SetStateAction<string>>;
-  historyNavigation: { current: { index: number; seed: string } };
-  textarea: { current: HTMLTextAreaElement | null };
-  showNotice: (notice: string) => void;
-  keepSubmissionId: (submissionId: string) => void;
-}) {
-  const steer = useContext(SteerContext);
-  useEffect(() => {
-    if (!steer || held) return undefined;
-    const handoff: typeof steer.draft.current = {
-      scope: () => activeIdentityScope.current,
-      recoveryScope: () => recoveryScopeRef.current,
-      restore(value, { ifEmpty = false, replace = false, notice, submissionId } = {}) {
-        const holdsNothing = !draftRef.current.trim() && attachmentsRef.current.length === 0;
-        if (
-          !restoreDraftHandoff(
-            { draftRef, attachmentsRef, replaceAttachments, restoredAttachments, mergeRestoredAttachments, setDraft },
-            value,
-            { ifEmpty, replace }
-          )
-        )
-          return false;
-        // Only a draft that is that message alone resends it; one joined to typed text is a new message.
-        if (submissionId && (holdsNothing || replace)) keepSubmissionId(submissionId);
-        leavePromptHistory(historyNavigation, attachmentsRef.current);
-        if (notice) showNotice(notice);
-        window.setTimeout(() => textarea.current?.focus(), 0);
-        return true;
-      },
-      focus: () => textarea.current?.focus(),
-    };
-    steer.draft.current = handoff;
-    return () => {
-      if (steer.draft.current === handoff) steer.draft.current = null;
-    };
-  }, [
-    steer,
-    held,
-    activeIdentityScope,
-    recoveryScopeRef,
-    draftRef,
-    attachmentsRef,
-    replaceAttachments,
-    restoredAttachments,
-    mergeRestoredAttachments,
-    setDraft,
-    showNotice,
-    historyNavigation,
-    textarea,
-    keepSubmissionId,
-  ]);
-}
 
 export const Composer = memo(function Composer(props: ComposerProps) {
   const {
@@ -759,12 +509,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     if (restored.length) replaceAttachments(restored);
     return () => {
       const scope = activeIdentityScope.current;
-      const element = textarea.current;
-      const parked = draftToPark(
-        historyNavigation,
-        document.activeElement === element && element ? element.value : draftRef.current,
-        attachmentsRef.current
-      );
+      const parked = draftToPark(historyNavigation, liveDraftText(textarea, draftRef), attachmentsRef.current);
       stashComposerDraft(scope, parked.text);
       stashComposerAttachments(scope, parked.attachments);
       stashComposerTags(scope, taggedRef.current);
@@ -859,7 +604,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: identityScope and paneActive are reset triggers; the effect body does not read them
   useEffect(() => setEditingPasteId(null), [identityScope, paneActive]);
   const editingPaste = attachments.find((attachment) => attachment.id === editingPasteId);
-  const btw = useBtwCard(sessionId, paneActive, selector.open || slash.open || mention.open || skillMention.open);
+  const paletteOpen = selector.open || slash.open || mention.open || skillMention.open;
+  const btw = useBtwCard(sessionId, paneActive, paletteOpen);
   const askSide = btw.ask;
   useEffect(() => {
     if (!sessionId || !paneActive) return;
@@ -1031,27 +777,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     showNotice: showComposerNotice,
     keepSubmissionId,
   });
-  // What is started before the session's lane lands (a send, a goal) waits for the landing and then runs with that
-  // session's own state; it is dropped when the composer leaves the session first or its lane cannot be read.
-  const heldRef = useRef(held);
-  heldRef.current = held;
-  const laneUnavailableRef = useRef(laneUnavailable);
-  laneUnavailableRef.current = laneUnavailable;
-  const landings = useRef<Array<{ scope: string; settle(landed: boolean): void }>>([]);
-  const afterLanding = useCallback((): Promise<boolean> => {
-    if (!heldRef.current) return Promise.resolve(true);
-    if (laneUnavailableRef.current) return Promise.resolve(false);
-    return new Promise((settle) => landings.current.push({ scope: activeIdentityScope.current, settle }));
-  }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: identityScope settles what waits for a session the composer left; the body reads it through the ref
-  useEffect(() => {
-    const scope = activeIdentityScope.current;
-    const waiting = held && !laneUnavailable;
-    const settled = landings.current.filter((entry) => !waiting || entry.scope !== scope);
-    if (!settled.length) return;
-    landings.current = landings.current.filter((entry) => !settled.includes(entry));
-    for (const entry of settled) entry.settle(!held && entry.scope === scope);
-  }, [held, laneUnavailable, identityScope]);
+  const { isHeld, afterLanding } = useLaneLanding(held, laneUnavailable, identityScope, activeIdentityScope);
   const sendNowRef = useRef(sendNow);
   sendNowRef.current = sendNow;
   const pressedStillHoldsRef = useRef(pressedStillHolds);
@@ -1075,7 +801,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       }
       if (carried && !pressedStillHolds(carried)) return;
       const pressed = carried ?? pressMessage(slash, sendWay, submitted);
-      if (!heldRef.current) return sendNow(slash, source, submitted, sendWay, pressed);
+      if (!isHeld()) return sendNow(slash, source, submitted, sendWay, pressed);
       // Words not in the editor yet wait there, where an edit drops the send.
       submitted?.settle(false);
       const waiting = { pressed };
@@ -1086,7 +812,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       if (sendBlockedRef.current || !pressedStillHoldsRef.current(pressed)) return;
       return sendNowRef.current(slash, source, undefined, sendWay, pressed);
     },
-    [sendNow, afterLanding, pressMessage, pressedStillHolds]
+    [sendNow, afterLanding, isHeld, pressMessage, pressedStillHolds]
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: an edit of the draft or its chips is what drops the wait; the check reads them itself
   useEffect(() => {
@@ -1337,9 +1063,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         data-chat-mode={agentMode ? 'agent' : undefined}
         data-card={card ? '' : undefined}
         onSubmit={onSubmit}
-        data-composer-palette-open={
-          selector.open || slash.open || mention.open || skillMention.open ? 'true' : undefined
-        }
+        data-composer-palette-open={paletteOpen ? 'true' : undefined}
         aria-busy={transitioning}
         onMouseDown={focusTextareaFromForm}
       >

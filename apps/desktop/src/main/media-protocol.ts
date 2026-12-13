@@ -146,6 +146,34 @@ async function resolveMediaRequest(
   return target ? { assetId, variant, target, preview } : textResponse(404, 'Not found.');
 }
 
+async function pageThumbnailResponse(request: Request, url: URL, expectedProof: Buffer): Promise<Response> {
+  if (!isTrustedPageThumbRequest(request, expectedProof)) return textResponse(403, 'Forbidden.');
+  const token = url.searchParams.get('t') || '';
+  if (!token) return textResponse(403, 'Forbidden.');
+  const fileName = url.pathname.replace(/^\/+/, '').split('/', 1)[0] || '';
+  const { readBrowserPageThumbnail } = await import('./browser/page-thumbnail-disk');
+  const thumb = await readBrowserPageThumbnail(fileName, token);
+  if (!thumb) return textResponse(404, 'Not found.');
+  const version = url.searchParams.get('v') || '0';
+  const plan = mediaResponsePlan({
+    size: thumb.bytes.length,
+    mime: thumb.mime,
+    assetId: `page-thumb-${fileName}`,
+    variant: version,
+    rangeHeader: request.headers.get('range'),
+    ifNoneMatch: request.headers.get('if-none-match'),
+    ifRange: request.headers.get('if-range'),
+  });
+  const headers = {
+    ...headerStrings(plan.headers),
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (plan.status >= 300 || request.method === 'HEAD' || thumb.bytes.length === 0) {
+    return new Response(null, { status: plan.status, headers });
+  }
+  const slice = thumb.bytes.subarray(plan.start, plan.end + 1);
+  return new Response(new Uint8Array(slice), { status: plan.status, headers });
+}
 export interface MediaProtocolOptions {
   session?: Pick<Session, 'protocol' | 'webRequest'>;
   isShellWebContents?: (webContentsId: number) => boolean;
@@ -179,34 +207,7 @@ export function registerMediaProtocol(
     } catch {
       return textResponse(400, 'Bad request.');
     }
-    if (url.hostname === PAGE_THUMB_HOST) {
-      if (!isTrustedPageThumbRequest(request, pageThumbProofBuf)) return textResponse(403, 'Forbidden.');
-      const token = url.searchParams.get('t') || '';
-      if (!token) return textResponse(403, 'Forbidden.');
-      const fileName = url.pathname.replace(/^\/+/, '').split('/', 1)[0] || '';
-      const { readBrowserPageThumbnail } = await import('./browser/page-thumbnail-disk');
-      const thumb = await readBrowserPageThumbnail(fileName, token);
-      if (!thumb) return textResponse(404, 'Not found.');
-      const version = url.searchParams.get('v') || '0';
-      const plan = mediaResponsePlan({
-        size: thumb.bytes.length,
-        mime: thumb.mime,
-        assetId: `page-thumb-${fileName}`,
-        variant: version,
-        rangeHeader: request.headers.get('range'),
-        ifNoneMatch: request.headers.get('if-none-match'),
-        ifRange: request.headers.get('if-range'),
-      });
-      const headers = {
-        ...headerStrings(plan.headers),
-        'X-Content-Type-Options': 'nosniff',
-      };
-      if (plan.status >= 300 || request.method === 'HEAD' || thumb.bytes.length === 0) {
-        return new Response(null, { status: plan.status, headers });
-      }
-      const slice = thumb.bytes.subarray(plan.start, plan.end + 1);
-      return new Response(new Uint8Array(slice), { status: plan.status, headers });
-    }
+    if (url.hostname === PAGE_THUMB_HOST) return pageThumbnailResponse(request, url, pageThumbProofBuf);
     const resolved = await resolveMediaRequest(host, url);
     if (resolved instanceof Response) return resolved;
     const { assetId, variant, target, preview } = resolved;

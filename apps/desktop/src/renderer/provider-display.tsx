@@ -73,10 +73,7 @@ const PROVIDER_RANKS: Readonly<Record<string, number>> = {
 export function providerDisplayName(provider: string | null | undefined) {
   const id = String(provider || '').trim();
   if (!id) return t('Unknown provider');
-  const normalized = id.toLowerCase();
-  const known = PROVIDER_LABELS[normalized];
-  if (known) return known;
-  return id;
+  return PROVIDER_LABELS[id.toLowerCase()] || id;
 }
 
 export function providerDisplayRank(provider: string | null | undefined) {

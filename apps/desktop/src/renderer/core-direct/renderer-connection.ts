@@ -460,7 +460,29 @@ export function createRendererConnection({
     if (!client && !everOpened && inflight) await synced.catch(() => undefined);
     await withDirectErrors(connected().call(isViewed ? 'system/ports/subscribe' : 'system/ports/unsubscribe', {}));
   };
-
+  /** Routes one core notification: sign-in flow state, every window's listener, and the scoped feed it belongs to. */
+  const receiveNotification = (notification: { method: string; params?: unknown; feed?: { id: string } }): void => {
+    const { method, params } = notification;
+    const login = loginUpdateOf(method, params);
+    const followed = login ? loginFeeds.get(login.flowId) : undefined;
+    if (login && followed) followed.state = login.state;
+    for (const window of [...windows]) window.notification(method, params);
+    const feedId = scopedNotificationFeedId(notification);
+    const route = feedId === undefined ? undefined : feedWatches.get(feedId);
+    if (!route || feedId === undefined) return;
+    if (method === 'feed/closed' || method === 'feed/ended') {
+      dropFeed(feedId);
+      return;
+    }
+    const { changes, snapshot } = scopedSectionUpdate(route, method, params);
+    if (!changes.length && !snapshot) return;
+    for (const window of [...route.windows]) {
+      const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
+      if (windowChanges.length || snapshot) {
+        window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
+      }
+    }
+  };
   /** Drops the current client and what is bound to it; windows and watches stay. The followed sign-in flows are lost:
    *  their feeds ended with the client, and unsubscribing first keeps its closing from reaching them. */
   const release = async (next: DesktopProtocolStatus): Promise<void> => {
@@ -526,30 +548,9 @@ export function createRendererConnection({
         if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
         publishState();
       } else if (event.type === 'notification') {
-        const notification = (event as { notification: { method: string; params?: unknown; feed?: { id: string } } })
-          .notification;
-        const { method, params } = notification;
-        const login = loginUpdateOf(method, params);
-        const followed = login ? loginFeeds.get(login.flowId) : undefined;
-        if (login && followed) followed.state = login.state;
-        for (const window of [...windows]) window.notification(method, params);
-        const feedId = scopedNotificationFeedId(notification);
-        const route = feedId === undefined ? undefined : feedWatches.get(feedId);
-        if (route && feedId !== undefined) {
-          if (method === 'feed/closed' || method === 'feed/ended') {
-            dropFeed(feedId);
-          } else {
-            const { changes, snapshot } = scopedSectionUpdate(route, method, params);
-            if (changes.length || snapshot) {
-              for (const window of [...route.windows]) {
-                const windowChanges = filterScopedRemovals(changes, otherRoutesFor(window, feedId));
-                if (windowChanges.length || snapshot) {
-                  window.push(scopedFeedPush(windowChanges, snapshot ? { feedId, event: 'snapshot' } : undefined));
-                }
-              }
-            }
-          }
-        }
+        receiveNotification(
+          (event as { notification: { method: string; params?: unknown; feed?: { id: string } } }).notification
+        );
       }
     });
     await loose.subscribeApp();

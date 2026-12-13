@@ -458,6 +458,39 @@ function skippedFallbacksLine(item: unknown): { line: string; title: string } | 
   };
 }
 
+function errorRemedy(
+  failureKind: string | undefined,
+  {
+    readOnly,
+    imageRefusal,
+    sessionId,
+    onOpenSettings,
+  }: {
+    readOnly: boolean;
+    imageRefusal: ReturnType<typeof imageRefusalOf>;
+    sessionId: string;
+    onOpenSettings(section?: SettingsSection | null): void;
+  }
+): ReactNode {
+  if (readOnly) return undefined;
+  if (imageRefusal) return <ImageRefusalActions refusal={imageRefusal} sessionId={sessionId} />;
+  if (failureKind === 'reauth' || failureKind === 'authentication') {
+    return (
+      <button type="button" onClick={() => onOpenSettings('providers')}>
+        {t('Sign in again')}
+      </button>
+    );
+  }
+  if (failureKind === 'overloaded') {
+    return (
+      <button type="button" onClick={() => requestOpenModelPicker()}>
+        {t('Switch model')}
+      </button>
+    );
+  }
+  return undefined;
+}
+
 function errorRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'Error' }>,
   {
@@ -500,14 +533,15 @@ function errorRowNode(
     failureNotices.length > 0 && failureNotices.every((entry) => entry != null && !entry.detail)
       ? failureNotices.map((entry) => new WordedError(entry?.text ?? ''))
       : errors;
-  const reason = String(row.failures.at(-1)?.item?.detail || '');
+  const lastItem = row.failures.at(-1)?.item;
+  const reason = String(lastItem?.detail || '');
   const presentation = describeError(errors.at(-1));
   const failureKind = presentation.kind;
-  const reauth = failureKind === 'reauth' || failureKind === 'authentication';
   // A refused image send names the images and offers the local fixes beside it (never a retry of the same refusal).
-  const imageRefusal = imageRefusalOf(row.failures.at(-1)?.item?.errorKind);
+  const imageRefusal = imageRefusalOf(lastItem?.errorKind);
   const superseded = laterTurnFollows(settledItems, row.item);
   const stopLabel = composerStopLabel(failureKind);
+  const quota = stopQuota(row.item);
   let notice: ReactNode;
   if (superseded) {
     notice = (
@@ -519,9 +553,9 @@ function errorRowNode(
         reason={reason}
       />
     );
-  } else if (stopLabel && typeof stopQuota(row.item)?.provider === 'string') {
+  } else if (stopLabel && typeof quota?.provider === 'string') {
     // The composer's stop card owns the remedy; the transcript only marks where the turn stopped.
-    const resetAt = Number(stopQuota(row.item)?.resetAt) || Number(presentation.resetAt) || 0;
+    const resetAt = Number(quota.resetAt) || Number(presentation.resetAt) || 0;
     notice = (
       <ErrorMarker
         className="transcript-error-notice"
@@ -536,24 +570,8 @@ function errorRowNode(
       />
     );
   } else {
-    let action: ReactNode;
-    if (readOnly) action = undefined;
-    else if (imageRefusal) action = <ImageRefusalActions refusal={imageRefusal} sessionId={sessionId} />;
-    else if (reauth) {
-      action = (
-        <button type="button" onClick={() => onOpenSettings('providers')}>
-          {t('Sign in again')}
-        </button>
-      );
-    } else if (failureKind === 'overloaded') {
-      action = (
-        <button type="button" onClick={() => requestOpenModelPicker()}>
-          {t('Switch model')}
-        </button>
-      );
-    }
-    const skipped = skippedFallbacksLine(row.failures.at(-1)?.item);
-    const providerName = (row.failures.at(-1)?.item?.errorKind as { providerName?: unknown } | undefined)?.providerName;
+    const skipped = skippedFallbacksLine(lastItem);
+    const providerName = (lastItem?.errorKind as { providerName?: unknown } | undefined)?.providerName;
     notice = (
       <ErrorNotice
         className="transcript-error-notice"
@@ -564,7 +582,7 @@ function errorRowNode(
         provider={typeof providerName === 'string' ? providerName : undefined}
         footnote={skipped?.line}
         footnoteTitle={skipped?.title}
-        action={action}
+        action={errorRemedy(failureKind, { readOnly, imageRefusal, sessionId, onOpenSettings })}
         onRetry={
           presentation.retryable && !readOnly && retryKey && !transcriptRowArchived(row)
             ? () => onRetryTurn(retryKey)
@@ -585,16 +603,16 @@ function errorRowNode(
   );
 }
 
-/** A turn's end cards under the row that ends it: its visualize cards, then its changed-files card. They come in one
- *  frame when the transcript shows the turn ended, and the row eases open to them; a row that arrives live with them
- *  grows from nothing (transcript-height-motion.tsx). The turn's status line follows the seat, where the working band
- *  it replaces stood: the row keeps that height through the change. */
 /** Whether a row holds the seat of its turn's end cards: the row that carries them, shown or still held. Every other
  *  row holds none. */
 function seatsTurnEnd(turnChanges: TurnChangesRef | undefined, turnCards: TurnCardsSeat | undefined): boolean {
   return Boolean(turnChanges || turnCards?.carries);
 }
 
+/** A turn's end cards under the row that ends it: its visualize cards, then its changed-files card. They come in one
+ *  frame when the transcript shows the turn ended, and the row eases open to them; a row that arrives live with them
+ *  grows from nothing (transcript-height-motion.tsx). The turn's status line follows the seat, where the working band
+ *  it replaces stood: the row keeps that height through the change. */
 function turnEndCards(turnChanges: TurnChangesRef | undefined, turnCards: TurnCardsSeat | undefined): ReactNode {
   const cardsRevealed = turnCards?.revealed !== false;
   return (

@@ -6,10 +6,11 @@ import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immedia
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import type { RouteSpeed } from './model-route-utils';
 import { PhoneSheetHead } from './phone-sheet';
-import { DAYBREAK_PARAMETER_ID, formatContextWindow, ModelRouteLabel } from './provider-display';
+import { DAYBREAK_PARAMETER_ID, ModelRouteLabel } from './provider-display';
 import { RouteDaybreakToggle } from './route-editor-auto-effort';
 import { type RoutePanelBox, type RouteSheetPane, routePanelStyle } from './route-editor-logic';
 import {
+  contextWindowSize,
   modelParameterLabel,
   modelParameterValueLabel,
   moveRouteFocus,
@@ -271,8 +272,7 @@ export function RouteSheetRows({
           ),
           tuningDisabled
         )}
-      {rows.includes('context') &&
-        row('context', t('Context'), formatContextWindow(contextTokens).replace(/ Context$/, ''), tuningDisabled)}
+      {rows.includes('context') && row('context', t('Context'), contextWindowSize(contextTokens), tuningDisabled)}
       {parameterRows.map((parameter) =>
         row(
           `parameter:${parameter.id}`,

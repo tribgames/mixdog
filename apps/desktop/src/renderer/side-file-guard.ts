@@ -10,9 +10,9 @@ import {
 
 export { sideFileDirtyKey };
 
-export type SideFileTarget = { project: string; rel: string; accessToken?: string };
+type SideFileTarget = { project: string; rel: string; accessToken?: string };
 
-export type SideFileDockRequest = { preview?: boolean; from?: string; sidePreview?: boolean };
+type SideFileDockRequest = { preview?: boolean; from?: string; sidePreview?: boolean };
 
 export type OpenFileTab = (
   project: string,

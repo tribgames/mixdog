@@ -1,4 +1,5 @@
 import { type MutableRefObject, type RefObject, useEffect, useMemo } from 'react';
+import { roundToDevicePixel } from './transcript-list-geometry';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
 
 /** Measured-size corrections held while a wheel ramp or a touch scroll owns
@@ -30,14 +31,6 @@ export type TouchScrollDeviation = {
 
 const DISCLOSURE_CLICK_SELECTOR =
   '.tool-activity-header, .tool-activity-item-header[data-disclosure="true"], .tool-card > .tool-header, .tool-activity-preview-more, [aria-expanded]';
-
-function quantizeToDevicePixel(value: number): number {
-  const dpr =
-    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
-  return Math.round(value * dpr) / dpr;
-}
 
 function isDisclosureClickTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
@@ -82,7 +75,7 @@ export function createTouchScrollDeviation({
   const paint = () => {
     const space = getSpacer();
     if (!space) return;
-    const painted = amount ? quantizeToDevicePixel(amount) : 0;
+    const painted = amount ? roundToDevicePixel(amount) : 0;
     space.style.transform = painted ? `translateY(${-painted}px)` : '';
     // A transform leaves the in-flow extent unchanged; the negative margin
     // keeps the native end on the lifted rows' end.
@@ -140,7 +133,7 @@ export function createTouchScrollDeviation({
       const native = element.scrollTop;
       if (clampAtEdge() && atTopEdge(target)) return false;
       const next = target - native;
-      amount = Math.abs(next) < 0.5 ? 0 : quantizeToDevicePixel(next);
+      amount = Math.abs(next) < 0.5 ? 0 : roundToDevicePixel(next);
       paint();
       if (amount && !frame) frame = window.requestAnimationFrame(settle);
       return true;

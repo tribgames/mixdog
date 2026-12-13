@@ -586,6 +586,18 @@ export interface ToolActivityBrowserPage {
   path: string;
 }
 
+/** A call's arguments at their root, beside the nested `input` the surface
+ *  unwraps; a stored call may still carry them as JSON. */
+function argumentsRoot(item: TranscriptItem): Record<string, unknown> | null {
+  const root = asRecord(item.args);
+  if (root || typeof item.args !== 'string') return root;
+  try {
+    return asRecord(JSON.parse(item.args));
+  } catch {
+    return null;
+  }
+}
+
 /** The last page a group's finished browser calls navigated to, for the page card
  *  under the group. Running calls, failed calls and calls that name no http(s)
  *  address (a click, a snapshot, a wait on a URL fragment) leave no page. */
@@ -595,16 +607,7 @@ export function desktopToolActivityBrowserPage(items: readonly TranscriptItem[])
     if (item.isError || !toolItemDone(item)) continue;
     const surface = desktopToolActivitySurface(item.name, item.args);
     if (surface.normalizedName !== 'browser') continue;
-    // The action rides at the argument root, beside the nested `input` the
-    // surface unwraps; a stored call may still carry its arguments as JSON.
-    let root = asRecord(item.args);
-    if (!root && typeof item.args === 'string') {
-      try {
-        root = asRecord(JSON.parse(item.args));
-      } catch {
-        root = null;
-      }
-    }
+    const root = argumentsRoot(item);
     const action = String(root?.action ?? surface.args.action ?? '');
     if (!/^(?:navigate|open)$/.test(action)) continue;
     const address = surface.args.url ?? asRecord(root?.input)?.url ?? root?.url;
@@ -696,14 +699,7 @@ function refusedForWindowHelper(item: TranscriptItem): boolean {
 }
 function computerCallNeedsWindow(item: TranscriptItem): boolean {
   const surface = desktopToolActivitySurface(item.name, item.args);
-  let root = asRecord(item.args);
-  if (!root && typeof item.args === 'string') {
-    try {
-      root = asRecord(JSON.parse(item.args));
-    } catch {
-      root = null;
-    }
-  }
+  const root = argumentsRoot(item);
   const named = (source: Record<string, unknown> | null | undefined) =>
     Boolean(source && (source.window_id || source.app || source.window));
   return (

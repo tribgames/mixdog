@@ -26,6 +26,10 @@ const prompt2 = { ...prompt, key: `${SESSION}:p2`, turnKey: 'tp2', item: { ...pr
 const typing2 = { ...typing, key: `${SESSION}:th2`, turnKey: 'tp2' };
 
 let mounts = 0;
+// The follow hook times its gesture windows by Date.now(): stepping the clock past them is waiting them out.
+let clockSkew = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + clockSkew;
 
 async function mountChat({ surface }) {
   mounts += 1;
@@ -191,7 +195,7 @@ async function mountChat({ surface }) {
       follow.handleScroll();
     });
     // The wheel's gesture window passes.
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    clockSkew += 700;
     await settle();
   };
   const cleanup = async () => {

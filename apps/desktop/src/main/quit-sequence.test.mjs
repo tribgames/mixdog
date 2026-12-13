@@ -309,7 +309,8 @@ test('an async teardown timeout hook completes before exit even if teardown sett
   assert.deepEqual(events, ['teardown:start', 'timeout:start', 'teardown:resolved', 'timeout:done', 'exit']);
 });
 
-test('a teardown that settles within its bound never fires the timeout hook', async () => {
+test('a teardown that settles within its bound never fires the timeout hook', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const events = [];
   const sequence = createDesktopQuitSequence({
     windows: () => [],
@@ -320,6 +321,6 @@ test('a teardown that settles within its bound never fires the timeout hook', as
     onTeardownTimeout: () => events.push('timeout'),
   });
   await sequence.begin();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  t.mock.timers.tick(1_000);
   assert.deepEqual(events, ['teardown', 'exit']);
 });

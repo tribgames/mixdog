@@ -533,6 +533,7 @@ const hex2 = (value: number) =>
     .toString(16)
     .padStart(2, '0');
 const toHex = ({ rgb }: Rgba) => `#${rgb.map(hex2).join('')}`;
+const toHexAlpha = (color: Rgba) => (color.alpha >= 1 ? toHex(color) : `${toHex(color)}${hex2(color.alpha * 255)}`);
 
 function parseHex(value: string): Rgba | null {
   const short = /^#([0-9a-f]{3})$/i.exec(value);
@@ -667,15 +668,14 @@ export function readingSurfaceColors(tokens: Readonly<Record<string, string>>, m
     (reply-bold unset), which is guarded as that ink. */
 export function inkColor(ink: Ink, tokens: Readonly<Record<string, string>>, mode: Appearance): string | null {
   const color = evaluate(INKS[ink].paint, { ...stylesheetScope(mode), ...tokens });
-  if (!color) return null;
-  return color.alpha >= 1 ? toHex(color) : `${toHex(color)}${hex2(color.alpha * 255)}`;
+  return color ? toHexAlpha(color) : null;
 }
 
 /** A token as the stylesheet alone declares it for one appearance, as #rrggbb (or #rrggbbaa). */
 export function stylesheetColor(token: string, mode: Appearance): string {
   const color = evaluate(`var(${token})`, stylesheetScope(mode));
   if (!color) throw new Error(`reading-surfaces: ${token} has no colour`);
-  return color.alpha >= 1 ? toHex(color) : `${toHex(color)}${hex2(color.alpha * 255)}`;
+  return toHexAlpha(color);
 }
 
 export type Backdrop = { id: string; color: string; veil?: Composed['veil'] };
@@ -689,11 +689,15 @@ export function inkBackdrops(ink: Ink, tokens: Readonly<Record<string, string>>,
   }));
 }
 
+/** `color` (#rrggbb or #rrggbbaa) with its alpha flattened over `under` (opaque colors unchanged). */
+export function flatten(color: string, under: string): string {
+  return color.length === 9 ? blend(color.slice(0, 7), under, Number.parseInt(color.slice(7), 16) / 255) : color;
+}
+
 /** The contrast an ink (#rrggbb or #rrggbbaa) is read at on a backdrop: laid over its plate, and with the plate under
     the veil when it has one. */
 export function drawnContrast(ink: string, backdrop: Backdrop): number {
-  const plate = backdrop.veil?.plate ?? backdrop.color;
-  const laid = ink.length === 9 ? blend(ink.slice(0, 7), plate, Number.parseInt(ink.slice(7), 16) / 255) : ink;
+  const laid = flatten(ink, backdrop.veil?.plate ?? backdrop.color);
   const drawn = backdrop.veil ? blend(laid, backdrop.veil.under, backdrop.veil.opacity) : laid;
   return contrastRatio(drawn, backdrop.color);
 }

@@ -18,6 +18,10 @@ export type StudioCleanupRequest = (filter: StudioCleanupFilter, confirmText: (t
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const AGE_PRESETS = [7, 30, 90] as const;
+/** The board select's value: no board is checked, the trigger only names the action. */
+const MOVE_PROMPT = '\u0000move';
+/** The board select's "New board…": a name is asked for first. */
+const NEW_BOARD = '\u0000new';
 
 /** The selection's actions, in the composer's place while selecting: leave, how many, select all, then
  *  move to a board, download and delete. */
@@ -145,11 +149,6 @@ export function StudioSelectionBar({
   );
 }
 
-/** The board select's value: no board is checked, the trigger only names the action. */
-const MOVE_PROMPT = '\u0000move';
-/** The board select's "New board…": a name is asked for first. */
-const NEW_BOARD = '\u0000new';
-
 /** Gallery top-right: the cleanup menu (by age, missing files, everything); hidden while selecting. */
 export function StudioCleanupBar({
   selecting,
@@ -190,8 +189,7 @@ export function StudioCleanupBar({
   };
   return (
     <div className="studio-cleanup" ref={menuNode}>
-      {/* Icon-only trash trigger; the
-            name rides the tooltip and the accessible label. */}
+      {/* Icon-only trash trigger; the name rides the tooltip and the accessible label. */}
       <button
         type="button"
         className="studio-cleanup-trigger"

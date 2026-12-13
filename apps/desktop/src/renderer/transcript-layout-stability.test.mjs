@@ -424,7 +424,7 @@ test('a transcript tail without its prompt row keeps the turn review of that tur
         });
       }
     });
-  // The island segment is session-wide and no longer draws the turn review, so
+  // The island segment is session-wide and does not draw the turn review, so
   // the turn's read is observed through the review cache it feeds, keyed by
   // the turn's scope. Nothing is ever cached under the shared `none` scope.
   const cached = (scope) => leadReviewFilesCache.get(`${sessionId}:${scope}`)?.map((file) => file.path);

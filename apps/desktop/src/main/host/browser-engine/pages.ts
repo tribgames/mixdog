@@ -20,7 +20,7 @@ import type { createBrowserTabs } from '../../browser/tabs';
 import type { createBrowserTaskLifecycle } from '../../browser/task-lifecycle';
 import { HOST_INVALID_PARAMS, type HostConnection, HostRpcError, isPlainObject } from '../connection';
 import type { EngineContext } from './context';
-import { ENGINE_ERROR } from './errors';
+import { ENGINE_ERROR, pageGone } from './errors';
 import { admitUrl, loadUrl, type PageHost } from './page';
 import { type EnginePageCall, registerEngineSessionMethod } from './registry';
 
@@ -163,7 +163,7 @@ async function resolve(host: PagesHost, ctx: EngineContext, params: Record<strin
     if (typeof open?.url === 'string' && open.url) {
       const url = await admitUrl(host.page, open.url);
       const live = ctx.page(pageId);
-      if (!live) throw new HostRpcError(ENGINE_ERROR.pageGone, `page ${pageId} is gone`);
+      if (!live) throw pageGone(pageId);
       const call: EnginePageCall = {
         ...live,
         pageId,

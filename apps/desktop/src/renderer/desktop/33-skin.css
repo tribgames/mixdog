@@ -11,8 +11,7 @@
 /* Values follow the reference skins the user supplied: the workspace shows
    the picture nearly untouched under a faint wash, the side panel carries a
    heavier wash, and the prompt card is near-opaque. */
-/* Tinted-plate model (design/mockups/skin-tune/dream.html, after Codex Dream
-   Skin): the workspace shows the picture untouched; readability comes from
+/* Tinted-plate model (design/mockups/skin-tune/dream.html): the workspace shows the picture untouched; readability comes from
    plates in the picture's own cast (--mx-skin-hue/--mx-skin-sat, set by
    desktop-skin.ts) — the side panel at a light tint, messages and the prompt
    card at a strong one — and the ink takes the same hue. */

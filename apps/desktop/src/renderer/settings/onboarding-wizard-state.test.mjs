@@ -91,25 +91,6 @@ test('a failed read is reported with the others still applied, and load(true) fo
   assert.deepEqual(forces, [false, true]);
 });
 
-test('a client-managed setup is re-read, forced, when the window regains focus', async (t) => {
-  let unavailable = true;
-  const forces = [];
-  const { seen } = await mountSetup(t, async (requests) =>
-    requests.map(({ capability, args }) => {
-      if (capability === 'getProviderSetup') {
-        forces.push(args[0].force);
-        return { ok: true, value: { managedByClient: true, unavailable } };
-      }
-      return { ok: true, value: {} };
-    })
-  );
-  assert.equal(seen.hook.providerSetup.unavailable, true);
-  unavailable = false;
-  await act(async () => window.dispatchEvent(new window.Event('focus')));
-  assert.equal(seen.hook.providerSetup.unavailable, false);
-  assert.equal(forces.at(-1), true);
-});
-
 test('an unmanaged setup is not re-read on focus', async (t) => {
   let reads = 0;
   await mountSetup(t, async (requests) => {

@@ -68,8 +68,6 @@ export function turnReviewHead({
         <strong>
           {summary.files.size === 1 ? t('1 file changed') : t('{{count}} files changed', { count: summary.files.size })}
         </strong>
-        {/* The counters belong to the TITLE, not to the (now removed)
-            expander side of the row. */}
         {headlineStats.hasLineStats && (
           <span className="diff-stats">
             {headlineStats.additions > 0 && <i>+{headlineStats.additions}</i>}
@@ -418,22 +416,7 @@ export function turnReviewFileItems({
         onOpenFile,
         diffStyle,
         revertControl:
-          ownFile && !isReverted
-            ? turnReviewRevertControl({
-                name,
-                rel,
-                confirming,
-                canRevertFile,
-                sessionId: wiring.sessionId,
-                requestedCheckpointId: wiring.requestedCheckpointId,
-                turnBoundaryKey: wiring.turnBoundaryKey,
-                setConfirmFile: wiring.setConfirmFile,
-                setRevertError: wiring.setRevertError,
-                setReverted: wiring.setReverted,
-                setRevertedBoundary: wiring.setRevertedBoundary,
-                refreshAgentReviews: wiring.refreshAgentReviews,
-              })
-            : null,
+          ownFile && !isReverted ? turnReviewRevertControl({ name, rel, confirming, canRevertFile, ...wiring }) : null,
       });
     });
     return [sourceHeader, ...rows];

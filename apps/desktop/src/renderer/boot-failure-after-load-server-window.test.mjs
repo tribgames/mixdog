@@ -10,6 +10,9 @@ test("a server window's workspace is not covered by this PC's failed start", asy
     rootId: 'root',
     expose: ['Element', 'HTMLElement', 'Node', 'MutationObserver'],
   });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   let report;
   window.mixdogCorePort = {
     open: async () => ({ generation: 1 }),
@@ -23,7 +26,7 @@ test("a server window's workspace is not covered by this PC's failed start", asy
   window.mixdogDesktop = { connection: { kind: 'ssh', name: 'build-box' } };
   const { DesktopBootGate } = await import('./PaneSurfaceGate.tsx');
   const { watchLocalCoreLink } = await import('./local-core-link.ts');
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const wait = (ms) => act(async () => void t.mock.timers.tick(ms));
   const listeners = new Set();
   const connection = {
     status: 'reconnecting',

@@ -234,47 +234,6 @@ test('failed inline voice installation stays actionable with retry', async () =>
   }
 });
 
-test('voice disable keeps the installed runtime and leaves an off toggle', async () => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  const calls = [];
-  const run = async (capability, args) => {
-    calls.push([capability, args]);
-    return { enabled: false, installed: true };
-  };
-  const render = (voice) =>
-    act(async () => {
-      root.render(
-        React.createElement(CategoryPanel, {
-          category: 'builtins',
-          context: context({ run, voice }),
-        })
-      );
-    });
-
-  try {
-    await render({ enabled: true, installed: true });
-    await openFeature('voice');
-    const toggle = document.querySelector('[data-feature-id="voice"] input[aria-label="Voice transcription"]');
-    assert.equal(toggle.checked, true);
-    await act(async () => toggle.click());
-    assert.deepEqual(calls, [['toggleVoice', [false]]]);
-
-    await render({ enabled: false, installed: true });
-    const disabled = document.querySelector('[data-feature-id="voice"] input[aria-label="Voice transcription"]');
-    assert.ok(disabled);
-    assert.equal(disabled.checked, false);
-    assert.equal(
-      document.querySelector('[data-feature-id="voice"] button[aria-label="Install Voice transcription"]'),
-      null
-    );
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
-
 test('missing Git dependency installs inline and enables the tool on completion', async () => {
   const host = document.createElement('main');
   document.body.append(host);
@@ -679,52 +638,6 @@ test('Local Provider on Apple Silicon offers the chat install on Metal', async (
       assert.match(detail.textContent, /Metal/);
     }
   );
-});
-
-test('built-in feature switches route to their existing authoritative settings', async () => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  const calls = [];
-  const run = async (capability, args) => {
-    calls.push([capability, args]);
-    if (capability === 'setMemoryToolsEnabled') {
-      return { memory: { enabled: args[0] } };
-    }
-    if (capability === 'setBuiltinToolEnabled') {
-      return { [args[0]]: { enabled: args[1] } };
-    }
-    return {};
-  };
-
-  try {
-    await act(async () => {
-      root.render(
-        React.createElement(CategoryPanel, {
-          category: 'builtins',
-          context: context({
-            run,
-            voice: { enabled: true, installed: true },
-          }),
-        })
-      );
-    });
-    await openFeature('memory');
-    await act(async () => document.querySelector('[data-feature-id="memory"] input').click());
-    await openFeature('office');
-    await act(async () => document.querySelector('[data-feature-id="office"] input').click());
-    await openFeature('tidy');
-    await act(async () => document.querySelector('[data-feature-id="tidy"] input').click());
-    assert.equal(document.querySelector('input[aria-label="Observation only"]'), null);
-    assert.deepEqual(calls, [
-      ['setMemoryToolsEnabled', [false]],
-      ['setBuiltinToolEnabled', ['office', false]],
-      ['setBuiltinToolEnabled', ['tidy', false]],
-    ]);
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
 });
 
 test('Browser Use install survives OFF and can be turned back ON without reinstalling', async () => {

@@ -68,7 +68,7 @@ test('coded transcript notice renders in Korean with Show details for raw error,
     assert.doesNotMatch(document.querySelector('.notice').textContent, /safety refusal/);
     assert.equal(document.querySelector('.notice button'), null, 'no Show details button without detail');
 
-    // Uncoded English safety refusal is no longer matched by English string.
+    // Uncoded English safety refusal is not matched by English string.
     const uncodedRefusal = {
       kind: 'notice',
       id: 'n-2b',
@@ -237,7 +237,7 @@ test('coded runtime toast localizes in Korean and offers Show details for raw de
       'must not show Recent errors when detailCount === details.length'
     );
 
-    // Coded allow-not-saved toast localizes in Korean; uncoded English text is no longer matched.
+    // Coded allow-not-saved toast localizes in Korean; uncoded English text is not matched.
     await act(async () =>
       root.render(
         React.createElement(DesktopToastRegion, {

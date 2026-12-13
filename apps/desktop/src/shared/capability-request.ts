@@ -124,7 +124,7 @@ export function validateTurnCapabilityArgs(capability: string, args: readonly un
   }
 }
 
-export interface CapabilityRequestRules<C extends string> {
+interface CapabilityRequestRules<C extends string> {
   /** Whether the name is a capability the caller serves. */
   known(name: string): name is C;
   arity(capability: C): readonly [number, number];

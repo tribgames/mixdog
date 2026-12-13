@@ -154,7 +154,10 @@ export function AppShellOverlays({
     },
     [setSettingsOpen]
   );
-
+  const closeCommandSurface = () => {
+    setCommandSurface(null);
+    setCommandSurfaceSessionId('');
+  };
   return (
     <>
       {quickAccessMode && (
@@ -210,14 +213,7 @@ export function AppShellOverlays({
               overlay
               // A view that is slow to arrive (a stalled chunk on a phone) must
               // not leave the screen covered with nothing to tap.
-              onCancel={
-                commandSurface && !onboardingOpen
-                  ? () => {
-                      setCommandSurface(null);
-                      setCommandSurfaceSessionId('');
-                    }
-                  : undefined
-              }
+              onCancel={commandSurface && !onboardingOpen ? closeCommandSurface : undefined}
             />
           ) : null
         }
@@ -249,10 +245,7 @@ export function AppShellOverlays({
               snapshot={surfaceSnapshot}
               onInherit={surface === 'inherit' ? replaceWithInheritedSession : undefined}
               onOpenSettings={surface === 'doctor' ? openSettings : undefined}
-              onClose={() => {
-                setCommandSurface(null);
-                setCommandSurfaceSessionId('');
-              }}
+              onClose={closeCommandSurface}
             />
           );
         })}

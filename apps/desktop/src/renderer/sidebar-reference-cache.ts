@@ -253,16 +253,20 @@ let boundApi: SidebarReferenceApi | undefined;
 let hostBound = false;
 let clock: () => number = () => Date.now();
 
-function notify(key: SidebarReferenceKey): void {
-  const set = listeners.get(key);
-  if (!set?.size) return;
-  for (const listener of [...set]) {
+function callEach(targets: Iterable<() => void>): void {
+  for (const listener of targets) {
     try {
       listener();
     } catch {
       // One bad subscriber must not stop the rest of the panels from updating.
     }
   }
+}
+
+function notify(key: SidebarReferenceKey): void {
+  const set = listeners.get(key);
+  if (!set?.size) return;
+  callEach([...set]);
 }
 
 function bumpGeneration(key: SidebarReferenceKey): void {
@@ -289,13 +293,7 @@ function scheduleInvalidationNotice(keys: readonly SidebarReferenceKey[]): void 
       for (const key of notice) {
         for (const listener of listeners.get(key) ?? []) targets.add(listener);
       }
-      for (const listener of targets) {
-        try {
-          listener();
-        } catch {
-          // One bad subscriber must not stop the rest of the panels.
-        }
-      }
+      callEach(targets);
     });
   }
   for (const key of keys) pendingNotice.add(key);
@@ -717,7 +715,7 @@ export function resetSidebarReferenceCache(options: { now?: () => number } = {})
   inflight.clear();
   failures.clear();
   pendingNotice = null;
-  for (const key of SIDEBAR_REFERENCE_KEYS) generations.set(key, (generations.get(key) ?? 0) + 1);
+  for (const key of SIDEBAR_REFERENCE_KEYS) bumpGeneration(key);
   boundApi = undefined;
   hostBound = false;
   followedSections?.();

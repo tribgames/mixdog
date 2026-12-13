@@ -147,15 +147,10 @@ export function useStudioMediaJobs({
         }
         updateDismissedStudioJobs(addedDismissed, removedDismissed);
         const host = mediaJobHostFor(apiRef.current);
-        const sections = sectionStoreFor(apiRef.current);
         let registeredPending = false;
         for (const entry of next) {
           if (!entry.request || host.cachedReferenceJobs.has(entry.id)) continue;
-          const live = sections?.get('mediaJobs', entry.id)?.value as StudioMediaJob | undefined;
-          // Every result of the run, from its own answer or the feed; else the ones the gallery shows so far.
-          let assetIds = endedWithResults(entry) ? outputAssetIdsOf(entry) : [];
-          if (!assetIds.length) assetIds = host.completedAssetIds.get(entry.id) ?? [];
-          if (!assetIds.length && live && endedWithResults(live)) assetIds = outputAssetIdsOf(live);
+          let assetIds = knownResultsOf(apiRef.current, entry);
           const whole = assetIds.length > 0;
           if (!whole) assetIds = assetsRef.current.filter((asset) => asset.jobId === entry.id).map((asset) => asset.id);
           if (assetIds.length) {

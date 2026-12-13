@@ -188,6 +188,36 @@ function dividedAmong<T extends { tokens: number }>(estimated: T[], total: numbe
 
 const STANDING_AGENT_KEYS = new Set(['system', 'tools', 'mcp', 'agents', 'memory', 'skills']);
 
+function tokenTotal(rows: readonly { tokens: number }[]): number {
+  return rows.reduce((sum, row) => sum + nonNegativeNumber(row.tokens), 0);
+}
+
+function zeroed<T extends { tokens: number }>(rows: T[]): T[] {
+  return rows.map((row) => ({ ...row, tokens: 0 }));
+}
+
+/** `used` divided after an external agent compacted its own history below the local estimate: standing inputs keep
+ *  their sizes and the conversation divides what is left; standing inputs above `used` alone divide all of it. */
+function dividedAfterAgentCompaction<T extends { key: string; tokens: number }>(categories: T[], used: number): T[] {
+  const standing = categories.filter((category) => STANDING_AGENT_KEYS.has(category.key));
+  const conversation = categories.filter((category) => !STANDING_AGENT_KEYS.has(category.key));
+  const standingTotal = tokenTotal(standing);
+  const conversationTotal = tokenTotal(conversation);
+  if (standingTotal <= used) {
+    const budget = used - standingTotal;
+    return [
+      ...standing.map((category) => ({ ...category, tokens: nonNegativeNumber(category.tokens) })),
+      ...(conversationTotal > 0 && budget > 0
+        ? dividedAmong(conversation, budget, conversationTotal)
+        : zeroed(conversation)),
+    ];
+  }
+  return [
+    ...(standingTotal > 0 && used > 0 ? dividedAmong(standing, used, standingTotal) : zeroed(standing)),
+    ...zeroed(conversation),
+  ];
+}
+
 /** Reconcile a local context inspection against an external agent's reported
  *  usage so the inspector omits provider HTTP overhead and never overflows a
  *  smaller agent-reported window after external compaction. */
@@ -223,7 +253,7 @@ function reconcileAgentInspection(rawInspection: ContextInspection, used: number
         count: Math.max(0, category.count - dropCount),
       };
     });
-  const categoryTotal = categories.reduce((sum, category) => sum + nonNegativeNumber(category.tokens), 0);
+  const categoryTotal = tokenTotal(categories);
   const baseEstimatedTokens =
     categories.length > 0
       ? categoryTotal
@@ -246,37 +276,11 @@ function reconcileAgentInspection(rawInspection: ContextInspection, used: number
       estimatedTokens: targetUsed,
     };
   }
-  const nextTokensByCategory = new Map<string, number>();
-  if (gap > 0) {
-    for (const category of dividedAmong(categories, targetUsed, categoryTotal)) {
-      nextTokensByCategory.set(category.key, category.tokens);
-    }
-  } else {
-    const standing = categories.filter((category) => STANDING_AGENT_KEYS.has(category.key));
-    const conversation = categories.filter((category) => !STANDING_AGENT_KEYS.has(category.key));
-    const standingTotal = standing.reduce((sum, category) => sum + nonNegativeNumber(category.tokens), 0);
-    const conversationTotal = conversation.reduce((sum, category) => sum + nonNegativeNumber(category.tokens), 0);
-    if (standingTotal <= targetUsed) {
-      for (const category of standing) nextTokensByCategory.set(category.key, nonNegativeNumber(category.tokens));
-      const conversationBudget = targetUsed - standingTotal;
-      if (conversationTotal > 0 && conversationBudget > 0) {
-        for (const category of dividedAmong(conversation, conversationBudget, conversationTotal)) {
-          nextTokensByCategory.set(category.key, category.tokens);
-        }
-      } else {
-        for (const category of conversation) nextTokensByCategory.set(category.key, 0);
-      }
-    } else {
-      if (standingTotal > 0 && targetUsed > 0) {
-        for (const category of dividedAmong(standing, targetUsed, standingTotal)) {
-          nextTokensByCategory.set(category.key, category.tokens);
-        }
-      } else {
-        for (const category of standing) nextTokensByCategory.set(category.key, 0);
-      }
-      for (const category of conversation) nextTokensByCategory.set(category.key, 0);
-    }
-  }
+  const divided =
+    gap > 0
+      ? dividedAmong(categories, targetUsed, categoryTotal)
+      : dividedAfterAgentCompaction(categories, targetUsed);
+  const nextTokensByCategory = new Map<string, number>(divided.map((category) => [category.key, category.tokens]));
   const scaledCategories = categories.map((category) => {
     const nextTokens = nextTokensByCategory.get(category.key) ?? 0;
     if (nextTokens === category.tokens) return category;
@@ -353,21 +357,10 @@ export function contextMix(status: unknown, windowTokens: number, used: number |
   const held = used ?? categorized;
   let categories = estimated;
   if (used !== null && categorized > 0) {
-    if (agent && categorized > used) {
-      const standing = estimated.filter((category) => STANDING_AGENT_KEYS.has(category.key));
-      const conversation = estimated.filter((category) => !STANDING_AGENT_KEYS.has(category.key));
-      const standingTotal = standing.reduce((sum, category) => sum + category.tokens, 0);
-      if (standingTotal <= used) {
-        const conversationTotal = conversation.reduce((sum, category) => sum + category.tokens, 0);
-        const scaledConversation = dividedAmong(conversation, used - standingTotal, conversationTotal);
-        categories = [...standing, ...scaledConversation];
-      } else {
-        const scaledStanding = dividedAmong(standing, used, standingTotal);
-        categories = [...scaledStanding, ...conversation.map((category) => ({ ...category, tokens: 0 }))];
-      }
-    } else {
-      categories = dividedAmong(estimated, used, categorized);
-    }
+    categories =
+      agent && categorized > used
+        ? dividedAfterAgentCompaction(estimated, used)
+        : dividedAmong(estimated, used, categorized);
   }
   return {
     categories,

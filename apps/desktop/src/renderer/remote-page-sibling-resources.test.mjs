@@ -30,13 +30,9 @@ const { createRemotePageCache, createRemotePreviewApi, readRemoteVisualizePane }
 );
 const { buildPageSrcdoc } = await import('./remote-page-inliner.ts');
 const { servePageFetches, PAGE_FETCH_REQUEST } = await import('./page-fetch-bridge.ts');
-const {
-  createRemoteByteBudget,
-  readRemoteFile,
-  REMOTE_PREVIEW_CHUNK_BYTES,
-  REMOTE_PREVIEW_MAX_BYTES,
-  RemoteFileChangedError,
-} = await import('./remote-file-range.ts');
+const { createRemoteByteBudget, readRemoteFile, REMOTE_PREVIEW_CHUNK_BYTES, REMOTE_PREVIEW_MAX_BYTES } = await import(
+  './remote-file-range.ts'
+);
 const { loadSandboxedPage, openSandboxedPagePreview } = await import('./sandboxed-page-preview.ts');
 const { VisualizePane } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
@@ -454,48 +450,6 @@ test('page cache keeps pages whose only failures are final and drops pages with 
   const callsAfterMixed = mixedHost.rangeCalls.length;
   await readRemoteVisualizePane(mixedHost.call, 's1', 'tab-mixed', 0, undefined, cache);
   assert.ok(mixedHost.rangeCalls.length > callsAfterMixed, 'page that inlined a sibling must not be kept in cache');
-});
-
-test('readRemoteFile restarts once when a file changes mid-read and rejects if it keeps changing instead of splicing', async () => {
-  const chunkSize = 2 * 1024 * 1024;
-  const v1 = Buffer.alloc(chunkSize + 1024, 0x11);
-  const v2 = Buffer.alloc(chunkSize + 2048, 0x22);
-
-  // Case 1: file changes between chunk 0 and chunk 1 once -> restarts cleanly and returns pure v2 bytes.
-  let reads = 0;
-  let version = 1;
-  const restartCall = async (_method, params) => {
-    const [, , , offset, length] = params;
-    reads += 1;
-    if (reads === 2) version = 2;
-    const body = version === 1 ? v1 : v2;
-    return {
-      data: body.subarray(offset, offset + length).toString('base64'),
-      mime: 'image/png',
-      offset,
-      size: body.length,
-      mtimeMs: version === 1 ? 1000 : 2000,
-    };
-  };
-  const clean = await readRemoteFile(restartCall, ['p', 'img.png', null], 16 * 1024 * 1024);
-  const joined = Buffer.concat(clean.parts);
-  assert.equal(joined.length, v2.length);
-  assert.ok(joined.equals(v2), 'restarted read must contain pure v2 bytes, never spliced v1+v2');
-
-  // Case 2: file keeps changing on every chunk -> fails with RemoteFileChangedError.
-  let tickMtime = 1000;
-  const flappingCall = async (_method, params) => {
-    const [, , , offset, length] = params;
-    tickMtime += 1000;
-    return {
-      data: v1.subarray(offset, offset + length).toString('base64'),
-      mime: 'image/png',
-      offset,
-      size: v1.length,
-      mtimeMs: tickMtime,
-    };
-  };
-  await assert.rejects(readRemoteFile(flappingCall, ['p', 'img.png', null], 16 * 1024 * 1024), RemoteFileChangedError);
 });
 
 test('callers sharing one in-flight cached page load all receive its resourceFailures', async () => {

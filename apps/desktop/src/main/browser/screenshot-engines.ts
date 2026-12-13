@@ -17,6 +17,21 @@ import {
 
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
+/** An encoded image as a screenshot, or null when there is none or it is past the byte budget. */
+export function screenshotWithinBudget(
+  encoded: { bytes: Buffer; width: number; height: number } | null,
+  options: BrowserScreenshotOptions
+): EncodedBrowserScreenshot | null {
+  if (!encoded || !browserScreenshotBytesFitBudget(encoded.bytes.length)) return null;
+  return {
+    bytes: encoded.bytes,
+    width: encoded.width,
+    height: encoded.height,
+    mimeType: options.format === 'png' ? 'image/png' : 'image/jpeg',
+    fullPage: options.fullPage,
+  };
+}
+
 export async function encodeRawBitmap(
   bitmap: Buffer,
   width: number,
@@ -37,14 +52,7 @@ export async function encodeRawBitmap(
     transfer,
     signal,
   });
-  if (!encoded || !browserScreenshotBytesFitBudget(encoded.bytes.length)) return null;
-  return {
-    bytes: encoded.bytes,
-    width: encoded.width,
-    height: encoded.height,
-    mimeType: options.format === 'png' ? 'image/png' : 'image/jpeg',
-    fullPage: options.fullPage,
-  };
+  return screenshotWithinBudget(encoded, options);
 }
 
 export async function encodeImage(
@@ -61,14 +69,7 @@ export async function encodeImage(
     }
   }
   const bytes = options.format === 'png' ? image.toPNG() : image.toJPEG(options.quality);
-  if (!browserScreenshotBytesFitBudget(bytes.length)) return null;
-  return {
-    bytes,
-    width: size.width,
-    height: size.height,
-    mimeType: options.format === 'png' ? 'image/png' : 'image/jpeg',
-    fullPage: options.fullPage,
-  };
+  return screenshotWithinBudget({ bytes, width: size.width, height: size.height }, options);
 }
 
 /** A failed rollback is terminal: a different capture engine cannot repair it. */

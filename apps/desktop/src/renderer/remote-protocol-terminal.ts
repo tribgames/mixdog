@@ -285,90 +285,88 @@ export function followTerminalOutput(
 /** The terminal's events of one client, until the returned teardown. */
 function wire(host: PhoneProtocolHost, client: Client): () => void {
   const { ctx } = host;
-  {
-    const laneInUse = (): boolean => ctx.activeLanes.has(TERMINAL_LANE);
+  const laneInUse = (): boolean => ctx.activeLanes.has(TERMINAL_LANE);
 
-    // Activity and size owner are read from the held sections; the baselines follow every change, and an event goes out only
-    // while the page reads the terminal lane, so the first event after the lane resumes is the one change.
-    const activity = new Map<string, unknown>();
-    const owners = new Map<string, TerminalSizeOwner>();
-    const readActivity = (): void => {
-      const events = terminalActivityChanges(activity, sectionValue(client, 'terminalActivity'));
-      if (!laneInUse()) return;
-      for (const event of events) ctx.fanOut(ctx.termActivityListeners, event);
-    };
-    // The lane carries every tab's output framed as Node's relay lane sent it (first output at once, then 16 ms), the tabs the desktop or
-    // another phone opens included, from their first output (remote-relay-push-lanes.ts:85-100).
-    host.declareLane(TERMINAL_LANE, [LANE_FEED]);
-    const readTabs = (): void => {
-      const listed = sectionValue(client, 'terminalTabs');
-      output.listed(listed);
-      const events = terminalSizeOwnerChanges(owners, listed, connection);
-      if (!laneInUse()) return;
-      for (const event of events) ctx.fanOut(ctx.termSizeOwnerListeners, event);
-    };
-    let connection = '';
-    const output = followTerminalOutput(
-      async (id) => {
-        try {
-          return await (client.call as (m: string, p: unknown) => Promise<unknown>)('terminal/attach', { tabId: id });
-        } catch (error) {
-          // The core answered and refused: asking again gets the same answer. A lost link or a timeout is retried.
-          if ((error as { detail?: { kind?: unknown } }).detail?.kind === 'rpc')
-            throw Object.assign(new Error('terminal tab is gone'), { permanent: true });
-          throw error;
-        }
-      },
-      (event) => {
-        if (laneInUse()) ctx.fanOut(ctx.termListeners, event);
-      },
-      () => client.status.state === 'ready'
-    );
-    const remember = (reply: unknown): void => {
-      const info = reply as { client?: unknown; id?: unknown; terminal?: unknown } | null;
-      const client = info?.client;
-      if (typeof client === 'string') connection = client;
-      if (typeof info?.id === 'string') output.hold(info.id, info.terminal);
-    };
-    remembered.set(ctx, { remember, forget: output.forget });
-    readActivity();
-    readTabs();
-
-    const onGap = () => output.gap();
-    window.addEventListener('mixdog:remote-terminal-gap', onGap);
-    const watchDirs = (): Map<string, string> =>
-      new Map([...(watches.get(ctx) ?? [])].map(([, watch]) => [watch.watchId, watch.dir]));
-    const offEvents = client.on((event) => {
-      if (event.type === 'status' && event.status.state === 'ready') output.ready();
-      if (event.type !== 'notification') return;
-      const { method, params, feed } = event.notification as { method: string; params?: any; feed?: { id: string } };
-      if (method === 'process/outputDelta' && feed?.id === LANE_FEED) {
-        output.frame(String(params?.processHandle ?? ''), params);
-      } else if (method === 'process/exited' && feed?.id === LANE_FEED) {
-        output.end(String(params?.processHandle ?? ''), params);
-      } else if (method === 'fs/changed' && feed?.id.startsWith('fs:')) {
-        const dir = watchDirs().get(feed.id.slice('fs:'.length));
-        if (dir !== undefined && ctx.activeLanes.has(FILES_LANE)) ctx.fanOut(ctx.folderChangeListeners, dir);
-      } else if (method === 'ui/openRequested' && params?.kind === 'terminal') {
-        const run = terminalRunPush(params);
-        if (run) ctx.fanOut(ctx.terminalRunListeners, run);
+  // Activity and size owner are read from the held sections; the baselines follow every change, and an event goes out only
+  // while the page reads the terminal lane, so the first event after the lane resumes is the one change.
+  const activity = new Map<string, unknown>();
+  const owners = new Map<string, TerminalSizeOwner>();
+  const readActivity = (): void => {
+    const events = terminalActivityChanges(activity, sectionValue(client, 'terminalActivity'));
+    if (!laneInUse()) return;
+    for (const event of events) ctx.fanOut(ctx.termActivityListeners, event);
+  };
+  // The lane carries every tab's output framed as Node's relay lane sent it (first output at once, then 16 ms), the tabs the desktop or
+  // another phone opens included, from their first output (remote-relay-push-lanes.ts:85-100).
+  host.declareLane(TERMINAL_LANE, [LANE_FEED]);
+  const readTabs = (): void => {
+    const listed = sectionValue(client, 'terminalTabs');
+    output.listed(listed);
+    const events = terminalSizeOwnerChanges(owners, listed, connection);
+    if (!laneInUse()) return;
+    for (const event of events) ctx.fanOut(ctx.termSizeOwnerListeners, event);
+  };
+  let connection = '';
+  const output = followTerminalOutput(
+    async (id) => {
+      try {
+        return await (client.call as (m: string, p: unknown) => Promise<unknown>)('terminal/attach', { tabId: id });
+      } catch (error) {
+        // The core answered and refused: asking again gets the same answer. A lost link or a timeout is retried.
+        if ((error as { detail?: { kind?: unknown } }).detail?.kind === 'rpc')
+          throw Object.assign(new Error('terminal tab is gone'), { permanent: true });
+        throw error;
       }
-    });
-    const offStore = client.store.subscribe((change) => {
-      if (change.type === 'appSnapshot') {
-        readActivity();
-        readTabs();
-      } else if (change.type === 'section' && change.section === 'terminalActivity') readActivity();
-      else if (change.type === 'section' && change.section === 'terminalTabs') readTabs();
-    });
-    return () => {
-      offEvents();
-      offStore();
-      window.removeEventListener('mixdog:remote-terminal-gap', onGap);
-      remembered.delete(ctx);
-      output.stop();
-    };
-  }
+    },
+    (event) => {
+      if (laneInUse()) ctx.fanOut(ctx.termListeners, event);
+    },
+    () => client.status.state === 'ready'
+  );
+  const remember = (reply: unknown): void => {
+    const info = reply as { client?: unknown; id?: unknown; terminal?: unknown } | null;
+    const client = info?.client;
+    if (typeof client === 'string') connection = client;
+    if (typeof info?.id === 'string') output.hold(info.id, info.terminal);
+  };
+  remembered.set(ctx, { remember, forget: output.forget });
+  readActivity();
+  readTabs();
+
+  const onGap = () => output.gap();
+  window.addEventListener('mixdog:remote-terminal-gap', onGap);
+  const watchDirs = (): Map<string, string> =>
+    new Map([...(watches.get(ctx) ?? [])].map(([, watch]) => [watch.watchId, watch.dir]));
+  const offEvents = client.on((event) => {
+    if (event.type === 'status' && event.status.state === 'ready') output.ready();
+    if (event.type !== 'notification') return;
+    const { method, params, feed } = event.notification as { method: string; params?: any; feed?: { id: string } };
+    if (method === 'process/outputDelta' && feed?.id === LANE_FEED) {
+      output.frame(String(params?.processHandle ?? ''), params);
+    } else if (method === 'process/exited' && feed?.id === LANE_FEED) {
+      output.end(String(params?.processHandle ?? ''), params);
+    } else if (method === 'fs/changed' && feed?.id.startsWith('fs:')) {
+      const dir = watchDirs().get(feed.id.slice('fs:'.length));
+      if (dir !== undefined && ctx.activeLanes.has(FILES_LANE)) ctx.fanOut(ctx.folderChangeListeners, dir);
+    } else if (method === 'ui/openRequested' && params?.kind === 'terminal') {
+      const run = terminalRunPush(params);
+      if (run) ctx.fanOut(ctx.terminalRunListeners, run);
+    }
+  });
+  const offStore = client.store.subscribe((change) => {
+    if (change.type === 'appSnapshot') {
+      readActivity();
+      readTabs();
+    } else if (change.type === 'section' && change.section === 'terminalActivity') readActivity();
+    else if (change.type === 'section' && change.section === 'terminalTabs') readTabs();
+  });
+  return () => {
+    offEvents();
+    offStore();
+    window.removeEventListener('mixdog:remote-terminal-gap', onGap);
+    remembered.delete(ctx);
+    output.stop();
+  };
 }
 
 /** The ensure/attach replies name the asking connection; the size-owner events say whose claim it is by that name. */

@@ -648,7 +648,6 @@ html[data-mixdog-mobile-tabs]
 }
 .transcript-browser-page-copy > small {
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
 /* The site icon the in-app browser recorded, in the glyph's slot. */

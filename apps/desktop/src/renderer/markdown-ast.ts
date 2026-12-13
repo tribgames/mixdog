@@ -244,6 +244,5 @@ export async function parseMarkdownToHastAsync(text: string): Promise<MarkdownAs
   if (containsMarkdownMath(source) && !mathProcessor) {
     await loadMarkdownMathSupport();
   }
-  const processor = mathProcessor && containsMarkdownMath(source) ? mathProcessor : baseProcessor;
-  return runProcessor(processor, source);
+  return parseMarkdownToHast(source);
 }

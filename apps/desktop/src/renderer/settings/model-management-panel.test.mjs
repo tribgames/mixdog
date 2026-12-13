@@ -252,8 +252,6 @@ test('an incomplete catalog keeps rows and drafts until that provider actually r
   assert.match(document.querySelector('[data-model-provider="anthropic-oauth"]').textContent, /1 \/ 1 shown/);
 });
 
-// Regression: the open card's reason comes with its rows from one read, so Refresh moves it into an actionable error and
-// out of it again; the error is never one a different read left behind.
 test('an open card is refreshed into and out of an actionable error with its rows', async (t) => {
   let reply;
   const api = { invokeCapability: async () => ({ value: reply }) };
@@ -616,7 +614,6 @@ async function mountAcpCard(t, store) {
   await click(star('claude-opus-5-5'));
 }
 
-// Regression: a partial read-back took the missing provider for unknown and undid the provider that had saved.
 test('a provider missing from a partial read-back is not confirmed, and nothing is undone', async (t) => {
   const store = preferenceStore((provider) => (provider === 'acp-antigravity-cli' ? 'refused' : 'committed'));
   store.missing.add('acp-antigravity-cli');
@@ -632,7 +629,6 @@ test('a provider missing from a partial read-back is not confirmed, and nothing 
   assert.match(card().textContent, /1 changed/, 'only what is not confirmed is left to save');
 });
 
-// Regression: Check again closed the card once the earlier Save read back as stored, discarding edits made since.
 test('edits made after an unconfirmed save survive Check again', async (t) => {
   const store = preferenceStore((provider) =>
     provider === 'acp-antigravity-cli' ? 'committed, then rejected' : 'committed'
@@ -659,7 +655,6 @@ test('edits made after an unconfirmed save survive Check again', async (t) => {
   assert.equal(card(), null);
 });
 
-// Regression: Check again wrote an undo.
 test('Check again only reads, and Save again writes only what is not saved', async (t) => {
   let refuse = true;
   const store = preferenceStore((provider) => (provider === 'acp-antigravity-cli' && refuse ? 'refused' : 'committed'));
@@ -685,7 +680,6 @@ test('Check again only reads, and Save again writes only what is not saved', asy
   for (const row of Object.values(store.stored())) assert.equal(row.favorite, true);
 });
 
-// Regression: a failed Save undid the provider that had saved, a write the user never asked for.
 test('a failed save sends no write the current edits do not require', async (t) => {
   const store = preferenceStore((provider) => (provider === 'acp-antigravity-cli' ? 'refused' : 'committed'));
   await mountAcpCard(t, store);
@@ -702,7 +696,6 @@ test('a failed save sends no write the current edits do not require', async (t) 
   assert.deepEqual(store.stored()['acp-antigravity/gemini-4-neon'], { favorite: true }, 'as the notice said');
 });
 
-// Regression: a not-confirmed read-back outlived a later catalog refresh that confirmed the save, and Save sent it again.
 test('a catalog refresh after an unconfirmed save is the newer stored state', async (t) => {
   const store = preferenceStore((provider) =>
     provider === 'acp-antigravity-cli' ? 'committed, then rejected' : 'committed'

@@ -408,6 +408,17 @@ export function resourceFailureReason(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error || t('Resource failed to load.'));
 }
 
+/** `error` thrown again with the user-facing message of a too-large or changed remote file; any other error as it is. */
+export function translateRangeError(error: unknown): never {
+  if (error instanceof RemoteFileTooLargeError) {
+    throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+  }
+  if (error instanceof RemoteFileChangedError) {
+    throw new RemoteFileChangedError(t('This file changed while it was being read.'));
+  }
+  throw error;
+}
+
 /** Deduplicates resource failures at the source by `(reference, reason)`. */
 export function createResourceFailureReporter(
   onFailure?: (failure: VisualizeResourceFailure) => void

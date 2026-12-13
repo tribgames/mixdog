@@ -517,7 +517,6 @@ test('file edits of an open tab during a turn only mark it; it reloads once when
     for (let edit = 0; edit < 3; edit += 1) {
       writeFileSync(join(t.cwd, 'site', 'a.html'), `<h1>edit ${edit}</h1>`);
       onChange();
-      await new Promise((resolve) => setTimeout(resolve, 20));
     }
     await t.service.settled();
     assert.equal(t.shown().length, 0, 'no reload reaches the panel mid-turn');
@@ -947,7 +946,8 @@ test('heldCalls travels through events and snapshots, hides skewed calls mid-tur
       const ending = t2.service.setTurnActive(SESSION, false);
       await picture.asked;
       await t2.service.setTurnActive(SESSION, true);
-      await t2.service.execute({
+      // The open waits for Turn 1's end, which waits for the held picture.
+      const opening = t2.service.execute({
         sessionId: SESSION,
         cwd: t2.cwd,
         callId: 'call-b',
@@ -956,6 +956,7 @@ test('heldCalls travels through events and snapshots, hides skewed calls mid-tur
       });
       picture.release();
       await ending;
+      await opening;
       for (const event of t2Events.splice(0)) applyVisualizeEvent(event);
       assert.deepEqual(
         [...(visualizeHeldCalls(SESSION) ?? [])],

@@ -36,7 +36,7 @@ const execFileAsync = promisify(execFile);
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const rootDir = resolve(desktopDir, '../..');
 
-export const NODE_PIN_FILE = join(desktopDir, 'scripts', 'node-pin.json');
+const NODE_PIN_FILE = join(desktopDir, 'scripts', 'node-pin.json');
 
 /** `<os>-<arch>` of a server key. */
 const splitKey = (key) => {
@@ -162,7 +162,7 @@ async function optionalFileSha256(filePath) {
   }
 }
 
-export async function productionDependencyCacheKey({
+async function productionDependencyCacheKey({
   key,
   extraRoots = [],
   withOrt,

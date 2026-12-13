@@ -62,13 +62,16 @@ export function useComposerIme({
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Enter' || event.code === 'NumpadEnter') newlineRef.current.done = false;
     };
+    const syncDraft = () => {
+      const value = element.value;
+      draftRef.current = value;
+      setDraft((current) => (current === value ? current : value));
+      setCaretOffset(element.selectionStart);
+    };
     const onCompositionEnd = () => {
       composingRef.current = false;
       composingElements.delete(element);
-      const committed = element.value;
-      draftRef.current = committed;
-      setDraft((current) => (current === committed ? current : committed));
-      setCaretOffset(element.selectionStart);
+      syncDraft();
       const newline = newlineRef.current.pending;
       if (newline) {
         newlineRef.current = { pending: null, done: true };
@@ -77,10 +80,7 @@ export function useComposerIme({
       window.cancelAnimationFrame(reconcileFrame);
       reconcileFrame = window.requestAnimationFrame(() => {
         if (composingRef.current || textarea.current !== element) return;
-        const value = element.value;
-        draftRef.current = value;
-        setDraft((current) => (current === value ? current : value));
-        setCaretOffset(element.selectionStart);
+        syncDraft();
       });
     };
     const onBeforeInput = (event: InputEvent) => {

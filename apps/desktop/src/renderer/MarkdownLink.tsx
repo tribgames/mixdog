@@ -809,8 +809,6 @@ export function MarkdownLink({
       </a>
     );
   }
-  const openLocal = link.open;
-
   return (
     <>
       {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}
@@ -857,7 +855,7 @@ export function MarkdownLink({
           event.preventDefault();
           if (event.button !== 1) return;
           if (local) {
-            if (link.webPage) void openLocal(true);
+            if (link.webPage) void link.open(true);
           } else openWebLinkExternal();
         }}
         onClick={(event) => {
@@ -865,7 +863,7 @@ export function MarkdownLink({
           if (local) {
             // A local link must never navigate the renderer, including modified clicks.
             event.preventDefault();
-            if (event.button === 0) void openLocal(asksExternal);
+            if (event.button === 0) void link.open(asksExternal);
             return;
           }
           if (event.button !== undefined && event.button !== 0) return;

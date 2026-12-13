@@ -305,13 +305,13 @@ function presentReasons(
   // A Dreamina per-run credit limit refusal states its limit and remedy in the UI language.
   const dreaminaCreditLimit = localizeDreaminaCreditLimitError(latest.details);
   // A coded refusal from the app's own host (room, schedule, file, MCP…) is localized by its code.
-  const refusal = localizeCodedError(reasons.at(-1));
+  const refusal = localizeCodedError(latestReason);
   const headline = summaryOverride || refusal;
   // The runtime's presented reason heads a compaction (its raw wrapper reads as its cause's kind) and a failure whose
   // raw error is unclassified.
   const parts = !headline && reason ? turnFailureParts(reason) : null;
   const presented = parts && (parts.route || (latest.kind === 'unknown' && parts.known)) ? parts : null;
-  const general = !headline && !presented && latest.kind === 'unknown' ? classifyGeneralError(reasons.at(-1)) : '';
+  const general = !headline && !presented && latest.kind === 'unknown' ? classifyGeneralError(latestReason) : '';
   const failedAction = latest.kind === 'unknown' && !general && !presented ? failed : '';
   const named = provider && !presented ? PROVIDER_NAMED_SUMMARY[latest.kind]?.(provider) : '';
   const chosen =

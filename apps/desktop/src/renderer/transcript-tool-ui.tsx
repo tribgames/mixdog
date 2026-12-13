@@ -697,6 +697,10 @@ function rowShowsOutcome(presentation: ToolActivityPresentation): boolean {
   return (splitLineDeltaTokens(presentation.resultLabel) as DetailLinePart[]).some((part) => part.delta);
 }
 
+function verbMetaLine(presentation: ToolActivityPresentation): string {
+  return toolActivityMetaLine({ ...presentation, resultLabel: '', fields: [], fieldsInline: false });
+}
+
 export function toolActivityMetaLine(presentation: ToolActivityPresentation): string {
   const verb = presentation.verb.trim().toLocaleLowerCase();
   // The row already opens with its verb: a part that only repeats it ("Run ·
@@ -744,7 +748,7 @@ export function ToolRowOutcome({
   // A row that cannot open, or names no subject, has nowhere else to keep its
   // status and id: they ride here, beside the verb ("실행 · 완료 · 971b88").
   if (metaBesideVerb && presentation.tone === 'neutral' && presentation.metaText) {
-    const meta = toolActivityMetaLine({ ...presentation, resultLabel: '', fields: [], fieldsInline: false });
+    const meta = verbMetaLine(presentation);
     if (meta) return <span className="tool-activity-item-result">{meta}</span>;
   }
   if (!presentation.resultLabel) return null;
@@ -938,9 +942,9 @@ const PREVIEW_CUT_SELECTOR = '.tool-panel:not([data-kind="command"]) > .tool-pan
  *  While running, its last five output lines stream live in the same region. */
 function renderToolActivityTerminal(
   presentation: ToolActivityPresentation,
-  outputText = presentation.outputText,
-  full = presentation,
-  liveTail = ''
+  outputText: string,
+  full: ToolActivityPresentation,
+  liveTail: string
 ) {
   const shownOutput = outputText || liveTail;
   const live = !outputText && Boolean(liveTail);
@@ -1002,7 +1006,7 @@ function renderToolActivityStructured(presentation: ToolActivityPresentation) {
   );
 }
 
-function renderToolActivityReplacement(presentation: ToolActivityPresentation, full = presentation) {
+function renderToolActivityReplacement(presentation: ToolActivityPresentation, full: ToolActivityPresentation) {
   const sides = [
     { kind: 'before', label: TOOL_DETAIL_LABELS.before, text: presentation.beforeText, copy: full.beforeText },
     { kind: 'after', label: TOOL_DETAIL_LABELS.after, text: presentation.afterText, copy: full.afterText },
@@ -1130,7 +1134,7 @@ function renderToolActivityDetails(
     !full.headerSubject &&
     full.tone === 'neutral' &&
     Boolean(full.metaText) &&
-    rawMetaLine === toolActivityMetaLine({ ...full, resultLabel: '', fields: [], fieldsInline: false });
+    rawMetaLine === verbMetaLine(full);
   const metaLine = headerAlreadyShowsMeta ? '' : rawMetaLine;
   return (
     <HeightSeat
@@ -1408,6 +1412,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   const surface = formatToolSurface(item.name, item.args);
   const category = classifyToolCategory(item.name, surface.args);
   const rawResult = item.result ?? item.rawResult;
+  const count = Math.max(1, Math.round(Number(item.count || 1)));
   const model = useMemo(
     () =>
       deriveToolCardModel(
@@ -1421,7 +1426,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
           callErrorCount: item.callErrorCount,
           exitErrorCount: item.exitErrorCount,
           count: item.count,
-          completedCount: done ? Math.max(1, Math.round(Number(item.count || 1))) : 0,
+          completedCount: done ? count : 0,
           startedAt: item.startedAt,
           completedAt: item.completedAt,
           aggregate: Boolean(item.aggregate),
@@ -1435,11 +1440,10 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
         },
         { formatElapsed }
       ) as ToolCardModel,
-    [item, done, startedAt]
+    [item, done, startedAt, count]
   );
   const hasResult = typeof rawResult === 'string' ? Boolean(rawResult.trim()) : rawResult != null;
   const hasDetails = Boolean(model.detailLine);
-  const count = Math.max(1, Math.round(Number(item.count || 1)));
   const partialMutation = callFailedCount > 0 && toolItemHasDiff(item);
   const outcomeTone = deriveToolOutcomeTone({
     pending: model.pending,
@@ -1458,6 +1462,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   }, [failure]);
   const errorCard = (failure || warning) && hasResult;
   const detailRowVisible = Boolean(model.detailLine) && open;
+  const localizedFailure = model.headerFailureText ? localizeToolHeaderFailure(model.headerFailure) || t('Failed') : '';
   return (
     <article
       className={`tool-card ${failure ? 'failed' : ''} ${warning ? 'warning' : ''} ${failureArrived ? 'failure-arrived' : ''} ${done ? 'settled' : ''}`}
@@ -1487,19 +1492,15 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
             {model.labelText}
           </b>
         </span>
-        {model.headerFailureText &&
-          (() => {
-            const localizedFailure = localizeToolHeaderFailure(model.headerFailure) || t('Failed');
-            return (
-              <span
-                className={`tool-state ${warning ? 'warning' : 'failed'}`}
-                role="status"
-                title={localizedFailure !== model.headerFailureText ? model.headerFailureText : undefined}
-              >
-                {localizedFailure}
-              </span>
-            );
-          })()}
+        {model.headerFailureText && (
+          <span
+            className={`tool-state ${warning ? 'warning' : 'failed'}`}
+            role="status"
+            title={localizedFailure !== model.headerFailureText ? model.headerFailureText : undefined}
+          >
+            {localizedFailure}
+          </span>
+        )}
         {!done && (
           <span className="sr-only" role="status">
             {t('Running')}

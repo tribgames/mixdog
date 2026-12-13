@@ -400,8 +400,6 @@ function WebhookEditor({
               onChange={(event) => setUrlName(event.currentTarget.value)}
             />
           </label>
-          {/* Field order (user decision): composer right under Name, then
-            Project → Delivery → Payload format as labeled fields. */}
           <div className="schedules-composer">
             <textarea
               name="webhook-instructions"
@@ -734,8 +732,6 @@ export function WebhooksPane({
             }
           />
         )}
-        {/* No loading flash: the list area stays empty until the first snapshot
-          lands (Schedules-page grammar). */}
         {loading && <InitialSurface />}
         {!loading && !noBot && webhooks.length > 0 && (
           <RoutineSortChips

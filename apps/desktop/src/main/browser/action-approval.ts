@@ -134,7 +134,7 @@ export interface BrowserApprovalRequest {
 
 /** Where an upload's files would land: `key` is bound by the approval,
  *  `url` is the receiving frame document (see ref-upload.ts `receiver`). */
-export interface UploadReceiverBinding {
+interface UploadReceiverBinding {
   key: string;
   url: string;
 }
@@ -168,8 +168,7 @@ export function browserNotApproved(reason = ''): string {
 }
 
 const TARGET_CHANGED = 'Browser Use approval target changed; nothing was dispatched';
-export const PAYMENT_CHECK_FAILED =
-  'Browser Use payment check failed: could not read the page; nothing was dispatched';
+export const PAYMENT_CHECK_FAILED = 'Browser Use payment check failed: could not read the page; nothing was dispatched';
 
 /** `scheme://host[:port]` of a URL; '' when it has no tuple origin. */
 export function originOfUrl(url: string): string {
@@ -519,13 +518,8 @@ function isRightClick(step: ApprovalStepInput): boolean {
 }
 
 function stepKind(step: ApprovalStepInput): 'submit' | 'post' | null {
-  if (step.submit === true) return 'submit';
   const action = normalizedAction(step.action);
-  if (action === 'press' && isEnterKey(step.key)) return 'submit';
-  if (action === 'type') {
-    const extracted = stepValueOf(step);
-    if (typeof extracted.value === 'string' && hasNewline(extracted.value)) return 'submit';
-  }
+  if (stepIsImplicitSubmit(step, action)) return 'submit';
   if (action === 'press' && isSpaceKey(step.key)) {
     const dom = step.dom;
     if (!dom) return null;
@@ -562,6 +556,15 @@ function stepKind(step: ApprovalStepInput): 'submit' | 'post' | null {
   return null;
 }
 
+function domActivatesButton(dom: StepDomFacts): boolean {
+  return (
+    dom.isButtonLike === true ||
+    (dom.role || '').toLowerCase() === 'button' ||
+    dom.unresolved === true ||
+    dom.inIframe === true
+  );
+}
+
 /** Whether payment evidence must be probed for this step: every submit/post step AND every activating click (or Space press)
  *  on a button-like control (including button-like controls that are neither native submit nor send-word). */
 export function stepProbesPayment(step: ApprovalStepInput): boolean {
@@ -569,28 +572,10 @@ export function stepProbesPayment(step: ApprovalStepInput): boolean {
   const action = normalizedAction(step.action);
   if (action === 'click') {
     if (isRightClick(step)) return false;
-    const dom = step.dom;
-    if (dom) {
-      return (
-        dom.isButtonLike === true ||
-        (dom.role || '').toLowerCase() === 'button' ||
-        dom.unresolved === true ||
-        dom.inIframe === true
-      );
-    }
+    if (step.dom) return domActivatesButton(step.dom);
     return (step.target?.role || '').toLowerCase() === 'button';
   }
-  if (action === 'press' && isSpaceKey(step.key)) {
-    const dom = step.dom;
-    if (dom) {
-      return (
-        dom.isButtonLike === true ||
-        (dom.role || '').toLowerCase() === 'button' ||
-        dom.unresolved === true ||
-        dom.inIframe === true
-      );
-    }
-  }
+  if (action === 'press' && isSpaceKey(step.key) && step.dom) return domActivatesButton(step.dom);
   return false;
 }
 
@@ -625,6 +610,14 @@ function summarizeStep(step: ApprovalStepInput): ApprovalStepSummary {
   };
 }
 
+function fillFieldStep(command: ApprovalStepInput, field: ApprovalStepInput): ApprovalStepInput {
+  return {
+    ...field,
+    action: normalizedAction(field.action) || 'fill',
+    ...(command.sensitive === true ? { sensitive: true } : {}),
+  };
+}
+
 /** Structured step summaries localized by the UI (no English sentences built in
  *  the classifier; no raw selectors in visible labels). */
 export function buildApprovalSteps(
@@ -635,13 +628,7 @@ export function buildApprovalSteps(
   if (topAction === 'sequence' && command.steps?.length) {
     steps = command.steps.map(summarizeStep);
   } else if (topAction === 'fill' && command.fields?.length) {
-    steps = command.fields.map((field) =>
-      summarizeStep({
-        ...field,
-        action: normalizedAction(field.action) || 'fill',
-        ...(command.sensitive === true ? { sensitive: true } : {}),
-      })
-    );
+    steps = command.fields.map((field) => summarizeStep(fillFieldStep(command, field)));
   } else {
     steps = [summarizeStep(command)];
   }
@@ -686,14 +673,7 @@ function describeApprovalDetails(
   }
   if (topAction === 'fill' && command.fields?.length) {
     return command.fields
-      .map(
-        (field, index) =>
-          `${index + 1}. ${formatDetailStep({
-            ...field,
-            action: normalizedAction(field.action) || 'fill',
-            ...(command.sensitive === true ? { sensitive: true } : {}),
-          })}`
-      )
+      .map((field, index) => `${index + 1}. ${formatDetailStep(fillFieldStep(command, field))}`)
       .join('\n');
   }
   return formatDetailStep(command);
@@ -888,11 +868,10 @@ export function inspectTargetOfStep(step: ApprovalStepInput): ApprovalInspectTar
 function stepIsInspectCandidate(step: ApprovalStepInput): boolean {
   const action = normalizedAction(step.action);
   return (
-    step.submit === true ||
+    stepIsImplicitSubmit(step, action) ||
     (action === 'click' && !isRightClick(step)) ||
     action === 'upload' ||
-    (action === 'press' && (isEnterKey(step.key) || isSpaceKey(step.key))) ||
-    (action === 'type' && typeof stepValueOf(step).value === 'string' && hasNewline(stepValueOf(step).value))
+    (action === 'press' && isSpaceKey(step.key))
   );
 }
 

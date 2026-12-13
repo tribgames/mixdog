@@ -68,26 +68,24 @@ export class BrowserSessionRegistry {
     const current = this.turnBySession.get(sessionId);
     if (!current) {
       this.turnBySession.set(sessionId, { live: new Set(), finishedTurn: turn, finishedAt: now });
-      this.onDiagnostic?.('browser-turn-finish', { session: sessionId.slice(-8), turn });
-      for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
+      this.announceTurnFinished(sessionId, turn);
       return;
     }
     if (current.live.has(turn)) {
       for (const live of current.live) if (live <= turn) current.live.delete(live);
       current.finishedTurn = Math.max(current.finishedTurn, turn);
       if (current.live.size === 0) current.finishedAt = now;
-      this.onDiagnostic?.('browser-turn-finish', {
-        session: sessionId.slice(-8),
-        turn,
-        liveTurns: current.live.size,
-      });
-      for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
+      this.announceTurnFinished(sessionId, turn, { liveTurns: current.live.size });
       return;
     }
     if (current.live.size > 0 || turn <= current.finishedTurn) return;
     current.finishedTurn = turn;
     current.finishedAt = now;
-    this.onDiagnostic?.('browser-turn-finish', { session: sessionId.slice(-8), turn });
+    this.announceTurnFinished(sessionId, turn);
+  }
+
+  private announceTurnFinished(sessionId: string, turn: number, detail?: Record<string, unknown>): void {
+    this.onDiagnostic?.('browser-turn-finish', { session: sessionId.slice(-8), turn, ...detail });
     for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
   }
 
@@ -101,13 +99,7 @@ export class BrowserSessionRegistry {
     current.finishedTurn = 0;
     current.finishedAt ??= now;
     if (!endedLive.length) return;
-    const lastTurn = Math.max(...endedLive);
-    this.onDiagnostic?.('browser-turn-finish', {
-      session: sessionId.slice(-8),
-      turn: lastTurn,
-      reason: 'link-closed',
-    });
-    for (const listener of this.turnFinishedListeners) listener(sessionId, lastTurn);
+    this.announceTurnFinished(sessionId, Math.max(...endedLive), { reason: 'link-closed' });
   }
 
   forgetTurn(sessionId: string): void {

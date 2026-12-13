@@ -180,37 +180,37 @@ function useRailPrefs(enabled: boolean) {
   // once per toggle instead of inside a (possibly re-invoked) state updater.
   const pinnedRef = useRef(usagePinned);
   pinnedRef.current = usagePinned;
-  const toggleUsagePin = () => {
+  // A local choice outranks a settings read still on its way.
+  const takeLocal = () => {
     revision.current += 1;
+    setSettingsReady(true);
+  };
+  const toggleUsagePin = () => {
+    takeLocal();
     const next = !pinnedRef.current;
     pinnedRef.current = next;
-    setSettingsReady(true);
     setUsagePinned(next);
     saveSetting('usagePinned', next);
   };
   // The ring mode is persisted beside the pin choice and applies at once.
   const setRailBars = (next: UsageRailBars) => {
-    revision.current += 1;
-    setSettingsReady(true);
+    takeLocal();
     setRailBarsState(next);
     saveSetting('usageRailShortLong', next === 'short-long');
   };
   const setAccountsExpanded = (next: boolean) => {
-    revision.current += 1;
-    setSettingsReady(true);
+    takeLocal();
     setAccountsExpandedState(next);
     saveSetting('usageAccountsExpanded', next);
   };
   const setRailPercent = (next: boolean) => {
-    revision.current += 1;
-    setSettingsReady(true);
+    takeLocal();
     setRailPercentState(next);
     saveSetting('usageRailPercent', next);
   };
   // Stored as two flags: 3 and All; neither means the default 5.
   const setRailSlots = (next: UsageRailSlots) => {
-    revision.current += 1;
-    setSettingsReady(true);
+    takeLocal();
     setRailSlotsState(next);
     for (const [key, value] of [
       ['usageRailSlotsThree', next === '3'],

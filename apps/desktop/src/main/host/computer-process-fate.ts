@@ -17,7 +17,7 @@ import {
   objectParams,
 } from './connection';
 
-export const HOST_COMPUTER_PROCESS_FATE = 'host/computer/processFate';
+const HOST_COMPUTER_PROCESS_FATE = 'host/computer/processFate';
 
 /** The host while the desktop's PowerShell Windows host runs, else null. */
 export type ProcessFateSource = () =>

@@ -3,9 +3,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-// SWC transform (user: 빌드 과정이 느리다): no custom babel plugins exist, so
-// the babel-based @vitejs/plugin-react only cost time — SWC cuts the 3600-
-// module renderer transform roughly in half.
 import react from '@vitejs/plugin-react-swc';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import type { OutputChunk } from 'rollup';
@@ -157,6 +154,8 @@ const selectedBuildTargets = new Set(
 );
 const buildTargetEnabled = (target: 'main' | 'preload' | 'renderer'): boolean =>
   selectedBuildTargets.size === 0 || selectedBuildTargets.has(target);
+
+const unminified = process.env.MIXDOG_DEV_UNMINIFIED === '1';
 
 const devRendererPort = (() => {
   const raw = process.env.MIXDOG_DEV_RENDERER_PORT;
@@ -340,7 +339,7 @@ export default defineConfig({
     esbuild: { keepNames: true },
     build: {
       reportCompressedSize: false,
-      minify: process.env.MIXDOG_DEV_UNMINIFIED === '1' ? false : 'esbuild',
+      minify: unminified ? false : 'esbuild',
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
@@ -354,7 +353,7 @@ export default defineConfig({
     esbuild: { keepNames: true },
     build: {
       reportCompressedSize: false,
-      minify: process.env.MIXDOG_DEV_UNMINIFIED === '1' ? false : 'esbuild',
+      minify: unminified ? false : 'esbuild',
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
@@ -447,7 +446,7 @@ export default defineConfig({
       target: 'chrome144',
       reportCompressedSize: false,
       // electron-vite defaults the renderer to minify:false (~35% more brotli bytes); build.cssMinify follows this value.
-      minify: process.env.MIXDOG_DEV_UNMINIFIED === '1' ? false : 'esbuild',
+      minify: unminified ? false : 'esbuild',
       modulePreload: { polyfill: false },
       rollupOptions: {
         input: {
@@ -525,7 +524,7 @@ export default defineConfig({
           mkdirSync(outDir, { recursive: true });
           writeFileSync(
             join(outDir, '.renderer-build-mode.json'),
-            `${JSON.stringify({ minified: process.env.MIXDOG_DEV_UNMINIFIED !== '1' })}\n`
+            `${JSON.stringify({ minified: !unminified })}\n`
           );
         },
       },

@@ -115,6 +115,9 @@ test('opening the pane by a file request joins the one initial read instead of q
   const wait = (ms = 30) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
   await wait();
   assert.equal(gates.length, 1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(dom.window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(dom.window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   await act(async () => {
     gates[0].resolve({
       value: {
@@ -130,7 +133,8 @@ test('opening the pane by a file request joins the one initial read instead of q
       },
     });
   });
-  await wait(400);
+  await act(async () => t.mock.timers.tick(400));
+  await act(async () => new Promise((resolve) => setImmediate(resolve)));
   assert.equal(gates.length, 1, 'no second whole-session read behind the initial one');
   assert.ok(document.querySelector('[data-session-diff-tab="src/b.ts"]'));
 });
@@ -235,10 +239,14 @@ test('an open Changes pane re-reads when the history is deleted and empties', as
   const view = await mountPane(t, 'sd-cleared', paths);
   assert.deepEqual(sectionPaths(view), ['src/a.ts', 'src/b.ts']);
   const reads = view.reads.length;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(view.dom.window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(view.dom.window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   // Delete history landed in the runtime; the island bumps the session's epoch.
   paths.length = 0;
   await act(async () => bumpTurnChangesEpoch('sd-cleared'));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+  await act(async () => t.mock.timers.tick(300));
+  await act(async () => new Promise((resolve) => setImmediate(resolve)));
   assert.ok(view.reads.length > reads, 'the pane re-read the session diff');
   assert.deepEqual(sectionPaths(view), []);
 });

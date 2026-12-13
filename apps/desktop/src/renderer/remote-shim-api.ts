@@ -266,10 +266,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     markSessionRead: (sessionId, messageCount, consumedUnread) =>
       call<boolean>('markSessionRead', [sessionId, messageCount, consumedUnread]),
     subscribeSessions: (listener) => sessionsCatalog.subscribe(listener),
-    subscribeSessionDeleted: (listener) => {
-      ctx.sessionDeletedListeners.add(listener);
-      return () => void ctx.sessionDeletedListeners.delete(listener);
-    },
+    subscribeSessionDeleted: (listener) => listenOn(ctx.sessionDeletedListeners, listener),
     listAgentPool: () => readCatalog(agentsCatalog, 'listAgentPool'),
     searchSessionContent: (query) => call('searchSessionContent', [query]),
     subscribeAgentPool: (listener) => agentsCatalog.subscribe(listener),

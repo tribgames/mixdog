@@ -708,12 +708,12 @@ export class BrowserProfileImportService {
   }
 
   private async readCookieReport(profileId: string, automatic: boolean): Promise<unknown> {
+    const importer = await this.nativeImporter('cookies');
+    if (!importer) throw new Error('The packaged native browser importer is not installed.');
     const read = (route: NativeCookieRoute): Promise<unknown> =>
       this.options.readNativeCookies
         ? this.options.readNativeCookies(profileId, route)
-        : this.readNativeCookies(profileId, route);
-    const importer = await this.nativeImporter('cookies');
-    if (!importer) throw new Error('The packaged native browser importer is not installed.');
+        : this.readNativeCookies(importer, profileId, route);
     if (!this.options.readNativeCookies && !(await this.importerReusesKeys(importer))) {
       // An importer built before key reuse always elevates, so it cannot run unattended.
       if (automatic) throw new Error('The installed browser importer cannot reuse a saved key; update the app.');
@@ -772,11 +772,11 @@ export class BrowserProfileImportService {
     return supported;
   }
 
-  private async readNativeCookies(profileId: string, route: NativeCookieRoute): Promise<unknown> {
-    const importer = await this.nativeImporter('cookies');
-    if (!importer) {
-      throw new Error('The packaged native browser importer is not installed.');
-    }
+  private async readNativeCookies(
+    importer: NativeBrowserImporter,
+    profileId: string,
+    route: NativeCookieRoute
+  ): Promise<unknown> {
     const args = ['import-cookies', '--browser', 'chrome', '--profile', profileId, '--json'];
     if (route.savedKey) args.push('--v20-key-stdin');
     if (!route.allowElevation) args.push('--no-elevation');

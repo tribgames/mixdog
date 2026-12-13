@@ -245,19 +245,13 @@ function useRemotePageInput({
     gestureRef,
   });
 
-  // Declared before the queue effect so an unmount releases a held press
-  // (and flushes coalesced motion) before the queue stops accepting input.
-  useEffect(
-    () => () => {
-      touch.dispose();
-      client.flush();
-    },
-    [touch, client]
-  );
   const dropTouch = useCallback(() => {
     touch.dispose();
     client.flush();
   }, [touch, client]);
+  // Declared before the queue effect so an unmount releases a held press
+  // (and flushes coalesced motion) before the queue stops accepting input.
+  useEffect(() => dropTouch, [dropTouch]);
   const touchLost = useCallback(
     (pointerId: number) => {
       touch.cancel(pointerId);
@@ -403,16 +397,6 @@ function remoteBrowserMoreActions({
     'credentialBusy' | 'credentialStatus' | 'credentialSuggestions' | 'fillStoredCredential'
   >;
 }): DockAction[] {
-  const openExternalAction = (separatorBefore: boolean): DockAction => ({
-    id: 'open-external',
-    label: t('Open in system browser'),
-    icon: ExternalLink,
-    separatorBefore,
-    disabled: !externalUrl,
-    onSelect: () => {
-      if (externalUrl) void api?.openExternal(externalUrl);
-    },
-  });
   let credentialLabel = t('Fill with stored credentials');
   if (credentialStatus === 'success') credentialLabel = t('Filled stored credentials');
   else if (credentialStatus === 'error') credentialLabel = t('Could not fill stored credentials');
@@ -475,7 +459,18 @@ function remoteBrowserMoreActions({
       onSelect: openImport,
     });
   }
-  if (narrow) moreActions.push(openExternalAction(moreActions.length > 0));
+  if (narrow) {
+    moreActions.push({
+      id: 'open-external',
+      label: t('Open in system browser'),
+      icon: ExternalLink,
+      separatorBefore: moreActions.length > 0,
+      disabled: !externalUrl,
+      onSelect: () => {
+        if (externalUrl) void api?.openExternal(externalUrl);
+      },
+    });
+  }
   moreActions.push(zoomBarAction(moreActions.length > 0));
   return moreActions;
 }

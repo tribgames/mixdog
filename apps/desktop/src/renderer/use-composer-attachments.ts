@@ -115,6 +115,28 @@ export function settledFromChip(live: ComposerAttachment, chip: ComposerAttachme
   return false;
 }
 
+function settleChipAt(live: ComposerAttachment[], index: number, updated: ComposerAttachment): ComposerAttachment[] {
+  settledFrom.set(updated, live[index]);
+  return [...live.slice(0, index), updated, ...live.slice(index + 1)];
+}
+
+export function withOriginalUpload(
+  chip: ComposerAttachment,
+  result: Awaited<NonNullable<ComposerAttachment['pendingOriginal']>>
+): ComposerAttachment {
+  const { pendingOriginal: _done, ...rest } = chip;
+  return result.originalRef
+    ? { ...rest, originalRef: result.originalRef, originalMimeType: result.originalMimeType ?? chip.mimeType }
+    : rest;
+}
+
+export function withPageCount(chip: ComposerAttachment, pages: number): ComposerAttachment {
+  const { pendingPageCount: _done, ...rest } = chip;
+  return { ...rest, pageCount: pages };
+}
+
+const withLine = (current: string, line: string) => [current, line].filter(Boolean).join('\n');
+
 /** The combined inline size limit each kind counts toward. */
 const INLINE_BUDGET_OF = { image: 'image', pdf: 'file', office: 'file', text: 'text' } as const satisfies Record<
   ComposerAttachment['kind'],
@@ -150,8 +172,7 @@ async function ingestComposerFiles(
   const fallbackPathsByIndex: (string | undefined)[] = new Array(files.length);
   const droppedByIndex: (File | undefined)[] = new Array(files.length);
   const serverWindow = isSshConnectionWindow();
-  const appendError = (message: string) =>
-    setAttachmentError((current) => [current, message].filter(Boolean).join('\n'));
+  const appendError = (message: string) => setAttachmentError((current) => withLine(current, message));
   const appendRefusal = ctx.refuseAttachment;
   const ids = files.map(() => attachmentSequence.current++);
   const slotState: Array<'pending' | 'attached' | 'failed'> = new Array(files.length).fill('pending');
@@ -296,12 +317,10 @@ async function ingestComposerFiles(
       } else if (oversized) {
         // Not a failure: the read tool opens these types from disk, whatever their size.
         ctx.setAttachmentInfo((current) =>
-          [
+          withLine(
             current,
-            t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name }),
-          ]
-            .filter(Boolean)
-            .join('\n')
+            t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name })
+          )
         );
       }
     } else if (unsupported) {
@@ -354,12 +373,9 @@ async function ingestComposerFiles(
         }
       );
       for (const item of toUpload) {
-        if (!uploadedIndices.has(item.index)) {
-          settleSlot(item.index, 'failed');
-          if (abandoned() && !reportedUploadErrors.has(item.index)) {
-            droppedByIndex[item.index] = item.file;
-          }
-        }
+        if (uploadedIndices.has(item.index)) continue;
+        settleSlot(item.index, 'failed');
+        if (abandoned() && !reportedUploadErrors.has(item.index)) droppedByIndex[item.index] = item.file;
       }
     }
   } else {
@@ -414,7 +430,7 @@ export function useComposerAttachments({
   }, []);
   const refuseAttachment = useCallback((reason: string) => {
     attachmentErrorCount.current += 1;
-    setAttachmentErrorState((current) => [current, reason].filter(Boolean).join('\n'));
+    setAttachmentErrorState((current) => withLine(current, reason));
   }, []);
   const [attachmentInfo, setAttachmentInfo] = useState('');
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
@@ -471,7 +487,7 @@ export function useComposerAttachments({
       const message = t('{{names}}: not attached — the conversation changed while it was loading.', {
         names: names.join(', '),
       });
-      setAttachmentError((current) => [current, message].filter(Boolean).join('\n'));
+      setAttachmentError((current) => withLine(current, message));
     },
     [setAttachmentError]
   );
@@ -512,12 +528,10 @@ export function useComposerAttachments({
               if (!loadSignal.aborted) {
                 unreadable.current.add(id);
                 setAttachmentError((existing) =>
-                  [
+                  withLine(
                     existing,
-                    t('{{name}} could not be read back. Remove it and attach it again.', { name: attachment.name }),
-                  ]
-                    .filter(Boolean)
-                    .join('\n')
+                    t('{{name}} could not be read back. Remove it and attach it again.', { name: attachment.name })
+                  )
                 );
               }
               return;
@@ -546,21 +560,12 @@ export function useComposerAttachments({
             const live = attachmentsRef.current;
             const index = live.findIndex((entry) => entry.pendingOriginal === original);
             if (index === -1) return;
-            const current = live[index];
-            const { pendingOriginal: _done, ...rest } = current;
-            const updated: ComposerAttachment = result.originalRef
-              ? {
-                  ...rest,
-                  originalRef: result.originalRef,
-                  originalMimeType: result.originalMimeType ?? current.mimeType,
-                }
-              : rest;
-            settledFrom.set(updated, current);
-            const settled = [...live.slice(0, index), updated, ...live.slice(index + 1)];
+            const settled = settleChipAt(live, index, withOriginalUpload(live[index], result));
             attachmentsRef.current = settled;
             setAttachments(settled);
-            if (result.error && claimOriginalUploadError(original)) {
-              setAttachmentError((existing) => [existing, result.error].filter(Boolean).join('\n'));
+            const { error } = result;
+            if (error && claimOriginalUploadError(original)) {
+              setAttachmentError((existing) => withLine(existing, error));
             }
           });
         }
@@ -572,10 +577,7 @@ export function useComposerAttachments({
             const live = attachmentsRef.current;
             const index = live.findIndex((entry) => entry.pendingPageCount === pageCount);
             if (index === -1) return;
-            const { pendingPageCount: _done, ...rest } = live[index];
-            const updated: ComposerAttachment = { ...rest, pageCount: pages };
-            settledFrom.set(updated, live[index]);
-            const settled = [...live.slice(0, index), updated, ...live.slice(index + 1)];
+            const settled = settleChipAt(live, index, withPageCount(live[index], pages));
             attachmentsRef.current = settled;
             setAttachments(settled);
           });
@@ -782,9 +784,7 @@ export function useComposerAttachments({
         return;
       }
       setAttachmentError((current) =>
-        [current, t("Folders from this PC can't be uploaded to the server. Attach the files inside instead.")]
-          .filter(Boolean)
-          .join('\n')
+        withLine(current, t("Folders from this PC can't be uploaded to the server. Attach the files inside instead."))
       );
     },
     [insertAbsolutePaths, setAttachmentError]

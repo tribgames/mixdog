@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { waitUntil } from '../bounded-wait.mjs';
 import { BootReports } from './boot-progress.ts';
 import { watchRecovery } from './failure-recovery.ts';
 
@@ -258,7 +259,9 @@ test('the real directory watch fires for the atomic replacement of daemon.json b
     const watcher = watch(dir, { persistent: false }, (_type, name) => named.push(String(name)));
     const code = `const fs=require('fs'),p=require('path');const t=p.join(${JSON.stringify(dir)},'daemon.json.tmp');fs.writeFileSync(t,'{"v":1}');fs.renameSync(t,p.join(${JSON.stringify(dir)},'daemon.json'));`;
     await new Promise((resolve) => spawn(process.execPath, ['-e', code]).on('exit', resolve));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitUntil(() => named.includes('daemon.json'), 'the watch to name daemon.json', { pollMs: 10 }).catch(
+      () => {}
+    );
     watcher.close();
     assert.ok(named.includes('daemon.json'), `events: ${named}`);
   } finally {

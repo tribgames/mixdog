@@ -1,5 +1,5 @@
 // Real Chromium owns the layout/scroll/transition interaction; jsdom cannot
-// reproduce the transient overflow that used to pan the entire tab strip.
+// reproduce the transient overflow that would pan the entire tab strip.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';

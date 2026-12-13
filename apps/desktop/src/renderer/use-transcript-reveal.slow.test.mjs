@@ -224,7 +224,7 @@ test('a revisit paints only rows at their final boxes, from its first frame when
   };
 
   await page.evaluate(() => window.settle());
-  // First visits settle as they always did: A (mount), then B and C.
+  // First visits settle: A (mount), then B and C.
   // Its data is present, but rows laid out in flow have no measured boxes
   // before their first layout: one covered frame at most, then the final,
   // settled rows (no later correction).

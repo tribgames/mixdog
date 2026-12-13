@@ -1921,21 +1921,19 @@ function Install-UnpackedBuild {
             Save-PendingDeploy -Entries $replaced -ExpectCore ([string]$fastPlan.groups.core.files.'mixdogd.exe')
             return
         }
-        if (-not $NoLaunch) {
-            $relaunchSw = [Diagnostics.Stopwatch]::StartNew()
-            Write-Step 'starting the fast-deployed app'
-            Start-DetachedMixdogApp
-            $fresh = Wait-ForFreshDaemon -Previous $daemonBefore -RelaunchExe $installedExe -DetachedRelaunch
-            if (-not $fresh) { throw 'Fast-deployed Mixdog did not publish a fresh daemon.' }
-            # A first start reads the whole converted profile before the window is composed.
-            if (-not (Wait-ForVisibleAppWindow -TimeoutSeconds 180)) {
-                throw 'Fast-deployed Mixdog did not open a visible application window.'
-            }
-            Assert-DeployReady -OtherThanPid $(if ($daemonBefore) { [int]$daemonBefore.pid } else { 0 }) `
-                -ExpectCore ([string]$fastPlan.groups.core.files.'mixdogd.exe') | Out-Null
-            $script:daemonAfter = Get-DaemonRecord
-            Save-LocalStepTiming 'relaunchAndReadyMs' $relaunchSw
+        $relaunchSw = [Diagnostics.Stopwatch]::StartNew()
+        Write-Step 'starting the fast-deployed app'
+        Start-DetachedMixdogApp
+        $fresh = Wait-ForFreshDaemon -Previous $daemonBefore -RelaunchExe $installedExe -DetachedRelaunch
+        if (-not $fresh) { throw 'Fast-deployed Mixdog did not publish a fresh daemon.' }
+        # A first start reads the whole converted profile before the window is composed.
+        if (-not (Wait-ForVisibleAppWindow -TimeoutSeconds 180)) {
+            throw 'Fast-deployed Mixdog did not open a visible application window.'
         }
+        Assert-DeployReady -OtherThanPid $(if ($daemonBefore) { [int]$daemonBefore.pid } else { 0 }) `
+            -ExpectCore ([string]$fastPlan.groups.core.files.'mixdogd.exe') | Out-Null
+        $script:daemonAfter = Get-DaemonRecord
+        Save-LocalStepTiming 'relaunchAndReadyMs' $relaunchSw
         # The previous generation goes only once this one is recorded as the deployed one.
         $commitSw = [Diagnostics.Stopwatch]::StartNew()
         $retiring = $true

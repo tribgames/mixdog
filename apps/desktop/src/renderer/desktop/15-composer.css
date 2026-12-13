@@ -1618,6 +1618,13 @@ ul.composer-island-jobs > .composer-island-row {
 .composer-quota-card[data-guidance-hidden="true"] .composer-quota-card-guide {
   visibility: hidden;
 }
+.composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-text,
+.composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-head {
+  flex-basis: 100%;
+}
+.composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-reset-sep {
+  display: none;
+}
 /* The island's primary button, as a pill: a still clock while off, a
    spinning loader while the resume is reserved. */
 .composer-quota-card .composer-quota-card-resume {
@@ -2837,15 +2844,12 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 .composer-tool {
   color: var(--mx-text);
 }
-/* Cursor-style composer circles, FLAT.
-   Send is a solid ink disc; the mic stays a quiet ghost circle until it
-   actually records. Placed after the shared 28px rule so 6px cannot win. */
+/* Placed after the shared 28px rule so 6px cannot win. */
 .composer-mic,
 .send-button {
   border-radius: var(--mx-radius-pill);
 }
-/* Cursor-weight glyphs inside the circles: the default row stroke reads
-   wispy at 16px on a filled disc. */
+/* The default row stroke reads wispy at 16px on a filled disc. */
 .composer-mic svg.lucide,
 .send-button svg.lucide {
   stroke-width: 1.75px;

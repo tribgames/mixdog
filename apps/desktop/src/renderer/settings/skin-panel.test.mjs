@@ -284,7 +284,7 @@ test('the custom-picture dialog scrim closes on a tap (pointerdown + click), not
     act(async () => {
       target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     });
-  // A mousedown alone (what iOS never sends for a tap) no longer decides anything.
+  // A mousedown alone (what iOS never sends for a tap) decides nothing.
   await act(async () => scrim.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
   assert.equal(closed, 0);
   // A press that starts in the card and lets go over the scrim keeps the dialog.

@@ -123,7 +123,7 @@ export const VISUALIZE_PROPOSAL_MIN_INTERVAL_MS = 300;
 /** A bar left alone dismisses itself after this long. */
 export const VISUALIZE_PROPOSAL_TTL_MS = 10_000;
 
-export interface VisualizeChoiceProposal {
+interface VisualizeChoiceProposal {
   id: number;
   sessionId: string;
   choice: VisualizeChoice;

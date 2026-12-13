@@ -143,6 +143,44 @@ async function defaultChannel(): Promise<RelayChannel> {
   return new MessageChannelMain() as unknown as RelayChannel;
 }
 
+/** Settles when `socket` opens; rejects on an error, a close or a refused upgrade before that. */
+function socketOpened(socket: RelaySocket): Promise<void> {
+  return new Promise<void>((resolveOpen, rejectOpen) => {
+    const remove = (event: string, listener: (...args: never[]) => void): void => {
+      if (typeof socket.off === 'function') socket.off(event, listener);
+      else socket.removeListener?.(event, listener);
+    };
+    const cleanup = (): void => {
+      remove('open', onOpen);
+      remove('error', onError);
+      remove('close', onClose);
+      remove('unexpected-response', onUnexpectedResponse);
+    };
+    const onOpen = (): void => {
+      cleanup();
+      resolveOpen();
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      rejectOpen(error);
+    };
+    const onClose = (code: number, reason: { toString(encoding?: string): string }): void => {
+      cleanup();
+      const text = reason ? reason.toString('utf8') : '';
+      rejectOpen(new Error(`The core socket closed before opening (code ${code}${text ? `: ${text}` : ''}).`));
+    };
+    const onUnexpectedResponse = (_request: unknown, response: { statusCode?: number }): void => {
+      cleanup();
+      socket.terminate();
+      rejectOpen(new Error(`The core refused the connection (HTTP ${response.statusCode}).`));
+    };
+    socket.once('open', onOpen);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+    socket.once('unexpected-response', onUnexpectedResponse);
+  });
+}
+
 export class CorePortRelay {
   private readonly live = new Map<string, Live>();
   private readonly watched = new Set<number>();
@@ -232,40 +270,7 @@ export class CorePortRelay {
         entry.port.postMessage({ t: 'closed', code, reason: text });
         entry.port.close();
       });
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        const remove = (event: string, listener: (...args: never[]) => void): void => {
-          if (typeof socket.off === 'function') socket.off(event, listener);
-          else socket.removeListener?.(event, listener);
-        };
-        const cleanup = (): void => {
-          remove('open', onOpen);
-          remove('error', onError);
-          remove('close', onClose);
-          remove('unexpected-response', onUnexpectedResponse);
-        };
-        const onOpen = (): void => {
-          cleanup();
-          resolveOpen();
-        };
-        const onError = (error: Error): void => {
-          cleanup();
-          rejectOpen(error);
-        };
-        const onClose = (code: number, reason: { toString(encoding?: string): string }): void => {
-          cleanup();
-          const text = reason ? reason.toString('utf8') : '';
-          rejectOpen(new Error(`The core socket closed before opening (code ${code}${text ? `: ${text}` : ''}).`));
-        };
-        const onUnexpectedResponse = (_request: unknown, response: { statusCode?: number }): void => {
-          cleanup();
-          socket.terminate();
-          rejectOpen(new Error(`The core refused the connection (HTTP ${response.statusCode}).`));
-        };
-        socket.once('open', onOpen);
-        socket.once('error', onError);
-        socket.once('close', onClose);
-        socket.once('unexpected-response', onUnexpectedResponse);
-      });
+      await socketOpened(socket);
       entry.openedAt = Date.now();
       // `replaced`: a live link of this window and slot was still open and was ended for this one; otherwise the last one had closed already (a reconnect) or there was none.
       linkLog('core-link-open', { role: endpoint.role, replaced });

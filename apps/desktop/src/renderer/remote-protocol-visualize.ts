@@ -14,7 +14,7 @@ import type { NodeCall, PhoneProtocolAdapter, PhoneProtocolHost } from './remote
 
 type Client = ProtocolClient<SessionFold>;
 
-const read = (host: PhoneProtocolHost, action: string, input: Record<string, unknown> = {}): Promise<any> =>
+const read = (host: PhoneProtocolHost, action: string, input: Record<string, unknown> = {}): Promise<unknown> =>
   rpc(host, 'visualize/command', { action, input });
 
 const hostState = (value: unknown): VisualizeHostState | null => {

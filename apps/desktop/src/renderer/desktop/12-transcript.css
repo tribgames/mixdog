@@ -536,7 +536,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   width: 8px;
   text-align: center;
 }
-/* Task transcript scale: Codex-like prose keeps paragraphs and lists on a
+/* Task transcript scale: prose keeps paragraphs and lists on a
    14/24 reading rhythm. Operational rows retain their smaller chrome scale. */
 /* 450 optical weight: variable Geist/Pretendard fill Hangul strokes the way
    heavier chat faces do — 400 read thin next to it. */

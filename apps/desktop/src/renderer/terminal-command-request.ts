@@ -14,10 +14,7 @@ type InputListener = (input: string) => void;
 const revealListeners = new Set<RevealListener>();
 const availabilityListeners = new Set<() => void>();
 const inputListeners = new Map<string, Set<InputListener>>();
-interface QueuedInput {
-  input: string;
-}
-const pendingInput = new Map<string, QueuedInput[]>();
+const pendingInput = new Map<string, string[]>();
 
 interface TerminalFocusRequest {
   sessionId: string;
@@ -123,17 +120,17 @@ export function handleTerminalRunRequest({ sessionId, terminalId, tabs }: Deskto
   if (terminalId) markTerminalRunUnseen(sessionId, terminalId);
 }
 
-function deliverInput(entry: QueuedInput, listeners: Iterable<InputListener>): void {
-  for (const listener of [...listeners]) listener(entry.input);
+function deliverInput(input: string, listeners: Iterable<InputListener>): void {
+  for (const listener of [...listeners]) listener(input);
 }
 
 export function requestTerminalCommand(sessionId: string, command: string): void {
   if (!sessionId || !command.trim()) return;
   const terminalId = activeSessionTerminalId(sessionId) || openSessionTerminalTab(sessionId).id;
-  const entry: QueuedInput = { input: terminalCommandInput(command) };
+  const input = terminalCommandInput(command);
   const listeners = inputListeners.get(terminalId);
-  if (listeners?.size) deliverInput(entry, listeners);
-  else pendingInput.set(terminalId, [...(pendingInput.get(terminalId) || []), entry]);
+  if (listeners?.size) deliverInput(input, listeners);
+  else pendingInput.set(terminalId, [...(pendingInput.get(terminalId) || []), input]);
   requestTerminalFocus(sessionId, terminalId);
   for (const listener of revealListeners) listener(sessionId);
 }
@@ -159,7 +156,7 @@ export function onTerminalCommandRequested(terminalId: string, listener: InputLi
   const pending = pendingInput.get(terminalId);
   if (pending) {
     pendingInput.delete(terminalId);
-    for (const entry of pending) deliverInput(entry, [listener]);
+    for (const input of pending) deliverInput(input, [listener]);
   }
   return () => {
     listeners.delete(listener);

@@ -22,7 +22,7 @@ import type { HostConnection } from '../connection';
 import { type EngineEvents, pushInternalConsole, pushRequestRefused } from './events';
 import { receiverKeyOf } from './precondition';
 
-export const HOST_BROWSER_PAGE_FACTS = 'host/browser/page/facts';
+const HOST_BROWSER_PAGE_FACTS = 'host/browser/page/facts';
 
 /** What the facts need that the guest and its record do not hold. */
 export interface FactsSource {

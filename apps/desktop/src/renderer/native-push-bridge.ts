@@ -191,6 +191,8 @@ const isApproval = (action: NativeNotificationAction): boolean =>
 // same one again: these keep it from being opened twice or settled in parallel.
 const publishedActionIds = new Set<string>();
 const settlingActionIds = new Set<string>();
+// The shell parks a handful at most.
+const MAX_DRAINED_ACTIONS = 8;
 
 /** Act on the actions the shell parked for the host this page is connected to.
  *  Other hosts' actions stay parked. An approval is acknowledged (removed from
@@ -213,8 +215,7 @@ export async function drainNativeNotificationActions(
   }
   if (!parked) return drainLegacyActions(native, host, retryDelayMs);
   let handled = 0;
-  // Bounded: the shell parks a handful at most.
-  for (const action of parked.slice(0, 8)) {
+  for (const action of parked.slice(0, MAX_DRAINED_ACTIONS)) {
     const id = action?.id;
     if (!id || !action.sessionId || settlingActionIds.has(id)) continue;
     handled += 1;
@@ -248,7 +249,7 @@ async function drainLegacyActions(
   retryDelayMs: number
 ): Promise<number> {
   let handled = 0;
-  for (let index = 0; index < 8; index += 1) {
+  for (let index = 0; index < MAX_DRAINED_ACTIONS; index += 1) {
     let action: NativeNotificationAction | null;
     try {
       action = (await native.call?.('takePendingAction')) ?? null;

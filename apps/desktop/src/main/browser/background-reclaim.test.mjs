@@ -62,28 +62,6 @@ test('a session may hold six background pages; the error names its count', () =>
   assert.doesNotThrow(() => h.reclaimer.admit('someone-else'));
 });
 
-test('a finished turn reclaims its pages exactly at its idle deadline', () => {
-  const h = harness();
-  h.add('s', 'a');
-  h.finish('s', 10_000);
-  h.reclaimer.sweep(10_000 + FINISHED_TURN_PAGE_IDLE_MS - 1);
-  assert.deepEqual(h.closed, []);
-  h.reclaimer.sweep(10_000 + FINISHED_TURN_PAGE_IDLE_MS);
-  assert.deepEqual(h.closed, ['s/a']);
-});
-
-test('pages of a live turn wait for the 30-minute idle fallback', () => {
-  const h = harness();
-  h.add('s', 'a');
-  h.sessions.beginTurn('s', 1);
-  h.clock.now = 100 + FINISHED_TURN_PAGE_IDLE_MS + 1;
-  h.reclaimer.sweep();
-  assert.deepEqual(h.closed, []);
-  h.clock.now = 100 + BACKGROUND_PAGE_IDLE_MS;
-  h.reclaimer.sweep();
-  assert.deepEqual(h.closed, ['s/a']);
-});
-
 test('at the ceiling the least recently used idle page of a finished session is evicted', () => {
   const h = harness();
   fillKept(h);

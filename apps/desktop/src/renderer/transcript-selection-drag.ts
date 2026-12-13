@@ -113,9 +113,6 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
     return region === 'above' || region === 'below';
   };
 
-  // Outside-viewport correction (see the header). One rAF loop per gesture
-  // segment spent outside; it ends itself the moment the pointer is back
-  // inside or the gesture finishes.
   let outsideFrame = 0;
   /** Mounted rows that carry text, as boxes; turn gaps never take a caret. */
   const textRowBoxes = (): DOMRect[] =>

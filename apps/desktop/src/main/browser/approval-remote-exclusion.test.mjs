@@ -8,9 +8,17 @@ import { withPhoneApi } from '../../renderer/test-support/phone-api-rig.mjs';
 // A paired web client receives and answers Browser Use approvals over the same
 // protocol request path as the PC.
 test('the remote renderer API listens for and answers a browser approval', async () => {
-  await withPhoneApi({}, async ({ api }) => {
-    assert.equal(typeof api.onBrowserApproval, 'function');
-    assert.equal(typeof api.browserApprovalDecide, 'function');
+  await withPhoneApi({}, async ({ ctx, api }) => {
+    const prompt = { id: 'a1', sessionId: 's' };
+    const answers = [];
+    ctx.browserApprovals.set('a1', { prompt, answer: (...args) => answers.push(args) > 0 });
+    const seen = [];
+    const stop = api.onBrowserApproval((event) => seen.push(event));
+    assert.deepEqual(seen, [prompt]);
+    await api.browserApprovalDecide('a1', 'allow', 'ok');
+    assert.deepEqual(answers, [['allow', 'ok']]);
+    assert.equal(ctx.browserApprovals.has('a1'), false);
+    stop();
   });
 });
 

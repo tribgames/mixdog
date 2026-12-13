@@ -36,8 +36,6 @@ export function sessionRailFit({ cellWidth, railPref }: { cellWidth: number; rai
   return { width, reserve: width + SESSION_RAIL_GAP };
 }
 
-// ── The one width every pane's panel takes, live ─────────────────────────
-
 let railWidthPref: number | null = null;
 const widthListeners = new Set<() => void>();
 
@@ -85,8 +83,6 @@ export function useSessionRailWidth(): number {
   );
 }
 
-// ── The slot each pane's panel offers its conversation ───────────────────
-
 export type SessionRailIncoming = { sessionId: string; draftId: string; covered: boolean };
 
 /** `sessionId`: the session the pane shows, the only one the panel draws;
@@ -96,7 +92,7 @@ export type SessionRailIncoming = { sessionId: string; draftId: string; covered:
  *  `incoming`: while a pane hands over, the incoming conversation's future
  *  panel state so it lays out its composer controls before reveal while the
  *  pane's dock and panel stay frozen on the outgoing conversation. */
-export type SessionRailSlot = {
+type SessionRailSlot = {
   element: HTMLElement | null;
   sessionId: string;
   draftId: string;
@@ -184,7 +180,7 @@ export function sessionRailPlace(
       ? sessionId === slot.incoming.sessionId
       : Boolean(draftId) && draftId === slot.incoming.draftId;
     if (matches) {
-      const host = conversation.handOver === 'incoming' ? null : onScreen ? slot.element : null;
+      const host = conversation.handOver !== 'incoming' && onScreen ? slot.element : null;
       return { host, taken: Boolean(onScreen && slot.element) && !slot.incoming.covered };
     }
   }

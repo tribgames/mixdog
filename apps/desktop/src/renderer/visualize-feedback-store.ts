@@ -34,7 +34,7 @@ export interface VisualizePinImage {
  *  pixels, `time` the video time in seconds, `elements` how many HTML
  *  elements lie wholly inside it, `anchor` (HTML) the element it lies in:
  *  the page draws it from there. */
-export type VisualizePinTarget =
+type VisualizePinTarget =
   | {
       type: 'element';
       selector: string;
@@ -87,8 +87,6 @@ export interface VisualizePin {
   target: VisualizePinTarget;
   image?: VisualizePinImage;
 }
-
-// ── Stored pins: this shape, or the one before `target` (element / region) ──
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -164,9 +162,6 @@ function storedImage(value: unknown): VisualizePinImage | undefined {
   return { data: raw.data, mimeType: 'image/png', width: raw.width, height: raw.height };
 }
 
-/** A stored pin in today's shape: one written before `target` existed
- *  (`element` / `region`, a `tag#id.class` label) is converted and relabelled;
- *  anything that cannot be a pin of a commentable pane is dropped (null). */
 function storedCurrentTarget(current: Record<string, unknown>, page: boolean) {
   if (current.type === 'element') return storedElement(current, current.path);
   if (current.type === 'region') return storedRegion(current, page);
@@ -180,6 +175,9 @@ function storedLegacyTarget(raw: Record<string, unknown>) {
   return legacyRegion ? storedRegion(legacyRegion, false) : null;
 }
 
+/** A stored pin in today's shape: one written before `target` existed
+ *  (`element` / `region`, a `tag#id.class` label) is converted and relabelled;
+ *  anything that cannot be a pin of a commentable pane is dropped (null). */
 export function visualizeStoredPin(value: unknown): VisualizePin | null {
   const raw = record(value);
   if (!raw) return null;
@@ -234,7 +232,7 @@ export interface VisualizeChoice {
 
 /** The tweak values the user moved off a page's defaults (one set per tab and
  *  pane), for the agent to bake into the file. */
-export interface VisualizeTweakSet {
+interface VisualizeTweakSet {
   tabId: string;
   tabLabel: string;
   pane: number;
@@ -276,7 +274,7 @@ function storedFeedback(): Map<string, VisualizeFeedback> {
             tweaks: Array.isArray(value.tweaks) ? value.tweaks : [],
           },
         ])
-        .filter(([, value]) => value.pins.length || value.choices.length || value.tweaks.length)
+        .filter(([, value]) => visualizeFeedbackPending(value))
     );
   } catch {
     return new Map();
@@ -322,13 +320,17 @@ let feedback = storedFeedback();
 const listeners = new Set<() => void>();
 let sequence = lastPinNumber(feedback);
 
+function emit(): void {
+  for (const listener of listeners) listener();
+}
+
 function update(sessionId: string, next: VisualizeFeedback): void {
   const map = new Map(feedback);
-  if (next.pins.length || next.choices.length || next.tweaks.length) map.set(sessionId, next);
+  if (visualizeFeedbackPending(next)) map.set(sessionId, next);
   else map.delete(sessionId);
   feedback = map;
   store(map);
-  for (const listener of listeners) listener();
+  emit();
 }
 
 export function visualizeFeedbackFor(sessionId: string | undefined): VisualizeFeedback {
@@ -465,7 +467,7 @@ let pinOpen: { sessionId: string; pinId: string; at: number } | null = null;
 
 export function requestVisualizePinOpen(sessionId: string, pinId: string, now = performance.now()): void {
   pinOpen = { sessionId, pinId, at: now };
-  for (const listener of listeners) listener();
+  emit();
 }
 
 /** The queued pin the pending request names, if it is in this tab (and pane, when given). */
@@ -488,7 +490,7 @@ export function peekVisualizePinOpen(
   if (!pin || !pinOpen) return null;
   if (now - pinOpen.at <= VISUALIZE_PIN_OPEN_TTL_MS) return pin;
   pinOpen = null;
-  for (const listener of listeners) listener();
+  emit();
   return null;
 }
 
@@ -503,7 +505,7 @@ export function takeVisualizePinOpen(
   const fresh = pinOpen !== null && now - pinOpen.at <= VISUALIZE_PIN_OPEN_TTL_MS;
   if (!pin) return null;
   pinOpen = null;
-  for (const listener of listeners) listener();
+  emit();
   return fresh ? pin : null;
 }
 
@@ -521,7 +523,7 @@ export function resetVisualizeFeedback(): void {
   feedback = new Map();
   pinOpen = null;
   store(feedback);
-  for (const listener of listeners) listener();
+  emit();
 }
 
 /** The numbered markers one pane's page draws (element pins and anchored
@@ -592,7 +594,7 @@ export function visualizeTweaksChip(tweaks: readonly VisualizeTweakSet[]): strin
   return `${VISUALIZE_TWEAKS_MARK} ${visualizeTweaksLabel(tweaks)}`;
 }
 
-export interface VisualizeFeedbackImage {
+interface VisualizeFeedbackImage {
   id: number;
   name: string;
   kind: 'image';

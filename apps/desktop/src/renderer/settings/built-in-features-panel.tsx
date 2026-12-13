@@ -509,6 +509,52 @@ function useLegacyModulePoll(api: PanelContext['api'], enabled: boolean, onModul
   }, [api, enabled, onModules]);
 }
 
+/** The feature whose detail is open: the caller's, or for the list itself one asked for from elsewhere, now or later. */
+function useOpenBuiltInFeature(initialFeature: BuiltInFeatureId | null, listed: boolean) {
+  const [openId, setOpenId] = useState<BuiltInFeatureId | null>(
+    () => initialFeature ?? (listed ? takeRequestedBuiltInFeature() : null)
+  );
+  useEffect(() => {
+    if (!listed) return undefined;
+    return subscribeBuiltInFeatureRequest(() => {
+      const asked = takeRequestedBuiltInFeature();
+      if (asked) setOpenId(asked);
+    });
+  }, [listed]);
+  return [openId, setOpenId] as const;
+}
+
+/** The built-in modules' status: the live feed over the requested read, or over an answer of the legacy read path. */
+function useToolModules(data: PanelContext['data']) {
+  // Prefer the live feed. Keep the read path for hosts that can serve the feature but do not publish this section.
+  const toolModulesSection = useSection<RecordValue>('toolModules');
+  const requestedModules = sectionLoaded(data, 'toolModules') ? record(data.toolModules) : undefined;
+  const [legacyModules, setLegacyModules] = useState<RecordValue>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new requested read supersedes the legacy answer
+  useEffect(() => setLegacyModules(undefined), [requestedModules]);
+  const fallbackModules = legacyModules ?? requestedModules;
+  const toolModules = useMemo(
+    () => ({ ...fallbackModules, ...record(toolModulesSection) }),
+    [fallbackModules, toolModulesSection]
+  );
+  const rememberModuleAnswer = (answer: RecordValue) =>
+    setLegacyModules((current) => ({ ...requestedModules, ...current, ...answer }));
+  return { toolModulesSection, requestedModules, fallbackModules, toolModules, setLegacyModules, rememberModuleAnswer };
+}
+
+/** Voice transcription's status: the last action's answer until a new read supersedes it. */
+function useVoiceStatus(read: unknown) {
+  const [voiceAnswer, setVoiceAnswer] = useState<RecordValue>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new voice read supersedes the last action's answer
+  useEffect(() => setVoiceAnswer(undefined), [read]);
+  const voice = voiceAnswer ?? record(read);
+  const adoptVoiceAnswer = (answer: RecordValue) => {
+    setVoiceAnswer(answer);
+    window.dispatchEvent(new CustomEvent('mixdog:voice-runtime-changed', { detail: answer }));
+  };
+  return { voice, setVoiceAnswer, adoptVoiceAnswer };
+}
+
 export function BuiltInFeaturesPanel({
   data,
   snapshot,
@@ -534,16 +580,7 @@ export function BuiltInFeaturesPanel({
   const localActions = useLocalProviderActions(run, pending || (!api.invokeCapability ? 'unavailable' : ''));
   // The list itself (no page's own feature, no caller's detail) opens on a feature asked for from elsewhere.
   const listed = !initialFeature && !onDetailClose;
-  const [openId, setOpenId] = useState<BuiltInFeatureId | null>(
-    () => initialFeature ?? (listed ? takeRequestedBuiltInFeature() : null)
-  );
-  useEffect(() => {
-    if (!listed) return undefined;
-    return subscribeBuiltInFeatureRequest(() => {
-      const asked = takeRequestedBuiltInFeature();
-      if (asked) setOpenId(asked);
-    });
-  }, [listed]);
+  const [openId, setOpenId] = useOpenBuiltInFeature(initialFeature, listed);
   const {
     settings,
     setSettings,
@@ -558,17 +595,8 @@ export function BuiltInFeaturesPanel({
   // Optimistic toggle state: the switch flips immediately and rolls back if
   // the round trip fails, instead of sitting still until the daemon answers.
   const [optimistic, setOptimistic] = useState<{ id: BuiltInFeatureId; value: boolean } | null>(null);
-  // Prefer the live feed. Keep the read path for hosts that can serve the feature but do not publish this section.
-  const toolModulesSection = useSection<RecordValue>('toolModules');
-  const requestedModules = sectionLoaded(data, 'toolModules') ? record(data.toolModules) : undefined;
-  const [legacyModules, setLegacyModules] = useState<RecordValue>();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new requested read supersedes the legacy answer
-  useEffect(() => setLegacyModules(undefined), [requestedModules]);
-  const fallbackModules = legacyModules ?? requestedModules;
-  const toolModules = useMemo(
-    () => ({ ...fallbackModules, ...record(toolModulesSection) }),
-    [fallbackModules, toolModulesSection]
-  );
+  const { toolModulesSection, requestedModules, fallbackModules, toolModules, setLegacyModules, rememberModuleAnswer } =
+    useToolModules(data);
   const localProvider = useLocalProviderStatus(toolModules.localProvider);
   const tidy = useTidyEngineStatus(
     api,
@@ -579,10 +607,7 @@ export function BuiltInFeaturesPanel({
   const autoEffort = useAutoEffortStatus(fallbackModules?.autoEffort);
   const computerReadiness = useComputerReadiness(api, openId === 'computer');
   const media = useMediaGeneration(api, openId === 'media' && !serverWindow);
-  const [voiceAnswer, setVoiceAnswer] = useState<RecordValue>();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new voice read supersedes the last action's answer
-  useEffect(() => setVoiceAnswer(undefined), [data.voice]);
-  const voice = voiceAnswer ?? record(data.voice);
+  const { voice, setVoiceAnswer, adoptVoiceAnswer } = useVoiceStatus(data.voice);
   const progress = voiceProgress(snapshot);
   // Without progress pushes, observe active installs through the read API;
   // do not poll once a job finishes or the user leaves this panel.
@@ -649,19 +674,11 @@ export function BuiltInFeaturesPanel({
     return saved[key] === next;
   };
 
-  const rememberModuleAnswer = (answer: RecordValue) =>
-    setLegacyModules((current) => ({ ...requestedModules, ...current, ...answer }));
-
   // Local Git is read again after a Git install: the live section republishes on the install itself, a host without it only
   // answers the read.
   const readModuleAnswer = async () => {
     const response = await api.invokeCapability?.<RecordValue>({ capability: 'getToolModuleSettings', args: [] });
     if (response?.value) rememberModuleAnswer(response.value);
-  };
-
-  const adoptVoiceAnswer = (answer: RecordValue) => {
-    setVoiceAnswer(answer);
-    window.dispatchEvent(new CustomEvent('mixdog:voice-runtime-changed', { detail: answer }));
   };
 
   const setEnabled = async (id: BuiltInFeatureId, next: boolean): Promise<boolean> => {

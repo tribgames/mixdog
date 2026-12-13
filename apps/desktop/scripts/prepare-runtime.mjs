@@ -304,11 +304,7 @@ async function prepareMainNative() {
   });
   await mkdir(outputDirectory, { recursive: true });
   await cp(join(targetRoot, triple, 'release', mainNativeBuiltFileName), output);
-  await writeFile(
-    cacheMarker,
-    `${JSON.stringify(identity, null, 2)}
-`
-  );
+  await writeFile(cacheMarker, `${JSON.stringify(identity, null, 2)}\n`);
   return { binary: output, identity };
 }
 
@@ -612,9 +608,7 @@ async function prepareDesktopNativeTools() {
     await cp(sources[index], destination);
     await assertTargetArchitecture(destination, `Native tool ${kind}`);
     // Executability belongs to the target's OS, not the machine that packed it.
-    if (embeddingTarget.platform !== 'win32' && kind !== 'token') {
-      await chmod(destination, 0o755);
-    }
+    if (embeddingTarget.platform !== 'win32') await chmod(destination, 0o755);
   }
   if (computerNativeBinary) {
     const destination = join(desktopNativeToolsDir, computerNativeFileName);

@@ -244,7 +244,7 @@ function sanitizeUsageDashboard(value: unknown): UsageRecord | null {
 }
 
 function rowCount(dashboard: UsageRecord): number {
-  return Array.isArray(dashboard.rows) ? dashboard.rows.length : 0;
+  return dashboardRows(dashboard).length;
 }
 
 function readCache(win: Window): UsageRecord {
@@ -663,7 +663,7 @@ export function applyAccountUsageWindows(provider: string, windows: unknown): bo
     providerPublished.delete(providerKey(id));
     for (const listener of [...accountSwitchListeners]) listener(id);
   }
-  const rows = Array.isArray(snapshot.dashboard.rows) ? (snapshot.dashboard.rows as UsageRecord[]) : [];
+  const rows = dashboardRows(snapshot.dashboard);
   const index = rows.findIndex((row) => String(row?.id || '') === id);
   if (!id || index < 0) return false;
   const accountWindows = scalarRecordList(windows, MAX_WINDOWS, MAX_WINDOW_KEYS);
@@ -697,8 +697,8 @@ export function applyAccountUsageWindows(provider: string, windows: unknown): bo
 /** An unsuccessful check must settle without restoring another account's
  *  quotas or leaving its replacement on an indefinite loading message. */
 function finishUsageChecks(win: Window): void {
-  const rows = snapshot.dashboard.rows as UsageRecord[] | undefined;
-  if (!rows?.some((row) => row.status === 'checking')) return;
+  const rows = dashboardRows(snapshot.dashboard);
+  if (!rows.some((row) => row.status === 'checking')) return;
   const dashboard: UsageRecord = {
     ...snapshot.dashboard,
     rows: rows.map((row) => {
@@ -1066,10 +1066,7 @@ function hasOrdinaryTransportHold(providerScope: ReadonlySet<string> | null, now
 
 function isFresh(providerScope: ReadonlySet<string> | null = null): boolean {
   const now = Date.now();
-  if (
-    rowCount(snapshot.dashboard) === 0 ||
-    (snapshot.dashboard.rows as UsageRecord[]).some((row) => row.status === 'checking')
-  ) {
+  if (rowCount(snapshot.dashboard) === 0 || dashboardRows(snapshot.dashboard).some((row) => row.status === 'checking')) {
     return false;
   }
   if (hasOrdinaryTransportHold(providerScope, now)) return true;
@@ -1178,29 +1175,22 @@ function syncResetRefresh(win: Window): void {
   publishResetVerificationState(now);
 
   let soonestDelay: number | null = null;
-  const consider = (delay: number) => {
+  const consider = (dueAt: number) => {
+    const delay = Math.min(Math.max(0, dueAt - now), MAX_RESET_TIMER_DELAY_MS);
     if (soonestDelay === null || delay < soonestDelay) soonestDelay = delay;
   };
 
   for (const window of windows) {
-    if (window.resetAt > now) {
-      const targetDelay = window.resetAt - now + USAGE_RESET_SETTLE_DELAY_MS;
-      consider(Math.min(targetDelay, MAX_RESET_TIMER_DELAY_MS));
-      continue;
-    }
-
-    const entry = elapsedResetState.get(window.key);
+    const entry = window.resetAt > now ? undefined : elapsedResetState.get(window.key);
     if (!entry) {
-      consider(Math.min(Math.max(0, window.resetAt + USAGE_RESET_SETTLE_DELAY_MS - now), MAX_RESET_TIMER_DELAY_MS));
+      consider(window.resetAt + USAGE_RESET_SETTLE_DELAY_MS);
       continue;
     }
     if (entry.status === 'exhausted') continue;
     if (entry.status === 'transport-failed') {
-      if (!hidden && isSchedulableTransportRetry(entry) && entry.nextDueAt !== null) {
-        consider(Math.min(Math.max(0, entry.nextDueAt - now), MAX_RESET_TIMER_DELAY_MS));
-      }
+      if (!hidden && isSchedulableTransportRetry(entry) && entry.nextDueAt !== null) consider(entry.nextDueAt);
     } else if (entry.nextDueAt !== null) {
-      consider(Math.min(Math.max(0, entry.nextDueAt - now), MAX_RESET_TIMER_DELAY_MS));
+      consider(entry.nextDueAt);
     }
   }
 
@@ -1317,18 +1307,15 @@ function reconcilePendingRetries(
       continue;
     }
     if (readStartedAt !== undefined) {
-      if (
-        readStartedAt >= entry.failedAt &&
-        entry.provider !== null &&
-        providerInScope(entry.provider, providerScope)
-      ) {
-        if (entry.forAuth && !forAuth) {
-          if (preservedProviders?.has(key)) continue;
-          const row = rowByProvider.get(key);
-          if (!row || (row.authenticated !== false && readingTime(row) === null)) continue;
-        }
-        retryStates.delete(key);
+      if (readStartedAt < entry.failedAt || entry.provider === null || !providerInScope(entry.provider, providerScope)) {
+        continue;
       }
+      if (entry.forAuth && !forAuth) {
+        if (preservedProviders?.has(key)) continue;
+        const row = rowByProvider.get(key);
+        if (!row || (row.authenticated !== false && readingTime(row) === null)) continue;
+      }
+      retryStates.delete(key);
       continue;
     }
     if (preservedProviders?.has(key)) continue;

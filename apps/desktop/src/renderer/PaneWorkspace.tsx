@@ -141,36 +141,24 @@ function renderPaneSurface(
   // Chat, editors and the utility tabs all render themselves: the mounted
   // layers below ARE the pane, so it needs no chrome of its own. A file tab
   // only qualifies while the host actually renders editors.
-  if (
+  const selfRendered =
     isConversationSelection(active) ||
-    (parksConversationBehindSelection(active) && (active?.kind !== 'file' || renderFileEditors))
-  ) {
-    return (
-      <>
-        {fileEditors}
-        {utilityTabs}
-      </>
-    );
-  }
-  if (interactive) {
-    return (
-      <>
-        {fileEditors}
-        {utilityTabs}
-        {renderActive(surfaceLeaf)}
-      </>
+    (parksConversationBehindSelection(active) && (active?.kind !== 'file' || renderFileEditors));
+  let surface: React.ReactNode = null;
+  if (!selfRendered && interactive) surface = renderActive(surfaceLeaf);
+  else if (!selfRendered && !handoff) {
+    surface = (
+      <button type="button" className="pane-placeholder" onClick={focusPane}>
+        <span className="pane-placeholder-title">{selectionLabel(active)}</span>
+        <span className="pane-placeholder-hint">{t('Click to work in this pane')}</span>
+      </button>
     );
   }
   return (
     <>
       {fileEditors}
       {utilityTabs}
-      {!handoff && (
-        <button type="button" className="pane-placeholder" onClick={focusPane}>
-          <span className="pane-placeholder-title">{selectionLabel(active)}</span>
-          <span className="pane-placeholder-hint">{t('Click to work in this pane')}</span>
-        </button>
-      )}
+      {surface}
     </>
   );
 }

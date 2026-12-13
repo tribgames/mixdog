@@ -243,7 +243,6 @@ function GeneratedMedia({
   square: boolean;
 }) {
   const api = window.mixdogDesktop;
-  const id = assetId;
   const remote = isRemoteHostRenderer();
   const openLabel = isSshConnectionWindow() ? t('Download to this PC and open') : t('Open file');
   const folderLabel = isSshConnectionWindow() ? t('Reveal in Files') : t('Open Folder');
@@ -252,28 +251,28 @@ function GeneratedMedia({
       const action = folder ? api?.openMediaFolder : api?.openMediaAsset;
       if (!action) throw new Error(t('Local file links can only be opened in the desktop app.'));
       // A server window downloads or reveals instead of handing a server path to this PC.
-      await (folder ? openMediaFolderFromWindow : openMediaAssetFromWindow)(api, id);
+      await (folder ? openMediaFolderFromWindow : openMediaAssetFromWindow)(api, assetId);
     } catch (error) {
       showErrorToast(t('Unable to open file'), error);
     }
   };
   // A reconnect makes a new URL only for the one whose media session ended; the still is kept, it already shows.
-  const laneOriginal = useLaneUrl(id, () => mediaUrl(api, id, 'original'));
+  const laneOriginal = useLaneUrl(assetId, () => mediaUrl(api, assetId, 'original'));
   const lanePreview = useLaneUrl(
-    id,
-    () => mediaUrl(api, id, artifact.kind === 'video' ? 'thumb' : 'display'),
+    assetId,
+    () => mediaUrl(api, assetId, artifact.kind === 'video' ? 'thumb' : 'display'),
     false
   );
   const kind = artifact.kind === 'video' || artifact.kind === 'audio' ? artifact.kind : 'image';
   // No media lane on a paired device: the asset is read over RPC instead.
-  const fallback = useGeneratedMediaFallback(api, id, kind, remote && !laneOriginal);
+  const fallback = useGeneratedMediaFallback(api, assetId, kind, remote && !laneOriginal);
   const actions = (
     <>
       {/* Same icon-only action grammar as the response copy control: transparent
         icon-button + tooltip, never a native grey text button. The host's
         OS cannot open anything for a paired device: it downloads instead. */}
       {remote ? (
-        <MediaDownloadButton assetId={id} name={artifact.name} />
+        <MediaDownloadButton assetId={assetId} name={artifact.name} />
       ) : (
         <button
           type="button"

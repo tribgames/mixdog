@@ -11,6 +11,13 @@ import {
   useState,
 } from 'react';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
+import {
+  MAX_FAVICON_URL_CHARS,
+  type ApprovalPageBox,
+  type ApprovalPageSnapshotData,
+  parseApprovalPageSnapshot,
+  safeApprovalImageUrl,
+} from './approval-prompt-media';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
@@ -70,15 +77,7 @@ export function addressOf(url: string): string {
     .replace(/\/$/, '');
 }
 
-import {
-  MAX_FAVICON_URL_CHARS,
-  type ApprovalPageBox,
-  type ApprovalPageSnapshotData,
-  parseApprovalPageSnapshot,
-  safeApprovalImageUrl,
-} from './approval-prompt-media';
 export { type ApprovalPageBox, type ApprovalPageSnapshotData, parseApprovalPageSnapshot, safeApprovalImageUrl };
-
 /** Cropped ask-time page snapshot with an optional target highlight box; clicking enlarges it in the image lightbox. */
 export function ApprovalPageSnapshot({ snapshot, label }: { snapshot: ApprovalPageSnapshotData; label?: string }) {
   const [open, setOpen] = useState(false);

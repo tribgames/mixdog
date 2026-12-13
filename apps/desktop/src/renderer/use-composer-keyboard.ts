@@ -38,6 +38,20 @@ function movePaletteIndex(
   return true;
 }
 
+function placeMention(
+  value: string,
+  match: { start: number; end: number },
+  token: string
+): { next: string; caret: number } {
+  const before = value.slice(0, match.start);
+  const after = value.slice(match.end);
+  // The caret lands past the separating space (an existing one is reused),
+  // so the finished mention does not reopen the palette.
+  const separated = after && /^\s/.test(after);
+  const inserted = `${token}${separated ? '' : ' '}`;
+  return { next: `${before}${inserted}${after}`, caret: before.length + inserted.length + (separated ? 1 : 0) };
+}
+
 interface ComposerKeyboardOptions {
   draft: {
     value: string;
@@ -168,14 +182,7 @@ export function useComposerKeyboard({
   const selectMention = useCallback(
     (path: string | undefined) => {
       if (!path || !mention.match) return;
-      const before = draft.value.slice(0, mention.match.start);
-      const after = draft.value.slice(mention.match.end);
-      // The caret lands past the separating space (an existing one is reused),
-      // so the finished mention does not reopen the palette.
-      const separated = after && /^\s/.test(after);
-      const inserted = `@${path}${separated ? '' : ' '}`;
-      const next = `${before}${inserted}${after}`;
-      const caret = before.length + inserted.length + (separated ? 1 : 0);
+      const { next, caret } = placeMention(draft.value, mention.match, `@${path}`);
       draft.set(next);
       draft.setCaretOffset(caret);
       mention.setDismissed('');
@@ -193,14 +200,7 @@ export function useComposerKeyboard({
   const selectSkillMention = useCallback(
     (name: string | undefined) => {
       if (!name || !skillMention.match) return;
-      const before = draft.value.slice(0, skillMention.match.start);
-      const after = draft.value.slice(skillMention.match.end);
-      // The caret lands past the separating space (an existing one is reused),
-      // so the finished mention does not reopen the palette.
-      const separated = after && /^\s/.test(after);
-      const inserted = `$${name}${separated ? '' : ' '}`;
-      const next = `${before}${inserted}${after}`;
-      const caret = before.length + inserted.length + (separated ? 1 : 0);
+      const { next, caret } = placeMention(draft.value, skillMention.match, `$${name}`);
       draft.ref.current = next;
       draft.set(next);
       draft.setCaretOffset(caret);

@@ -19,15 +19,16 @@ export type SearchContentResults = Array<{
   limitHit: boolean;
 }>;
 
+/** One project's file-name matches, cut to the display cap. */
+async function searchProjectNames(project: string, query: string): Promise<{ paths: string[]; limitHit: boolean }> {
+  const rawPaths = await window.mixdogDesktop.searchProjectFiles(project, query, NAME_SEARCH_FETCH_LIMIT);
+  const limitHit = rawPaths.length > NAME_SEARCH_LIMIT;
+  return { paths: limitHit ? rawPaths.slice(0, NAME_SEARCH_LIMIT) : rawPaths, limitHit };
+}
+
 /** File-name matches per project; failures reject instead of looking like empty results. */
 async function searchNames(projects: readonly string[], query: string): Promise<SearchNameResults> {
-  return Promise.all(
-    projects.map(async (project) => {
-      const rawPaths = await window.mixdogDesktop.searchProjectFiles(project, query, NAME_SEARCH_FETCH_LIMIT);
-      const limitHit = rawPaths.length > NAME_SEARCH_LIMIT;
-      return { project, paths: limitHit ? rawPaths.slice(0, NAME_SEARCH_LIMIT) : rawPaths, limitHit };
-    })
-  );
+  return Promise.all(projects.map(async (project) => ({ project, ...(await searchProjectNames(project, query)) })));
 }
 
 async function searchContents(
@@ -40,9 +41,7 @@ async function searchContents(
       if (window.mixdogDesktop.searchWorkspaceText) {
         return { project, ...(await window.mixdogDesktop.searchWorkspaceText(project, options)) };
       }
-      const rawPaths = await window.mixdogDesktop.searchProjectFiles(project, query, NAME_SEARCH_FETCH_LIMIT);
-      const limitHit = rawPaths.length > NAME_SEARCH_LIMIT;
-      const paths = limitHit ? rawPaths.slice(0, NAME_SEARCH_LIMIT) : rawPaths;
+      const { paths, limitHit } = await searchProjectNames(project, query);
       return {
         project,
         matchCount: paths.length,
@@ -136,6 +135,7 @@ export function useWorkspaceSearch(projectPath: string, active: boolean) {
         ...found,
       });
     };
+    const fail = (reason: unknown) => settle({ error: reason instanceof Error ? reason.message : String(reason) });
     if (searchProjects.length === 0) {
       settle({});
       return undefined;
@@ -144,12 +144,12 @@ export function useWorkspaceSearch(projectPath: string, active: boolean) {
       if (searchMode === 'names') {
         searchNames(searchProjects, trimmed)
           .then((names) => settle({ names }))
-          .catch((reason) => settle({ error: reason instanceof Error ? reason.message : String(reason) }));
+          .catch(fail);
         return;
       }
       searchContents(searchProjects, trimmed, searchOptions)
         .then((contents) => settle({ contents }))
-        .catch((reason) => settle({ error: reason instanceof Error ? reason.message : String(reason) }));
+        .catch(fail);
     }, 90);
     return () => window.clearTimeout(timer);
   }, [active, query, searchMode, searchOptions, searchProjects, searchProjectsKey]);

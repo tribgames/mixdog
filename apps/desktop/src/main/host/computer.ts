@@ -17,6 +17,7 @@ import { registerComputerCursor } from './computer-cursor';
 import { registerComputerAppInput, type ComputerAppInputDeps } from './computer-app-input';
 import { registerComputerAppWindows } from './computer-app-windows';
 import { type ComputerPixelsDeps, registerComputerPixels } from './computer-pixels';
+import { COMPUTER_UNAVAILABLE } from './computer-constants';
 import type { ComputerScopes } from './computer-scope';
 import {
   HOST_COMMAND_FAILED,
@@ -26,11 +27,8 @@ import {
   objectParams,
 } from './connection';
 
-import { COMPUTER_UNAVAILABLE } from './computer-constants';
-
-export { COMPUTER_UNAVAILABLE };
-export const HOST_COMPUTER_CAPTURE = 'host/computer/capture';
-export const HOST_COMPUTER_DISPLAYS = 'host/computer/displays';
+const HOST_COMPUTER_CAPTURE = 'host/computer/capture';
+const HOST_COMPUTER_DISPLAYS = 'host/computer/displays';
 
 /** What the host serves from, handed in by the process that owns the computer host (it reaches Electron, which this module does not). */
 export interface ComputerControl {

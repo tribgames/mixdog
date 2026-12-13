@@ -1,7 +1,20 @@
 /** Recovery owns only the read-only preflight, never the gesture or its
  * verification. A stale result after input must not replay the operation. */
+import { READ_REF_NODE_IDENTITY_FN } from '../approval-inspect';
 import { throwIfBrowserCancelled } from '../settle';
 import type { BrowserActionContext } from './types';
+
+/** The node `ref` names is still the one the approval bound (`approvedKey`). */
+export async function assertApprovedNode(
+  { guest, signal, services }: BrowserActionContext,
+  ref: string,
+  approvedKey: string
+): Promise<void> {
+  const liveKey = await services.refActions.callRef<string>(guest, ref, READ_REF_NODE_IDENTITY_FN, [], signal);
+  if (!liveKey || liveKey !== approvedKey) {
+    throw new Error('Browser Use approval target changed; nothing was dispatched');
+  }
+}
 
 export async function mutateRef<T>(
   context: BrowserActionContext,

@@ -55,6 +55,11 @@ type MenuPosition = CSSProperties & { transformOrigin?: string };
 /** One row of `tiles` with its gap (16-overlays.css `.mx-menu-tile`), to place the menu before it renders. */
 const TILE_ROW_HEIGHT = 62;
 
+function focusLost(): boolean {
+  const focused = document.activeElement;
+  return !focused || focused === document.body || focused === document.documentElement;
+}
+
 export function OpenSelect({
   options,
   value,
@@ -98,6 +103,7 @@ export function OpenSelect({
     if (!surfaceActive && open) setOpen(false);
   }, [open, surfaceActive]);
   const phoneSheet = usePhoneSheet(menuOpen, () => setOpen(false));
+  const menuPosition = phoneSheet ? undefined : position;
   const typeahead = useRef({ value: '', timer: 0 });
   const pendingActive = useRef<number | null>(null);
   const restoreFocusAfterDisabled = useRef(false);
@@ -189,8 +195,7 @@ export function OpenSelect({
     queueMicrotask(() => {
       // A choice that opened something and moved focus into it keeps it there.
       const focused = document.activeElement;
-      const lost = !focused || focused === document.body || focused === document.documentElement;
-      if (lost || root.current?.contains(focused) || menu.current?.contains(focused)) trigger.current?.focus();
+      if (focusLost() || root.current?.contains(focused) || menu.current?.contains(focused)) trigger.current?.focus();
     });
   };
 
@@ -220,18 +225,17 @@ export function OpenSelect({
       if (root.current?.contains(target) || menu.current?.contains(target)) return;
       setOpen(false);
     };
-    const reposition = () => updatePosition();
     document.addEventListener('pointerdown', close, true);
-    window.addEventListener('resize', reposition);
-    window.addEventListener('scroll', reposition, true);
-    window.visualViewport?.addEventListener('resize', reposition);
-    window.visualViewport?.addEventListener('scroll', reposition);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    window.visualViewport?.addEventListener('resize', updatePosition);
+    window.visualViewport?.addEventListener('scroll', updatePosition);
     return () => {
       document.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('resize', reposition);
-      window.removeEventListener('scroll', reposition, true);
-      window.visualViewport?.removeEventListener('resize', reposition);
-      window.visualViewport?.removeEventListener('scroll', reposition);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      window.visualViewport?.removeEventListener('resize', updatePosition);
+      window.visualViewport?.removeEventListener('scroll', updatePosition);
     };
   }, [menuOpen, updatePosition]);
 
@@ -246,10 +250,7 @@ export function OpenSelect({
     if (restoreFocusAfterDisabled.current) {
       restoreFocusAfterDisabled.current = false;
       queueMicrotask(() => {
-        const active = document.activeElement;
-        if (!active || active === document.body || active === document.documentElement) {
-          trigger.current?.focus();
-        }
+        if (focusLost()) trigger.current?.focus();
       });
     }
   }, [disabled, open]);
@@ -423,13 +424,7 @@ export function OpenSelect({
             data-phone-sheet={phoneSheet ? '' : undefined}
             aria-label={ariaLabel}
             aria-multiselectable={multiple || undefined}
-            style={
-              tiles
-                ? ({ ...(phoneSheet ? {} : position), '--mx-menu-columns': tiles } as CSSProperties)
-                : phoneSheet
-                  ? undefined
-                  : position
-            }
+            style={tiles ? ({ ...menuPosition, '--mx-menu-columns': tiles } as CSSProperties) : menuPosition}
             onKeyDown={onKeyDown}
           >
             {phoneSheet && <PhoneSheetHead title={tooltip || ariaLabel} />}

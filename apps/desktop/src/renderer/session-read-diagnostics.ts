@@ -39,7 +39,10 @@ export function beginSessionReadTrace(sessionId: string): string {
     settled: false,
     reported: new Set(),
   });
-  while (reads.size > MAX_READ_TRACES) reads.delete(reads.keys().next().value!);
+  for (const oldest of reads.keys()) {
+    if (reads.size <= MAX_READ_TRACES) break;
+    reads.delete(oldest);
+  }
   reportTranscriptRead(sessionId, traceId, 'request-start', {}, emitReadDiagnostic);
   return traceId;
 }

@@ -259,7 +259,11 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
       anchor: pageAnchor(data.anchor),
     };
   }
-  if (data.type !== 'picked' || !data.pick || typeof data.pick !== 'object') return null;
+  return data.type === 'picked' ? pickedMessage(data) : null;
+}
+
+function pickedMessage(data: Record<string, unknown>): VisualizeFeedbackPageMessage | null {
+  if (!data.pick || typeof data.pick !== 'object') return null;
   const id = clip(data.id, 64);
   const pick = data.pick as Record<string, unknown>;
   const node = pageNode(pick);

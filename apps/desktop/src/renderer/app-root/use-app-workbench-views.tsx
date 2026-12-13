@@ -370,27 +370,16 @@ export function useAppWorkbenchViews({
       onDeleteSession: deleteSession,
     };
     if (id === 'sessions') return <SessionSidebar {...sessionSidebarProps} />;
-    if (id === 'studio') {
-      return (
-        <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
-          <StudioPanel active={active} onShowStudio={sidebarShowStudio} />
-        </SessionSidebar>
-      );
-    }
+    const sidebarPanel = (body: React.ReactNode) => (
+      <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
+        {body}
+      </SessionSidebar>
+    );
+    if (id === 'studio') return sidebarPanel(<StudioPanel active={active} onShowStudio={sidebarShowStudio} />);
     if (DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey)) {
-      return (
-        <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
-          {renderSidebarPanel(id as SidebarPanelKey, active)}
-        </SessionSidebar>
-      );
+      return sidebarPanel(renderSidebarPanel(id as SidebarPanelKey, active));
     }
-    if (id === 'ports') {
-      return (
-        <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
-          <ServerPortsPanel active={active} />
-        </SessionSidebar>
-      );
-    }
+    if (id === 'ports') return sidebarPanel(<ServerPortsPanel active={active} />);
     if (id === 'session-diff') {
       if (!pane) return null;
       const sessionId = pane.sessionId;

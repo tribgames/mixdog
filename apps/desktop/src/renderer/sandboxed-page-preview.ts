@@ -186,9 +186,6 @@ export function openSandboxedPagePreview(
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.style.cssText = 'flex:1;min-height:0;border:0;width:100%;background:#fff';
-  // Preferred: the relay's /preview-frame page (own CSP, scripts allowed in an
-  // opaque origin) receives the document by postMessage once it says it is
-  // ready. If it never does (route missing), fall back to a plain srcdoc.
   const unload = loadSandboxedPage(frame, srcdoc);
   // The phone's back gesture closes the page instead of leaving the app.
   const unregisterBack = registerMobileBack(() => dismiss());

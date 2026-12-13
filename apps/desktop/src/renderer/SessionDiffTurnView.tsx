@@ -136,7 +136,7 @@ export function SessionDiffTurnView({
     return { id: path, path, file, row };
   };
   // Two ways of asking for one file are one tab.
-  const openTabs = [...new Map(tabs.files.map((asked) => [tabOf(asked).id, tabOf(asked)])).values()];
+  const openTabs = [...new Map(tabs.files.map(tabOf).map((tab) => [tab.id, tab] as const)).values()];
   const focus = tabs.focus ? tabOf(tabs.focus) : null;
   const focusRow = focus?.row ?? null;
   const visibleRows = focus ? (focusRow ? [focusRow] : []) : turn.rows;
@@ -237,7 +237,7 @@ export function SessionDiffTurnView({
     </p>
   );
   // The record's list first: unread, still being recorded, or failed. Then the selected tab's own state.
-  let body: ReactNode = sessionDiffStatus(
+  const listStatus = sessionDiffStatus(
     sessionId,
     {
       loading: !turn.answered && !turn.recording && !turn.listError,
@@ -248,40 +248,44 @@ export function SessionDiffTurnView({
     },
     turn.refresh
   );
-  if (!body && turn.recording) body = note(t("This turn's changes are still being recorded."));
-  else if (!body && focus && focus.file === null) body = <InitialSurface />;
+  let body: ReactNode;
+  if (listStatus) body = listStatus;
+  else if (turn.recording) body = note(t("This turn's changes are still being recorded."));
+  else if (focus && focus.file === null) body = <InitialSurface />;
   // A file the record does not list has no diff of this turn, however it was asked for; a list still being read
   // again (a newer end may list it) has not said so yet.
-  else if (!body && focus && !focusRow) {
+  else if (focus && !focusRow) {
     body = turn.fresh ? note(t('No diff was recorded for this file.')) : <InitialSurface />;
-  } else if (!body && turn.patchError)
+  } else if (turn.patchError)
     body = <ErrorNotice failed={t("Couldn't read this file's diff.")} error={turn.patchError} onRetry={turn.refresh} />;
-  else if (!body && visibleRows.length === 0) body = note(t('No changes'));
-  body ??= (
-    <SessionDiffStack
-      stackRef={bodyRef}
-      rows={visibleRows}
-      // A turn's rows carry their own patch.
-      withPatch={ownPatch}
-      focusRow={focusRow}
-      mode={viewMode}
-      isFolded={isFolded}
-      // Capped: every file but the selected one lists its header only.
-      selectedRow={turn.capped ? selectedRow : undefined}
-      onToggle={fileHeaderToggle({
-        capped: turn.capped,
-        rows: visibleRows,
-        selectedRow,
-        toggleCollapsed,
-        expandRow,
-        select: setSelectedPath,
-      })}
-      canRevertPath={cannotRevert}
-      onRevert={noRevert}
-      onOpenFile={onOpenFile}
-      onShowDiff={(path) => setTabs(withOpened(tabs, { path }))}
-    />
-  );
+  else if (visibleRows.length === 0) body = note(t('No changes'));
+  else {
+    body = (
+      <SessionDiffStack
+        stackRef={bodyRef}
+        rows={visibleRows}
+        // A turn's rows carry their own patch.
+        withPatch={ownPatch}
+        focusRow={focusRow}
+        mode={viewMode}
+        isFolded={isFolded}
+        // Capped: every file but the selected one lists its header only.
+        selectedRow={turn.capped ? selectedRow : undefined}
+        onToggle={fileHeaderToggle({
+          capped: turn.capped,
+          rows: visibleRows,
+          selectedRow,
+          toggleCollapsed,
+          expandRow,
+          select: setSelectedPath,
+        })}
+        canRevertPath={cannotRevert}
+        onRevert={noRevert}
+        onOpenFile={onOpenFile}
+        onShowDiff={(path) => setTabs(withOpened(tabs, { path }))}
+      />
+    );
+  }
   return (
     <SessionDiffFrame>
       {header}

@@ -185,8 +185,9 @@ export function moveRouteFocus(
   return true;
 }
 
-// What a route pane SHOWS, given the current route. Where that pane sits,
-// when it opens and which surface hosts it stays with the component.
+export function contextWindowSize(tokens: number): string {
+  return formatContextWindow(tokens).replace(/ Context$/, '');
+}
 
 /** The Auto effort switch below the effort row; null hides it (feature not
  *  installed or the model cannot change effort per turn). */
@@ -403,10 +404,9 @@ function RouteContextPane({
     setText(prefill.current);
     fieldRef.current?.focus();
     fieldRef.current?.select();
-    // Prefill once per edit session.
   }, [editing]);
   const atDefault = shownContextPercent === contextDefaultPercent && !contextCustom;
-  const tokensLabel = formatContextWindow(shownContextTokens).replace(/ Context$/, '');
+  const tokensLabel = contextWindowSize(shownContextTokens);
   const unitSuffix = /m$/i.test(text.trim()) ? '' : 'k';
   const tokensClassName = contextCustom ? 'route-context-tokens is-custom' : undefined;
   return (
@@ -448,7 +448,7 @@ function RouteContextPane({
             aria-label={t('Reset to default ({{percent}}%)', { percent: contextDefaultPercent })}
             onClick={onResetDefault}
           >
-            {formatContextWindow(defaultContextTokens).replace(/ Context$/, '')} · {t('Default')}
+            {contextWindowSize(defaultContextTokens)} · {t('Default')}
           </button>
         )}
       </div>

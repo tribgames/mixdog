@@ -38,6 +38,13 @@ export function createSessionState(host: SessionStateHost) {
   // mutation leaves it alone (the observation that follows depends on it);
   // every invalidation that retires refs drops it. It never rewrites a ref.
   const observationDeltaBySession: ObservationDeltaStore = new Map();
+  const sessionStores = {
+    framesBySession,
+    elementTargetsBySession,
+    observationDeltaBySession,
+    observedWindowBySession,
+    lastCaptureBySession,
+  };
 
   /** Frame ids are per host, so a stale id from another session is refused
    *  by lookup rather than by chance. */
@@ -100,45 +107,21 @@ export function createSessionState(host: SessionStateHost) {
         ...[...(frames?.values() || [])].flatMap((frame) => [...(frame.relatedWindowIds || []), frame.windowId || '']),
       ];
       if (!related.some((id) => ids.has(id.toLowerCase()))) continue;
-      invalidateComputerActionTargets(sessionId, {
-        framesBySession,
-        elementTargetsBySession,
-        observationDeltaBySession,
-      });
+      invalidateComputerActionTargets(sessionId, sessionStores);
       observedWindowBySession.delete(sessionId);
     }
   }
 
   function invalidateActionTargets(command: ComputerCommand): void {
-    invalidateComputerActionTargets(sessionIdFor(command), {
-      framesBySession,
-      elementTargetsBySession,
-      observationDeltaBySession,
-    });
+    invalidateComputerActionTargets(sessionIdFor(command), sessionStores);
   }
 
   function releaseSessionState(sessionId: string, releaseCaptureSession?: (releasedSessionId: string) => void): void {
-    releaseComputerSessionResources(
-      sessionId,
-      {
-        framesBySession,
-        elementTargetsBySession,
-        observationDeltaBySession,
-        observedWindowBySession,
-        lastCaptureBySession,
-      },
-      releaseCaptureSession
-    );
+    releaseComputerSessionResources(sessionId, sessionStores, releaseCaptureSession);
   }
 
   function invalidateWorkerGeneration(sessionId: string): void {
-    invalidateComputerWorkerGeneration(sessionId, {
-      framesBySession,
-      elementTargetsBySession,
-      observationDeltaBySession,
-      observedWindowBySession,
-      lastCaptureBySession,
-    });
+    invalidateComputerWorkerGeneration(sessionId, sessionStores);
   }
 
   function rememberElementTargets(command: ComputerCommand, elements: ComputerElementRecord[]): void {

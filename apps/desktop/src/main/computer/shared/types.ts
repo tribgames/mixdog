@@ -103,9 +103,9 @@ export interface ComputerCommand {
   /** fill_saved_login run by the core (browser/saved-login-host.ts): do one worker step of the fill and answer the
    *  worker's response unsettled (saved_login_response); the core owns the vault lookup and the order. */
   saved_login_step?: 'check' | 'type';
-  /** The value of a 	ype step, for the one write. */
+  /** The value of a `type` step, for the one write. */
   saved_login_text?: string;
-  /** The target the check step proved, handed back with the 	ype step. */
+  /** The target the check step proved, handed back with the `type` step. */
   saved_login_expected?: Record<string, unknown>;
 }
 

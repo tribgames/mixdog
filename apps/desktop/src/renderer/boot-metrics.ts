@@ -54,6 +54,7 @@ const context: DesktopBootContext =
   typeof window !== 'undefined' && window.mixdogDesktop?.bootContext
     ? window.mixdogDesktop.bootContext
     : browserBootContext();
+const contextFields = { bootId: context.bootId, ...(context.scenario ? { scenario: context.scenario } : {}) };
 const globalStages = new Set<string>();
 const surfaceMetrics = new Map<string, { startedAt: number; stages: Set<string> }>();
 const BOOT_METRIC_ENTRY_LIMIT = 512;
@@ -201,8 +202,7 @@ export function markBootStage(stage: string, details = ''): boolean {
   if (!cleanStage || globalStages.has(cleanStage)) return false;
   globalStages.add(cleanStage);
   append({
-    bootId: context.bootId,
-    ...(context.scenario ? { scenario: context.scenario } : {}),
+    ...contextFields,
     category: 'boot',
     stage: cleanStage,
     totalMs: totalMs(),
@@ -227,8 +227,7 @@ export function beginBootSurface(surface: string, rawKey: string): string {
   pruneSurfaceMetrics();
   queueBarrierRegistration(id);
   append({
-    bootId: context.bootId,
-    ...(context.scenario ? { scenario: context.scenario } : {}),
+    ...contextFields,
     category: 'surface',
     surface: cleanSurface,
     key,
@@ -258,8 +257,7 @@ export function reportBootSurfaceStage(surface: string, rawKey: string, stage: s
   }
   const total = totalMs();
   append({
-    bootId: context.bootId,
-    ...(context.scenario ? { scenario: context.scenario } : {}),
+    ...contextFields,
     category: 'surface',
     surface: cleanToken(surface),
     key: id.slice(id.indexOf(':') + 1),

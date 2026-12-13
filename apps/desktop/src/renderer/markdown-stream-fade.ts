@@ -47,27 +47,8 @@ function stretchesOf(node: FadeNode, own: number, base: number): FadeStretch[] {
   return found;
 }
 
-/** A text node holding [from, to) of text node `node`'s value, keeping where
- *  its characters sit (`offset`, `jumps`; unplaced if `node` was). */
-export function placedTextSlice<Node extends FadeNode>(node: Node, from: number, to: number): Node {
-  const value = (node.value ?? '').slice(from, to);
-  const baseOffset = node.offset;
-  if (baseOffset === undefined) return { type: 'text', value } as Node;
-  const jumps = node.jumps ?? [];
-  const offsetAt = (index: number) => {
-    let offset = baseOffset + index;
-    for (let at = 0; at < jumps.length && jumps[at] <= index; at += 2) offset = jumps[at + 1] + index - jumps[at];
-    return offset;
-  };
-  const inner: number[] = [];
-  for (let at = 0; at < jumps.length; at += 2) {
-    if (jumps[at] > from && jumps[at] < to) inner.push(jumps[at] - from, jumps[at + 1]);
-  }
-  return { type: 'text', value, offset: offsetAt(from), ...(inner.length > 0 ? { jumps: inner } : {}) } as Node;
-}
-
 /** When a stretch of revealed text starts fading, and for how long. */
-export interface StreamFadeStart {
+interface StreamFadeStart {
   at: number;
   ms: number;
 }
@@ -89,7 +70,7 @@ interface FadeShown extends StreamFadeStart {
 
 /** What a body's render brings on screen: the revealed text [from, to) has
  *  shown, `stretches` of it for the first time (StreamFadeTimeline.appear). */
-export interface StreamFadeAppearance {
+interface StreamFadeAppearance {
   readonly from: number;
   readonly to: number;
   readonly stretches: readonly FadeShown[];
@@ -148,7 +129,7 @@ function withinLength(ranges: readonly number[], length: number): number[] {
 }
 
 /** The timeline after one render pass (StreamFadeTimeline.read). */
-export interface StreamFadePass {
+interface StreamFadePass {
   /** Phrases with text not on screen yet (and the last one while it is
    *  open), in text order. */
   readonly phrases: readonly FadePhrase[];

@@ -131,12 +131,66 @@ export async function probePagePayment(
   let pageCardFailed = false;
   const items: Probe['resolved'] = [];
   const allFrames = [evaluate, ...childEvaluators];
+  const record = (probe: Probe) => {
+    anyPageCard ||= probe.pageCardEvidence;
+    items.push(...probe.resolved);
+  };
+  const readFrames = async (expression: string) => {
+    const probes: Array<Probe | null> = [];
+    for (const run of allFrames) probes.push(parseProbe(await run(expression).catch(() => null)));
+    return probes;
+  };
+  /** Reads one target's control; false when that read failed. */
+  const probeTarget = async (target: PaymentEvidenceTarget): Promise<boolean> => {
+    if ('unresolved' in target) return false;
+    if ('ref' in target) {
+      if (!callRef) return false;
+      let raw: unknown = null;
+      try {
+        raw = await callRef(target.ref, paymentEvidenceRefFunction(target.implicitSubmit === true));
+      } catch (error) {
+        if (error instanceof RefRecoveryStopError) throw error;
+      }
+      const probe = parseProbe(raw);
+      if (!probe || probe.resolved.length === 0) return false;
+      record(probe);
+      return true;
+    }
+    if ('selector' in target) {
+      let matched = false;
+      const expression = paymentEvidenceSelectorExpression(target.selector, target.nth, target.implicitSubmit === true);
+      for (const probe of await readFrames(expression)) {
+        if (!probe) {
+          pageCardFailed = true;
+          continue;
+        }
+        record(probe);
+        matched ||= probe.resolved.length > 0;
+      }
+      return matched;
+    }
+    if (!('point' in target)) return true;
+    const { x, y } = target.point;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const topProbe = parseProbe(await evaluate(paymentEvidencePointExpression(x, y)).catch(() => null));
+    if (!topProbe) return false;
+    record(topProbe);
+    if (!topProbe.inIframe) return topProbe.resolved.length > 0;
+    if (!resolvePointFrame) return false;
+    const inner = await resolvePointFrame({ x, y }).catch(() => null);
+    if (!inner) return false;
+    const childProbe = parseProbe(
+      await inner.evaluate(paymentEvidencePointExpression(inner.point.x, inner.point.y)).catch(() => null)
+    );
+    if (!childProbe || childProbe.inIframe || childProbe.resolved.length === 0) return false;
+    record(childProbe);
+    return true;
+  };
 
   for (const expression of focusedExpressions) {
     let exprResolved = false;
     let exprAnyFailed = false;
-    for (const run of allFrames) {
-      const probe = parseProbe(await run(expression).catch(() => null));
+    for (const probe of await readFrames(expression)) {
       if (!probe) {
         exprAnyFailed = true;
         pageCardFailed = true;
@@ -144,107 +198,22 @@ export async function probePagePayment(
       }
       // Focus sits in a frame this document cannot read: unless that frame answers itself, the control is unknown.
       exprAnyFailed ||= probe.inIframe;
-      anyPageCard ||= probe.pageCardEvidence;
-      if (probe.resolved.length > 0) {
-        exprResolved = true;
-        items.push(...probe.resolved);
-      }
+      record(probe);
+      exprResolved ||= probe.resolved.length > 0;
     }
-    if (!exprResolved && exprAnyFailed) {
-      targetFailed = true;
-    }
+    if (!exprResolved && exprAnyFailed) targetFailed = true;
   }
   if (needsPageCardPass) {
-    const pageCardExpr = paymentEvidenceExpression(false);
-    for (const run of allFrames) {
-      const probe = parseProbe(await run(pageCardExpr).catch(() => null));
+    for (const probe of await readFrames(paymentEvidenceExpression(false))) {
       if (!probe) {
         pageCardFailed = true;
         continue;
       }
-      anyPageCard ||= probe.pageCardEvidence;
-      items.push(...probe.resolved);
+      record(probe);
     }
   }
-  const clickRefDecl = paymentEvidenceRefFunction(false);
-  const submitRefDecl = paymentEvidenceRefFunction(true);
   for (const target of targets) {
-    if ('unresolved' in target) {
-      targetFailed = true;
-    } else if ('ref' in target) {
-      if (!callRef) {
-        targetFailed = true;
-        continue;
-      }
-      const decl = target.implicitSubmit === true ? submitRefDecl : clickRefDecl;
-      let raw: unknown = null;
-      try {
-        raw = await callRef(target.ref, decl);
-      } catch (error) {
-        if (error instanceof RefRecoveryStopError) throw error;
-        raw = null;
-      }
-      const probe = parseProbe(raw);
-      if (!probe || probe.resolved.length === 0) {
-        targetFailed = true;
-        continue;
-      }
-      anyPageCard ||= probe.pageCardEvidence;
-      items.push(...probe.resolved);
-    } else if ('selector' in target) {
-      const expr = paymentEvidenceSelectorExpression(target.selector, target.nth, target.implicitSubmit === true);
-      let matched = false;
-      for (const run of allFrames) {
-        const probe = parseProbe(await run(expr).catch(() => null));
-        if (!probe) {
-          pageCardFailed = true;
-          continue;
-        }
-        anyPageCard ||= probe.pageCardEvidence;
-        if (probe.resolved.length > 0) {
-          matched = true;
-          items.push(...probe.resolved);
-        }
-      }
-      if (!matched) {
-        targetFailed = true;
-      }
-    } else if ('point' in target) {
-      const { x, y } = target.point;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        targetFailed = true;
-        continue;
-      }
-      const topProbe = parseProbe(await evaluate(paymentEvidencePointExpression(x, y)).catch(() => null));
-      if (!topProbe) {
-        targetFailed = true;
-        continue;
-      }
-      anyPageCard ||= topProbe.pageCardEvidence;
-      items.push(...topProbe.resolved);
-      if (topProbe.inIframe) {
-        if (!resolvePointFrame) {
-          targetFailed = true;
-          continue;
-        }
-        const inner = await resolvePointFrame({ x, y }).catch(() => null);
-        if (!inner) {
-          targetFailed = true;
-          continue;
-        }
-        const childProbe = parseProbe(
-          await inner.evaluate(paymentEvidencePointExpression(inner.point.x, inner.point.y)).catch(() => null)
-        );
-        if (!childProbe || childProbe.inIframe || childProbe.resolved.length === 0) {
-          targetFailed = true;
-          continue;
-        }
-        anyPageCard ||= childProbe.pageCardEvidence;
-        items.push(...childProbe.resolved);
-      } else if (topProbe.resolved.length === 0) {
-        targetFailed = true;
-      }
-    }
+    if (!(await probeTarget(target))) targetFailed = true;
   }
   const payment = items.some((item) => item.commitLabel || (item.payLabel && anyPageCard));
   const needsPageCard = !payment && !anyPageCard && items.some((item) => item.payLabel && !item.commitLabel);

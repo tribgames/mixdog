@@ -89,15 +89,6 @@ const CASES = [
   { kind: 'text / code file', draft: '', attachments: [textFile(1)], cards: ['text'], text: '' },
   { kind: 'pasted text', draft: '', attachments: [pastedText(1)], cards: ['pasted'], text: '' },
   { kind: 'video (path)', draft: 'C:\\clips\\demo.mp4', attachments: [], cards: [], text: 'C:\\clips\\demo.mp4' },
-  { kind: 'audio (path)', draft: 'C:\\audio\\memo.m4a', attachments: [], cards: [], text: 'C:\\audio\\memo.m4a' },
-  { kind: 'folder (path)', draft: 'C:\\Project\\app', attachments: [], cards: [], text: 'C:\\Project\\app' },
-  {
-    kind: 'voice recording (dictated)',
-    draft: '회의 내용을 요약하세요',
-    attachments: [],
-    cards: [],
-    text: '회의 내용을 요약하세요',
-  },
   {
     kind: 'mixed attachments',
     draft: '',

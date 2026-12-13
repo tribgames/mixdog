@@ -468,6 +468,7 @@ export function DockHeaderRow({
   const inline = split.inline;
   const menu = [...split.menu, ...phoneSwitch];
   const closeText = closeLabel ?? t('Close panel');
+  const expandText = isExpanded ? (restoreLabel ?? t('Restore')) : (expandLabel ?? t('Expand'));
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the row takes the group role whenever it carries a name.
     <div
@@ -497,8 +498,8 @@ export function DockHeaderRow({
           <button
             type="button"
             className="browser-pane-nav-button"
-            aria-label={isExpanded ? (restoreLabel ?? t('Restore')) : (expandLabel ?? t('Expand'))}
-            data-tooltip={isExpanded ? (restoreLabel ?? t('Restore')) : (expandLabel ?? t('Expand'))}
+            aria-label={expandText}
+            data-tooltip={expandText}
             onClick={toggleExpanded}
           >
             {isExpanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}

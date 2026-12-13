@@ -8,13 +8,23 @@ const h = React.createElement;
 const patchFor = (path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`;
 
 async function mountPane(t, desktop, props) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => t.mock.timers.reset());
   const view = installTestDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent'],
     rootId: 'root',
   });
   view.window.mixdogDesktop = desktop;
   // Landed file patches are announced in one batch per 100ms.
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+  const settle = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+    await act(async () => {
+      t.mock.timers.tick(150);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+  };
   await act(async () => view.root.render(h(SessionDiffPane, { active: true, onClose() {}, ...props })));
   await settle();
   return { ...view, settle, q: (selector) => view.document.querySelector(selector) };

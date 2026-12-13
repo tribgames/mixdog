@@ -7,6 +7,8 @@ import type { GoalSnapshot } from './desktop-types';
 
 type GoalEditorValue = { objective: string; timeLimitMinutes: number };
 
+const MAX_TIME_LIMIT_MINUTES = 7 * 24 * 60;
+
 export function ComposerGoalDialog({
   anchor,
   disabled,
@@ -65,7 +67,7 @@ export function ComposerGoalDialog({
               !objective.trim() ||
               !Number.isInteger(duration) ||
               duration < 0 ||
-              duration > 10080 ||
+              duration > MAX_TIME_LIMIT_MINUTES ||
               busy ||
               disabled
             )
@@ -105,7 +107,7 @@ export function ComposerGoalDialog({
             <input
               type="number"
               min="0"
-              max="10080"
+              max={MAX_TIME_LIMIT_MINUTES}
               step="1"
               value={minutes}
               disabled={busy}

@@ -15,6 +15,7 @@ import type {
   DesktopCapabilityReadResult,
   DesktopCapabilityResult,
   DesktopShellJobOutput,
+  DesktopShellStopResult,
   SessionSnapshot,
 } from '../contract';
 import type { DesktopSectionsSnapshot } from '../contract-sections';
@@ -184,7 +185,7 @@ export interface CapabilityLane {
    *  never an error surfaced to the UI); the harness case `deleteSession-missing` records Node ok / Rust `threadNotFound`. */
   deleteSession(sessionId: string): Promise<void>;
   /** `thread/backgroundTerminals/terminate` | `release`, answered as the host did: a failed call is `{stopped|released: false, error}`. */
-  stopShellJob(sessionId: string, taskId: string): Promise<ShellJobResult>;
+  stopShellJob(sessionId: string, taskId: string): Promise<DesktopShellStopResult>;
   releaseShellJob(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }>;
   /** `thread/backgroundTerminals/output`: reads visible combined output from `offset` with optional long-poll `waitMs`. */
   readShellJobOutput(
@@ -192,7 +193,7 @@ export interface CapabilityLane {
     taskId: string,
     offset?: number,
     waitMs?: number
-  ): Promise<ShellJobOutputResult>;
+  ): Promise<DesktopShellJobOutput>;
   /** The config key `quotaAutoResume` (desktop-services.md A2/D1): read from the `config` section, written with
    *  `config/value/write`; on unless it is `false`. */
   getQuotaAutoResume(): Promise<boolean>;
@@ -202,15 +203,6 @@ export interface CapabilityLane {
    *  core is no longer asking for that id or another decision resolved it first, as Node answered a settled approval. */
   resolveToolApproval(sessionId: string, id: string, decision: Record<string, unknown>): Promise<boolean>;
 }
-
-export interface ShellJobResult {
-  stopped: boolean;
-  unconfirmed?: boolean;
-  finished?: boolean;
-  error?: string;
-}
-
-type ShellJobOutputResult = DesktopShellJobOutput;
 
 /** The capabilities that name their session as an argument and that Node answers, for a session that is not there, with
  *  `session is not the active session` (`session-api/lifecycle.mjs`, `quota-resume.mjs` `requireAddressed`); the core

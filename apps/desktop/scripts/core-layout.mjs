@@ -50,7 +50,7 @@ export async function stageOfficeTemplates(executableDir, source = OFFICE_TEMPLA
 }
 
 /** What is missing of the templates beside the executable in `executableDir`. */
-export const officeTemplateProblems = (executableDir) =>
+const officeTemplateProblems = (executableDir) =>
   OFFICE_TEMPLATE_FILES.filter((file) => !isFile(join(executableDir, OFFICE_TEMPLATES_DIR, file))).map(
     (file) => `missing Office template ${OFFICE_TEMPLATES_DIR}/${file} beside the core`
   );
@@ -101,7 +101,7 @@ export const desktopMixdogRoot = (resources) => join(resources, UNPACKED_NODE_MO
 export const onnxRuntimeSupported = (platform, arch) => !(platform === 'darwin' && arch === 'x64');
 
 /** The library file onnxruntime-node's binding loads, per platform. */
-const ORT_LIBRARY_FILE = Object.freeze({
+export const ORT_LIBRARY_FILE = Object.freeze({
   win32: 'onnxruntime.dll',
   linux: 'libonnxruntime.so.1',
   darwin: 'libonnxruntime.1.dylib',

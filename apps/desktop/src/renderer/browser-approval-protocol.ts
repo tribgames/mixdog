@@ -9,20 +9,25 @@ import {
   safeApprovalImageUrl,
 } from './approval-prompt-media';
 
-type BrowserApprovalFallbackKind =
-  | 'field'
-  | 'button'
-  | 'link'
-  | 'checkbox'
-  | 'radio'
-  | 'switch'
-  | 'tab'
-  | 'menuItem'
-  | 'option'
-  | 'select';
+const FALLBACK_KINDS = [
+  'field',
+  'button',
+  'link',
+  'checkbox',
+  'radio',
+  'switch',
+  'tab',
+  'menuItem',
+  'option',
+  'select',
+] as const;
+type BrowserApprovalFallbackKind = (typeof FALLBACK_KINDS)[number];
+
+const STEP_VERBS = ['fill', 'select', 'click', 'press', 'upload', 'hover', 'scroll', 'read', 'navigate', 'other'] as const;
+type BrowserApprovalStepVerb = (typeof STEP_VERBS)[number];
 
 export type BrowserApprovalStepSummary = {
-  verb: 'fill' | 'select' | 'click' | 'press' | 'upload' | 'hover' | 'scroll' | 'read' | 'navigate' | 'other';
+  verb: BrowserApprovalStepVerb;
   action?: string;
   label: string;
   fallback?: BrowserApprovalFallbackKind;
@@ -108,43 +113,16 @@ function normalizeFormFields(value: unknown): BrowserApprovalPrompt['formFields'
   return out.length ? out : undefined;
 }
 
-const VALID_VERBS = new Set([
-  'fill',
-  'select',
-  'click',
-  'press',
-  'upload',
-  'hover',
-  'scroll',
-  'read',
-  'navigate',
-  'other',
-]);
-
-const VALID_FALLBACKS = new Set<BrowserApprovalFallbackKind>([
-  'field',
-  'button',
-  'link',
-  'checkbox',
-  'radio',
-  'switch',
-  'tab',
-  'menuItem',
-  'option',
-  'select',
-]);
+const VALID_VERBS: ReadonlySet<string> = new Set(STEP_VERBS);
+const VALID_FALLBACKS: ReadonlySet<string> = new Set(FALLBACK_KINDS);
 
 function normalizeSteps(value: unknown): BrowserApprovalPrompt['steps'] {
   if (!Array.isArray(value)) return undefined;
   const out = value.filter(isObj).map((step) => {
     const rawVerb = text(step.verb);
-    const verb = (VALID_VERBS.has(rawVerb) ? rawVerb : 'other') as NonNullable<
-      BrowserApprovalPrompt['steps']
-    >[number]['verb'];
+    const verb = (VALID_VERBS.has(rawVerb) ? rawVerb : 'other') as BrowserApprovalStepVerb;
     const rawFallback = text(step.fallback);
-    const fallback = VALID_FALLBACKS.has(rawFallback as BrowserApprovalFallbackKind)
-      ? (rawFallback as BrowserApprovalFallbackKind)
-      : undefined;
+    const fallback = VALID_FALLBACKS.has(rawFallback) ? (rawFallback as BrowserApprovalFallbackKind) : undefined;
     return {
       verb,
       ...(text(step.action) ? { action: text(step.action) } : {}),

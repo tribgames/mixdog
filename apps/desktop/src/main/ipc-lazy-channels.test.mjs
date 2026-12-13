@@ -1,24 +1,36 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DESKTOP_IPC } from '../shared/contract';
+import { registerBrowserIpc } from './ipc-browser.ts';
+import { registerComputerIpc } from './ipc-computer.ts';
+import { registerFileDialogIpc } from './ipc-file-dialogs.ts';
 import { LAZY_IPC_CHANNELS } from './ipc-lazy-channels';
+import { registerProjectFileIpc } from './ipc-project-files.ts';
+import { registerProjectIpc } from './ipc-projects.ts';
+import { registerSourceControlIpc } from './ipc-source-control.ts';
+import { registerVisualizeIpc } from './ipc-visualize.ts';
 
-const nameOf = new Map(Object.entries(DESKTOP_IPC).map(([name, channel]) => [channel, name]));
-const handled = (file) =>
-  [...readFileSync(new URL(file, import.meta.url), 'utf8').matchAll(/\bhandle\(\s*DESKTOP_IPC\.(\w+)/g)].map(
-    ([, name]) => name
-  );
-const listed = (...families) =>
-  families.flatMap((family) => LAZY_IPC_CHANNELS[family].map((channel) => nameOf.get(channel)));
+/** The channels a family's register function hands its `handle`, in order (registration only: no handler runs). */
+const handled = (register, options = {}) => {
+  const channels = [];
+  register({ ...options, handle: (channel) => channels.push(channel) });
+  return channels;
+};
+const listed = (...families) => families.flatMap((family) => LAZY_IPC_CHANNELS[family]);
+const anything = new Proxy({}, { get: () => async () => null });
 
 test('each lazily loaded family registers exactly the channels ipc.ts reserves for it, in order', () => {
-  assert.deepEqual(handled('./ipc-file-dialogs.ts'), listed('fileDialogs'));
-  assert.deepEqual(handled('./ipc-projects.ts'), listed('projects'));
-  assert.deepEqual(handled('./ipc-project-files.ts'), listed('projectFiles'));
-  assert.deepEqual(handled('./ipc-server-files.ts'), listed('serverFiles'));
-  assert.deepEqual(handled('./ipc-browser.ts'), listed('browser'));
-  assert.deepEqual(handled('./ipc-computer.ts'), listed('computer'));
-  assert.deepEqual(handled('./ipc-visualize.ts'), listed('visualize'));
-  assert.deepEqual(handled('./ipc-source-control.ts'), listed('sourceControl'));
+  assert.ok(Object.values(LAZY_IPC_CHANNELS).flat().every((channel) => Object.values(DESKTOP_IPC).includes(channel)));
+  assert.deepEqual(handled(registerFileDialogIpc, { window: {}, dialog: {}, nativeT: (key) => key }), listed('fileDialogs'));
+  assert.deepEqual(handled(registerProjectIpc, { host: {}, shell: {} }), listed('projects'));
+  assert.deepEqual(handled(registerProjectFileIpc, { host: {}, shell: {} }), listed('projectFiles'));
+  // A server window: the project-file family registers the server's own after its own.
+  assert.deepEqual(
+    handled(registerProjectFileIpc, { host: {}, shell: {}, server: anything }),
+    listed('projectFiles', 'serverFiles')
+  );
+  assert.deepEqual(handled(registerBrowserIpc), listed('browser'));
+  assert.deepEqual(handled(registerComputerIpc, { shell: {} }), listed('computer'));
+  assert.deepEqual(handled(registerVisualizeIpc, { shell: {} }), listed('visualize'));
+  assert.deepEqual(handled(registerSourceControlIpc, { app: {}, shell: {} }), listed('sourceControl'));
 });

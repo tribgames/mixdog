@@ -11,7 +11,7 @@ export interface SessionTerminalTab {
   name?: string;
 }
 
-export interface SessionTerminalTabsState {
+interface SessionTerminalTabsState {
   tabs: readonly SessionTerminalTab[];
   activeId: string;
   nextN: number;

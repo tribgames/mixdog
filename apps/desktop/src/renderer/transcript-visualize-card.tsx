@@ -208,8 +208,7 @@ function VisualizeTile({
   // tab for it. Never draw it closed merely because panel state or a turn hold
   // has not delivered the tab yet.
   const callHeld =
-    (Boolean(call.callId) && Boolean(heldCalls?.has(call.callId as string))) ||
-    (heldSince !== null && call.at >= heldSince);
+    Boolean(call.callId && heldCalls?.has(call.callId)) || (heldSince !== null && call.at >= heldSince);
   const closed =
     !call.preview &&
     (visualizeCardGone(state.goneOpens, call) || (tab === null && !statePending && !callHeld));
@@ -248,9 +247,7 @@ function VisualizeTile({
       title={closed ? t('Open again in the side panel') : t('Show in the side panel')}
       data-visualize-card={tileState(closed, newest)}
       data-badge={reverted ? undefined : call.badge}
-      data-reverted={
-        call.changeState === 'reverted' ? 'true' : call.changeState === 'unknown' ? 'unknown' : undefined
-      }
+      data-reverted={reverted ? 'true' : call.changeState === 'unknown' ? 'unknown' : undefined}
       data-visualize-tab={call.tabId}
       data-version={version || undefined}
       data-kind={kind.kind}

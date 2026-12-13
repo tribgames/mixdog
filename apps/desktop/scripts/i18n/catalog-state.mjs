@@ -25,7 +25,7 @@ const diagnosticsUrl = new URL(
 
 /** Every clause a /doctor row states (the core's `phrase("…")` and `phrase_with("…", …)` texts): the doctor surface
  *  words a row's clauses at render time (command-surface-doctor.tsx), so no `t('…')` literal exists in source. */
-export function doctorPhraseUiKeys() {
+function doctorPhraseUiKeys() {
   const source = readFileSync(diagnosticsUrl, 'utf8');
   return [...source.matchAll(/\bphrase(?:_with)?\(\s*("(?:[^"\\]|\\.)*")/g)].map(([, literal]) => JSON.parse(literal));
 }
@@ -57,7 +57,7 @@ export function readJson(url) {
 /** The phrases the Rust core translates itself, through the native catalogs, in the language the desktop publishes
  *  (`host/state/set` `displayPreferences`): the pair-code errors and the fixed texts of a server's notifications. No `nativeT`
  *  literal names them in source, so they are listed here. */
-export function coreNativeKeys() {
+function coreNativeKeys() {
   return readJson(new URL('core-native-keys.json', import.meta.url));
 }
 

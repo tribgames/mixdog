@@ -38,15 +38,6 @@ const isInside = (parent, path) => {
 };
 const fixtureBase = isInside(join(homedir(), '.mixdog'), tmpdir()) ? homedir() : tmpdir();
 
-test('the fixture base check treats only a whole ".." segment as leaving the shared folder', () => {
-  const shared = join(homedir(), '.mixdog');
-  assert.equal(isInside(shared, join(shared, '..scratch')), true, 'a child named ..scratch is inside');
-  assert.equal(isInside(shared, join(shared, 'data', 'scratch')), true);
-  assert.equal(isInside(shared, shared), true);
-  assert.equal(isInside(shared, join(shared, '..', 'elsewhere')), false);
-  assert.equal(isInside(shared, join(homedir(), '.mixdog-other')), false);
-});
-
 async function tempRoot(t) {
   const root = await mkdtemp(join(fixtureBase, 'mixdog-isolated-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -1,7 +1,7 @@
 import { visualizeThumbnail } from '../../shared/visualize';
 import type { VisualizeServiceContext } from './context';
 import type { VisualizeThumbnailResult } from './service';
-import { shownLayout, type TabState, view } from './tab-state';
+import { shownFilePaths, type TabState, view } from './tab-state';
 import { joinPicture, showsTab } from './turn-hold';
 import { keepVersionThumbnail, shownVersionOf } from './version-thumbnails';
 
@@ -155,7 +155,7 @@ export function createThumbnails(
       !tab.compare &&
       ctx.sessions.get(sessionId)?.tabs.includes(tab) === true &&
       tab.revision === revision;
-    const files = shownLayout(tab, tab.shown?.targets ?? [], tab.targets).map((file) => file.path);
+    const files = shownFilePaths(tab);
     const run = (async () => {
       const raw = await runOffscreenSerialized(signal, async () => {
         if (!current()) return null;
@@ -256,7 +256,7 @@ export function createThumbnails(
           tab.thumbnailVersion = undefined;
           continue;
         }
-        const files = shownLayout(tab, tab.shown?.targets ?? [], tab.targets).map((file) => file.path);
+        const files = shownFilePaths(tab);
         const taken = take
           ? runOffscreenSerialized(controller.signal, () =>
               take(sessionId, view(tab), files, controller.signal).catch((error: unknown) => {
@@ -296,21 +296,21 @@ export function createThumbnails(
     }
   };
 
+  /** No picture is current for the tab's revision and none is being taken. */
+  const pictureDue = (tab: TabState): boolean =>
+    !tab.url &&
+    !tab.verify &&
+    !tab.compare &&
+    refusedRevisions.get(tab) !== tab.revision &&
+    !hasCurrentThumbnail(tab) &&
+    thumbnailJobs.get(tab)?.revision !== tab.revision;
+
   const whenMissing = (sessionId: string, tab: TabState, options: { fallbackOffscreen?: boolean } = {}): void => {
-    if (tab.url || tab.verify || tab.compare) return;
-    if (refusedRevisions.get(tab) === tab.revision) return;
-    if (hasCurrentThumbnail(tab)) return;
-    if (thumbnailJobs.get(tab)?.revision === tab.revision) return;
-    refresh(sessionId, tab, options);
+    if (pictureDue(tab)) refresh(sessionId, tab, options);
   };
 
-  const whenMissingOffscreen = (sessionId: string, tab: TabState): Promise<void> | undefined => {
-    if (tab.url || tab.verify || tab.compare) return undefined;
-    if (refusedRevisions.get(tab) === tab.revision) return undefined;
-    if (hasCurrentThumbnail(tab)) return undefined;
-    if (thumbnailJobs.get(tab)?.revision === tab.revision) return undefined;
-    return refreshOffscreen(sessionId, tab);
-  };
+  const whenMissingOffscreen = (sessionId: string, tab: TabState): Promise<void> | undefined =>
+    pictureDue(tab) ? refreshOffscreen(sessionId, tab) : undefined;
 
   return {
     cancel,

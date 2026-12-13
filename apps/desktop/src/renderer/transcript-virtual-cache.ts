@@ -60,29 +60,23 @@ export function transcriptRowNamespace(sessionKey: string): string {
   return namespaces.get(sessionKey) || sessionKey;
 }
 
+function touchRecent<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > TRANSCRIPT_VIRTUAL_CACHE_LIMIT) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function rememberTranscriptRowNamespace(sessionKey: string, namespace: string): void {
   if (!sessionKey || !namespace || sessionKey === namespace) return;
-  namespaces.delete(sessionKey);
-  namespaces.set(sessionKey, namespace);
-  while (namespaces.size > TRANSCRIPT_VIRTUAL_CACHE_LIMIT) {
-    const oldest = namespaces.keys().next().value;
-    if (oldest === undefined) break;
-    namespaces.delete(oldest);
-  }
+  touchRecent(namespaces, sessionKey, namespace);
 }
 
 function quantizeWidth(width: number | undefined): number {
   return typeof width === 'number' && Number.isFinite(width) && width > 0 ? Math.round(width) : 0;
-}
-
-function touchSession(sessionKey: string, entry: SessionWidthBuckets): void {
-  snapshots.delete(sessionKey);
-  snapshots.set(sessionKey, entry);
-  while (snapshots.size > TRANSCRIPT_VIRTUAL_CACHE_LIMIT) {
-    const oldest = snapshots.keys().next().value;
-    if (oldest === undefined) break;
-    snapshots.delete(oldest);
-  }
 }
 
 /** The sizes remembered of the session's rows, while they match the active chat
@@ -115,8 +109,7 @@ export function rememberTranscriptVirtualMeasurements(
   measurements: TranscriptVirtualMeasurement[],
   width?: number
 ): void {
-  if (!sessionKey) return;
-  if (measurements.length === 0) return;
+  if (!sessionKey || measurements.length === 0) return;
   const scale = getChatTextScale();
   const qWidth = quantizeWidth(width);
   const existing = snapshots.get(sessionKey);
@@ -127,7 +120,7 @@ export function rememberTranscriptVirtualMeasurements(
   if (matchIndex >= 0) buckets.splice(matchIndex, 1);
   buckets.push({ width: qWidth, measurements });
   while (buckets.length > WIDTH_BUCKETS_PER_SESSION) buckets.shift();
-  touchSession(sessionKey, { scale, buckets });
+  touchRecent(snapshots, sessionKey, { scale, buckets });
 }
 
 /** Lets go of everything remembered of the session's list. */

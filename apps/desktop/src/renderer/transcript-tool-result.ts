@@ -61,10 +61,7 @@ export function toolStatusLabel(status: string): string {
 }
 
 function normalizeStructuredStatus(status: unknown): string {
-  const value = String(status || 'pending')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
+  const value = statusKey(String(status || 'pending'));
   if (/^(?:complete|completed|done|success|succeeded|checked)$/.test(value)) return 'completed';
   if (/^(?:active|current|in_progress|inprogress|running)$/.test(value)) return 'in_progress';
   if (/^(?:error|failed|failure)$/.test(value)) return 'failed';

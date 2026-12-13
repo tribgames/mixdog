@@ -138,6 +138,18 @@ export function createBrowserReply(host: BrowserReplyHost) {
     return `${redacted.slice(0, maxChars)}\n[truncated: ${redacted.length - maxChars} more characters]`;
   }
 
+  function waitNotes(wait: ReplyWait, options: BrowserSnapshotResultOptions, openedPages: string[]) {
+    return [
+      wait.settleMs && `Explicit settle completed after ${wait.settleMs}ms.`,
+      wait.expected && options.preexistingPostcondition
+        ? 'Postcondition was already true before this action, so it proves nothing about it; the action executed once. Verify with a condition only this action makes true.'
+        : wait.expected && `Postcondition met after ${wait.postconditionElapsed}ms; action executed once.`,
+      openedPages.length > 0 &&
+        `Opened ${openedPages.map((name) => JSON.stringify(name)).join(', ')} as a new page; ` +
+          'act on it with that tab name, or call list_tabs for its URL.',
+    ];
+  }
+
   /** What the reply says besides the snapshot: waits that completed, pages
    *  that opened, and a gesture the page visibly ignored. */
   function effectNotes(
@@ -148,7 +160,6 @@ export function createBrowserReply(host: BrowserReplyHost) {
     wait: ReplyWait,
     downloadsReported: boolean
   ) {
-    const { settleMs, expected, postconditionElapsed } = wait;
     const baseline = options.baseline;
     // A gesture the page ignored looks exactly like one that worked unless
     // the reply says so; repeating it would not help, a different target
@@ -166,17 +177,11 @@ export function createBrowserReply(host: BrowserReplyHost) {
     // A postcondition this action made true, or a download it started, is the
     // page reacting. Calling that "no observable change" would contradict the
     // same reply and send the caller hunting for an overlay that is not there.
-    const proven = Boolean(expected) && wait.postconditionMatched === true && !options.preexistingPostcondition;
+    const proven = Boolean(wait.expected) && wait.postconditionMatched === true && !options.preexistingPostcondition;
     const sideEffect = openedPages.length > 0 || downloadsReported;
     const unchanged = reacted === false && baseline?.url === payload.url && !sideEffect && !proven;
     return [
-      settleMs && `Explicit settle completed after ${settleMs}ms.`,
-      expected && options.preexistingPostcondition
-        ? 'Postcondition was already true before this action, so it proves nothing about it; the action executed once. Verify with a condition only this action makes true.'
-        : expected && `Postcondition met after ${postconditionElapsed}ms; action executed once.`,
-      openedPages.length > 0 &&
-        `Opened ${openedPages.map((name) => JSON.stringify(name)).join(', ')} as a new page; ` +
-          'act on it with that tab name, or call list_tabs for its URL.',
+      ...waitNotes(wait, options, openedPages),
       unchanged &&
         `No observable change: the document, URL, and control values are the same as before this ${action}. ` +
           "Do not repeat the same gesture; check the element's states or covering elements, or choose another target.",
@@ -204,22 +209,7 @@ export function createBrowserReply(host: BrowserReplyHost) {
     const action = normalizeBrowserAction(command);
     const detail = snapshotDetail(command, action === 'evaluate');
     const postconditionFailed = Boolean(wait.expected) && !wait.postconditionMatched;
-    if (detail === 'none' && !postconditionFailed) {
-      const openedPages = state.for(guest).openedPopups.splice(0);
-      const notes = [
-        wait.settleMs && `Explicit settle completed after ${wait.settleMs}ms.`,
-        wait.expected && options.preexistingPostcondition
-          ? 'Postcondition was already true before this action, so it proves nothing about it; the action executed once. Verify with a condition only this action makes true.'
-          : wait.expected && `Postcondition met after ${wait.postconditionElapsed}ms; action executed once.`,
-        openedPages.length > 0 &&
-          `Opened ${openedPages.map((name) => JSON.stringify(name)).join(', ')} as a new page; ` +
-            'act on it with that tab name, or call list_tabs for its URL.',
-      ].filter(Boolean);
-      const report = reportPage(guest);
-      let text = [notes.join(' '), report].filter(Boolean).join('\n\n');
-      if (!text && action && action !== 'wait' && action !== 'evaluate') {
-        text = `Completed ${action}.`;
-      }
+    const completed = async (text: string): Promise<BrowserCommandResult> => {
       const result: BrowserCommandResult = {
         outcome: wait.expected && options.preexistingPostcondition ? 'inconclusive' : 'completed',
         text,
@@ -228,6 +218,15 @@ export function createBrowserReply(host: BrowserReplyHost) {
         await attachScreenshot(host, guest, command, result, options, signal);
       }
       return result;
+    };
+    if (detail === 'none' && !postconditionFailed) {
+      const notes = waitNotes(wait, options, state.for(guest).openedPopups.splice(0)).filter(Boolean);
+      const report = reportPage(guest);
+      let text = [notes.join(' '), report].filter(Boolean).join('\n\n');
+      if (!text && action && action !== 'wait' && action !== 'evaluate') {
+        text = `Completed ${action}.`;
+      }
+      return completed(text);
     }
     const payload = await captureSnapshotPayload(guest, command, signal);
     const { text: snapshot, downloadsReported } = reportSnapshotWithDownloads(
@@ -243,14 +242,7 @@ export function createBrowserReply(host: BrowserReplyHost) {
       );
     }
     const notes = effectNotes(guest, action, payload, options, wait, downloadsReported);
-    const result: BrowserCommandResult = {
-      outcome: wait.expected && options.preexistingPostcondition ? 'inconclusive' : 'completed',
-      text: notes.length ? `${notes.join(' ')}\n\n${snapshot}` : snapshot,
-    };
-    if (options.includeScreenshot || command.includeScreenshot === true) {
-      await attachScreenshot(host, guest, command, result, options, signal);
-    }
-    return result;
+    return completed(notes.length ? `${notes.join(' ')}\n\n${snapshot}` : snapshot);
   }
 
   const recovery = createRefRecovery(host, { dialogResult, reportSnapshot });

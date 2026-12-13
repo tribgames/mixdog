@@ -18,7 +18,7 @@ import { MIXDOG_APP_CLIENT_BROWSER, MIXDOG_DESKTOP_CLIENT_BROWSER, remoteClientK
 
 /** What a device without stored preferences is: its kind, and when it was
  *  paired (or first registered for pushes) when that is known. */
-export interface NotificationDeviceInfo {
+interface NotificationDeviceInfo {
   kind: NotificationDeviceKind;
   pairedAt?: number;
 }
@@ -56,7 +56,7 @@ export function storedPreferences(value: unknown): NotificationDevicePreferences
   };
 }
 
-export const TARGET_ID = /^[\w.:-]{1,200}$/u;
+const TARGET_ID = /^[\w.:-]{1,200}$/u;
 
 function isNotificationTarget(value: unknown): value is NotificationTarget {
   const target = record(value);
@@ -67,7 +67,7 @@ function isNotificationTarget(value: unknown): value is NotificationTarget {
   );
 }
 
-export function storedOverride(value: unknown): ConversationNotificationOverride | null {
+function storedOverride(value: unknown): ConversationNotificationOverride | null {
   const entry = record(value);
   if (!isNotificationTarget(entry.target)) return null;
   const setting = record(entry.setting);
@@ -105,7 +105,7 @@ export function activeOverrides(
 
 /** The Connection tab's name for a paired device: its alias, else its own
  *  name without the trailing kind ("Galaxy S24 · Mixdog App" → "Galaxy S24"). */
-export function notificationDeviceName(client: DesktopRemoteClientInfo): string {
+function notificationDeviceName(client: DesktopRemoteClientInfo): string {
   if (client.alias) return client.alias;
   const full = client.name || `${client.platform || 'Device'} · ${client.browser || 'Browser'}`;
   const parts = full.split(' · ');
@@ -115,12 +115,12 @@ export function notificationDeviceName(client: DesktopRemoteClientInfo): string 
   return parts.join(' · ');
 }
 
-export const notificationDeviceKind = (client: DesktopRemoteClientInfo): NotificationDeviceKind =>
+const notificationDeviceKind = (client: DesktopRemoteClientInfo): NotificationDeviceKind =>
   remoteClientKind(client.browser) === 'app' ? 'phone-app' : 'browser';
 
 /** What a paired device's default preferences are decided from: its record's
  *  kind and creation time (immutable, unlike a push registration's). */
-export function pairedDeviceInfo(client: DesktopRemoteClientInfo): NotificationDeviceInfo {
+function pairedDeviceInfo(client: DesktopRemoteClientInfo): NotificationDeviceInfo {
   return {
     kind: notificationDeviceKind(client),
     ...(Number.isSafeInteger(client.createdAt) && client.createdAt > 0 ? { pairedAt: client.createdAt } : {}),

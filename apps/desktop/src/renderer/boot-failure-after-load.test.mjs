@@ -12,9 +12,8 @@ const FAILURE = {
 };
 
 // A core that ends after the window opened, and whose start then ends the same way twice, is not started again until the person
-// asks. The card that says so was drawn only before the window opened: afterwards the banner read "Reconnecting… Trying now…"
-// for good, with no cause, no crash log and no way to try again. Its Try again must not reload the opened window: the window's
-// waiting open asks again by itself once main withdraws the failure, and a reload loses what the composer holds.
+// asks. Its Try again must not reload the opened window: the window's waiting open asks again by itself once main withdraws the
+// failure, and a reload loses what the composer holds.
 test('a launch main stopped after the window opened is the failure card; Try again brings the same workspace back', async (t) => {
   const virtualConsole = new VirtualConsole();
   const navigations = [];
@@ -26,6 +25,11 @@ test('a launch main stopped after the window opened is the failure card; Try aga
     expose: ['Element', 'HTMLElement', 'Node', 'MutationObserver'],
     jsdom: { virtualConsole },
   });
+  // The cover's fade and the link's grace are timers: step a mocked clock past them. Main's port delivery stays a real task.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
   // Main as the window sees it (core-port/relay.ts): an open answered `launchFailed` while the failure stands, the last boot report
   // replayed to a new listener, and Try again withdrawing the failure.
   let failure = null;
@@ -46,7 +50,7 @@ test('a launch main stopped after the window opened is the failure card; Try aga
         return { launchFailed: failure };
       }
       const opened = ++generation;
-      setTimeout(() =>
+      realSetTimeout(() =>
         deliver({
           source: host,
           data: { type: 'mixdog-core-port', generation: opened, slot },
@@ -85,7 +89,7 @@ test('a launch main stopped after the window opened is the failure card; Try aga
   const { CORE_LINK_GRACE_MS } = await import('./core-link-store.ts');
   const { watchLocalCoreLink } = await import('./local-core-link.ts');
   const connector = createPortConnector(bridge, host);
-  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const wait = (ms) => act(async () => void t.mock.timers.tick(ms));
   const cover = () => document.querySelector('.desktop-boot-cover');
   const card = () => document.querySelector('.desktop-boot-cover .desktop-boot-failure');
   const banner = () => document.body.querySelector('.conn-link-banner')?.textContent ?? null;
@@ -138,7 +142,7 @@ test('a launch main stopped after the window opened is the failure card; Try aga
   let redial;
   await act(async () => {
     redial = dial();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => realSetTimeout(resolve, 20));
   });
   assert.ok(card(), 'the failure card is shown over the opened window');
   assert.equal(card().querySelector('h2').textContent, 'Could not start');

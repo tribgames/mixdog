@@ -12,7 +12,7 @@ import { HOST_STATE_SET, sendHostState } from './browser-tabs';
 import { MAX_INLINE_RESULT_BYTES, uploadBlob } from './browser-engine/blob-upload';
 import { requiredVisualizeTabCommand } from '../ipc-validation';
 
-export const HOST_VISUALIZE_COMMAND = 'host/visualize/command';
+const HOST_VISUALIZE_COMMAND = 'host/visualize/command';
 
 export interface VisualizeControl {
   /** The visualize service's `execute` (what the bridge ran). */
@@ -35,7 +35,7 @@ function forDevice(input: unknown): boolean {
  *  state leaves out what is unbounded or large and unread: card thumbnails (60 KiB per tab), inline sources (`deferred`,
  *  as a paired device's snapshot has them), versions, problems, annotations (up to 120 per tab) and restore lists. What
  *  stays is bounded: at most 8 tabs of up to 3 panes per session and 50 history items. */
-export function visualizeWireState(state: VisualizeHostState): VisualizeHostState {
+function visualizeWireState(state: VisualizeHostState): VisualizeHostState {
   return {
     ...state,
     tabs: state.tabs.map(

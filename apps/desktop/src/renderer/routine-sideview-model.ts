@@ -42,7 +42,7 @@ export type Cadence = FrequencyKind | 'custom';
 const CADENCE_ORDER: readonly Cadence[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once', 'custom'];
 
 /** One group of the list; a flat list is one group with an empty key. */
-export interface RoutineGroup {
+interface RoutineGroup {
   key: string;
   /** The cadence of a Cadence group. */
   cadence?: Cadence;

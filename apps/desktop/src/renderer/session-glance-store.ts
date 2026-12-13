@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { DesktopSessionSummary } from '../shared/contract';
 import { sessionDisplayTitle } from './session-display-title';
 
-export interface SessionGlance {
+interface SessionGlance {
   title: string;
   preview: string;
   working: boolean;
@@ -170,12 +170,6 @@ export function onSessionCompactEpochAdvance(
 ): () => void {
   compactEpochAdvanceListeners.add(listener);
   return () => compactEpochAdvanceListeners.delete(listener);
-}
-
-/** Reactive catalog compaction epoch for `sessionId`; null when absent from the catalog. */
-export function useSessionCompactEpoch(sessionId: string): number | null {
-  const read = () => (sessionId ? (compactEpochs.get(sessionId) ?? null) : null);
-  return useSyncExternalStore(subscribeCompactEpochs, read, read);
 }
 
 /** Reactive effective compaction epoch (max of catalog and observed) for `sessionId`. */

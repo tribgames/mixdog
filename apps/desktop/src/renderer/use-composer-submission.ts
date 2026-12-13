@@ -45,7 +45,7 @@ import {
   textRetryKey,
   wasSubmittedHere,
 } from './composer-draft';
-import { settledFromChip } from './use-composer-attachments';
+import { settledFromChip, withOriginalUpload, withPageCount } from './use-composer-attachments';
 import { leavePromptHistory, type PromptHistoryNavigation } from './use-composer-history';
 
 /** A Stop reply that hands the prompt back names it with the id the session state's `promptRestore` would carry
@@ -169,6 +169,30 @@ export function withFeedbackText(
 
 function attachmentDataUrl(attachment: ComposerAttachment): string {
   return `data:${attachment.mimeType};base64,${attachment.data}`;
+}
+
+/** The chip once its upload and page count settled while it stayed attached; null once it left. A failed upload's error
+ *  goes to `originalErrors`. */
+async function settlePendingChip(
+  attachment: ComposerAttachment,
+  stillAttached: () => boolean,
+  originalErrors: string[]
+): Promise<ComposerAttachment | null> {
+  let next = attachment;
+  if (next.pendingOriginal) {
+    const pending = next.pendingOriginal;
+    const outcome = await awaitWhileAttached(pending, stillAttached);
+    if (outcome.removed) return null;
+    const result = outcome.value;
+    next = withOriginalUpload(next, result);
+    if (result.error && stillAttached() && claimOriginalUploadError(pending)) originalErrors.push(result.error);
+  }
+  if (next.pendingPageCount) {
+    const outcome = await awaitWhileAttached(next.pendingPageCount, stillAttached);
+    if (outcome.removed) return null;
+    next = withPageCount(next, outcome.value);
+  }
+  return stillAttached() ? next : null;
 }
 
 /** The content of a non-slash send: the draft and attachments with the
@@ -529,35 +553,13 @@ export function useComposerSubmission({
             const preNotice = attachmentContextNotice(submittedAttachments);
             const originalErrors: string[] = [];
             const settled = await Promise.all(
-              submittedAttachments.map(async (attachment): Promise<ComposerAttachment | null> => {
-                const stillAttached = () =>
-                  attachmentsRef.current.some((live) => live.id === attachment.id && live.data === attachment.data);
-                let next = attachment;
-                if (next.pendingOriginal) {
-                  const pending = next.pendingOriginal;
-                  const outcome = await awaitWhileAttached(pending, stillAttached);
-                  if (outcome.removed) return null;
-                  const result = outcome.value;
-                  const { pendingOriginal: _done, ...rest } = next;
-                  next = result.originalRef
-                    ? {
-                        ...rest,
-                        originalRef: result.originalRef,
-                        originalMimeType: result.originalMimeType ?? next.mimeType,
-                      }
-                    : rest;
-                  if (result.error && stillAttached() && claimOriginalUploadError(pending)) {
-                    originalErrors.push(result.error);
-                  }
-                }
-                if (next.pendingPageCount) {
-                  const outcome = await awaitWhileAttached(next.pendingPageCount, stillAttached);
-                  if (outcome.removed) return null;
-                  const { pendingPageCount: _done, ...rest } = next;
-                  next = { ...rest, pageCount: outcome.value };
-                }
-                return stillAttached() ? next : null;
-              })
+              submittedAttachments.map((attachment) =>
+                settlePendingChip(
+                  attachment,
+                  () => attachmentsRef.current.some((live) => live.id === attachment.id && live.data === attachment.data),
+                  originalErrors
+                )
+              )
             );
             if (!mountedRef.current || routeRef.current !== origin || submitted?.cancelled()) return;
             resolvedAttachments = settled.filter(

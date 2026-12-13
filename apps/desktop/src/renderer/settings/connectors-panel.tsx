@@ -284,7 +284,6 @@ export function ConnectorsPanel(context: PanelContext) {
   const editorName = editor && editor !== 'new' ? editor.name : '';
   const editorRow = editorName ? serverByName(editorName) : null;
   const removingId = removing ? String(removing.id || removing.name) : '';
-  const loaded = mcpLoaded;
   const catalogRows: ReactNode[] = groups.catalog.map(({ entry, server, servers: accounts }) => (
     <CatalogRow
       key={entry.id}
@@ -312,7 +311,7 @@ export function ConnectorsPanel(context: PanelContext) {
     <>
       <Group title={t('Connectors')}>{catalogRows}</Group>
       <Group title={t('Custom connectors')}>
-        {!loaded && <ListEmpty text={t('Loading MCP servers…')} />}
+        {!mcpLoaded && <ListEmpty text={t('Loading MCP servers…')} />}
         {groups.custom.map((server) => (
           <CustomServerRow
             key={String(server.name)}

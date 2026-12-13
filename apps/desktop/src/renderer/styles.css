@@ -38,11 +38,8 @@ textarea,
 select {
   font: inherit;
 }
-/* Text fields share ONE type size.
-   `font: inherit` alone let each field take its container's size — a 13px
-   note label here, a 15px title there — so the same control read differently
-   from one surface to the next. Every text input and textarea now starts at
-   the 14px control size on the UI line-height. Deliberate overrides stay
+/* Text fields share one type size: the 14px control size on the UI
+   line-height. Deliberate overrides stay
    class-based: the chat/Studio composers (transcript body size), in-place
    rename fields (`font: inherit` on their own class) and mono editors (code
    size). :where() keeps this at element specificity so those still win. */

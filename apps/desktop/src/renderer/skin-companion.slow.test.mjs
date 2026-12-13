@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { fileURLToPath } from 'node:url';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const model = await import('./skin-companion-model');
@@ -159,14 +160,21 @@ test('idle shows no bubble: the pet itself idles (breathes, blinks), paused off 
   assert.equal(pet().dataset.idle, undefined, 'the quick message open: no idle animation');
 });
 
-test('every idle animation steps, so the transparent pet window is not recomposited every frame', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const css = await readFile(new URL('./desktop-pet.css', import.meta.url), 'utf8');
-  const idle = [...css.matchAll(/\.skin-companion\[data-idle\][^{]*\{([^}]*)\}/g)]
-    .flatMap((rule) => [...rule[1].matchAll(/animation:\s*(pet-[\w-]+)[^;]*;/g)])
-    .map((declaration) => declaration[0]);
-  assert.ok(idle.length >= 5, idle.join('\n'));
-  for (const declaration of idle) assert.match(declaration, /step-end/, declaration);
+test('every idle animation steps, so the transparent pet window is not recomposited every frame', async (t) => {
+  const page = await petWindowInChrome(t);
+  const idle = await page.evaluate(() => {
+    // A picture face as well: the face holding the picture itself.
+    const pet = document.querySelector('.skin-companion');
+    const picture = pet.cloneNode(true);
+    picture.querySelector('.skin-companion-face').replaceChildren(document.createElement('img'));
+    pet.after(picture);
+    return document
+      .getAnimations()
+      .filter((animation) => animation.animationName.startsWith('pet-'))
+      .map((animation) => [animation.animationName, getComputedStyle(animation.effect.target).animationTimingFunction]);
+  });
+  assert.ok(new Set(idle.map(([name]) => name)).size >= 5, JSON.stringify(idle));
+  for (const [name, timing] of idle) assert.match(timing, /^(step-end|steps\(1(, (end|jump-end))?\))$/, name);
 });
 
 test('each busy state is a comic symbol in a polite live region with a spoken label', async (t) => {
@@ -788,6 +796,12 @@ test('focus returns to the pet with a ring only for keyboard users: no box after
   assert.deepEqual(options, [false, true], 'a keyboard user keeps the ring');
 });
 
+/** `count` of the overlay page's own animation frames: what its last view queued for them (the "painted" handshake's
+ *  two frames among it) has run before the test's DOM, and its frame clock, are torn down. */
+const pageFrames = async (count) => {
+  for (let frame = 0; frame < count; frame += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+};
+
 async function mountOverlay(t, { api = {}, query = '' } = {}) {
   const dom = installTestDom(t, {
     expose: ['MouseEvent', 'KeyboardEvent', 'Event', 'HTMLElement'],
@@ -931,9 +945,7 @@ test('app layers over the pet are cut out of all it draws (#root clip-path), and
   await show([]);
   assert.deepEqual(calls.interactive, [true, false, true]);
   assert.equal(html.style.getPropertyValue('--pet-clip'), '');
-  // The page's "painted" handshake waits two animation frames; let them run
-  // before the test's DOM (and its frame clock) is torn down.
-  await new Promise((r) => setTimeout(r, 100));
+  await pageFrames(2);
 });
 
 test('a picture face (#178): an empty box while it loads, the picture once read, the mascot only if it cannot be read', async (t) => {
@@ -1026,7 +1038,7 @@ test('a picture face (#178): an empty box while it loads, the picture once read,
   assert.equal(html.dataset.petFlipped, 'true');
   flushSync(() => showView({ ...view('idle-ffffffffffff.png'), flipped: false }));
   assert.equal(html.dataset.petFlipped, undefined);
-  await new Promise((r) => setTimeout(r, 100));
+  await pageFrames(2);
 });
 
 test("the bot never draws a ring; the bubble's only for keyboard use, never by Chromium's :focus-visible guess", async () => {
@@ -1706,45 +1718,71 @@ test('near the screen edge the menu opens on the side with room, inside the same
   assert.equal(petMenuSide(200, spriteLeft + 112 + 8 + 200 + 3, big), 'left');
 });
 
-test('nothing draws a box around the bot in any state: no outline, border, shadow, background or box-shaped filter', async () => {
-  const css = (
-    await (await import('node:fs/promises')).readFile(new URL('./desktop-pet.css', import.meta.url), 'utf8')
-  ).replace(/\/\*[\s\S]*?\*\//g, '');
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
-    selector: selector.trim(),
-    body,
-  }));
-  // Rules on the bot itself (its button, the sprite box, the face and its
-  // svg/img), in any state; the bubble, quick message and menu keep theirs.
-  const bot = rules.filter(
-    ({ selector }) =>
-      /skin-companion-pet|skin-companion-stack|skin-companion-face|\.mx-av/.test(selector) &&
-      !/bubble|quick|menu|balloon|reply/.test(selector)
-  );
-  assert.ok(bot.length > 5);
-  for (const { selector, body } of bot) {
-    for (const [, property, value] of body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
-      const v = value.trim();
-      if (/^(outline|border(-[\w-]+)?)$/.test(property))
-        assert.match(v, /^(none|0(px)?)$/, `${selector} ${property}: ${v}`);
-      if (property === 'box-shadow') assert.equal(v, 'none', `${selector} ${property}`);
-      if (/^background(-color)?$/.test(property)) assert.equal(v, 'transparent', `${selector} ${property}`);
-      if (property === 'border-radius') assert.fail(`${selector}: a rounded box`);
-      // A drop-shadow follows the drawn pixels: only on the mascot svg, never
-      // on a picture (an opaque one gets a square shadow box) or the button.
-      if (property === 'filter') assert.match(selector, /> svg$/, `${selector}: filter only on the mascot svg`);
-    }
+test('nothing draws a box around the bot in any state: no outline, border, shadow, background or box-shaped filter', async (t) => {
+  const page = await petWindowInChrome(t);
+  await page.evaluate(() => {
+    // A picture face beside the mascot one.
+    const pet = document.querySelector('.skin-companion');
+    const picture = pet.cloneNode(true);
+    picture.querySelector('.skin-companion-face').replaceChildren(document.createElement('img'));
+    pet.after(picture);
+  });
+  /** What the bot's own boxes (button, sprite box, face and what it holds) draw, as Chrome computes them. */
+  const drawn = () =>
+    page.evaluate(() => {
+      const found = [];
+      for (const pet of document.querySelectorAll('.skin-companion')) {
+        const parts = pet.querySelectorAll(
+          '.skin-companion-stack, .skin-companion-pet, .skin-companion-face, .skin-companion-face *'
+        );
+        for (const part of parts) {
+          const style = getComputedStyle(part);
+          const name = part.getAttribute('class') || part.localName;
+          if (style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0)
+            found.push(`${name}: outline ${style.outlineStyle} ${style.outlineWidth}`);
+          for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+            if (style[`border${side}Style`] !== 'none' && Number.parseFloat(style[`border${side}Width`]) > 0)
+              found.push(`${name}: border-${side.toLowerCase()}`);
+          }
+          if (style.boxShadow !== 'none') found.push(`${name}: box-shadow ${style.boxShadow}`);
+          if (style.backgroundColor !== 'rgba(0, 0, 0, 0)') found.push(`${name}: background ${style.backgroundColor}`);
+          if (style.backgroundImage !== 'none') found.push(`${name}: background-image`);
+          // A drop-shadow follows the drawn pixels: only on the mascot svg, never on a picture (an opaque one gets a
+          // square shadow box) or the button.
+          if (style.filter !== 'none' && !part.matches('.skin-companion-face > svg:has(.eyes-open)'))
+            found.push(`${name}: filter ${style.filter}`);
+        }
+        const bot = pet.querySelector('.skin-companion-pet');
+        const button = getComputedStyle(bot);
+        if (button.webkitTapHighlightColor !== 'rgba(0, 0, 0, 0)') found.push('tap highlight');
+        if (button.appearance !== 'none') found.push(`appearance ${button.appearance}`);
+      }
+      return found;
+    });
+  const pet = (attributes) =>
+    page.evaluate((attributes) => {
+      for (const node of document.querySelectorAll('.skin-companion')) {
+        for (const [name, on] of Object.entries(attributes)) node.toggleAttribute(name, on);
+      }
+    }, attributes);
+  assert.deepEqual(await drawn(), [], 'at rest');
+  await page.hover('.skin-companion-pet');
+  assert.deepEqual(await drawn(), [], 'hovered');
+  await page.mouse.down();
+  assert.deepEqual(await drawn(), [], 'pressed');
+  await page.mouse.up();
+  // A keyboard user's focus: :focus-visible, and the overlay's keyboard flag on the page.
+  await page.evaluate(() => {
+    document.documentElement.dataset.petKeys = 'true';
+    document.querySelector('.skin-companion-pet').focus({ focusVisible: true });
+  });
+  assert.ok(await page.evaluate(() => document.querySelector('.skin-companion-pet').matches(':focus-visible')));
+  assert.deepEqual(await drawn(), [], 'focused from the keyboard');
+  for (const state of ['data-quick', 'data-dragging', 'data-pinned', 'data-paused']) {
+    await pet({ [state]: true });
+    assert.deepEqual(await drawn(), [], state);
+    await pet({ [state]: false });
   }
-  const pet = rules.find(({ selector }) => selector === '.skin-companion-pet').body;
-  assert.match(pet, /outline: none;/);
-  assert.match(pet, /-webkit-tap-highlight-color: transparent;/);
-  assert.match(pet, /appearance: none;/);
-  assert.ok(
-    rules.some(
-      ({ selector, body }) =>
-        /:focus-visible/.test(selector) && /skin-companion-pet/.test(selector) && /outline: none/.test(body)
-    )
-  );
 });
 
 async function mountIdleOverlay(t, query) {
@@ -1762,6 +1800,45 @@ async function mountIdleOverlay(t, query) {
     await new Promise((r) => setTimeout(r, 0));
   };
   return { root, show };
+}
+
+/** The stylesheet the pet window's entry bundles: its sheets, in its order. */
+async function petWindowCss() {
+  const { build } = await import('./test-support/cached-build.mjs');
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('./desktop-pet-main.tsx', import.meta.url))],
+    bundle: true,
+    write: false,
+    outdir: 'pet-window',
+    format: 'iife',
+    jsx: 'automatic',
+    logLevel: 'silent',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    loader: { '.woff': 'empty', '.woff2': 'empty', '.ttf': 'empty', '.webm': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+  });
+  return bundle.outputFiles.find((file) => file.path.endsWith('.css')).text;
+}
+
+/** The pet window as Chrome paints it: the bot the overlay drew (desktop-pet-main.tsx, a mascot face, idle) under the
+ *  window's own stylesheet. */
+async function petWindowInChrome(t) {
+  const { root, show } = await mountIdleOverlay(t, `?chrome=${Date.now()}`);
+  const avatar = { kind: 'mascot', species: 'mixy', accessory: 'none', expression: 'calm', color: '#e6e6e6' };
+  await show({ face: { room: false, members: [{ id: 'bot', name: 'Bot', avatar }] }, scale: 100 });
+  const markup = root.ownerDocument.body.innerHTML;
+  const style = root.getAttribute('style') ?? '';
+  const { freshPage } = await import('./test-support/shared-chrome.mjs');
+  const page = await freshPage(t);
+  await page.setContent(`<!doctype html><html><head><style>${await petWindowCss()}</style></head><body></body></html>`);
+  await page.evaluate(
+    (markup, style) => {
+      document.documentElement.setAttribute('style', style);
+      document.body.innerHTML = markup;
+    },
+    markup,
+    style
+  );
+  return page;
 }
 
 test('the overlay draws the sprite at the size main made its window for', async (t) => {
@@ -1814,54 +1891,82 @@ test('the publisher sends no composer while the app still shows its boot cover',
 });
 
 // @test-input ./desktop-pet-main.tsx
-test('the pet window paints nothing but the pet: html/body out-rank every root background in its sheets', async () => {
+test('the pet window paints nothing but the pet: html and body stay transparent under every root state its sheets style', async (t) => {
   const { readFile } = await import('node:fs/promises');
-  const sheet = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-  const main = await sheet('./desktop-pet-main.tsx');
-  const imported = [...main.matchAll(/^import '\.\/(.+\.css)';$/gm)].map((match) => match[1]);
-  assert.deepEqual(imported, ['desktop/01-tokens.css', 'desktop/16-overlays.css', 'desktop-pet.css']);
-  const specificity = (selector) => {
-    const ids = (selector.match(/#[\w-]+/g) ?? []).length;
-    const classes = (selector.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length;
-    const types = (selector.replace(/\[[^\]]*\]|:[\w-]+|\.[\w-]+|#[\w-]+/g, ' ').match(/[a-z][\w-]*/gi) ?? []).length;
-    return ids * 10000 + classes * 100 + types;
-  };
-  /** Rules whose selector targets the root or body element itself. */
-  const rootSelector = /^(?:html|body|:root)(?::root|\[[^\]]*\])*$/;
-  const rules = (css) =>
-    [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selectors, body]) =>
-      selectors
-        .split(',')
-        .map((selector) => selector.trim())
-        .filter((selector) => rootSelector.test(selector))
-        .map((selector) => ({ selector, body }))
+  const { freshPage } = await import('./test-support/shared-chrome.mjs');
+  const page = await freshPage(t);
+  const painted = () =>
+    page.evaluate(() =>
+      [document.documentElement, document.body].map((node) => {
+        const style = getComputedStyle(node);
+        return `${node.localName} ${style.backgroundColor} ${style.backgroundImage}`;
+      })
     );
-  const pet = rules(await sheet('./desktop-pet.css')).filter((rule) => /background:\s*transparent/.test(rule.body));
-  for (const element of ['html', 'body']) {
-    const own = pet.filter((rule) => rule.selector.replace(/:root/, '') === element || rule.selector === element);
-    assert.ok(own.length, `${element} is transparent in desktop-pet.css`);
-    const strength = Math.max(...own.map((rule) => specificity(rule.selector)));
-    for (const file of imported.slice(0, 2)) {
-      for (const rule of rules(await sheet(`./${file}`))) {
-        if (!/background(?:-color)?\s*:/.test(rule.body)) continue;
-        const hits = element === 'html' ? !rule.selector.startsWith('body') : rule.selector.startsWith('body');
-        if (!hits) continue;
-        assert.ok(
-          specificity(rule.selector) < strength,
-          `${file} ${rule.selector} would paint the pet window's ${element}`
-        );
+  const clear = ['html rgba(0, 0, 0, 0) none', 'body rgba(0, 0, 0, 0) none'];
+  // From the first frame: the window's page alone, before its entry and the sheets it brings.
+  const html = await readFile(new URL('./desktop-pet.html', import.meta.url), 'utf8');
+  await page.setContent(html.replace(/<script[\s\S]*?<\/script>/g, ''));
+  assert.deepEqual(await painted(), clear, 'before any stylesheet');
+  const css = await petWindowCss();
+  await page.addStyleTag({ content: css });
+  assert.deepEqual(await painted(), clear, 'under its sheets');
+  // Each root state a rule on the root names (a theme, a skin, the phone), alone and all together.
+  const states = [
+    ...new Set(
+      [...css.matchAll(/(?:^|[{},])\s*(?:html|:root)((?:\[[^\]]+\]|:root)+)/g)].flatMap(
+        ([, chain]) => chain.match(/\[[^\]]+\]/g) ?? []
+      )
+    ),
+  ].map((attribute) => {
+    const [, name, value = ''] = attribute.match(/^\[([\w-]+)(?:[~|^$*]?="?([^"\]]*)"?)?\]$/);
+    return [name, value];
+  });
+  assert.ok(states.some(([name]) => name === 'data-mixdog-theme'), JSON.stringify(states));
+  for (const state of [...states.map((one) => [one]), states]) {
+    await page.evaluate((state) => {
+      for (const attribute of [...document.documentElement.attributes]) {
+        if (attribute.name !== 'lang') document.documentElement.removeAttribute(attribute.name);
       }
-    }
+      for (const [name, value] of state) document.documentElement.setAttribute(name, value);
+    }, state);
+    assert.deepEqual(await painted(), clear, JSON.stringify(state));
   }
-  // The trigger itself: the old selector lost to the tokens' :root.
-  assert.ok(specificity('html') < specificity(':root'));
-  // Transparent from the first frame: inline in <head>, before any script or stylesheet.
-  const html = await sheet('./desktop-pet.html');
-  const head = html.slice(0, html.indexOf('</head>'));
-  assert.match(head, /<style>\s*html:root,\s*body \{[^}]*background: transparent;/);
-  assert.equal(/<script|<link/.test(head.slice(0, head.indexOf('<style>'))), false);
-  // The window shows only after the pet drew with its first view (main waits for it).
-  assert.match(main, /requestAnimationFrame\(\(\) => pet\.painted\(\)\)/);
+  // The window shows only after the pet drew with its first view: the page reports it then, not before.
+  let reportPainted;
+  const reported = new Promise((resolve) => {
+    reportPainted = resolve;
+  });
+  let viewShown = false;
+  let early = false;
+  const overlay = await mountOverlay(t, {
+    query: `?first-view=${Date.now()}`,
+    api: {
+      painted: () => {
+        early ||= !viewShown;
+        reportPainted();
+      },
+    },
+  });
+  for (let wait = 0; wait < 200 && !overlay.page.showView; wait += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(overlay.page.showView, 'the page subscribed to its view');
+  const { flushSync } = await import('react-dom');
+  viewShown = true;
+  flushSync(() =>
+    overlay.page.showView({
+      sessionId: '',
+      bubble: { kind: 'idle' },
+      face: { room: false, members: [] },
+      quiet: false,
+      collapsed: false,
+      keepAbove: false,
+      pinned: true,
+      theme: null,
+      visible: true,
+      screenRight: 600,
+    })
+  );
+  await reported;
+  assert.equal(early, false, 'reported after its first view, never before');
 });
 
 test("the app's chat look lands on the pet window: light/dark and the composer tokens, replaced live", async (t) => {

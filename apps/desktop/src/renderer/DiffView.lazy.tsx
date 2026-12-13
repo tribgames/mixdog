@@ -91,19 +91,9 @@ export default function LazyDiffView({
   );
   const headerFree = useMemo(() => (hideHunkHeader ? hunkHeaderFreeFile(data) : null), [data, hideHunkHeader]);
   const diffViewMode = mode === 'split' ? DiffModeEnum.Split : DiffModeEnum.Unified;
-  return headerFree ? (
+  return (
     <DiffView
-      diffFile={headerFree}
-      diffViewMode={diffViewMode}
-      diffViewTheme={theme}
-      diffViewWrap
-      diffViewHighlight={highlight}
-      diffViewFontSize={12}
-      registerHighlighter={activeHighlighter}
-    />
-  ) : (
-    <DiffView
-      data={data}
+      {...(headerFree ? { diffFile: headerFree } : { data })}
       diffViewMode={diffViewMode}
       diffViewTheme={theme}
       diffViewWrap

@@ -195,6 +195,18 @@ function anchorSessionDesktop(
   };
 }
 
+/** list_windows without Computer Use's own windows, cut to the command's limit. */
+function filterListedWindows(command: InputRunContext['command'], result: NativeResult): void {
+  if (!Array.isArray(result.windows)) return;
+  let windows = filterComputerUseInternalWindows(result.windows);
+  const limit = Number(command.limit);
+  if (Number.isInteger(limit) && limit > 0 && windows.length > limit) {
+    windows = windows.slice(0, limit);
+  }
+  result.windows = windows;
+  result.text = filterComputerUseWindowListText(result.text, windows);
+}
+
 export async function settleInputRun(
   host: InputRunSettleHost,
   policy: ComputerExecutionPolicy,
@@ -212,15 +224,7 @@ export async function settleInputRun(
     Object.assign(actionTimings, nativeStep.timings);
   }
   const result = nativeStep?.result || response.result || {};
-  if (action === 'list_windows' && Array.isArray(result.windows)) {
-    let windows = filterComputerUseInternalWindows(result.windows);
-    const limit = Number(command.limit);
-    if (Number.isInteger(limit) && limit > 0 && windows.length > limit) {
-      windows = windows.slice(0, limit);
-    }
-    result.windows = windows;
-    result.text = filterComputerUseWindowListText(result.text, windows);
-  }
+  if (action === 'list_windows') filterListedWindows(command, result);
   const { anchor, recoveryBaseline } = anchorSessionDesktop(host, command, targetWindowId, inputRecovery);
   const inputRecoveryVerification =
     recoveryBaseline && !anchor?.userOwned

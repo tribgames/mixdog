@@ -196,9 +196,7 @@ export function releaseApprovalSessionState(sessionId: string): void {
   for (const [id, owner] of [...approvalOwners]) {
     if (owner === sessionId) releaseApprovalCardState(id);
   }
-  if (heldSettled.delete(sessionId)) {
-    for (const listener of heldListeners) listener();
-  }
+  if (heldSettled.delete(sessionId)) notifyHeld();
 }
 
 /** Once the request ended (decided here or answered elsewhere) its card's remount memory goes. */
@@ -1503,6 +1501,9 @@ const subscribeHeld = (listener: () => void) => {
   heldListeners.add(listener);
   return () => heldListeners.delete(listener);
 };
+const notifyHeld = () => {
+  for (const listener of heldListeners) listener();
+};
 
 /** Retains `sessionId`'s held-settlement table while a conversation pane shows it; drops it when the last pane leaves. */
 export function retainHeldSettlements(sessionId: string): () => void {
@@ -1518,9 +1519,7 @@ export function retainHeldSettlements(sessionId: string): () => void {
       return;
     }
     heldReaders.delete(sessionId);
-    if (heldSettled.delete(sessionId)) {
-      for (const listener of heldListeners) listener();
-    }
+    if (heldSettled.delete(sessionId)) notifyHeld();
   };
 }
 
@@ -1532,7 +1531,7 @@ export function publishHeldSettlements(sessionId: string, items: readonly Transc
   if (previous.size === next.size && [...next].every(([key, value]) => previous.get(key) === value)) return;
   if (next.size) heldSettled.set(sessionId, next);
   else heldSettled.delete(sessionId);
-  for (const listener of heldListeners) listener();
+  notifyHeld();
 }
 
 const NO_SETTLEMENTS: ReadonlyMap<string, string> = new Map();

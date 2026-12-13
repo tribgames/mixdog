@@ -546,7 +546,7 @@ export function installEdgeSwipe(
     for (const [type, listener] of dragListeners) doc.removeEventListener(type, listener, DRAG_OPTIONS);
   };
 }
-// ── Flick to dismiss the keyboard ───────────────────────────────────────────
+
 // A quick downward flick over the transcript puts the soft keyboard away.
 // Touch events keep coming while the transcript scrolls.
 const FLICK_SURFACE_SELECTOR = '.transcript';

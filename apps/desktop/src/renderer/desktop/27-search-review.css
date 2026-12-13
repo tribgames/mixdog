@@ -14,8 +14,6 @@
 }
 /* The mode tabs share their row with the file tree's own actions (New File,
    New Folder, Refresh, Collapse All), present only while the tree shows. */
-/* The project recovery disclosure under the query stack (an inline style
-   before, which no rail rule could re-inset). */
 .project-recovery {
   padding: 8px 12px;
   overflow-wrap: anywhere;
@@ -1371,7 +1369,7 @@ div.diff-tailwindcss-wrapper .diff-line {
   color: var(--mx-danger);
 }
 
-/* Per-turn changed-files card in the transcript (Codex-style): one card per
+/* Per-turn changed-files card in the transcript: one card per
    checkpoint after its last completion. Header = one line (title + stats) and
    the turn action; up to three file rows show (icon, name, outside-project
    hint, stats, faint per-file undo). */

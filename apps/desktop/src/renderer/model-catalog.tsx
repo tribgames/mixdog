@@ -485,8 +485,7 @@ export function ModelCatalog({
       return;
     }
     const visibleModels = visibleProviderEntries.flatMap(([, options]) => options);
-    const preferred =
-      visibleModels.find((option) => option.provider === provider && option.model === model) || visibleModels[0];
+    const preferred = visibleModels.find(current) || visibleModels[0];
     setActiveRowKey(preferred ? modelRowKey(preferred) : '');
   }, [active, model, normalizedQuery, models, provider, recentModelKeys]);
 

@@ -84,6 +84,8 @@ const weekdayOptions = () => [
   { value: '0', label: t('Sunday') },
 ];
 
+const weekdayLabel = (weekday: string) => weekdayOptions().find((option) => option.value === weekday)?.label;
+
 // Announce that background sessions may have changed (App refreshes Recent).
 // window.Event keeps the constructor tied to the ACTIVE window realm, so the
 // jsdom test harness accepts it too; failures stay best-effort.
@@ -123,7 +125,7 @@ function datetimeLocalValue(date: Date): string {
 }
 
 // The cron expression for a repeating frequency, read from the editor's
-// minute/clock fields — the inverse of frequencyFromCron above.
+// minute/clock fields — the inverse of frequencyFromCron.
 function scheduleCron(frequency: FrequencyKind, field: (name: string) => string, weekday: string): string {
   if (frequency === 'hourly') {
     const minute = Math.min(59, Math.max(0, Number(field('schedule-minute') || '0') || 0));
@@ -158,7 +160,7 @@ export function describeSchedule(schedule: RecordValue): string {
   if (parsed.kind === 'hourly') return t('Hourly at :{{minute}}', { minute: parsed.minute.padStart(2, '0') });
   if (parsed.kind === 'weekdays') return t('Weekdays at {{time}}', { time: parsed.clock });
   if (parsed.kind === 'weekly') {
-    const day = weekdayOptions().find((option) => option.value === parsed.weekday)?.label || t('Weekly');
+    const day = weekdayLabel(parsed.weekday) || t('Weekly');
     return t('Every {{day}} at {{time}}', { day, time: parsed.clock });
   }
   return t('Daily at {{time}}', { time: parsed.clock });
@@ -183,7 +185,7 @@ function cadenceTime(schedule: RecordValue): string {
   const parsed = frequencyFromCron(String(schedule.whenCron || ''));
   if (cadence === 'hourly') return `:${parsed.minute.padStart(2, '0')}`;
   if (cadence === 'weekly') {
-    const day = weekdayOptions().find((option) => option.value === parsed.weekday)?.label ?? '';
+    const day = weekdayLabel(parsed.weekday) ?? '';
     return `${day} ${parsed.clock}`;
   }
   return parsed.clock;

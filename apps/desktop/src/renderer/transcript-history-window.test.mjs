@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiredTranscriptHistoryRequest } from '../main/ipc-validation.ts';
+import { requiredTranscriptHistoryRequest } from './remote-chat-host.ts';
 
 import {
   appendHistoryPage,

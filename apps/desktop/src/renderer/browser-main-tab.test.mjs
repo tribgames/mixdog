@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -33,8 +34,9 @@ const { WorkspaceTabStrip } = await import('./WorkspaceTabStrip.tsx');
 const { useAppTabActions } = await import('./app-root/use-app-tab-actions.ts');
 const { requestBrowserInMain } = await import('./browser-main-request.ts');
 
-const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
-const flush = () => act(async () => wait(120));
+/** The host has handed the pane a page frame. Not the cover giving way: its 1 s fallback (useGuestPainted) would hide
+ *  a frame that never painted. */
+const painted = (view) => waitFor(() => view.delivered() > 0);
 
 test('popup tabs are selectable and closable from the strip without a new-tab button', async () => {
   const { BrowserTabStrip } = await import('./BrowserTabStrip.tsx');
@@ -262,9 +264,11 @@ function publish(pageFrame, next) {
 
 async function mountPane(props, pageFrame, extraApi = {}) {
   const controls = [];
+  let delivered = 0;
   window.mixdogDesktop = {
     browserPageFrame: async () => {
       while (!pageFrame.current) await new Promise((resolve) => pageFrame.waiters.push(resolve));
+      delivered += 1;
       return pageFrame.current;
     },
     browserPageMetadata: async () => pageFrame.current,
@@ -287,6 +291,7 @@ async function mountPane(props, pageFrame, extraApi = {}) {
   return {
     host,
     controls,
+    delivered: () => delivered,
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -302,8 +307,7 @@ test('main browser tab renders the nav row with a ⋯ menu and no dock header or
     pageFrame
   );
   try {
-    await flush();
-    await flush();
+    await painted(view);
     assert.equal(view.host.querySelector('[data-dock-header]'), null);
     assert.equal(view.host.querySelector('.pane-footer-slot'), null);
     const toolbar = view.host.querySelector('.browser-pane-toolbar');
@@ -336,8 +340,7 @@ test('the browser nav row ends with Import after the address field, then the ⋯
   setUserAgent('Mozilla/5.0 Electron/30');
   const view = await mountPane(navProps, { current: frame() }, navImportApi);
   try {
-    await flush();
-    await flush();
+    await painted(view);
     const toolbar = view.host.querySelector('.browser-pane-toolbar');
     const kids = [...toolbar.children];
     const address = kids.findIndex((child) => child.querySelector('input') || child.matches('input'));
@@ -357,8 +360,7 @@ test('without an import source the nav row offers no Import button', async () =>
   setUserAgent('Mozilla/5.0 Electron/30');
   const view = await mountPane(navProps, { current: frame() });
   try {
-    await flush();
-    await flush();
+    await painted(view);
     assert.equal(view.host.querySelector('.browser-pane-import-button'), null);
   } finally {
     await view.unmount();
@@ -381,8 +383,7 @@ test('a narrow nav row hides Forward first, then Import; Back, Reload and the ad
   });
   const view = await mountPane(navProps, { current: frame() }, navImportApi);
   try {
-    await flush();
-    await flush();
+    await painted(view);
     const toolbar = view.host.querySelector('.browser-pane-toolbar');
     assert.equal(toolbar.querySelector('.browser-pane-import-button'), null);
     assert.equal(toolbar.querySelector('[aria-label="Forward"]'), null);
@@ -396,8 +397,7 @@ test('side browser shows a ⋯ with Open in main tab on desktop and hides it on 
   setUserAgent('Mozilla/5.0 Electron/30');
   let view = await mountPane({ sessionId: 'conv-1' }, { current: frame() });
   try {
-    await flush();
-    await flush();
+    await painted(view);
     assert.ok(view.host.querySelector('[data-dock-header]'));
     await act(async () => view.host.querySelector('.dock-header-more').click());
     const item = [...view.host.ownerDocument.querySelectorAll('.dock-header-menu [role="menuitem"]')].find(
@@ -411,7 +411,7 @@ test('side browser shows a ⋯ with Open in main tab on desktop and hides it on 
   setUserAgent('Mozilla/5.0 (iPhone) AppleWebKit Mobile Safari');
   view = await mountPane({ sessionId: 'conv-1' }, { current: frame() });
   try {
-    await flush();
+    await painted(view);
     assert.equal(view.host.textContent.includes('Open in main tab'), false);
   } finally {
     await view.unmount();
@@ -431,8 +431,7 @@ test('loading placeholder covers the surface until the first paint, then gives w
     assert.equal(placeholder.querySelector('.progress-spinner') !== null, true);
     assert.equal(placeholder.textContent, 'example.test');
     publish(pageFrame, frame());
-    await flush();
-    await flush();
+    await painted(view);
     assert.equal(view.host.querySelector('.browser-pane-loading'), null);
   } finally {
     await view.unmount();
@@ -468,8 +467,7 @@ test('a load failure replaces the placeholder with the error state', async () =>
   try {
     assert.ok(view.host.querySelector('.browser-pane-loading'));
     publish(pageFrame, frame({ url: 'https://down.test/', fault: 'ERR_NAME_NOT_RESOLVED', loading: false }));
-    await flush();
-    await flush();
+    await painted(view);
     assert.equal(view.host.querySelector('.browser-pane-loading'), null);
     const failure = view.host.querySelector('.browser-pane-failure');
     assert.ok(failure);

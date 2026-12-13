@@ -34,11 +34,10 @@ import {
   sessionStateOf,
 } from '../../../../packages/protocol-client/src/index.ts';
 import { createChatHostApi, READ_NOT_HELD, READ_NOT_VIEWED, type ChatHostShared } from './remote-chat-host';
-import { callSharingControlThread } from './remote-capability-lane';
+import { phoneCapabilityLane } from './remote-capability-lane';
 import { followSessionStates, type SessionStateFollower } from './remote-session-states';
 import { phoneTransferCall } from './remote-transfer-call';
 import { remoteSessionIdOf, withRemoteSession } from '../shared/blank-snapshot.ts';
-import { createCapabilityLane } from '../main/protocol/capability-route';
 import { coreErrorForWindow } from '../main/protocol/core-error';
 import { routeService } from '../main/protocol/service-route';
 import { reissuedOnceIfNotApplied } from '../shared/outcome-unknown';
@@ -684,23 +683,10 @@ const connectionStatus = (client: ProtocolClient<SessionFold>): DesktopSectionsS
  *  connection's one control thread (`callSharingControlThread`), as Node's host sent every phone call to its one control session. */
 export const sharedFor = (scoped: ChatClient): ChatHostShared => {
   const client = scoped as unknown as ProtocolClient<SessionFold>;
-  const lane = createCapabilityLane({
-    protocol: {
-      call: callSharingControlThread(client),
-      snapshot: () => ({
-        status: connectionStatus(client),
-        entries: SECTION_NAMES.flatMap((name) => [...client.store.sections(name)]),
-      }),
-      // `client/activity` is the desktop window's rate-limited presence ping; Node's phone never sent one.
-      noteUserInput: () => undefined,
-      noteDraftProviders: (providers) => {
-        const normalized = [...new Set(providers.map((provider) => String(provider).trim()).filter(Boolean))].sort();
-        client.notify('client/draftRoute', { providers: normalized });
-      },
-      respond: (id, answer) => client.respond(id as never, answer as never),
-      pendingServerRequests: () => client.pendingServerRequests(),
-    },
-  });
+  const lane = phoneCapabilityLane(client, () => ({
+    status: connectionStatus(client),
+    entries: SECTION_NAMES.flatMap((name) => [...client.store.sections(name)]),
+  }));
   return {
     routeService,
     sendTransfer: (method, params) => phoneTransferCall(client, method, params),

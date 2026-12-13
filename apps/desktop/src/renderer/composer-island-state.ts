@@ -49,8 +49,6 @@ export function IslandSegmentPending({
   });
 }
 
-// ---- The width the composer-pinned overlay bot takes -----------------------------
-
 /** The composer region the overlay bot stands in (the focused pane's) and the
  *  width (CSS px) it takes at the card's right end; 0 when none. */
 let petReserve: { region: Element | null; width: number } = { region: null, width: 0 };

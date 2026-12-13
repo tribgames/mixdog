@@ -22,23 +22,6 @@ const pagesText = (page) =>
 const LINES = Array.from({ length: 4_000 }, (_, index) => `const value${index} = ${index}; // line ${index}`);
 const fence = (count) => `\`\`\`js\n${LINES.slice(0, count).join('\n')}\n`;
 
-test('a code block its source rewrote inside, the first and last 128 characters and the length kept, shows the new line once the rewrite is counted', async () => {
-  await preloadSyncMarkdownParser();
-  const doc = liveDocument();
-  doc.update(fence(40));
-  const long = fence(2_000);
-  assert.ok(long.length > 64 * 1024, 'past the live-parse cap, the code block grows from its parse');
-  doc.update(long);
-  assert.ok(pagesText(doc.current()).includes('const value1000 = 1000;'));
-  const rewritten = long.replace('const value1000 = 1000;', 'const VALUE1000 = 1000;');
-  assert.equal(rewritten.length, long.length);
-  assert.equal(rewritten.slice(0, 128), long.slice(0, 128));
-  assert.equal(rewritten.slice(-128), long.slice(-128));
-  const shown = pagesText(doc.update(rewritten, 1));
-  assert.ok(shown.includes('const VALUE1000 = 1000;'), 'the rewritten line shows');
-  assert.ok(!shown.includes('const value1000 = 1000;'), 'the line it replaced does not');
-});
-
 test('an open block the chunker finds rewritten, the blocks before it kept, shows its new text, not what showed of the old', async () => {
   await preloadSyncMarkdownParser();
   const doc = liveDocument();

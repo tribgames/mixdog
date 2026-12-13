@@ -19,8 +19,6 @@ import type {
   DesktopSessionSummary,
   DesktopSessionStateUpdate,
   DesktopSubmitOptions,
-  DesktopTranscriptHistoryPage,
-  DesktopTranscriptHistoryRequest,
   DesktopShellJobOutput,
   DesktopShellStopResult,
   SessionSnapshot,
@@ -32,7 +30,6 @@ import type { CapabilityLane } from './protocol/capability-route';
 import type { OperationLane } from './protocol/desktop-operation-route';
 import type { ServiceLane } from './protocol/service-route';
 import type { SessionLane } from './protocol/session-lane';
-import { filterSessionIds } from './desktop-state';
 import { modelRouteWrite } from '../shared/model-route-write';
 import { DESKTOP_NOTICE_EVENT, type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice';
 
@@ -69,8 +66,6 @@ export class DesktopServiceClient implements DesktopService {
   /** Notices that arrived while no window listened (one per key, bounded). */
   private heldNotices: DesktopNotice[] = [];
   private cachedSnapshot: SessionSnapshot;
-  private visibleSessionIds: string[] = [];
-  private visibleSessionVersion = 0;
   private disposed = false;
 
   constructor(private readonly options: DesktopServiceClientOptions) {
@@ -102,10 +97,6 @@ export class DesktopServiceClient implements DesktopService {
 
   subscribeSessionStates(listener: (update: DesktopSessionStateUpdate) => void): () => void {
     return this.options.sessionLane.subscribeSessionStates(listener);
-  }
-
-  requestSessionStateResync(sessionId: string): void {
-    this.options.sessionLane.requestSessionStateResync(sessionId);
   }
 
   /** A start call's blank snapshot is published as the shell snapshot. */
@@ -304,24 +295,6 @@ export class DesktopServiceClient implements DesktopService {
   deleteSession(sessionId: string): Promise<unknown> {
     return this.options.capabilityLane.deleteSession(sessionId);
   }
-  prefetchSession(
-    sessionId: string,
-    transcriptItemLimit?: number,
-    readTraceId?: string,
-    options?: { retry?: boolean }
-  ): Promise<boolean> {
-    return this.options.sessionLane.prefetchSession(sessionId, transcriptItemLimit, readTraceId, options);
-  }
-  async readTranscriptHistory(
-    sessionId: string,
-    request: DesktopTranscriptHistoryRequest
-  ): Promise<DesktopTranscriptHistoryPage> {
-    return (await this.options.sessionLane.chat()).readTranscriptHistory(sessionId, request);
-  }
-  setVisibleSessions(sessionIds: string[]): Promise<boolean> {
-    this.visibleSessionIds = filterSessionIds(sessionIds);
-    return this.invokeRead('setVisibleSessions', [this.visibleSessionIds, ++this.visibleSessionVersion]);
-  }
   searchProjectFiles(
     projectIdOrWorkspaceId: string,
     query: string,
@@ -423,6 +396,5 @@ export class DesktopServiceClient implements DesktopService {
     this.options.sessionLane.dispose();
     this.desktopEventListeners.clear();
     this.noticeListeners.clear();
-    this.visibleSessionIds = [];
   }
 }

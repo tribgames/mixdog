@@ -365,15 +365,7 @@ if (holdsSingleInstanceLock && process.platform === 'win32') {
 // handler dies the watcher drops the dead pipe and later children fall back to Windows' own handler.
 let stopCrashHandlerWatch: (() => void) | null = null;
 function startCrashHandlerWatch(): void {
-  if (
-    crashReporterStatus !== 'local' ||
-    stopCrashHandlerWatch ||
-    quitApproved ||
-    quitAfterDispose ||
-    desktopDisposing
-  ) {
-    return;
-  }
+  if (crashReporterStatus !== 'local' || stopCrashHandlerWatch || appClosing()) return;
   stopCrashHandlerWatch = watchCrashHandler({
     mainPid: process.pid,
     onEvent: (event) => {
@@ -517,7 +509,7 @@ const bootReports = new BootReports({
 // Main's own link gives up on a first start that failed; a core that serves later (a window's attempt, the recovery watch) starts it
 // again, so what hangs on it (the host role, Browser and Computer Use, notifications, the updater) comes up without a restart.
 bootReports.onServing(() => {
-  if (!quitApproved && !quitAfterDispose) startDaemonService();
+  if (!appQuitting()) startDaemonService();
 });
 // While a failure is confirmed nothing launches the core, so a core that comes up some other way is noticed here and the parked windows attach.
 watchRecovery({
@@ -555,7 +547,7 @@ const connectionDependencies: DesktopConnectionDependencies = {
             desktopConfirmationPipe: true,
             // An update shuts it before it stops the core and keeps it shut through the installer: a reconnecting link starts no core then.
             launches: coreLaunches,
-            quitting: () => quitApproved || quitAfterDispose,
+            quitting: appQuitting,
             retireLegacy: (discovery) => retireLegacyDaemon(discovery, { version: app.getVersion() }),
             onLaunched: (child) => {
               localCoreProcess = child;
@@ -783,7 +775,7 @@ const primaryActivation = createPrimaryWindowActivation(
   // to the tray) builds it again and then opens what the click named.
   () => {
     // Until the first window is up, the startup path builds it and flushes the click.
-    if (!primaryWindowStarted || quitApproved || quitAfterDispose) return;
+    if (!primaryWindowStarted || appQuitting()) return;
     void showConnectionWindow(localConnection)
       .then(() => primaryActivation.flush())
       .catch((error: unknown) => console.error('Failed to recreate the Mixdog desktop window:', error));
@@ -883,16 +875,17 @@ let latestVisualizeShownSessions: string[] = [];
 // Sessions whose turn changed before visualize loaded and that no roster has listed since.
 const turnEdgesBeforeVisualize = new Set<string>();
 
-const hasPersistedVisualizeVersions = (): boolean => existsSync(join(app.getPath('userData'), 'visualize-versions'));
+const visualizeNeverStarted = (): boolean =>
+  !visualize && !visualizeInitPromise && !existsSync(join(app.getPath('userData'), 'visualize-versions'));
 
 function ensureVisualize(): Promise<DesktopVisualize> {
-  if (desktopDisposing || quitApproved || quitAfterDispose) {
+  if (appClosing()) {
     return Promise.reject(new Error('Visualize is unavailable while the app is closing.'));
   }
   if (visualize) return Promise.resolve(visualize);
   visualizeInitPromise ??= (async () => {
     const mod = await loadVisualizeSubsystem();
-    if (desktopDisposing || quitApproved || quitAfterDispose) {
+    if (appClosing()) {
       throw new Error('Visualize is unavailable while the app is closing.');
     }
     const created = mod.createDesktopVisualize({
@@ -946,7 +939,7 @@ function ensureVisualize(): Promise<DesktopVisualize> {
       execute: (command) => created.execute(command),
     });
     visualizeBridge = bridge;
-    if (!quitApproved && !quitAfterDispose) bridge.start();
+    if (!appQuitting()) bridge.start();
     if (latestVisualizeShownSessions.length > 0) {
       await created.setShownSessions(latestVisualizeShownSessions);
     }
@@ -968,11 +961,11 @@ function ensureVisualize(): Promise<DesktopVisualize> {
 function createVisualizeIpcProxy(): VisualizeIpcHost {
   return {
     snapshot: async () => {
-      if (!visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()) return [];
+      if (visualizeNeverStarted()) return [];
       return (await ensureVisualize()).snapshot();
     },
     hydrateShown: async () => {
-      if (!visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()) return;
+      if (visualizeNeverStarted()) return;
       return (await ensureVisualize()).hydrateShown();
     },
     command: async (command) => (await ensureVisualize()).command(command),
@@ -1108,7 +1101,7 @@ const applyDesktopSettings = (settings: DesktopSettings): void => {
 // setting enables or tears down whatever already runs.
 const computerStart = createComputerStart({
   load: loadComputerSubsystem,
-  closing: () => desktopDisposing || quitApproved || quitAfterDispose,
+  closing: appClosing,
   createHost: (mod) =>
     mod.createComputerHost({
       bridgeEnabled: false,
@@ -1124,7 +1117,7 @@ const computerStart = createComputerStart({
     mod.createComputerBridge({
       dataDirectory: bridgeDiscoveryDirectory,
       isBridgeWanted: () => computerStart.enabled(),
-      isDisposed: () => quitApproved || quitAfterDispose,
+      isDisposed: appQuitting,
       diagnose: (event, data) => diagnostics?.write(event, data),
       callCore: (method, params) => localProtocol.call(method, params),
       attachOwner: async (ownerId, pid) => {
@@ -1170,7 +1163,7 @@ const browserLoginStart = createLoginPopupStart<BrowserLoginPopup>({
   onHostFailed: (error) => console.error('Browser sign-in continues without the Browser Use host:', error),
   createPopup: () =>
     loadBrowserSubsystem().then((mod) => {
-      if (desktopDisposing || quitApproved || quitAfterDispose) {
+      if (appClosing()) {
         throw new Error('Browser login is unavailable while the app is closing.');
       }
       return mod.createBrowserLoginPopup({
@@ -1187,7 +1180,7 @@ const browserLoginStart = createLoginPopupStart<BrowserLoginPopup>({
 });
 
 function ensureBrowserLogin(): Promise<BrowserLoginPopup> {
-  if (desktopDisposing || quitApproved || quitAfterDispose) {
+  if (appClosing()) {
     return Promise.reject(new Error('Browser login is unavailable while the app is closing.'));
   }
   return browserLoginStart.ensure();
@@ -1243,14 +1236,9 @@ const onTakeoverState = createTakeoverStateHandler({
 });
 unsubscribeTakeovers = localService.subscribeSessionStates(onTakeoverState);
 unsubscribeServiceSettings = localService.subscribeDesktopEvents(({ name, value }) => {
-  // The window-process requests Node's service sent as the browser-remote-request event (updater, display preferences,
-  // visualize, file snapshot, local page, notification status, browser methods) are the core's host/* requests now,
-  // served by the host role (host/); trashItem is the core's projectFs/trash, provideSecretInput its approval/provideSecret.
   if (name === 'desktop-settings-changed' && value && typeof value === 'object') {
     applyDesktopSettings(value as DesktopSettings);
   }
-  // A paired phone's delivered key and owed access revocations are the core's PcAccessService's (it enrolls on
-  // delivery and revokes owed keys).
 });
 // This PC's host role on its protocol connection: the in-app browser, OS toasts, the system proxy, power and
 // updater reports (DS §12). The computer pill follows the core's `computer` section.
@@ -1423,8 +1411,7 @@ hostRoleReady = true;
 hostRole.computerPill.subscribe((snapshot) => {
   if (
     computerUseOverlay ||
-    quitApproved ||
-    quitAfterDispose ||
+    appQuitting() ||
     !(
       snapshot.activities.length > 0 ||
       snapshot.cursors.length > 0 ||
@@ -1493,8 +1480,8 @@ localProtocol.onEvent((event) => {
       })
     );
 });
-// A deleted session lets go of its in-app browser pages. The window deletes over its own core link now, so main learns of
-// it from the core's `thread/deleted` (what the old deleteSession IPC handler did after the delete).
+// A deleted session lets go of its in-app browser pages. The window deletes over its own core link, so main learns of it
+// from the core's `thread/deleted`.
 localProtocol.onEvent((event) => {
   if (event.type !== 'notification') return;
   const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
@@ -1505,7 +1492,7 @@ localProtocol.onEvent((event) => {
   void releaseDeletedSession([
     () => browserHost?.releaseSession(threadId),
     () =>
-      !visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()
+      visualizeNeverStarted()
         ? undefined
         : ensureVisualize().then((ready) => ready.releaseSession(threadId)),
     () => endSessionRuntime(threadId),
@@ -1586,12 +1573,18 @@ let runInBackground = true;
 // A quit is under way (any quit entry, relaunch, failed start, OS session
 // end): windows close for real instead of hiding to the tray.
 let quitApproved = false;
+function appQuitting(): boolean {
+  return quitApproved || quitAfterDispose;
+}
+function appClosing(): boolean {
+  return desktopDisposing || appQuitting();
+}
 /** Each window's reload of its interface on the user's request (the hang prompt, the tray). */
 const interfaceReloads = new WeakMap<BrowserWindow, () => void>();
 let desktopTray: DesktopTray | null = null;
 const backgroundWindow = createBackgroundWindow({
   enabled: () => runInBackground,
-  quitting: () => quitApproved || quitAfterDispose,
+  quitting: appQuitting,
 });
 
 function trayIconPath(): string | null {
@@ -1824,7 +1817,7 @@ let postFirstPaintStarted = false;
 let postFirstPaintFallbackTimer: NodeJS.Timeout | null = null;
 
 function startPostFirstPaintServices(): void {
-  if (postFirstPaintStarted || quitApproved || quitAfterDispose || desktopDisposing) return;
+  if (postFirstPaintStarted || appClosing()) return;
   postFirstPaintStarted = true;
   if (postFirstPaintFallbackTimer) {
     clearTimeout(postFirstPaintFallbackTimer);
@@ -1834,9 +1827,7 @@ function startPostFirstPaintServices(): void {
 }
 
 function schedulePostFirstPaintServices(): void {
-  if (postFirstPaintStarted || postFirstPaintFallbackTimer || quitApproved || quitAfterDispose || desktopDisposing) {
-    return;
-  }
+  if (postFirstPaintStarted || postFirstPaintFallbackTimer || appClosing()) return;
   postFirstPaintFallbackTimer = setTimeout(startPostFirstPaintServices, POST_FIRST_PAINT_FALLBACK_MS);
   postFirstPaintFallbackTimer.unref();
 }
@@ -2487,7 +2478,7 @@ function installRendererHangPrompt(window: BrowserWindow, reloadInterface: () =>
   let open: AbortController | null = null;
   window.on('unresponsive', () => {
     // A renderer paused in the developer tools is not hung.
-    if (open || quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDevToolsOpened()) {
+    if (open || appQuitting() || window.isDestroyed() || window.webContents.isDevToolsOpened()) {
       return;
     }
     const prompt = new AbortController();
@@ -2799,21 +2790,14 @@ const firstLocalWindowReady = new Promise<void>((resolve) => {
 
 function ensureBrowserHostForWindow(window: BrowserWindow): Promise<BrowserHost> {
   const target = localWindowTarget;
-  if (
-    !target ||
-    target.window !== window ||
-    window.isDestroyed() ||
-    desktopDisposing ||
-    quitApproved ||
-    quitAfterDispose
-  ) {
+  if (!target || target.window !== window || window.isDestroyed() || appClosing()) {
     return Promise.reject(new Error('The in-app browser is not open.'));
   }
   if (target.host) return Promise.resolve(target.host);
   if (target.creating) return target.creating;
   target.creating = (async () => {
     const mod = await loadBrowserSubsystem();
-    if (localWindowTarget !== target || window.isDestroyed() || desktopDisposing || quitApproved || quitAfterDispose) {
+    if (localWindowTarget !== target || window.isDestroyed() || appClosing()) {
       throw new Error('The in-app browser is not open.');
     }
     const created = createLocalBrowserHost(mod, window, target.onGuest);
@@ -2831,11 +2815,11 @@ function ensureBrowserHostForWindow(window: BrowserWindow): Promise<BrowserHost>
 }
 
 async function ensureBrowserHost(): Promise<BrowserHost> {
-  if (!localWindowTarget && !primaryWindowStarted && !quitApproved && !quitAfterDispose) {
+  if (!localWindowTarget && !primaryWindowStarted && !appQuitting()) {
     await firstLocalWindowReady;
   }
   const target = localWindowTarget;
-  if (!target || target.window.isDestroyed() || quitApproved || quitAfterDispose) {
+  if (!target || target.window.isDestroyed() || appQuitting()) {
     throw new Error('The in-app browser is not open.');
   }
   return ensureBrowserHostForWindow(target.window);
@@ -2843,6 +2827,7 @@ async function ensureBrowserHost(): Promise<BrowserHost> {
 
 function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
   const ready = () => ensureBrowserHostForWindow(window);
+  const hostNeverStarted = () => !browserHost && !localWindowTarget?.creating;
   return {
     browserImportSources: () => ready().then((host) => host.browserImportSources()),
     browserImport: (...args) => ready().then((host) => host.browserImport(...args)),
@@ -2852,15 +2837,15 @@ function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
     browserCookieAutoImportForgetKey: () => ready().then((host) => host.browserCookieAutoImportForgetKey()),
     browserHistorySearch: (...args) => ready().then((host) => host.browserHistorySearch(...args)),
     releaseSession: async (...args) => {
-      if (!browserHost && !localWindowTarget?.creating) return;
+      if (hostNeverStarted()) return;
       (await ready()).releaseSession(...args);
     },
     setGuestActive: async (...args) => {
-      if (!args[2] && !browserHost && !localWindowTarget?.creating) return;
+      if (!args[2] && hostNeverStarted()) return;
       (await ready()).setGuestActive(...args);
     },
     browserPanelShown: async (...args) => {
-      if (!args[1] && !browserHost && !localWindowTarget?.creating) return;
+      if (!args[1] && hostNeverStarted()) return;
       (await ready()).browserPanelShown(...args);
     },
     configureGuestViewport: (...args) => ready().then((host) => host.configureGuestViewport(...args)),
@@ -3235,7 +3220,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   });
   pinShellZoom(window);
   const reloadRenderer = () => {
-    if (quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    if (appQuitting() || window.isDestroyed() || window.webContents.isDestroyed()) return;
     window.webContents.reload();
   };
   const localStorageRescue = createLocalStorageRescue({
@@ -3285,7 +3270,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   // A reload the user asked for. A hung renderer loads nothing, so a live one is ended and the recovery above loads the
   // interface in a new one; one that already ended is loaded again as it is.
   const reloadInterface = () => {
-    if (quitApproved || quitAfterDispose || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    if (appQuitting() || window.isDestroyed() || window.webContents.isDestroyed()) return;
     if (window.webContents.isCrashed()) {
       reloadRenderer();
       return;
@@ -3312,7 +3297,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
       ? () => {
           schedulePostFirstPaintServices();
           setImmediate(() => {
-            if (quitApproved || quitAfterDispose) return;
+            if (appQuitting()) return;
             desktopPet?.start();
           });
         }
@@ -3552,7 +3537,7 @@ function watchPowerAndNetwork(): void {
     awakeService.reevaluate();
     hostRole.host.reports.power('resume');
     // A window's core socket may have died silently across sleep: each window's port closes and the window reopens it,
-    // reading its state afresh (what the old state bridge's resume resend did).
+    // reading its state afresh.
     corePortRelay.closeAll('system resume');
   });
   // The core pauses the server links (host/power): no attempts, no failure shown; on resume each probes before it touches its tunnel.

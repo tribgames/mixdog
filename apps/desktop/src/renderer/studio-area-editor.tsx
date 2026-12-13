@@ -111,6 +111,33 @@ const isTextEntry = (target: EventTarget | null): boolean =>
     !['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color'].includes(target.type)) ||
   (target instanceof HTMLElement && target.isContentEditable);
 
+/** Keeps Tab and Shift+Tab cycling through the editor's visible controls, in document order. */
+function trapEditorTab(event: KeyboardEvent, editor: HTMLElement): void {
+  const items = [...editor.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    .filter(isFocusableVisible)
+    .sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1));
+  if (items.length === 0) {
+    event.preventDefault();
+    editor.focus({ preventScroll: true });
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (!first || !last) return;
+  const current = document.activeElement as HTMLElement | null;
+  const index = current ? items.indexOf(current) : -1;
+  if (!editor.contains(current)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+  } else if (event.shiftKey && index <= 0) {
+    event.preventDefault();
+    last.focus({ preventScroll: true });
+  } else if (!event.shiftKey && (index < 0 || index === items.length - 1)) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
+
 /** The editor of one picture's change: the area to change painted over it, or none for all of it, and the
  *  change in words. The area goes out as a mask at the size the picture is shown at; the edit fits it to
  *  the original. */
@@ -307,29 +334,7 @@ export function StudioAreaEditor({
     if (!inEditor && !inPane && !(onPage && paneOwnsPage)) return;
 
     if (event.key === 'Tab') {
-      const items = [...editor.querySelectorAll<HTMLElement>(FOCUSABLE)]
-        .filter(isFocusableVisible)
-        .sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1));
-      if (items.length === 0) {
-        event.preventDefault();
-        editor.focus({ preventScroll: true });
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (!first || !last) return;
-      const current = document.activeElement as HTMLElement | null;
-      const index = current ? items.indexOf(current) : -1;
-      if (!editor.contains(current)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus({ preventScroll: true });
-      } else if (event.shiftKey && index <= 0) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!event.shiftKey && (index < 0 || index === items.length - 1)) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
+      trapEditorTab(event, editor);
       return;
     }
 

@@ -24,7 +24,7 @@ interface Waiter {
 }
 
 /** How one command waits: the page it was aimed at, what is left of its ceiling, and where the time it waited goes. */
-export interface LocalWait {
+interface LocalWait {
   aimed?: string;
   budgetMs: number;
   onWaited(ms: number): void;

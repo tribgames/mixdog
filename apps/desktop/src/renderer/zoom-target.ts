@@ -4,12 +4,12 @@ export interface ZoomPoint {
   y: number;
 }
 /** Wheel motion behind a zoom, when the sender has it (else a plain step). */
-export interface ZoomWheel {
+interface ZoomWheel {
   deltaY: number;
   deltaMode: number;
 }
 
-export interface ZoomTarget {
+interface ZoomTarget {
   element: HTMLElement;
   /** A target that cannot zoom right now (content not loaded) is skipped. */
   enabled(): boolean;

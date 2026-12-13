@@ -57,8 +57,6 @@ function isPrintable(event: ReactKeyboardEvent): boolean {
   return event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
-/** Multiline-capable field editor. Enter / Tab / Escape are handled by the
- *  caller; Shift+Enter and Alt+Enter insert a newline. Grows with its content. */
 function fitHeight(node: HTMLTextAreaElement) {
   node.style.blockSize = 'auto';
   node.style.blockSize = `${node.scrollHeight}px`;
@@ -75,6 +73,8 @@ function isNewlineKey(event: ReactKeyboardEvent): boolean {
   return event.key === 'Enter' && (event.shiftKey || event.altKey);
 }
 
+/** Multiline-capable field editor. Enter / Tab / Escape are handled by the
+ *  caller; Shift+Enter and Alt+Enter insert a newline. Grows with its content. */
 function CellEditor({ value, onChange, onBlur }: { value: string; onChange(value: string): void; onBlur(): void }) {
   return (
     <textarea
@@ -569,8 +569,7 @@ export function EditorDelimitedGrid({
         }}
         onCellContextMenu={({ rowIdx, column }, event) => {
           event.preventGridDefault();
-          if (columnIndex(column.key) >= 0) openMenu(event, rowIdx + 1, columnIndex(column.key));
-          else openMenu(event, rowIdx + 1, -1);
+          openMenu(event, rowIdx + 1, columnIndex(column.key));
         }}
         onCellKeyDown={(args, event) => {
           if (readOnly) return;

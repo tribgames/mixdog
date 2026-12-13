@@ -410,8 +410,6 @@ const official = (state, extra = {}) =>
 const cli = (state, extra = {}) =>
   agent(state, { id: 'antigravity-cli', provider: 'acp-antigravity-cli', loginOpensBrowser: true, ...extra });
 const agentRows = () => dialog().querySelectorAll('[data-acp-agent]');
-/** One preset of a group: its account card, or its own row beside a sibling's card. */
-const memberRow = (id) => dialog().querySelector(`[data-acp-member="${id}"]`);
 
 test('a step the core holds at one version says so and why in each state, names a newer install it kept, and offers no update', async (t) => {
   const why = 'the public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.';
