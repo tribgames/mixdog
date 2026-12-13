@@ -483,7 +483,8 @@ test('a new registration is persisted before the credential authenticates', () =
   assert.equal(store.deviceIdForClientToken('fedcba9876543210'), null);
 });
 
-test('client activity updates coalesce into one debounced rewrite', async () => {
+test('client activity updates coalesce into one debounced rewrite', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const dir = tempDir(join(tmpdir(), 'mixdog-relay-touch-debounce-'));
   const store = new DeviceStore(dir);
   const path = join(dir, 'devices.json');
@@ -498,7 +499,7 @@ test('client activity updates coalesce into one debounced rewrite', async () => 
   }
   assert.equal(statSync(path).mtimeMs, before);
   assert.ok(store.saveTimer);
-  await delay(400);
+  t.mock.timers.tick(400);
   // ...and the debounced beat is what commits them, once.
   assert.equal(store.saveTimer, null);
   assert.ok(JSON.parse(readFileSync(path, 'utf8'))[deviceId].clients.bbbbbbbb.lastSeenAt > 0);
@@ -714,6 +715,280 @@ test('an unknown query token is never persisted as the pairing cookie', async ()
     const paired = await fetch(`${origin}/manifest.webmanifest?token=${registered.token}`);
     assert.match(String(paired.headers.get('set-cookie')), /mixdog_token=/);
   } finally {
+    await relay.close();
+  }
+});
+
+test('close ends a connection that is mid-request instead of waiting for its client', async () => {
+  const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-busy-'));
+  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
+  const socket = createConnection(relay.port, '127.0.0.1');
+  socket.on('error', () => {});
+  try {
+    // One write: the answer to the first request proves the relay has read the
+    // unfinished second one with it, so the connection is not idle.
+    socket.write('GET /healthz HTTP/1.1\r\nHost: relay\r\n\r\nGET /healthz HTTP/1.1\r\nHost: relay\r\n');
+    await new Promise((resolveData) => socket.once('data', resolveData));
+    // Left open, the connection outlives the 5 s keep-alive window before close() resolves.
+    const bound = new AbortController();
+    const outcome = await Promise.race([
+      relay.close().then(() => 'closed'),
+      delay(2_500, 'waiting', { signal: bound.signal }),
+    ]);
+    bound.abort();
+    assert.equal(outcome, 'closed');
+  } finally {
+    socket.destroy();
+    await relay.close();
+  }
+});
+
+test('close lets an in-flight static download finish before closing its keep-alive socket', async () => {
+  const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-inflight-'));
+  const renderer = join(dir, 'renderer');
+  mkdirSync(join(renderer, 'assets'), { recursive: true });
+  writeFileSync(join(renderer, 'index.html'), '<!doctype html><title>Mixdog</title>');
+  // Larger than loopback TCP buffers so createReadStream stays in flight while the reader is paused.
+  const payload = randomBytes(4 * 1024 * 1024);
+  writeFileSync(join(renderer, 'assets', 'bundle.js'), payload);
+  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data'), rendererDir: renderer });
+  let req = null;
+  try {
+    const deviceId = randomUUID();
+    relay.store.authenticate(deviceId, '0123456789abcdef');
+    const registered = relay.store.registerClient(deviceId, 'bbbbbbbb', {});
+    const chunks = [];
+    const { response, finished } = await new Promise((resolveStart, rejectStart) => {
+      req = httpRequest({
+        host: '127.0.0.1',
+        port: relay.port,
+        path: `/assets/bundle.js?token=${registered.token}`,
+        agent: false,
+        headers: { connection: 'keep-alive', 'accept-encoding': 'identity' },
+      });
+      req.once('error', rejectStart);
+      req.once('response', (res) => {
+        req.removeListener('error', rejectStart);
+        const done = new Promise((resolveEnd, rejectEnd) => {
+          req.once('error', rejectEnd);
+          res.once('error', rejectEnd);
+          res.once('aborted', () => rejectEnd(new Error('response aborted')));
+          res.once('close', () => {
+            if (!res.complete) rejectEnd(new Error('response closed incomplete'));
+          });
+          res.once('end', resolveEnd);
+        });
+        res.on('data', (chunk) => {
+          chunks.push(chunk);
+          if (chunks.length === 1) {
+            res.pause();
+            resolveStart({ response: res, finished: done });
+          }
+        });
+      });
+      req.end();
+    });
+    assert.equal(response.statusCode, 200);
+    assert.ok(chunks[0].length < payload.length);
+
+    let closed = false;
+    const closePromise = relay.close().then(() => {
+      closed = true;
+      return 'closed';
+    });
+    // A refused new connection proves server.close() and its idle sweep already ran.
+    const listenerClosed = await eventually(
+      () =>
+        new Promise((resolveProbe) => {
+          const probe = createConnection(relay.port, '127.0.0.1');
+          probe.once('connect', () => {
+            probe.destroy();
+            resolveProbe(false);
+          });
+          probe.once('error', () => resolveProbe(true));
+        }),
+      1_000
+    );
+    assert.equal(listenerClosed, true);
+    assert.equal(closed, false);
+
+    response.resume();
+    await finished;
+    assert.equal(Buffer.compare(Buffer.concat(chunks), payload), 0);
+
+    const bound = new AbortController();
+    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
+    bound.abort();
+    assert.equal(outcome, 'closed');
+  } finally {
+    req?.destroy();
+    await relay.close();
+  }
+});
+
+test('close lets an in-flight pairing registration body finish and answer', async () => {
+  const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-pairing-'));
+  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
+  let req = null;
+  try {
+    const deviceId = randomUUID();
+    relay.store.authenticate(deviceId, '0123456789abcdef');
+    relay.store.setClientToken(deviceId, 'fedcba9876543210');
+    const body = JSON.stringify({ clientId: 'cccccccc', name: 'Phone' });
+    req = httpRequest({
+      host: '127.0.0.1',
+      port: relay.port,
+      method: 'POST',
+      path: '/client/register?token=fedcba9876543210',
+      agent: false,
+      headers: {
+        origin: `http://127.0.0.1:${relay.port}`,
+        connection: 'keep-alive',
+        expect: '100-continue',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+      },
+    });
+    const responsePromise = new Promise((resolveResponse, rejectResponse) => {
+      req.once('error', rejectResponse);
+      req.once('response', (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.once('error', rejectResponse);
+        res.once('aborted', () => rejectResponse(new Error('response aborted')));
+        res.once('end', () =>
+          resolveResponse({
+            statusCode: res.statusCode,
+            headers: res.headers,
+            text: Buffer.concat(chunks).toString('utf8'),
+          })
+        );
+      });
+    });
+    // 100 Continue proves the relay dispatched the request and is reading its body.
+    await new Promise((resolveContinue, rejectContinue) => {
+      req.once('continue', resolveContinue);
+      req.once('error', rejectContinue);
+    });
+
+    let closed = false;
+    const closePromise = relay.close().then(() => {
+      closed = true;
+      return 'closed';
+    });
+    const listenerClosed = await eventually(
+      () =>
+        new Promise((resolveProbe) => {
+          const probe = createConnection(relay.port, '127.0.0.1');
+          probe.once('connect', () => {
+            probe.destroy();
+            resolveProbe(false);
+          });
+          probe.once('error', () => resolveProbe(true));
+        }),
+      1_000
+    );
+    assert.equal(listenerClosed, true);
+    assert.equal(closed, false);
+
+    req.end(body);
+    const reply = await responsePromise;
+    assert.equal(reply.statusCode, 200);
+    assert.equal(reply.headers.connection, 'keep-alive');
+    const parsed = JSON.parse(reply.text);
+    assert.equal(typeof parsed.token, 'string');
+    assert.equal(relay.store.deviceIdForClientToken(parsed.token), deviceId);
+
+    const bound = new AbortController();
+    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
+    bound.abort();
+    assert.equal(outcome, 'closed');
+  } finally {
+    req?.destroy();
+    await relay.close();
+  }
+});
+
+test('close lets two pipelined owed responses on one connection both finish', async () => {
+  const dir = tempDir(join(tmpdir(), 'mixdog-relay-close-pipelined-'));
+  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
+  const socket = createConnection(relay.port, '127.0.0.1');
+  let socketError = null;
+  socket.on('error', (error) => {
+    socketError = error;
+  });
+  try {
+    const deviceId = randomUUID();
+    relay.store.authenticate(deviceId, '0123456789abcdef');
+    relay.store.setClientToken(deviceId, 'fedcba9876543210');
+    const body = JSON.stringify({ clientId: 'cccccccc', name: 'Phone' });
+    const chunks = [];
+    const gotContinue = new Promise((resolveContinue) => {
+      const onData = (chunk) => {
+        chunks.push(chunk);
+        if (Buffer.concat(chunks).includes('100 Continue')) {
+          socket.off('data', onData);
+          resolveContinue();
+        }
+      };
+      socket.on('data', onData);
+    });
+    socket.write(
+      'POST /client/register?token=fedcba9876543210 HTTP/1.1\r\n' +
+        `Host: 127.0.0.1:${relay.port}\r\n` +
+        `Origin: http://127.0.0.1:${relay.port}\r\n` +
+        'Expect: 100-continue\r\n' +
+        'Content-Type: application/json\r\n' +
+        `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`
+    );
+    await gotContinue;
+
+    let closed = false;
+    const closePromise = relay.close().then(() => {
+      closed = true;
+      return 'closed';
+    });
+    const listenerClosed = await eventually(
+      () =>
+        new Promise((resolveProbe) => {
+          const probe = createConnection(relay.port, '127.0.0.1');
+          probe.once('connect', () => {
+            probe.destroy();
+            resolveProbe(false);
+          });
+          probe.once('error', () => resolveProbe(true));
+        }),
+      1_000
+    );
+    assert.equal(listenerClosed, true);
+    assert.equal(closed, false);
+
+    const ended = new Promise((resolveEnd) => {
+      socket.on('data', (chunk) => chunks.push(chunk));
+      socket.once('end', resolveEnd);
+    });
+    // Send the first request's body together with a second complete request so
+    // Node queues both owed responses on this socket before the first finishes.
+    socket.write(`${body}GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${relay.port}\r\n\r\n`);
+    await ended;
+
+    const bound = new AbortController();
+    const outcome = await Promise.race([closePromise, delay(2_500, 'waiting', { signal: bound.signal })]);
+    bound.abort();
+    assert.equal(outcome, 'closed');
+    assert.equal(socketError, null);
+
+    const wire = Buffer.concat(chunks).toString('utf8');
+    const responses = wire.split('HTTP/1.1 200 OK\r\n').slice(1);
+    assert.equal(responses.length, 2);
+    assert.match(responses[0], /\r\nConnection: keep-alive\r\n/i);
+    assert.match(responses[1], /\r\nConnection: keep-alive\r\n/i);
+    const tokenMatch = responses[0].match(/"token":"([0-9a-f]+)"/);
+    assert.ok(tokenMatch);
+    assert.equal(relay.store.deviceIdForClientToken(tokenMatch[1]), deviceId);
+    assert.ok(responses[1].includes('{"status":"ok"}'));
+  } finally {
+    socket.destroy();
     await relay.close();
   }
 });
@@ -2805,10 +3080,12 @@ test('webhook ingress caps bodies that are still arriving, not just landed ones'
     // ...and a caller that hangs up mid-body gives its reservation back.
     for (const upload of uploads) upload.destroy();
     await delay(100);
-    const accepted = fetch(url, { method: 'POST', body: '{}', signal: AbortSignal.timeout(2_000) }).catch(() => null);
+    const hangUp = new AbortController();
+    const accepted = fetch(url, { method: 'POST', body: '{}', signal: hangUp.signal }).catch(() => null);
     await eventually(() => forwarded >= 1, 1000);
     assert.equal(forwarded, 1);
-    await Promise.allSettled([accepted]);
+    hangUp.abort();
+    await accepted;
   } finally {
     for (const upload of uploads) {
       try {

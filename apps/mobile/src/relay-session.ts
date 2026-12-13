@@ -116,17 +116,21 @@ const timers = {
   clearTimeout: (handle: unknown): void => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
+function closeSocket(ws: RelaySocket, code?: number, reason?: string): void {
+  try {
+    if (code === undefined) ws.close();
+    else ws.close(code, reason);
+  } catch {
+    // already gone
+  }
+}
+
 /** Closes the parked socket (if any) and forgets it; a code and reason are sent only when given. */
 export function closeParked(state: ConnectorState, code?: number, reason?: string): void {
   const parked = state.parked;
   if (!parked) return;
   state.parked = null;
-  try {
-    if (code === undefined) parked.ws.close();
-    else parked.ws.close(code, reason);
-  } catch {
-    // already gone
-  }
+  closeSocket(parked.ws, code, reason);
 }
 
 export interface RelaySessionInit {
@@ -318,11 +322,7 @@ export class RelaySession {
     const ws = this.ws;
     ws.onmessage = null;
     ws.onclose = null;
-    try {
-      ws.close(code === CLOSE_NORMAL ? CLOSE_NORMAL : CLOSE_PHONE_ENDED, closeCategory(reason));
-    } catch {
-      // already gone
-    }
+    closeSocket(ws, code === CLOSE_NORMAL ? CLOSE_NORMAL : CLOSE_PHONE_ENDED, closeCategory(reason));
     void this.peer?.park(false);
     return true;
   }
@@ -427,31 +427,7 @@ export class RelaySession {
   ): void {
     if (attempt) {
       if (this.resuming !== attempt) return;
-      clearTimeout(attempt.deadline);
-      this.resuming = null;
-      const { ws } = attempt;
-      ws.onmessage = null;
-      ws.onclose = null;
-      if (handover) {
-        closeParked(this.state);
-        const parked: ParkedSocket = { ws, inbox: [...handover.inbox], offline: handover.offline === true };
-        this.state.parked = parked;
-        ws.onmessage = (event) => {
-          if (typeof event.data === 'string') parked.inbox.push(event.data);
-        };
-        ws.onclose = (event) => {
-          if (this.state.parked !== parked) return;
-          this.state.parked = null;
-          this.deps.closed?.(event.code, event.reason, { ready: false, remote: true, quiet: false });
-        };
-        if (handover.offline) this.deps.desktopOffline?.();
-      } else {
-        try {
-          ws.close(CLOSE_PHONE_ENDED, closeCategory(reason));
-        } catch {
-          // already gone
-        }
-      }
+      this.endDial(attempt, reason, handover);
     }
     if (!this.kept) return;
     this.kept = false;
@@ -523,17 +499,26 @@ export class RelaySession {
 
   /** Drops the resume dial under way, the session staying kept for the next. */
   private giveUpDial(): void {
-    const attempt = this.resuming;
-    if (!attempt) return;
+    if (this.resuming) this.endDial(this.resuming, 'aborted');
+  }
+
+  private endDial(
+    attempt: NonNullable<RelaySession['resuming']>,
+    reason: string,
+    handover?: { inbox: unknown[]; offline?: boolean }
+  ): void {
     clearTimeout(attempt.deadline);
     this.resuming = null;
-    attempt.ws.onmessage = null;
-    attempt.ws.onclose = null;
-    try {
-      attempt.ws.close(CLOSE_PHONE_ENDED, 'aborted');
-    } catch {
-      // already gone
+    const { ws } = attempt;
+    ws.onmessage = null;
+    ws.onclose = null;
+    if (!handover) {
+      closeSocket(ws, CLOSE_PHONE_ENDED, closeCategory(reason));
+      return;
     }
+    closeParked(this.state);
+    this.parkSocket(ws, handover.inbox, handover.offline === true);
+    if (handover.offline) this.deps.desktopOffline?.();
   }
 
   silentSince(since: number): boolean {
@@ -630,13 +615,9 @@ export class RelaySession {
    *  reason's category so the PC's log names why this page ended it; the whole reason stays here (`finish`). */
   private fail(code: number, reason: string, bare = false): void {
     if (this.finished) return;
-    try {
-      // A browser WebSocket throws on any code but 1000 and 3000-4999 (1002 included), leaving the socket open.
-      const wire = bare || (code !== CLOSE_NORMAL && (code < 3000 || code > 4999)) ? CLOSE_PHONE_ENDED : code;
-      this.ws.close(wire, closeCategory(reason));
-    } catch {
-      // the socket is already gone; finish() below still ends the attempt
-    }
+    // A browser WebSocket throws on any code but 1000 and 3000-4999 (1002 included), leaving the socket open.
+    const wire = bare || (code !== CLOSE_NORMAL && (code < 3000 || code > 4999)) ? CLOSE_PHONE_ENDED : code;
+    closeSocket(this.ws, wire, closeCategory(reason));
     this.finish(code, reason, false);
   }
 
@@ -648,11 +629,7 @@ export class RelaySession {
 
   private recycle(code: number, reason: string): void {
     // A leg that stopped answering, or one on a network that went away: the session is kept and its next leg dialed at once.
-    if (this.keep(CLOSE_PHONE_ENDED, reason)) {
-      this.resumeKept();
-      return;
-    }
-    if (this.kept) {
+    if (this.keep(CLOSE_PHONE_ENDED, reason) || this.kept) {
       this.resumeKept();
       return;
     }
@@ -669,17 +646,7 @@ export class RelaySession {
     this.quiet = waiting.length > 0;
     this.stopTimers();
     this.closePeer();
-    const mine: ParkedSocket = { ws: this.ws, inbox: [...waiting], offline };
-    this.state.parked = mine;
-    this.ws.onmessage = (event) => {
-      if (typeof event.data === 'string') mine.inbox.push(event.data);
-    };
-    this.ws.onclose = (event) => {
-      // A socket the connector no longer owns (taken over, or closed by a suspension) says nothing.
-      if (this.state.parked !== mine) return;
-      this.state.parked = null;
-      this.deps.closed?.(event.code, event.reason, { ready: false, remote: true, quiet: false });
-    };
+    this.parkSocket(this.ws, waiting, offline);
     const reason = this.quiet ? 'desktop leg replaced' : 'desktop leg gone';
     if (offline) this.deps.desktopOffline?.();
     this.deps.closed?.(CLOSE_DESKTOP_LEG_GONE, reason, { ready: true, remote: false, quiet: this.quiet });
@@ -692,6 +659,20 @@ export class RelaySession {
     clearTimeout(this.deadline);
     this.deadline = undefined;
     this.deps.desktopOffline?.();
+  }
+
+  private parkSocket(ws: RelaySocket, inbox: unknown[], offline: boolean): void {
+    const parked: ParkedSocket = { ws, inbox: [...inbox], offline };
+    this.state.parked = parked;
+    ws.onmessage = (event) => {
+      if (typeof event.data === 'string') parked.inbox.push(event.data);
+    };
+    ws.onclose = (event) => {
+      // A socket the connector no longer owns (taken over, or closed by a suspension) says nothing.
+      if (this.state.parked !== parked) return;
+      this.state.parked = null;
+      this.deps.closed?.(event.code, event.reason, { ready: false, remote: true, quiet: false });
+    };
   }
 
   // Keepalive.

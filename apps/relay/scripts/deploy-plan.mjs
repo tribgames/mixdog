@@ -52,7 +52,7 @@ function normalizeDomain(value) {
 
 function normalizePosixPath(value, label) {
   const raw = String(value || '').trim();
-  if (!raw || !raw.startsWith('/')) {
+  if (!raw.startsWith('/')) {
     throw new Error(`Dev relay ${label} must be an absolute Linux path (got "${raw}").`);
   }
   const normalized = posix.normalize(raw).replace(/\/+$/, '') || '/';

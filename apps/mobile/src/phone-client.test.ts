@@ -786,13 +786,15 @@ test('a relay frame-too-large notice reaches the page with its size and ceiling'
   await phone.client.close();
 });
 
-test('a redial timer that fires after the page was hidden waits for the wake', async () => {
+test('a redial timer that fires after the page was hidden waits for the wake', async (t) => {
   const identity = await generateRelayE2EEServerIdentity();
   let visible = true;
   let made = 0;
   let redialed = signal();
+  const armed = signal();
   let link: { wake(): boolean } | undefined;
   const controller = new AbortController();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = connectPhone({
     deviceId: 'dev',
     version: options.clientInfo.version,
@@ -807,24 +809,32 @@ test('a redial timer that fires after the page was hidden waits for the wake', a
     random: () => 0,
     signal: controller.signal,
     onConnection: () => undefined,
+    redialIn: armed.hear,
     linked: (l) => {
       link = l;
     },
   });
   pending.catch(() => undefined);
-  await new Promise((r) => setTimeout(r, 30));
-  const dialed = made;
-  assert.ok(dialed >= 1);
-  visible = false;
-  await new Promise((r) => setTimeout(r, 1_700));
-  assert.equal(made, dialed, 'the armed backoff fired while hidden and dialed nothing');
-  const parkedAt = made;
-  redialed = signal();
-  visible = true;
-  link!.wake();
-  await redialed.happened;
-  assert.ok(made > parkedAt, 'the wake dials');
-  controller.abort();
+  try {
+    await settle();
+    t.mock.timers.tick(0);
+    await armed.happened;
+    const dialed = made;
+    assert.ok(dialed >= 1);
+    visible = false;
+    t.mock.timers.tick(OFFLINE_LADDER_CAP_MS);
+    await settle();
+    assert.equal(made, dialed, 'the armed backoff fired while hidden and dialed nothing');
+    const parkedAt = made;
+    redialed = signal();
+    visible = true;
+    link!.wake();
+    await redialed.happened;
+    assert.ok(made > parkedAt, 'the wake dials');
+  } finally {
+    controller.abort();
+    t.mock.timers.reset();
+  }
 });
 
 test('aborting the first connection ends a redial wait', async () => {

@@ -266,6 +266,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
     if (options.signal?.aborted) throw new Error('aborted');
     try {
       client = await connect<SessionFold>(connectConfig);
+      break;
     } catch (error) {
       if (terminal || options.signal?.aborted) throw error;
       const detail = error instanceof ClientFailure ? error.detail : undefined;
@@ -274,9 +275,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
         throw error;
       }
       await waiter.sleep(0);
-      continue;
     }
-    break;
   }
   if (options.signal?.aborted) {
     void client.close();

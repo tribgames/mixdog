@@ -405,8 +405,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   };
 
   /** A socket that ends now is followed by a redial the user waits in front of. */
-  const redialInFront = (): boolean =>
-    !gate.hidden() && !frozen && !ctx.backgroundSuspended && credentialed() && !versionRefused;
+  const redialInFront = (): boolean => inFront() && credentialed() && !versionRefused;
 
   const run = async (): Promise<PhoneClient> => {
     const generation = pairingGeneration;
@@ -596,6 +595,13 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   let frozen = false;
   let wasFrozen = false;
   let wasHidden = false;
+  const inFront = (): boolean => !gate.hidden() && !frozen && !ctx.backgroundSuspended;
+  // Before the first connection the redial wait (up to 60 s) and a suspension are the link's: a wake releases both.
+  const wakeDial = (options: Parameters<PhoneClient['link']['wake']>[0]): void => {
+    dialLink?.wake(options);
+    gate.release();
+    void start().catch(() => undefined);
+  };
   const suspend = (): void => {
     clearBackgroundWait();
     if (!env.suspendApplies() || ctx.backgroundSuspended) return;
@@ -638,17 +644,15 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const suspendImmediately = (): void => enterBackground(true);
   const beginBackgroundGrace = (): void => enterBackground(false);
   const probe = (): void => {
-    if (versionRefused || gate.hidden() || frozen || ctx.backgroundSuspended) return;
+    if (versionRefused || !inFront()) return;
     phone?.link.probe();
   };
   const recycleForNetworkChange = (): void => {
-    if (versionRefused || gate.hidden() || frozen || ctx.backgroundSuspended) return;
+    if (versionRefused || !inFront()) return;
     resyncOnWake = true;
     if (credentialed()) note((t) => t.begin('redial', 'network changed'));
     if (!phone) {
-      dialLink?.wake({ force: true, recycle: 'network changed' });
-      gate.release();
-      void start().catch(() => undefined);
+      wakeDial({ force: true, recycle: 'network changed' });
       return;
     }
     phone.link.wake({ force: true, recycle: 'network changed' });
@@ -694,10 +698,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     }
     const wakeOptions = recycle ? { force, recycle } : { force };
     if (!phone) {
-      // Before the first connection the redial wait (up to 60 s) and a suspension are the link's: a wake releases both.
-      dialLink?.wake(wakeOptions);
-      gate.release();
-      void start().catch(() => undefined);
+      wakeDial(wakeOptions);
       return;
     }
     const probing = phone.link.wake(wakeOptions);
@@ -734,10 +735,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     silentSince: (since: number): boolean => phone?.link.silentSince(since) ?? false,
     sendLink: () => {
       const generation = pairingGeneration;
-      const present = (): boolean => !gate.hidden() && !frozen && !ctx.backgroundSuspended;
       return {
-        present,
-        live: () => present() && generation === pairingGeneration && phone?.client.status.state === 'ready',
+        present: inFront,
+        live: () => inFront() && generation === pairingGeneration && phone?.client.status.state === 'ready',
         ended: () => generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
         onChange: (listener) => {
           sendLinkListeners.add(listener);

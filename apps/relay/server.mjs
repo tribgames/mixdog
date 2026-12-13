@@ -322,6 +322,7 @@ export async function startRelay({
   relay.webPush = createRelayWebPush(relay, dataDir, webPushFetch);
   relay.ice = createRelayIce(turnEnv);
   const server = createListener(guardedHttpHandler(relay), tlsCert, tlsKey);
+  const closeHttpServer = trackHttpConnections(server, Boolean(tlsCert && tlsKey));
   relay.wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxPayloadBytes,
@@ -331,6 +332,7 @@ export async function startRelay({
 
   return finishRelayStart({
     server,
+    closeHttpServer,
     wss: relay.wss,
     store: relay.store,
     liveDesktops: relay.liveDesktops,
@@ -344,6 +346,59 @@ function createListener(handler, tlsCert, tlsKey) {
   return tlsCert && tlsKey
     ? createTlsServer({ cert: readFileSync(tlsCert), key: readFileSync(tlsKey) }, handler)
     : createServer(handler);
+}
+
+function finishIdleSocket(socket) {
+  if (socket.destroyed) return;
+  if (socket.writableFinished) socket.destroy();
+  else if (socket.writableEnded) socket.once('finish', () => socket.destroy());
+  else socket.end(() => socket.destroy());
+}
+
+// Node's server.close() sweeps idle connections once at call time, so a
+// response that finishes after close() starts stays open as keep-alive, while
+// an unfinished header block never counts as idle. Count owed responses per
+// socket so shutdown cuts connections that owe nothing and lets owed ones land.
+function trackHttpConnections(server, isTls) {
+  const sockets = new Map();
+  let closing = false;
+
+  server.prependListener(isTls ? 'secureConnection' : 'connection', (socket) => {
+    sockets.set(socket, 0);
+    socket.once('close', () => sockets.delete(socket));
+  });
+
+  server.prependListener('request', (request, response) => {
+    const socket = request.socket;
+    const count = sockets.get(socket);
+    if (count === undefined) return;
+    sockets.set(socket, count + 1);
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      const current = sockets.get(socket);
+      if (current === undefined) return;
+      const left = current - 1;
+      sockets.set(socket, left);
+      if (closing && left === 0) finishIdleSocket(socket);
+    };
+    response.once('finish', settle);
+    response.once('close', settle);
+  });
+
+  server.prependListener('upgrade', (_request, rawSocket) => {
+    sockets.delete(rawSocket);
+  });
+
+  return () =>
+    new Promise((resolveClose) => {
+      closing = true;
+      server.close(() => resolveClose());
+      for (const [socket, count] of sockets) {
+        if (count === 0) socket.destroy();
+      }
+    });
 }
 
 // An async handler settles outside the synchronous guard, so it gets its own
@@ -791,13 +846,23 @@ export function sweepLegs(wss) {
   }
 }
 
-async function closeRelay({ heartbeat, socketDiagnostics, wss, server, store, liveDesktops, liveHooks, feedback }) {
+async function closeRelay({
+  heartbeat,
+  socketDiagnostics,
+  wss,
+  closeHttpServer,
+  store,
+  liveDesktops,
+  liveHooks,
+  feedback,
+}) {
   clearInterval(heartbeat);
   socketDiagnostics.stop();
   // Stop timers and let any in-flight send settle before the process exits.
   await feedback.close();
   for (const entry of liveDesktops.values()) {
     if (entry.offlineTimer) clearTimeout(entry.offlineTimer);
+    failMediaPending(entry);
     try {
       entry.socket?.terminate();
     } catch {
@@ -824,10 +889,10 @@ async function closeRelay({ heartbeat, socketDiagnostics, wss, server, store, li
   // Flush any debounced device registration before the process goes away.
   store.saveOrLog();
   await new Promise((resolveClose) => wss.close(() => resolveClose()));
-  await new Promise((resolveClose) => server.close(() => resolveClose()));
+  await closeHttpServer();
 }
 
-async function finishRelayStart({ server, wss, store, liveDesktops, liveHooks, feedback, port }) {
+async function finishRelayStart({ server, closeHttpServer, wss, store, liveDesktops, liveHooks, feedback, port }) {
   try {
     await new Promise((resolveListen, rejectListen) => {
       server.once('error', rejectListen);
@@ -849,7 +914,7 @@ async function finishRelayStart({ server, wss, store, liveDesktops, liveHooks, f
   const close = async () => {
     if (closed) return;
     closed = true;
-    await closeRelay({ heartbeat, socketDiagnostics, wss, server, store, liveDesktops, liveHooks, feedback });
+    await closeRelay({ heartbeat, socketDiagnostics, wss, closeHttpServer, store, liveDesktops, liveHooks, feedback });
   };
   return { port: boundPort, store, close };
 }

@@ -91,6 +91,22 @@ export function createPhoneScopedFeeds(
     );
   };
 
+  const foldNotification = (raw: unknown): void => {
+    const notification = raw as { method: string; params?: unknown; feed?: { id: string } };
+    const feedId = scopedNotificationFeedId(notification);
+    const watch = feedId === undefined ? undefined : feeds.get(feedId);
+    if (!watch || feedId === undefined) return;
+    if (notification.method === 'feed/closed' || notification.method === 'feed/ended') {
+      dropFeed(feedId, true);
+      return;
+    }
+    const { changes, snapshot } = scopedSectionUpdate(watch.route, notification.method, notification.params);
+    const filtered = filterScopedRemovals(changes, otherRoutes(feedId));
+    if (filtered.length || snapshot) {
+      emit(scopedFeedPush(filtered, snapshot ? { feedId, event: 'snapshot' } : undefined));
+    }
+  };
+
   const followFeeds = (): void => {
     if (stopFollow) return;
     stopFollow = link.upWith((client, current) => {
@@ -104,33 +120,21 @@ export function createPhoneScopedFeeds(
       if (ready) for (const [id, watch] of feeds) replay(id, watch);
       return client.on((event) => {
         if (!current()) return;
-        if (event.type === 'status') {
-          const next = event.status.state === 'ready';
-          if (!next) {
-            for (const watch of feeds.values()) watch.route.snapshotApplied = false;
-          }
-          if (next && !ready) {
-            feedEpoch++;
-            for (const [id, watch] of feeds) replay(id, watch);
-          }
-          for (const watch of feeds.values()) watch.wake?.();
-          ready = next;
+        if (event.type === 'notification') {
+          foldNotification(event.notification);
           return;
         }
-        if (event.type !== 'notification') return;
-        const notification = event.notification as { method: string; params?: unknown; feed?: { id: string } };
-        const feedId = scopedNotificationFeedId(notification);
-        const watch = feedId === undefined ? undefined : feeds.get(feedId);
-        if (!watch || feedId === undefined) return;
-        if (notification.method === 'feed/closed' || notification.method === 'feed/ended') {
-          dropFeed(feedId, true);
-          return;
+        if (event.type !== 'status') return;
+        const next = event.status.state === 'ready';
+        if (!next) {
+          for (const watch of feeds.values()) watch.route.snapshotApplied = false;
         }
-        const { changes, snapshot } = scopedSectionUpdate(watch.route, notification.method, notification.params);
-        const filtered = filterScopedRemovals(changes, otherRoutes(feedId));
-        if (filtered.length || snapshot) {
-          emit(scopedFeedPush(filtered, snapshot ? { feedId, event: 'snapshot' } : undefined));
+        if (next && !ready) {
+          feedEpoch++;
+          for (const [id, watch] of feeds) replay(id, watch);
         }
+        for (const watch of feeds.values()) watch.wake?.();
+        ready = next;
       });
     });
   };
