@@ -179,7 +179,7 @@ export function extractImportPreloads(nodeArgs, cwd = process.cwd()) {
 
 function isFile(path) {
   try {
-    return statSync(path).isFile();
+    return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
   } catch {
     return false;
   }

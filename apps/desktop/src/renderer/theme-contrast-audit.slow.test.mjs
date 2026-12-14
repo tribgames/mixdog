@@ -421,7 +421,8 @@ async function measureRuns(shownPng, hiddenPng, blackPng, whitePng, runs) {
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext('2d', { willReadFrequently: true });
     context.drawImage(bitmap, 0, 0);
-    return { width: bitmap.width, height: bitmap.height, data: context.getImageData(0, 0, bitmap.width, bitmap.height).data };
+    bitmap.close();
+    return context.getImageData(0, 0, canvas.width, canvas.height);
   };
   const shown = await pixels(shownPng);
   const hidden = await pixels(hiddenPng);
@@ -434,6 +435,7 @@ async function measureRuns(shownPng, hiddenPng, blackPng, whitePng, runs) {
   };
   const lum = ([r, g, b]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
   return runs.map((run) => {
+    const { rgb, alpha } = run.ink;
     const read = (glyphsOnly) => {
       const seen = new Set();
       let worst = Number.POSITIVE_INFINITY;
@@ -450,23 +452,30 @@ async function measureRuns(shownPng, hiddenPng, blackPng, whitePng, runs) {
         for (let y = y0; y < y1; y += 1) {
           for (let x = x0; x < x1; x += 1) {
             const at = (y * width + x) * 4;
-            const back = [hidden.data[at], hidden.data[at + 1], hidden.data[at + 2]];
-            const a = run.ink.alpha;
-            const ink = run.ink.rgb.map((value, i) => value * a + back[i] * (1 - a));
+            const key = (hidden.data[at] << 16) | (hidden.data[at + 1] << 8) | hidden.data[at + 2];
+            if (seen.has(key)) continue;
+            let coverage;
             if (glyphsOnly) {
-              const spread = Math.max(...[0, 1, 2].map((i) => Math.abs(white.data[at + i] - black.data[at + i])));
-              const coverage = spread / (255 * run.opacity);
+              const spread = Math.max(
+                Math.abs(white.data[at] - black.data[at]),
+                Math.abs(white.data[at + 1] - black.data[at + 1]),
+                Math.abs(white.data[at + 2] - black.data[at + 2])
+              );
+              coverage = spread / (255 * run.opacity);
               if (coverage < 0.5) continue;
-              const drawnInThisInk = [0, 1, 2].every(
-                (i) => Math.abs(back[i] + Math.min(1, coverage) * (ink[i] - back[i]) - shown.data[at + i]) <= 24
+            }
+            const back = [hidden.data[at], hidden.data[at + 1], hidden.data[at + 2]];
+            const ink = rgb.map((value, i) => value * alpha + back[i] * (1 - alpha));
+            if (glyphsOnly) {
+              const drawnInThisInk = ink.every(
+                (value, i) => Math.abs(back[i] + Math.min(1, coverage) * (value - back[i]) - shown.data[at + i]) <= 24
               );
               if (!drawnInThisInk) continue;
             }
-            const key = back.join(',');
-            if (seen.has(key)) continue;
             seen.add(key);
-            const [hi, lo] = [lum(ink), lum(back)].sort((m, n) => n - m);
-            const ratio = (hi + 0.05) / (lo + 0.05);
+            const foreground = lum(ink);
+            const background = lum(back);
+            const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
             if (ratio < worst) {
               worst = ratio;
               under = back;
@@ -493,36 +502,36 @@ const glyphsFilled = (fill) => `
 
 async function auditPass(page, scope) {
   const runs = await page.evaluate(collectText, scope, EXPECTED);
-  await page.evaluate(() => {
+  // A scoped pass captures only the box around its scope; its runs are moved into that capture.
+  const clip = await page.evaluate((scope) => {
     for (const element of document.querySelectorAll('*')) {
       const style = getComputedStyle(element);
       if (style.backgroundClip === 'text' || style.webkitBackgroundClip === 'text') element.dataset.auditClipText = '';
     }
-  });
-  // A scoped pass captures only the box around its scope; its runs are moved into that capture.
-  const clip =
-    scope &&
-    (await page.evaluate((scope) => {
-      const rects = [...document.querySelectorAll(scope)].map((element) => element.getBoundingClientRect());
-      const x = Math.max(0, Math.floor(Math.min(...rects.map((r) => r.left))));
-      const y = Math.max(0, Math.floor(Math.min(...rects.map((r) => r.top))));
-      const right = Math.min(innerWidth, Math.ceil(Math.max(...rects.map((r) => r.right))));
-      const bottom = Math.min(innerHeight, Math.ceil(Math.max(...rects.map((r) => r.bottom))));
-      return { x, y, width: right - x, height: bottom - y };
-    }, scope));
+    if (!scope) return null;
+    const rects = [...document.querySelectorAll(scope)].map((element) => element.getBoundingClientRect());
+    const x = Math.max(0, Math.floor(Math.min(...rects.map((r) => r.left))));
+    const y = Math.max(0, Math.floor(Math.min(...rects.map((r) => r.top))));
+    const right = Math.min(innerWidth, Math.ceil(Math.max(...rects.map((r) => r.right))));
+    const bottom = Math.min(innerHeight, Math.ceil(Math.max(...rects.map((r) => r.bottom))));
+    return { x, y, width: right - x, height: bottom - y };
+  }, scope);
   const placed = clip
     ? runs.map((run) => ({ ...run, boxes: run.boxes.map((box) => ({ ...box, x: box.x - clip.x, y: box.y - clip.y })) }))
     : runs;
-  const capture = async (fill) => {
-    const style = fill && (await page.addStyleTag({ content: glyphsFilled(fill) }));
-    const png = await page.screenshot({ encoding: 'base64', captureBeyondViewport: false, ...(clip ? { clip } : {}) });
-    if (style) await style.evaluate((node) => node.remove());
-    return png;
+  const capture = () =>
+    page.screenshot({ encoding: 'base64', optimizeForSpeed: true, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+  const shown = await capture();
+  const style = await page.addStyleTag({ content: glyphsFilled('transparent') });
+  const recolor = async (fill) => {
+    await style.evaluate((node, css) => { node.textContent = css; }, glyphsFilled(fill));
+    return capture();
   };
-  const shown = await capture(null);
-  const hidden = await capture('transparent');
-  const black = await capture('#000');
-  const white = await capture('#fff');
+  const hidden = await capture();
+  const black = await recolor('#000');
+  const white = await recolor('#fff');
+  await style.evaluate((node) => node.remove());
+  await style.dispose();
   if (process.env.AUDIT_DEBUG && !auditPass.saved) {
     auditPass.saved = true;
     const { writeFileSync } = await import('node:fs');

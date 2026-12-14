@@ -187,8 +187,7 @@ async function toolchainAt(cwd, env = process.env) {
 }
 
 /** As toolchainAt in the workspace of `commit`, from its toolchain files laid out in a scratch folder under `scratch`. */
-async function toolchainOfCommit(repo, commit, scratch, env) {
-  const ids = await objectIds(repo, commit, TOOLCHAIN_FILES);
+async function toolchainOfCommit(repo, commit, scratch, env, ids) {
   const root = join(scratch, `.toolchain-${process.pid}-${Date.now()}`);
   const workspace = join(root, 'native', 'core');
   await mkdir(workspace, { recursive: true });
@@ -413,11 +412,18 @@ export async function lookupArtifact({
   if (!manifests.length) return null;
   const ids = await objectIds(repo, resolved, [
     ...CORE_ROOT_INPUTS,
+    ...TOOLCHAIN_FILES,
     ...manifests.flatMap((manifest) => manifest.external ?? []),
   ]);
-  const compiler = toolchain ?? (await toolchainOfCommit(repo, resolved, store, env));
-  const privateDigest = await privateInputsDigest(privateRoot);
-  for (const manifest of manifests) {
+  const candidates = manifests.filter((manifest) =>
+    [...CORE_ROOT_INPUTS, ...(manifest.external ?? [])].every((path) => manifest.inputs.objects[path] === ids[path])
+  );
+  if (!candidates.length) return null;
+  const [compiler, privateDigest] = await Promise.all([
+    toolchain ?? toolchainOfCommit(repo, resolved, store, env, ids),
+    privateInputsDigest(privateRoot),
+  ]);
+  for (const manifest of candidates) {
     const objects = pick(ids, [...CORE_ROOT_INPUTS, ...(manifest.external ?? [])]);
     const environment = await buildEnvironment(env, {
       names: keyedEnvNames(env, manifest.envNames ?? []),

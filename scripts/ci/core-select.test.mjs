@@ -6,7 +6,8 @@ import test from 'node:test';
 
 import { parse } from 'yaml';
 
-import { SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
+import { gateRunners, SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
+import { devStoreProblem } from './dev-store.mjs';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
 test.after(() => {
@@ -232,6 +233,7 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     write('native/core/crates/shim/build.rs', '');
     write('native/mixdog-tool/src/lib.rs', 'mod inner;\n');
     write('native/mixdog-tool/src/inner.rs', '');
+    write('native/core/crates/alpha/src/exec/tests.rs', '#[test] fn local() {}');
     const files = [
       'native/core/Cargo.toml',
       'native/core/crates/mixdog-cli/Cargo.toml',
@@ -241,6 +243,7 @@ test("a stored program's key moves with the inputs its build compiles, and with 
       'native/mixdog-tool/src/inner.rs',
       ...meta.packages.map((crate) => `native/core/crates/${crate.name}/src/lib.rs`),
       'native/core/crates/alpha/tests/it.rs',
+      'native/core/crates/alpha/src/exec/tests.rs',
       'native/core/Cargo.lock',
       'src/runtime/manifest.json',
       'src/runtime/unread.json',
@@ -252,6 +255,15 @@ test("a stored program's key moves with the inputs its build compiles, and with 
     const keys = (changed) => selectCore({ root: where, changed: [], metadata: meta, stage: stage(changed) });
     const base = keys();
     assert.notEqual(base.store_key_mixdogd, base.store_key_mixdogd_dev);
+    for (const path of ['native/core/crates/alpha/tests/it.rs', 'native/core/crates/alpha/src/exec/tests.rs']) {
+      const edited = keys(path);
+      assert.equal(edited.store_key_mixdogd_dev, base.store_key_mixdogd_dev, `dev controls rebuild for ${path}`);
+      assert.equal(edited.store_key_mixdogd_nonshipping, base.store_key_mixdogd_nonshipping);
+      assert.notEqual(edited.store_key_mixdogd, base.store_key_mixdogd, 'the shipping key still covers every file');
+    }
+    const production = keys('native/core/crates/alpha/src/lib.rs');
+    assert.notEqual(production.store_key_mixdogd_dev, base.store_key_mixdogd_dev);
+    assert.notEqual(production.store_key_mixdogd_nonshipping, base.store_key_mixdogd_nonshipping);
     for (const path of [
       'native/core/crates/alpha/src/lib.rs',
       'native/core/crates/codegen/src/lib.rs',
@@ -283,6 +295,36 @@ test("a stored program's key moves with the inputs its build compiles, and with 
   } finally {
     rmSync(where, { recursive: true, force: true });
   }
+});
+
+test('a dev key may omit test edits only when every cached program excludes those sources', () => {
+  const rule = (...files) =>
+    `program: ${files.map((file) => join(root, 'native/core/crates', file).replaceAll(' ', '\\ ')).join(' ')}`;
+  const check = (extra) =>
+    devStoreProblem(root, ['mixdogd', 'mixdog'], (name) =>
+      name === 'mixdogd' ? rule('mixdog-cli/src/main.rs') : rule('mixdog-entry/src/main.rs', extra)
+    );
+  assert.equal(check('mixdog-core-session/src/session/tests.rs'), null);
+  assert.match(check('alpha/src/exec/tests.rs'), /mixdog reads native\/core\/crates\/alpha\/src\/exec\/tests\.rs/);
+  assert.match(devStoreProblem(root, ['mixdogd'], () => ''), /missing main source/);
+});
+
+test('a push does not queue on busy Mac build runners; a release keeps the warm machines', () => {
+  const runners = [
+    { name: 'mixdog-m4-build', status: 'online', busy: true },
+    { name: 'mixdog-m4-build2', status: 'online', busy: false },
+    { name: 'mixdog-m4-gate', status: 'offline', busy: false },
+    { name: 'mixdog-pc', status: 'online', busy: true },
+  ];
+  const push = select([], { all: true, event: 'push', ownMachines: gateRunners(runners, 'push') });
+  assert.equal(push.macos_build, 'macos-15');
+  assert.equal(push.macos_side, 'macos-15', 'independent checks do not queue before or after the Mac lint build');
+  assert.equal(JSON.parse(push.lint_matrix).include.find(({ os }) => os === 'macos').runner, 'mixdog-m4-build2');
+  assert.equal(push.windows_build, 'mixdog-pc');
+  const release = select([], { all: true, release: true, ownMachines: gateRunners(runners, 'workflow_dispatch') });
+  assert.equal(release.macos_build, 'mixdog-m4-build');
+  assert.equal(release.macos_side, 'mixdog-m4-build2');
+  assert.ok(!gateRunners(runners, 'push').includes('mixdog-m4-gate'));
 });
 
 test('the full gate (a call, a manual full run) selects every crate on the three systems whatever changed', () => {
@@ -375,7 +417,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
   // core-real (linux) always runs on hosted ubuntu-22.04 so the PC avoids a 4th concurrent Rust build;
-  // core-lint (windows) routes to mixdog-pc2 on non-release runs, while release calls keep mixdog-pc-linux,
+  // core-lint (windows) routes to mixdog-pc2 on non-release runs, while release calls keep
   // mixdog-pc2, and mixdog-m4-gate free for mixdogd-build.yml and signing/packaging
   const realAndLint = (ownMachines, opts = {}) => {
     const run = select([], { all: true, ownMachines, ...opts });
@@ -397,7 +439,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     mixdogdWindows: true,
     ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux', 'mixdog-pc-linux2', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-m4-gate'],
   });
-  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'ubuntu-22.04' }]);
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
   assert.deepEqual(
     [...new Set(JSON.parse(releaseLinuxOwn.test_matrix_linux).include.map((leg) => leg.runner))],
     ['ubuntu-22.04']

@@ -186,11 +186,15 @@ test('separate test batches share tools but retain their own session data', asyn
       const data = mkdtempSync(join(tmpdir(), 'session-'));
       const cache = process.env.MIXDOG_TEST_OOXML_CACHE_DIR;
       assert.ok(cache);
+      assert.equal(process.env.MIXDOG_TEST_BUNDLE_CACHE_DIR, join(process.cwd(), 'gate-bundles'));
+      assert.equal(process.env.MIXDOG_GATE_BUNDLE_CACHE_DIR, undefined);
       appendFileSync('paths.jsonl', JSON.stringify({ data, cache }) + '\\n');
     });
   `;
   const cwd = await fixture(t, { 'a.test.mjs': child, 'b.test.mjs': child });
   const probe = `
+    import { join } from 'node:path';
+    process.env.MIXDOG_GATE_BUNDLE_CACHE_DIR = join(process.cwd(), 'gate-bundles');
     const { runNodeTests } = await import(${JSON.stringify(runNodeTestsUrl)});
     await runNodeTests(['--test'], ['a.test.mjs', 'b.test.mjs'], { argBudget: 1 });
   `;

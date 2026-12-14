@@ -16,6 +16,8 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'mixdog-gate-local-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'scripts', 'lib'), { recursive: true });
+  await mkdir(join(root, 'scripts', 'ci'), { recursive: true });
+  await copyFile(join(here, 'ci', 'desktop-shard-weights.json'), join(root, 'scripts', 'ci', 'desktop-shard-weights.json'));
   await mkdir(join(root, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
@@ -29,6 +31,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
     'test-failure-records.mjs',
     'test-failure-summary.mjs',
     'test-timing-reporter.mjs',
+    'weighted-shard.mjs',
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');
@@ -56,7 +59,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
       '} else {',
       '  const events = process.env.STUB_EVENTS;',
       "  const preps = events ? readdirSync(events).filter((name) => name.startsWith('prep-')).length : 0;",
-      "  if (events) writeFileSync(join(events, `shard-${lane}-${process.pid}-saw-${preps}`), '');",
+      "  if (events) writeFileSync(join(events, `shard-${lane}-${process.pid}-saw-${preps}`), process.env.MIXDOG_GATE_BUNDLE_CACHE_DIR ?? '');",
       '  if (process.env.STUB_RUNS) {',
       '    const start = Date.now();',
       '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);',
@@ -228,6 +231,9 @@ test("a lane's npm pre script runs once, before the first shard of every lane th
   const desktopShards = names.filter((name) => name.startsWith('shard-desktop-'));
   assert.equal(desktopShards.length, 2, names.join(', '));
   for (const name of desktopShards) assert.match(name, /-saw-1$/, 'a desktop shard started before its prerequisite');
+  const caches = await Promise.all(desktopShards.map((name) => readFile(join(events, name), 'utf8')));
+  assert.ok(caches[0].startsWith(join(tempRoot, 'mixdog-gate-resources-')), 'bundle cache belongs to this gate');
+  assert.equal(caches[1], caches[0]);
 });
 
 test('a failed prerequisite fails its lanes without running them, and the other lanes still run and pass', async (t) => {

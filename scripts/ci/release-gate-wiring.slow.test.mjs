@@ -726,7 +726,7 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
     (step) => step.uses?.startsWith('actions/download-artifact@') && step.with.name === SHIPPED_RELAY
   );
   const chmodRelay = relaySteps.find((step) => step.name === 'Name the shipped relay executable');
-  assert.equal(waitRelay, undefined, 'relay-rust does not poll for the shipped relay (release.yml schedules coverage-gate after mixdogd-unix)');
+  assert.equal(waitRelay, undefined, 'relay-rust does not poll for the shipped relay (coverage-gate needs mixdogd-linux-x64)');
   assert.ok(downloadRelay && chmodRelay, 'relay-rust downloads and prepares the shipped relay');
   assert.equal(downloadRelay.if, "env.SHIPPED_BUILD == 'true'");
   assert.equal(downloadRelay.with.path, 'native/core/target/release');
@@ -1174,6 +1174,8 @@ test('release-gate.yml: the build is a clean checkout and no tracked script read
 // on Linux alone is named below and exempt: cargo names every program there by its build's hash.
 const LINUX_ONLY_BUILDS = {
   'mixdogd-build.yml#build step "Build the programs (glibc 2.28)"': 'the Linux legs, in their container (matrix.image)',
+  'mixdogd-build.yml#build-macos-arm64 step "Build the programs (glibc 2.28)"': 'no image on macOS',
+  'mixdogd-build.yml#build-unix-extra step "Build the programs (glibc 2.28)"': 'only Linux arm64 has a container image',
   // the step the Windows leg shares with the Unix legs (YAML anchor): its leg has no image, so it never runs there
   'mixdogd-build.yml#build-windows step "Build the programs (glibc 2.28)"': 'the Linux legs alone (matrix.image is empty)',
   'linux-arm-push.yml#core': 'the Linux arm64 machine',
@@ -1324,6 +1326,8 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
   assert.deepEqual(kept.sort(), [
     'linux-arm-push.yml#core',
     'mixdogd-build.yml#build',
+    'mixdogd-build.yml#build-macos-arm64',
+    'mixdogd-build.yml#build-unix-extra',
     'mixdogd-build.yml#build-windows',
     'release-gate.yml#core-build-linux',
     'release-gate.yml#core-tests-macos',
@@ -1909,6 +1913,11 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
     assert.match(build.run, /-p mixdog-cli --bin mixdogd .*--features dev-controls\s/, job);
     assert.doesNotMatch(build.run, /mixdog-cli\/dev-controls/, job);
     assert.match(steps.find((step) => step.id === 'store').with.key, /-dev-controls-\$\{\{ needs\.changes/, job);
+    const proof = steps.find((step) => step.id === 'dev-inputs');
+    const save = steps.find((step) => step.with?.key === '${{ steps.store.outputs.cache-primary-key }}');
+    assert.ok(steps.indexOf(build) < steps.indexOf(proof) && steps.indexOf(proof) < steps.indexOf(save), job);
+    assert.match(proof.run, /dev-store\.mjs dev-controls/);
+    assert.match(save.if, /steps\.dev-inputs\.outputs\.cacheable == 'true'/);
   }
   // the dependency entry is written by a build of every crate only, never by a push's selection
   for (const step of stepsOf(gate.jobs['core-build-linux']).filter((s) =>
@@ -1948,7 +1957,12 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
     coreRealDevStore >= 0 && coreRealShip < coreRealWrapper && coreRealWrapper < coreRealDev && coreRealDev < coreRealDevSave,
     'core-real rustc-threads and dev-store only surround the non-shipping dev build, strictly after the shipping build'
   );
-  assert.match(coreRealSteps[coreRealDevStore].with.key, /^mixdogd-dev-\$\{\{ matrix\.os \}\}-\$\{\{ runner\.arch \}\}-nonshipping-\$\{\{ needs\.changes\.outputs\.store_key_mixdogd \}\}$/);
+  assert.equal(gate.jobs.changes.outputs.store_key_mixdogd_nonshipping, '${{ steps.core.outputs.store_key_mixdogd_nonshipping }}');
+  assert.match(coreRealSteps[coreRealDevStore].with.key, /^mixdogd-dev-\$\{\{ matrix\.os \}\}-\$\{\{ runner\.arch \}\}-nonshipping-\$\{\{ needs\.changes\.outputs\.store_key_mixdogd_nonshipping \}\}$/);
+  const proof = coreRealSteps.findIndex((step) => step.id === 'dev-inputs');
+  assert.ok(coreRealDev < proof && proof < coreRealDevSave);
+  assert.match(coreRealSteps[proof].run, /dev-store\.mjs nonshipping/);
+  assert.match(coreRealSteps[coreRealDevSave].if, /steps\.dev-inputs\.outputs\.cacheable == 'true'/);
   for (const idx of [coreRealWrapper, coreRealDev, coreRealDevSave]) {
     assert.match(coreRealSteps[idx].if, /env\.SHIPPING != 'true'/);
     assert.match(coreRealSteps[idx].if, /env\.SHIPPED_BUILD != 'true'/);
@@ -2693,17 +2707,26 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   const releaseWorkflow = parse(read('.github/workflows/release.yml'));
   const linuxVerifyWorkflow = parse(read('.github/workflows/linux-desktop-verify.yml'));
   assert.equal(releaseWorkflow.jobs.identity.outputs.own_runners, '${{ steps.own-runners.outputs.online }}');
-  for (const call of ['mixdogd-unix', 'mixdogd-windows'])
+  for (const call of ['mixdogd-linux-x64', 'mixdogd-macos-arm64', 'mixdogd-unix-extra', 'mixdogd-windows'])
     assert.equal(releaseWorkflow.jobs[call].with.online_runners, '${{ needs.identity.outputs.own_runners }}', call);
-  // each call runs only the job of its legs
-  for (const [platforms, unix, windows] of [
-    ['unix', true, false],
-    ['windows', false, true],
-    ['all', true, true],
+  const linux = 'x86_64-unknown-linux-gnu';
+  const mac = 'aarch64-apple-darwin';
+  const extra = ['aarch64-unknown-linux-gnu', 'x86_64-apple-darwin'];
+  const win = 'x86_64-pc-windows-msvc';
+  for (const [platforms, expected] of [
+    ['linux-x64', [linux]],
+    ['macos-arm64', [mac]],
+    ['unix-extra', extra],
+    ['unix', [linux, mac, ...extra]],
+    ['windows', [win]],
+    ['all', [linux, mac, ...extra, win]],
+    ['', [linux, mac, ...extra, win]],
   ]) {
     const ctx = { inputs: { platforms }, needs: { runners: { result: 'skipped' } } };
-    assert.equal(evalGha(mixdogdBuild.jobs.build.if, ctx), unix, `build with ${platforms}`);
-    assert.equal(evalGha(mixdogdBuild.jobs['build-windows'].if, ctx), windows, `build-windows with ${platforms}`);
+    const targets = Object.values(mixdogdBuild.jobs)
+      .filter((job) => job.strategy && evalGha(job.if, ctx))
+      .flatMap((job) => job.strategy.matrix.include.map((leg) => leg.target));
+    assert.deepEqual(targets.sort(), [...expected].sort(), `build with ${platforms}`);
   }
   assert.equal(linuxVerifyWorkflow.jobs.mixdogd.with.online_runners, undefined);
   assert.equal(

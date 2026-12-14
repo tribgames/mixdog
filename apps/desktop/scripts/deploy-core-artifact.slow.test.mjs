@@ -245,6 +245,7 @@ test('a stored core is reused for a later snapshot whose edits are outside what 
 test('a change to a vendored crate, a crate beside the workspace or an include_str! target is a new core', async (t) => {
   const f = await fixture(t);
   await buildAndStore(f, git(f.repo, 'rev-parse', 'HEAD'));
+  const noCompiler = { ...env, RUSTC: join(f.base, 'not-installed') };
   for (const [rel, text] of [
     ['native/core/vendor/regress/src/lib.rs', '// patched\n'],
     ['native/mixdog-spawn/src/lib.rs', '// edited\n'],
@@ -253,6 +254,7 @@ test('a change to a vendored crate, a crate beside the workspace or an include_s
   ]) {
     const commit = commitWith(f.repo, { [rel]: text });
     assert.equal(await lookup(f, commit), null, rel);
+    assert.equal(await lookup(f, commit, { toolchain: null, env: noCompiler }), null, `${rel} rules out reuse before probing rustc`);
   }
 });
 

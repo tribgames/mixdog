@@ -131,102 +131,18 @@ impl WorkerThreads {
     }
 }
 
+// Only the active platform's source belongs in the dependency list of this widely linked crate.
 #[cfg(windows)]
-mod os {
-    use std::time::Duration;
-
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::System::Threading::GetThreadTimes;
-    use windows_sys::Win32::System::Threading::OpenThread;
-    use windows_sys::Win32::System::Threading::THREAD_QUERY_LIMITED_INFORMATION;
-
-    /// A handle of the thread, open until the last reader lets it go: a handle closed under a reader could name another
-    /// object by then.
-    pub(super) struct CpuClock(usize);
-
-    pub(super) fn current() -> (Option<u64>, CpuClock) {
-        let id = unsafe { GetCurrentThreadId() };
-        let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
-        (Some(u64::from(id)), CpuClock(handle as usize))
-    }
-
-    impl CpuClock {
-        pub(super) fn read(&self) -> Option<Duration> {
-            if self.0 == 0 {
-                return None;
-            }
-            let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-            let ok = unsafe { GetThreadTimes(self.0 as HANDLE, &mut created, &mut exited, &mut kernel, &mut user) };
-            let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-            (ok != 0).then(|| Duration::from_nanos(ticks(kernel).saturating_add(ticks(user)).saturating_mul(100)))
-        }
-    }
-
-    impl Drop for CpuClock {
-        fn drop(&mut self) {
-            if self.0 != 0 {
-                unsafe { CloseHandle(self.0 as HANDLE) };
-            }
-        }
-    }
-}
+#[path = "threads/windows.rs"]
+mod os;
 
 #[cfg(target_os = "linux")]
-mod os {
-    use std::time::Duration;
-
-    pub(super) struct CpuClock(Option<libc::clockid_t>);
-
-    pub(super) fn current() -> (Option<u64>, CpuClock) {
-        // glibc 2.28 (the Linux release container) does not export `gettid(2)`.
-        let id = unsafe { libc::syscall(libc::SYS_gettid) };
-        let mut clock: libc::clockid_t = 0;
-        let found = unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) } == 0;
-        (u64::try_from(id).ok(), CpuClock(found.then_some(clock)))
-    }
-
-    impl CpuClock {
-        pub(super) fn read(&self) -> Option<Duration> {
-            let clock = self.0?;
-            let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            (unsafe { libc::clock_gettime(clock, &mut time) } == 0)
-                .then(|| Duration::new(u64::try_from(time.tv_sec).unwrap_or(0), u32::try_from(time.tv_nsec).unwrap_or(0)))
-        }
-    }
-}
+#[path = "threads/linux.rs"]
+mod os;
 
 #[cfg(target_os = "macos")]
-mod os {
-    use std::time::Duration;
-
-    pub(super) struct CpuClock(libc::mach_port_t);
-
-    pub(super) fn current() -> (Option<u64>, CpuClock) {
-        let mut id = 0u64;
-        let found = unsafe { libc::pthread_threadid_np(libc::pthread_self(), &mut id) } == 0;
-        (found.then_some(id), CpuClock(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }))
-    }
-
-    impl CpuClock {
-        #[allow(deprecated, reason = "libc's mach thread_info binding is the one the workspace carries")]
-        pub(super) fn read(&self) -> Option<Duration> {
-            let mut info = std::mem::MaybeUninit::<libc::thread_basic_info>::zeroed();
-            let mut count = libc::THREAD_BASIC_INFO_COUNT;
-            let status = unsafe { libc::thread_info(self.0, libc::THREAD_BASIC_INFO as libc::thread_flavor_t, info.as_mut_ptr().cast(), &mut count) };
-            if status != libc::KERN_SUCCESS {
-                return None;
-            }
-            let info = unsafe { info.assume_init() };
-            let time = |value: libc::time_value_t| {
-                Duration::from_secs(u64::try_from(value.seconds).unwrap_or(0)) + Duration::from_micros(u64::try_from(value.microseconds).unwrap_or(0))
-            };
-            Some(time(info.user_time) + time(info.system_time))
-        }
-    }
-}
+#[path = "threads/macos.rs"]
+mod os;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod os {

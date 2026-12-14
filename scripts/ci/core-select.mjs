@@ -311,7 +311,14 @@ const DOCTEST_DIRS = JSON.parse(
 // `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
 const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
-// core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd-unix`).
+// A push can overlap both Mac release builds. Releases retain the warm runners even when occupied.
+export function gateRunners(runners, event) {
+  return runners
+    .filter((r) => r.status === 'online' && !(event === 'push' && r.busy && r.name.startsWith('mixdog-m4-')))
+    .map((r) => r.name);
+}
+
+// core-real's systems, with the target of the shipped mixdogd the release's call boots.
 const REAL = {
   // Always hosted ubuntu-22.04: keeps the 20-core PC free of a 4th concurrent Rust build alongside mixdog-pc, mixdog-pc2,
   // and mixdog-pc-linux (and keeps mixdog-pc-linux2 free for mixdogd-build.yml arm64 builds on release calls).
@@ -327,9 +334,8 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsD
   const build = {};
   for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, daemonRunner, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
-    // On release calls, keep `mixdog-pc-linux` free for `mixdogd-build.yml`'s x86_64 Linux shipping build.
-    const buildReserved = release && buildRunner === 'mixdog-pc-linux';
-    const buildOwn = Boolean(buildRunner) && !buildReserved && ownMachines.includes(buildRunner);
+    // The release gate starts after the Linux x64 shipping build has released mixdog-pc-linux.
+    const buildOwn = Boolean(buildRunner) && ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
     const runner = buildOwn ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
@@ -339,9 +345,7 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsD
     // compile wave and stall its big compiles.
     const linuxSharesPcWithWindows =
       system.os === 'linux' && systems.includes('windows') && ownMachines.includes('mixdog-pc');
-    const testReserved = release && testRunner === 'mixdog-pc-linux';
-    const testOwn =
-      Boolean(testRunner) && !testReserved && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
+    const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
     let legs = 0;
     if (on && maxLegs) legs = testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
@@ -355,16 +359,15 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsD
   // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
   // app against this run's Windows dev daemon.
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
-  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` and
-  // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds. A Windows daemon whose programs
+  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2`
+  // free for `mixdogd-build.yml`'s Windows shipping build. A Windows daemon whose programs
   // the store already holds builds nothing: its hand-off is a download and an upload, 21 s on a hosted runner (149142370413)
   // against 249 s on the PC (48353916801), where core-lint (windows) queued behind it (12:47 in 48550744143).
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
     const archiveOnOwn = build[os].some((entry) => entry.runner === system.daemonRunner);
-    const reservedForRelease =
-      release && (system.daemonRunner === 'mixdog-pc2' || system.daemonRunner === 'mixdog-pc-linux');
+    const reservedForRelease = release && system.daemonRunner === 'mixdog-pc2';
     const handoffOnly = os === 'windows' && windowsDaemonStored;
     return [
       {
@@ -515,11 +518,36 @@ export function storeInputs({ root, crates, stage, packages }) {
   return { built, inputs };
 }
 
-function storeKey(options) {
-  const { inputs } = storeInputs(options);
-  const hash = createHash('sha256').update(`${options.packages.join(',')}\n`);
-  for (const index of inputs) hash.update(`${options.stage[index]}\n`);
-  return hash.digest('hex').slice(0, 40);
+// dev-controls links session::tests and worktree_tests through test-support. For every other candidate,
+// dev-store.mjs must prove absence from Cargo's dep-info before the job may save under the reduced key.
+export function devTestSource(path) {
+  return (
+    path.startsWith('native/core/crates/') &&
+    path.endsWith('.rs') &&
+    TEST_ONLY.test(path) &&
+    path !== 'native/core/crates/mixdog-core-session/src/session/tests.rs' &&
+    path !== 'native/core/crates/mixdog-core-session/src/session/worktree_tests.rs'
+  );
+}
+
+function programKeys({ root, crates, stage }) {
+  const keys = {};
+  for (const [name, packages] of Object.entries(STORES)) {
+    const { inputs } = storeInputs({ root, crates, stage, packages });
+    const key = (dev) => {
+      const hash = createHash('sha256').update(`${packages.join(',')}\n`);
+      for (const index of inputs) {
+        const entry = stage[index];
+        const path = entry.slice(entry.indexOf('\t') + 1);
+        // Keep the file set and modes: adding a module or replacing it with a link still invalidates the build.
+        hash.update(`${dev && devTestSource(path) ? entry.replace(/^(100\d+) [a-f0-9]+ /, '$1 - ') : entry}\n`);
+      }
+      return hash.digest('hex').slice(0, 40);
+    };
+    keys[`store_key_${name}`] = key(name === 'mixdogd_dev');
+    if (name === 'mixdogd') keys.store_key_mixdogd_nonshipping = key(true);
+  }
+  return keys;
 }
 
 /**
@@ -539,6 +567,7 @@ export function selectCore({
   all = false,
   shipped = false,
   release = false,
+  event = '',
   gate = '',
   ownMachines = [],
   mixdogdDev = false,
@@ -587,13 +616,7 @@ export function selectCore({
   // Only release.yml (`gate: release`) runs `mixdogd-build.yml` beside the gate; other workflow_call callers
   // (`refresh-runtime-manifest.yml` -> `runtime-refresh`, `tidy-engines-mirror.yml` -> `mirror`) never build mixdogd.
   const reserveForMixdogd = (release || shipped) && (!gate || gate === 'release');
-  const storeKeys = stage
-    ? {
-        store_key_mixdogd_dev: storeKey({ root, crates, stage, packages: STORES.mixdogd_dev }),
-        store_key_mixdogd: storeKey({ root, crates, stage, packages: STORES.mixdogd }),
-        store_key_relay: storeKey({ root, crates, stage, packages: STORES.relay }),
-      }
-    : {};
+  const storeKeys = stage ? programKeys({ root, crates, stage }) : {};
   const { mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
     scope,
     tests,
@@ -664,11 +687,13 @@ export function selectCore({
     mixdogd_matrix_linux: JSON.stringify({ include: mixdogdLinuxMatrix }),
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
-    // The Macs keep their gate jobs on a release call too: hosted macOS arm64 capacity is what a release must not
-    // depend on. `mixdogd-build.yml`'s macOS legs are queued before these jobs (release.yml skips its runners probe).
-    ...Object.fromEntries(
-      Object.entries(OWN_MACS).map(([output, runner]) => [output, ownMachines.includes(runner) ? runner : 'macos-15'])
-    ),
+    // On pushes the independent jobs otherwise line up in front of lint on the same runner.
+    // A release keeps the local runner rather than depend on hosted macOS capacity.
+    macos_side:
+      ownMachines.includes(OWN_MACS.macos_side) &&
+      !(event === 'push' && !release && lint.some(({ runner }) => runner === OWN_MACS.macos_side))
+        ? OWN_MACS.macos_side
+        : 'macos-15',
     // Where macOS builds and tests (core-tests-macos): the M4 while it is on.
     macos_build: build.macos[0]?.runner ?? SYSTEMS.find((system) => system.os === 'macos').runner,
     // Where Windows builds and tests (core-tests-windows): the PC while it is on.
@@ -708,6 +733,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all: args.all,
     shipped: args.shipped,
     release: args.release,
+    event: process.env.EVENT_NAME,
     gate: args.gate ?? process.env.GATE_NAME ?? '',
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,

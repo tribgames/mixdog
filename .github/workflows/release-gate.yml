@@ -157,6 +157,7 @@ jobs:
       # Where Windows builds and tests the core (core-tests-windows): the project's own PC while it is on (core-select.mjs).
       windows_build: ${{ steps.core.outputs.windows_build || 'windows-2022' }}
       store_key_mixdogd_dev: ${{ steps.core.outputs.store_key_mixdogd_dev }}
+      store_key_mixdogd_nonshipping: ${{ steps.core.outputs.store_key_mixdogd_nonshipping }}
       store_key_mixdogd: ${{ steps.core.outputs.store_key_mixdogd }}
       store_key_relay: ${{ steps.core.outputs.store_key_relay }}
     steps:
@@ -443,16 +444,21 @@ jobs:
           # On a release/caller run, keep mixdog-pc2 and mixdog-pc-linux2 free for mixdogd-build.yml.
           if [[ "$RELEASE_CALL" == true ]]; then args+=(--release); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
-          # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
+          # only while they are on (core-select.mjs SYSTEMS `buildRunner`): eligible runners, read with a token that may
           # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,
           # none: every build runs on a hosted runner.
           online=""
           if [[ ( "$GITHUB_EVENT_NAME" != pull_request || "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" ) && -n "$RUNNER_STATUS_TOKEN" ]]; then
             online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-              | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s).runners.filter((r)=>r.status==="online").map((r)=>r.name).join(",")))') || online=""
+              | node --input-type=module -e '
+                  import { readFileSync } from "node:fs";
+                  import { gateRunners } from "./scripts/ci/core-select.mjs";
+                  const { runners } = JSON.parse(readFileSync(0, "utf8"));
+                  console.log(gateRunners(runners, process.env.EVENT_NAME).join(","));
+                ') || online=""
           fi
-          echo "own machines online: ${online:-none}" >&2
+          echo "eligible own machines: ${online:-none}" >&2
           args+=(--own-machines "$online")
           # The Windows dev programs the store already holds (core-select.mjs WINDOWS_DEV_STORE), on main or this ref: with its
           # entry, mixdogd-windows only hands the programs off, on a hosted runner, and leaves mixdog-pc2 to core-lint. A listing
@@ -1701,7 +1707,7 @@ jobs:
     env:
       MIXDOG_LEG: linux/mobile/1of1
       MIXDOG_LEG_OS: linux
-      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping relay of this
+      # The release's call builds nothing here: release.yml `mixdogd-linux-x64` builds the shipping relay of this
       # run for Linux x64, and the transport suite below runs against that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
@@ -2629,8 +2635,13 @@ jobs:
           cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp target/debug/mixdogd${{ matrix.exe }} target/debug/mixdog${{ matrix.exe }} target/debug/mixdog-askpass${{ matrix.exe }} ../../mixdogd-store/
-      - name: Keep the programs in the store
+      - &dev-store-inputs
+        name: Check the dev programs against the store key
+        id: dev-inputs
         if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        run: node scripts/ci/dev-store.mjs dev-controls >> "$GITHUB_OUTPUT"
+      - name: Keep the programs in the store
+        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && steps.dev-inputs.outputs.cacheable == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -2775,8 +2786,9 @@ jobs:
           target_dir="${CARGO_TARGET_DIR:-target}"
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp "$target_dir/debug/mixdogd${{ matrix.exe }}" "$target_dir/debug/mixdog${{ matrix.exe }}" "$target_dir/debug/mixdog-askpass${{ matrix.exe }}" ../../mixdogd-store/
+      - *dev-store-inputs
       - name: Keep the programs in the store
-        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && steps.dev-inputs.outputs.cacheable == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -4103,7 +4115,7 @@ jobs:
       # runs build no shipping release mixdogd here and instead run non-shipping dev verification (while still emitting the
       # `core-session` receipt required by full-gate reconciliation and gate-proof.mjs).
       SHIPPING: ${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
-      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping mixdogd of this
+      # The release's call builds nothing here: release.yml's Linux x64 and macOS arm64 jobs build the shipping mixdogd of this
       # run for every target, and the smoke below runs on that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
@@ -4172,7 +4184,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-dev-nonshipping-store
-          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-nonshipping-${{ needs.changes.outputs.store_key_mixdogd }}
+          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-nonshipping-${{ needs.changes.outputs.store_key_mixdogd_nonshipping }}
       - name: Place the stored non-shipping dev mixdogd
         if: steps.dev-store.outputs.cache-hit == 'true'
         run: mkdir -p native/core/target/release && cp mixdogd-dev-nonshipping-store/mixdogd native/core/target/release/mixdogd
@@ -4236,8 +4248,12 @@ jobs:
           cp "$target_dir/debug/mixdogd" target/release/mixdogd
           # Clear the parallel front-end wrapper so subsequent builds (process-tree helper, tests) use plain rustc.
           printf 'RUSTC_WORKSPACE_WRAPPER=\n' >> "$GITHUB_ENV"
-      - name: Keep the non-shipping dev mixdogd in the store
+      - name: Check the non-shipping dev daemon against the store key
+        id: dev-inputs
         if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true'
+        run: node scripts/ci/dev-store.mjs nonshipping >> "$GITHUB_OUTPUT"
+      - name: Keep the non-shipping dev mixdogd in the store
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true' && steps.dev-inputs.outputs.cacheable == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-dev-nonshipping-store

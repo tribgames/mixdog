@@ -466,10 +466,10 @@ async function ignoredFiles(inputs, root) {
 /** The core's inputs as the deploy's snapshot holds them, read from the checkout the core is built in. */
 async function coreSourceFingerprint(root) {
   const inputs = coreInputs(root);
-  return fingerprint(inputs, root, await ignoredFiles(inputs, root));
+  return fingerprint(inputs, root, { left: await ignoredFiles(inputs, root), trackMtime: false });
 }
 
-async function fingerprint(inputs, root = repoRoot, left = new Set()) {
+async function fingerprint(inputs, root = repoRoot, { left = new Set(), trackMtime = true } = {}) {
   const fileSet = new Set();
   for (const input of inputs) {
     for (const file of await filesForInput(input)) if (!left.has(resolve(file))) fileSet.add(file);
@@ -478,13 +478,13 @@ async function fingerprint(inputs, root = repoRoot, left = new Set()) {
   files.sort((left, right) => left.localeCompare(right));
   const details = new Array(files.length);
   await mapPool(files, 12, async (file, index) => {
-    const [metadata, contents] = await Promise.all([metadataForFile(file), contentsForFingerprint(file)]);
+    const [metadata, contents] = await Promise.all([trackMtime ? metadataForFile(file) : null, contentsForFingerprint(file)]);
     details[index] = { file, metadata, contents };
   });
   const hash = createHash('sha256');
   let newestMtimeMs = 0;
   for (const { file, metadata, contents } of details) {
-    newestMtimeMs = Math.max(newestMtimeMs, metadata.mtimeMs);
+    if (metadata) newestMtimeMs = Math.max(newestMtimeMs, metadata.mtimeMs);
     hash.update(relative(root, file).replaceAll(sep, '/'));
     hash.update('\0');
     hash.update(String(contents.length));
@@ -594,7 +594,7 @@ const electronTargets = ['main', 'preload', 'renderer'];
 /** Which Electron targets bundle a file that is no longer what the installed build bundled: `bundleInputs` are the
  *  repository files (sha256) Rollup reported for each target of the installed build. A target with no record is
  *  changed, since what it bundled from outside its own folders (the protocol client, the runtime) is not known. */
-export async function bundleChanges(bundleInputs, root = repoRoot) {
+export async function bundleChanges(bundleInputs, root = repoRoot, contents = new Map()) {
   const changed = {};
   for (const target of electronTargets) {
     const files = bundleInputs?.[target];
@@ -603,29 +603,20 @@ export async function bundleChanges(bundleInputs, root = repoRoot) {
       continue;
     }
     changed[target] = false;
-    for (const [rel, expected] of Object.entries(files)) {
-      let actual = null;
+    await mapPool(Object.entries(files), 12, async ([rel, expected]) => {
+      if (changed[target]) return;
+      const path = join(root, ...rel.split('/'));
       try {
-        actual = createHash('sha256')
-          .update(await bundledFileContents(join(root, ...rel.split('/'))))
-          .digest('hex');
+        const bytes = await memoized(contents, path, () => readFile(path));
+        const actual = createHash('sha256').update(packagingManifestContents(path, bytes) ?? bytes).digest('hex');
+        if (actual !== expected) changed[target] = true;
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
-      }
-      if (actual !== expected) {
         changed[target] = true;
-        break;
       }
-    }
+    });
   }
   return changed;
-}
-
-/** A bundled file as the output cache hashes it (Save-CachedElectronOutput): the two package manifests without their
- *  scripts, anything else as it is. */
-async function bundledFileContents(path) {
-  const contents = await readFile(path);
-  return packagingManifestContents(path, contents) ?? contents;
 }
 
 function fullPlan(changed) {
@@ -775,12 +766,15 @@ async function createPlan({
   coreBinary = '',
   commit = '',
 }) {
-  const groups = await currentGroups();
-  groups.core = coreBinary ? await binaryGroup(coreBinary) : coreGroup(await readArtifactManifest(coreArtifactDir));
-  Object.assign(groups.core, await currentCoreInputs(groups.core));
+  const [groups, core, inputs, previous, hashes] = await Promise.all([
+    currentGroups(),
+    coreBinary ? binaryGroup(coreBinary) : readArtifactManifest(coreArtifactDir).then(coreGroup),
+    currentCoreInputs(),
+    readState(statePath),
+    installedHashes(installDir),
+  ]);
+  groups.core = { ...core, ...inputs };
   const prebuilt = await currentPrebuilt(groups);
-  const previous = await readState(statePath);
-  const hashes = await installedHashes(installDir);
   const installedMatches = Boolean(
     previous &&
       previous.installDir === resolve(installDir) &&
@@ -797,7 +791,7 @@ async function createPlan({
     forceFullPlan = true;
     process.stderr.write(`[fastdirect] ${error.message}; forcing complete win-unpacked fallback\n`);
   }
-  const bundleChanged = await bundleChanges(previous?.bundleInputs);
+  const bundleChanged = await bundleChanges(previous?.bundleInputs, repoRoot, fileContents);
   const decision = decidePlan({
     previous,
     groups,
@@ -1196,10 +1190,8 @@ async function main() {
   }
   const plan = JSON.parse(await readFile(planPath, 'utf8'));
   if (action === 'assert-current') {
-    const changed = changedPlanGroups(plan.groups, {
-      ...(await currentGroups()),
-      core: await currentCoreInputs(plan.groups?.core),
-    });
+    const [groups, core] = await Promise.all([currentGroups(), currentCoreInputs(plan.groups?.core)]);
+    const changed = changedPlanGroups(plan.groups, { ...groups, core });
     if (changed.length) {
       throw new Error(
         `FastDirect inputs changed after planning/build (${changed.join(', ')}); rerun the deploy so stale artifacts are never installed`

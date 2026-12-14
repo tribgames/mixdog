@@ -19,7 +19,7 @@
 # sccache on the GitHub cache wrote an entry per crate and target (3.4 GB in the first half hour of run 46008650381, 395
 # refused writes on one leg) into the 10 GB the repository shares, which evicted the gate's dependency entries and its own.
 # Each program starts once on its own OS before it is uploaded (the x86_64 macOS leg cannot run its own binary).
-# Called once per run: the artifact names are unique per run.
+# Each target has one producer per run: the artifact names are unique per run.
 name: mixdogd-build
 
 on:
@@ -44,7 +44,7 @@ on:
         type: string
         default: ""
       platforms:
-        description: "Which legs this call builds: all, unix (Linux and macOS, job build) or windows (job build-windows). A caller that needs only the Unix programs calls once per group, so its consumers `need` the group they read instead of polling for its artifacts"
+        description: "all, unix (all Linux and macOS), linux-x64, macos-arm64, unix-extra (Linux arm64 and macOS x64), or windows"
         required: false
         type: string
         default: all
@@ -87,32 +87,23 @@ jobs:
           echo "own machines online: ${online:-none}"
           echo "online=,$online," >> "$GITHUB_OUTPUT"
 
-  # The Unix legs (job `build`) and the Windows leg (job `build-windows`) share their steps (YAML anchors); the split lets a
-  # caller wait on the four Unix programs alone (release.yml `mixdogd-unix`: the server bundles and the relay).
+  # Only Linux x64 produces the relay. The gate also reads macOS arm64; packaging needs the remaining Unix targets too.
   build:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && inputs.platforms != 'windows' }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'linux-x64') }}
     runs-on: &build-runner ${{ matrix.own && contains(inputs.online_runners || needs.runners.outputs.online, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The macOS legs build on the project's own machine while it is on (the M4's ten cores): the hosted Intel Mac
-          # compiled mixdogd in 71 minutes and every package waited for it (run 46008650381).
-          # A runner of its own on the M4, so the two macOS legs build side by side.
-          - { target: aarch64-apple-darwin, runner: macos-15, own: mixdog-m4-build2, exe: "", run_version: true }
-          # libvpx has no prebuilt for this target and is built from its source: on an Intel runner for its host, on the M4
-          # for the target ("Build the programs").
-          - { target: x86_64-apple-darwin, runner: macos-15-intel, own: mixdog-m4-build, exe: "", run_version: true, nasm: true }
           # The Linux legs build on the PC's Linux while it is on, each on a runner of its own, and keep the container's build
           # folder: a hosted runner compiled each from nothing in 28 minutes (run 46071779966). The arm64 leg cross-builds
           # there (`cross`: the Dockerfile of an x86_64 image whose compiler targets arm64 with the same glibc 2.28): the
           # project's arm64 server, four cores, took 27.3 minutes with its third-party crates already built (run 46079321231),
           # the PC 10 from nothing. The arm64 programs then start in `image` under emulation.
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, own: mixdog-pc-linux, exe: "", run_version: true, relay: true, image: "quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae" }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, own: mixdog-pc-linux2, exe: "", run_version: true, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6", cross: apps/desktop/scripts/linux-cross-arm64.Dockerfile }
     env: &build-env
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
@@ -370,8 +361,7 @@ jobs:
         run: grep -qaF -- "$MIXDOG_GOOGLE_OAUTH_CLIENT_ID" out/mixdogd${{ matrix.exe }}
       # Seven days, every artifact here: a re-run of a release's failed jobs downloads them again.
       # The process-tree helper every smoke of a shipped mixdogd starts its children through (scripts/rust-core/tree-helper);
-      # the desktop packagers take it as MIXDOG_TREE_HELPER. A Unix packager starts after server-cores, which needs the call that
-      # built the four Unix legs (release.yml `mixdogd-unix`), so its helper exists by then.
+      # the desktop packagers take it as MIXDOG_TREE_HELPER after server-cores has waited for all four Unix legs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: treerun-${{ matrix.target }}
@@ -409,10 +399,39 @@ jobs:
           overwrite: true
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
 
+  build-macos-arm64:
+    name: mixdogd-${{ matrix.target }}
+    needs: runners
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'macos-arm64') }}
+    runs-on: *build-runner
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15, own: mixdog-m4-build2, exe: "", run_version: true }
+    env: *build-env
+    steps: *build-steps
+
+  build-unix-extra:
+    name: mixdogd-${{ matrix.target }}
+    needs: runners
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'unix-extra') }}
+    runs-on: *build-runner
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The hosted Intel Mac took 71 minutes (46008650381). On the M4, libvpx is cross-built from source.
+          - { target: x86_64-apple-darwin, runner: macos-15-intel, own: mixdog-m4-build, exe: "", run_version: true, nasm: true }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, own: mixdog-pc-linux2, exe: "", run_version: true, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6", cross: apps/desktop/scripts/linux-cross-arm64.Dockerfile }
+    env: *build-env
+    steps: *build-steps
+
   build-windows:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && inputs.platforms != 'unix' }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'windows') }}
     runs-on: *build-runner
     timeout-minutes: 90
     strategy:

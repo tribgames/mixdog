@@ -249,7 +249,7 @@ jobs:
   # (scripts/ci/coverage/wiring.mjs checks that, and the sink list, on every change to a workflow).
   coverage-gate:
     name: full-release-coverage
-    needs: [identity, mixdogd-unix]
+    needs: [identity, mixdogd-linux-x64, mixdogd-macos-arm64]
     uses: ./.github/workflows/release-gate.yml
     permissions:
       contents: read
@@ -516,9 +516,8 @@ jobs:
   # app's own core and the four server cores): the single producer of the
   # mixdogd-<target> artifacts in this run. The desktop packagers stage them
   # (stage-core.mjs) and linux-verify-full consumes them (mixdogd_prebuilt).
-  # Two calls, the Unix legs and the Windows leg, so the jobs that read the Unix programs alone (server-cores, stage-relay)
-  # `need` that call instead of holding a runner to poll for its artifacts (48357130516: 81:19 runner-minutes of waiting).
-  mixdogd-unix:
+  # Separate calls let the relay and gate start without waiting for builds they never download.
+  mixdogd-linux-x64:
     needs: [identity]
     uses: ./.github/workflows/mixdogd-build.yml
     permissions:
@@ -526,11 +525,33 @@ jobs:
     with:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
-      platforms: unix
-    secrets:
+      platforms: linux-x64
+    secrets: &build-secrets
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
       RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  mixdogd-macos-arm64:
+    needs: [identity]
+    uses: ./.github/workflows/mixdogd-build.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.ref }}
+      online_runners: ${{ needs.identity.outputs.own_runners }}
+      platforms: macos-arm64
+    secrets: *build-secrets
+
+  mixdogd-unix-extra:
+    needs: [identity]
+    uses: ./.github/workflows/mixdogd-build.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.ref }}
+      online_runners: ${{ needs.identity.outputs.own_runners }}
+      platforms: unix-extra
+    secrets: *build-secrets
 
   mixdogd-windows:
     needs: [identity]
@@ -541,10 +562,7 @@ jobs:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
       platforms: windows
-    secrets:
-      MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
-      MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
-      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+    secrets: *build-secrets
 
   # The four server bundles (Linux and macOS only: server cores are Unix-only). The call starts once the four Unix
   # mixdogd builds are done, never behind the Windows build. The
@@ -552,7 +570,7 @@ jobs:
   # manifest; the bundles themselves become assets of the hidden draft (server-bundle-assets), and the desktop fetches
   # the one a server needs.
   server-cores:
-    needs: [identity, mixdogd-unix]
+    needs: [identity, mixdogd-linux-x64, mixdogd-macos-arm64, mixdogd-unix-extra]
     uses: ./.github/workflows/server-cores-build.yml
     permissions:
       contents: read
@@ -618,7 +636,7 @@ jobs:
   # not for the tests of validate, and no packager waits for it.
   pack-npm:
     name: pack-npm-packages
-    needs: [identity, mixdogd-unix, mixdogd-windows]
+    needs: [identity, mixdogd-linux-x64, mixdogd-macos-arm64, mixdogd-unix-extra, mixdogd-windows]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     outputs:
@@ -1220,8 +1238,7 @@ jobs:
   # activation behind the public release boundary.
   stage-relay:
     name: stage-production-web-relay
-    # The relay binary comes from the Linux x64 leg of the Unix call; the Windows build is not waited for.
-    needs: [identity, desktop-build, mixdogd-unix]
+    needs: [identity, desktop-build, mixdogd-linux-x64]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     permissions:
@@ -1236,7 +1253,7 @@ jobs:
         with:
           name: desktop-out
           path: apps/desktop/out
-      # The relay is the mixdog-relay binary the mixdogd-unix call built for the VPS
+      # The relay is the mixdog-relay binary the mixdogd-linux-x64 call built for the VPS
       # (Linux x64); the box runs no other runtime.
       - name: Download the relay binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

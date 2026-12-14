@@ -685,12 +685,13 @@ function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir, poolEnv, record
   // Node 24's test runner drops V8 flags from each test process's execArgv; the environment still reaches it.
   const heapOptions = nodeArgs.filter((arg) => HEAP_FLAG.test(arg));
   const nodeOptions = [process.env.NODE_OPTIONS, ...heapOptions].filter(Boolean).join(' ');
+  const { MIXDOG_GATE_BUNDLE_CACHE_DIR: gateBundles, ...inherited } = process.env;
   const childEnv = (recordsPath) => ({
-    ...process.env,
+    ...inherited,
     ...testIsolationEnv(scratchDir),
     MIXDOG_TEST_OOXML_CACHE_DIR: process.env.MIXDOG_TEST_OOXML_CACHE_DIR || join(scratchDir, 'ooxml-cache'),
-    // Always this run's own: a cached bundle never outlives the run that built it.
-    MIXDOG_TEST_BUNDLE_CACHE_DIR: join(scratchDir, 'bundle-cache'),
+    // The local gate owns its shards' cache until the last shard exits. Nested runners get their own.
+    MIXDOG_TEST_BUNDLE_CACHE_DIR: gateBundles || join(scratchDir, 'bundle-cache'),
     ...poolEnv,
     [FAILURE_RECORDS_ENV]: recordsPath,
     ...(recordDurations ? { [DURATIONS_ENV]: durationsPath(recordsPath) } : {}),

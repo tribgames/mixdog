@@ -37,6 +37,7 @@ import {
 import { exclusiveTestFiles, FULL_LOG_LABEL } from './lib/run-node-tests.mjs';
 import { pruneStaleTempDirs, removeTempDirSync } from './lib/stale-temp.mjs';
 import { SUMMARY_TAG } from './lib/test-failure-summary.mjs';
+import { loadShardWeights, weightForFile } from './lib/weighted-shard.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const started = Date.now();
@@ -111,6 +112,9 @@ const testLanes = [
     .filter(Boolean)
     .map((line) => line.replace(/^\S+\s+/, ''));
   const key = (file) => path.posix.join(lane.pkg, file);
+  const weights = lane.pkg === 'apps/desktop'
+    ? loadShardWeights('scripts/ci/desktop-shard-weights.json', lane.speed, root)
+    : null;
   return {
     ...lane,
     dir,
@@ -118,7 +122,7 @@ const testLanes = [
     files,
     key,
     prerequisite: pre ? { dir, script: `pre${lane.script}`, command: pre } : null,
-    estimateOf: (file) => history[key(file)] ?? DEFAULT_ESTIMATE_MS[lane.speed],
+    estimateOf: (file) => history[key(file)] ?? (weights ? weightForFile(file, weights) : DEFAULT_ESTIMATE_MS[lane.speed]),
   };
 });
 const lanesByName = new Map(testLanes.map((lane) => [lane.name, lane]));
@@ -161,7 +165,7 @@ const laneLog = (name) => path.join(logDir, `${name}.log`);
 const env = { ...process.env, MIXDOG_TEST_CONCURRENCY: '1', MIXDOG_TEST_OOXML_CACHE_DIR: resourceDir };
 function run(command, args, options, fd) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { ...options, env, windowsHide: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(command, args, { env, ...options, windowsHide: true, stdio: ['ignore', fd, fd] });
     child.on('error', (error) => {
       fs.writeSync(fd, `${error.stack}\n`);
       resolve({ code: 1, signal: null });
@@ -231,7 +235,10 @@ async function runShard(unit, fd) {
   const timings = path.join(logDir, `${unit.id}.timings.jsonl`);
   const args = [...lane.args, `--test-reporter=${TIMING_REPORTER}`, `--test-reporter-destination=${timings}`];
   fs.writeSync(fd, `\n$ (${lane.pkg}) node ${[...args, ...unit.files].join(' ')}\n`);
-  const exit = await run(process.execPath, [...args, ...unit.files], { cwd: lane.dir }, fd);
+  const exit = await run(process.execPath, [...args, ...unit.files], {
+    cwd: lane.dir,
+    env: { ...env, MIXDOG_GATE_BUNDLE_CACHE_DIR: path.join(resourceDir, 'bundle-cache') },
+  }, fd);
   const reported = Object.fromEntries(
     (fs.existsSync(timings) ? fs.readFileSync(timings, 'utf8') : '')
       .split('\n')

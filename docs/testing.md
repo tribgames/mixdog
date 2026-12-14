@@ -69,10 +69,12 @@ the lane discovers (one shard per 250 files, at most three; one today).
 
 ## Local gate
 
-`npm run gate:local` runs the desktop build/e2e leg, then shares one
-test-worker budget across the four lanes: up to six workers interactively,
-`MIXDOG_TEST_CONCURRENCY` sets the total. All lanes run, including after one
-fails.
+`npm run gate:local` shares one worker budget across the four test lanes,
+desktop build and type checks. The default is half the available cores, up to
+eight workers; `MIXDOG_TEST_CONCURRENCY` sets the total. All lanes run, including
+after one fails. Local file timings take precedence over CI weights when
+planning desktop shards. Shards share a renderer bundle cache for this gate
+only, removed when all shards finish. Each runner still has private test data.
 
 ## The Rust core's committed suite
 
@@ -534,7 +536,10 @@ consumes it (the test runs the selection over a table of paths).
   not compile, a crate compiled being a normal or build dependency, optional ones included, or a crate a compiled crate's source
   reaches into by the reaches `core-inputs.mjs` `reachesOf` recognises: `include_str!`/`include_bytes!`/`include!`, `#[path]`,
   the fixture macros and the `CARGO_MANIFEST_DIR` climbs, a name in a comment or a string not being one) and built only when the store has no entry for the key; main writes the entries, a pull request reads
-  them. The key leaves out the runner image: a program built by an older image's linker for the same inputs is taken. `core-pg` runs
+  them. For development daemons only, the key keeps the paths and modes of Rust test sources but not their contents,
+  except for the session helpers linked by `test-support`. Before saving, `dev-store.mjs` checks Cargo's `.d` files for
+  every program: if a compiled input was omitted, that build runs but is not cached. Shipping keys still include all those
+  contents. The key leaves out the runner image: a program built by an older image's linker for the same inputs is taken. `core-pg` runs
   `services-pg` and `pg` from the Linux archive with the provisioned runtime, a leg per profile, when the archive holds the
   crate; `core-pg-macos` lists the macOS archive and runs both profiles, one after the other as the slots of leg `macos/core-pg/1of1`, in the full gate. `core-lint`
   checks the archive's selection once on plain stable: when the selection holds the daemon (`core_daemon`; every full run),
