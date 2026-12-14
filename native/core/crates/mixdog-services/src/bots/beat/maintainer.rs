@@ -44,7 +44,7 @@ fn review_system() -> String {
 }
 
 /// The Maintainer's own route (never the default Lead model).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MaintainerRoute {
     pub provider: String,
     pub model: String,
@@ -52,19 +52,16 @@ pub struct MaintainerRoute {
     pub fast: bool,
     /// The account the route is pinned to.
     pub account: Option<String>,
+    pub model_parameters: Option<serde_json::Value>,
 }
 
-/// The model side of the Maintainer: route resolution and one send, both the provider stack's.
+/// The model side of the Maintainer: a snapshot of its routes and one logical check.
 #[async_trait]
 pub trait MaintainerModel: Send + Sync {
-    /// The configured Maintainer route; `None` when there is none (`maintainerRoute`: a
-    /// `cycle1-agent` route with a provider and a model, never the default).
-    async fn route(&self) -> Result<Option<MaintainerRoute>, String>;
+    fn routes(&self) -> Vec<MaintainerRoute>;
 
-    /// One send of `system` + `user` on `route`, no tool, no prompt cache layer marked, no
-    /// overload retry, the route's effort (`low` when it names none) and `max_output_tokens`.
-    /// Fails when the provider is unavailable or the call fails. The caller bounds it to 30 s.
-    async fn send(&self, route: &MaintainerRoute, system: &str, user: &str, max_output_tokens: u32) -> Result<String, String>;
+    /// The reply and the model that answered it, within the caller's single deadline.
+    async fn send(&self, routes: &[MaintainerRoute], system: &str, user: &str, max_output_tokens: u32) -> Result<(String, String), String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -182,23 +179,26 @@ impl Maintainer {
     /// Identity of the configured Maintainer route (empty when there is none): a change of it
     /// resets the heartbeat's circuit breaker.
     pub async fn route_key(&self) -> Result<String, String> {
-        Ok(self.model.route().await?.map_or_else(String::new, |route| format!("{}/{}/{}", route.provider, route.model, route.effort)))
+        Ok(self.model.routes().iter().map(|route| format!("{}/{}/{}", route.provider, route.model, route.effort)).collect::<Vec<_>>().join("\n"))
     }
 
     /// One send: the reply and how long it took, `None` when no Maintainer model is configured.
-    async fn call(&self, prompt: (String, String), max_output_tokens: u32) -> Result<Option<(String, MaintainerRoute, u128)>, String> {
-        let Some(route) = self.model.route().await? else { return Ok(None) };
+    async fn call(&self, prompt: (String, String), max_output_tokens: u32) -> Result<Option<(String, String, u128)>, String> {
+        let routes = self.model.routes();
+        if routes.is_empty() {
+            return Ok(None);
+        }
         let began = Instant::now();
-        let reply = mixdog_rt::time::timeout(TIMEOUT, self.model.send(&route, &prompt.0, &prompt.1, max_output_tokens))
+        let (reply, model) = mixdog_rt::time::timeout(TIMEOUT, self.model.send(&routes, &prompt.0, &prompt.1, max_output_tokens))
             .await
             .map_err(|_| "The operation was aborted due to timeout".to_owned())??;
-        Ok(Some((reply, route, began.elapsed().as_millis())))
+        Ok(Some((reply, model, began.elapsed().as_millis())))
     }
 
     /// The gate's decision; `None` for an unusable reply, `Unmanaged` when no Maintainer model
     /// is configured; fails when the provider is unavailable or the call fails.
     pub async fn decide(&self, input: &DecideInput) -> Result<Option<Decision>, String> {
-        let Some((reply, route, ms)) = self.call(decision_prompt(input), DECISION_TOKENS).await? else {
+        let Some((reply, model, ms)) = self.call(decision_prompt(input), DECISION_TOKENS).await? else {
             return Ok(Some(Decision::Unmanaged));
         };
         let decision = parse_decision(&reply);
@@ -208,14 +208,14 @@ impl Maintainer {
             Some(Decision::Unmanaged) => "unmanaged".to_owned(),
             None => reply_note(&reply),
         };
-        mixdog_rt::node_stderr!("[heartbeat] model={} ms={ms} decision={outcome}", route.model);
+        mixdog_rt::node_stderr!("[heartbeat] model={model} ms={ms} decision={outcome}");
         Ok(decision)
     }
 
     /// The review of one session; `None` for an unusable reply, `Unmanaged` when no Maintainer
     /// model is configured; fails when the provider is unavailable or the call fails.
     pub async fn review(&self, input: &ReviewInput) -> Result<Option<Review>, String> {
-        let Some((reply, route, ms)) = self.call(review_prompt(input), REVIEW_TOKENS).await? else {
+        let Some((reply, model, ms)) = self.call(review_prompt(input), REVIEW_TOKENS).await? else {
             return Ok(Some(Review::Unmanaged));
         };
         let review = parse_review(&reply);
@@ -225,7 +225,7 @@ impl Maintainer {
             Some(Review::Unmanaged) => "unmanaged".to_owned(),
             None => reply_note(&reply),
         };
-        mixdog_rt::node_stderr!("[heartbeat] review model={} ms={ms} result={result}", route.model);
+        mixdog_rt::node_stderr!("[heartbeat] review model={model} ms={ms} result={result}");
         Ok(review)
     }
 }

@@ -1,4 +1,4 @@
-//! The room supervisor's model call: one tool-free request on the Maintainer's own route
+//! The room supervisor's model call: a tool-free request on the Maintainer's own routes
 //! (Node `room-supervisor-completion.mjs` `decideRoomTurn`), resolved through the compaction route
 //! plan, its reply read as a decision and one line per step written to the daemon's log.
 
@@ -78,6 +78,9 @@ mod tests {
             self.1.lock().unwrap().push(format!("{}|{}|{}|{}", call.model, call.max_output_tokens.unwrap_or(0), call.fast, call.shape.effort));
             if self.0 == "boom" {
                 return Err(SummaryFailure::Failed("x".into()));
+            }
+            if self.0 == "quota" {
+                return Err(SummaryFailure::NextRoute("quota exhausted".into()));
             }
             Ok(SummaryResponse { text: self.0.to_owned(), tool_call: false, stop: None, usage: None, input_excludes_cache: false, model: None })
         }
@@ -161,6 +164,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_room_uses_the_next_maintainer_only_for_a_retryable_refusal() {
+        use mixdog_agent::compact::summary_run::RouteCandidate;
+
+        struct Pair(Routes, Routes);
+        #[async_trait]
+        impl RouteResolver for Pair {
+            async fn resolve(&self, step: RouteStep) -> Result<Option<SummaryRoute>, SummaryFailure> {
+                self.0.resolve(step).await
+            }
+            fn candidates(&self, step: RouteStep) -> Vec<RouteCandidate<'_>> {
+                vec![self.0.resolve(step), self.1.resolve(step)]
+            }
+        }
+        for first in ["quota", "boom"] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let pair =
+                Pair(Routes(Ok(Some(())), Some("high"), first, calls.clone()), Routes(Ok(Some(())), Some("low"), "{\"action\":\"finish\"}", calls.clone()));
+            let answer = RouteMaintainer::new(Arc::new(pair), Arc::new(|_| {})).decide(&step()).await;
+            if first == "quota" {
+                assert_eq!(answer, Ok(Some(Decision { action: Action::Finish, scene: Some(Scene::Work) })));
+                assert_eq!(*calls.lock().unwrap(), ["m|400|true|high", "m|400|true|low"]);
+            } else {
+                assert_eq!(answer, Err("x".into()));
+                assert_eq!(*calls.lock().unwrap(), ["m|400|true|high"]);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn the_maintainers_route_answers_and_failures_and_no_route_are_told_apart() {
         let (answers, calls) = maintainer(Ok(Some(())), Some(" high "), "{\"action\":\"speak\",\"member\":\"gh\"}");
         let speak = Decision { action: Action::Speak { agent_id: "gh".into(), instruction: String::new() }, scene: Some(Scene::Work) };
@@ -189,27 +221,41 @@ impl RouteMaintainer {
         if members.is_empty() {
             return Ok(None);
         }
-        // The Maintainer's own route only; without one the room is unmoderated.
-        let route = match self.routes.resolve(RouteStep::Maintainer).await {
-            Ok(Some(route)) => route,
-            Ok(None) => return Ok(Some(Decision { action: Action::Unmanaged, scene: None })),
-            Err(error) => return Err(failure_text(error)),
-        };
         let prompt = supervisor_prompt(&SupervisorInput { room_name: &step.room_name, members: &members, rows: &step.rows, decide: &step.decide });
-        let call = SummaryCall {
-            model: route.model.clone(),
-            max_output_tokens: Some(MAX_OUTPUT_TOKENS),
-            max_output_tokens_at_most: None,
-            fast: route.fast,
-            shape: CallShape::room_supervisor(route.effort.as_deref()),
-        };
         let started = tokio::time::Instant::now();
-        let reply = route.sender.send(&prompt.system, &prompt.user, &call).await.map_err(failure_text)?;
-        let decision = parse_room_decision(&reply.text, &members);
-        // One line per step: its latency and outcome, and for an unusable reply its bounded head.
-        let ms = started.elapsed().as_millis();
-        (self.log)(&format!("[room-supervisor] model={} ms={ms} decision={}\n", route.model, outcome(decision.as_ref(), &reply.text)));
-        Ok(decision)
+        let mut failed = None;
+        for candidate in self.routes.candidates(RouteStep::Maintainer) {
+            let route = match candidate.await {
+                Ok(Some(route)) => route,
+                Ok(None) => continue,
+                Err(SummaryFailure::NextRoute(error)) => {
+                    failed = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(failure_text(error)),
+            };
+            let call = SummaryCall {
+                model: route.model.clone(),
+                max_output_tokens: Some(MAX_OUTPUT_TOKENS),
+                max_output_tokens_at_most: None,
+                fast: route.fast,
+                shape: CallShape::room_supervisor(route.effort.as_deref()),
+            };
+            match route.sender.send(&prompt.system, &prompt.user, &call).await {
+                Ok(reply) => {
+                    let decision = parse_room_decision(&reply.text, &members);
+                    let ms = started.elapsed().as_millis();
+                    (self.log)(&format!("[room-supervisor] model={} ms={ms} decision={}\n", route.model, outcome(decision.as_ref(), &reply.text)));
+                    return Ok(decision);
+                }
+                Err(SummaryFailure::NextRoute(error)) => failed = Some(error),
+                Err(error) => return Err(failure_text(error)),
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(Some(Decision { action: Action::Unmanaged, scene: None })),
+        }
     }
 }
 #[async_trait]

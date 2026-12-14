@@ -22,12 +22,12 @@ use mixdog_store::schema::record::Header;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::run_host::maintenance::{agent_can_fallback, maintainer_routes};
 use crate::run_host::retry::{RandomJitter, TimerWait};
 use crate::run_host::run_seams::EnvReader;
 use crate::run_host::run_seams::token_calibration;
-use crate::run_host::summary_routes::{MaintainerRoute, SessionRoute, SummaryHost, maintainer_effort};
+use crate::run_host::summary_routes::{MaintainerRoute, SessionRoute, SummaryHost};
 use mixdog_core_base::support::on_lane;
-use mixdog_core_config::config::agent_disabled;
 use mixdog_core_ports::ports::route_facts::{AgentAnswer, RouteFacts, RouteSender};
 use mixdog_core_run::run_host::hop_host::ConfigSnapshot;
 use mixdog_core_run::run_host::session_context_meta::session_context_meta_with;
@@ -195,27 +195,6 @@ pub(crate) fn handoff_summary_model(header: &Header, env: &dyn Fn(&str) -> Optio
         .or_else(|| env("MIXDOG_AGENT_COMPACT_SUMMARY_MODEL").map(|model| mixdog_js::js_trim(&model).to_owned()).filter(|model| !model.is_empty()))
 }
 
-/// The Maintainer's route of a config: a disabled Maintainer has none, its stored route is the
-/// only candidate and needs a provider and a model, and its provider must not be switched off.
-pub(crate) fn maintainer_of(config: &Map<String, Value>) -> Option<MaintainerRoute> {
-    if agent_disabled(config, MAINTAINER_ROLE) {
-        return None;
-    }
-    let route = config.get("agents")?.get(MAINTAINER_ROLE).filter(|route| route.is_object())?;
-    let (provider, model) = (trimmed(route.get("provider")), trimmed(route.get("model")));
-    if provider.is_empty() || model.is_empty() {
-        return None;
-    }
-    let enabled = config.get("providers").and_then(|p| p.get(&provider)).and_then(|p| p.get("enabled"));
-    (enabled != Some(&Value::Bool(false))).then(|| MaintainerRoute {
-        fast: route.get("fast") == Some(&Value::Bool(true)),
-        effort: maintainer_effort(route.get("effort")),
-        account: mixdog_ai::service::admin_route::route_account(route),
-        provider,
-        model,
-    })
-}
-
 /// The protocol's word for why an agent stopped, as a provider's stop.
 fn agent_stop(reason: &str) -> mixdog_core_api::domain::provider::StopReason {
     use mixdog_core_api::domain::provider::StopReason;
@@ -237,19 +216,18 @@ impl SummaryHost for ProcessSummaryHost {
         self.session.clone()
     }
 
-    /// `resolveMaintenanceRoute({ agent: 'cycle1-agent', config, includeDefault: false })`: a
-    /// disabled Maintainer has no route, its stored route is the only candidate and needs a
-    /// provider and a model; then its provider must not be switched off.
-    fn maintainer_route(&self) -> Option<MaintainerRoute> {
-        maintainer_of(&(self.deps.config)())
+    fn maintainer_routes(&self) -> Vec<MaintainerRoute> {
+        maintainer_routes(&(self.deps.config)())
     }
 
-    /// `await initProviders(config.providers || {})` (when `init`) then `getProvider(provider)`: a failure of either is
-    /// the step's own failure (no readiness failure is one `fallsToNextRoute` passes on); a route with nobody to send
-    /// on it is not ready.
     async fn provider_ready(&self, provider: &str, init: bool) -> Result<bool, SummaryFailure> {
         let loaded = Map::new();
-        Ok(self.deps.facts.sender(init.then_some(&loaded), provider).await.map_err(SummaryFailure::Failed)?.is_some())
+        match self.deps.facts.sender(init.then_some(&loaded), provider).await {
+            Ok(sender) => Ok(sender.is_some()),
+            Err(error) if mixdog_core_session::session::failure_record::classify_notice_reason(&error) == "aborted" => Err(SummaryFailure::Aborted),
+            Err(error) if init => Err(SummaryFailure::NextRoute(error)),
+            Err(error) => Err(SummaryFailure::Failed(error)),
+        }
     }
 
     fn whole_window(&self, provider: &str, model: &str) -> u64 {
@@ -262,7 +240,7 @@ impl SummaryHost for ProcessSummaryHost {
         token_calibration(Some(&Value::String(provider.to_owned())), &|name| (self.deps.env)(name))
     }
 
-    fn sender(&self, provider: &str, account_pin: Option<&str>) -> Arc<dyn SummarySender> {
+    fn sender(&self, provider: &str, account_pin: Option<&str>, model_parameters: Option<Value>) -> Arc<dyn SummarySender> {
         Arc::new(RouteSummarySender {
             deps: self.deps.clone(),
             thread: self.thread.clone(),
@@ -271,6 +249,7 @@ impl SummaryHost for ProcessSummaryHost {
             header_source_type: self.header_source_type.clone(),
             provider: provider.to_owned(),
             account_pin: account_pin.map(str::to_owned),
+            model_parameters,
         })
     }
 
@@ -333,6 +312,7 @@ struct RouteSummarySender {
     header_source_type: Option<String>,
     provider: String,
     account_pin: Option<String>,
+    model_parameters: Option<Value>,
 }
 
 #[async_trait]
@@ -345,10 +325,11 @@ impl SummarySender for RouteSummarySender {
                 let effort = mixdog_js::js_trim(&call.shape.effort);
                 let effort = (!effort.is_empty()).then_some(effort);
                 let started_at = deps.clock.now_ms();
-                let answer = agent
-                    .ask(&call.model, effort, system, prompt)
-                    .await
-                    .map_err(|error| SummaryFailure::Failed(mixdog_ai::service::error_text::own_words(&error)))?;
+                let answer = agent.ask_routed(&call.model, effort, system, prompt).await.map_err(|error| {
+                    let next = agent_can_fallback(&error);
+                    let message = mixdog_ai::service::error_text::own_words(&error.into_message());
+                    if next { SummaryFailure::NextRoute(message) } else { SummaryFailure::Failed(message) }
+                })?;
                 let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
                 deps.record_acp_completion(
                     AcpUsageScope {
@@ -371,7 +352,8 @@ impl SummarySender for RouteSummarySender {
                     model: None,
                 });
             }
-            Ok(None) | Err(_) => return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),
+            Err(error) if mixdog_core_session::session::failure_record::classify_notice_reason(&error) == "aborted" => return Err(SummaryFailure::Aborted),
+            Ok(None) | Err(_) => return Err(SummaryFailure::NextRoute(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),
         };
         let tool_env = ToolEnv {
             thread_id: self.thread.clone(),
@@ -392,6 +374,7 @@ impl SummarySender for RouteSummarySender {
             session_id: attributed_session(&self.thread, self.attributed),
             usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
             account_pin: self.account_pin.clone(),
+            model_parameters: self.model_parameters.clone(),
             ..RequestOptions::default()
         };
         let one_shot = OneShot::standalone(
@@ -421,15 +404,15 @@ mod tests {
     /// the plan's provider-enabled check, run in Node on these configs.
     #[test]
     fn the_maintainer_route_is_the_stored_route_of_an_enabled_maintainer() {
-        let route = |c: Value| maintainer_of(&config(c));
+        let route = |c: Value| maintainer_routes(&config(c)).into_iter().next();
         assert_eq!(route(json!({})), None);
         assert_eq!(
             route(json!({ "agents": { "maintainer": { "provider": " anthropic ", "model": " haiku ", "effort": " high ", "fast": true } } })),
-            Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "high".into(), account: None })
+            Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "high".into(), ..Default::default() })
         );
         assert_eq!(
             route(json!({ "providers": { "a": { "enabled": true } }, "agents": { "maintainer": { "provider": "a", "model": "m", "fast": "true" } } })),
-            Some(MaintainerRoute { provider: "a".into(), model: "m".into(), fast: false, effort: "low".into(), account: None })
+            Some(MaintainerRoute { provider: "a".into(), model: "m".into(), effort: "low".into(), ..Default::default() })
         );
         assert_eq!(
             route(json!({ "agents": { "maintainer": { "provider": "a", "model": "m", "account": " acct-b " } } })).and_then(|r| r.account).as_deref(),
@@ -616,7 +599,7 @@ mod tests {
         let host = services.host(&ThreadId::from("sess_a"), &header);
         let compaction_call =
             SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
-        let resp = host.sender("acp-agent", None).send("SYS", "PROMPT", &compaction_call).await.expect("compaction succeeds");
+        let resp = host.sender("acp-agent", None, None).send("SYS", "PROMPT", &compaction_call).await.expect("compaction succeeds");
         assert_eq!(resp.usage.as_ref().map(|u| (u.cache_write_tokens, u.cost)), Some((150, UsdTicks::from_usd(0.015))));
 
         let room_host = services.sessionless_host("room");
@@ -627,7 +610,7 @@ mod tests {
             fast: false,
             shape: CallShape::room_supervisor(Some("high")),
         };
-        let _ = room_host.sender("acp-agent", None).send("SYS", "ROOM", &room_call).await.expect("room supervisor succeeds");
+        let _ = room_host.sender("acp-agent", None, None).send("SYS", "ROOM", &room_call).await.expect("room supervisor succeeds");
 
         assert_eq!(*agent.seen.lock().unwrap(), vec![("m".to_owned(), Some("low".to_owned())), ("m".to_owned(), Some("high".to_owned()))]);
 

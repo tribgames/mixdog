@@ -64,8 +64,8 @@ impl SummaryHost for Host {
     fn session(&self) -> SessionRoute {
         self.session.clone()
     }
-    fn maintainer_route(&self) -> Option<MaintainerRoute> {
-        self.maintainer.clone()
+    fn maintainer_routes(&self) -> Vec<MaintainerRoute> {
+        self.maintainer.clone().into_iter().collect()
     }
     async fn provider_ready(&self, provider: &str, init: bool) -> Result<bool, SummaryFailure> {
         self.asked.lock().unwrap().push((provider.to_owned(), init));
@@ -77,7 +77,7 @@ impl SummaryHost for Host {
     fn calibration(&self, _: &str, _: &str) -> f64 {
         1.25
     }
-    fn sender(&self, _: &str, _: Option<&str>) -> Arc<dyn SummarySender> {
+    fn sender(&self, _: &str, _: Option<&str>, _: Option<Value>) -> Arc<dyn SummarySender> {
         Arc::new(NoSend)
     }
     async fn saved_catalog(&self, _: &str) -> Option<Vec<Value>> {
@@ -147,7 +147,7 @@ async fn the_maintainer_step_exists_only_when_a_maintainer_model_is_set_and_it_i
     assert!(resolved(&routes, RouteStep::Maintainer).await.is_none(), "an unrelated default is never borrowed");
 
     let mut host = Host::new(session("openai", "gpt-a", Some(1), None)).ready(&["anthropic"]);
-    host.maintainer = Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "low".into(), account: None });
+    host.maintainer = Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "low".into(), ..Default::default() });
     host.windows.insert(("anthropic".into(), "haiku".into()), 90_000);
     let (routes, host) = host.routes();
     let route = resolved(&routes, RouteStep::Maintainer).await.expect("a maintainer route");

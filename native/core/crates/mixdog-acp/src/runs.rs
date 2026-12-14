@@ -15,6 +15,7 @@ use mixdog_agent::limits::MAX_OUTPUT_RESUME_PROMPT;
 use mixdog_agent::limits::REFUSAL_RECOVERY_PROMPT;
 use mixdog_agent::response::Termination;
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_ports::ports::route_facts::AgentAskError;
 use mixdog_core_run::run_host::progress::RunProgress;
 use mixdog_core_session::session::RunOutcome;
 use mixdog_core_session::session::transcript_writer::TurnTranscript;
@@ -2047,16 +2048,36 @@ pub async fn ask_once<'a>(
     prompt: &str,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> Result<Answered, String> {
+    ask_routed(agents, preset, model, system, prompt, now_ms).await.map_err(AgentAskError::into_message)
+}
+
+pub(crate) async fn ask_routed<'a>(
+    agents: &Arc<Agents>,
+    preset: &AgentPreset,
+    model: impl AskModel<'a>,
+    system: &str,
+    prompt: &str,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> Result<Answered, AgentAskError> {
     let (model, effort) = model.into_model_effort();
     if !agents.enabled() {
-        return Err(Refusal::Off.message(preset));
+        return Err(AgentAskError::Unavailable(Refusal::Off.message(preset)));
     }
     if let Some(why) = agents.refuses_model(preset, model) {
-        return Err(why);
+        return Err(AgentAskError::Unavailable(why));
     }
-    let cwd = AbsPath::new(agents.parts.probe_cwd.clone()).ok_or_else(|| "the agents have no folder to start a question's session in".to_owned())?;
+    let cwd = AbsPath::new(agents.parts.probe_cwd.clone())
+        .ok_or_else(|| AgentAskError::Failed("the agents have no folder to start a question's session in".to_owned()))?;
+    let refused = |refusal: Refusal| {
+        let message = refusal.message(preset);
+        if matches!(refusal, Refusal::Off | Refusal::NotReady(_)) || refusal.signed_out() {
+            AgentAskError::Unavailable(message)
+        } else {
+            AgentAskError::Failed(message)
+        }
+    };
     // Held to the answer: the CLI is not replaced under a process no session holds.
-    let (program, _starting) = agents.ready_program(preset).await.map_err(|refusal| refusal.message(preset))?;
+    let (program, _starting) = agents.ready_program(preset).await.map_err(refused)?;
     agents.ensure_shared_storage_lock(preset).await;
     let open_guard = agents.begin_session_open();
     let open = crate::session::Open {
@@ -2094,7 +2115,7 @@ pub async fn ask_once<'a>(
         Ok(owned) => owned,
         Err(fault) => {
             agents.open_failed(preset, &fault).await;
-            return Err(Refusal::Fault(fault).message(preset));
+            return Err(refused(Refusal::Fault(fault)));
         }
     };
     let session = owned.session().clone();
@@ -2102,7 +2123,7 @@ pub async fn ask_once<'a>(
     let answered = async {
         if model != DEFAULT_MODEL {
             let model = agent_model_id(agents, preset, &session, model, effort);
-            session.select_model(&model).await.map_err(|fault| Refusal::Fault(fault).message(preset))?;
+            session.select_model(&model).await.map_err(|fault| refused(Refusal::Fault(fault)))?;
         }
         let surface = Unshown::default();
         let blocks = session.take_unsent_prompt().into_iter().chain([prompt.to_owned()]).map(|text| json!({ "type": "text", "text": text })).collect();
@@ -2137,16 +2158,18 @@ pub async fn ask_once<'a>(
         match end {
             TurnEnd::Completed { text, stop_reason, .. } => {
                 if let Some(why) = crate::turn::cut_short(stop_reason.as_deref()) {
-                    Err(format!("{} stopped before it answered: {why}.", preset.label))
+                    Err(AgentAskError::Failed(format!("{} stopped before it answered: {why}.", preset.label)))
                 } else {
                     let usage = lock(&surface.0).take();
                     Ok(Answered { text, stop_reason, usage })
                 }
             }
             TurnEnd::Interrupted | TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => {
-                Err(format!("{} stopped before it answered.", preset.label))
+                Err(AgentAskError::Failed(format!("{} stopped before it answered.", preset.label)))
             }
-            TurnEnd::Failed { message, .. } | TurnEnd::Refused { message } | TurnEnd::ContextOverflow { message, .. } => Err(message),
+            TurnEnd::Refused { message } | TurnEnd::Failed { message, code: Some(AUTH_REQUIRED), .. } => Err(AgentAskError::Unavailable(message)),
+            TurnEnd::Failed { message, .. } if preset.quirks.quota_notice(&message).is_some() => Err(AgentAskError::Unavailable(message)),
+            TurnEnd::Failed { message, .. } | TurnEnd::ContextOverflow { message, .. } => Err(AgentAskError::Failed(message)),
         }
     }
     .await;

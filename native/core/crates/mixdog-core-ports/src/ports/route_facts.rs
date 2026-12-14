@@ -170,6 +170,24 @@ impl RouteSender {
 pub trait AgentAsk: Send + Sync {
     /// Asks `prompt` under the instructions `system`, on the route's `model` and `effort`. `Err` tells why no answer was made.
     async fn ask(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String>;
+
+    async fn ask_routed(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, AgentAskError> {
+        self.ask(model, effort, system, prompt).await.map_err(AgentAskError::Failed)
+    }
+}
+
+#[derive(Debug)]
+pub enum AgentAskError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl AgentAskError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::Failed(message) => message,
+        }
+    }
 }
 
 /// An agent's answer to one question.

@@ -82,6 +82,7 @@ pub mod lifecycle_hooks;
 pub mod live_gauge;
 pub mod live_turn;
 pub mod main_route;
+mod maintenance;
 pub mod mcp_seams;
 pub mod member_names;
 #[cfg(test)]

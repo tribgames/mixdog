@@ -76,6 +76,7 @@ use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_core_domains::domains::ai_admin::chain::RouteFacts;
 use mixdog_core_ports::ports::route::Route;
+use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAskError, RouteSender};
 use mixdog_core_ports::ports::route_write::RouteWriter;
 use mixdog_core_session::session::ItemCommit;
 use mixdog_core_session::session::run::RunError;
@@ -5813,6 +5814,12 @@ async fn a_permission_the_agent_asks_for_during_a_question_is_refused_and_the_qu
     assert_eq!(answered.map(|answered| answered.text), Ok("option:no".to_owned()));
 }
 
+async fn routed_question(world: &World, prompt: &str) -> Result<AgentAnswer, AgentAskError> {
+    let facts = AgentRouteFacts { inner: Arc::new(AnyCatalog), agents: world.agents.clone() };
+    let Some(RouteSender::Agent(agent)) = facts.sender(None, &world.preset.provider).await.unwrap() else { panic!("expected agent") };
+    within("the answer", agent.ask_routed("default", None, "SUMMARIZE", prompt)).await
+}
+
 /// What a question outside every conversation learns of the account is the agent's state, as a turn's is: a refusal
 /// of the account and a sign-in that no longer holds show on the agent's row.
 #[tokio::test]
@@ -5820,11 +5827,19 @@ async fn a_questions_word_on_the_account_is_the_agents_state() {
     for (word, state) in [("suspended", "failed"), ("notice UNAUTHENTICATED (code 401)", "signedOut")] {
         let world = World::new(&[]);
         assert_eq!(world.checked().await["state"], "ready");
-        let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0_i64);
-        let answered = within("the answer", mixdog_acp::runs::ask_once(&world.agents, &world.preset, "default", "SUMMARIZE", word, now)).await;
-        assert!(answered.is_err(), "{word}: {answered:?}");
+        let answered = routed_question(&world, word).await;
+        assert!(matches!(answered, Err(AgentAskError::Unavailable(_))), "{word}: {answered:?}");
         assert_eq!(world.agents.status()["agents"][0]["state"], state, "{word}");
     }
+}
+
+#[tokio::test]
+async fn a_routed_question_can_replace_an_absent_or_exhausted_agent_but_not_a_refusal() {
+    assert!(matches!(routed_question(&uninstalled(&[]), "whoami").await, Err(AgentAskError::Unavailable(_))));
+    let world = World::official(&[]);
+    let quota = routed_question(&world, "quotanotice").await;
+    assert!(matches!(quota, Err(AgentAskError::Unavailable(message)) if message.starts_with("Usage Limit Reached")));
+    assert!(matches!(routed_question(&world, "stopreason_n 2 refusal").await, Err(AgentAskError::Failed(_))));
 }
 
 /// The official server's own tools, which every session of it has off.

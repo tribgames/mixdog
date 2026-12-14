@@ -5,18 +5,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_agent::one_shot::{CallShape, OneShot, OneShotCall, PromptCache};
-use mixdog_agent::tools::ToolEnv;
-use mixdog_ai::retry::StandardRetryDecider;
 use mixdog_app_protocol::v2::thread::ThreadItemsListResponse;
 use mixdog_core_api::call::{CallContext, CoreRequest};
-use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::ids::{Method, OpId, ThreadId};
 use mixdog_core_api::{Reply, ThreadDirectory};
 use mixdog_core_config::config::Settings;
-use mixdog_core_ports::ports::route_facts::RouteSender;
 use mixdog_core_session::session::SessionDirectory;
-use mixdog_protocol::{ThreadItem, TurnId};
+use mixdog_protocol::ThreadItem;
 use mixdog_services::bots::beat::digest::{SessionReader, TranscriptItem, TranscriptPage};
 use mixdog_services::bots::beat::maintainer::{MaintainerModel, MaintainerRoute};
 use mixdog_services::bots::beat::tick::HeartbeatSettings;
@@ -30,9 +25,9 @@ use mixdog_services::scheduler::Clock as SchedulerClock;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::run_host::retry::{RandomJitter, TimerWait};
+use crate::run_host::maintenance::{MaintenanceCall, maintainer_routes};
 use crate::run_host::routine_host::RoutineAgents;
-use crate::run_host::summary_host::{AcpUsageScope, NoApprovals, SummaryDeps, SummaryServices, maintainer_of};
+use crate::run_host::summary_host::{SummaryDeps, SummaryServices};
 
 /// A session's latest transcript items, from the thread directory's own item reads.
 pub struct DirectorySessionReader {
@@ -143,66 +138,12 @@ impl HeartbeatMaintainer {
 
 #[async_trait]
 impl MaintainerModel for HeartbeatMaintainer {
-    async fn route(&self) -> Result<Option<MaintainerRoute>, String> {
-        Ok(maintainer_of(&(self.deps.config)()).map(|route| MaintainerRoute {
-            provider: route.provider,
-            model: route.model,
-            effort: route.effort,
-            fast: route.fast,
-            account: route.account,
-        }))
+    fn routes(&self) -> Vec<MaintainerRoute> {
+        maintainer_routes(&(self.deps.config)())
     }
 
-    async fn send(&self, route: &MaintainerRoute, system: &str, user: &str, max_output_tokens: u32) -> Result<String, String> {
-        let deps = &self.deps;
-        let effort = mixdog_js::js_trim(&route.effort);
-        let effort = if effort.is_empty() { "low" } else { effort };
-        let provider = match deps.facts.sender(Some(&serde_json::Map::new()), &route.provider).await? {
-            Some(RouteSender::Provider(provider)) => provider,
-            Some(RouteSender::Agent(agent)) => {
-                let started_at = deps.clock.now_ms();
-                let answer = agent.ask(&route.model, Some(effort), system, user).await?;
-                deps.record_acp_completion(
-                    AcpUsageScope { provider: &route.provider, model: &route.model, session_id: None, owner_session_id: None, source_type: "", started_at },
-                    &answer,
-                )
-                .await;
-                return Ok(answer.text);
-            }
-            None => return Err(format!("Heartbeat provider is unavailable: {}", route.provider)),
-        };
-        let tool_env = ToolEnv {
-            thread_id: ThreadId::from("heartbeat"),
-            turn_id: TurnId::from("heartbeat"),
-            cwd: deps.data_dir.clone(),
-            surface: SurfaceKind::Lead,
-            io: deps.io,
-            approvals: Arc::new(NoApprovals(deps.clock.clone())),
-            files: deps.files.clone(),
-            processes: deps.processes.clone(),
-            progress: deps.progress.clone(),
-            deadline_of: None,
-            notify: None,
-            review: None,
-        };
-        let one_shot = OneShot::standalone(
-            deps.clock.clone(),
-            Arc::new(RandomJitter),
-            Arc::new(TimerWait),
-            Arc::new(StandardRetryDecider),
-            tool_env,
-            provider,
-            CancellationToken::new(),
-        )
-        .with_options(mixdog_core_api::domain::provider::RequestOptions { account_pin: route.account.clone(), ..Default::default() });
-        let call = OneShotCall {
-            model: route.model.clone(),
-            max_output_tokens: Some(max_output_tokens),
-            max_output_tokens_at_most: None,
-            fast: route.fast,
-            shape: CallShape { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off },
-        };
-        one_shot.call_prompt(&call, system, user).await.map(|out| out.text).map_err(|error| error.to_string())
+    async fn send(&self, routes: &[MaintainerRoute], system: &str, user: &str, max_output_tokens: u32) -> Result<(String, String), String> {
+        MaintenanceCall::Heartbeat.send(&self.deps, routes, system, user, max_output_tokens, &CancellationToken::new()).await
     }
 }
 
@@ -365,13 +306,14 @@ mod tests {
     async fn a_maintainer_on_an_agents_route_has_its_heartbeat_asked_of_that_agent() {
         use crate::run_host::compaction_world::tests::{registry, services_over};
         let dir = tempfile::tempdir().unwrap();
-        let snapshot = json!({ "enabledAgents": ["maintainer"], "agents": { "maintainer": { "provider": "acp-agent", "model": "m" } } });
+        let snapshot = json!({ "enabledAgents": ["maintainer"], "agents": { "maintainer": {
+            "provider": "unavailable", "model": "primary", "fallbacks": [{ "provider": "acp-agent", "model": "m" }]
+        } } });
         let saved = Arc::new(crate::run_host::side_question_store::SideQuestionStore::new());
         let services = services_over(dir.path(), json!({}), Arc::default(), saved, registry().await, snapshot.as_object().unwrap().clone()).await;
         let maintainer = services.summaries.heartbeat_maintainer();
-        let route = maintainer.route().await.unwrap().expect("the Maintainer's route");
-        assert_eq!((route.provider.as_str(), route.model.as_str()), ("acp-agent", "m"));
-        assert_eq!(maintainer.send(&route, "SYSTEM", "PROMPT", 256).await.as_deref(), Ok("acp-agent|m|SYSTEM|PROMPT"));
+        let routes = maintainer.routes();
+        assert_eq!(maintainer.send(&routes, "SYSTEM", "PROMPT", 256).await.unwrap(), ("acp-agent|m|SYSTEM|PROMPT".into(), "m".into()));
     }
 
     /// The reader answers the newest rows oldest first with the user's text; a missing session
@@ -410,7 +352,7 @@ mod tests {
         use mixdog_core_api::domain::mock::{MockFileService, MockProcessManager, MockProgress};
         use mixdog_core_api::domain::provider::Usage;
         use mixdog_core_api::domain::tool::ToolIo;
-        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, RouteFacts};
+        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, RouteFacts, RouteSender};
         use serde_json::Map;
 
         struct FixedClock;
@@ -494,11 +436,11 @@ mod tests {
             },
         }));
 
-        let explicit = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: " medium ".into(), fast: false, account: None };
-        assert_eq!(maintainer.send(&explicit, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
+        let explicit = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: " medium ".into(), ..Default::default() };
+        assert_eq!(maintainer.send(&[explicit], "SYS", "USER", 256).await.unwrap().0, "heartbeat ok");
 
-        let blank = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: String::new(), fast: false, account: None };
-        assert_eq!(maintainer.send(&blank, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
+        let blank = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), ..Default::default() };
+        assert_eq!(maintainer.send(&[blank], "SYS", "USER", 256).await.unwrap().0, "heartbeat ok");
 
         assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("medium".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);
 

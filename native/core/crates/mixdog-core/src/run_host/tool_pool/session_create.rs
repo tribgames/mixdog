@@ -329,7 +329,11 @@ fn form_decode(text: &str) -> String {
 
 /// `modelRouteFields(slot)` as an object.
 fn route_fields(slot: &Map<String, Value>) -> Map<String, Value> {
-    model_route_fields(slot).as_object().cloned().unwrap_or_default()
+    let mut fields = model_route_fields(slot).as_object().cloned().unwrap_or_default();
+    if let Some(preset) = slot.get("id").or_else(|| slot.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()) {
+        fields.insert("routeFallbackSource".into(), json!({ "preset": preset }));
+    }
+    fields
 }
 
 /// The answer of a created task session (`createTaskSession`'s return).
@@ -693,6 +697,9 @@ impl CreateHost for DirectoryCreate {
         // A session no bot owns is a Lead session of its own: no origin, the source name of any other.
         let source_name = if origin.is_object() { format!("agent:{}{}", clean(origin.get("agentId")), task_origin_suffix(&origin)) } else { String::new() };
         let mut header = hidden_session_header(&params, &json!({ "sourceName": source_name }), now);
+        if let Some(source) = params.get("routeFallbackSource") {
+            header.insert("routeFallbackSource".into(), source.clone());
+        }
         header.insert("cwd".into(), params.get("cwd").cloned().unwrap_or(Value::Null));
         header.insert("desktopSession".into(), params.get("desktopSession").cloned().unwrap_or(Value::Null));
         if origin.is_object() {
@@ -799,6 +806,7 @@ mod tests {
         let preset = json!({ "id": "p", "name": "P", "provider": "openai-oauth", "model": "gpt-x", "tools": "full", "account": "acct-b" });
         let route = route_fields(preset.as_object().unwrap());
         assert_eq!((route.get("model"), route.get("account")), (Some(&json!("gpt-x")), Some(&json!("acct-b"))));
+        assert_eq!(route.get("routeFallbackSource"), Some(&json!({ "preset": "p" })));
         let header = hidden_session_header(&Value::Object(route), &json!({ "sourceName": "" }), 1);
         assert_eq!(header.get("account"), Some(&json!("acct-b")));
         let unpinned = route_fields(json!({ "provider": "openai-oauth", "model": "gpt-x" }).as_object().unwrap());

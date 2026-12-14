@@ -390,6 +390,14 @@ mod tests {
     use super::*;
     use crate::run::CompactFailure;
 
+    #[test]
+    fn an_unsupported_summary_model_can_be_replaced_by_the_next_route() {
+        let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotProcessed);
+        error.status = Some(400);
+        error.code = Some("model_not_supported".into());
+        assert!(matches!(summary_failure(AgentError::Provider(Box::new(error))), SummaryFailure::NextRoute(_)));
+    }
+
     /// A summary route refused with a 429 fails the compaction naming that route and the provider's cause in the words any
     /// provider failure is shown with, the retry wait and the provider's own message included; the refusal's body never
     /// reaches the turn.

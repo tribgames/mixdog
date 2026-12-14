@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_agent::compact::summary_run::{ForkRequest, ForkSource, RouteResolver, RouteStep, SummaryFailure, SummaryResponse, SummaryRoute, SummarySender};
+use mixdog_agent::compact::summary_run::{
+    ForkRequest, ForkSource, RouteCandidate, RouteResolver, RouteStep, SummaryFailure, SummaryResponse, SummaryRoute, SummarySender,
+};
 use mixdog_agent::env::Clock;
 use mixdog_ai::service::routes::{compaction_cache_warm, lighter_subscription_model, request_cache_lifetime};
 use serde_json::Value;
@@ -21,17 +23,7 @@ pub struct SessionRoute {
     pub account: Option<String>,
 }
 
-/// The Maintainer's own model: set, and its provider enabled.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaintainerRoute {
-    pub provider: String,
-    pub model: String,
-    pub fast: bool,
-    /// The route's own effort, trimmed; `low` when it names none (the room Maintainer's step).
-    pub effort: String,
-    /// The account the Maintainer's route is pinned to.
-    pub account: Option<String>,
-}
+pub use mixdog_services::bots::beat::maintainer::MaintainerRoute;
 
 /// `String(route.effort || '').trim() || 'low'`: the effort a Maintainer route carries.
 pub fn maintainer_effort(effort: Option<&serde_json::Value>) -> String {
@@ -46,7 +38,7 @@ pub trait SummaryHost: Send + Sync {
     /// `resolveMaintenanceRoute({ agent: 'cycle1-agent', includeDefault: false })` when the route
     /// names a model and `config.providers[provider].enabled !== false`; an unrelated global
     /// default is never borrowed.
-    fn maintainer_route(&self) -> Option<MaintainerRoute>;
+    fn maintainer_routes(&self) -> Vec<MaintainerRoute>;
     /// `getProvider(provider)` can send, after `initProviders(...)` when `init`. An abort
     /// propagates as [`SummaryFailure::Aborted`]; a provider that is not there is `Ok(false)`.
     async fn provider_ready(&self, provider: &str, init: bool) -> Result<bool, SummaryFailure>;
@@ -55,7 +47,7 @@ pub trait SummaryHost: Send + Sync {
     /// `providerTokenCalibration`.
     fn calibration(&self, provider: &str, model: &str) -> f64;
     /// The sender of `provider`'s requests, through `account_pin` when the route is pinned.
-    fn sender(&self, provider: &str, account_pin: Option<&str>) -> Arc<dyn SummarySender>;
+    fn sender(&self, provider: &str, account_pin: Option<&str>, model_parameters: Option<Value>) -> Arc<dyn SummarySender>;
     /// The provider's saved account catalog (disk cache, no auth or network on the compaction
     /// path); `None` without one.
     async fn saved_catalog(&self, provider: &str) -> Option<Vec<Value>>;
@@ -81,7 +73,8 @@ impl SummaryRoutes {
         let ready = !provider.is_empty() && !model.is_empty() && self.host.provider_ready(provider, step == RouteStep::Maintainer).await?;
         if !ready {
             let shown = |text: &str| if text.is_empty() { "unknown".to_owned() } else { text.to_owned() };
-            return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", shown(provider), shown(model))));
+            let message = format!("compact summary route unavailable: {}/{}", shown(provider), shown(model));
+            return Err(if step == RouteStep::Maintainer { SummaryFailure::NextRoute(message) } else { SummaryFailure::Failed(message) });
         }
         Ok(())
     }
@@ -92,8 +85,7 @@ impl SummaryRoutes {
         step: RouteStep,
         provider: &str,
         model: &str,
-        fast: bool,
-        effort: Option<String>,
+        maintainer: Option<&MaintainerRoute>,
         account_pin: Option<&str>,
     ) -> Result<SummaryRoute, SummaryFailure> {
         self.ensure_ready(step, provider, model).await?;
@@ -109,9 +101,9 @@ impl SummaryRoutes {
             model: model.to_owned(),
             context_window,
             calibration: self.host.calibration(provider, model),
-            fast,
-            effort,
-            sender: self.host.sender(provider, account_pin),
+            fast: maintainer.is_some_and(|route| route.fast),
+            effort: maintainer.map(|route| route.effort.clone()),
+            sender: self.host.sender(provider, account_pin, maintainer.and_then(|route| route.model_parameters.clone())),
         })
     }
 
@@ -123,7 +115,11 @@ impl SummaryRoutes {
 
     async fn session_route(&self) -> Result<SummaryRoute, SummaryFailure> {
         let session = self.host.session();
-        self.route(RouteStep::Session, &session.provider, Self::session_model(&session), false, None, session.account.as_deref()).await
+        self.route(RouteStep::Session, &session.provider, Self::session_model(&session), None, session.account.as_deref()).await
+    }
+
+    async fn maintainer(&self, route: MaintainerRoute) -> Result<Option<SummaryRoute>, SummaryFailure> {
+        self.route(RouteStep::Maintainer, &route.provider, &route.model, Some(&route), route.account.as_deref()).await.map(Some)
     }
 }
 
@@ -133,14 +129,19 @@ impl RouteResolver for SummaryRoutes {
         self.host.session_id()
     }
 
+    fn candidates(&self, step: RouteStep) -> Vec<RouteCandidate<'_>> {
+        if step != RouteStep::Maintainer {
+            return vec![self.resolve(step)];
+        }
+        self.host.maintainer_routes().into_iter().map(|route| Box::pin(self.maintainer(route)) as RouteCandidate<'_>).collect()
+    }
+
     async fn resolve(&self, step: RouteStep) -> Result<Option<SummaryRoute>, SummaryFailure> {
         match step {
             RouteStep::Session => self.session_route().await.map(Some),
-            RouteStep::Maintainer => match self.host.maintainer_route() {
+            RouteStep::Maintainer => match self.host.maintainer_routes().into_iter().next() {
                 None => Ok(None),
-                Some(route) => {
-                    self.route(RouteStep::Maintainer, &route.provider, &route.model, route.fast, Some(route.effort), route.account.as_deref()).await.map(Some)
-                }
+                Some(route) => self.maintainer(route).await,
             },
             // The newest lighter model of a subscription provider's saved catalog; none on any
             // other provider, without a saved catalog, when none is listed, or when the
@@ -153,7 +154,7 @@ impl RouteResolver for SummaryRoutes {
                 let catalog = self.host.saved_catalog(&session.provider).await.unwrap_or_default();
                 match lighter_subscription_model(&session.provider, &catalog) {
                     Some(lighter) if lighter != model => {
-                        self.route(RouteStep::Lighter, &session.provider, &lighter, false, None, session.account.as_deref()).await.map(Some)
+                        self.route(RouteStep::Lighter, &session.provider, &lighter, None, session.account.as_deref()).await.map(Some)
                     }
                     _ => Ok(None),
                 }
@@ -256,8 +257,8 @@ mod tests {
         fn session(&self) -> SessionRoute {
             self.session.clone()
         }
-        fn maintainer_route(&self) -> Option<MaintainerRoute> {
-            self.maintainer.clone()
+        fn maintainer_routes(&self) -> Vec<MaintainerRoute> {
+            self.maintainer.clone().into_iter().collect()
         }
         async fn provider_ready(&self, provider: &str, _: bool) -> Result<bool, SummaryFailure> {
             Ok(!self.missing.contains(&provider))
@@ -268,7 +269,7 @@ mod tests {
         fn calibration(&self, _: &str, _: &str) -> f64 {
             1.25
         }
-        fn sender(&self, provider: &str, account_pin: Option<&str>) -> Arc<dyn SummarySender> {
+        fn sender(&self, provider: &str, account_pin: Option<&str>, _: Option<Value>) -> Arc<dyn SummarySender> {
             self.pins.lock().unwrap().push((provider.to_owned(), account_pin.map(str::to_owned)));
             Arc::new(Quiet)
         }
@@ -293,8 +294,13 @@ mod tests {
         let mut h = host("anthropic-oauth", "claude-sonnet-4");
         h.session.account = Some("acct-a".into());
         h.catalog = Some(vec![serde_json::json!({ "id": "claude-haiku-4-5", "family": "haiku" })]);
-        h.maintainer =
-            Some(MaintainerRoute { provider: "openai-oauth".into(), model: "gpt-5".into(), fast: false, effort: "low".into(), account: Some("acct-m".into()) });
+        h.maintainer = Some(MaintainerRoute {
+            provider: "openai-oauth".into(),
+            model: "gpt-5".into(),
+            effort: "low".into(),
+            account: Some("acct-m".into()),
+            ..Default::default()
+        });
         let h = Arc::new(h);
         let routes = SummaryRoutes::new(h.clone());
         for step in [RouteStep::Session, RouteStep::Lighter, RouteStep::Maintainer] {
@@ -307,15 +313,14 @@ mod tests {
     #[tokio::test]
     async fn the_conversations_own_window_is_reused_only_for_its_own_model() {
         let mut h = host("openai-oauth", "gpt-5");
-        h.maintainer = Some(MaintainerRoute { provider: "openai-oauth".into(), model: "gpt-5".into(), fast: true, effort: "low".into(), account: None });
+        h.maintainer = Some(MaintainerRoute { provider: "openai-oauth".into(), model: "gpt-5".into(), fast: true, effort: "low".into(), ..Default::default() });
         let routes = SummaryRoutes::new(Arc::new(h));
         let own = routes.resolve(RouteStep::Session).await.unwrap().unwrap();
         assert_eq!((own.context_window, own.calibration, own.fast), (272_000, 1.25, false));
         let same = routes.resolve(RouteStep::Maintainer).await.unwrap().unwrap();
         assert_eq!((same.step, same.context_window, same.fast), (RouteStep::Maintainer, 272_000, true));
         let mut other = host("openai-oauth", "gpt-5");
-        other.maintainer =
-            Some(MaintainerRoute { provider: "anthropic".into(), model: "claude-haiku-4-5".into(), fast: false, effort: "low".into(), account: None });
+        other.maintainer = Some(MaintainerRoute { provider: "anthropic".into(), model: "claude-haiku-4-5".into(), effort: "low".into(), ..Default::default() });
         let routes = SummaryRoutes::new(Arc::new(other));
         assert_eq!(routes.resolve(RouteStep::Maintainer).await.unwrap().unwrap().context_window, 200_000);
     }

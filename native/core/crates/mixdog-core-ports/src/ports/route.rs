@@ -309,6 +309,9 @@ impl SessionRoutes {
         let mut fields = Route::new();
         if let Some(chain) = self.session.owner_fallbacks(thread, header, text(route, "provider"), text(route, "model")).await? {
             fields.insert("routeFallbacks".into(), Value::Array(chain));
+            if !same_model(route, header) && header.get("routeFallbackSource").and_then(|source| source.get("preset")).is_some() {
+                fields.insert("routeFallbackSource".into(), Value::Null);
+            }
         } else {
             for key in ["routeFallbacks", "routeFallbackSource"] {
                 if let Some(value) = route.get(key) {
@@ -1150,7 +1153,7 @@ mod tests {
     #[tokio::test]
     async fn held_route_pick_defers_and_applies_fallback_fields_to_session_update() {
         let captured = Arc::new(Mutex::new(Vec::<Route>::new()));
-        struct CapturingSession(Arc<Mutex<Vec<Route>>>);
+        struct CapturingSession(Arc<Mutex<Vec<Route>>>, bool);
         #[async_trait]
         impl RouteSession for CapturingSession {
             fn generation(&self, _: &ThreadId) -> u64 {
@@ -1173,11 +1176,20 @@ mod tests {
                 Ok(())
             }
             async fn owner_fallbacks(&self, _: &ThreadId, _: &Header, _: &str, _: &str) -> Result<Option<Vec<Value>>, PortError> {
-                Ok(None)
+                Ok(self.1.then(Vec::new))
             }
             fn write_statusline(&self, _: &ThreadId, _: &Route) {}
             fn invalidate_context_status(&self, _: &ThreadId) {}
         }
+
+        let task = SessionRoutes::new(
+            Arc::new(Threads::new(json!({ "provider": "p", "model": "a", "routeFallbackSource": { "preset": "task" } }), Arc::default())),
+            Arc::new(Messages(established())),
+            Arc::new(CapturingSession(captured.clone(), true)),
+            Arc::new(Live(obj(json!({ "provider": "p", "model": "b" })))),
+        );
+        task.switch_now(&thread()).await.unwrap();
+        assert_eq!(captured.lock().unwrap().pop().unwrap().get("routeFallbackSource"), Some(&Value::Null));
 
         let chain_b = json!([{ "provider": "anthropic", "model": "claude-sonnet", "effort": "low" }]);
         let source_b = json!({ "preset": "preset-b" });
@@ -1202,7 +1214,7 @@ mod tests {
                 calls,
             )),
             Arc::new(Messages(established())),
-            Arc::new(CapturingSession(captured.clone())),
+            Arc::new(CapturingSession(captured.clone(), false)),
             Arc::new(Live(obj(live))),
         );
         let defer = FollowOptions { switch_established: true, defer_until_next_turn: true, lease: Some(3), ..FollowOptions::default() };

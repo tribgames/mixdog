@@ -73,7 +73,7 @@ pub enum SummaryFailure {
 /// that is not found lets the next route still summarize, wherever it arose (the send, or the
 /// route's provider init).
 pub fn falls_to_next_route(code: Option<&str>, status: Option<u16>, quota: bool) -> bool {
-    matches!(code, Some("provider_accounts_exhausted" | "model_not_found")) || matches!(status, Some(429 | 404)) || quota
+    matches!(code, Some("provider_accounts_exhausted" | "model_not_found" | "model_not_supported")) || matches!(status, Some(429 | 404 | 410)) || quota
 }
 
 /// A failure of a route step classified by [`falls_to_next_route`].
@@ -191,11 +191,18 @@ pub trait RouteResolver: Send + Sync {
     /// The route of a step; `None` when it is unavailable and the next one runs.
     async fn resolve(&self, step: RouteStep) -> Result<Option<SummaryRoute>, SummaryFailure>;
 
+    /// Provider initialization is deferred until earlier candidates have actually failed.
+    fn candidates(&self, step: RouteStep) -> Vec<RouteCandidate<'_>> {
+        vec![self.resolve(step)]
+    }
+
     /// Session id for daemon-log attribution; `None` when not bound to a session.
     fn session_id(&self) -> Option<&str> {
         None
     }
 }
+
+pub type RouteCandidate<'a> = futures::future::BoxFuture<'a, Result<Option<SummaryRoute>, SummaryFailure>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SummaryMode {
@@ -1122,8 +1129,9 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
             Err(error) => return Err(error.into()),
         }
     }
-    for step in &plan.steps {
-        let route = match cx.resolver.resolve(*step).await {
+    let candidates = plan.steps.iter().flat_map(|&step| std::iter::repeat(step).zip(cx.resolver.candidates(step)));
+    for (step, candidate) in candidates {
+        let route = match candidate.await {
             Ok(route) => route,
             Err(error) if matches!(error, SummaryFailure::NextRoute(_)) => {
                 log_route_fallback(session, step.name(), None, "unresolved", RequestKind::Isolated, FailureReason::ProviderUnavailable.as_str());
@@ -1325,6 +1333,21 @@ mod tests {
         routes: Vec<RouteEntry>,
     }
 
+    impl RouteEntry {
+        fn route(&self) -> SummaryRoute {
+            SummaryRoute {
+                step: self.step,
+                provider_name: self.provider.into(),
+                model: self.model.into(),
+                context_window: self.context_window,
+                calibration: 1.0,
+                fast: false,
+                effort: None,
+                sender: self.sender.clone(),
+            }
+        }
+    }
+
     #[async_trait]
     impl RouteResolver for StaticResolver {
         fn session_id(&self) -> Option<&str> {
@@ -1332,16 +1355,11 @@ mod tests {
         }
 
         async fn resolve(&self, step: RouteStep) -> Result<Option<SummaryRoute>, SummaryFailure> {
-            Ok(self.routes.iter().find(|r| r.step == step).map(|r| SummaryRoute {
-                step: r.step,
-                provider_name: r.provider.into(),
-                model: r.model.into(),
-                context_window: r.context_window,
-                calibration: 1.0,
-                fast: false,
-                effort: None,
-                sender: r.sender.clone(),
-            }))
+            Ok(self.routes.iter().find(|r| r.step == step).map(RouteEntry::route))
+        }
+
+        fn candidates(&self, step: RouteStep) -> Vec<RouteCandidate<'_>> {
+            self.routes.iter().filter(|r| r.step == step).map(|r| Box::pin(async move { Ok(Some(r.route())) }) as RouteCandidate<'_>).collect()
         }
     }
 
@@ -1705,6 +1723,31 @@ mod tests {
             assert!(outcome.is_err());
             assert_eq!(session.prompts().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_maintainer_quota_stop_uses_the_configured_alternative_before_the_session() {
+        let owner = ProviderId::from("test");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = six_records();
+        let primary = Arc::new(QueueSender::new(vec![StepReply::Err(SummaryFailure::NextRoute("quota".into()))]));
+        let fallback = Arc::new(QueueSender::new(vec![ok_response(valid_summary("ALTERNATIVE"), 400, 50)]));
+        let resolver = StaticResolver {
+            session: None,
+            routes: vec![
+                RouteEntry { step: RouteStep::Maintainer, provider: "p", model: "first", context_window: 20_000, sender: primary.clone() },
+                RouteEntry { step: RouteStep::Maintainer, provider: "p", model: "next", context_window: 40_000, sender: fallback.clone() },
+                RouteEntry { step: RouteStep::Session, provider: "s", model: "main", context_window: 40_000, sender: Arc::new(QueueSender::new(vec![])) },
+            ],
+        };
+        let (step, got) = summarize_on_plan(&plan_context(&fresh, &resolver, &messages), &plan(SummaryMode::Smart, false)).await.unwrap();
+        assert_eq!(step, RouteStep::Maintainer);
+        assert_eq!(got.summary, valid_summary("ALTERNATIVE"));
+        assert_eq!((primary.prompts().len(), fallback.prompts().len()), (1, 1));
     }
 
     #[tokio::test]

@@ -244,8 +244,8 @@ mod tests {
         fn session(&self) -> SessionRoute {
             SessionRoute { provider: "openai".into(), model: "gpt-5".into(), context_window: Some(200_000), summary_model: None, account: None }
         }
-        fn maintainer_route(&self) -> Option<MaintainerRoute> {
-            None
+        fn maintainer_routes(&self) -> Vec<MaintainerRoute> {
+            Vec::new()
         }
         async fn provider_ready(&self, _: &str, _: bool) -> Result<bool, SummaryFailure> {
             Ok(true)
@@ -256,7 +256,7 @@ mod tests {
         fn calibration(&self, _: &str, _: &str) -> f64 {
             1.0
         }
-        fn sender(&self, _: &str, _: Option<&str>) -> Arc<dyn SummarySender> {
+        fn sender(&self, _: &str, _: Option<&str>, _: Option<Value>) -> Arc<dyn SummarySender> {
             Arc::new(Quiet)
         }
         async fn saved_catalog(&self, _: &str) -> Option<Vec<Value>> {

@@ -191,13 +191,14 @@ pub async fn owner_configured_route(mode: &str, agent_id: &str, config: &Obj, bo
     if agent_id.is_empty() {
         return Ok(None);
     }
+    let main = || find_preset(config, config.get("default")).cloned();
     let stored = if mode == CODING_MODE {
-        find_preset(config, config.get("default")).cloned()
+        main()
     } else {
         // Before the bot split a bot's route is still in the config (Mixy's never).
         match bots.stored_bot_route(agent_id).await?.filter(|r| truthy(Some(r)).is_some()) {
             Some(own) => Some(own),
-            None if agent_id == MIXY_AGENT_ID => None,
+            None if agent_id == MIXY_AGENT_ID => main(),
             None => route_candidates(config, agent_id, bots).await?.into_iter().next(),
         }
     };
@@ -242,10 +243,21 @@ impl ChainSource {
 
 async fn session_chain_source_kind(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Option<ChainSource>, RouteReadUnavailable> {
     let (mode, agent_id) = resolve_session_mode(session);
+    let source = session.get("routeFallbackSource");
     if !agent_id.is_empty() {
+        // A task may have been started on a named preset instead of Main. Unlike a delegated
+        // worker, a Lead that manually switched models no longer follows that preset.
+        if mode == CODING_MODE
+            && let Some(preset) = source.and_then(|s| s.get("preset"))
+            && let Some(route) = find_preset(config, Some(preset)).and_then(normalized_or_null)
+            && same_route_model(Some(&route), Some(&session_route_primary(session)))
+        {
+            return Ok(Some(ChainSource::Owner(route)));
+        }
+        // The wake runs as Mixy, but its model is always selected from Main.
+        let mode = if agent_id == MIXY_AGENT_ID && session.get("toolProfile").and_then(Value::as_str) == Some("heartbeat") { CODING_MODE } else { mode };
         return Ok(owner_configured_route(mode, &agent_id, config, bots).await?.map(ChainSource::Owner));
     }
-    let source = session.get("routeFallbackSource");
     if let Some(agent) = truthy(source.and_then(|s| s.get("agent"))) {
         // As the spawn resolved it: the agent's own route, else Main's.
         let own = route_candidates(config, &value_to_string(agent), bots).await?.iter().map(normalized_or_null).find(Option::is_some).flatten();
@@ -576,6 +588,43 @@ mod tests {
             preset_chain,
             vec![json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }), json!({ "provider": "openai-oauth", "model": "gpt-6" })]
         );
+    }
+
+    #[tokio::test]
+    async fn a_task_follows_its_named_preset_and_not_main_until_a_manual_switch() {
+        let config = json!({ "default": "main", "presets": [
+            { "id": "main", "provider": "p", "model": "m", "fallbacks": [{ "provider": "a", "model": "main-alt" }] },
+            { "id": "task", "provider": "p", "model": "m", "fallbacks": [{ "provider": "b", "model": "task-alt" }] }
+        ] });
+        let mut task = json!({ "owner": "cli", "provider": "p", "model": "m", "routeFallbackSource": { "preset": "task" } });
+        let config = config.as_object().unwrap();
+        assert_eq!(live_route_fallbacks(&task, config, &NoBots).await.unwrap().0, [json!({ "provider": "b", "model": "task-alt" })]);
+        task["model"] = json!("manual");
+        assert!(live_route_fallbacks(&task, config, &NoBots).await.unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mixy_inherits_main_in_a_room_and_uses_main_even_with_a_separate_bot_route_for_a_wake() {
+        struct OwnRoute;
+        #[async_trait::async_trait]
+        impl BotRoutes for OwnRoute {
+            async fn bot_route(&self, _: &str) -> Result<Option<Option<Value>>, RouteReadUnavailable> {
+                unreachable!()
+            }
+            async fn stored_bot_route(&self, _: &str) -> Result<Option<Value>, RouteReadUnavailable> {
+                Ok(Some(json!({ "provider": "p", "model": "m", "fallbacks": [{ "provider": "bot", "model": "own" }] })))
+            }
+        }
+        let config = json!({ "default": "main", "presets": [
+            { "id": "main", "provider": "p", "model": "m", "fallbacks": [{ "provider": "a", "model": "main-alt" }] }
+        ] });
+        let config = config.as_object().unwrap();
+        let room = json!({ "id": "sess_rmem_abc123_lead", "provider": "p", "model": "m" });
+        let wake = json!({ "ownerAgentId": "lead", "sourceType": "exec", "toolProfile": "heartbeat", "provider": "p", "model": "m" });
+        let main = [json!({ "provider": "a", "model": "main-alt" })];
+        assert_eq!(live_route_fallbacks(&room, config, &NoBots).await.unwrap().0, main);
+        assert_eq!(live_route_fallbacks(&room, config, &OwnRoute).await.unwrap().0, [json!({ "provider": "bot", "model": "own" })]);
+        assert_eq!(live_route_fallbacks(&wake, config, &OwnRoute).await.unwrap().0, main);
     }
 
     #[tokio::test]

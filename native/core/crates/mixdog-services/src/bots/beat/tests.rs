@@ -152,26 +152,26 @@ struct Model {
 
 impl Model {
     fn set_model(&self, model: Option<&str>) {
-        *self.route.lock().unwrap() =
-            model.map(|model| MaintainerRoute { provider: "fake".into(), model: model.into(), effort: String::new(), fast: false, account: None });
+        *self.route.lock().unwrap() = model.map(|model| MaintainerRoute { provider: "fake".into(), model: model.into(), ..Default::default() });
     }
 }
 
 #[async_trait]
 impl MaintainerModel for Model {
-    async fn route(&self) -> Result<Option<MaintainerRoute>, String> {
-        Ok(self.route.lock().unwrap().clone())
+    fn routes(&self) -> Vec<MaintainerRoute> {
+        self.route.lock().unwrap().clone().into_iter().collect()
     }
-    async fn send(&self, _route: &MaintainerRoute, _system: &str, user: &str, _max_output_tokens: u32) -> Result<String, String> {
+    async fn send(&self, routes: &[MaintainerRoute], _system: &str, user: &str, _max_output_tokens: u32) -> Result<(String, String), String> {
+        let answer = |text| Ok((text, routes[0].model.clone()));
         if !user.starts_with("Digest:\n") {
-            return Ok("two\nlines".into());
+            return answer("two\nlines".into());
         }
         self.decides.fetch_add(1, Ordering::SeqCst);
         match self.gate.lock().unwrap().clone() {
-            Gate::Nothing => Ok("NOTHING".into()),
-            Gate::Garbage => Ok("WAKE\n- the report is ready\nstray line".into()),
+            Gate::Nothing => answer("NOTHING".into()),
+            Gate::Garbage => answer("WAKE\n- the report is ready\nstray line".into()),
             Gate::Down => Err("503 overloaded".into()),
-            Gate::Wake(item) => Ok(format!("WAKE\n- {item}")),
+            Gate::Wake(item) => answer(format!("WAKE\n- {item}")),
         }
     }
 }

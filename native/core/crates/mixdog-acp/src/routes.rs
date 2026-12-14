@@ -21,6 +21,7 @@ use mixdog_core_domains::domains::ai_admin::chain::RouteFacts;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route_facts::AgentAnswer;
 use mixdog_core_ports::ports::route_facts::AgentAsk;
+use mixdog_core_ports::ports::route_facts::AgentAskError;
 use mixdog_core_ports::ports::route_facts::RouteSender;
 use mixdog_core_ports::ports::route_write::RouteWriter;
 use mixdog_protocol::ThreadId;
@@ -365,9 +366,13 @@ struct AgentQuestion {
 #[async_trait]
 impl AgentAsk for AgentQuestion {
     async fn ask(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
+        self.ask_routed(model, effort, system, prompt).await.map_err(AgentAskError::into_message)
+    }
+
+    async fn ask_routed(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, AgentAskError> {
         use mixdog_core_session::session::Clock as _;
         let now_ms = Arc::new(|| mixdog_core_session::session::SystemClock.now_ms());
-        let answered = crate::runs::ask_once(&self.agents, &self.preset, (model, effort), system, prompt, now_ms).await?;
+        let answered = crate::runs::ask_routed(&self.agents, &self.preset, (model, effort), system, prompt, now_ms).await?;
         Ok(agent_answer(answered))
     }
 }
