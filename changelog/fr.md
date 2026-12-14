@@ -78,6 +78,7 @@ Cette version rationalise le moteur d'agents avec des prompts et des spécificat
 - Correction des reprises planifiées manuellement qui ne s'exécutaient pas avec la reprise automatique désactivée, et des commandes sur téléphone qui planifiaient, annulaient ou poursuivaient sur un autre modèle dans la mauvaise conversation.
 - Correction des avis d'interruption manquants après un redémarrage et des messages de fin qui apparaissaient après une récupération échouée ou restaient après Annuler.
 - Correction de l'arrêt de tous les agents lorsqu'une réponse Claude interrompue était relancée après le compactage de la conversation (#550).
+- Correction du compactage de la conversation qui échouait au lieu de basculer vers le modèle de résumé suivant lorsque le modèle principal atteignait sa limite d'utilisation ou était indisponible.
 - Correction des cartes d'outils des agents ACP qui s'affichaient comme arrêtées ou écrasaient des cartes précédentes lorsqu'une réponse reprenait après un compactage, une limite de sortie, un nouvel essai ou un relais.
 - Correction d'Annuler qui supprimait des fichiers après un renommage ne changeant que la casse dans des dossiers insensibles à la casse. Le fichier reste désormais intact avec l'explication correspondante.
 - Correction de la configuration des dépendances de worktree sous Windows qui ne parvenait pas à lancer `npm`, et des scripts `.cmd` ou `.bat` dans des chemins contenant des espaces qui échouaient ou recevaient des arguments altérés (#565).

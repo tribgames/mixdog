@@ -77,6 +77,7 @@ Bản phát hành này tinh gọn khung điều phối agent với prompt và m�
 - Sửa lỗi lượt tiếp tục lên lịch thủ công không chạy khi tắt tự động tiếp tục, và các nút điều khiển trên điện thoại lên lịch, hủy hoặc tiếp tục trên mô hình khác ở nhầm cuộc trò chuyện.
 - Sửa lỗi thiếu thông báo gián đoạn sau khi khởi động lại và thông báo hoàn tất xuất hiện sau khi khôi phục thất bại hoặc vẫn còn sau khi Hoàn tác.
 - Sửa lỗi toàn bộ agent dừng lại khi một câu trả lời Claude bị gián đoạn thử lại sau khi nén cuộc trò chuyện (#550).
+- Sửa lỗi nén cuộc trò chuyện bị thất bại thay vì chuyển sang mô hình tóm tắt tiếp theo khi mô hình chính chạm giới hạn sử dụng hoặc không khả dụng.
 - Sửa lỗi thẻ công cụ của agent ACP hiển thị là đã dừng hoặc ghi đè các thẻ trước đó khi câu trả lời tiếp tục sau khi nén, chạm giới hạn đầu ra, thử lại hoặc chuyển giao.
 - Sửa lỗi Hoàn tác xóa tệp sau khi chỉ đổi chữ hoa/thường tên tệp trong thư mục không phân biệt chữ hoa/thường. Nay tệp được giữ nguyên và có thông báo lý do.
 - Sửa lỗi thiết lập phụ thuộc worktree trên Windows không khởi chạy được `npm`, và các script `.cmd` hoặc `.bat` trong đường dẫn có dấu cách bị lỗi hoặc nhận sai đối số (#565).

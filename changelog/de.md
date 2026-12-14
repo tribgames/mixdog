@@ -77,6 +77,7 @@ Diese Version macht die Agenten-Umgebung schlanker – mit kürzeren Prompts und
 - Behoben, dass manuell geplante Fortsetzungen bei ausgeschalteter automatischer Fortsetzung nicht liefen und Smartphone-Steuerungen das Planen, Abbrechen oder Fortsetzen auf einem anderen Modell im falschen Chat ausführten.
 - Behoben, dass Unterbrechungshinweise nach einem Neustart fehlten und Abschlussmeldungen nach fehlgeschlagener Wiederherstellung erschienen oder nach „Rückgängig“ stehen blieben.
 - Behoben, dass alle Agenten stoppten, wenn eine unterbrochene Claude-Antwort nach einer Unterhaltungskomprimierung erneut versucht wurde (#550).
+- Behoben, dass die Unterhaltungskomprimierung fehlschlug, statt auf das nächste Zusammenfassungsmodell auszuweichen, wenn das primäre Modell sein Nutzungslimit erreichte oder nicht verfügbar war.
 - Behoben, dass Werkzeugkarten von ACP-Agenten als gestoppt angezeigt wurden oder frühere Karten überschrieben, wenn eine Antwort nach Komprimierung, Ausgabelimits, Wiederholungen oder Übergabe fortgesetzt wurde.
 - Behoben, dass „Rückgängig“ Dateien nach einer reinen Groß-/Kleinschreibungs-Umbenennung in nicht zwischen Groß- und Kleinschreibung unterscheidenden Ordnern löschte. Die Datei bleibt nun unangetastet und der Grund wird erklärt.
 - Behoben, dass die Einrichtung von Worktree-Abhängigkeiten unter Windows `npm` nicht starten konnte und `.cmd`- oder `.bat`-Skripte in Pfaden mit Leerzeichen fehlschlugen oder veränderte Argumente erhielten (#565).

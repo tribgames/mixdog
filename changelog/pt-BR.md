@@ -77,6 +77,7 @@ Esta versão simplifica a estrutura dos agentes com prompts e especificações d
 - Corrigidas retomadas agendadas manualmente que não rodavam com a retomada automática desativada, e controles no celular que agendavam, cancelavam ou continuavam em outro modelo no chat errado.
 - Corrigidos avisos de interrupção ausentes após uma reinicialização e mensagens de conclusão que apareciam após falha na recuperação ou permaneciam após Desfazer.
 - Corrigida a parada de todos os agentes quando uma resposta interrompida do Claude tentava novamente após a compactação da conversa (#550).
+- Corrigida a falha na compactação da conversa em vez de alternar para o próximo modelo de resumo quando o modelo principal atingia o limite de uso ou ficava indisponível.
 - Corrigidos cartões de ferramentas de agentes ACP que apareciam como parados ou sobrescreviam cartões anteriores quando uma resposta continuava após compactação, limites de saída, novas tentativas ou passagem de turno.
 - Corrigido Desfazer que excluía arquivos após uma renomeação apenas de maiúsculas/minúsculas em pastas que não diferenciam maiúsculas de minúsculas. Agora mantém o arquivo intacto e informa o motivo.
 - Corrigida a falha na preparação de dependências do worktree no Windows ao iniciar `npm`, e scripts `.cmd` ou `.bat` em caminhos com espaços que falhavam ou recebiam argumentos alterados (#565).

@@ -78,6 +78,7 @@ Esta versión optimiza el entorno de agentes con prompts y especificaciones de h
 - Se corrigió que las reanudaciones programadas manualmente no se ejecutaran con la reanudación automática desactivada, y que los controles del teléfono programaran, cancelaran o continuaran en otro modelo en el chat equivocado.
 - Se corrigió la falta de avisos de interrupción tras un reinicio y que los mensajes de finalización aparecieran tras una recuperación fallida o permanecieran después de Deshacer.
 - Se corrigió que todos los agentes se detuvieran al reintentar una respuesta interrumpida de Claude tras la compactación de la conversación (#550).
+- Se corrigió que la compactación de la conversación fallara en lugar de pasar al siguiente modelo de resumen cuando el modelo principal alcanzaba su límite de uso o no estaba disponible.
 - Se corrigió que las tarjetas de herramientas de agentes ACP aparecieran como detenidas o sobrescribieran tarjetas anteriores cuando una respuesta continuaba tras compactación, límites de salida, reintentos o traspaso.
 - Se corrigió que Deshacer eliminara archivos tras cambiar solo mayúsculas y minúsculas en carpetas que no distinguen entre ellas. Ahora deja el archivo intacto y explica por qué.
 - Se corrigió que la preparación de dependencias del worktree en Windows no pudiera iniciar `npm`, y que los scripts `.cmd` o `.bat` en rutas con espacios fallaran o recibieran argumentos alterados (#565).

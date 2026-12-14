@@ -525,6 +525,12 @@ static AUTH_RE: LazyLock<JsRegex> = LazyLock::new(|| {
         "i",
     )
 });
+static QUOTA_LIMIT_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        r"\b(?:plan limit is reached|exhausted (?:their|its|your) quota|account this route is pinned to has reached its limit|you(?:'ve| have) reached your usage limit)\b",
+        "i",
+    )
+});
 static RATE_LIMIT_RE: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(r"\b(?:rate[_ -]?limit(?:ed|_exceeded|_error)?|too[_ ]many[_ ]requests|resource_exhausted|(?:HTTP|API|status)\s+429)\b", "i")
 });
@@ -575,7 +581,7 @@ fn classify_acp_error_kind(text: &str) -> Option<(&'static str, Option<u16>, Opt
     if LEGACY_BILLING.is_match(text) {
         return Some(("billing", Some(402), None));
     }
-    if LEGACY_QUOTA.is_match(text) {
+    if LEGACY_QUOTA.is_match(text) || QUOTA_LIMIT_RE.is_match(text) {
         return Some(("quota_exhausted", None, None));
     }
     if OVERLOADED_RE.is_match(text) {
@@ -1387,5 +1393,18 @@ mod tests {
         let legacy_record = failure_record(&legacy_turn, &route).unwrap();
         assert_eq!(legacy_record["detail"], json!(sentence));
         assert_eq!(legacy_record["errorKind"]["transportFault"], json!({ "kind": "h2GoAway", "code": 11 }));
+    }
+
+    #[test]
+    fn classify_notice_reason_recognizes_account_rotation_quota_messages() {
+        for message in [
+            "The plan limit is reached and credit use is off. Turn on credit use or wait for the limit to reset.",
+            "All connected accounts have exhausted their quota. Check account usage and reset times.",
+            "The account this route is pinned to has reached its limit. Pick another account, or Auto, for the route, or wait for the limit to reset.",
+            "You have reached your usage limit. Please try again later.",
+        ] {
+            assert_eq!(classify_notice_reason(message), "quota_exhausted", "{message}");
+        }
+        assert_eq!(classify_notice_reason("Memory usage limit reached"), "unknown");
     }
 }

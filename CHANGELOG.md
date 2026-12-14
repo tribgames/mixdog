@@ -78,6 +78,7 @@ This release streamlines the agent harness with leaner prompts and tool specs, f
 - Fixed manually scheduled resumes not running with auto-resume off, and phone controls scheduling, cancelling or continuing on another model in the wrong chat.
 - Fixed missing interruption notices after a restart and completion messages appearing after failed recovery or remaining after Undo.
 - Fixed all agents stopping when an interrupted Claude reply retried after conversation compaction (#550).
+- Fixed conversation compaction failing instead of falling back to the next summary model when the primary summary model hit its usage limit or was unavailable.
 - Fixed ACP agent tool cards showing as stopped or overwriting earlier cards when a reply continued after compaction, output limits, retries or handover.
 - Fixed Undo deleting files after a case-only rename in case-insensitive folders. It now leaves the file untouched and tells you why.
 - Fixed Windows worktree dependency setup failing to launch `npm`, and `.cmd` or `.bat` scripts in paths containing spaces failing or receiving altered arguments (#565).

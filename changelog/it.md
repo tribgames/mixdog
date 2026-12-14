@@ -77,6 +77,7 @@ Questa versione snellisce l'ambiente degli agenti con prompt e specifiche degli 
 - Risolto il problema per cui le riprese pianificate manualmente non venivano eseguite con la ripresa automatica disattivata, e i controlli sul telefono pianificavano, annullavano o proseguivano su un altro modello nella chat sbagliata.
 - Risolto il problema degli avvisi di interruzione mancanti dopo un riavvio e dei messaggi di completamento che comparivano dopo un recupero non riuscito o rimanevano dopo Annulla.
 - Risolto il problema per cui tutti gli agenti si fermavano quando una risposta interrotta di Claude veniva ritentata dopo la compattazione della conversazione (#550).
+- Risolto il problema per cui la compattazione della conversazione falliva invece di passare al modello di riepilogo successivo quando il modello principale raggiungeva il limite di utilizzo o non era disponibile.
 - Risolto il problema per cui le schede degli strumenti degli agenti ACP risultavano interrotte o sovrascrivevano schede precedenti quando una risposta proseguiva dopo compattazione, limiti di output, nuovi tentativi o passaggio di consegne.
 - Risolto il problema per cui Annulla eliminava i file dopo una ridenominazione solo di maiuscole/minuscole in cartelle non sensibili alle maiuscole. Ora lascia il file intatto e spiega il motivo.
 - Risolto il problema per cui la configurazione delle dipendenze del worktree su Windows non riusciva ad avviare `npm`, e gli script `.cmd` o `.bat` in percorsi con spazi fallivano o ricevevano argomenti alterati (#565).
