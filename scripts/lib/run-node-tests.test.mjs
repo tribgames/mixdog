@@ -159,17 +159,35 @@ test('signal runner on first rerun after failure is recorded', async () => {
     }
   };
   if (!hasRecord()) {
+    // On macOS kqueue, watching the parent directory misses in-place appendFileSync writes to an already-created empty file.
     await new Promise((resolve) => {
-      const watcher = watch(dirname(recordsPath), (_event, name) => {
-        if ((!name || name === basename(recordsPath)) && hasRecord()) {
-          watcher.close();
-          resolve();
-        }
-      });
-      if (hasRecord()) {
-        watcher.close();
+      let fileWatcher = null;
+      const done = () => {
+        dirWatcher.close();
+        fileWatcher?.close();
         resolve();
-      }
+      };
+      const watchFileIfPresent = () => {
+        if (fileWatcher) return;
+        try {
+          fileWatcher = watch(recordsPath, () => {
+            if (hasRecord()) done();
+          });
+        } catch {
+          // Created lazily on first failure write; dirWatcher attaches fileWatcher once it appears.
+        }
+      };
+      const dirWatcher = watch(dirname(recordsPath), (_event, name) => {
+        if (name && name !== basename(recordsPath)) return;
+        if (hasRecord()) {
+          done();
+          return;
+        }
+        watchFileIfPresent();
+        if (hasRecord()) done();
+      });
+      watchFileIfPresent();
+      if (hasRecord()) done();
     });
   }
   const socket = connect(Number(process.env.MIXDOG_TEST_SIGNAL_PORT), '127.0.0.1');
