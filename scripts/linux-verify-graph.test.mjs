@@ -110,14 +110,19 @@ function runWorkflow(wf, { inputs = {}, outcomes = {}, cancelled = false, nested
 }
 
 const PROOFS = ['plan', 'tests', 'verify', 'build-next', 'update-path', 'container-smoke'];
+const PACKAGE_PROOFS = ['plan', 'verify', 'build-next', 'update-path', 'container-smoke'];
 const FULL_LANE_ONLY = ['build-next', 'update-path', 'container-smoke'];
 const standalone = (wf = verify, extra = {}) => runWorkflow(wf, { inputs: { full: true }, ...extra }).results;
+const asCalledByReleaseTests = (wf = verify, outcomes = {}) =>
+  runWorkflow(wf, {
+    inputs: callInputs(wf, release.jobs['linux-verify-tests'].with),
+    outcomes,
+  }).results;
 const asCalledByRelease = (wf = verify, outcomes = {}) =>
   runWorkflow(wf, {
     inputs: callInputs(wf, release.jobs['linux-verify-full'].with),
     outcomes,
   }).results;
-
 /** The linux-desktop-verify job conditions as they were before e4c0918d6 (update-path/container-smoke kept implicit success()). */
 const brokenVerify = {
   ...verify,
@@ -136,12 +141,19 @@ const brokenVerify = {
   },
 };
 
-test('release call (native_tools_prebuilt, full): native-tools skipped, every proof job runs', () => {
+test('release call (native_tools_prebuilt, full): native-tools skipped, every proof job runs across the split calls', () => {
+  const testResults = asCalledByReleaseTests();
+  assert.equal(testResults['native-tools'], 'skipped');
+  assert.equal(testResults.plan, 'success');
+  assert.equal(testResults.tests, 'success');
+  for (const name of ['mixdogd', 'server-cores', 'verify', 'build-next', 'update-path', 'container-smoke'])
+    assert.equal(testResults[name], 'skipped', `${name} must stay skipped in tests-only call`);
+
   const results = asCalledByRelease();
   assert.equal(results['native-tools'], 'skipped');
-  for (const name of PROOFS) assert.equal(results[name], 'success', `${name} must run`);
+  assert.equal(results.tests, 'skipped');
+  for (const name of PACKAGE_PROOFS) assert.equal(results[name], 'success', `${name} must run`);
 });
-
 test('standalone dispatch full=true: native-tools builds, every proof job runs', () => {
   const results = standalone();
   assert.equal(results['native-tools'], 'success');
@@ -187,7 +199,8 @@ test('implicit success() needs every ancestor to have succeeded (skipped propaga
 test('regression fixture: before e4c0918d6 the implicit-success proofs were skipped when native-tools was skipped', () => {
   const results = asCalledByRelease(brokenVerify);
   assert.equal(results['native-tools'], 'skipped');
-  for (const name of ['plan', 'tests', 'verify', 'build-next']) assert.equal(results[name], 'success', name);
+  assert.equal(results.tests, 'skipped');
+  for (const name of ['plan', 'verify', 'build-next']) assert.equal(results[name], 'success', name);
   assert.equal(results['update-path'], 'skipped');
   assert.equal(results['container-smoke'], 'skipped');
   // standalone (native-tools builds) was fine, so only the release call was affected
@@ -224,12 +237,13 @@ test('every job downstream of native-tools/tests/verify has an explicit status c
 });
 
 const publishSubgraph = () => [...ancestorsOf(release.jobs, 'publish'), 'publish'];
-const releaseRun = (nestedOutcomes = {}, outcomes = {}) =>
+const releaseRun = (nestedOutcomes = {}, outcomes = {}, nestedTestsOutcomes = {}) =>
   runWorkflow(release, {
     only: publishSubgraph(),
     outcomes,
     nested: {
       'linux-native-tools': { wf: load('linux-native-tools.yml') },
+      'linux-verify-tests': { wf: verify, outcomes: nestedTestsOutcomes, nested: {} },
       'linux-verify-full': { wf: verify, outcomes: nestedOutcomes, nested: {} },
     },
   });
@@ -242,14 +256,23 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
     calls.map(([name]) => name),
     ['linux-native-tools']
   );
+  const testsCall = release.jobs['linux-verify-tests'];
+  assert.equal(testsCall.uses, './.github/workflows/linux-desktop-verify.yml');
+  assert.equal(testsCall.with.native_tools_prebuilt, true);
+  assert.equal(testsCall.with.tests_only, true);
+  assert.equal(testsCall.with.arm64_tests_only, true);
+  assert.ok(needsOf(testsCall).includes('linux-native-tools'));
+  assert.equal(testsCall.if, undefined, 'a skipped verify-tests would skip publish silently');
+
   const full = release.jobs['linux-verify-full'];
   assert.equal(full.uses, './.github/workflows/linux-desktop-verify.yml');
   assert.equal(full.with.native_tools_prebuilt, true);
   assert.equal(full.with.full, true);
+  assert.equal(full.with.skip_tests, true);
   assert.ok(needsOf(full).includes('linux-native-tools'));
   assert.equal(full.if, undefined, 'a skipped verify-full would skip publish silently');
   // the draft is sealed, and the refs pushed, only after the proofs; publish follows both
-  for (const dep of ['linux-verify-full', 'linux-verify-sha-gate'])
+  for (const dep of ['linux-verify-tests', 'linux-verify-full', 'linux-verify-sha-gate'])
     assert.ok(needsOf(release.jobs['seal-release']).includes(dep), `seal-release must need ${dep}`);
   for (const job of ['push-release-refs', 'publish'])
     assert.ok(needsOf(release.jobs[job]).includes('seal-release'), `${job} must need seal-release`);
@@ -262,17 +285,28 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
 
 test('release graph (reusable call simulated): publish runs only when every inner proof really ran', () => {
   const ok = releaseRun();
+  assert.equal(ok.results['linux-verify-tests'], 'success');
   assert.equal(ok.results['linux-verify-full'], 'success');
   assert.equal(ok.results.publish, 'success');
+  const innerTests = ok.inner['linux-verify-tests'].results;
+  assert.equal(innerTests['native-tools'], 'skipped');
+  assert.equal(innerTests.plan, 'success');
+  assert.equal(innerTests.tests, 'success');
   const inner = ok.inner['linux-verify-full'].results;
   assert.equal(inner['native-tools'], 'skipped');
-  for (const name of PROOFS) assert.equal(inner[name], 'success', `${name} must have run inside the release call`);
+  assert.equal(inner.tests, 'skipped');
+  for (const name of PACKAGE_PROOFS) assert.equal(inner[name], 'success', `${name} must have run inside the release call`);
+
+  const testsFailed = releaseRun({}, {}, { tests: 'failure' });
+  assert.equal(testsFailed.results['linux-verify-tests'], 'failure');
+  assert.equal(testsFailed.results.publish, 'skipped');
 
   const failed = releaseRun({ 'update-path': 'failure' });
   assert.equal(failed.results['linux-verify-full'], 'failure');
   assert.equal(failed.results.publish, 'skipped');
 
   const nativeFailed = releaseRun({}, { 'linux-native-tools': 'failure' });
+  assert.equal(nativeFailed.results['linux-verify-tests'], 'skipped');
   assert.equal(nativeFailed.results['linux-verify-full'], 'skipped');
   assert.equal(nativeFailed.results.publish, 'skipped');
 
@@ -281,7 +315,6 @@ test('release graph (reusable call simulated): publish runs only when every inne
     assert.equal(packageFailed.results['linux-verify-full'], 'skipped', packager);
     assert.equal(packageFailed.results.publish, 'skipped', packager);
   }
-
   // The packagers start after build-desktop-once and publish blocks on it too.
   const buildFailed = releaseRun({}, { 'desktop-build': 'failure' });
   for (const job of [
@@ -301,7 +334,11 @@ test('release graph (reusable call simulated): publish runs only when every inne
 test('release graph with the pre-fix conditions: publish would have proceeded with the proofs silently skipped', () => {
   const broken = runWorkflow(release, {
     only: publishSubgraph(),
-    nested: { 'linux-native-tools': { wf: load('linux-native-tools.yml') }, 'linux-verify-full': { wf: brokenVerify } },
+    nested: {
+      'linux-native-tools': { wf: load('linux-native-tools.yml') },
+      'linux-verify-tests': { wf: brokenVerify },
+      'linux-verify-full': { wf: brokenVerify },
+    },
   });
   assert.equal(broken.results['linux-verify-full'], 'success', 'inner skips do not fail the reusable call');
   assert.equal(broken.results.publish, 'success');
