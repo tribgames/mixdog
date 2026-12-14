@@ -35,15 +35,30 @@ for (const ending of ['login-clean', 'login-crash']) {
           MIXDOG_LOGIN_PERSISTENCE_PHASE: phase,
           MIXDOG_LOGIN_PERSISTENCE_PORT: String(port),
         });
-        const child = spawnElectron(entry, { env });
+        const crash = phase === 'login-crash';
+        const child = spawnElectron(entry, {
+          env,
+          stdio: crash ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit',
+        });
+        // Kill from the parent: on Windows a self-kill can look like an ordinary exit 1.
+        let sentKill = false;
+        if (crash) {
+          child.once('message', (message) => {
+            if (message === 'login-crash-ready') sentKill = child.kill('SIGKILL');
+          });
+        }
         const code = await waitForChildExit(child, {
           timeoutMs: 45_000,
           timeoutMessage: `Login persistence ${phase} exceeded 45 seconds`,
-          // The crash phase ends itself by a kill.
-          signalMessage: (signal) =>
-            phase === 'login-crash' ? '' : `Login persistence ${phase} terminated by ${signal}`,
-        }).catch((error) => (phase === 'login-crash' ? 0 : Promise.reject(error)));
-        if (phase !== 'login-crash' && code !== 0) {
+          rejectOnSignal: !crash,
+          signalMessage: (signal) => `Login persistence ${phase} terminated by ${signal}`,
+        });
+        if (crash && (!sentKill || child.signalCode !== 'SIGKILL')) {
+          throw new Error(
+            `Login persistence ${phase} expected the runner's SIGKILL, got ${child.signalCode ?? `exit ${code}`}`
+          );
+        }
+        if (!crash && code !== 0) {
           failures.push(`${ending}: ${phase} failed (exit ${code})`);
           // Later phases build on this one; their failures would only read as a sign-out bug.
           break;

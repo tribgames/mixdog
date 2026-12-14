@@ -151,8 +151,10 @@ async function run() {
   }
   // A crash shortly after the sign-in: no dispose, no final save.
   await new Promise((resolve) => setTimeout(resolve, 4_000));
+  if (!process.send || !process.connected) throw new Error('Missing login persistence runner IPC channel.');
+  process.once('disconnect', () => app.exit(1));
   process.stdout.write('Login persistence crashing.\n');
-  process.kill(process.pid, 'SIGKILL');
+  process.send('login-crash-ready');
 }
 
 void run().catch((error) => {
