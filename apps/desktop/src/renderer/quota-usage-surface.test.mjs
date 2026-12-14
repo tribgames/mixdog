@@ -294,20 +294,21 @@ test('subscription usage read ahead is read once and paints the dialog at once',
   prefetchQuotaUsage(api);
   await act(async () => {});
   assert.deepEqual(calls, [{ provider: '', account: '', window: '', view: 'window' }], 'one read serves both');
-  assert.deepEqual(
-    pages,
-    [{ provider: 'anthropic-oauth', account: 'default', window: '7D', page: 0 }],
-    'with the history of the window it shows'
-  );
+  assert.deepEqual(pages, [], 'paged history waits until the dialog opens');
   prefetchQuotaUsage(api);
   await act(async () => {});
-  assert.deepEqual([calls.length, pages.length], [1, 1], 'fresh answers are not read ahead again');
+  assert.deepEqual([calls.length, pages.length], [1, 0], 'fresh answers are not read ahead again');
 
   window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
   gate.hold = true;
   await render({ surface: 'stats', open: true, onClose() {}, api });
   assert.equal(document.querySelector('.quota-surface').dataset.loading, undefined);
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
+  assert.deepEqual(
+    pages,
+    [{ provider: 'anthropic-oauth', account: 'default', window: '7D', page: 0 }],
+    'opening the dialog loads the shown window history'
+  );
   await act(async () => gate.release());
 });
 

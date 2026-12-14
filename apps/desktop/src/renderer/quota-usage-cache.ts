@@ -84,19 +84,10 @@ function readAhead(api: QuotaApi, question: Row): Promise<Row> {
 }
 
 /** Read ahead what opening subscription usage will show — `focus` for a
- *  meter's own — and the newest page of that window's history below it.
+ *  meter's own. The paged history below it is loaded when the dialog opens.
  *  Returns a cancel for a read-ahead still held at start. */
 export function prefetchQuotaUsage(api: QuotaApi, focus: QuotaFocus | null = null): () => void {
   return afterStartupReads(() => {
-    void readAhead(api, openingQuotaQuestion(focus))
-      .then((answer) => {
-        const shown = record(answer.selection);
-        if (!shown.provider) return undefined;
-        return readAhead(
-          api,
-          quotaHistoryQuestion(String(shown.provider), String(shown.account || ''), String(shown.label || ''))
-        );
-      })
-      .catch(() => undefined);
+    void readAhead(api, openingQuotaQuestion(focus)).catch(() => undefined);
   });
 }
