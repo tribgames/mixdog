@@ -3817,7 +3817,7 @@ async fn repro_defect2_preview_token_covers_queue_and_includes_goal_entries() {
     handle.inbox.send(super::actor::Inbox::GoalChanged(Some(make_goal("active", 60_000)))).await.expect("send active goal");
     handle.inbox.send(super::actor::Inbox::GoalChanged(Some(make_goal("duration_reached", 0)))).await.expect("send duration_reached goal");
     caught_up(&handle).await;
-
+    crate::eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(Ordering::SeqCst) == 0).then_some(())).await;
     // Executing with the pre-goal preview token must return ScopeChanged (goal entry is in the preview token).
     let stale_after_goal = env
         .execute(&handle, &preview_after_user.position, &preview_after_user.preview_token, UndoMode::ConversationOnly, "op-stale-goal-q")
