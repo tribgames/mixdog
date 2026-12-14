@@ -585,6 +585,7 @@ async fn the_row_keeps_what_1_4_5s_normalized_row_carried() {
         "slug": "gpt-6.2-astra", "priority": 3, "visibility": "list", "support_verbosity": true, "default_verbosity": "low",
         "auto_compact_token_limit": 200000, "effective_context_window_percent": 95, "supports_image_generation": false,
         "supported_tools": ["shell", {"type": "apply_patch"}],
+        "model_messages": {"persistent_turn_budget": {"budget_seconds": 3600, "refresh_interval_seconds": 1200, "instructions": "not cached"}},
         "upgrade": {"model": "gpt-6.3-astra", "retirement_at": "2027-01-01T00:00:00Z"},
     }));
     let rig = setup(tempfile::tempdir().unwrap(), Some(vec![astra]), FETCHED_AT);
@@ -600,6 +601,7 @@ async fn the_row_keeps_what_1_4_5s_normalized_row_carried() {
         ("effectiveContextWindowPercent", json!(95)),
         ("supportsImageGeneration", json!(false)),
         ("supportedTools", json!(["shell", "apply_patch"])),
+        ("persistentTurnBudget", json!({"budget_seconds": 3600, "refresh_interval_seconds": 1200})),
         ("upgrade", json!({"model": "gpt-6.3-astra", "retirementAt": "2027-01-01T00:00:00Z"})),
         ("provider", json!("openai-oauth")),
     ] {

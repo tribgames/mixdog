@@ -19,6 +19,7 @@ pub mod login;
 pub mod models;
 pub mod oauth;
 pub mod persistent;
+mod persistent_subscription;
 pub mod policy;
 pub mod pool;
 pub mod profile;

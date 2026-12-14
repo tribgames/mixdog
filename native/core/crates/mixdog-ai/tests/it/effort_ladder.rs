@@ -42,8 +42,7 @@ fn an_effort_input_is_a_known_level_lowercased_or_auto_or_an_error() {
     );
 }
 
-/// A saved `persistent` is kept (a resumed session or agent keeps it), offered on the public API where its row names it or
-/// the API documents it, never on the subscription route, and on any other model it runs at the nearest level below.
+/// Subscriptions require a declared level; the public API also recognizes documented models by id.
 #[test]
 fn persistent_is_offered_only_where_the_model_takes_it_and_steps_down_elsewhere() {
     assert_eq!(normalize_saved_effort(Some(&json!("persistent"))).as_deref(), Some("persistent"));
@@ -58,9 +57,15 @@ fn persistent_is_offered_only_where_the_model_takes_it_and_steps_down_elsewhere(
     assert_eq!(coerce_effort_for("openai", &sol, "persistent", None).as_deref(), Some("max"), "steps down to max");
     assert_eq!(coerce_effort_for("openai", &json!({"id": "gpt-5.4"}), "persistent", None).as_deref(), Some("xhigh"));
 
-    // The subscription roster lists it, but the route does not offer it: a saved one steps down.
-    assert!(!effort_options_for("openai-oauth", &listed, None).contains(&"persistent".to_owned()));
-    assert_eq!(coerce_effort_for("openai-oauth", &listed, "persistent", None).as_deref(), Some("max"));
+    let mut roster = listed.clone();
+    assert!(!effort_options_for("openai-oauth", &roster, None).contains(&"persistent".to_owned()), "inherited options are not a declaration");
+    roster["reasoningLevels"] = listed["reasoningOptions"][0]["values"].clone();
+    assert_eq!(effort_items_for("openai-oauth", &roster, None, None).last().unwrap().value, "persistent");
+    assert_eq!(coerce_effort_for("openai-oauth", &roster, "persistent", None).as_deref(), Some("persistent"));
+    let unlisted = json!({"id": "gpt-6.3-astra", "reasoningLevels": ["high", "max", "ultra"]});
+    assert_eq!(effort_options_for("openai-oauth", &unlisted, None), ["high", "max", "ultra"]);
+    assert_eq!(coerce_effort_for("openai-oauth", &roster, "persistent", Some(&refused(&["persistent"]))).as_deref(), Some("max"));
+    assert_eq!(default_effort_for("openai-oauth", &roster, None).as_deref(), Some("high"));
 
     // The public API lists no levels: the documented model gains persistent, its dated snapshot too, and nothing else does.
     for id in ["gpt-6.3-astra", "gpt-6.3-astra-2026-11-20"] {
@@ -78,8 +83,7 @@ fn persistent_is_offered_only_where_the_model_takes_it_and_steps_down_elsewhere(
     assert_eq!(default_effort_for("openai", &listed, None).as_deref(), Some("high"));
 }
 
-/// Another provider's roster that declares `persistent` does not make it offered: only the public OpenAI API has its wire
-/// shape, so the picker leaves it out there and a saved one steps down.
+/// Only the two OpenAI routes have a wire implementation; other providers step down.
 #[test]
 fn persistent_declared_by_another_provider_is_not_offered() {
     let declared = |id: &str| json!({"id": id, "reasoningOptions": [{"type": "effort", "values": ["low", "medium", "high", "persistent"]}]});

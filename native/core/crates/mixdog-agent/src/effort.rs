@@ -178,11 +178,15 @@ impl EffortRoute {
                 changes.push((*index, snapshot.effort.clone()));
             }
         }
-        if marked.is_empty()
-            && seed.effort != current
+        // A hop changes the route seed, not the user row already stamped for the departing model.
+        if let Some(destination) = self.seed.as_ref().filter(|s| self.valid(s, mode))
+            && destination.effort != current
+            && (marked.is_empty()
+                || (self.provider == "openai-oauth" && [current.as_str(), destination.effort.as_str()].contains(&mixdog_ai::effort::PERSISTENT_EFFORT)))
             && let Some(next_user) = messages.iter().rposition(|m| m.role() == Role::User)
+            && marked.last().is_none_or(|(index, _)| *index < next_user)
         {
-            changes.push((next_user, seed.effort.clone()));
+            changes.push((next_user, destination.effort.clone()));
         }
         EffortProjection::from_session(&seed.initial_effort, changes, &*self.wire)
     }
@@ -295,6 +299,19 @@ mod tests {
         let messages = vec![AgentMessage::user("old"), AgentMessage::assistant("a", Vec::new()), AgentMessage::user("new")];
         let projection = r.project(&messages).unwrap();
         assert_eq!(projection.updates.into_iter().collect::<Vec<_>>(), [(2, "medium".to_owned())]);
+    }
+
+    #[test]
+    fn returning_to_a_subscription_uses_the_destination_persistent_setting() {
+        for (old, new) in [("persistent", "high"), ("high", "persistent")] {
+            let stamp = |level| EffortSnapshot { provider: "openai-oauth".into(), ..snap(old, level) };
+            let mut r = EffortRoute { provider: "openai-oauth".into(), seed: Some(stamp(new)), ..route() };
+            r.allowed.push("persistent".into());
+            let messages = vec![marked(Role::User, Some(stamp(old))), AgentMessage::assistant("done", vec![]), marked(Role::User, Some(snap("low", "low")))];
+            let projection = r.project(&messages).unwrap();
+            assert_eq!(projection.initial_effort, old);
+            assert_eq!(projection.updates, [(2, new.to_owned())].into());
+        }
     }
 
     #[test]

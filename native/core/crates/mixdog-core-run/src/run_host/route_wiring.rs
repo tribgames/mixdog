@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::hop_host::HopWiring;
 
-/// The levels of every route that is not a custom one.
+/// The ordinary levels shared by first-party routes.
 const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The session fields the configuration reads.
@@ -142,8 +142,9 @@ pub fn turn_effort_configuration_mode(
     }
 }
 
-fn efforts_for(mode: EffortMode, provider: &str) -> &'static [&'static str] {
-    if mode == EffortMode::Custom || is_custom_provider_name(provider) { &CUSTOM_EFFORT_LEVELS } else { &EFFORTS }
+fn efforts_for(mode: EffortMode, provider: &str) -> impl Iterator<Item = &'static str> {
+    let levels: &[&'static str] = if mode == EffortMode::Custom || is_custom_provider_name(provider) { &CUSTOM_EFFORT_LEVELS } else { &EFFORTS };
+    levels.iter().copied().chain((provider == "openai-oauth").then_some(mixdog_ai::effort::PERSISTENT_EFFORT))
 }
 
 /// `normalizedEffort(provider, model, effort)`; `None` is Node's `null`.
@@ -176,12 +177,8 @@ fn normalized_effort(provider: &str, model: &str, effort: Option<&str>, model_pa
 }
 
 fn valid_snapshot(value: &EffortSnapshot, provider: &str, model: &str, mode: EffortMode) -> bool {
-    let allowed = efforts_for(mode, provider);
-    value.provider == provider
-        && value.model == model_key(model)
-        && value.mode == mode
-        && allowed.contains(&value.initial_effort.as_str())
-        && allowed.contains(&value.effort.as_str())
+    let allowed = |effort: &str| efforts_for(mode, provider).any(|level| level == effort);
+    value.provider == provider && value.model == model_key(model) && value.mode == mode && allowed(&value.initial_effort) && allowed(&value.effort)
 }
 
 /// `prepareTurnEffortConfiguration(session, provider, turnEffort)`: the turn's snapshot, or
@@ -197,7 +194,7 @@ pub fn prepare_turn_effort_configuration(
 ) -> Option<EffortSnapshot> {
     let mode = turn_effort_configuration_mode(route, facts, unsupported, codex_declared)?;
     let effort = normalized_effort(route.provider, route.model, turn_effort.or(route.effort), route.model_parameters, facts)?;
-    if !efforts_for(mode, route.provider).contains(&effort.as_str()) {
+    if !efforts_for(mode, route.provider).any(|level| level == effort) {
         return None;
     }
     let first = route.messages.iter().filter_map(|m| m.effort.as_ref()).find(|s| valid_snapshot(s, route.provider, route.model, mode));
@@ -249,7 +246,7 @@ pub fn wire_effort(route: &TurnRoute<'_>, facts: &ProviderFacts, snapshot: &Effo
             provider: route.provider.to_owned(),
             model: route.model.to_owned(),
             mode: Some(snapshot.mode),
-            allowed: efforts_for(snapshot.mode, route.provider).iter().map(|e| (*e).to_owned()).collect(),
+            allowed: efforts_for(snapshot.mode, route.provider).map(str::to_owned).collect(),
             seed: Some(snapshot.clone()),
             wire: facts.wire.clone(),
         },
@@ -400,6 +397,24 @@ mod tests {
         let route = TurnRoute { provider: "custom-x", model: "llama", effort: Some("high"), model_parameters: &parameters, messages: &[] };
         let snapshot = prepare_turn_effort_configuration(&route, &facts, None, &UnsupportedEfforts::default(), &|_| None).unwrap();
         assert_eq!((snapshot.mode, snapshot.effort.as_str()), (EffortMode::Custom, "high"));
+    }
+
+    #[test]
+    fn a_subscription_switch_into_and_out_of_persistent_preserves_the_initial_effort() {
+        let facts =
+            ProviderFacts { cached_model: Some(json!({"id": "gpt-6.3-astra", "reasoningLevels": ["high", "persistent"]})), ..ProviderFacts::plain(json!({})) };
+        let parameters = json!({});
+        let snapshot = |messages: &[AgentMessage], effort| {
+            let route = TurnRoute { provider: "openai-oauth", model: "gpt-6.3-astra", effort: Some(effort), model_parameters: &parameters, messages };
+            prepare_turn_effort_configuration(&route, &facts, None, &UnsupportedEfforts::default(), &|_| Some(true)).unwrap()
+        };
+        let mut first = AgentMessage::user("start");
+        first.effort = Some(snapshot(&[], "high"));
+        let mut next = AgentMessage::user("continue");
+        let on = snapshot(&[first], "persistent");
+        assert_eq!((on.initial_effort.as_str(), on.effort.as_str()), ("high", "persistent"));
+        next.effort = Some(on);
+        assert_eq!(snapshot(&[next], "high").effort, "high");
     }
 
     #[test]

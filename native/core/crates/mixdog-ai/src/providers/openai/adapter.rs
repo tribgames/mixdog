@@ -187,6 +187,7 @@ struct TurnState {
     turn: String,
     value: Option<String>,
     owner: Option<u64>,
+    persistent_start: Option<u64>,
 }
 
 #[derive(Default)]
@@ -297,7 +298,7 @@ impl SessionContext {
             }
             states.order.push_back(scope.to_owned());
         }
-        states.by_scope.insert(scope.to_owned(), TurnState { turn: turn.to_owned(), value: None, owner });
+        states.by_scope.insert(scope.to_owned(), TurnState { turn: turn.to_owned(), value: None, owner, persistent_start: None });
         None
     }
 
@@ -352,6 +353,20 @@ impl super::pool::SocketEvents for SessionContext {
 }
 
 impl WireContext for SessionContext {
+    fn persistent_start(&self, request: &ModelRequest, budget: super::config::CodexPersistent, now: u64) -> u64 {
+        let thread = request.options.thread.as_ref();
+        let start = thread.and_then(|t| t.turn_started_at_ms).unwrap_or(now);
+        let Some((scope, turn)) = request_scope(request).zip(thread.and_then(|t| t.turn.as_ref())) else {
+            return budget.anchor(start, now);
+        };
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::activate_locked(&mut states, scope, turn.as_str(), None);
+        let current = states.by_scope.get_mut(scope).expect("activated turn");
+        let anchor = budget.anchor(current.persistent_start.unwrap_or(start), now);
+        current.persistent_start = Some(anchor);
+        anchor
+    }
+
     fn request_id(&self) -> String {
         (self.sources.request_id)()
     }

@@ -452,10 +452,10 @@ fn catalog_effort_options(provider: &str, model: &Value) -> Vec<String> {
     if provider == "openai" && !options.is_empty() && !options.iter().any(|l| l == PERSISTENT_EFFORT) && api_documents_persistent(&clean(model.get("id"))) {
         options.push(PERSISTENT_EFFORT.to_owned());
     }
-    // Persistent reasoning has a wire shape only on the public OpenAI API; any other route (the subscription backend, whose
-    // client-side instructions, deadline and clock tools are not provided, or another provider whose roster lists it) does
-    // not offer it.
-    if provider != "openai" {
+    // The subscription roster's levels are native; enriched options can be inherited from an older listing.
+    let subscription = provider == "openai-oauth"
+        && model.get("reasoningLevels").and_then(Value::as_array).is_some_and(|levels| levels.iter().any(|level| lower_clean(level) == PERSISTENT_EFFORT));
+    if provider != "openai" && !subscription {
         options.retain(|l| l != PERSISTENT_EFFORT);
     }
     options

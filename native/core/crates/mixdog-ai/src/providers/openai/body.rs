@@ -138,12 +138,14 @@ pub(super) fn build_with_tool_outputs(
             cache_key::public_key(&request.options, &var, prefix, &config.cache_lanes)
         }
     };
+    let now = config.context.now_unix_ms();
+    let (effort, subscription) = super::persistent_subscription::project(config, request, effort);
     let built = build_body(
         &profile,
         &BuildInputs {
-            effort,
+            effort: effort.as_deref(),
             keep_full_tool_outputs,
-            now_ms: Some(config.context.now_unix_ms()),
+            now_ms: Some(now),
             prompt_cache_key: Some(&derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String),
             ..BuildInputs::new(request)
         },
@@ -151,6 +153,9 @@ pub(super) fn build_with_tool_outputs(
     for excluded in built.excluded {
         report_exclusion(&request.options, excluded);
     }
-    let map = built.body;
+    let mut map = built.body;
+    if let Some(budget) = subscription {
+        super::persistent_subscription::add_context(config, request, budget, now, &mut map);
+    }
     BuiltBody { cache_key: map.get("prompt_cache_key").and_then(Value::as_str).map(str::to_owned), map, service_tier: tier, facts }
 }

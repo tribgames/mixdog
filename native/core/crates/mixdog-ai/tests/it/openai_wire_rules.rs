@@ -4,15 +4,19 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use mixdog_ai::providers::openai::adapter::SessionContext;
 use mixdog_ai::providers::openai::client_meta::codex_uuid_v7;
 use mixdog_ai::providers::openai::client_meta::v7_stamp;
 use mixdog_ai::providers::openai::codec::OpenAiCodec;
 use mixdog_ai::providers::openai::config::CodexIdentity;
+use mixdog_ai::providers::openai::config::CodexPersistent;
 use mixdog_ai::providers::openai::config::ModelFacts;
 use mixdog_ai::providers::openai::config::ModelFactsSource;
 use mixdog_ai::providers::openai::config::OpenAiConfig;
 use mixdog_ai::providers::openai::config::REPLAY_OWNER;
 use mixdog_ai::providers::openai::config::WireContext;
+use mixdog_ai::providers::openai::delta;
+use mixdog_ai::providers::openai::effort::EffortProjection;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message;
@@ -435,8 +439,7 @@ impl ModelFactsSource for Reasoning {
 }
 
 /// The public API takes persistent reasoning as a deadline with the hosted clock and no effort, only for a model known to
-/// take it; anywhere else (an unknown model, the subscription route) the request runs at the route's default effort with
-/// neither. Any other effort carries neither.
+/// take it. An API capability alone grants nothing on the subscription route.
 #[test]
 fn persistent_reasoning_goes_out_only_where_the_model_is_known_to_take_it() {
     let mut persistent = request("gpt-6.3-astra", RequestOptions { effort: Some("persistent".into()), ..RequestOptions::default() });
@@ -468,6 +471,114 @@ fn persistent_reasoning_goes_out_only_where_the_model_is_known_to_take_it() {
     plain.options.effort = Some("max".into());
     let sent = body(&public(true), &plain);
     assert_eq!((sent["reasoning"].clone(), clocks(&sent)), (json!({"effort": "max"}), 0));
+}
+
+struct Subscription;
+
+impl ModelFactsSource for Subscription {
+    fn facts(&self, _: &str) -> ModelFacts {
+        ModelFacts { reasoning_summaries: Some(false), instructions_after_input: true, ..ModelFacts::default() }
+    }
+
+    fn codex_persistent(&self, _: &str) -> Option<CodexPersistent> {
+        Some(CodexPersistent { budget_seconds: 3600, refresh_interval_seconds: Some(1800) })
+    }
+}
+
+fn subscription(transport: TransportKind, context: Arc<dyn WireContext>) -> OpenAiCodec {
+    OpenAiCodec::new(OpenAiConfig::codex(false, identity("inst-1"), Arc::new(Subscription), context), transport)
+}
+
+fn subscription_turn() -> ModelRequest {
+    let thread = RequestThread { id: "thread".into(), window: 0, turn: Some("turn-1".into()), turn_started_at_ms: Some(0) };
+    request(
+        "gpt-6.3-astra",
+        RequestOptions { session_id: Some("scope-1".into()), thread: Some(thread), effort: Some("persistent".into()), ..Default::default() },
+    )
+}
+
+fn guidance(body: &Value) -> &str {
+    body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|item| {
+            let text = item["content"][0]["text"].as_str()?;
+            (item["role"] == "developer" && text.starts_with("<persistent_mode>")).then_some(text)
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn subscription_persistent_uses_the_client_clock_and_renews_from_the_first_step_due() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let time = Arc::new(AtomicU64::new(1_799_000));
+    let clock = time.clone();
+    let ctx = SessionContext::with_sources(move || clock.load(Ordering::Relaxed), || "0".repeat(32));
+    let codec = subscription(TransportKind::Http1, Arc::new(ctx));
+    let mut req = subscription_turn();
+    req.tools = vec![lookup()];
+    let first = body(&codec, &req);
+    assert_eq!(first["reasoning"], json!({"effort": "disabled"}));
+    assert_eq!(first["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(first["tools"][0]["name"], "lookup");
+    assert!(guidance(&first).contains("1970-01-01T01:00:00Z"));
+    assert!(first["input"].as_array().unwrap().last().unwrap()["content"][0]["text"].as_str().unwrap().contains("1970-01-01T00:29:59Z"));
+    time.store(1_900_000, Ordering::Relaxed);
+    let renewed = body(&codec, &req);
+    assert!(guidance(&renewed).contains("1970-01-01T01:31:40Z"));
+    time.store(1_901_000, Ordering::Relaxed);
+    assert_eq!(guidance(&body(&codec, &req)), guidance(&renewed));
+    let next = req.options.thread.as_mut().unwrap();
+    next.turn = Some("turn-2".into());
+    next.turn_started_at_ms = Some(1_901_000);
+    assert!(guidance(&body(&codec, &req)).contains("1970-01-01T01:31:41Z"));
+    req.options.parent_session_id = Some("parent".into());
+    assert!(!guidance(&body(&codec, &req)).contains("deadline:"));
+}
+
+#[test]
+fn subscription_persistent_switches_in_history_without_sending_the_local_level() {
+    let mut req = subscription_turn();
+    req.messages.extend([user("next"), user("last")]);
+    for transport in [TransportKind::Http1, TransportKind::WebSocket] {
+        let codec = subscription(transport, Arc::new(Ctx::default()));
+        let sent = |projection: &EffortProjection| -> Value { serde_json::from_slice(&codec.encode_with(&req, Some(projection)).unwrap().body).unwrap() };
+        let mut history = EffortProjection { initial_effort: "high".into(), updates: [(2, "persistent".into())].into() };
+        let on = sent(&history);
+        assert_eq!(on["reasoning"]["effort"], "high");
+        assert!(on["input"].as_array().unwrap().contains(&json!({"type":"configuration_update", "reasoning":{"effort":"disabled"}})));
+        assert!(!guidance(&on).is_empty());
+        history.updates.insert(3, "high".into());
+        let off = sent(&history);
+        assert!(guidance(&off).is_empty());
+        assert!(off["input"].as_array().unwrap().contains(&json!({"type":"configuration_update", "reasoning":{"effort":"high"}})));
+        history.initial_effort = "persistent".into();
+        history.updates.remove(&2);
+        let off = sent(&history);
+        assert_eq!(off["reasoning"]["effort"], "disabled");
+        assert!(guidance(&off).is_empty());
+    }
+}
+
+#[test]
+fn subscription_clock_does_not_break_a_socket_continuation() {
+    let codec = |now| subscription(TransportKind::WebSocket, Arc::new(Ctx { now, ..Default::default() }));
+    let mut req = subscription_turn();
+    let first = codec(1000).ws_body(&req, None).0;
+    let mut chain = delta::Chain::default();
+    chain.anchor("previous", &first, &[]);
+    req.messages.push(user("continue"));
+    let second = codec(2000).ws_body(&req, None).0;
+    let framed = delta::compute(true, &chain, &second);
+    assert_eq!(framed.mode, delta::Mode::Delta);
+    assert_eq!(framed.frame["input"].as_array().unwrap().len(), 2);
+    assert_eq!(framed.frame["input"][0]["content"][0]["text"], "continue");
+    assert!(framed.frame["input"][1]["content"][0]["text"].as_str().unwrap().contains("00:00:02Z"));
+    req.options.effort = Some("high".into());
+    let plain = codec(3000).ws_body(&req, None).0;
+    assert_eq!(delta::compute(true, &chain, &plain).mode, delta::Mode::Full);
+    assert_eq!(plain["reasoning"]["effort"], "high");
 }
 
 // a cut stream

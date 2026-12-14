@@ -283,6 +283,17 @@ impl CatalogService {
     /// `providerImpl.getCachedModelInfo(model)` asked of the registered provider itself, outside the memo (the step
     /// judge's ladder asks every provider this way): `None` for a provider without the function or without the row.
     pub fn cached_row(&self, provider: &str, model: &str) -> Option<Arc<Value>> {
+        // Publication can succeed even when saving the roster failed. The picker uses the published rows.
+        if provider == "openai-oauth"
+            && let Some(rows) = self.snapshot().models.get(&ProviderId::from(provider))
+        {
+            let listed = rows.iter().find(|r| r.id == model)?;
+            let mut row = crate::service::model_listing::listing_value(listed);
+            if let Some(budget) = listed.persistent_turn_budget {
+                row["persistentTurnBudget"] = json!(budget);
+            }
+            return Some(Arc::new(row));
+        }
         if let Some(row) = self.route_provider(provider).and_then(|route| route.cached).and_then(|cached| cached.cached_row(model)) {
             return Some(row);
         }
@@ -519,6 +530,27 @@ pub(super) mod tests {
         write_roster(dir.path(), &file, "not json").await;
         assert!(s.cached_windows("openai-oauth", "gpt-5.5").is_none(), "a damaged file is no rows");
     }
+    #[tokio::test]
+    async fn published_subscription_levels_win_over_the_previous_roster_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = "openai-oauth";
+        let mut enabled = ModelRecord::new(ProviderId::from(provider), "new");
+        enabled.reasoning_efforts = vec!["high".into(), "persistent".into()];
+        let mut disabled = ModelRecord::new(ProviderId::from(provider), "old");
+        disabled.reasoning_efforts = vec!["high".into()];
+        let s = service_in(dir.path(), vec![enabled, disabled]).await.with_rosters(dir.path().to_path_buf());
+        let roster = super::super::oauth_cache::Roster::Codex;
+        s.roster_accounts.note(roster, Some("acct-1"));
+        let stale = json!({"account":"acct-1","provenance":"fetched","models":[
+            {"id":"new","reasoningLevels":["high"]},
+            {"id":"old","reasoningLevels":["high","persistent"]}
+        ]});
+        write_roster(dir.path(), &roster.keyed_file("acct-1"), &stale.to_string()).await;
+        let offers = |id| crate::effort::effort_options_for(provider, &s.cached_row(provider, id).unwrap(), None);
+        assert_eq!(offers("new"), ["high", "persistent"]);
+        assert_eq!(offers("old"), ["high"]);
+    }
+
     #[tokio::test]
     async fn cursor_fast_follows_variants_and_efforts() {
         let s = service(Vec::new()).await;

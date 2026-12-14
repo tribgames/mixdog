@@ -326,7 +326,7 @@ fn instructions_and_environment(messages: &[Message], fallback: Option<&str>, en
     (instructions, joined(&environment, "\n\n---\n\n"))
 }
 
-fn developer_item(text: String, codex_parity: bool) -> Value {
+pub(super) fn developer_item(text: String, codex_parity: bool) -> Value {
     let mut item = Map::new();
     item.insert("type".into(), json!("message"));
     item.insert("role".into(), json!("developer"));

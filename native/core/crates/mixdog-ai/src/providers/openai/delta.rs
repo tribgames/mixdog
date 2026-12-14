@@ -344,7 +344,8 @@ impl Chain {
     pub fn anchor(&mut self, response_id: &str, request: &Map<String, Value>, response_items: &[Value]) {
         self.response_id = Some(response_id.to_owned());
         self.sans_input = Some(digest(&stable_stringify(&Value::Object(sans_input(request)))));
-        self.input = Some(request.get("input").and_then(Value::as_array).map(|items| items.iter().map(Sent::of).collect()).unwrap_or_default());
+        let input = request.get("input").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        self.input = Some(super::persistent_subscription::replay_prefix(input).iter().map(Sent::of).collect());
         self.response_items = Some(response_items.iter().map(ResponseItem::of).collect());
     }
 }

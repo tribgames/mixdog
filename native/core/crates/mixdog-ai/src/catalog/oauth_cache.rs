@@ -140,6 +140,9 @@ impl Roster {
             listing_row_extras(listed, row);
             if self == Self::Codex {
                 codex_row_extras(listed, row);
+                if let Some(budget) = record.persistent_turn_budget {
+                    row.insert("persistentTurnBudget".into(), json!(budget));
+                }
             }
         }
         row

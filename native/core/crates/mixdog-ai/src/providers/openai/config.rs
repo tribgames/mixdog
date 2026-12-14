@@ -81,8 +81,39 @@ pub fn instructions_after_input(model: &str) -> bool {
     crate::service::routes::gpt_version(base).is_some_and(|version| version >= (6, 2))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct CodexPersistent {
+    pub budget_seconds: u32,
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+impl CodexPersistent {
+    pub fn from_budget(value: &Value) -> Option<Self> {
+        let budget: Self = serde_json::from_value(value.clone()).ok()?;
+        (budget.budget_seconds > 0).then_some(budget)
+    }
+
+    pub(super) fn anchor(self, start: u64, now: u64) -> u64 {
+        match self.refresh_interval_seconds {
+            Some(interval) if interval > 0 && now.saturating_sub(start) >= u64::from(interval) * 1000 => now,
+            _ => start,
+        }
+    }
+}
+
+impl Default for CodexPersistent {
+    fn default() -> Self {
+        // Previously cached subscription rows kept the level but not Astra's timing.
+        Self { budget_seconds: 86_400, refresh_interval_seconds: Some(43_200) }
+    }
+}
+
 pub trait ModelFactsSource: Send + Sync {
     fn facts(&self, model: &str) -> ModelFacts;
+
+    fn codex_persistent(&self, _model: &str) -> Option<CodexPersistent> {
+        None
+    }
 
     /// Reads the model roster the facts come from again (`refreshCodexCatalog`), so the next `facts` call sees it. A
     /// source with nothing to refresh leaves it.
@@ -105,6 +136,9 @@ pub trait WireContext: Send + Sync {
     /// A fresh 32-hex `x-client-request-id`.
     fn request_id(&self) -> String;
     fn now_unix_ms(&self) -> u64;
+    fn persistent_start(&self, request: &mixdog_core_api::domain::provider::ModelRequest, budget: CodexPersistent, now: u64) -> u64 {
+        budget.anchor(request.options.thread.as_ref().and_then(|t| t.turn_started_at_ms).unwrap_or(now), now)
+    }
     /// The `x-codex-turn-state` token of the logical turn `turn_id` in
     /// `scope`, if an earlier response of this turn issued one.
     fn turn_state(&self, scope: &str, turn_id: &str) -> Option<String>;

@@ -1749,6 +1749,7 @@ impl Run {
         if next.thread.is_some() {
             options.thread = next.thread;
             options.session_id = next.session_id;
+            options.parent_session_id = next.parent_session_id;
         }
         self.config.escalated_max_output_tokens = switch.request.escalated_max_output_tokens;
         let mut compact = switch.request.compact;

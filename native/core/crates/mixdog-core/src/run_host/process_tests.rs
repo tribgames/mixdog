@@ -313,7 +313,14 @@ async fn only_a_model_known_to_take_persistent_reasoning_is_told_so() {
     let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
     for (model, known) in [("gpt-6.3-astra", true), ("gpt-6.3-astra-2026-11-20", true), ("gpt-6.2-astra", false), ("gpt-5.4", false)] {
         assert_eq!(facts.facts(model).persistent_reasoning, known, "{model}");
+        assert!(facts.codex_persistent(model).is_none());
     }
+    let mut listed = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6.3-astra");
+    listed.reasoning_efforts = vec!["high".into(), "persistent".into()];
+    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), vec![listed]).await);
+    let timing = facts.codex_persistent("gpt-6.3-astra").unwrap();
+    assert_eq!((timing.budget_seconds, timing.refresh_interval_seconds), (86_400, Some(43_200)));
+    assert!(facts.codex_persistent("gpt-6.3-astra-2026-11-20").is_none());
 }
 
 #[tokio::test]

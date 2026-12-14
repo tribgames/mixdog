@@ -257,6 +257,14 @@ impl RouteFacts for CatalogFacts {
     }
 
     fn effort_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        if provider == "openai-oauth" {
+            let mut row = self.catalog.cached_row(provider, model).filter(|row| row["id"] == model)?;
+            // A route refresh overlays these levels onto its previous metadata.
+            if !row["reasoningLevels"].is_array() {
+                Arc::make_mut(&mut row)["reasoningLevels"] = Value::Array(Vec::new());
+            }
+            return Some(Arc::unwrap_or_clone(row));
+        }
         matches!(provider, "anthropic" | "anthropic-oauth").then(|| self.catalog.anthropic_route_effort_row(model))
     }
 

@@ -244,6 +244,9 @@ pub(super) fn apply_identity(
     let identity = request_identity(thread, header, turn);
     options.session_id = Some(identity.id.to_string());
     options.thread = Some(identity);
+    if text(header, "provider") == "openai-oauth" {
+        options.parent_session_id = Some(text(header, "parentSessionId").to_owned()).filter(|parent| !parent.is_empty());
+    }
     // The spend belongs to the thread, whatever id the provider sees: a Codex request's `session_id` is its wire id, which
     // the ledger and the session's header do not know. An attribution set upstream stays.
     options.usage_session_id.get_or_insert_with(|| thread.as_str().to_owned());
@@ -871,9 +874,12 @@ mod identity_tests {
     #[test]
     fn a_sub_agent_session_sends_its_own_stored_identity_not_its_parents() {
         let (parent, parent_header) = stored("thread_parent", "openai-oauth", json!("0190f0a0-1c2d-7e3f-8a4b-5c6d7e8f9a0d"));
-        let (child, child_header) = stored("thread_child", "openai-oauth", json!("0190f0a1-2222-7333-9444-555566667777"));
+        let (child, mut child_header) = stored("thread_child", "openai-oauth", json!("0190f0a1-2222-7333-9444-555566667777"));
+        child_header.insert("parentSessionId".into(), json!(parent.as_str()));
         assert_eq!(request_of(&parent, &parent_header).session_id.as_deref(), Some("0190f0a0-1c2d-7e3f-8a4b-5c6d7e8f9a0d"));
-        assert_eq!(request_of(&child, &child_header).session_id.as_deref(), Some("0190f0a1-2222-7333-9444-555566667777"));
+        let options = request_of(&child, &child_header);
+        assert_eq!(options.session_id.as_deref(), Some("0190f0a1-2222-7333-9444-555566667777"));
+        assert_eq!(options.parent_session_id.as_deref(), Some(parent.as_str()));
     }
 
     #[test]

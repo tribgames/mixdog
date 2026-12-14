@@ -19,7 +19,7 @@ use mixdog_ai::oauth::pace::SystemPace;
 pub use mixdog_ai::providers::anthropic::catalog_caps::CatalogCaps;
 use mixdog_ai::providers::google::traits::CatalogGoogleTraits;
 use mixdog_ai::providers::openai::adapter::SessionContext;
-use mixdog_ai::providers::openai::config::{CodexIdentity, ModelFacts, ModelFactsSource, PromptCacheLifetime};
+use mixdog_ai::providers::openai::config::{CodexIdentity, CodexPersistent, ModelFacts, ModelFactsSource, PromptCacheLifetime};
 use mixdog_ai::registry::builder::BuilderEnv;
 use mixdog_ai::registry::keys::{ApiKeyStore, Environment};
 use mixdog_ai::service::admin_models::provider_available;
@@ -128,6 +128,17 @@ impl CatalogOpenAiFacts {
 }
 
 impl ModelFactsSource for CatalogOpenAiFacts {
+    fn codex_persistent(&self, model: &str) -> Option<CodexPersistent> {
+        let provider = "openai-oauth";
+        let row = self.catalog.cached_row(provider, model).filter(|row| row["id"] == model)?;
+        let rejected = self.catalog.effort_rejection(provider, model);
+        let offered = mixdog_ai::effort::effort_options_for(provider, &row, rejected.as_ref());
+        offered
+            .iter()
+            .any(|level| level == mixdog_ai::effort::PERSISTENT_EFFORT)
+            .then(|| row.get("persistentTurnBudget").and_then(CodexPersistent::from_budget).unwrap_or_default())
+    }
+
     fn facts(&self, model: &str) -> ModelFacts {
         let id = mixdog_js::js_trim(model);
         let version = mixdog_ai::service::routes::gpt_version(id);
