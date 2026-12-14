@@ -131,9 +131,10 @@ impl HeaderWrites for ThreadHeaders {
 }
 
 /// What the runtime did with a follow-up that may only join a running turn's queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Submitted {
-    Queued,
+    /// An accepted send stays queued even if the reply lacks the id needed for scoped undo.
+    Queued(Option<String>),
     /// No turn was running when the runtime took the prompt: nothing was started or queued.
     Idle,
     Refused,
@@ -224,7 +225,9 @@ impl TurnQueue for DirectoryQueue {
         let params = json!({ "threadId": thread, "opId": op, "input": { "prompt": content, "options": options } });
         let ctx = CallContext::internal("agent-message");
         match handle.request(CoreRequest { method: Method("turn/start"), params, op: Some(op.clone()), ctx }).await {
-            Ok(Reply::Value(value)) => Ok(if value["kind"] == "queued" { Submitted::Queued } else { Submitted::Refused }),
+            Ok(Reply::Value(value)) if value["kind"] == "queued" => {
+                Ok(Submitted::Queued(value["queuedId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)))
+            }
             Ok(_) => Ok(Submitted::Refused),
             Err(CoreError::DomainError { code: Some(code), .. }) if &*code == QUEUE_ONLY_IDLE => Ok(Submitted::Idle),
             Err(error) => Err(SendWorldError::Submit(format!("{error:?}"))),
@@ -408,14 +411,18 @@ impl SendWorld for AgentSendWorld {
                 sizes.insert(reference.to_owned(), u32::try_from(size).map_err(|_| format!("attachment {reference} is too large"))?);
             }
         }
-        match self.queue.submit_next(&id, content, &submission, context, sizes).await.map_err(|e| e.to_string())? {
-            Submitted::Queued => {}
+        let queued_id = match self.queue.submit_next(&id, content, &submission, context, sizes).await.map_err(|e| e.to_string())? {
+            Submitted::Queued(id) => id,
             Submitted::Idle => return Ok(None),
             Submitted::Refused => return Err(SendWorldError::NotAccepted.to_string()),
-        }
+        };
         self.sessions.assert_admission(&id, Some(epoch))?;
         let depth = self.runtime.facts(&id).map(|facts| facts.queued);
-        Ok(Some(json!({ "queueDepth": depth })))
+        let mut receipt = json!({ "queueDepth": depth });
+        if let Some(queued_id) = queued_id {
+            receipt["queuedId"] = Value::String(queued_id);
+        }
+        Ok(Some(receipt))
     }
 
     /// The daemon's manager has no `enqueuePendingMessage`.
@@ -576,7 +583,7 @@ mod tests {
             self.submitted.lock().unwrap().push((session.to_owned(), content, context));
             Ok(match (self.ended, self.accept) {
                 (true, _) => Submitted::Idle,
-                (false, true) => Submitted::Queued,
+                (false, true) => Submitted::Queued(None),
                 (false, false) => Submitted::Refused,
             })
         }
@@ -674,6 +681,56 @@ mod tests {
 
         let idle = self::rig(vec![child("sess_c")], Live::default(), true, vec![]);
         assert_eq!(idle.world.enqueue_turn(&session, "x", &[], None).await.unwrap(), None, "an idle session runs a job instead");
+    }
+
+    #[tokio::test]
+    async fn busy_sends_return_the_queue_ids_needed_for_scoped_undo() {
+        use mixdog_core_api::RunControl;
+        use mixdog_core_session::eventually_on;
+        use mixdog_core_session::session::{RunOutcome, testing, tests};
+
+        let sessions = testing::Rig::new();
+        sessions.set_script(Arc::new(|run| {
+            Box::pin(async move {
+                run.port.input_durable().await.unwrap();
+                run.cancel.cancelled().await;
+                RunOutcome::Interrupted
+            })
+        }));
+        let directory = Arc::new(SessionDirectory::new(sessions.deps()));
+        let worker = tests::start_thread(&directory).await;
+        let id = worker.id().as_str();
+        assert_eq!(tests::turn(&worker, "earlier work", "op-start-work").await["kind"], "started");
+        let running = eventually_on!(&[worker.stepped()], || worker.active_turn()).await;
+
+        let mut world = rig(vec![child(id)], Live::default(), true, vec![]).world;
+        world.runtime = directory.clone();
+        world.queue = Arc::new(DirectoryQueue { directory: directory.clone() });
+        let session = world.session(id).await.unwrap();
+        assert!(world.is_busy(id).await);
+        let keep = world.enqueue_turn(&session, "keep", &[], None).await.unwrap().unwrap();
+        let undo = world.enqueue_turn(&session, "undo", &[], None).await.unwrap().unwrap();
+        let retained = keep["queuedId"].as_str().expect("first queue id");
+        let removed = undo["queuedId"].as_str().expect("second queue id");
+        assert_ne!(retained, removed);
+
+        // Use only the receipt returned to the send flow, as Undo does. Never pick an entry by position.
+        let op = OpId::from("op-drop");
+        worker
+            .request(CoreRequest {
+                method: Method("thread/queue/delete"),
+                params: json!({ "threadId": id, "opId": op, "queuedId": removed, "restore": false }),
+                op: Some(op),
+                ctx: CallContext::internal("undo-scoped-stop"),
+            })
+            .await
+            .unwrap();
+        let frames = sessions.feeds.frames(id);
+        let (_, _, last) = frames.iter().rev().find(|(_, method, _)| method == "thread/queue/changed").expect("queue changed");
+        assert_eq!(last["queued"], json!([{ "id": retained, "text": "keep" }]));
+        assert_eq!(worker.active_turn(), Some(running));
+        assert!(worker.controller_live());
+        directory.shutdown().await;
     }
 
     #[tokio::test]
