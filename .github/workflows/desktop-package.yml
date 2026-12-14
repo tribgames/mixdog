@@ -423,6 +423,10 @@ jobs:
           if [ "${#keep[@]}" -gt 0 ]; then
             security list-keychains -d user -s "${keep[@]}"
           fi
+      - name: Ensure Rosetta 2 is available for x64 packaging on Apple Silicon
+        if: runner.environment == 'github-hosted' && inputs.platform == 'darwin' && inputs.arch == 'x64' && runner.arch == 'ARM64'
+        shell: bash
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -902,8 +906,7 @@ jobs:
           wait "$upload_pid" || upload_status=$?
           test "$smoke_status" -eq 0
           test "$upload_status" -eq 0
-      # Both macOS packages run on the one signing runner, one after the other (47112896459: x64 11:22, then arm64 9:43), so
-      # the smoke of the staged core runs beside the transfer of the verified package. The transfer goes to staged names
+      # Run the staged-core smoke beside the transfer of the verified macOS package. The transfer goes to staged names
       # (release-assets.mjs stage), which take the assets' own names only once the smoke passed (promote): a failed smoke
       # leaves no asset name occupied, and the retry, which signs new bytes, replaces the staged uploads.
       - name: Smoke and upload verified macOS assets in parallel

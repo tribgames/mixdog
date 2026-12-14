@@ -504,7 +504,7 @@
       ]
     },
     {
-      "id": "macos/core-tests/1of3",
+      "id": "macos/core-tests/1of1",
       "os": "macos",
       "workflow": "release-gate.yml",
       "job": "core-tests-macos",
@@ -512,29 +512,17 @@
         {
           "id": "ci",
           "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "macos/core-tests/2of3",
-      "os": "macos",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-macos",
-      "slots": [
+        },
         {
-          "id": "ci",
+          "id": "services-pg",
           "producer": "nextest"
-        }
-      ]
-    },
-    {
-      "id": "macos/core-tests/3of3",
-      "os": "macos",
-      "workflow": "release-gate.yml",
-      "job": "core-tests-macos",
-      "slots": [
+        },
         {
-          "id": "ci",
+          "id": "pg",
+          "producer": "nextest"
+        },
+        {
+          "id": "handoff",
           "producer": "nextest"
         }
       ]
@@ -610,26 +598,6 @@
           "producer": "nextest"
         }
       ]
-    },
-    {
-      "id": "macos/core-pg/1of1",
-      "os": "macos",
-      "workflow": "release-gate.yml",
-      "job": "core-pg-macos",
-      "slots": [
-        {
-          "id": "services-pg",
-          "producer": "nextest"
-        },
-        {
-          "id": "pg",
-          "producer": "nextest"
-        },
-        {
-          "id": "handoff",
-          "producer": "nextest"
-        }
-      ]
     }
   ],
   "listLegs": [
@@ -643,7 +611,7 @@
       "id": "macos/core-list/1of1",
       "os": "macos",
       "workflow": "release-gate.yml",
-      "job": "core-pg-macos"
+      "job": "core-tests-macos"
     },
     {
       "id": "windows/core-list/1of1",
@@ -1435,15 +1403,11 @@
         "name": "macos",
         "os": "macos",
         "listLeg": "macos/core-list/1of1",
-        "testLegs": [
-          "macos/core-tests/1of3#ci",
-          "macos/core-tests/2of3#ci",
-          "macos/core-tests/3of3#ci"
-        ],
+        "testLegs": ["macos/core-tests/1of1#ci"],
         "profileLegs": {
-          "pg": ["macos/core-pg/1of1#pg"],
-          "services-pg": ["macos/core-pg/1of1#services-pg"],
-          "handoff": ["macos/core-pg/1of1#handoff"]
+          "pg": ["macos/core-tests/1of1#pg"],
+          "services-pg": ["macos/core-tests/1of1#services-pg"],
+          "handoff": ["macos/core-tests/1of1#handoff"]
         }
       },
       {
@@ -1573,10 +1537,8 @@
   "dynamicMatrixJobs": [
     "runtime",
     "core-tests-linux",
-    "core-tests-macos",
     "core-pg",
     "core-build-linux",
-    "core-build-macos",
     "mixdogd-linux",
     "mixdogd-windows",
     "core-lint",
@@ -1774,7 +1736,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "6fbe99644aaafc8b214aa8eabf7dedc36de503ef0ce1e4ea3b1ab928885f1b9c"
+        "digest": "a0bb4d968885163714cecf46460fc140bbd4e4de4d609d01825cb891533d8b81"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",
@@ -1938,6 +1900,12 @@
       "workflow": "release.yml",
       "job": "linux-native-tools",
       "reason": "builds Linux tools into the cache and run artifacts",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "linux-verify-tests",
+      "reason": "runs the Linux arm64 source tests; read-only",
       "owner": "release-engineering"
     },
     {

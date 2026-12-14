@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // Prints, as `name=value` lines (GitHub's output file format): core, core_scope (all | packages | none), core_packages,
-// core_archive_args, core_filter, core_features, core_pg, core_pg_matrix, core_pg_macos, core_pg_macos_profiles, core_entry,
+// core_archive_args, core_filter, core_features, core_pg, core_pg_matrix, core_pg_macos_profiles, core_entry,
 // core_tests, core_build, mixdogd_linux, mixdogd_windows, mixdogd_matrix_linux, mixdogd_matrix_windows, test_matrix_linux,
-// test_matrix_macos, core_systems, core_macos, core_windows, windows_build, build_matrix_<os>, core_real_matrix,
+// core_systems, core_macos, core_windows, macos_build, windows_build, build_matrix_linux, core_real_matrix,
 // lint_matrix, core_doctests, core_daemon, store_key_<program>.
-//
 // --all is the full gate (every crate, three systems); without it a push or a pull request (the crates the change can affect,
 // Linux). --shipped is a release commit whose base passed the full gate: core-real on the three systems and no crate. Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
 //
@@ -23,15 +22,11 @@ import { buildScriptReads, isCoreInput, reachesOf, REVIEWED } from './core-input
 // names a smaller share of its own (`testsPerLeg`).
 export const TESTS_PER_LEG = 4000;
 
-// The systems the product ships on, one build job and its test legs each. `nextest` is the name get.nexte.st serves the prebuilt
-// binary under. Linux arm64 and macOS x64 are built by mixdogd-build.yml and not tested natively: the code that depends on the
-// architecture is seven files (cfg(target_arch)), none of it a behaviour the x64/arm64 pair of these three systems does not run.
-// macOS has three legs: an account runs five hosted macOS jobs at once, and core-lint (macos) holds one of those five slots
-// while the archive builds. With four legs plus core-pg-macos (five jobs), runs 46204864593, 46230793486, 46198890570 and
-// 46259283175 queued 1–2 shards for 273–618 s (exceeding shard run time of 352–527 s, turning the ~1350 s of macOS tests into
-// two waves over 895 s). Three legs (~450 s tests + ~130 s setup = ~580 s) plus core-pg-macos and core-lint fit all five slots.
-// Linux takes 3,000 a leg and up to six too: its legs end a push's run, each pays about a minute of setup, and four legs of 19,085
-// tests ran partitions of 116-199 s (run 45068609184), so six bring the slowest near two minutes of tests beside that minute.
+// The systems the product ships on. `nextest` is the name get.nexte.st serves the prebuilt binary under. Linux arm64 and
+// macOS x64 are built by mixdogd-build.yml and not tested natively: the code that depends on the architecture is seven files
+// (cfg(target_arch)), none of it a behaviour the x64/arm64 pair of these three systems does not run.
+// Linux builds an archive once and runs test legs up to six (3,000 tests a leg); macOS and Windows each build, list, and test
+// in one job (`core-tests-macos`, `core-tests-windows`) without packing or transferring a test archive.
 export const SYSTEMS = [
   // The Linux archive is built in the project's own PC's Ubuntu 22.04 (WSL: the hosted runner's release, so its glibc, and its
   // checkout path /home/runner/work/mixdog/mixdog). This is the archive of every push and pull request of the repository.
@@ -46,19 +41,15 @@ export const SYSTEMS = [
     maxLegs: 6,
     testsPerLeg: 3000,
   },
-  // The macOS archive is built on the project's own M4 (ten cores; the hosted runner's three took 36-40 minutes, run
-  // 46049828800) and its tests run there too, in one leg after the build (`testRunner`): an account runs five hosted
-  // macOS jobs at once, and the three hosted legs waited 10-16 minutes for a slot behind the gate's other macOS jobs (run
-  // 46419042163). With the M4 off, the hosted legs, which answer at the path the M4 checks out at (release-gate.yml, "Give
-  // the checkout the path the macOS archive was built at").
+  // macOS builds, lists, and tests (ci, services-pg, pg, handoff) in one job (release-gate.yml core-tests-macos), with no
+  // archive transfer and no test legs here (no `maxLegs`): on the project's own M4 (`mixdog-m4-build`), or hosted `macos-15`
+  // when the M4 is offline.
   {
     os: 'macos',
     runner: 'macos-15',
     buildRunner: 'mixdog-m4-build',
-    testRunner: 'mixdog-m4-build',
     nextest: 'mac',
     exe: '',
-    maxLegs: 3,
   },
   // Windows builds and tests in one job (release-gate.yml core-tests-windows), which has no legs here (no `maxLegs`): on the
   // project's own PC (`mixdog-pc`), with the PC off on the hosted runner. The dev daemon (`mixdogd-windows`) and Windows
@@ -301,10 +292,9 @@ function affectedPackages({ crates, byName, direct, propagate }) {
   return [...affected].filter((name) => byName.has(name)).sort();
 }
 
-// The #[ignore]d tests that need a Postgres runtime run from the same archive; a profile whose package is not in the archive
+// The #[ignore]d tests that need a Postgres runtime run from the same build; a profile whose package is not in the build
 // has nothing to run, and `--no-tests=fail` would fail it. Linux always, one leg per profile; macOS in the full gate (`all`),
-// both profiles in one job
-// (core-pg-macos) so its legs fit the five macOS jobs an account runs at once.
+// both profiles inside `core-tests-macos`.
 function pgProfilesOf(selected) {
   return PG_PROFILES.filter((profile) => selected.some((crate) => crate.name === profile.package)).map(
     (profile) => profile.name
@@ -316,17 +306,18 @@ const DOCTEST_DIRS = JSON.parse(
   readFileSync(new URL('./coverage/plan.json', import.meta.url), 'utf8')
 ).rust.doctests.map((entry) => entry.manifestDir);
 
-// Where the macOS jobs outside the core's matrices run while the project's own Mac is on (GitHub's macOS runners are few: a
-// job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it): the runner that built the
-// archive, for the job that reads it in place (core-pg-macos), and the Mac's second build runner for the remaining gate jobs.
-// `mixdog-m4-gate` is reserved for signing and packaging, except `core-real (macos)` below.
-const OWN_MACS = { macos_gate: 'mixdog-m4-build', macos_side: 'mixdog-m4-build2' };
+// Where the macOS jobs outside the core's single-job build/test run while the project's own Mac is on (GitHub's macOS runners
+// are few: a job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it).
+// `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
+const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd-unix`).
 const REAL = {
-  linux: { runner: 'ubuntu-22.04', ownRunner: 'mixdog-pc-linux2', unix: true, target: 'x86_64-unknown-linux-gnu' },
-  // On mixdog-m4-gate (the one gate job allowed there): on mixdog-m4-build2 it could take the runner before release.yml's
-  // aarch64 mixdogd leg and deadlock waiting for its artifact; holding mixdog-m4-gate only delays the iOS archive.
+  // Always hosted ubuntu-22.04: keeps the 20-core PC free of a 4th concurrent Rust build alongside mixdog-pc, mixdog-pc2,
+  // and mixdog-pc-linux (and keeps mixdog-pc-linux2 free for mixdogd-build.yml arm64 builds on release calls).
+  linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
+  // On non-release runs, mixdog-m4-gate handles macOS core-real; on release/shipped calls (`reserveForMixdogd`), stay on
+  // hosted macos-15 so core-real never blocks signing/packaging on mixdog-m4-gate.
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
@@ -617,24 +608,24 @@ export function selectCore({
     release: reserveForMixdogd,
   });
   const daemonOnPc2 = mixdogdWindowsMatrix.some((entry) => entry.runner === 'mixdog-pc2');
-  // During a release call, `mixdog-pc-linux2` builds the arm64 Linux shipping binaries in `mixdogd-build.yml`, while
-  // `core-real (linux)` only polls for and smokes the x86_64 release artifact without compiling; keep it on `ubuntu-22.04`.
+  // During a release/shipped call (`reserveForMixdogd`), keep `core-real (macos)` off `mixdog-m4-gate` (run on hosted
+  // `macos-15`) so it never blocks signing/packaging on `mixdog-m4-gate`.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
     const useOwn =
-      Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(reserveForMixdogd && ownRunner === 'mixdog-pc-linux2');
+      Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(reserveForMixdogd && ownRunner === 'mixdog-m4-gate');
     return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
-  // Clippy and the plain stable compile on the systems the archive is built for (the full gate's three, Linux otherwise).
+  // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
       ? []
-      : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on the archive build's runner
-        // (`mixdog-m4-build`), so it never delays core-build-macos. Windows lint runs on `mixdog-pc2` when online on
-        // non-release runs so a 4-vCPU hosted runner does not recompile workspace crates, unless the dev daemon builds there:
-        // queued behind that build it ended the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends
-        // (613-973 s on release calls) before desktop-computer, which waits for that build. It stays on `windows-2022` on
-        // release calls so `mixdog-pc2` stays free for `mixdogd-build.yml`; Linux stays on hosted `ubuntu-22.04`.
+      : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on `mixdog-m4-build`, so it never
+        // delays core-tests-macos. Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
+        // runner does not recompile workspace crates, unless the dev daemon builds there: queued behind that build it ended
+        // the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends (613-973 s on release calls) before
+        // desktop-computer, which waits for that build. It stays on `windows-2022` on release calls so `mixdog-pc2` stays
+        // free for `mixdogd-build.yml`; Linux stays on hosted `ubuntu-22.04`.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
@@ -652,7 +643,6 @@ export function selectCore({
     core_macos: scope !== 'none' && systems.includes('macos'),
     core_windows: scope !== 'none' && systems.includes('windows'),
     build_matrix_linux: JSON.stringify({ include: build.linux }),
-    build_matrix_macos: JSON.stringify({ include: build.macos }),
     core_real_matrix: JSON.stringify({ include: real }),
     lint_matrix: JSON.stringify({ include: lint }),
     core_doctests: JSON.stringify(doctests),
@@ -665,7 +655,6 @@ export function selectCore({
     core_features: features,
     core_pg: pgMatrix.length > 0,
     core_pg_matrix: JSON.stringify({ include: pgMatrix }),
-    core_pg_macos: pgMacos.length > 0,
     core_pg_macos_profiles: JSON.stringify(pgMacos),
     core_entry: entry,
     core_tests: tests,
@@ -675,12 +664,13 @@ export function selectCore({
     mixdogd_matrix_linux: JSON.stringify({ include: mixdogdLinuxMatrix }),
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
-    test_matrix_macos: JSON.stringify({ include: test.macos }),
     // The Macs keep their gate jobs on a release call too: hosted macOS arm64 capacity is what a release must not
     // depend on. `mixdogd-build.yml`'s macOS legs are queued before these jobs (release.yml skips its runners probe).
     ...Object.fromEntries(
       Object.entries(OWN_MACS).map(([output, runner]) => [output, ownMachines.includes(runner) ? runner : 'macos-15'])
     ),
+    // Where macOS builds and tests (core-tests-macos): the M4 while it is on.
+    macos_build: build.macos[0]?.runner ?? SYSTEMS.find((system) => system.os === 'macos').runner,
     // Where Windows builds and tests (core-tests-windows): the PC while it is on.
     windows_build: build.windows[0]?.runner ?? SYSTEMS.find((system) => system.os === 'windows').runner,
     ...storeKeys,

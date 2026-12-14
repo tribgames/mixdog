@@ -60,13 +60,13 @@ function targetsOf(platforms) {
 const UNIX = ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu'];
 
 test('no job of the release holds a runner to poll for another job’s artifacts', () => {
-  for (const name of ['release.yml', 'server-cores-build.yml', 'mixdogd-build.yml'])
+  for (const name of ['release.yml', 'release-gate.yml', 'server-cores-build.yml', 'mixdogd-build.yml'])
     for (const [job, body] of Object.entries(load(name).jobs))
       for (const step of body.steps ?? [])
         assert.doesNotMatch(step.run ?? '', /wait-for-artifact\.sh/, `${name} ${job} polls for an artifact`);
 });
 
-test('the Unix programs are one call of their own, which the server bundles and the relay need', () => {
+test('the Unix programs are one call of their own, which the gate, the server bundles and the relay need', () => {
   const callOf = (platforms) =>
     Object.entries(release.jobs).find(
       ([, job]) => job.uses === './.github/workflows/mixdogd-build.yml' && (job.with?.platforms ?? 'all') === platforms
@@ -77,7 +77,7 @@ test('the Unix programs are one call of their own, which the server bundles and 
   assert.deepEqual(targetsOf('unix'), UNIX);
   assert.deepEqual(targetsOf('windows'), ['x86_64-pc-windows-msvc']);
   assert.deepEqual(targetsOf('all'), [...UNIX, 'x86_64-pc-windows-msvc'].sort(), 'other callers still build every leg');
-  for (const job of ['server-cores', 'stage-relay']) {
+  for (const job of ['coverage-gate', 'server-cores', 'stage-relay']) {
     assert.ok(needsOf(release.jobs[job]).includes(unix), `${job} needs the Unix call`);
     assert.ok(!ancestors(release.jobs, job).has(windows), `${job} never waits for the Windows build`);
   }
@@ -100,6 +100,7 @@ test('the branch and the tag move only once the hidden draft holds the whole rel
     'server-bundle-assets',
     'pack-npm',
     'verify-npm-install',
+    'linux-verify-tests',
     'linux-verify-full',
     'validate',
   ])
@@ -150,4 +151,51 @@ test('the job that pushes the refs reads the complete draft itself, right before
   for (const value of Object.values(env))
     for (const [, dep] of String(value).matchAll(/needs\.([\w-]+)\.outputs/g))
       assert.ok(needsOf(job).includes(dep), `push-release-refs needs ${dep} directly`);
+});
+
+test('Linux arm64 source tests run before Linux packaging or mixdogd completes', () => {
+  const testsJob = release.jobs['linux-verify-tests'];
+  const fullJob = release.jobs['linux-verify-full'];
+  const shaGate = release.jobs['linux-verify-sha-gate'];
+  assert.equal(testsJob.uses, './.github/workflows/linux-desktop-verify.yml');
+  assert.equal(testsJob.with.tests_only, true);
+  assert.equal(testsJob.with.arm64_tests_only, true);
+  assert.equal(fullJob.with.skip_tests, true);
+  const before = ancestors(release.jobs, 'linux-verify-tests');
+  assert.ok(before.has('linux-native-tools'), 'linux-verify-tests waits for linux-native-tools');
+  for (const blocked of [
+    'desktop-linux-x64',
+    'desktop-linux-arm64',
+    'desktop-linux-x64-prepare',
+    'desktop-linux-arm64-prepare',
+    'mixdogd-unix',
+    'mixdogd-windows',
+    'server-cores',
+  ])
+    assert.ok(!before.has(blocked), `linux-verify-tests does not wait for ${blocked}`);
+  for (const dep of ['linux-verify-tests', 'linux-verify-full'])
+    assert.ok(needsOf(shaGate).includes(dep), `linux-verify-sha-gate needs ${dep}`);
+});
+
+test('publish downloads only the npm tarball artifact into staged-npm/npm-tarballs', () => {
+  const pack = release.jobs['pack-npm'];
+  const pub = release.jobs.publish;
+  assert.equal(pack.outputs.tarball_artifact_id, '${{ steps.tarball-only.outputs.artifact-id }}');
+  const upload = pack.steps.find((s) => s.id === 'tarball-only');
+  assert.equal(upload.with.path, 'npm-tarballs/*.tgz');
+  const download = pub.steps.find(
+    (s) => s.uses?.startsWith('actions/download-artifact@') && s.with?.['artifact-ids'] === '${{ needs.pack-npm.outputs.tarball_artifact_id }}'
+  );
+  assert.ok(download, 'publish downloads tarball_artifact_id');
+  assert.equal(download.with['digest-mismatch'], 'error');
+  assert.equal(download.with.path, 'staged-npm/npm-tarballs');
+});
+
+test('macOS arm64 and x64 packaging run in parallel on distinct runners with Rosetta 2 on hosted ARM64', () => {
+  assert.equal(release.jobs['desktop-darwin-arm64'].with.runner, 'mixdog-m4-gate');
+  assert.equal(release.jobs['desktop-darwin-x64'].with.runner, 'macos-15');
+  const steps = load('desktop-package.yml').jobs.package.steps;
+  const rosetta = steps.findIndex((s) => /--install-rosetta/.test(s.run ?? ''));
+  const setupNode = steps.findIndex((s) => s.uses?.startsWith('actions/setup-node@'));
+  assert.ok(rosetta >= 0 && rosetta < setupNode, 'Rosetta 2 check runs before setup-node');
 });

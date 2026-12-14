@@ -18,7 +18,6 @@ import { buildInventory, checkoutProblem, headOf, trackedFiles } from './invento
 import { loadPlan } from './plan.mjs';
 import { reconcile, reconcileJoin } from './reconcile.mjs';
 import { readReceipts } from '../receipt.mjs';
-import { loadActions, loadWorkflows, wiringProblems } from './wiring.mjs';
 
 function flags(argv) {
   const out = {};
@@ -44,7 +43,8 @@ function receiptFiles(dir) {
   return out;
 }
 
-function wiringCommand({ root, plan }) {
+async function wiringCommand({ root, plan }) {
+  const { loadActions, loadWorkflows, wiringProblems } = await import('./wiring.mjs');
   const problems = wiringProblems(loadWorkflows(root), plan, loadActions(root));
   for (const problem of problems) console.error(problem);
   if (problems.length) return 1;

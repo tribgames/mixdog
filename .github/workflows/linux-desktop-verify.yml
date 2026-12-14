@@ -49,6 +49,14 @@ on:
         description: "Run the root and desktop suites on arm64 only; the caller already ran them on x64 for this source."
         type: boolean
         default: false
+      tests_only:
+        description: "Run only the root and desktop test suites (plus plan); skip packaging, verify, update-path, and container-smoke."
+        type: boolean
+        default: false
+      skip_tests:
+        description: "Skip the root and desktop test suites when another call in the same run already ran them."
+        type: boolean
+        default: false
     outputs:
       verified_sha:
         description: "The commit SHA every job of this run checked out and verified"
@@ -76,7 +84,7 @@ jobs:
         with:
           expected: ${{ inputs.ref || github.sha }}
       - name: Require both prebuilt artifact IDs
-        if: inputs.packages_prebuilt
+        if: inputs.packages_prebuilt && !inputs.tests_only
         env:
           X64_ARTIFACT: ${{ inputs.package_x64_id }}
           ARM64_ARTIFACT: ${{ inputs.package_arm64_id }}
@@ -114,7 +122,7 @@ jobs:
   # app's own core and the four server cores). The release workflow builds them
   # once itself and sets mixdogd_prebuilt.
   mixdogd:
-    if: ${{ !inputs.mixdogd_prebuilt }}
+    if: ${{ !inputs.mixdogd_prebuilt && !inputs.tests_only }}
     uses: ./.github/workflows/mixdogd-build.yml
     with:
       ref: ${{ inputs.ref || github.sha }}
@@ -122,7 +130,7 @@ jobs:
 
   server-cores:
     needs: [plan, mixdogd]
-    if: ${{ !cancelled() && !inputs.server_cores_prebuilt && needs.plan.result == 'success' && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.tests_only && !inputs.server_cores_prebuilt && needs.plan.result == 'success' && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') }}
     uses: ./.github/workflows/server-cores-build.yml
     with:
       ref: ${{ needs.plan.outputs.sha }}
@@ -130,7 +138,7 @@ jobs:
   tests:
     name: tests-${{ matrix.suite }}-${{ matrix.arch }}-${{ matrix.shard }}
     needs: native-tools
-    if: ${{ !cancelled() && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.skip_tests && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     # onnxruntime-node's postinstall fetches the CUDA execution-provider
@@ -273,7 +281,7 @@ jobs:
   verify:
     name: linux-${{ matrix.arch }}
     needs: [plan, native-tools, mixdogd, server-cores]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') && (needs.server-cores.result == 'success' || needs.server-cores.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.tests_only && needs.plan.result == 'success' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') && (needs.server-cores.result == 'success' || needs.server-cores.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -540,7 +548,7 @@ jobs:
   build-next:
     name: build-next-x64
     needs: [plan, native-tools, mixdogd, server-cores]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') && (needs.server-cores.result == 'success' || needs.server-cores.result == 'skipped') }}
+    if: ${{ !cancelled() && !inputs.tests_only && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && (needs.mixdogd.result == 'success' || needs.mixdogd.result == 'skipped') && (needs.server-cores.result == 'success' || needs.server-cores.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -661,7 +669,7 @@ jobs:
   update-path:
     name: update-path-x64
     needs: [plan, native-tools, verify, build-next]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && needs.verify.result == 'success' && needs.build-next.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.tests_only && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && needs.verify.result == 'success' && needs.build-next.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -749,7 +757,7 @@ jobs:
   container-smoke:
     name: container-${{ matrix.id }}-${{ matrix.arch }}
     needs: [plan, native-tools, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && needs.verify.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.tests_only && needs.plan.result == 'success' && needs.plan.outputs.full == 'true' && (needs.native-tools.result == 'success' || needs.native-tools.result == 'skipped') && needs.verify.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     # The smokes are short and off the release's critical path; three at a

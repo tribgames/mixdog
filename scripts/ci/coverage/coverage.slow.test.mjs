@@ -1068,10 +1068,10 @@ test('the verdict cannot be switched off: any condition, tolerated failure, edit
     [
       'a leg of two profiles uploads its evidence after one of them only',
       (w) => {
-        gateOf(w)['core-pg-macos'].steps.find((step) => step.uses === './.github/actions/upload-evidence').if =
+        gateOf(w)['core-tests-macos'].steps.find((step) => step.uses === './.github/actions/upload-evidence').if =
           "${{ !cancelled() && (steps.services_pg.outcome == 'success' || steps.services_pg.outcome == 'failure') }}";
       },
-      /job core-pg-macos: its evidence upload has the condition/,
+      /job core-tests-macos: its evidence upload has the condition/,
     ],
     [
       'the join of the prepared runtime is tolerated',
@@ -2460,11 +2460,11 @@ test("the workflows spell the gate's artifact names: the rust-lists upload and t
   // the listing names the list leg the plan gives its variant
   const binding = gate.jobs['core-list-linux'].steps.find((step) => step.id === 'ignored-audit').run;
   assert.match(binding, /printf '\{"leg":"%s","sha":"%s"\}\\n' "\$\{OS\}\/core-list\/1of1"/);
-  const macUpload = gate.jobs['core-pg-macos'].steps.find(
+  const macUpload = gate.jobs['core-tests-macos'].steps.find(
     (step) => /upload-artifact/.test(step.uses ?? '') && /rust-lists/.test(step.with.name)
   );
   assert.equal(macUpload.with.name, artifactTemplate('rust-lists', 'macos'));
-  const macBinding = gate.jobs['core-pg-macos'].steps.find((step) => step.id === 'ignored-audit').run;
+  const macBinding = gate.jobs['core-tests-macos'].steps.find((step) => step.id === 'ignored-audit').run;
   assert.match(macBinding, /printf '\{"leg":"%s","sha":"%s"\}\\n' "macos\/core-list\/1of1"/);
   for (const variant of loadPlan().rust.variants) assert.equal(variant.listLeg, `${variant.os}/core-list/1of1`);
   assert.match(

@@ -249,7 +249,7 @@ jobs:
   # (scripts/ci/coverage/wiring.mjs checks that, and the sink list, on every change to a workflow).
   coverage-gate:
     name: full-release-coverage
-    needs: identity
+    needs: [identity, mixdogd-unix]
     uses: ./.github/workflows/release-gate.yml
     permissions:
       contents: read
@@ -623,6 +623,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       artifact_id: ${{ steps.tarballs.outputs.artifact-id }}
+      tarball_artifact_id: ${{ steps.tarball-only.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -672,6 +673,14 @@ jobs:
           path: |
             npm-tarballs/*.tgz
             npm-runtime/*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ inputs.rehearsal && 1 || 7 }}
+      - name: Stage the npm tarball alone for publish
+        id: tarball-only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-tarball-${{ github.run_attempt }}
+          path: npm-tarballs/*.tgz
           if-no-files-found: error
           retention-days: ${{ inputs.rehearsal && 1 || 7 }}
 
@@ -827,7 +836,7 @@ jobs:
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
-      runner: mixdog-m4-gate
+      runner: macos-15
       platform: darwin
       arch: x64
       artifact_arch: x64
@@ -914,10 +923,27 @@ jobs:
       target: linux
       prepared_runtime_id: ${{ needs.desktop-linux-arm64-prepare.outputs.prepared_runtime_id }}
 
-  # All full Linux checks use the immutable artifacts of the two packagers.
+  # The arm64 root and desktop suites need only the glibc 2.28 native tools (not the built Linux packages), so they start
+  # as soon as linux-native-tools finishes instead of waiting behind desktop-linux-x64 / desktop-linux-arm64.
+  # The x64 suites are not repeated here (arm64_tests_only): the gate ran them on this source.
+  linux-verify-tests:
+    needs: [identity, linux-native-tools]
+    uses: ./.github/workflows/linux-desktop-verify.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      full: false
+      native_tools_prebuilt: true
+      mixdogd_prebuilt: true
+      server_cores_prebuilt: true
+      arm64_tests_only: true
+      tests_only: true
+      ref: ${{ inputs.ref }}
+
+  # All full Linux package checks use the immutable artifacts of the two packagers.
   # Their byte records, not merely the shared source SHA, also gate publication.
-  # The x64 root and desktop suites are not repeated here (arm64_tests_only): the
-  # gate ran them on this source, and only arm64 is exercised nowhere else.
+  # The arm64 source tests run earlier in linux-verify-tests (skip_tests: true here).
   # server-cores needs only the call of the four Unix mixdogd builds, so this never
   # waits for the Windows mixdogd leg.
   linux-verify-full:
@@ -935,31 +961,36 @@ jobs:
       package_x64_id: ${{ needs.desktop-linux-x64.outputs.linux_package_id }}
       package_arm64_id: ${{ needs.desktop-linux-arm64.outputs.linux_package_id }}
       arm64_tests_only: true
+      skip_tests: true
       # Every checkout inside the called workflow uses this exact commit
       # (and asserts HEAD == ref), not the caller's default-branch sha.
       ref: ${{ inputs.ref }}
 
-  # The commit the Linux verification actually checked out must be the release commit.
+  # The commit both Linux verification calls actually checked out must be the release commit.
   linux-verify-sha-gate:
-    needs: [linux-verify-full]
+    needs: [linux-verify-tests, linux-verify-full]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - env:
-          VERIFIED: ${{ needs.linux-verify-full.outputs.verified_sha }}
+          VERIFIED_TESTS: ${{ needs.linux-verify-tests.outputs.verified_sha }}
+          VERIFIED_FULL: ${{ needs.linux-verify-full.outputs.verified_sha }}
           RELEASE_SHA: ${{ inputs.ref }}
         run: |
-          echo "verified: $VERIFIED"
-          echo "release:  $RELEASE_SHA"
-          test -n "$VERIFIED"
-          test "$VERIFIED" = "$RELEASE_SHA"
+          echo "verified tests: $VERIFIED_TESTS"
+          echo "verified full:  $VERIFIED_FULL"
+          echo "release:        $RELEASE_SHA"
+          test -n "$VERIFIED_TESTS"
+          test "$VERIFIED_TESTS" = "$RELEASE_SHA"
+          test -n "$VERIFIED_FULL"
+          test "$VERIFIED_FULL" = "$RELEASE_SHA"
 
   # The complete hidden draft, before any ref moves: the merged macOS feed and the runtime archives join it, and the exact asset set
   # (every package, update feed, server bundle and runtime archive, by name, size and digest) is verified. push-release-refs needs
   # this job. A rehearsal runs it on its own draft.
   seal-release:
     name: seal-hidden-release
-    needs: [identity, coverage-gate, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
+    needs: [identity, coverage-gate, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-tests, linux-verify-full, linux-verify-sha-gate]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -1090,18 +1121,18 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Require the verified npm artifact ID
+      - name: Require the verified npm tarball artifact ID
         env:
-          NPM_ARTIFACT: ${{ needs.pack-npm.outputs.artifact_id }}
+          NPM_TARBALL_ARTIFACT: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
         shell: bash
-        run: '[[ "$NPM_ARTIFACT" =~ ^[0-9]+$ ]]'
+        run: '[[ "$NPM_TARBALL_ARTIFACT" =~ ^[0-9]+$ ]]'
 
-      - name: Download staged npm package
+      - name: Download staged npm tarball
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact-ids: ${{ needs.pack-npm.outputs.artifact_id }}
+          artifact-ids: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
           digest-mismatch: error
-          path: staged-npm
+          path: staged-npm/npm-tarballs
 
       # push-release-refs created the tag at the commit the gate verified; a rehearsal creates none.
       - name: Require the release tag to name the verified commit
