@@ -584,11 +584,15 @@ impl mixdog_core_session::session::ResumedTools for AiRouteFacts {
         let prepared = self.prepare_tools.prepare(&resume_header(&scoped)).await;
         let skills_off = mixdog_mcp::skill_catalog::skills_disabled_by_env();
         let resumed = resumed_change(&surface, self.resumed_surface.as_ref(), header, &scoped, prepared, (self.hidden_agent)(agent), skills_off).await;
-        let mut change = match resumed {
-            Ok(change) => change,
-            Err(kept) if minted_guard.scope.is_none() && kept.set.is_empty() && kept.unset.is_empty() => return None,
-            Err(kept) => kept,
-        };
+        let failed = resumed.is_err();
+        let mut change = resumed.unwrap_or_else(|kept| kept);
+        if header.get("provider").and_then(Value::as_str).is_some_and(|p| p.starts_with("acp-")) {
+            let window = super::route_change::RunHostRouteChange::refresh_window(self, header);
+            super::route_change::merge(&mut change, window);
+        }
+        if failed && minted_guard.scope.is_none() && change.set.is_empty() && change.unset.is_empty() {
+            return None;
+        }
         if let Some(scope) = minted_guard.scope.take() {
             change.set.insert("mcpScopeId".to_owned(), Value::String(scope));
         }

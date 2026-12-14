@@ -1145,11 +1145,12 @@ impl Agents {
         }
     }
 
-    /// The window `preset`'s agent last reported on `model`, stated as a model row states a window (`contextWindow`, and
-    /// the `maxContextWindow` a route can be sized up to); `None` until it has reported one.
+    /// The window `preset`'s agent last reported on `model`, stated as a model row states a window (default
+    /// `contextWindow`, and the `maxContextWindow` a route can be sized up to); `None` until it has reported one.
     pub fn window_meta(&self, preset: &AgentPreset, model: &str) -> Option<Value> {
-        let size = self.reported_window(preset, model)?;
-        Some(json!({ "contextWindow": size, "maxContextWindow": size }))
+        let max_window = self.reported_window(preset, model)?;
+        let default_window = crate::runs::AcpWindow::Automatic.effective(max_window);
+        Some(json!({ "contextWindow": default_window, "maxContextWindow": max_window }))
     }
 
     /// `preset`'s agent serves the account again (it answered a turn, or a sign-in succeeded): a standing refusal ends.
@@ -2228,9 +2229,10 @@ impl mixdog_core_session::session::purge::SessionAgentProcesses for Agents {
 }
 
 /// The Mixdog controls an agent's session has no use for: the agent owns its reasoning effort and its model's service
-/// options. The context window applies: the agent's reported size is the raw window, and the user's selection sets the
-/// effective window and the compaction boundary below it. A compaction replaces the stored conversation with its
-/// summary, and the agent's next turn starts a session of its own on that summary.
+/// options. The context window applies: the agent's reported size is the raw maximum, the default follows the common
+/// non-local context policy, and an explicit user selection sets the effective window and the compaction boundary up to
+/// that maximum. A compaction replaces the stored conversation with its summary, and the agent's next turn starts a
+/// session of its own on that summary.
 pub const NOT_APPLICABLE: [&str; 4] = ["effort", "autoEffort", "fast", "fallbacks"];
 
 #[cfg(test)]

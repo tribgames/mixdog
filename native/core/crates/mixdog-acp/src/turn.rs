@@ -241,9 +241,8 @@ pub struct TurnContext {
     /// The header change that records the agent's session with the conversation. It is saved once the prompt is
     /// written to the agent and never before: a session is recorded only as holding what the prompt carried to it.
     pub record: Option<HeaderChange>,
-    /// The window the user selected for the session, below the agent's own: it sets the effective window and the
-    /// compaction boundary, and the agent's reports move only the raw window.
-    pub selected_window: Option<u64>,
+    /// A percentage must be evaluated against each report, not against the guess before the first report.
+    pub selected_window: crate::runs::AcpWindow,
     /// The session's attachments, used to resolve `AttachmentRef` parts in tool results and steering prompts.
     pub attachments: Option<Arc<dyn crate::runs::Attachments>>,
     /// Where the pictures the agent shows are kept; `None` for a turn whose pictures are shown nowhere.
@@ -1067,7 +1066,7 @@ impl Reply<'_> {
                 self.surface.context_update(usage).await?;
             }
             self.seen_context = Some((count, context));
-            let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
+            let effective = self.context.selected_window.effective(context.size);
             let auto_config = (!self.replying)
                 .then(|| self.context.mid_turn_compaction.as_ref().and_then(|cfg| (cfg.trigger)(effective).map(|trigger| (trigger, cfg.after_rollover))))
                 .flatten();
@@ -1953,7 +1952,7 @@ impl Reply<'_> {
         if compaction.after_rollover && !self.saw_live_usage {
             return;
         }
-        let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
+        let effective = self.context.selected_window.effective(context.size);
         let Some(trigger) = (compaction.trigger)(effective) else { return };
         let next = used.saturating_add(self.pending_appended()).saturating_add(handing);
         if next >= trigger {
@@ -4044,7 +4043,7 @@ mod tests {
             steer_port: None,
             send_now: None,
             record: None,
-            selected_window: None,
+            selected_window: crate::runs::AcpWindow::Automatic,
             attachments: None,
             pictures: None,
             transcript: None,

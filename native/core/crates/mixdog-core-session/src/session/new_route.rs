@@ -64,9 +64,15 @@ pub(super) fn record_route(header: &Map<String, Value>, legacy_switch_on: bool) 
         request.insert("account".into(), account.clone());
     }
     // The window the session recorded, or none: a resumed session does not take the one its model saved since.
-    for key in ["contextPercent", "contextTokens"] {
-        if let Some(window) = header.get(key).filter(|window| truthy(Some(window))) {
-            request.insert(key.into(), window.clone());
+    let acp = header.get("provider").and_then(Value::as_str).is_some_and(|p| p.starts_with("acp-"));
+    if !acp || !mixdog_ai::service::admin_route::acp_context_is_default(header) {
+        for key in ["contextPercent", "contextTokens"] {
+            if let Some(window) = header.get(key).filter(|window| truthy(Some(window))) {
+                request.insert(key.into(), window.clone());
+            }
+        }
+        if acp && request.contains_key("contextPercent") {
+            request.insert("contextDefaultPercent".into(), header.get("contextDefaultPercent").cloned().unwrap_or(Value::Null));
         }
     }
     if !request.contains_key("contextPercent") && !request.contains_key("contextTokens") {
@@ -188,6 +194,28 @@ mod tests {
     }
 
     #[test]
+    fn reopening_acp_distinguishes_an_old_default_from_a_selected_full_window() {
+        let mut header = json!({ "provider": "acp-antigravity", "model": "gemini-4-neon", "contextPercent": 100, "selectedContextWindow": 1_048_576 });
+        let reopen = |header: &Value| record_route(header.as_object().unwrap(), false).unwrap();
+        let automatic = reopen(&header);
+        assert!(!automatic.contains_key("contextPercent"));
+        assert_eq!(automatic.get("contextTokens"), Some(&Value::Null));
+        let window = |header: &Value| {
+            let request = reopen(header);
+            let route = mixdog_ai::service::admin_route::resolve_route(&Map::new(), &request, &|_, _| true).unwrap();
+            mixdog_ai::service::admin_route::resolve_route_context_state(&route, Some(&json!({ "contextWindow": 1_048_576 })))
+        };
+        assert_eq!(window(&header).selected_context_window, Some(500_000.0));
+        let old_half = json!({ "provider": "acp-antigravity", "model": "gemini-4-neon", "contextPercent": 50, "selectedContextWindow": 524_288 });
+        assert_eq!(window(&old_half).context_tokens, Some(524_288.0));
+        header["contextDefaultPercent"] = json!(50);
+        assert_eq!(window(&header).selected_context_window, Some(1_048_576.0));
+        header["contextPercent"] = json!(50);
+        header["contextTokens"] = json!(524_288);
+        assert_eq!(reopen(&header)["contextTokens"], json!(524_288));
+    }
+
+    #[test]
     fn explicit_effort_auto_and_legacy_flag_survive_draft_pick() {
         for (label, state) in [("auto", true), ("manual", false)] {
             let input = json!({ "provider": "p", "model": "m", "effort": "high", "effortAuto": state });
@@ -228,6 +256,11 @@ pub fn create_keys(route: &Map<String, Value>) -> Result<Map<String, Value>, Str
     keys.insert("codexWireSessionId".into(), wire);
     let percent = mixdog_ai::service::admin_route::clean_context_percent(route.get("contextPercent"));
     keys.insert("contextPercent".into(), percent.map_or(Value::Null, mixdog_js::json_number));
+    if text("provider").starts_with("acp-")
+        && let Some(default) = route.get("contextDefaultPercent")
+    {
+        keys.insert("contextDefaultPercent".into(), default.clone());
+    }
     if let Some(tokens) = mixdog_ai::service::admin_route::normalize_context_tokens(route.get("contextTokens")) {
         keys.insert("contextTokens".into(), mixdog_js::json_number(tokens));
     }

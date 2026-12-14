@@ -80,22 +80,38 @@ fn positive_tokens(value: Option<&Value>) -> f64 {
 pub fn context_window_range(provider: &str, context_window: Option<&Value>, max_context_window: Option<&Value>) -> (f64, f64) {
     let served = positive_tokens(context_window);
     let max_window = served.max(positive_tokens(max_context_window));
-    if served <= DEFAULT_CONTEXT_WINDOW_CEILING {
-        return (served, max_window);
-    }
     let lower = provider.to_lowercase();
-    // An agent's window is its own: its whole reported window is the default, and a selection goes below it.
-    if lower == "mixdog-local" || lower == "local" || lower.starts_with("acp-") {
+    if lower == "mixdog-local" || lower == "local" {
         return (served, max_window);
     }
-    if js_round(DEFAULT_CONTEXT_WINDOW_CEILING / max_window * 10.0) >= 10.0 {
-        return (served, max_window);
+    (default_context_window(served, max_window), max_window)
+}
+
+pub fn default_context_window(served: f64, max_window: f64) -> f64 {
+    if served <= DEFAULT_CONTEXT_WINDOW_CEILING || js_round(DEFAULT_CONTEXT_WINDOW_CEILING / max_window * 10.0) >= 10.0 {
+        return served;
     }
-    (DEFAULT_CONTEXT_WINDOW_CEILING, max_window)
+    DEFAULT_CONTEXT_WINDOW_CEILING
+}
+
+pub fn acp_context_is_default(route: &Obj) -> bool {
+    if normalize_context_tokens(route.get("contextTokens")).is_some() {
+        return false;
+    }
+    let Some(percent) = clean_context_percent(route.get("contextPercent")) else { return false };
+    match route.get("contextDefaultPercent") {
+        Some(default) => clean_context_percent(Some(default)) == Some(percent),
+        // Before the ceiling, ACP materialized its default as 100% plus the selected window.
+        None => percent == 100.0 && normalize_context_tokens(route.get("selectedContextWindow")).is_some(),
+    }
 }
 
 fn clamp_percent(p: f64) -> f64 {
     p.clamp(10.0, 100.0)
+}
+
+fn context_default_percent(default_window: f64, max_window: f64) -> f64 {
+    clamp_percent(js_round(default_window / max_window * 10.0) * 10.0)
 }
 
 /// The three fields of `resolveRouteContextState` (`None` = undefined).
@@ -116,8 +132,8 @@ pub fn resolve_route_context_state(route: &Obj, window_meta: Option<&Value>) -> 
     if max_window == 0.0 {
         return ContextState::default();
     }
-    let default_percent = clamp_percent(js_round(default_window / max_window * 10.0) * 10.0);
     if let Some(requested) = normalize_context_tokens(route.get("contextTokens")) {
+        let default_percent = context_default_percent(default_window, max_window);
         let tokens = (max_window * 0.1).ceil().max(requested.min(max_window));
         if tokens == default_window {
             return ContextState {
@@ -134,15 +150,42 @@ pub fn resolve_route_context_state(route: &Obj, window_meta: Option<&Value>) -> 
             context_tokens: Some(tokens),
         };
     }
-    let requested = number(route.get("contextPercent"));
-    let percent = if requested.is_finite() && requested > 0.0 { clamp_percent(js_round(requested / 10.0) * 10.0) } else { default_percent };
-    let selected = if percent == default_percent { default_window } else { 1.0_f64.max((max_window * percent / 100.0).floor()) };
+    let acp = provider.starts_with("acp-");
+    let automatic = acp && acp_context_is_default(route);
+    let requested = if automatic { None } else { clean_context_percent(route.get("contextPercent")) };
+    context_share_state(default_window, max_window, requested, acp && route.contains_key("contextDefaultPercent"))
+}
+
+pub fn context_share_state(default_window: f64, max_window: f64, requested: Option<f64>, explicit: bool) -> ContextState {
+    let default_percent = context_default_percent(default_window, max_window);
+    let percent = requested.unwrap_or(default_percent);
+    // A previously explicit share may now land on the default stop (524,288 vs 500,000 on Gemini).
+    let at_default = requested.is_none() || (percent == default_percent && !explicit);
+    let selected = if at_default { default_window } else { 1.0_f64.max((max_window * percent / 100.0).floor()) };
     ContextState {
         context_percent: Some(percent),
         context_default_percent: Some(default_percent),
         selected_context_window: Some(selected),
-        context_tokens: None,
+        context_tokens: (percent == default_percent && selected != default_window).then_some(selected),
     }
+}
+
+pub fn agent_context_selection(route: &Obj, window_meta: Option<&Value>) -> Obj {
+    let state = resolve_route_context_state(route, window_meta);
+    let mut chosen = Obj::new();
+    let percent = state.context_percent.map(jnum).or_else(|| route.get("contextPercent").cloned());
+    let tokens = if state.context_default_percent.is_some() { state.context_tokens.map(jnum) } else { route.get("contextTokens").cloned() };
+    for (key, value) in [("contextPercent", percent), ("selectedContextWindow", state.selected_context_window.map(jnum)), ("contextTokens", tokens)] {
+        if let Some(value) = value.filter(|v| truthy(Some(v))) {
+            chosen.insert(key.into(), value);
+        }
+    }
+    if let Some(default) = state.context_default_percent
+        && clean(route.get("provider")).starts_with("acp-")
+    {
+        chosen.insert("contextDefaultPercent".into(), jnum(default));
+    }
+    chosen
 }
 
 // presets and saved settings
@@ -379,6 +422,12 @@ pub fn resolve_route(config: &Obj, request: &Obj, is_known: &dyn Fn(&str, &Obj) 
         route.insert("modelParameters".into(), Value::Object(params));
         if let Some(p) = percent {
             route.insert("contextPercent".into(), jnum(p));
+            if clean(route.get("provider")).starts_with("acp-") {
+                let default = if explicit_percent { request.get("contextDefaultPercent") } else { saved.get("contextPercent").map(|_| &Value::Null) };
+                if let Some(default) = default {
+                    route.insert("contextDefaultPercent".into(), default.clone());
+                }
+            }
         }
         if let Some(t) = tokens {
             route.insert("contextTokens".into(), jnum(t));

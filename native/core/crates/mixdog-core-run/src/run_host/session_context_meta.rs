@@ -7,7 +7,7 @@
 //! runtime's `runtimeContextWindow` (its allocated capacity) bounds the selected window.
 
 use mixdog_ai::catalog::CatalogService;
-use mixdog_ai::service::admin_route::context_window_range;
+use mixdog_ai::service::admin_route::{ContextState, acp_context_is_default, context_share_state, context_window_range, default_context_window};
 use mixdog_js::{json_number, to_number_of};
 use mixdog_protocol::ProviderId;
 use serde_json::{Map, Value};
@@ -21,6 +21,7 @@ pub struct ContextMeta {
     pub effective_context_window_percent: Value,
     pub auto_compact_token_limit: Value,
     pub compact_boundary_tokens: Value,
+    pub acp_selection: Option<ContextState>,
 }
 
 type Obj = Map<String, Value>;
@@ -116,40 +117,59 @@ fn provider_raw_window(provider: &str, info: Option<&Obj>, catalog: Option<&Obj>
     }
 }
 
-fn acp_default_percent(served: f64, max_served: f64) -> f64 {
-    if max_served <= 0.0 {
-        return 100.0;
-    }
-    (((served / max_served) * 10.0 + 0.5).floor() * 10.0).clamp(10.0, 100.0)
+#[derive(Clone, Copy, Default)]
+pub enum AcpWindow {
+    #[default]
+    Automatic,
+    Tokens(u64),
+    Share {
+        requested: Option<f64>,
+        original_default: Option<f64>,
+    },
 }
 
-/// Automatic defaults store `selectedContextWindow` alongside a default `contextPercent` (or equal
-/// to the previous `rawContextWindow`); distinguish them from explicit user limits so sessions
-/// follow updated provider reports while preserving explicit lower caps.
-fn acp_requested_window(seed: Option<&Obj>, provider: &str, served: f64, max_served: f64, whole_window: bool) -> f64 {
-    let seed_field = |key: &str| seed.and_then(|s| s.get(key));
-    if let Some(tokens) = positive_int(seed_field("contextTokens")) {
-        return tokens.min(max_served);
-    }
-    let default_percent = bounded_percent(seed_field("contextDefaultPercent"), None).unwrap_or_else(|| acp_default_percent(served, max_served));
-    if let Some(percent) = bounded_percent(seed_field("contextPercent"), None) {
-        if (percent - default_percent).abs() < 1e-9 {
-            return served;
+impl AcpWindow {
+    pub fn from_header(seed: &Obj) -> Self {
+        if let Some(tokens) = positive_int(seed.get("contextTokens")) {
+            return Self::Tokens(tokens as u64);
         }
-        return (max_served * percent / 100.0).floor().max(1.0);
-    }
-    if let Some(selected) = positive_int(seed_field("selectedContextWindow")) {
+        let selected = positive_int(seed.get("selectedContextWindow"));
+        if let Some(percent) = bounded_percent(seed.get("contextPercent"), None) {
+            let requested = (!acp_context_is_default(seed)).then_some(percent);
+            // Null is an unresolved fallback stop. Older seated routes had a selection but no default marker.
+            let original_default = match seed.get("contextDefaultPercent") {
+                Some(value) => bounded_percent(Some(value), None),
+                None => selected.map(|_| 100.0),
+            };
+            return Self::Share { requested, original_default };
+        }
+        let Some(selected) = selected else { return Self::Automatic };
         // A fallback hop writes the computed window and clears both user selectors.
-        if seed_field("contextTokens") == Some(&Value::Null) && seed_field("contextPercent") == Some(&Value::Null) {
-            return served;
+        if seed.get("contextTokens") == Some(&Value::Null) && seed.get("contextPercent") == Some(&Value::Null) {
+            return Self::Automatic;
         }
-        let prev_raw = positive_int(seed_field("rawContextWindow")).or_else(|| positive_int(seed_field("raw_context_window")));
-        if prev_raw.is_some_and(|prev| (selected - prev).abs() < 1e-9) {
-            return served;
-        }
-        return selected.min(max_served);
+        let prev_raw = positive_int(seed.get("rawContextWindow")).or_else(|| positive_int(seed.get("raw_context_window")));
+        if prev_raw == Some(selected) { Self::Automatic } else { Self::Tokens(selected as u64) }
     }
-    if whole_window { served } else { context_window_range(provider, Some(&json_number(served)), None).0 }
+
+    pub fn effective(self, size: u64) -> u64 {
+        self.resolve(size as f64, size as f64, false).0 as u64
+    }
+
+    fn resolve(self, served: f64, max_served: f64, whole_window: bool) -> (f64, Option<ContextState>) {
+        let default = if whole_window { served } else { default_context_window(served, max_served) };
+        match self {
+            Self::Automatic => (default, None),
+            Self::Tokens(tokens) => ((tokens as f64).min(max_served), None),
+            Self::Share { requested, original_default } => {
+                let mut state = context_share_state(default, max_served, requested, original_default.is_some());
+                if requested.is_some() && original_default.is_some() {
+                    state.context_default_percent = original_default;
+                }
+                (state.selected_context_window.unwrap_or(default), Some(state))
+            }
+        }
+    }
 }
 
 /// The session's previous derived compaction boundary recorded in `seed`, if any.
@@ -211,16 +231,17 @@ pub fn resolve_context_meta(info: Option<&Obj>, catalog: Option<&Obj>, provider:
     } else {
         served
     };
-    let requested = if acp_antigravity {
-        acp_requested_window(seed, &provider, served, max_served, whole_window)
+    let (requested, acp_selection) = if provider.starts_with("acp-") {
+        seed.map(AcpWindow::from_header).unwrap_or_default().resolve(served, max_served, whole_window)
     } else {
         // A session that records no selection starts from the model's default window, the one the
         // picker shows; a recorded percentage keeps the served window.
         let records_selection = whole_window || bounded_percent(seed_field("contextPercent"), None).is_some();
         let selected_tokens = positive_int(seed_field("contextTokens"));
-        positive_int(seed_field("selectedContextWindow"))
+        let requested = positive_int(seed_field("selectedContextWindow"))
             .or_else(|| selected_tokens.map(|tokens| tokens.min(max_served)))
-            .unwrap_or_else(|| if records_selection { served } else { context_window_range(&provider, Some(&json_number(served)), None).0 })
+            .unwrap_or_else(|| if records_selection { served } else { context_window_range(&provider, Some(&json_number(served)), None).0 });
+        (requested, None)
     };
     let raw = match positive_int(field(info, "runtimeContextWindow")) {
         Some(runtime) => requested.min(runtime),
@@ -266,6 +287,7 @@ pub fn resolve_context_meta(info: Option<&Obj>, catalog: Option<&Obj>, provider:
         effective_context_window_percent: json_number(percent),
         auto_compact_token_limit: limit.map_or(Value::Null, json_number),
         compact_boundary_tokens: json_number(boundary),
+        acp_selection,
     }
 }
 
@@ -354,13 +376,11 @@ mod tests {
 
     use super::*;
 
-    /// An agent's route, which no catalog row sizes, starts from the window the agent last reported (the seed's raw window)
-    /// and takes all of it by default, rather than from the family guess.
     #[test]
     fn an_agents_route_starts_from_the_window_it_reported_and_not_from_a_guess() {
         let meta = |seed: Value| resolve_context_meta(None, None, "acp-antigravity", "default", &seed, false);
         let reported = meta(json!({ "rawContextWindow": 1_048_576 }));
-        assert_eq!((reported.context_window, reported.raw_context_window), (json!(1_048_576), json!(1_048_576)));
+        assert_eq!((reported.context_window, reported.raw_context_window), (json!(500_000), json!(500_000)));
         assert_eq!(meta(json!({})).raw_context_window, json!(128_000), "an agent that never reported stays on the guess");
         let selected = meta(json!({ "rawContextWindow": 1_048_576, "selectedContextWindow": 400_000 }));
         assert_eq!((selected.context_window, selected.raw_context_window), (json!(400_000), json!(400_000)));
@@ -380,19 +400,20 @@ mod tests {
 
     #[test]
     fn acp_antigravity_cold_fallback_matches_catalog_and_keeps_unknown_fallbacks() {
-        for (model, want) in [
-            ("gemini-4-carbon", 1_048_576),
-            ("gemini-4-argon", 1_048_576),
-            ("gemini-4-hydrogen", 1_048_576),
-            ("gemini-4-neon", 1_048_576),
-            ("gemini-3.8-flash", 1_048_576),
-            ("claude-opus-5-5", 1_000_000),
-            ("claude-sonnet-5-5", 1_000_000),
-            ("claude-haiku-4-5", 200_000),
-            ("gpt-oss-120b-medium", 131_072),
-            ("default", 128_000),
-            ("mystery-model", 128_000),
+        for (model, full, want) in [
+            ("gemini-4-carbon", 1_048_576, 500_000),
+            ("gemini-4-argon", 1_048_576, 500_000),
+            ("gemini-4-hydrogen", 1_048_576, 500_000),
+            ("gemini-4-neon", 1_048_576, 500_000),
+            ("gemini-3.8-flash", 1_048_576, 500_000),
+            ("claude-opus-5-5", 1_000_000, 500_000),
+            ("claude-sonnet-5-5", 1_000_000, 500_000),
+            ("claude-haiku-4-5", 200_000, 200_000),
+            ("gpt-oss-120b-medium", 131_072, 131_072),
+            ("default", 128_000, 128_000),
+            ("mystery-model", 128_000, 128_000),
         ] {
+            assert_eq!(resolve_context_meta(None, None, "acp-antigravity", model, &json!({}), true).raw_context_window, json!(full), "{model}");
             let meta = resolve_context_meta(None, None, "acp-antigravity", model, &json!({}), false);
             assert_eq!(meta.raw_context_window, json!(want), "{model}");
             assert_eq!(meta.context_window, json!(want), "{model}");
@@ -419,7 +440,7 @@ mod tests {
             &json!({}),
             false,
         );
-        assert_eq!((larger.raw_context_window, larger.context_window, larger.compact_boundary_tokens), (json!(2_000_000), json!(2_000_000), json!(2_000_000)));
+        assert_eq!((larger.raw_context_window, larger.context_window, larger.compact_boundary_tokens), (json!(500_000), json!(500_000), json!(500_000)));
 
         // Explicit agent report marker outranks catalog fallback when no cached row is present.
         let agent_reported = resolve_context_meta(
@@ -478,7 +499,19 @@ mod tests {
         let report_2m = row(json!({ "contextWindow": 2_000_000, "maxContextWindow": 2_000_000 }));
         let report_256k = row(json!({ "contextWindow": 256_000, "maxContextWindow": 256_000 }));
 
-        // A 1M automatic-default session (full header or bare selectedContextWindow) shrinks to a 524,288 provider report.
+        let default = json!({ "selectedContextWindow": 500_000, "contextPercent": 50, "contextDefaultPercent": 50, "contextTokens": null });
+        for (report, expected) in [(&report_1m, 500_000), (&report_2m, 500_000), (&report_256k, 256_000)] {
+            let meta = resolve_context_meta(report.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &default, false);
+            assert_eq!(meta.context_window, json!(expected));
+            assert_eq!(meta.compact_boundary_tokens, json!(expected));
+        }
+        let full = json!({ "selectedContextWindow": 1_048_576, "contextPercent": 100, "contextDefaultPercent": 50 });
+        assert_eq!(resolve_context_meta(report_1m.as_ref(), None, "acp-antigravity", "gemini-4-neon", &full, false).raw_context_window, json!(1_048_576));
+        let step = |percent| resolve_context_meta(report_1m.as_ref(), None, "acp-antigravity", "gemini-4-neon", &json!({ "contextPercent": percent }), false);
+        assert_eq!(step(50).raw_context_window, json!(500_000));
+        assert_eq!(step(100).raw_context_window, json!(1_048_576));
+
+        // A previous automatic full-window choice must not pin a session to 1M.
         for seed in [
             json!({
                 "rawContextWindow": 1_048_576,
@@ -511,7 +544,7 @@ mod tests {
             let to_512k = resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &seed, false);
             assert_eq!(to_512k.raw_context_window, json!(524_288), "{seed}");
             let to_2m = resolve_context_meta(report_2m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &seed, false);
-            assert_eq!(to_2m.raw_context_window, json!(2_000_000), "{seed}");
+            assert_eq!(to_2m.raw_context_window, json!(500_000), "{seed}");
         }
 
         // Explicit lower limits (contextTokens, non-default contextPercent, or explicit selectedContextWindow) survive and clamp to smaller reports.
@@ -546,8 +579,7 @@ mod tests {
         let row = |value: Value| value.as_object().cloned();
         let catalog = row(json!({ "contextWindow": 1_048_576 }));
 
-        // Persisted derived 256k header with no provider report or selection upgrades to cold 1M fallback
-        // and drops a derived autoCompactTokenLimit equal to the old 256k boundary.
+        // A derived threshold equal to the old boundary must not pin the new default.
         let legacy_header = json!({
             "provider": "acp-antigravity",
             "model": "gemini-4-neon",
@@ -562,9 +594,9 @@ mod tests {
         });
         for cat in [catalog.as_ref(), None] {
             let upgraded = resolve_context_meta(None, cat, "acp-antigravity", "gemini-4-neon", &legacy_header, false);
-            assert_eq!(upgraded.raw_context_window, json!(1_048_576));
-            assert_eq!(upgraded.context_window, json!(1_048_576));
-            assert_eq!(upgraded.compact_boundary_tokens, json!(1_048_576));
+            assert_eq!(upgraded.raw_context_window, json!(500_000));
+            assert_eq!(upgraded.context_window, json!(500_000));
+            assert_eq!(upgraded.compact_boundary_tokens, json!(500_000));
             assert_eq!(upgraded.auto_compact_token_limit, Value::Null);
         }
 
@@ -578,17 +610,17 @@ mod tests {
                 "autoCompactTokenLimit": derived_limit
             });
             let upgraded = resolve_context_meta(None, catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &scaled_header, false);
-            assert_eq!(upgraded.raw_context_window, json!(1_048_576));
+            assert_eq!(upgraded.raw_context_window, json!(500_000));
             assert_eq!(upgraded.effective_context_window_percent, json!(90));
-            assert_eq!(upgraded.context_window, json!(943_718));
-            assert_eq!(upgraded.compact_boundary_tokens, json!(943_718));
+            assert_eq!(upgraded.context_window, json!(450_000));
+            assert_eq!(upgraded.compact_boundary_tokens, json!(450_000));
             assert_eq!(upgraded.auto_compact_token_limit, Value::Null, "{derived_limit}");
         }
 
         // Header carrying only rawContextWindow + derived autoCompactTokenLimit also clears the artifact on growth.
         let minimal_legacy = json!({ "rawContextWindow": 256_000, "autoCompactTokenLimit": 256_000 });
         let minimal_upgraded = resolve_context_meta(None, catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &minimal_legacy, false);
-        assert_eq!(minimal_upgraded.raw_context_window, json!(1_048_576));
+        assert_eq!(minimal_upgraded.raw_context_window, json!(500_000));
         assert_eq!(minimal_upgraded.auto_compact_token_limit, Value::Null);
 
         // An explicit autoCompactTokenLimit strictly below the old 256k boundary survives growth.
@@ -599,8 +631,8 @@ mod tests {
             "autoCompactTokenLimit": 180_000
         });
         let kept = resolve_context_meta(None, catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_threshold, false);
-        assert_eq!(kept.raw_context_window, json!(1_048_576));
-        assert_eq!(kept.context_window, json!(1_048_576));
+        assert_eq!(kept.raw_context_window, json!(500_000));
+        assert_eq!(kept.context_window, json!(500_000));
         assert_eq!(kept.auto_compact_token_limit, json!(180_000));
 
         // A live report of 524,288 also clears a derived 256k autoCompactTokenLimit while growing to 524,288.
@@ -659,13 +691,13 @@ mod tests {
         let legacy = session_context_meta(&catalog, "acp-antigravity-cli", "gemini-4-neon", &json!({})).expect("legacy alias meta");
         assert_eq!(legacy.raw_context_window, json!(512_000));
 
-        // Live snake_case update above the cold fallback survives uncapped while preserving compression settings.
+        // An explicit larger window can use the live maximum, with compression settings preserved.
         *live_row.lock().unwrap() = Some(json!({ "id": "gemini-4-neon", "context_window": 1_500_000 }));
         let grown = session_context_meta(
             &catalog,
             "acp-antigravity",
             "gemini-4-neon",
-            &json!({ "effectiveContextWindowPercent": 90, "autoCompactTokenLimit": 1_200_000 }),
+            &json!({ "contextTokens": 1_500_000, "effectiveContextWindowPercent": 90, "autoCompactTokenLimit": 1_200_000 }),
         )
         .expect("grown meta");
         assert_eq!(grown.raw_context_window, json!(1_500_000));
@@ -678,8 +710,7 @@ mod tests {
         let cold = session_context_meta(&catalog, "acp-antigravity", "gpt-oss-120b-medium", &json!({})).expect("cold meta");
         assert_eq!(cold.raw_context_window, json!(131_072));
 
-        // Cold turn refresh of a persisted 256k header (no snapshot, no live row yet) upgrades to cold 1M fallback
-        // without pinning the derived 256k autoCompactTokenLimit, then shrinks to a 524,288 live adapter report.
+        // A cold turn refresh follows the default before and after a live report.
         let cold_metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
         let cold_catalog = CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), cold_metadata).await;
         let cold_live = Arc::new(Mutex::new(None::<Value>));
@@ -697,7 +728,7 @@ mod tests {
             "autoCompactTokenLimit": 256_000
         });
         let refreshed = session_context_meta(&cold_catalog, "acp-antigravity", "gemini-4-neon", &legacy_header).expect("cold refresh meta");
-        assert_eq!((refreshed.raw_context_window, refreshed.context_window, refreshed.auto_compact_token_limit), (json!(1_048_576), json!(1_048_576), Value::Null));
+        assert_eq!((refreshed.raw_context_window, refreshed.context_window, refreshed.auto_compact_token_limit), (json!(500_000), json!(500_000), Value::Null));
         *cold_live.lock().unwrap() = Some(json!({ "id": "gemini-4-neon", "contextWindow": 524_288, "maxContextWindow": 524_288 }));
         let after_report = session_context_meta(&cold_catalog, "acp-antigravity", "gemini-4-neon", &json!({ "selectedContextWindow": 1_048_576, "contextPercent": 100 })).expect("shrunk meta");
         assert_eq!((after_report.raw_context_window, after_report.context_window, after_report.compact_boundary_tokens), (json!(524_288), json!(524_288), json!(524_288)));

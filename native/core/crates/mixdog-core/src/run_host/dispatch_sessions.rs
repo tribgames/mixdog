@@ -114,6 +114,8 @@ pub fn apply_fallback_to_preset(base: &Value, candidate: &Value) -> Value {
         "effortAuto",
         "modelParameters",
         "contextPercent",
+        "contextDefaultPercent",
+        "selectedContextWindow",
         "contextTokens",
         "account",
         "modelDisplay",
@@ -138,7 +140,7 @@ pub fn apply_fallback_to_preset(base: &Value, candidate: &Value) -> Value {
     if let Some(params) = candidate.get("modelParameters").filter(|value| value.is_object()) {
         out.insert("modelParameters".into(), params.clone());
     }
-    for key in ["contextPercent", "contextTokens"] {
+    for key in ["contextPercent", "contextDefaultPercent", "contextTokens"] {
         if let Some(value) = candidate.get(key).filter(|value| truthy(Some(value))) {
             out.insert(key.into(), value.clone());
         }
@@ -166,9 +168,15 @@ fn config_provider_model_window(config: &Map<String, Value>, raw_provider: &str,
         .cloned()
 }
 
-fn set_context_window(leaf: &mut Map<String, Value>, window: f64, tokens: Option<f64>) {
+fn set_context_window(leaf: &mut Map<String, Value>, window: f64, context: &Map<String, Value>) {
     leaf.insert("selectedContextWindow".into(), mixdog_ai::service::admin_route::jnum(window));
-    match tokens {
+    if let Some(default) = context.get("contextDefaultPercent") {
+        leaf.insert("contextDefaultPercent".into(), default.clone());
+        if let Some(percent) = context.get("contextPercent") {
+            leaf.insert("contextPercent".into(), percent.clone());
+        }
+    }
+    match normalize_context_tokens(context.get("contextTokens")) {
         Some(tokens) => {
             leaf.insert("contextTokens".into(), mixdog_ai::service::admin_route::jnum(tokens));
         }
@@ -181,7 +189,7 @@ fn set_context_window(leaf: &mut Map<String, Value>, window: f64, tokens: Option
 fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primary_windows: &dyn RouteWindows) -> Map<String, Value> {
     let mut primary = route_leaf(Some(&spec.preset));
     if let Some(window) = normalize_context_tokens(spec.context.get("selectedContextWindow")) {
-        set_context_window(&mut primary, window, normalize_context_tokens(spec.context.get("contextTokens")));
+        set_context_window(&mut primary, window, &spec.context);
         return primary;
     }
     if let Some(window) = normalize_context_tokens(spec.preset.get("selectedContextWindow")) {
@@ -190,7 +198,7 @@ fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primar
     }
     let resolved = context_selection(&spec.preset, primary_windows);
     if let Some(window) = normalize_context_tokens(resolved.get("selectedContextWindow")) {
-        set_context_window(&mut primary, window, normalize_context_tokens(resolved.get("contextTokens")));
+        set_context_window(&mut primary, window, &resolved);
         return primary;
     }
     let raw_provider = spec.preset.get("provider").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
@@ -201,9 +209,9 @@ fn primary_fallback_leaf(spec: &PrepareSpec, config: &Map<String, Value>, primar
         && let Some(meta) = config_provider_model_window(config, raw_provider, &canonical, model)
         && let Some(route) = spec.preset.as_object()
     {
-        let state = mixdog_ai::service::admin_route::resolve_route_context_state(route, Some(&meta));
-        if let Some(window) = state.selected_context_window {
-            set_context_window(&mut primary, window, state.context_tokens);
+        let resolved = mixdog_ai::service::admin_route::agent_context_selection(route, Some(&meta));
+        if let Some(window) = normalize_context_tokens(resolved.get("selectedContextWindow")) {
+            set_context_window(&mut primary, window, &resolved);
         }
     }
     primary
@@ -404,6 +412,9 @@ pub fn stamped_header(spec: &PrepareSpec, admit: impl FnOnce(&str) -> Result<(),
         header.insert("account".into(), json!(account));
     }
     header.insert("contextPercent".into(), context_percent(context("contextPercent")));
+    if provider.starts_with("acp-") && context("contextPercent").is_some() {
+        header.insert("contextDefaultPercent".into(), context("contextDefaultPercent").cloned().unwrap_or(Value::Null));
+    }
     if let Some(tokens) = normalize_context_tokens(context("contextTokens")) {
         header.insert("contextTokens".into(), json!(tokens as i64));
     }

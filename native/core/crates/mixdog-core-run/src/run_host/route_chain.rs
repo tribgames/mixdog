@@ -47,7 +47,7 @@ impl std::fmt::Display for RouteReadUnavailable {
     }
 }
 
-const LEAF_FIELDS: [&str; 7] = ["effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
+const LEAF_FIELDS: [&str; 8] = ["effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextDefaultPercent", "contextTokens", "account"];
 
 fn truthy(v: Option<&Value>) -> Option<&Value> {
     v.filter(|x| mixdog_js::truthy(x))

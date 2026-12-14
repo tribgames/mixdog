@@ -163,8 +163,10 @@ async fn build_child_header(
     let mut routed = preset.clone();
     routed["provider"] = json!(provider);
     routed["model"] = json!(model);
-    let context: Map<String, Value> =
-        ["contextPercent", "contextTokens", "selectedContextWindow"].iter().filter_map(|key| spec.get(*key).map(|v| ((*key).to_owned(), v.clone()))).collect();
+    let context: Map<String, Value> = ["contextPercent", "contextDefaultPercent", "contextTokens", "selectedContextWindow"]
+        .iter()
+        .filter_map(|key| spec.get(*key).map(|v| ((*key).to_owned(), v.clone())))
+        .collect();
     let agent = nonempty(text(spec.get("agent"))).unwrap_or_else(|| "worker".into());
     let prepare = PrepareSpec {
         agent: agent.clone(),

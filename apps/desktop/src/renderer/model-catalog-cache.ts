@@ -8,7 +8,7 @@ import { readResolvedEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
 import { invokeOrHeld } from './section-capabilities';
 
-const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v2';
+const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v3';
 const MODEL_CATALOG_LIMIT = 1_000;
 
 interface CachedModelCatalog {

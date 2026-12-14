@@ -184,6 +184,9 @@ pub fn held_route_pick(route: &Route) -> Route {
     if let Some(percent) = route.get("contextPercent") {
         put("contextPercent", percent.clone());
     }
+    if let Some(default) = route.get("contextDefaultPercent").filter(|_| text(route, "provider").starts_with("acp-")) {
+        put("contextDefaultPercent", default.clone());
+    }
     if let Some(tokens) = route.get("contextTokens")
         && (truthy(Some(tokens)) || tokens.is_null())
     {
@@ -351,6 +354,9 @@ impl SessionRoutes {
             .insert("modelParameters".into(), if truthy(route.get("modelParameters")) { route["modelParameters"].clone() } else { Value::Object(Map::new()) });
         if let Some(percent) = route.get("contextPercent") {
             fields.insert("contextPercent".into(), percent.clone());
+        }
+        if let Some(default) = route.get("contextDefaultPercent").filter(|_| text(route, "provider").starts_with("acp-")) {
+            fields.insert("contextDefaultPercent".into(), default.clone());
         }
         fields.insert("contextTokens".into(), or_null("contextTokens"));
         fields.insert("selectedContextWindow".into(), or_null("selectedContextWindow"));

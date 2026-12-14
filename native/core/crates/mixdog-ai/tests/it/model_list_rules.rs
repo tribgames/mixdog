@@ -232,6 +232,8 @@ fn a_window_beyond_the_default_ceiling_is_offered_as_an_option_not_the_default()
     // 1M served: half a million is the default, the whole million the largest choice.
     let row = Value::Object(provider_model_cache_row("openai", &json!({"id": "m", "contextWindow": 1_000_000}), false));
     assert_eq!((row["contextWindow"].clone(), row["maxContextWindow"].clone()), (json!(500_000), json!(1_000_000)));
+    let acp = Value::Object(provider_model_cache_row("acp-antigravity", &json!({"id": "gemini-4-neon", "contextWindow": 1_048_576}), false));
+    assert_eq!((&acp["contextWindow"], &acp["maxContextWindow"]), (&json!(500_000), &json!(1_048_576)));
     // A local model keeps the window it serves.
     let local = Value::Object(provider_model_cache_row("mixdog-local", &json!({"id": "m", "contextWindow": 1_000_000}), false));
     assert_eq!(local["contextWindow"], 1_000_000);
@@ -324,6 +326,10 @@ fn a_row_carries_the_users_saved_settings_for_its_model() {
     assert_eq!(out["savedContextPercent"], 50);
     assert!(out.get("savedContextTokens").is_none(), "a zero is no saved choice");
     assert_eq!((out["savedHidden"].clone(), out["favorite"].clone()), (json!(true), json!(true)));
+    let cfg = config(json!({ "modelSettings": { "acp-antigravity/gemini-4-neon": { "contextPercent": 50 } } }));
+    let row = Value::Object(provider_model_cache_row("acp-antigravity", &json!({ "id": "gemini-4-neon", "contextWindow": 1_048_576 }), false));
+    let out = hydrate_provider_model_row(&cfg, &row, &Facts::default());
+    assert_eq!(out["savedContextTokens"], 524_288);
 }
 
 #[test]

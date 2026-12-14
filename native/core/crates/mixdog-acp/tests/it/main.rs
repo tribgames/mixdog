@@ -1134,7 +1134,7 @@ impl World {
             steer_port: None,
             send_now: None,
             record: None,
-            selected_window: None,
+            selected_window: mixdog_acp::runs::AcpWindow::Automatic,
             attachments: None,
             pictures: None,
             transcript: None,
@@ -1185,7 +1185,7 @@ impl World {
             model: model.to_owned(),
             progress: turns.progress.clone(),
             calls: turns.calls.clone(),
-            selected_window: turns.selected_window,
+            selected_window: turns.selected_window.map(mixdog_acp::runs::AcpWindow::Tokens).unwrap_or_default(),
             pictures: Some(pictures),
             ..self.context(cancel)
         };
@@ -5294,6 +5294,50 @@ async fn a_selected_window_below_the_agents_is_kept_when_the_agent_reports_its_o
     // The window is the reported model's: the default model's route row carries it, and no listed model's row does.
     let rows = world.agents.picker_rows();
     assert!(!rows.is_empty() && rows.iter().all(|row| row["id"] != "default" && row.get("maxContextWindow").is_none()), "{rows:?}");
+}
+
+#[tokio::test]
+async fn a_large_agent_window_keeps_its_maximum_but_compacts_at_the_selected_window() {
+    for (selected_window, effective) in [(None, 500_000), (Some(700_000), 700_000), (Some(1_048_576), 1_048_576)] {
+        let world = World::new(&[]);
+        let surface = Surface::default();
+        let end = world.ask(&surface, "cliff 510000 1048576", Turns { selected_window, ..Turns::default() }).await;
+        assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+        let header = surface
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Header(change) if change.set.contains_key("rawContextWindow") => Some(change.set),
+                _ => None,
+            })
+            .expect("a report");
+        assert_eq!(header["contextWindow"], effective);
+        assert_eq!(header["compactBoundaryTokens"], effective);
+        assert_eq!(header["rawContextWindow"], 1_048_576);
+        assert_eq!(header["acpContextWindow"], 1_048_576);
+        let row = world.agents.model_row(&world.preset, "default");
+        assert_eq!((&row["contextWindow"], &row["maxContextWindow"]), (&json!(500_000), &json!(1_048_576)));
+        let turns = Turns {
+            summary: Some(Ok("WINDOW_SUMMARY")),
+            auto_compact: true,
+            last_context_tokens: Some(510_000),
+            context_window: Some(1_048_576),
+            selected_window,
+            ..Turns::default()
+        };
+        let end = world
+            .serve_with(
+                &Surface::default(),
+                json!({ "role": "user", "content": "whoami" }),
+                Some(held("sess-1")),
+                Some("RULES"),
+                "default",
+                CancellationToken::new(),
+                turns,
+            )
+            .await;
+        assert_eq!(completed_text(&end).contains("WINDOW_SUMMARY"), selected_window.is_none());
+    }
 }
 
 /// What an agent last reported of its window is kept with the agents' other state: an app that starts over it sizes the
@@ -13802,7 +13846,7 @@ impl World {
             model: "default".into(),
             progress: turns.progress.clone(),
             calls: turns.calls.clone(),
-            selected_window: turns.selected_window,
+            selected_window: turns.selected_window.map(mixdog_acp::runs::AcpWindow::Tokens).unwrap_or_default(),
             pictures: Some(pictures),
             compaction_guard,
             ..self.context(CancellationToken::new())

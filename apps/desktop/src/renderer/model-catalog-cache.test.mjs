@@ -59,6 +59,19 @@ test.beforeEach(() => {
   invalidateSharedModelCatalogRequest();
 });
 
+test('a catalog saved with the old full-window ACP default cannot override the new default', () => {
+  const model = { provider: 'acp-antigravity', model: 'gemini-4-neon', maxContextWindow: 1_048_576 };
+  storage.set(
+    'mixdog.desktop-model-catalog.v2',
+    JSON.stringify({ updatedAt: 1, models: [{ ...model, contextWindow: 1_048_576 }] })
+  );
+  assert.deepEqual(readCachedModelCatalog(), { models: [], updatedAt: 0 });
+  writeCachedModelCatalog([{ ...model, contextWindow: 500_000 }]);
+  const [restored] = readCachedModelCatalog().models;
+  assert.equal(restored.contextWindow, 500_000);
+  assert.equal(restored.maxContextWindow, 1_048_576);
+});
+
 test('a successful catalog request is shared instead of refetched', async () => {
   const api = stubApi();
   const first = requestModelCatalog(api);

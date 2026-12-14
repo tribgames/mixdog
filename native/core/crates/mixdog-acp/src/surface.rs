@@ -151,11 +151,9 @@ pub trait TurnSurface: Send + Sync {
     /// loop's run writes, which a restart restores as the turn's partial reply. Handed on in order with the rows.
     async fn draft(&self, body: serde_json::Value) -> Result<(), RunError>;
     async fn save_header(&self, change: HeaderChange) -> Result<(), RunError>;
-    /// The window the agent says it holds its context in (`size`): the raw window. The effective window and the
-    /// compaction boundary are all of it, as for a model's own window, unless the user selected a window below it
-    /// (`selected`): that one is kept, and the report moves only the raw window.
-    async fn window(&self, size: u64, selected: Option<u64>) -> Result<(), RunError> {
-        let effective = selected.map_or(size, |selected| selected.min(size));
+    /// The reported capacity stays available even when the session uses a smaller window.
+    async fn window(&self, size: u64, selected: crate::runs::AcpWindow) -> Result<(), RunError> {
+        let effective = selected.effective(size);
         let set = [
             ("contextWindow", effective),
             ("rawContextWindow", size),

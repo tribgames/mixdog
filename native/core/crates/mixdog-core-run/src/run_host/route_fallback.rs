@@ -3629,9 +3629,17 @@ mod reconsider_tests {
         let mut header = Value::Object(route_fields(&next, Some(256_000)));
         header["rawContextWindow"] = json!(256_000);
         let report = json!({ "contextWindow": 1_048_576 });
+        for (percent, expected) in [(50, 500_000), (100, 1_048_576)] {
+            let mut pick = next.clone();
+            pick["contextPercent"] = json!(percent);
+            let mut seated = Value::Object(route_fields(&pick, Some(expected)));
+            seated["contextDefaultPercent"] = Value::Null;
+            let meta = resolve_context_meta(report.as_object(), None, "acp-antigravity", "gemini-4-neon", &seated, false);
+            assert_eq!(meta.compact_boundary_tokens, json!(expected));
+        }
         for _ in 0..2 {
             let meta = resolve_context_meta(report.as_object(), None, "acp-antigravity", "gemini-4-neon", &header, false);
-            assert_eq!(meta.raw_context_window, json!(1_048_576));
+            assert_eq!(meta.raw_context_window, json!(500_000));
             header["rawContextWindow"] = meta.raw_context_window;
             header["contextWindow"] = meta.context_window;
         }

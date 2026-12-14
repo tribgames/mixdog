@@ -717,6 +717,17 @@ fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn H
             out.insert(key.into(), jnum(n));
         }
     }
+    if provider.starts_with("acp-")
+        && !out.contains_key("savedContextTokens")
+        && let Some(percent) = super::admin_route::clean_context_percent(saved.get("contextPercent"))
+    {
+        let (default, max) = context_window_range(&provider, row.get("contextWindow"), row.get("maxContextWindow"));
+        if max > 0.0
+            && let Some(tokens) = super::admin_route::context_share_state(default, max, Some(percent), true).context_tokens
+        {
+            out.insert("savedContextTokens".into(), jnum(tokens));
+        }
+    }
     if let Some(Value::Bool(h)) = saved.get("hidden") {
         out.insert("savedHidden".into(), Value::Bool(*h));
     }

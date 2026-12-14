@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_ai::service::admin_route::Obj;
-use mixdog_ai::service::admin_route::resolve_route_context_state;
+use mixdog_ai::service::admin_route::agent_context_selection;
 use mixdog_ai::service::admin_route::truthy;
 use mixdog_rt::TaskClass;
 use serde_json::Value;
@@ -384,19 +384,7 @@ impl SpawnFlowImpl {
         let provider = clean(preset.get("provider"));
         let model = clean(preset.get("model"));
         let meta = self.world.route_window_meta(&provider, &model);
-        let state = resolve_route_context_state(&route, meta.as_ref());
-        let window_known = state.context_default_percent.is_some();
-        let num = |v: f64| mixdog_ai::service::admin_route::jnum(v);
-        let mut chosen = Obj::new();
-        let percent = state.context_percent.map(num).or_else(|| route.get("contextPercent").cloned());
-        let window = state.selected_context_window.map(num);
-        let tokens = state.context_tokens.map(num).or_else(|| if window_known { None } else { route.get("contextTokens").cloned() });
-        for (key, value) in [("contextPercent", percent), ("selectedContextWindow", window), ("contextTokens", tokens)] {
-            if let Some(value) = value.filter(|v| truthy(Some(v))) {
-                chosen.insert(key.into(), value);
-            }
-        }
-        chosen
+        agent_context_selection(&route, meta.as_ref())
     }
 
     async fn create_spawned_session(&self, plan: &SpawnPlan, spec: &Obj) -> Result<Created, String> {

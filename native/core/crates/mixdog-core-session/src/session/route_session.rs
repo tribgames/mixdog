@@ -432,6 +432,19 @@ mod tests {
         fn adopt_held(&self, _: &ThreadId, _: &Route) {}
     }
 
+    #[test]
+    fn an_acp_full_window_pick_is_not_an_automatic_default_on_the_next_turn() {
+        let pick = obj(json!({
+            "provider": "acp-antigravity", "model": "gemini-4-neon", "contextPercent": 100,
+            "contextDefaultPercent": 50, "selectedContextWindow": 1_048_576
+        }));
+        let held = mixdog_core_ports::ports::route::held_route_pick(&pick);
+        let seated = applied(&Header::new(), &route_fields(&Header::new(), &held));
+        assert!(!mixdog_ai::service::admin_route::acp_context_is_default(&seated));
+        let moved = applied(&seated, &route_fields(&seated, &obj(json!({ "provider": "openai", "model": "other" }))));
+        assert!(!moved.contains_key("contextDefaultPercent"));
+    }
+
     /// `applyRouteFields`: only the fields the route names; a chain restart clears the hop.
     #[test]
     fn route_fields_follow_apply_route_fields() {
@@ -1007,8 +1020,9 @@ fn route_fields(header: &Header, route: &Route) -> HeaderChange {
         _ => {}
     }
     // `ensureCodexWireSessionId`: an `openai-oauth` session carries a UUIDv7 wire id.
-    let provider = change.set.get("provider").or_else(|| header.get("provider"));
-    if provider.and_then(Value::as_str) == Some("openai-oauth") {
+    let provider = change.set.get("provider").or_else(|| header.get("provider")).and_then(Value::as_str);
+    let acp = provider.is_some_and(|p| p.starts_with("acp-"));
+    if provider == Some("openai-oauth") {
         let current = header.get("codexWireSessionId").map(|v| if truthy(Some(v)) { mixdog_js::value_to_string(v) } else { String::new() });
         let current = mixdog_js::js_trim(current.as_deref().unwrap_or_default()).to_lowercase();
         let wire = if is_uuid_v7(&current) { current } else { uuid::Uuid::now_v7().to_string() };
@@ -1020,6 +1034,11 @@ fn route_fields(header: &Header, route: &Route) -> HeaderChange {
     if let Some(percent) = route.get("contextPercent") {
         let percent = mixdog_ai::service::admin_route::clean_context_percent(Some(percent));
         set(&mut change, "contextPercent", percent.map_or(Value::Null, mixdog_js::json_number));
+    }
+    if acp && route.contains_key("contextPercent") {
+        set(&mut change, "contextDefaultPercent", route.get("contextDefaultPercent").cloned().unwrap_or(Value::Null));
+    } else if header.contains_key("contextDefaultPercent") && route_changed(route, &previous) {
+        unset(&mut change, "contextDefaultPercent");
     }
     if let Some(tokens) = route.get("contextTokens") {
         let tokens = mixdog_ai::service::admin_route::normalize_context_tokens(Some(tokens));
@@ -1047,6 +1066,8 @@ impl SessionRouteAdapter {
         "codexWireSessionId",
         "modelParameters",
         "contextPercent",
+        "contextDefaultPercent",
+        "acpDisplayTokens",
         "contextTokens",
         "selectedContextWindow",
         "account",

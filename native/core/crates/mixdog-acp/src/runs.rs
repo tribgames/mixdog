@@ -138,25 +138,29 @@ pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effe
     conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
 }
 
-/// Resolves the agent's effective context window once across preset quirks, reported/header windows, and user-selected
-/// window cap.
+pub use mixdog_core_run::run_host::session_context_meta::AcpWindow;
+
+/// Resolves the agent's effective context window once across preset quirks, reported/header windows, the common
+/// default context policy, and any explicit user selection.
 pub(crate) fn resolve_effective_context_window(
     quirks: &crate::preset::Quirks,
     model: &str,
     active_model: Option<&str>,
     reported_window: Option<u64>,
-    selected_window: Option<u64>,
+    selected_window: AcpWindow,
 ) -> Option<u64> {
-    let selected = selected_window.filter(|window| *window > 0);
     let raw_window = reported_window
         .filter(|window| *window > 0)
         .or_else(|| active_model.and_then(|active| quirks.context_window_cap(active)))
         .or_else(|| quirks.context_window_cap(model))
         .or(quirks.default_context_window_cap)
-        .or(selected)
+        .or(match selected_window {
+            AcpWindow::Tokens(tokens) => Some(tokens),
+            _ => None,
+        })
         .filter(|window| *window > 0)?;
     let capped = quirks.effective_context_window_for(model, active_model, raw_window);
-    Some(selected.map_or(capped, |window| window.min(capped)))
+    Some(selected_window.effective(capped))
 }
 
 fn header_positive_u64(header: &Header, key: &str) -> Option<u64> {
@@ -171,8 +175,11 @@ fn header_context_tokens(header: &Header) -> Option<u64> {
     header_positive_u64(header, "lastContextTokens")
 }
 
-fn header_context_window(header: &Header) -> Option<u64> {
-    header_positive_u64(header, "rawContextWindow").or_else(|| header_positive_u64(header, "contextWindow"))
+fn header_context_window(header: &Header, reported: Option<u64>) -> Option<u64> {
+    header_positive_u64(header, mixdog_core_session::session::turn_ops::AGENT_WINDOW)
+        .or(reported)
+        .or_else(|| header_positive_u64(header, "rawContextWindow"))
+        .or_else(|| header_positive_u64(header, "contextWindow"))
 }
 
 /// A context that reached the session's compaction trigger.
@@ -1883,6 +1890,7 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
     };
     let thread_id = thread.clone();
     let pictures = Pictures { keep: attachments.clone(), files: agents.parts.files.clone(), homes: agent_homes(agents, preset) };
+    let model = header.get("model").and_then(Value::as_str).unwrap_or(DEFAULT_MODEL).to_owned();
     let request = TurnRequest {
         thread,
         cwd,
@@ -1892,13 +1900,12 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         conversation,
         attachments: attachments.clone(),
         last_context_tokens: header_context_tokens(&header),
-        context_window: header_context_window(&header),
+        context_window: header_context_window(&header, agents.reported_window(preset, &model)),
     };
-    let model = header.get("model").and_then(Value::as_str).unwrap_or(DEFAULT_MODEL).to_owned();
     let effort = if header.contains_key("effort") { header.get("effort") } else { header.get("preset").and_then(|preset| preset.get("effort")) };
     let effort = effort.and_then(Value::as_str).map(mixdog_js::js_trim).filter(|effort| !effort.is_empty()).map(str::to_owned);
     let clock = now_ms.clone();
-    let selected_window = header.get("selectedContextWindow").and_then(Value::as_u64).filter(|window| *window > 0);
+    let selected_window = AcpWindow::from_header(&header);
     let tail_reminder = request.input.pointer("/meta/tailReminder").and_then(Value::as_str).map(str::to_owned);
     let context = TurnContext {
         turn,
@@ -2140,7 +2147,7 @@ pub(crate) async fn ask_routed<'a>(
             steer_port: None,
             send_now: None,
             record: None,
-            selected_window: None,
+            selected_window: AcpWindow::Automatic,
             attachments: None,
             pictures: None,
             transcript: None,

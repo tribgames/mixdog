@@ -72,12 +72,29 @@ fn unset(change: &mut HeaderChange, key: &str) {
     }
 }
 
-fn merge(into: &mut HeaderChange, other: HeaderChange) {
+pub(super) fn merge(into: &mut HeaderChange, other: HeaderChange) {
     for (key, value) in other.set {
         set(into, &key, value);
     }
     for key in other.unset {
         unset(into, &key);
+    }
+}
+
+fn apply_acp_selection(header: &Header, change: &mut HeaderChange, meta: &ContextMeta) {
+    if header.contains_key("acpDisplayTokens") {
+        unset(change, "acpDisplayTokens");
+    }
+    let Some(state) = &meta.acp_selection else { return };
+    for (key, value) in [
+        ("contextPercent", state.context_percent),
+        ("contextDefaultPercent", state.context_default_percent),
+        ("selectedContextWindow", state.selected_context_window),
+        ("acpDisplayTokens", state.context_tokens),
+    ] {
+        if let Some(value) = value {
+            set(change, key, mixdog_js::json_number(value));
+        }
     }
 }
 
@@ -94,17 +111,24 @@ impl RunHostRouteChange {
 
     /// `applyRouteContextWindow`: always derived anew from the model; never seeded with the old
     /// route's persisted boundary.
-    fn context_window(&self, header: &Header, route: &Route, route_changed: bool, change: &mut HeaderChange) {
+    fn context_window(facts: &dyn RouteFacts, header: &Header, route: &Route, route_changed: bool, change: &mut HeaderChange) {
         let (provider, model) = (text(header.get("provider")), text(header.get("model")));
         let seed = if !route_changed {
             Value::Object(header.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        } else if provider.starts_with("acp-") {
+            let selection: Route = ["contextPercent", "contextDefaultPercent", "contextTokens", "selectedContextWindow"]
+                .into_iter()
+                .filter(|key| route.contains_key(*key) || (*key == "contextDefaultPercent" && route.contains_key("contextPercent")))
+                .filter_map(|key| header.get(key).map(|value| (key.to_owned(), value.clone())))
+                .collect();
+            Value::Object(selection)
         } else if route.contains_key("selectedContextWindow") {
             let selected = header.get("selectedContextWindow").filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
             json!({ "selectedContextWindow": selected })
         } else {
             json!({})
         };
-        let meta = (!provider.is_empty() && !model.is_empty()).then(|| self.facts.context_meta(provider, model, &seed)).flatten();
+        let meta = (!provider.is_empty() && !model.is_empty()).then(|| facts.context_meta(provider, model, &seed)).flatten();
         unset(change, mixdog_core_session::session::turn_ops::AGENT_WINDOW);
         let Some(meta) = meta else {
             for key in ["contextWindow", "rawContextWindow", "effectiveContextWindowPercent", "autoCompactTokenLimit", "compactBoundaryTokens"] {
@@ -112,6 +136,7 @@ impl RunHostRouteChange {
             }
             return;
         };
+        apply_acp_selection(header, change, &meta);
         set(change, "contextWindow", meta.context_window.clone());
         set(change, "rawContextWindow", meta.raw_context_window.clone());
         set(change, "effectiveContextWindowPercent", meta.effective_context_window_percent.clone());
@@ -226,6 +251,7 @@ mod tests {
                 effective_context_window_percent: json!(95),
                 auto_compact_token_limit: Value::Null,
                 compact_boundary_tokens: json!(500_000),
+                acp_selection: None,
             })
         }
         fn cache_opts(&self, _: &str, _: &str, _: Option<&str>, _: &Header) -> Option<Value> {
@@ -244,7 +270,35 @@ mod tests {
             header.as_object().unwrap().clone().into_iter().collect()
         };
         let reported = change.turn_window(&header(json!({ "acpContextWindow": 1_048_576 })));
-        assert!(reported.set.is_empty() && reported.unset.is_empty(), "{reported:?}");
+        assert_eq!(reported.set, json!({ "contextWindow": 500_000, "compactBoundaryTokens": 500_000 }).as_object().unwrap().clone());
+        assert!(reported.unset.is_empty());
+        let old = change.turn_window(&header(json!({ "acpContextWindow": 1_048_576, "contextPercent": 100, "selectedContextWindow": 1_048_576 })));
+        assert_eq!(old.set["contextPercent"], 50);
+        assert_eq!(old.set["selectedContextWindow"], 500_000);
+        let mut selected = header(json!({ "acpContextWindow": 1_048_576, "contextPercent": 50, "selectedContextWindow": 524_288 }));
+        let half = change.turn_window(&selected);
+        assert_eq!(half.set["acpDisplayTokens"], 524_288);
+        assert_eq!(half.set["compactBoundaryTokens"], 524_288);
+        selected.extend(half.set);
+        selected.insert("acpContextWindow".into(), json!(524_288));
+        let shrunk = change.turn_window(&selected);
+        assert_eq!(shrunk.set["compactBoundaryTokens"], 262_144);
+        assert!(shrunk.unset.iter().any(|key| key == "acpDisplayTokens"));
+        let full = change.turn_window(&header(json!({
+            "acpContextWindow": 1_048_576, "contextPercent": 100, "contextDefaultPercent": 50, "selectedContextWindow": 1_048_576,
+            "compactBoundaryTokens": 1_048_576
+        })));
+        assert!(full.set.is_empty() && full.unset.is_empty(), "{full:?}");
+        let mut explicit =
+            header(json!({ "acpContextWindow": 256_000, "contextPercent": 100, "contextDefaultPercent": 50, "selectedContextWindow": 1_048_576 }));
+        let shrunk = change.turn_window(&explicit);
+        explicit.extend(shrunk.set);
+        explicit.insert("acpContextWindow".into(), json!(1_048_576));
+        assert_eq!(change.turn_window(&explicit).set["compactBoundaryTokens"], 1_048_576);
+        let small = change.turn_window(&header(
+            json!({ "acpContextWindow": 256_000, "contextWindow": 256_000, "rawContextWindow": 256_000, "compactBoundaryTokens": 256_000 }),
+        ));
+        assert!(small.set.is_empty() && small.unset.is_empty(), "{small:?}");
         assert_eq!(change.turn_window(&header(json!({}))).set.get("contextWindow"), Some(&json!(500_000)));
     }
 
@@ -281,6 +335,32 @@ mod tests {
     }
 }
 
+impl RunHostRouteChange {
+    pub(super) fn refresh_window(facts: &dyn RouteFacts, header: &Header) -> HeaderChange {
+        let mut change = HeaderChange::default();
+        let (provider, model) = (text(header.get("provider")), text(header.get("model")));
+        // Keep the external agent's reported capacity even when an older session used all of it by default.
+        if let Some(size) = header.get(mixdog_core_session::session::turn_ops::AGENT_WINDOW) {
+            let info = json!({ "contextWindow": size });
+            let seed = Value::Object(header.clone());
+            let meta = mixdog_core_run::run_host::session_context_meta::resolve_context_meta(info.as_object(), None, provider, model, &seed, false);
+            apply_acp_selection(header, &mut change, &meta);
+            set(&mut change, "contextWindow", meta.context_window);
+            set(&mut change, "compactBoundaryTokens", meta.compact_boundary_tokens);
+        } else {
+            // The window is derived only while the route names a model the facts know; no row keeps what the session holds.
+            if provider.is_empty() || model.is_empty() || facts.context_meta(provider, model, &Value::Null).is_none() {
+                return change;
+            }
+            Self::context_window(facts, header, &Route::new(), false, &mut change);
+        }
+        // Only what differs from the header is a change: a turn whose window did not move writes nothing.
+        change.set.retain(|key, value| header.get(key) != Some(&*value));
+        change.unset.retain(|key| header.contains_key(key));
+        change
+    }
+}
+
 #[async_trait::async_trait]
 impl RouteChange for RunHostRouteChange {
     /// A cleared conversation's environment reset (Node's resetSessionBp3Environment), as the header
@@ -291,21 +371,7 @@ impl RouteChange for RunHostRouteChange {
     }
 
     fn turn_window(&self, header: &Header) -> HeaderChange {
-        let mut change = HeaderChange::default();
-        let (provider, model) = (text(header.get("provider")), text(header.get("model")));
-        // The window an agent reported for its session is the session's: the catalog's figure for the model is not derived over it.
-        if header.contains_key(mixdog_core_session::session::turn_ops::AGENT_WINDOW) {
-            return change;
-        }
-        // The window is derived only while the route names a model the facts know; no row keeps what the session holds.
-        if provider.is_empty() || model.is_empty() || self.facts.context_meta(provider, model, &Value::Null).is_none() {
-            return change;
-        }
-        self.context_window(header, &Route::new(), false, &mut change);
-        // Only what differs from the header is a change: a turn whose window did not move writes nothing.
-        change.set.retain(|key, value| header.get(key) != Some(&*value));
-        change.unset.retain(|key| header.contains_key(key));
-        change
+        Self::refresh_window(self.facts.as_ref(), header)
     }
 
     async fn lookups(&self, header: &Header, route: &Route) -> RouteLookups {
@@ -324,7 +390,7 @@ impl RouteChange for RunHostRouteChange {
         let lookup = lookups.downcast_ref::<SurfaceLookup>().unwrap_or(&none);
         let route_changed = route_changed(route, previous);
         let mut change = HeaderChange::default();
-        self.context_window(header, route, route_changed, &mut change);
+        Self::context_window(self.facts.as_ref(), header, route, route_changed, &mut change);
         if route_changed {
             self.reset(header, previous, lookup, &mut change);
             if cross_provider {

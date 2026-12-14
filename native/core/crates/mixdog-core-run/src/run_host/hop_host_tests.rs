@@ -508,10 +508,10 @@ async fn acp_window_meta_guides_context_overflow_without_writing_guessed_selecte
         "presets": [{ "id": "lead-route", "provider": "openai", "model": "gpt-4o", "fallbacks": [{ "provider": AGENT, "model": "default" }] }],
     });
     let (host, session, _) = harness_with_config(Arc::new(Script::default()), header, config).await;
-    assert_eq!(host.raw_context_window(AGENT, "default", &json!({})), Some(1_048_576));
+    assert_eq!(host.raw_context_window(AGENT, "default", &json!({})), Some(500_000));
     let hop = RouteHop::new(Arc::new(host));
     let decision = hop.decide(ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::NotSent), None).await;
-    assert!(matches!(decision, RouteDecision::Outside(_)), "1M ACP window outgrows 200K overflow");
+    assert!(matches!(decision, RouteDecision::Outside(_)), "500K ACP window outgrows 200K overflow");
     let written = session.routes.lock().unwrap().clone();
     assert_eq!(written.len(), 1);
     assert_eq!(written[0].get("selectedContextWindow"), Some(&Value::Null), "must not clamp ACP route with catalog guess: {:?}", written[0]);

@@ -1072,7 +1072,7 @@ impl SessionState {
             context_percent: positive(percent),
             // `state.route ? state.route.contextTokens || null : ...`: the exact window is the selected route's alone (a held
             // pick's once one is held, else the seated route's), never the session's under a pick.
-            context_tokens: positive(selected.get("contextTokens")).map(|n| n as i64),
+            context_tokens: positive(selected.get("contextTokens")).or_else(|| positive(selected.get("acpDisplayTokens"))).map(|n| n as i64),
             // `runtime.contextWindow` (baseRouteState), the session's window as its header holds it: Node publishes it on the first
             // status pass, the core holds it from the start.
             context_window: header_number("contextWindow"),
