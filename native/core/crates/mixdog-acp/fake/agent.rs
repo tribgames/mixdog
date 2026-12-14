@@ -43,6 +43,7 @@ enum Asked {
     AfterLeftover,
     MidCompactRound1 { used: u64, size: u64, tool1: String, tool2: String },
     MidCompactCall { tool: String },
+    RecompactRound1 { second: u64, size: u64 },
     RecompactCall,
     CancelErrorCall,
     SelfCompactRound2 { low_used: u64, size: u64, fast: bool },
@@ -771,6 +772,7 @@ impl Agent {
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 let tool1 = parts.next().unwrap_or("read").to_owned();
                 let tool2 = parts.next().unwrap_or("shell").to_owned();
+                self.emit_segment_calls();
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 // An MCP call does not travel behind what was said: the client's answer to a request behind it tells
                 // that the client has read all of it before the call.
@@ -1371,12 +1373,13 @@ impl Agent {
                     self.update(json!({ "sessionUpdate": "usage_update", "used": first_used, "size": size }));
                     if let Some(second) = second_used {
                         self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
-                        let _ = self.call_tool("r1", "read", json!({}));
-                        self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
+                        self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactRound1 { second, size }, true);
+                        self.session().asked = Some(id);
+                    } else {
+                        self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
+                        self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
+                        self.session().asked = Some(id);
                     }
-                    self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
-                    self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
-                    self.session().asked = Some(id);
                 } else if lead.iter().any(|block| block.contains("ALWAYS_OVERFLOW")) {
                     send(json!({
                         "jsonrpc": "2.0",
@@ -1861,7 +1864,6 @@ impl Agent {
                 return;
             }
             Asked::MidCompactRound1 { used, size, tool1, tool2 } => {
-                self.emit_segment_calls();
                 let (said1, _) = self.call_tool("m1", &tool1, json!({}));
                 self.say(&format!("round1={said1}"));
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
@@ -2069,6 +2071,14 @@ impl Agent {
                 };
                 log(if refused { "cancel-error-refused" } else { "cancel-error-ok" });
                 send(json!({ "jsonrpc": "2.0", "id": prompt, "error": { "code": -32603, "message": "Internal error" } }));
+                return;
+            }
+            Asked::RecompactRound1 { second, size } => {
+                let _ = self.call_tool("r1", "read", json!({}));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
+                self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
+                self.session().asked = Some(prompt);
                 return;
             }
             Asked::RecompactCall => {

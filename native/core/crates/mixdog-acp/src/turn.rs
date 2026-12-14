@@ -1090,7 +1090,7 @@ impl Reply<'_> {
                         Some(MidTurnCompact::Withdrawn) => MidTurnCompact::Withdrawn,
                         Some(MidTurnCompact::Cancelling { .. }) => MidTurnCompact::Cancelling { due, effective_window: effective },
                         Some(MidTurnCompact::Trigger { .. }) => MidTurnCompact::Trigger { due, effective_window: effective },
-                        _ if !self.is_quiet() => MidTurnCompact::Trigger { due, effective_window: effective },
+                        _ if self.has_agent_work_open() => MidTurnCompact::Trigger { due, effective_window: effective },
                         Some(MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. }) => {
                             MidTurnCompact::Confirmed { due, effective_window: effective }
                         }
@@ -1858,6 +1858,7 @@ impl Reply<'_> {
         }
         self.mark_after_call().await;
         let Some(reply) = finished.reply else {
+            self.settle_observing_if_quiet();
             return stored.map(|()| None);
         };
         if stored.is_err() || reply.aborted {
@@ -1984,21 +1985,25 @@ impl Reply<'_> {
         self.session.tell("session/cancel", json!({ "sessionId": self.session.session_id }));
     }
 
-    fn has_open_agent_calls(&self) -> bool {
-        self.calls.values().any(|call| !call.closed) || self.session.has_open_background_calls()
+    fn has_agent_work_open(&self) -> bool {
+        self.calls_open() || self.session.has_open_background_calls()
     }
 
     fn is_quiet(&self) -> bool {
-        self.running == 0 && !self.has_open_agent_calls()
+        !self.has_agent_work_open()
+    }
+
+    async fn join_launches(&mut self) {
+        for launch in std::mem::take(&mut self.launches) {
+            let _ = launch.await;
+        }
     }
 
     /// Ends the calls of Mixdog tools still running as `end` tells them to (the turn's stop, or its release of them),
     /// stores their result rows on `surface`, and sends their answers.
     async fn launches_ended(&mut self, surface: &dyn TurnSurface, end: &CancellationToken, rows: &mut tokio::sync::mpsc::UnboundedReceiver<LaunchedResult>) {
         end.cancel();
-        for launch in std::mem::take(&mut self.launches) {
-            let _ = launch.await;
-        }
+        self.join_launches().await;
         while let Ok(finished) = rows.try_recv() {
             self.running = self.running.saturating_sub(1);
             self.result_told(finished.row.body.get("uiDiff").and_then(Value::as_str).map(str::to_owned));
@@ -3516,12 +3521,23 @@ async fn finish_turn(
                 }
             }
         }
-        Ended::Compact(due, effective_window, answer) => {
-            reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
-            let _ = reply.show_held().await;
-            let close_err = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await.err();
+        Ended::Compact(_, _, ref answer) | Ended::CompactionWithdrawn(ref answer) => {
+            // A quiet rollover can still owe a plan result. Finish it through the normal cancellation-safe path.
+            reply.join_launches().await;
+            let mut close_err = None;
+            while let Ok(row) = launched_rows.try_recv() {
+                close_err = close_err.or(Box::pin(reply.launch_ended(row)).await.err());
+            }
+            if reply.running != 0 {
+                close_err.get_or_insert(RunError::NotApplied);
+            }
+            close_err = close_err.or(reply.show_held().await.err());
+            close_err = close_err.or(reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await.err());
             session.detach(stream, Vec::new()).await;
-            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(surface.as_ref(), reply, context, answer, reported, (started_at_ms, answered_at), tool_calls).await;
+            if context.cancel.is_cancelled() {
+                close_err.get_or_insert(RunError::Cancelled);
+            }
             // The handoff is written from the stored rows: one that could not be stored is not rolled over, and the
             // session cancelled for it is left behind.
             if close_err.is_some()
@@ -3529,19 +3545,14 @@ async fn finish_turn(
             {
                 compaction.left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            match close_err {
-                Some(RunError::Cancelled) => TurnEnd::Interrupted,
-                Some(err) => crate::runs::save_failed_end("The turn's reply", &err),
-                None => TurnEnd::CompactNeeded { due, effective_window, tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) },
+            match (close_err, ended) {
+                (Some(RunError::Cancelled), _) => TurnEnd::Interrupted,
+                (Some(err), _) => crate::runs::save_failed_end("The turn's reply", &err),
+                (None, Ended::Compact(due, effective_window, _)) => {
+                    TurnEnd::CompactNeeded { due, effective_window, tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) }
+                }
+                (None, _) => TurnEnd::CompactionWithdrawn { tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) },
             }
-        }
-        Ended::CompactionWithdrawn(answer) => {
-            reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
-            let _ = reply.show_held().await;
-            let _ = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await;
-            session.detach(stream, Vec::new()).await;
-            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
-            TurnEnd::CompactionWithdrawn { tool_calls, withheld_tool_results: std::mem::take(&mut reply.withheld_tool_results) }
         }
         Ended::Gone => {
             reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
@@ -8110,5 +8121,155 @@ mod tests {
         assert_eq!(call_ids.iter().collect::<HashSet<_>>().len(), call_ids.len(), "all assistant call ids must be unique: {call_ids:?}");
         assert_eq!(result_ids.iter().collect::<HashSet<_>>().len(), result_ids.len(), "all tool result ids must be unique: {result_ids:?}");
         assert_eq!(call_ids.iter().collect::<HashSet<_>>(), result_ids.iter().collect::<HashSet<_>>());
+    }
+
+    fn plan_context() -> TurnContext {
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction = Some(MidTurnCompaction {
+            trigger: Arc::new(|_| Some(250_000)),
+            after_rollover: false,
+            left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        ctx
+    }
+
+    fn reply_with_plan<'a>(
+        session: &'a Arc<AgentSession>,
+        surface: Arc<dyn TurnSurface>,
+        context: &'a TurnContext,
+        launched: tokio::sync::mpsc::UnboundedSender<LaunchedResult>,
+    ) -> Reply<'a> {
+        Reply {
+            session,
+            surface,
+            context,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
+            marked: None,
+            model_time: ModelTime::starting(0),
+            handed: 0,
+            running: 1,
+            planning: 1,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
+            turn_end: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rollover_requires_the_pending_plan_result_even_on_stop_or_withdrawal() {
+        for (withdrawn, stopped) in [(false, false), (true, false), (false, true)] {
+            let gated = gated_session().await;
+            let ctx = plan_context();
+            let probe = CloseProbeSurface::new(None, Some(if stopped { RunError::Cancelled } else { RunError::NotApplied }));
+            let surface: Arc<dyn TurnSurface> = Arc::new(probe.clone());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut reply = reply_with_plan(&gated.session, surface.clone(), &ctx, tx.clone());
+            let cancel = ctx.cancel.clone();
+            reply.launches.push(mixdog_rt::spawn("test.plan", TaskClass::Work, async move {
+                if stopped {
+                    cancel.cancel();
+                }
+                let row = rows::tool_result(new_item_id(), "plan-id", "saved".to_owned(), false, None);
+                tx.send(LaunchedResult { row, skill_bodies: Vec::new(), committed: None, reply: None }).unwrap();
+            }));
+            let ended = if withdrawn {
+                Ended::CompactionWithdrawn(Value::Null)
+            } else {
+                Ended::Compact(crate::runs::Due { used: 260_687, trigger: 250_000 }, 1_048_576, Value::Null)
+            };
+            let (_, stream) = gated.session.attach(false);
+            let (stop, release) = (reply.stop.clone(), reply.release.clone());
+            let end = finish_turn(&mut reply, &gated.session, &surface, &ctx, ended, None, stream, &stop, &release, &mut rx, 0, 0, None, 0).await;
+            if stopped {
+                assert!(matches!(end, TurnEnd::Interrupted), "{end:?}");
+                assert_eq!(probe.events(), ["closing_commit:saved"]);
+            } else {
+                assert!(matches!(end, TurnEnd::Failed { .. }), "{end:?}");
+            }
+            assert!(ctx.mid_turn_compaction.as_ref().unwrap().left_behind.load(std::sync::atomic::Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn in_flight_plan_write_does_not_skip_armed_compaction() {
+        let gated = gated_session().await;
+        let ctx = plan_context();
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reply = reply_with_plan(&gated.session, Arc::new(CloseProbeSurface::new(None, None)), &ctx, launched);
+
+        // An internal plan write (`running == 1 && planning == 1`) is not work the agent waits on:
+        // a high usage_update must enter Armed, not jump straight to Trigger.
+        reply.context_reported(&json!({}), Some((1, ContextUse { used: 260_687, size: 1_048_576 })), true).await.expect("plan-only usage_update");
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Armed { .. })),
+            "in-flight plan write must arm instead of triggering: {:?}",
+            reply.mid_turn_compact
+        );
+
+        // First real tool round starts while the plan write is still in flight (`running == 2, planning == 1`):
+        // Armed transitions to Observing(settled=false), and when that real tool ends (`running == 1, planning == 1`),
+        // settle_observing_if_quiet must settle it and allow the next MCP call gate (`is_quiet`) to roll over.
+        reply.running = 2;
+        reply.note_mid_turn_tool_activity();
+        assert!(matches!(reply.mid_turn_compact, Some(MidTurnCompact::Observing { settled: false, .. })));
+        assert!(!reply.is_quiet(), "real tool in flight is not quiet");
+        reply.running = 1;
+        reply.settle_observing_if_quiet();
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Observing { settled: true, .. })),
+            "ending the real tool while a plan write remains in flight must settle Observing: {:?}",
+            reply.mid_turn_compact
+        );
+        assert!(reply.is_quiet(), "plan-only activity must stay quiet for the next-tool rollover gate");
+        reply.context_reported(&json!({}), Some((2, ContextUse { used: 265_000, size: 1_048_576 })), true).await.expect("confirming usage_update");
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Confirmed { .. })),
+            "confirming high usage after Observing must enter Confirmed: {:?}",
+            reply.mid_turn_compact
+        );
+        assert!(reply.is_quiet(), "Confirmed rollover gate must trigger even while a plan write is still in flight");
+
+        // Once a real handed call is in flight (`running == 1 && planning == 0`), a high usage_update jumps to Trigger.
+        reply.mid_turn_compact = None;
+        reply.planning = 0;
+        reply.context_reported(&json!({}), Some((3, ContextUse { used: 260_687, size: 1_048_576 })), true).await.expect("real-call usage_update");
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })),
+            "in-flight handed call must jump straight to Trigger: {:?}",
+            reply.mid_turn_compact
+        );
     }
 }
