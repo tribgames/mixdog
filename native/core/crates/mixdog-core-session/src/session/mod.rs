@@ -81,7 +81,7 @@ mod outbox;
 mod owner_opens;
 mod pending;
 pub mod pending_read;
-pub mod pending_resume;
+pub use mixdog_core_session_input::pending_resume;
 mod phone_frame;
 pub mod prewarm_signals;
 #[cfg(test)]

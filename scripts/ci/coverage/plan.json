@@ -1953,8 +1953,14 @@
     },
     {
       "workflow": "release.yml",
-      "job": "linux-native-tools",
-      "reason": "builds Linux tools into the cache and run artifacts",
+      "job": "linux-native-tools-x64",
+      "reason": "builds Linux x64 tools into the cache and run artifacts",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "linux-native-tools-arm64",
+      "reason": "builds Linux arm64 tools into the cache and run artifacts",
       "owner": "release-engineering"
     },
     {

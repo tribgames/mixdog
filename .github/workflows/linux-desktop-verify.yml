@@ -656,6 +656,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: next-linux-packages-x64
+          compression-level: 0
           path: |
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb

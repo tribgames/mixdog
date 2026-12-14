@@ -242,7 +242,8 @@ const releaseRun = (nestedOutcomes = {}, outcomes = {}, nestedTestsOutcomes = {}
     only: publishSubgraph(),
     outcomes,
     nested: {
-      'linux-native-tools': { wf: load('linux-native-tools.yml') },
+      'linux-native-tools-x64': { wf: load('linux-native-tools.yml') },
+      'linux-native-tools-arm64': { wf: load('linux-native-tools.yml') },
       'linux-verify-tests': { wf: verify, outcomes: nestedTestsOutcomes, nested: {} },
       'linux-verify-full': { wf: verify, outcomes: nestedOutcomes, nested: {} },
     },
@@ -253,15 +254,15 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
     ([, job]) => job.uses === './.github/workflows/linux-native-tools.yml'
   );
   assert.deepEqual(
-    calls.map(([name]) => name),
-    ['linux-native-tools']
+    calls.map(([name, job]) => [name, job.with.arch]),
+    [['linux-native-tools-x64', 'x64'], ['linux-native-tools-arm64', 'arm64']]
   );
   const testsCall = release.jobs['linux-verify-tests'];
   assert.equal(testsCall.uses, './.github/workflows/linux-desktop-verify.yml');
   assert.equal(testsCall.with.native_tools_prebuilt, true);
   assert.equal(testsCall.with.tests_only, true);
   assert.equal(testsCall.with.arm64_tests_only, true);
-  assert.ok(needsOf(testsCall).includes('linux-native-tools'));
+  assert.ok(needsOf(testsCall).includes('linux-native-tools-arm64'));
   assert.equal(testsCall.if, undefined, 'a skipped verify-tests would skip publish silently');
 
   const full = release.jobs['linux-verify-full'];
@@ -269,7 +270,8 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
   assert.equal(full.with.native_tools_prebuilt, true);
   assert.equal(full.with.full, true);
   assert.equal(full.with.skip_tests, true);
-  assert.ok(needsOf(full).includes('linux-native-tools'));
+  const producers = ancestorsOf(release.jobs, 'linux-verify-full');
+  for (const [name] of calls) assert.ok(producers.has(name), name);
   assert.equal(full.if, undefined, 'a skipped verify-full would skip publish silently');
   // the draft is sealed, and the refs pushed, only after the proofs; publish follows both
   for (const dep of ['linux-verify-tests', 'linux-verify-full', 'linux-verify-sha-gate'])
@@ -278,8 +280,10 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
     assert.ok(needsOf(release.jobs[job]).includes('seal-release'), `${job} must need seal-release`);
   assert.equal(release.jobs['seal-release'].if, undefined);
   assert.equal(release.jobs.publish.if, undefined);
-  for (const job of ['desktop-linux-x64', 'desktop-linux-arm64'])
-    assert.ok(needsOf(release.jobs[job]).includes('linux-native-tools'), job);
+  for (const [name, job] of calls) {
+    const deps = ancestorsOf(release.jobs, `desktop-linux-${job.with.arch}`);
+    assert.deepEqual([...deps].filter((dep) => dep.startsWith('linux-native-tools-')), [name]);
+  }
   assert.match(read('desktop-package.yml'), /name: native-tools-glibc228-\$\{\{ inputs\.arch \}\}/);
 });
 
@@ -305,10 +309,12 @@ test('release graph (reusable call simulated): publish runs only when every inne
   assert.equal(failed.results['linux-verify-full'], 'failure');
   assert.equal(failed.results.publish, 'skipped');
 
-  const nativeFailed = releaseRun({}, { 'linux-native-tools': 'failure' });
-  assert.equal(nativeFailed.results['linux-verify-tests'], 'skipped');
-  assert.equal(nativeFailed.results['linux-verify-full'], 'skipped');
-  assert.equal(nativeFailed.results.publish, 'skipped');
+  for (const arch of ['arm64', 'x64']) {
+    const failed = releaseRun({}, { [`linux-native-tools-${arch}`]: 'failure' });
+    assert.equal(failed.results['linux-verify-tests'], arch === 'arm64' ? 'skipped' : 'success');
+    assert.equal(failed.results['linux-verify-full'], 'skipped');
+    assert.equal(failed.results.publish, 'skipped');
+  }
 
   for (const packager of ['desktop-linux-x64', 'desktop-linux-arm64']) {
     const packageFailed = releaseRun({}, { [packager]: 'failure' });
@@ -335,7 +341,8 @@ test('release graph with the pre-fix conditions: publish would have proceeded wi
   const broken = runWorkflow(release, {
     only: publishSubgraph(),
     nested: {
-      'linux-native-tools': { wf: load('linux-native-tools.yml') },
+      'linux-native-tools-x64': { wf: load('linux-native-tools.yml') },
+      'linux-native-tools-arm64': { wf: load('linux-native-tools.yml') },
       'linux-verify-tests': { wf: brokenVerify },
       'linux-verify-full': { wf: brokenVerify },
     },
@@ -370,7 +377,7 @@ test('a release builds server bundles once and verifies its actual Linux package
     assert.ok(!needsOf(prepareJob).includes('server-cores'), `${prepareName} does not wait on server-cores`);
     assert.ok(!needsOf(prepareJob).some((job) => job.startsWith('mixdogd')), `${prepareName} does not wait on mixdogd`);
     if (name.startsWith('desktop-linux-'))
-      assert.ok(needsOf(prepareJob).includes('linux-native-tools'), `${prepareName} waits for glibc 2.28 native tools`);
+      assert.ok(needsOf(prepareJob).includes(`linux-native-tools-${prepareJob.with.arch}`), `${prepareName} waits for glibc 2.28 native tools`);
     for (const dep of ['prepare-github-release', 'desktop-build', 'server-cores', prepareName])
       assert.ok(needsOf(packageJob).includes(dep), `${name} waits for ${dep}`);
     assert.equal(packageJob.with.phase, 'package', name);

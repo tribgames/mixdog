@@ -143,8 +143,9 @@ test('Linux arm64 source tests run before Linux packaging or mixdogd completes',
   assert.equal(testsJob.with.arm64_tests_only, true);
   assert.equal(fullJob.with.skip_tests, true);
   const before = ancestors(release.jobs, 'linux-verify-tests');
-  assert.ok(before.has('linux-native-tools'), 'linux-verify-tests waits for linux-native-tools');
+  assert.ok(before.has('linux-native-tools-arm64'), 'linux-verify-tests needs its native tools');
   for (const blocked of [
+    'linux-native-tools-x64',
     'desktop-linux-x64',
     'desktop-linux-arm64',
     'desktop-linux-x64-prepare',

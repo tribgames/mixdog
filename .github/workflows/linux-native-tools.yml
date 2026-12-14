@@ -3,10 +3,9 @@
 # floor does not follow the glibc of the CI runner. (The patch engine and the
 # process manager are libraries of the core: no standalone binary of either is
 # built, packaged or run by the app.) (The packaged Linux app's overall floor is glibc 2.31, set by the
-# runtime built on ubuntu:20.04.) Called by the release workflow (once per
-# run) and by standalone linux-desktop-verify runs; the artifact name is
-# unique per run, so never call this twice in one run with upload_artifact
-# left on. Deploy also calls it with upload_artifact: false right after a
+# runtime built on ubuntu:20.04.) The release calls once per architecture;
+# standalone verification builds both. Each architecture uploads only once
+# per run. Deploy also calls it with upload_artifact: false right after a
 # native version bump, only to warm the per-tool caches the release's own call
 # then hits. Consumers download the native-tools-glibc228-<arch> artifact and point
 # MIXDOG_NATIVE_TOOLS_OVERRIDE_DIR / MIXDOG_COMPUTER_NATIVE_BIN at it.
@@ -18,6 +17,10 @@ on:
       ref:
         description: "Commit SHA to build (defaults to the caller's github.sha)"
         required: false
+        type: string
+        default: ""
+      arch:
+        description: "Build x64 or arm64 alone; the default builds both."
         type: string
         default: ""
       upload_artifact:
@@ -35,6 +38,7 @@ defaults:
 
 jobs:
   build:
+    if: inputs.arch == '' || inputs.arch == 'x64'
     name: native-tools-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -43,8 +47,7 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, arch: x64, image: "quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae" }
-          - { runner: ubuntu-24.04-arm, arch: arm64, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6" }
-    steps:
+    steps: &build-tools
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -110,3 +113,14 @@ jobs:
           if-no-files-found: error
           # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+
+  build-arm64:
+    if: inputs.arch == '' || inputs.arch == 'arm64'
+    name: native-tools-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6" }
+    steps: *build-tools

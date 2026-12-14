@@ -1,6 +1,7 @@
 // Node side of the session-switch rig: bundles session-switch-harness.jsx and the app's stylesheets, and opens them in
 // a real Chrome. Each page is a fresh renderer (its own lane store, identity baseline and geometry cache).
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
@@ -55,7 +56,9 @@ function bundle() {
       imported: result.outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? '',
     })),
     appStyles(),
-  ]).then(([{ script, imported }, styles]) => [script, `${styles}\n${imported}`]);
+  ]).then(([{ script, imported }, styles]) =>
+    [script, `${styles}\n${imported}`].map((text) => gzipSync(text, { level: 1 }).toString('base64'))
+  );
   return built;
 }
 
@@ -76,11 +79,10 @@ export function launchSwitchBrowser() {
  *  the harness (`core`, `ws`, `view`, `frames`, `settle`, `wheel`). The Markdown body and the page's parser are loaded
  *  before it returns, as the app has them before it shows a transcript. */
 export async function openSwitchPage(browser, { width = 1180, height = 820 } = {}) {
-  const [script, styles] = await bundle();
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
-  const page = await profile.newPage();
+  const [page, packed] = await Promise.all([profile.newPage(), bundle()]);
   const errors = [];
   page.on('pageerror', (error) =>
     errors.push(
@@ -95,14 +97,29 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
-  await page.addStyleTag({ content: styles });
-  await page.addScriptTag({ content: script });
+  // Each isolated page needs the same large sources. Send the compressed bytes over DevTools, not escaped JS and CSS.
+  await page.evaluate(async (sources) => {
+    const [script, styles] = await Promise.all(
+      sources.map((source) => {
+        const stream = new Blob([Uint8Array.fromBase64(source)]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Response(stream).text();
+      })
+    );
+    const sheet = document.createElement('style');
+    sheet.textContent = styles;
+    document.head.append(sheet);
+    const entry = document.createElement('script');
+    entry.text = script;
+    document.head.append(entry);
+  }, packed);
   await page.waitForSelector('.pane-cell', { timeout: 10_000 }).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });
   const run = (fn, ...args) => page.evaluate(fn, ...args);
-  await run(() => window.rig.loadParser());
-  await run(() => window.rig.settle());
+  await run(async () => {
+    await window.rig.loadParser();
+    await window.rig.settle();
+  });
   /** What every pane paints in each of `count` frames, `act(rig)` running in the first and `at[k](rig)` in the k-th,
    *  then once more when the panes have come to rest by their own signals (the last entry; `rest: false` leaves it
    *  out, for a case that ends with a request still unanswered). Each entry is one view per pane. */
@@ -178,12 +195,13 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
     run(
       async (pngs, region, palette, against) => {
         const decode = async (png) => {
-          const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+          const bytes = Uint8Array.fromBase64(png);
           const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
           const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
           const context = canvas.getContext('2d', { willReadFrequently: true });
           context.drawImage(bitmap, 0, 0);
-          return context.getImageData(0, 0, bitmap.width, bitmap.height);
+          bitmap.close();
+          return context.getImageData(0, 0, canvas.width, canvas.height);
         };
         const images = [];
         for (const png of pngs) images.push(await decode(png));
@@ -194,17 +212,21 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
           right: Math.round((box.left + box.width) * scale),
           bottom: Math.round((box.top + box.height) * scale),
         });
-        const near = (data, at, [r, g, b]) =>
-          Math.abs(data[at] - r) <= 60 && Math.abs(data[at + 1] - g) <= 60 && Math.abs(data[at + 2] - b) <= 60;
+        const box = span(region);
+        const colours = Object.entries(palette);
         return images.map((image) => {
           const { data, width } = image;
-          const counted = Object.fromEntries(Object.keys(palette).map((name) => [name, 0]));
-          const box = span(region);
-          for (let y = box.top; y < box.bottom; y += 1) {
-            for (let x = box.left; x < box.right; x += 1) {
-              const at = (y * width + x) * 4;
-              for (const [name, rgb] of Object.entries(palette)) if (near(data, at, rgb)) counted[name] += 1;
+          const counted = {};
+          for (const [name, [r, g, b]] of colours) {
+            let count = 0;
+            for (let y = box.top; y < box.bottom; y += 1) {
+              for (let x = box.left; x < box.right; x += 1) {
+                const at = (y * width + x) * 4;
+                if (Math.abs(data[at] - r) <= 60 && Math.abs(data[at + 1] - g) <= 60 && Math.abs(data[at + 2] - b) <= 60)
+                  count += 1;
+              }
             }
+            counted[name] = count;
           }
           const differs = {};
           for (const [name, { frame, box: where }] of Object.entries(against)) {

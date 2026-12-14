@@ -688,6 +688,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: npm-package-${{ github.run_attempt }}
+          compression-level: 0
           path: |
             npm-tarballs/*.tgz
             npm-runtime/*.tar.gz
@@ -698,6 +699,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: npm-tarball-${{ github.run_attempt }}
+          compression-level: 0
           path: npm-tarballs/*.tgz
           if-no-files-found: error
           retention-days: ${{ inputs.rehearsal && 1 || 7 }}
@@ -873,16 +875,26 @@ jobs:
   # the payload checks. This is the single producer of the
   # native-tools-glibc228-<arch> artifacts in this run: linux-verify-full
   # consumes them (native_tools_prebuilt) instead of building again.
-  linux-native-tools:
+  linux-native-tools-x64:
     needs: [identity]
     uses: ./.github/workflows/linux-native-tools.yml
     permissions:
       contents: read
     with:
       ref: ${{ inputs.ref }}
+      arch: x64
+
+  linux-native-tools-arm64:
+    needs: [identity]
+    uses: ./.github/workflows/linux-native-tools.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.ref }}
+      arch: arm64
 
   desktop-linux-x64-prepare:
-    needs: [identity, linux-native-tools]
+    needs: [identity, linux-native-tools-x64]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -894,7 +906,7 @@ jobs:
       arch: x64
 
   desktop-linux-x64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores, desktop-linux-x64-prepare]
+    needs: [prepare-github-release, linux-native-tools-x64, desktop-build, server-cores, desktop-linux-x64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -912,7 +924,7 @@ jobs:
       prepared_runtime_id: ${{ needs.desktop-linux-x64-prepare.outputs.prepared_runtime_id }}
 
   desktop-linux-arm64-prepare:
-    needs: [identity, linux-native-tools]
+    needs: [identity, linux-native-tools-arm64]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -924,7 +936,7 @@ jobs:
       arch: arm64
 
   desktop-linux-arm64:
-    needs: [prepare-github-release, linux-native-tools, desktop-build, server-cores, desktop-linux-arm64-prepare]
+    needs: [prepare-github-release, linux-native-tools-arm64, desktop-build, server-cores, desktop-linux-arm64-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -942,10 +954,10 @@ jobs:
       prepared_runtime_id: ${{ needs.desktop-linux-arm64-prepare.outputs.prepared_runtime_id }}
 
   # The arm64 root and desktop suites need only the glibc 2.28 native tools (not the built Linux packages), so they start
-  # as soon as linux-native-tools finishes instead of waiting behind desktop-linux-x64 / desktop-linux-arm64.
+  # as soon as their arm64 tools are ready, without waiting for x64 or either package.
   # The x64 suites are not repeated here (arm64_tests_only): the gate ran them on this source.
   linux-verify-tests:
-    needs: [identity, linux-native-tools]
+    needs: [identity, linux-native-tools-arm64]
     uses: ./.github/workflows/linux-desktop-verify.yml
     permissions:
       contents: read
@@ -965,7 +977,7 @@ jobs:
   # server-cores needs only the call of the four Unix mixdogd builds, so this never
   # waits for the Windows mixdogd leg.
   linux-verify-full:
-    needs: [identity, linux-native-tools, server-cores, desktop-linux-x64, desktop-linux-arm64]
+    needs: [identity, server-cores, desktop-linux-x64, desktop-linux-arm64]
     uses: ./.github/workflows/linux-desktop-verify.yml
     permissions:
       contents: read

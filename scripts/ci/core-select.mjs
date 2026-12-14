@@ -408,7 +408,7 @@ export const STORES = {
 export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-zstd-dev-controls-';
 
 /**
- * The inputs of a program built from `packages`, as indexes into `stage`: every tracked file of the crates its build compiles, the
+ * The inputs of a program built from `packages`, as indexes into `paths`: every tracked file of the crates its build compiles, the
  * workspace manifest, lockfile, cargo config, vendor crates and toolchain pin (WORKSPACE_INPUTS), and the paths outside the crates
  * that its compiled sources and build scripts read (the folder of a module file read through #[path]). Not this gate, its scripts,
  * nor the rest of the core inputs. A crate is compiled when it is a normal or build dependency of one
@@ -416,12 +416,11 @@ export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-zstd-dev-controls-';
  * benches/ and examples/, and every file a compiled one includes) reaches into it (core-inputs.mjs reachesOf:
  * include_str!, include_bytes!, include!, #[path], the fixture macros, the CARGO_MANIFEST_DIR climbs; a reach to the repository
  * root counts what REVIEWED says it reads, and a reach the scan cannot resolve counts every crate).
- * @param {string[]} stage `git ls-files -s` entries: `<mode> <object> <stage>\t<path>`
+ * The gate uses paths in index order; a local source scan can supply the working tree instead.
  */
-export function storeInputs({ root, crates, stage, packages }) {
+export function storeInputs({ root, crates, stage, paths = stagePaths(stage), packages }) {
   const byName = new Map(crates.map((crate) => [crate.name, crate]));
   const owner = ownerOf(crates);
-  const paths = stage.map((entry) => entry.slice(entry.indexOf('\t') + 1));
   const tracked = new Set(paths);
   // A program's build compiles no file of a crate's tests/, benches/ or examples/ unless a compiled source includes it.
   const sources = new Map();
@@ -531,15 +530,18 @@ export function devTestSource(path) {
   );
 }
 
+const stagePaths = (stage) => stage.map((entry) => entry.slice(entry.indexOf('\t') + 1));
+
 function programKeys({ root, crates, stage }) {
   const keys = {};
+  const paths = stagePaths(stage);
   for (const [name, packages] of Object.entries(STORES)) {
-    const { inputs } = storeInputs({ root, crates, stage, packages });
+    const { inputs } = storeInputs({ root, crates, paths, packages });
     const key = (dev) => {
       const hash = createHash('sha256').update(`${packages.join(',')}\n`);
       for (const index of inputs) {
         const entry = stage[index];
-        const path = entry.slice(entry.indexOf('\t') + 1);
+        const path = paths[index];
         // Keep the file set and modes: adding a module or replacing it with a link still invalidates the build.
         hash.update(`${dev && devTestSource(path) ? entry.replace(/^(100\d+) [a-f0-9]+ /, '$1 - ') : entry}\n`);
       }

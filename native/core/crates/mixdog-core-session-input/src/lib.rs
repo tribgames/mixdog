@@ -1,5 +1,6 @@
 pub mod composer_image;
 pub mod image_gate;
+pub mod pending_resume;
 pub mod prompt_submission;
 pub mod staged_originals;
 pub mod user_facts;

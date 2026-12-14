@@ -233,9 +233,22 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   const archiveCmd = stepsOf(build).find((step) => /cargo nextest archive /.test(step.run ?? ''))?.run ?? '';
   assert.match(
     archiveCmd,
-    /cargo nextest archive --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --zstd-long --archive-file \.\.\/\.\.\/core-tests\.tar\.zst/
+    /cargo nextest archive --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --zstd-long --archive-file "\$RUNNER_TEMP\/core-tests-\$\{GATE_KEY\}-linux\.tar\.zst"/
   );
   assert.doesNotMatch(archiveCmd, /--lib\b|--bins\b/, '--tests alone must be used so test = false targets stay excluded');
+  const archive = stepsOf(build).find((step) => step.with?.archive === false);
+  assert.equal(archive?.with.name, 'core-tests-${{ env.GATE_KEY }}-linux.tar.zst');
+  assert.equal(posix.basename(archive.with.path), archive.with.name, 'a raw upload takes its name from the file');
+  for (const consumer of ['core-tests-linux', 'core-list-linux', 'core-pg', 'core-entry']) {
+    const steps = stepsOf(gate.jobs[consumer]);
+    const download = steps.find((step) => step.with?.name === archive.with.name);
+    assert.ok(download?.uses?.startsWith('actions/download-artifact@'), consumer);
+    assert.equal(download.with['skip-decompress'], true, consumer);
+    assert.equal(download.with['digest-mismatch'], 'error', consumer);
+    const rename = steps[steps.indexOf(download) + 1];
+    assert.equal(rename.if, download.if, consumer);
+    assert.equal(rename.run, 'mv "core-tests-${GATE_KEY}-linux.tar.zst" core-tests.tar.zst', consumer);
+  }
   // the dev daemon builds beside the archive, so no consumer of either waits for both builds of the slowest system; the
   // partitions take no daemon, only the entry scenarios do
   // a job per system: each consumer waits for the daemon of its own system, never for the other's build
@@ -307,6 +320,48 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
     );
     assert.ok(nextest.indexOf(builds[0]) === 0 && nextest.length === expectedNextestSteps, `${os}: ${description}`);
     assert.doesNotMatch(JSON.stringify(job), /core-tests\.tar\.zst|download-artifact/, os);
+  }
+});
+
+test('a kept Linux archive belongs to just the gate and build attempt that uploaded it', () => {
+  const build = stepsOf(gate.jobs['core-build-linux']);
+  const keep = build[build.findIndex((step) => step.with?.archive === false) + 1];
+  const lookup = stepsOf(gate.jobs['core-tests-linux']).find((step) => step.id === 'built-here');
+  assert.equal(keep.if, "runner.environment == 'self-hosted'");
+  assert.equal(lookup.if, keep.if);
+  const dir = mkdtempSync(join(tmpdir(), 'gate-kept-'));
+  try {
+    const check = execFileSync(bashPath(), ['-eu'], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: `
+        RUNNER_TEMP=.
+        GITHUB_OUTPUT=answer
+        GITHUB_RUN_ID=1
+        GITHUB_RUN_ATTEMPT=1
+        GATE_KEY=release-abc
+        keep() {
+          echo archive > core-tests-release-abc-linux.tar.zst
+          ${keep.run}
+        }
+        lookup() {
+          : > answer
+          ${lookup.run}
+          if [[ -s answer ]]; then cat answer; else echo miss; fi
+        }
+        keep
+        lookup
+        GATE_KEY=native-abc lookup
+        lookup
+        keep
+        GITHUB_RUN_ID=2 lookup
+        keep
+        GITHUB_RUN_ATTEMPT=2 lookup
+      `,
+    });
+    assert.deepEqual(check.trim().split(/\r?\n/), ['found=true', 'miss', 'miss', 'miss', 'miss']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1009,14 +1064,17 @@ test('release-gate.yml: toolchain actions consume the root pin and desktop outpu
 
 test('release-gate.yml: every bash step parses after expression placeholders are replaced', () => {
   const bash = bashPath();
+  const parsed = new Set();
   for (const [name, job] of Object.entries(gate.jobs))
     for (const step of stepsOf(job)) {
       if (!step.run || (step.shell && !step.shell.startsWith('bash'))) continue;
       const script = step.run.replace(/\$\{\{[\s\S]*?\}\}/g, 'placeholder');
+      if (parsed.has(script)) continue;
       assert.doesNotThrow(
         () => execFileSync(bash, ['-n'], { input: script, encoding: 'utf8', timeout: 5000 }),
         `${name}: ${step.name}`
       );
+      parsed.add(script);
     }
 });
 
@@ -1644,7 +1702,7 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const fetched = entry.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
   assert.deepEqual(
     fetched.map((step) => step.with.name),
-    ['core-tests-${{ env.GATE_KEY }}-linux', 'mixdogd-dev-${{ env.GATE_KEY }}']
+    ['core-tests-${{ env.GATE_KEY }}-linux.tar.zst', 'mixdogd-dev-${{ env.GATE_KEY }}']
   );
   assert.ok(fetched.every((step) => entry.indexOf(step) < entry.indexOf(run)));
   assert.equal(gate.jobs['core-entry'].env.MIXDOG_LEG, 'linux/core-entry/1of1');
@@ -1724,21 +1782,26 @@ test('Linux root delegates protocol-client fast tests only when the packages job
   assert.equal(client.run, `npm test -- ${PROTOCOL_CLIENT_TEST_PATH}/`);
 });
 
-test('the store keys hold every path outside the crates that a compiled source, include or build script reads', () => {
-  const rootPath = fileURLToPath(ROOT);
-  const stage = execFileSync('git', ['ls-files', '-s', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
+// A local move can still be unstaged. Scan the same sources Cargo reads, including the new side of the move.
+function sourcePaths() {
+  const files = (...flags) => execFileSync('git', ['ls-files', '-z', ...flags], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
     .split('\0')
     .filter(Boolean);
-  const paths = stage.map((entry) => entry.slice(entry.indexOf('\t') + 1));
+  const deleted = new Set(files('--deleted'));
+  return files('--cached', '--others', '--exclude-standard').filter((file) => !deleted.has(file));
+}
+
+test('the store keys hold every path outside the crates that a compiled source, include or build script reads', () => {
+  const rootPath = fileURLToPath(ROOT);
+  const paths = sourcePaths();
   process.env.RUSTUP_TOOLCHAIN ??= 'stable';
   const crates = readWorkspace({ root: rootPath });
   const owner = (path) =>
     crates.filter((crate) => path.startsWith(`${crate.dir}/`)).sort((a, b) => b.dir.length - a.dir.length)[0];
-  const readTracked = (path) => (existsSync(new URL(path, ROOT)) ? read(path) : '');
-  const sites = outsideReads(paths, readTracked).filter((site) => site.path !== undefined);
+  const sites = outsideReads(paths, read).filter((site) => site.path !== undefined);
   const underTest = (path, crate) => /^(tests|benches|examples)\//.test(path.slice(crate.dir.length + 1));
   for (const [store, packages] of Object.entries(STORES)) {
-    const { built, inputs } = storeInputs({ root: rootPath, crates, stage, packages });
+    const { built, inputs } = storeInputs({ root: rootPath, crates, paths, packages });
     const keyed = new Set(inputs.map((index) => paths[index]));
     const under = (read) => paths.filter((path) => path === read || path.startsWith(`${read}/`));
     for (const site of sites) {
@@ -1753,7 +1816,7 @@ test('the store keys hold every path outside the crates that a compiled source, 
       const script = `${crate.dir}/build.rs`;
       if (!paths.includes(script)) continue;
       assert.ok(keyed.has(script), `${store}: ${script} is missing from its key`);
-      for (const path of buildScriptReads(readTracked(script), crate.dir))
+      for (const path of buildScriptReads(read(script), crate.dir))
         for (const file of paths.filter((tracked) => tracked === path || tracked.startsWith(`${path}/`)))
           assert.ok(keyed.has(file), `${store}: ${script} reads ${file}, missing from its key`);
     }
@@ -1774,11 +1837,7 @@ test('the store keys hold every path outside the crates that a compiled source, 
 });
 
 test('the core inputs cover every path outside native/core that a tracked core source reads', () => {
-  const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
-    .split('\n')
-    .filter(Boolean);
-  const readTracked = (path) => (existsSync(new URL(path, ROOT)) ? read(path) : '');
-  assert.deepEqual(inputProblems(tracked, readTracked), []);
+  assert.deepEqual(inputProblems(sourcePaths(), read), []);
   // a crate that starts reading a file outside the declared set fails here, by each way the scan resolves a path
   const crate = 'native/core/crates/mixdog-new';
   const sources = {

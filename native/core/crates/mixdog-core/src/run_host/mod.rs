@@ -33,8 +33,9 @@ pub mod usage_stats_feed;
 pub mod watchdog;
 pub use mixdog_agent::message_row;
 pub use mixdog_core_host_adapters::{
-    accounting_scope, builder_env, config_hosts, hop_bindings, host_info, isolated_processes, ladder_sources, local_models, model_proxy_pc, process,
-    proxy_providers, quota_channel, quota_usage, single_flight, step_judge, vault,
+    accounting_scope, builder_env, code_graph_prewarm, config_hosts, cycle1_dispatch, hop_bindings, host_info, isolated_processes, ladder_sources, live_turn,
+    local_models, model_proxy_pc, process, proxy_providers, quota_channel, quota_usage, reactions, session_cache_opts, single_flight, step_judge,
+    thinking_binding, vault,
 };
 pub use mixdog_core_host_media::{attachment_reference, attachment_store, media};
 pub mod agent_activity;
@@ -47,7 +48,6 @@ pub mod agent_world;
 pub mod auto_effort;
 pub mod boot;
 pub mod bot_work_summaries;
-pub mod code_graph_prewarm;
 pub mod compact_hooks;
 pub mod compaction_follow;
 pub mod compaction_redactor;
@@ -55,7 +55,6 @@ pub mod compaction_world;
 pub mod compactors;
 pub mod compose_parts;
 pub mod context_world;
-pub mod cycle1_dispatch;
 pub mod deferred_manifest;
 mod deferred_select;
 pub mod desktop_notices;
@@ -80,7 +79,6 @@ pub mod late_routine_sessions;
 pub mod legacy_goal_todos;
 pub mod lifecycle_hooks;
 pub mod live_gauge;
-pub mod live_turn;
 pub mod main_route;
 mod maintenance;
 pub mod mcp_seams;
@@ -99,7 +97,6 @@ mod presend_goal_reminder_tests;
 pub mod prompt_rebuild;
 pub mod prompt_session;
 pub mod quiet_watch;
-pub mod reactions;
 pub mod read_snapshots;
 pub mod request_snapshot;
 pub mod result_reuse;
@@ -120,7 +117,6 @@ pub mod route_start;
 pub mod routine_host;
 pub mod rules_lead;
 pub mod run_seams;
-pub mod session_cache_opts;
 pub mod session_catalog;
 pub mod session_reactions;
 pub mod settings;
@@ -138,7 +134,6 @@ pub mod summary_routes;
 pub mod surface_host;
 pub mod tail;
 pub mod task_report_store;
-pub mod thinking_binding;
 pub mod thread_todos;
 pub mod tidy_write_host;
 pub mod title_completion;
