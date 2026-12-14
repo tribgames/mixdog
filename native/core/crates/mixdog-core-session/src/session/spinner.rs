@@ -275,18 +275,27 @@ pub(crate) fn stage_fields(spinner: Option<&Value>, stage: &str, detail: Option<
         return None;
     }
     let verb = spinner.get("verb").cloned().unwrap_or(Value::Null);
-    Some(vec![("mode", json!(mode)), ("verb", verb), ("retryAt", Value::Null), ("retryInMs", Value::Null)])
+    let mut fields = vec![("mode", json!(mode)), ("verb", verb), ("retryAt", Value::Null), ("retryInMs", Value::Null)];
+    if mode == "compacting" {
+        fields.push(("compactingStartedAt", json!(now_ms)));
+    }
+    Some(fields)
 }
 
-/// The retry fields belong to the `reconnecting` mode: a spinner in any other mode holds none.
+/// Mode-scoped spinner fields end when the spinner leaves their mode: retry fields belong to `reconnecting`, and
+/// `compactingStartedAt` belongs to `compacting`.
 pub(crate) fn end_retry(spinner: &mut serde_json::Map<String, Value>) {
-    if spinner.get("mode").and_then(Value::as_str) == Some("reconnecting") {
-        return;
-    }
-    for key in ["retryAt", "retryInMs", "reasonClass", "attempt", "max", "waitMs"] {
-        if spinner.get(key).is_some_and(|held| !held.is_null()) {
-            spinner.insert(key.to_owned(), Value::Null);
+    let is_reconnecting = spinner.get("mode").and_then(Value::as_str) == Some("reconnecting");
+    let is_compacting = spinner.get("mode").and_then(Value::as_str) == Some("compacting");
+    if !is_reconnecting {
+        for key in ["retryAt", "retryInMs", "reasonClass", "attempt", "max", "waitMs"] {
+            if spinner.get(key).is_some_and(|held| !held.is_null()) {
+                spinner.insert(key.to_owned(), Value::Null);
+            }
         }
+    }
+    if !is_compacting && spinner.get("compactingStartedAt").is_some_and(|held| !held.is_null()) {
+        spinner.insert("compactingStartedAt".into(), Value::Null);
     }
 }
 
@@ -423,6 +432,22 @@ mod tests {
             assert!(stage_fields(Some(&spinner(mode)), stage, None, 1).is_none(), "{stage}: the mode is already shown");
         }
         assert!(stage_fields(Some(&spinner("requesting")), "streaming", None, 1).is_none());
+    }
+
+    #[test]
+    fn compacting_stage_stamps_and_clears_compacting_started_at() {
+        let mut held = merged(&spinner("responding"), stage_fields(Some(&spinner("responding")), "compacting", None, 1_500_000).unwrap());
+        assert_eq!(held["mode"], "compacting");
+        assert_eq!(held["compactingStartedAt"], 1_500_000);
+        // Repeating the compacting stage keeps the original start timestamp.
+        let held_val = Value::Object(held.clone());
+        assert!(stage_fields(Some(&held_val), "compacting", None, 1_550_000).is_none());
+        // Leaving compacting clears compactingStartedAt so a later compaction gets a fresh timestamp.
+        held.insert("mode".into(), json!("responding"));
+        end_retry(&mut held);
+        assert!(held["compactingStartedAt"].is_null());
+        let again = merged(&Value::Object(held), stage_fields(Some(&spinner("responding")), "compacting", None, 2_000_000).unwrap());
+        assert_eq!(again["compactingStartedAt"], 2_000_000);
     }
 
     #[test]

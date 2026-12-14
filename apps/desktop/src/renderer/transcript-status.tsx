@@ -959,6 +959,44 @@ export function LiveActivity({
   if (phase !== 'compacting') compactingUnder.current = null;
   else if (compactingUnder.current === null) compactingUnder.current = dividerAbove;
   const compacted = phase === 'compacting' ? dividerAbove !== compactingUnder.current : dividerAbove !== '';
+  const compactingClockRef = useRef({ session: liveSessionId, turn: turnKey, prevPhase: '', since: 0 });
+  if (
+    compactingClockRef.current.session !== liveSessionId ||
+    compactingClockRef.current.turn !== turnKey ||
+    clockReset
+  ) {
+    compactingClockRef.current = { session: liveSessionId, turn: turnKey, prevPhase: '', since: 0 };
+  }
+  const rawCompactingStartedAt = Number(asRecord(activity)?.compactingStartedAt || 0);
+  const publishedCompactingStartedAt =
+    Number.isFinite(rawCompactingStartedAt) && rawCompactingStartedAt > 0 ? rawCompactingStartedAt : 0;
+  if (phase === 'compacting' && !compacted) {
+    if (!spinner) {
+      // Standalone `/compact` owns its own fresh command `startedAt`; never inherit a prior command's timestamp.
+      compactingClockRef.current.since = publishedCompactingStartedAt || startedAt || nowMs;
+      if (liveKey) compactingActivityStarts.delete(liveKey);
+    } else if (publishedCompactingStartedAt > 0) {
+      compactingClockRef.current.since = publishedCompactingStartedAt;
+      if (liveKey) rememberCompactingStart(liveKey, publishedCompactingStartedAt, startedAt);
+    } else if (!compactingClockRef.current.since) {
+      const remembered = liveKey ? compactingActivityStarts.get(liveKey) : undefined;
+      if (remembered && remembered.since > 0 && remembered.turnStartedAt === startedAt) {
+        compactingClockRef.current.since = remembered.since;
+      } else {
+        const midTurn =
+          (compactingClockRef.current.prevPhase !== '' && compactingClockRef.current.prevPhase !== 'compacting') ||
+          (Boolean(liveKey) && liveActivityTurns.has(liveKey));
+        compactingClockRef.current.since = midTurn ? nowMs : startedAt || nowMs;
+      }
+      if (liveKey && compactingClockRef.current.since > 0) {
+        rememberCompactingStart(liveKey, compactingClockRef.current.since, startedAt);
+      }
+    }
+  } else if (compacted || (phase !== 'compacting' && shownPhase !== 'compacting')) {
+    compactingClockRef.current.since = 0;
+    if (liveKey) compactingActivityStarts.delete(liveKey);
+  }
+  compactingClockRef.current.prevPhase = phase;
   const stopping = useLaneSpinnerStopping(liveSessionId, spinner?.stopping === true);
   // Keep the first timestamp for a turn so thinking/tool/response transitions
   // do not restart the phrase rotation.
@@ -1036,7 +1074,10 @@ export function LiveActivity({
     language,
   });
   const pausedMs = approvalPausedMs(pauseRef.current, startedAt, Boolean(snapshot.toolApproval), nowMs);
-  const elapsedMs = startedAt ? Math.max(0, nowMs - countedFrom - pausedMs) : 0;
+  const compactingSince = mode === 'compacting' ? compactingClockRef.current.since : 0;
+  let elapsedMs = 0;
+  if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
+  else if (startedAt) elapsedMs = Math.max(0, nowMs - countedFrom - pausedMs);
   const { line: activityMeta, quietParts } = liveActivityMeta({
     activity,
     snapshot,
@@ -1132,6 +1173,7 @@ const completedActivityTurns = new Set<string>();
 /** Turns whose live band already played its entrance in this view, oldest
  *  first; the ENTERED_ACTIVITY_TURN_LIMIT most recently rendered are kept. */
 const enteredActivityTurns = new Set<string>();
+const compactingActivityStarts = new Map<string, { since: number; turnStartedAt: number }>();
 export const ENTERED_ACTIVITY_TURN_LIMIT = 128;
 
 function rememberActivityTurn(turns: Set<string>, key: string, kept?: (key: string) => boolean): void {
@@ -1140,6 +1182,15 @@ function rememberActivityTurn(turns: Set<string>, key: string, kept?: (key: stri
   for (const oldest of turns) {
     if (turns.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
     if (!kept?.(oldest)) turns.delete(oldest);
+  }
+}
+
+function rememberCompactingStart(key: string, since: number, turnStartedAt: number): void {
+  compactingActivityStarts.delete(key);
+  compactingActivityStarts.set(key, { since, turnStartedAt });
+  for (const oldest of compactingActivityStarts.keys()) {
+    if (compactingActivityStarts.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
+    if (!mountedLiveTurns.has(oldest)) compactingActivityStarts.delete(oldest);
   }
 }
 
@@ -1165,6 +1216,7 @@ onSessionPreviewsDeleted((sessionId) => {
   for (const turns of [liveActivityTurns, completedActivityTurns, enteredActivityTurns]) {
     for (const key of turns) if (key.startsWith(prefix)) turns.delete(key);
   }
+  for (const key of compactingActivityStarts.keys()) if (key.startsWith(prefix)) compactingActivityStarts.delete(key);
 });
 
 export function completionActivityKey(sessionId: string, turnKey: string): string {

@@ -284,3 +284,132 @@ test('a reply whose loop settled past midnight is filed under the day its footer
     'the divider above it: that time’s day'
   );
 });
+
+test('compacting counts its own duration instead of an open loop’s earlier start', async (t) => {
+  const { document, show, advance } = mount(t);
+  const preTurn = {
+    sessionId: 's',
+    busy: true,
+    spinner: { active: true, mode: 'compacting', startedAt: NOW - 4_000, loopStartedAt: LOOP },
+    turnLoop: agentsRunning,
+  };
+  await show([first], { snapshot: preTurn, running: true }, React.createElement(LiveActivity, { snapshot: preTurn, turnKey: 'turn-c1' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(4_000)),
+    `pre-turn compaction ignores loop start: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+
+  const responding = { ...runningSpinner(NOW - 20_000, LOOP), turnLoop: agentsRunning };
+  await show([first], { snapshot: responding, running: true }, React.createElement(LiveActivity, { snapshot: responding, turnKey: 'turn-c2' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(NOW - LOOP)),
+    'responding still counts from loop start'
+  );
+
+  advance(2_000);
+  const midTurn = {
+    sessionId: 's',
+    busy: true,
+    spinner: { active: true, mode: 'compacting', startedAt: NOW - 20_000, loopStartedAt: LOOP },
+    turnLoop: agentsRunning,
+  };
+  await show([first], { snapshot: midTurn, running: true }, React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' }));
+  advance(3_000);
+  await show([first], { snapshot: midTurn, running: true }, React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(3_000)),
+    `mid-turn compaction counts from compaction entry: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+
+  const commandCompact = {
+    sessionId: 's',
+    commandBusy: true,
+    commandStatus: { active: true, mode: 'compacting', verb: 'Compacting conversation', startedAt: NOW + 3_000 },
+    turnLoop: agentsRunning,
+  };
+  advance(5_000);
+  await show(
+    [first],
+    { snapshot: commandCompact, running: true },
+    React.createElement(LiveActivity, { snapshot: commandCompact, turnKey: 'cmd-c1' })
+  );
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(7_000)),
+    `standalone compaction counts from command start: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+});
+
+test('compacting elapsed survives unmount/remount and respects core compactingStartedAt', async (t) => {
+  const { document, show, advance } = mount(t);
+  const turnStart = NOW - 2 * 3_600_000;
+  const loopStart = NOW - 3 * 3_600_000;
+  const running = {
+    sessionId: 's-remount',
+    busy: true,
+    spinner: { active: true, mode: 'responding', startedAt: turnStart, loopStartedAt: loopStart },
+    turnLoop: { ...agentsRunning, startedAt: loopStart },
+  };
+  await show([first], { snapshot: running, running: true }, React.createElement(LiveActivity, { snapshot: running, turnKey: 'turn-r1' }));
+
+  advance(2_000);
+  const compacting = {
+    ...running,
+    spinner: { active: true, mode: 'compacting', startedAt: turnStart, loopStartedAt: loopStart },
+  };
+  await show([first], { snapshot: compacting, running: true }, React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' }));
+
+  // Switch away (unmount LiveActivity), let 4s pass, then return.
+  await show([first], { snapshot: compacting, running: true });
+  advance(4_000);
+  await show([first], { snapshot: compacting, running: true }, React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(4_000)),
+    `remounted mid-turn compaction keeps its own start: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+
+  // Cold mount with core-published compactingStartedAt uses that exact timestamp.
+  const published = {
+    sessionId: 's-cold-compact',
+    busy: true,
+    spinner: {
+      active: true,
+      mode: 'compacting',
+      startedAt: turnStart,
+      compactingStartedAt: NOW + 1_000,
+      loopStartedAt: loopStart,
+    },
+    turnLoop: { ...agentsRunning, startedAt: loopStart },
+  };
+  await show([first], { snapshot: published, running: true }, React.createElement(LiveActivity, { snapshot: published, turnKey: 'turn-cold' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(5_000)),
+    `cold mount uses compactingStartedAt: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+
+  // Repeated standalone `/compact` after a failed/skipped unmount starts fresh from the new command's startedAt.
+  const cmd1Start = NOW + 10_000;
+  const cmd1 = {
+    sessionId: 's-cmd-repeat',
+    commandBusy: true,
+    commandStatus: { active: true, mode: 'compacting', verb: 'Compacting conversation', startedAt: cmd1Start },
+    turnLoop: agentsRunning,
+  };
+  advance(4_000);
+  await show([first], { snapshot: cmd1, running: true }, React.createElement(LiveActivity, { snapshot: cmd1, turnKey: 'same-turn' }));
+  // Unmount without divider or next phase (e.g. failed/skipped `/compact`).
+  await show([first], { snapshot: cmd1, running: false });
+  advance(30_000);
+  const cmd2Start = NOW + 40_000;
+  const cmd2 = {
+    sessionId: 's-cmd-repeat',
+    commandBusy: true,
+    commandStatus: { active: true, mode: 'compacting', verb: 'Compacting conversation', startedAt: cmd2Start },
+    turnLoop: agentsRunning,
+  };
+  advance(2_000);
+  await show([first], { snapshot: cmd2, running: true }, React.createElement(LiveActivity, { snapshot: cmd2, turnKey: 'same-turn' }));
+  assert.ok(
+    document.querySelector('.live-activity-meta').textContent.startsWith(formatElapsed(2_000)),
+    `second standalone /compact does not inherit prior failed start: ${document.querySelector('.live-activity-meta').textContent}`
+  );
+});
