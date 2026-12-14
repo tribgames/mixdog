@@ -23,7 +23,28 @@ export const TRANSCRIPT_READ_STAGES = [
   'ipc-send',
   'ipc-unchanged',
   'ipc-hidden',
-  // A visit of the session, its records in hand, still not shown a while after it began (use-conversation-timeline.ts).
+  'entry-start',
+  'visible-register',
+  'visible-retry',
+  'follow-start',
+  'follow-joined',
+  'follow-release',
+  'follow-restoring',
+  'follow-failed',
+  'follow-backoff',
+  'follow-attached',
+  'follow-snapshot',
+  'follow-replay',
+  'follow-replayed',
+  'follow-lost',
+  'entry-lane',
+  'entry-covered',
+  'entry-unavailable',
+  'entry-retry',
+  'entry-ready',
+  'entry-visible',
+  'entry-left',
+  // A visit still waiting for history or for its rows to be shown (use-conversation-timeline.ts).
   'entry-waiting',
 ] as const;
 
@@ -63,6 +84,7 @@ export interface TranscriptReadDiagnostic {
   atMs: number;
   elapsedMs?: number;
   durationMs?: number;
+  retryMs?: number;
   itemCount?: number;
   attempt?: number;
   accepted?: boolean;
@@ -96,7 +118,7 @@ export function normalizeTranscriptReadDiagnostic(value: unknown): TranscriptRea
     stage: input.stage as TranscriptReadDiagnostic['stage'],
     atMs: Math.min(Number.MAX_SAFE_INTEGER, input.atMs),
   };
-  for (const field of ['elapsedMs', 'durationMs', 'itemCount', 'attempt'] as const) {
+  for (const field of ['elapsedMs', 'durationMs', 'retryMs', 'itemCount', 'attempt'] as const) {
     const number = input[field];
     if (typeof number === 'number' && Number.isFinite(number) && number >= 0) {
       result[field] = Math.min(Number.MAX_SAFE_INTEGER, Math.round(number * 10) / 10);
@@ -114,7 +136,7 @@ export function normalizeTranscriptReadDiagnostic(value: unknown): TranscriptRea
 export type TranscriptReadDetails = Partial<
   Pick<
     TranscriptReadDiagnostic,
-    'elapsedMs' | 'durationMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane' | 'waits'
+    'elapsedMs' | 'durationMs' | 'retryMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane' | 'waits'
   >
 >;
 

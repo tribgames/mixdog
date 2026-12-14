@@ -229,6 +229,7 @@ export function BranchIslandSegment({
   onViewChanges,
   onFlash,
   renderTrigger,
+  emptyTrigger,
 }: {
   sessionId: string;
   /** The session's live workspace; no segment outside a git repository. */
@@ -246,6 +247,7 @@ export function BranchIslandSegment({
    *  row): `button` carries the segment's own wiring, `meta` the branch's
    *  status; the tab then opens as a popup under it. */
   renderTrigger?: (button: BranchTriggerProps, view: { branch: string; meta: string; pending: boolean }) => ReactNode;
+  emptyTrigger?: ReactNode;
 }) {
   const {
     running,
@@ -354,7 +356,9 @@ export function BranchIslandSegment({
   }, [open, offersChanges, sessionId, paneKey]);
 
   // Nothing read or cached for the session yet: the segment keeps its room.
-  if (!shown || !workspace) return sessionId && loading ? <IslandSegmentPending kind="branch" /> : null;
+  if (!shown || !workspace) {
+    return emptyTrigger ?? (sessionId && loading ? <IslandSegmentPending kind="branch" /> : null);
+  }
   const branch = workspace.branch || (worktree ? t('Worktree') : commit || 'HEAD');
   const slash = worktree ? branch.lastIndexOf('/') : -1;
   const target = workspace.mergeTarget || '';

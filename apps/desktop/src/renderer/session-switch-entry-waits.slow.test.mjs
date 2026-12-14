@@ -5,7 +5,7 @@ import { assertPainted, describe, open, rig } from './test-support/session-switc
 
 // A visit of a session shows its rows as soon as they are in hand, mounted and placed: no reply's parse, font, page
 // above them or dock is waited for. One still not shown a while after its records are in hand (a read it waits on is
-// out) writes what it waits on to the diagnostics file, once, and nothing else.
+// out) writes what it waits on to the diagnostics file once, alongside the visit's milestones.
 
 /** use-conversation-timeline.ts `TRANSCRIPT_ENTRY_REPORT_MS`. */
 const REPORT_MS = 5_000;
@@ -26,6 +26,12 @@ const entryRecords = (p, id) =>
   p.run(
     (session) =>
       window.rig.diagnostics().filter((entry) => entry.stage === 'entry-waiting' && entry.sessionId === session),
+    id
+  );
+
+const milestones = (p, id) =>
+  p.run(
+    (session) => window.rig.diagnostics().filter((entry) => entry.kind === 'transcript-read' && entry.sessionId === session),
     id
   );
 
@@ -80,7 +86,7 @@ for (const [how, late] of [
   ['in hand', false],
   ['read late', true],
 ]) {
-  test(`a session whose replies are never parsed, its lane ${how}, is shown with them unparsed, still, and writes nothing`, async (t) => {
+  test(`a session whose replies are never parsed, its lane ${how}, is shown with them unparsed, still, without an entry wait`, async (t) => {
     const p = await rig(t, { width: 1456, height: 792 });
     await p.act(() => {
       for (const id of ['A', 'B']) window.rig.core.seed(id, 12, { tools: 1, rich: true, long: true });
@@ -114,6 +120,9 @@ for (const [how, late] of [
         covered.laneCover && !covered.composerUsable,
         'its lane read, the conversation is covered whole, composer too'
       );
+      const waiting = await milestones(p, 'B');
+      assert.equal(waiting.find((entry) => entry.stage === 'entry-covered')?.hasLane, false);
+      assert.ok(!waiting.some((entry) => entry.stage === 'entry-visible'));
       await p.run(() => window.rig.core.release());
     }
     const seen = await shownView(p, 'B');
@@ -123,7 +132,16 @@ for (const [how, late] of [
     await pastDeadline(p);
     const later = await view(p);
     assert.deepEqual(later.shown, seen.shown, `nothing moved since B was shown (${describe(later)})`);
-    assert.deepEqual(await entryRecords(p, 'B'), [], 'B, shown, writes nothing');
+    assert.deepEqual(await entryRecords(p, 'B'), [], 'B, shown, reports no wait');
+    const entries = await milestones(p, 'B');
+    assert.deepEqual(
+      entries.map((entry) => entry.stage).filter((stage) =>
+        ['entry-start', 'visible-register', 'frame-received', 'frame-applied', 'entry-lane', 'entry-visible'].includes(stage)
+      ),
+      ['entry-start', 'visible-register', 'frame-received', 'frame-applied', 'entry-lane', 'entry-visible']
+    );
+    assert.equal(new Set(entries.map((entry) => entry.traceId)).size, 1, 'one correlation id through display');
+    assert.equal(entries.some((entry) => entry.stage === 'entry-covered'), late);
     await p.run(() => window.rig.core.releaseParses());
   });
 }
@@ -191,9 +209,14 @@ test('a visit waiting on the read of its place writes what it waits on once, and
     `A is shown at the record (${describe(rested)})`
   );
   assert.equal((await entryRecords(p, 'A')).length, 1, 'still one line');
+  const visits = await milestones(p, 'A');
+  const shown = visits.filter((entry) => entry.stage === 'entry-visible');
+  assert.equal(shown.length, 2, 'the warm return has its own display milestone');
+  assert.notEqual(shown[0].traceId, record.traceId);
+  assert.equal(shown[1].traceId, record.traceId);
 });
 
-test('a visit left before the deadline writes nothing', async (t) => {
+test('a visit left before the deadline records departure without a wait', async (t) => {
   const p = await placeReadHeld(t);
   await wait(p, 1_000);
   await p.run(() => window.rig.ws.open(window.rig.ws.session('B')));
@@ -203,6 +226,26 @@ test('a visit left before the deadline writes nothing', async (t) => {
   assert.deepEqual(await entryRecords(p, 'A'), [], 'A, left, writes nothing');
   assert.deepEqual(await entryRecords(p, 'B'), [], 'B, shown, writes nothing');
   await p.run(() => window.rig.core.release());
+  const visits = await milestones(p, 'A');
+  const left = visits.find((entry) => entry.stage === 'entry-left');
+  assert.ok(left, 'leaving the covered visit ends its trace');
+  assert.ok(!visits.some((entry) => entry.stage === 'entry-visible' && entry.traceId === left.traceId));
+});
+
+test('a hidden carousel pane is followed but its visit starts only when shown', async (t) => {
+  const p = await rig(t, { width: 680, height: 792 });
+  await p.act(() => {
+    window.rig.core.seed('A', 10);
+    window.rig.core.seed('B', 0);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  await p.act(() => window.rig.ws.split(window.rig.ws.session('B')));
+  assert.ok(await p.run(() => window.rig.core.followed().includes('B')));
+  assert.ok(await p.run(() => Boolean(document.querySelector('.pane-carousel-item[data-carousel-active="false"]'))));
+  assert.deepEqual(await milestones(p, 'B'), []);
+  await p.act(() => window.rig.ws.focus('pane-2'));
+  const entries = await milestones(p, 'B');
+  assert.equal(entries.filter((entry) => entry.stage === 'entry-visible').length, 1);
 });
 
 test('a session whose newest records show no row waits on the page above them: held, it writes that once; landed, it is shown with the rows above them', async (t) => {

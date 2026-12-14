@@ -13,7 +13,8 @@ import { TRANSCRIPT_HISTORY_TOP_PX, useTranscriptHistoryFill } from './use-trans
 import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { bodyPendingInView, useTranscriptReveal } from './use-transcript-reveal';
-import { reportEntryWaiting } from './session-read-diagnostics';
+import { reportPaneEntry } from './session-read-diagnostics';
+import { useEntryOnScreen } from './use-session-entry-trace';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { useSurfaceActive } from './surface-activity';
 import { usePanePresentation } from './pane-presentation';
@@ -52,7 +53,7 @@ function readerItems(root: HTMLElement, rows: readonly TranscriptRowModel[]): { 
   return first !== undefined && last !== undefined ? { first, last } : null;
 }
 
-/** How long a visit of a session, its records in hand, stays unshown before what it waits on is written to the
+/** How long a visit with records in hand or a history read out stays unshown before its waits are written to the
  *  diagnostics file, once. It only observes: nothing is shown by it. */
 export const TRANSCRIPT_ENTRY_REPORT_MS = 5_000;
 
@@ -313,19 +314,21 @@ export function useConversationTimeline({
   holds.current = holdsNow;
   const recordsRef = useRef(records);
   recordsRef.current = records;
-  // Counted from the visit's first commit with records in hand, while its surface is shown; one line per visit.
+  // An empty tail can wait on a history page before the first record arrives.
   const surfaceActive = useSurfaceActive();
   const { visit } = presentation;
   const entryVisit = `${sessionKey}\n${visit}`;
   const entryUnshown = !draft && !entered && recordsInHand;
+  const watchVisible = useEntryOnScreen() && surfaceActive;
+  const observeWait = !draft && !entered && (recordsInHand || holdsNow.readOlder || holdsNow.readAround);
   const entryWatch = useRef({ visit: '', at: 0, reported: false });
   useEffect(() => {
     // Covered, folded or left, the visit is not waited on: shown again, it is counted anew.
-    if (!surfaceActive) {
+    if (!watchVisible) {
       entryWatch.current = { visit: '', at: 0, reported: false };
       return undefined;
     }
-    if (!entryUnshown) return undefined;
+    if (!observeWait) return undefined;
     if (entryWatch.current.visit !== entryVisit) {
       entryWatch.current = { visit: entryVisit, at: performance.now(), reported: false };
     }
@@ -334,7 +337,7 @@ export function useConversationTimeline({
     const timer = setTimeout(
       () => {
         watch.reported = true;
-        reportEntryWaiting(sessionKey, visit, {
+        reportPaneEntry(sessionKey, pane, visit, 'entry-waiting', {
           elapsedMs: performance.now() - watch.at,
           itemCount: recordsRef.current,
           hasLane: authoritative,
@@ -344,7 +347,7 @@ export function useConversationTimeline({
       Math.max(0, watch.at + TRANSCRIPT_ENTRY_REPORT_MS - performance.now())
     );
     return () => clearTimeout(timer);
-  }, [authoritative, entryUnshown, entryVisit, sessionKey, surfaceActive, visit]);
+  }, [authoritative, observeWait, entryVisit, pane, sessionKey, watchVisible, visit]);
   // What the entry still waits on when no read is out that may bring it (a stored preview is the lane read's own wait)
   // ends nowhere by itself: past the bound a read has, the entry has failed.
   const entryStalling =

@@ -9,6 +9,7 @@ import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createDirectContext } from './context.ts';
 import { createRendererConnection } from './renderer-connection.ts';
 import { createSessionsApi, sessionLanesOf } from './api-sessions.ts';
+import { beginSessionEntry } from '../session-read-diagnostics.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const S1 = 'session_1';
@@ -128,6 +129,19 @@ async function opened(answer = defaults) {
   return { client, ctx, api: createSessionsApi(ctx) };
 }
 const sent = (client) => client.calls.map((c) => [c.method, c.params]);
+
+function traceVisit(t, id) {
+  const records = [];
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { mixdogDesktop: { rendererDiagnostic: (entry) => records.push(entry) } };
+  const leave = beginSessionEntry(id, 'pane', 1);
+  t.after(() => {
+    leave();
+    if (prior) Object.defineProperty(globalThis, 'window', prior);
+    else delete globalThis.window;
+  });
+  return records;
+}
 
 test("the window's prompt the core fenced unrun is sent again through the connection", async () => {
   let fences = 1;
@@ -493,8 +507,43 @@ test('an approval during snapshot restore is delivered with the replacement tran
   assert.deepEqual(sent(client), []);
 });
 
-test('opening during a missed-event replay delivers only the transcript at the replay boundary', async () => {
+test('a registration accepted before its follow answers records a failed attempt and the actual retry', async (t) => {
   const { client, api } = await opened();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const records = traceVisit(t, S1);
+  const first = Promise.withResolvers();
+  const resume = client.resumeThread;
+  client.resumeThread = () => first.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal(await api.setVisibleSessions([S1]), true);
+  assert.deepEqual(records.map((r) => r.stage), ['entry-start', 'follow-start']);
+  client.resumeThread = resume;
+  first.reject(new Error('private detail'));
+  await new Promise(setImmediate);
+  const failed = records.find((r) => r.stage === 'follow-failed');
+  assert.equal(failed?.retryMs, 500);
+  assert.equal(failed.attempt, 1);
+  now = 150;
+  const leave = beginSessionEntry(S1, 'other-pane', 1);
+  const joined = records.at(-1);
+  leave();
+  assert.equal(joined.stage, 'follow-backoff');
+  assert.equal(joined.retryMs, 350);
+  assert.notEqual(joined.traceId, failed.traceId);
+  now = 500;
+  t.mock.timers.tick(500);
+  await new Promise(setImmediate);
+  assert.deepEqual(records.filter((r) => r.stage === 'follow-start').map((r) => r.attempt), [1, 2]);
+  assert.equal(records.at(-1).stage, 'follow-attached');
+  assert.equal(records.at(-1).attempt, 2);
+  assert.equal(records.at(-1).traceId, failed.traceId);
+  assert.ok(!JSON.stringify(records).includes('private detail'));
+});
+
+test('opening during a missed-event replay delivers only the transcript at the replay boundary', async (t) => {
+  const { client, api } = await opened();
+  const records = traceVisit(t, S2);
   await client.resumeThread(S2, { lastItems: 32 });
   folding(client, S2, [row('old', 'before reconnect')]);
   client.calls.length = 0;
@@ -513,6 +562,9 @@ test('opening during a missed-event replay delivers only the transcript at the r
   client.emitStore({ type: 'thread', threadId: S2, replayComplete: true });
   assert.deepEqual(seen, [['restored']]);
   assert.deepEqual(sent(client), []);
+  assert.deepEqual(records.map((r) => r.stage), [
+    'entry-start', 'follow-restoring', 'follow-attached', 'follow-replay', 'follow-replayed',
+  ]);
 });
 
 test('cache-only resync redelivers the visible baseline with its position and never reads an unfollowed thread', async () => {

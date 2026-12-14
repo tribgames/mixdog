@@ -2320,7 +2320,7 @@ test('a group header keeps the present form while any call runs and reads past t
       return document.querySelector('.tool-activity-title')?.textContent?.trim();
     };
     const running = call('s2', 'shell', { command: 'b' }, { startedAt: 1 });
-    assert.equal(await title([calls[2], running]), 'Run 1 command');
+    assert.equal(await title([calls[2], running]), 'Run 2 commands');
     assert.equal(await title([calls[2], calls[3]]), 'Ran 2 commands');
     const background = call(
       'bg',
@@ -2912,11 +2912,12 @@ test('a started call the transcript keeps out takes no row: control tools, skill
   assert.deepEqual(shownCalls(shown), ['t*']);
 });
 
-test('the live heading follows the current call from input to result without waiting for the turn', async (t) => {
+test('the live heading counts arrivals while each row tracks its own input, start and completion', async (t) => {
   const { call, tell } = await liveCallFold();
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
   const now = freezeClock(t);
   const read = call('r', 'read', { file_path: 'src/plan.ts' });
+  const second = call('r2', 'read', { file_path: 'src/view.ts' });
   const edit = call('p', 'apply_patch', {}, { provisional: true, inputStreaming: true });
   read.run.startedAt = now - 40_000;
   edit.run.startedAt = now - 12_000;
@@ -2931,16 +2932,27 @@ test('the live heading follows the current call from input to result without wai
     run: { ...item.run, result: 'ok', completedAt: now },
   });
   try {
-    assert.match(await show(read), /plan\.ts/);
-    assert.equal(await show(edit), 'Preparing edits');
-    assert.equal(document.querySelector('.tool-working-elapsed').textContent, '12s');
+    assert.equal(await show(read), 'Read file');
+    const header = document.querySelector('.tool-activity-header');
+    await act(async () => header.click());
+    assert.match(document.querySelector('.tool-activity-item-title').textContent, /plan\.ts/);
+    assert.equal(await show(second), 'Read 2 files');
+    assert.equal(await show(finish(second)), 'Read 2 files');
+    assert.equal(await show(edit), 'Edit 1 file, Read 2 files');
+    const patch = document.querySelector('.tool-activity-item:last-child');
+    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Preparing edits');
+    assert.equal(patch.querySelector('.tool-working-elapsed').textContent, '12s');
+    assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
     const ready = { ...edit, meta: { ...edit.meta, ext: { provisional: true, inputReadyAt: now } } };
-    assert.equal(await show(ready), 'Editing');
-    assert.equal(document.querySelector('.tool-working-elapsed'), null);
-    assert.match(await show(finish(ready)), /plan\.ts/);
-    assert.equal(await show(finish(read)), 'Edited 1 file, Read file');
-    assert.equal(document.querySelector('.tool-working-elapsed'), null);
-    assert.equal(await show(call('g', 'grep', { pattern: 'private search literal' }, {})), 'Search code');
+    assert.equal(await show(ready), 'Edit 1 file, Read 2 files');
+    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Editing');
+    assert.equal(patch.querySelector('.tool-working-elapsed'), null);
+    assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
+    assert.equal(await show(finish(ready)), 'Edit 1 file, Read 2 files');
+    assert.equal(await show(finish(read)), 'Edit 1 file, Read 2 files');
+    assert.equal(header.querySelector('.tool-working-elapsed'), null);
+    assert.equal(await show(call('g', 'grep', { pattern: 'private search literal' }, {})), 'Edit 1 file, Read 2 files, Search code');
+    assert.equal(document.querySelector('.tool-activity-header'), header);
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();

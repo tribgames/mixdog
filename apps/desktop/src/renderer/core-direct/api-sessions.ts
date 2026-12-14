@@ -6,6 +6,7 @@ import { createSessionLane, type SessionLane } from '../../shared/core-lanes/ses
 import { modelRouteWrite } from '../../shared/model-route-write';
 import { reissuedOnceIfNotApplied } from '../../shared/outcome-unknown';
 import { createSnapshotDeltaEncoder, isNoDelta } from '../../main/state-delta';
+import { reportSessionEntry } from '../session-read-diagnostics';
 import type { DirectContext } from './context.ts';
 import { withDirectErrors } from './errors.ts';
 import { createSessionStates } from './session-states.ts';
@@ -61,6 +62,7 @@ export function sessionLanesOf(ctx: DirectContext): SessionLanes {
       protocol: ctx.connection,
       snapshot: () => shell.get() ?? ({ remoteSessionId: remoteSessionIdOfWindow(ctx) } as unknown as SessionSnapshot),
       onAttached: (id) => attached?.(id),
+      onFollow: reportSessionEntry,
     }),
     session: createSessionLane({ protocol: ctx.connection }),
     shell,

@@ -9,6 +9,7 @@ import type { StartCall } from '../blank-snapshot';
 import type { SessionSnapshot } from '../contract';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../desktop-transcript-limits';
 import { requiredVisibleSessionVersion } from '../desktop-state';
+import type { TranscriptReadDetails, TranscriptReadDiagnostic } from '../transcript-read-diagnostics';
 import { coreErrorForWindow } from './core-error';
 
 export interface ServiceRequest {
@@ -457,6 +458,7 @@ export function createServiceLane({
   protocol,
   snapshot,
   onAttached,
+  onFollow,
   schedule = scheduleTimer,
   sweep = scheduleSweep,
   report = (line) => console.error(line),
@@ -465,6 +467,11 @@ export function createServiceLane({
   snapshot(): SessionSnapshot;
   /** A wanted thread has converged, including adoption of a subscription restored at its current cursor. */
   onAttached?(threadId: string): void;
+  onFollow?(
+    threadId: string,
+    stage: Extract<TranscriptReadDiagnostic['stage'], `follow-${string}`>,
+    details?: TranscriptReadDetails
+  ): void;
   schedule?: ScheduleRetry;
   /** The stray follows' sweep timer, apart from the retries' (`STRAY_FOLLOW_RELEASE_MS`). */
   sweep?: ScheduleRetry;
@@ -562,6 +569,7 @@ export function createServiceLane({
       if (wanted && seen === 'attached') {
         follow.mine = now;
         follow.failures = 0;
+        onFollow?.(threadId, 'follow-attached', { attempt: follow.attempt });
         onAttached?.(threadId);
         return;
       }
@@ -574,7 +582,10 @@ export function createServiceLane({
         return;
       }
       // The client's restore decides first; its end (restored or lost) wakes the thread.
-      if (seen === 'restoring') return;
+      if (seen === 'restoring') {
+        if (wanted) onFollow?.(threadId, 'follow-restoring');
+        return;
+      }
       const attempt = ++follow.attempt;
       follow.running = attempt;
       follow.releasing = !wanted;
@@ -582,8 +593,10 @@ export function createServiceLane({
       // Read before the request can go out (the connection may hand it to the client later), compared after its answer.
       const restoreBefore = now.client?.threadSubscription?.(threadId);
       try {
-        if (wanted) await protocol.resumeThread(threadId, tail(undefined));
-        else {
+        if (wanted) {
+          onFollow?.(threadId, 'follow-start', { attempt });
+          await protocol.resumeThread(threadId, tail(undefined));
+        } else {
           // The client stops following before its request goes out.
           follow.mine = undefined;
           await protocol.unsubscribeThread(threadId);
@@ -637,6 +650,7 @@ export function createServiceLane({
       // Woken while the request was in flight: only a changed need acts now (the generation is the same here); the same
       // request again waits out its backoff.
       if (follow.dirty && desired.has(threadId) !== wanted) continue;
+      if (wanted) onFollow?.(threadId, 'follow-failed', { attempt, retryMs: delay });
       retryLater(threadId, follow, delay, { wanted, generation: now });
       return;
     }
@@ -663,7 +677,12 @@ export function createServiceLane({
     follow.cancelRetry = undefined;
     follow.backoff = undefined;
     if (follow.running === 0) void reconcile(threadId, follow);
-    else follow.dirty = true;
+    else {
+      follow.dirty = true;
+      if (desired.has(threadId)) {
+        onFollow?.(threadId, follow.releasing ? 'follow-release' : 'follow-joined', { attempt: follow.running });
+      }
+    }
   };
   const wakeAll = (): void => {
     for (const threadId of new Set([...desired, ...follows.keys()])) wake(threadId);
@@ -686,6 +705,7 @@ export function createServiceLane({
     else if (event.type === 'subscriptionLost') {
       const threadId = (event as { threadId?: unknown }).threadId;
       if (typeof threadId !== 'string') return;
+      if (desired.has(threadId)) onFollow?.(threadId, 'follow-lost');
       const follow = follows.get(threadId);
       if (follow) follow.mine = undefined;
       wake(threadId);

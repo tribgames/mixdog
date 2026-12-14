@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useSessionLaneRead } from './use-session-lane-read.ts';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store.ts';
+import { PaneKeyContext } from './pane-key-context.ts';
 
 /** A pane's read state over the shared lane store, as PaneConversation wires it; `fire` runs the armed watch. */
 async function mountPane(t, read, prepare) {
@@ -195,7 +196,9 @@ for (const outcome of ['accepted-without-frame', 'pending', 'rejected', 'resume-
       return React.createElement('span', null, hasLane ? 'Transcript restored' : 'Loading');
     }
     const root = createRoot(document.getElementById('root'));
-    const render = async (props = {}) => act(async () => root.render(React.createElement(Pane, props)));
+    const render = async (props = {}, pane = 'first') => act(async () => root.render(
+      React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Pane, props))
+    ));
     try {
       await render();
       assert.equal(reads, outcome === 'resume-owned' ? 0 : 1);
@@ -203,6 +206,8 @@ for (const outcome of ['accepted-without-frame', 'pending', 'rejected', 'resume-
         for (const callback of [...timers.values()]) callback();
       });
       assert.equal(document.querySelector('button')?.textContent, 'Retry');
+      await render({}, 'moved');
+      assert.equal(document.querySelector('button')?.textContent, 'Retry', 'moving a tab does not restart its wait');
       await act(async () => document.querySelector('button').click());
       assert.equal(reads, outcome === 'resume-owned' ? 1 : 2);
       // A late lane still wins, even if its request never settled.

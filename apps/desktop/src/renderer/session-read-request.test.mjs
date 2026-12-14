@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requestSessionRead } from './session-read-request.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
-import { reportSessionRead } from './session-read-diagnostics.ts';
+import { beginSessionEntry, reportPaneEntry, reportSessionRead } from './session-read-diagnostics.ts';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy.ts';
 
 function fixture(t, prefetchSession) {
@@ -77,6 +77,36 @@ test('a held IPC read records its wait, joins and later frame without changing r
     snapshot: { sessionId: 'trace_pending', items: [{ id: 'next', kind: 'assistant', text: 'next token' }] },
   });
   assert.equal(records.length, count, 'settled streaming traffic is not traced');
+});
+
+test('panes sharing a subscription finish independently and a left visit cannot claim a late frame', (t) => {
+  const id = 'shared-entry';
+  const records = fixture(t, async () => true);
+  const left = beginSessionEntry(id, 'left', 1);
+  const right = beginSessionEntry(id, 'right', 1);
+  t.after(right);
+  left();
+  const back = beginSessionEntry(id, 'left', 2);
+  t.after(back);
+  reportPaneEntry(id, 'left', 1, 'entry-visible');
+  const apply = (text) => defaultSessionLaneStore.apply({
+    sessionId: id, frameSource: 'live', snapshot: { sessionId: id, items: [{ id: 'r', kind: 'assistant', text }] },
+  });
+  apply('private reply');
+  reportPaneEntry(id, 'right', 1, 'entry-visible');
+  apply('private update');
+  reportPaneEntry(id, 'left', 2, 'entry-visible');
+  const count = records.length;
+  apply('more tokens');
+  assert.equal(records.length, count);
+  const starts = records.filter((r) => r.stage === 'entry-start');
+  assert.equal(new Set(starts.map((r) => r.traceId)).size, 3);
+  const completed = ['entry-start', 'frame-received', 'frame-applied', 'entry-visible'];
+  assert.deepEqual(
+    starts.map(({ traceId }) => records.filter((r) => r.traceId === traceId).map((r) => r.stage)),
+    [['entry-start', 'entry-left'], completed, completed]
+  );
+  assert.ok(!JSON.stringify(records).includes('private'));
 });
 
 test('Retry resyncs after an acknowledged read when only provisional paint is present', async (t) => {

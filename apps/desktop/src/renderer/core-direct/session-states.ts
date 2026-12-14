@@ -6,7 +6,7 @@ import {
   shouldPublishSessionState,
 } from '../../main/state-delta';
 import { reportTranscriptRead } from '../../shared/transcript-read-diagnostics';
-import { emitReadDiagnostic } from '../session-read-diagnostics';
+import { emitReadDiagnostic, forgetHiddenBackoffs, reportSessionEntry } from '../session-read-diagnostics';
 import type { SessionLanes } from './api-sessions.ts';
 import type { DirectContext } from './context.ts';
 import { withDirectErrors } from './errors.ts';
@@ -95,6 +95,8 @@ export function createSessionStates(connection: DirectContext['connection'], lan
     const client = connection.protocolClient();
     const subscription = client?.threadSubscription(id);
     if (subscription?.followed) {
+      if (subscription.snapshotPending) reportSessionEntry(id, 'follow-snapshot');
+      if (subscription.replayPending) reportSessionEntry(id, 'follow-replay');
       session.requestSessionStateResync(id);
     }
   });
@@ -121,6 +123,7 @@ export function createSessionStates(connection: DirectContext['connection'], lan
   connection.onStoreChange((change) => {
     const sessionId = change.type === 'thread' ? change.threadId : undefined;
     if (!sessionId) return;
+    if (change.replayComplete) reportSessionEntry(sessionId, 'follow-replayed');
     const fields = connection.protocolClient()?.store.thread(sessionId)?.state.fields as
       | { setupUiRequest?: { id?: unknown } }
       | undefined;
@@ -149,6 +152,7 @@ export function createSessionStates(connection: DirectContext['connection'], lan
       const ids = requiredSessionIds(sessionIds);
       visible.clear();
       for (const id of ids) visible.add(id);
+      forgetHiddenBackoffs(visible);
       shownKnown = true;
       for (const [sessionId, requestId] of asked) decide(sessionId, requestId);
       const released = releaseHiddenSessionStateEntries(visible, [latest], (sessionId) =>

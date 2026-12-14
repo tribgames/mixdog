@@ -35,6 +35,7 @@ import { SessionUnavailableCover } from './session-unavailable-cover';
 import { usePanePresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
+import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
 export { requestSessionRead } from './session-read-request';
 import { t } from './i18n';
@@ -396,10 +397,11 @@ export const PaneConversation = memo(function PaneConversation({
   // is not shown as now. Once this visit has shown the session's lane, losing liveness (a snapshot-less update, the
   // store cleared on a reconnect) leaves what it shows as it is until a newer frame comes: the cover is the entry's.
   const lane = useShownPaneLane(sessionId, presentation.visit, liveLane, heldSnapshot, presentedFresh, live);
-  const { readUnavailable, retryRead } = useSessionLaneRead({
+  const hasLane = lane !== null && lane.transcriptPreview !== true;
+  const { readUnavailable, retryRead, reportRetry } = useSessionLaneRead({
     sessionId,
     visit: presentation.visit,
-    hasLane: lane !== null && lane.transcriptPreview !== true,
+    hasLane,
     hidden,
     reconcileOnMount,
     read: requestSessionRead,
@@ -588,7 +590,16 @@ export const PaneConversation = memo(function PaneConversation({
     () => sessionId !== '' && defaultSessionLaneStore.sessionEnded(sessionId)
   );
   const unavailable = (readUnavailable || ended || entryStalled) && !hidden;
+  useSessionEntryTrace(
+    hidden || mobileSurface || heldSnapshot || promotingFromDraft ? '' : sessionId,
+    visit,
+    presentation.preparing,
+    hasLane,
+    surfaceReady && showingIncoming && hasLane && !revealHidden,
+    unavailable
+  );
   const retry = () => {
+    reportRetry();
     if (!entryStalled) return retryRead();
     setEntryAttempt((attempt) => attempt + 1);
     void requestSessionRead(sessionId, { retry: true });

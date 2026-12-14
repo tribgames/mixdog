@@ -823,6 +823,7 @@ export function createSessionLaneStore({
       }
       if (shown.has(sessionId) && !live.has(sessionId) && !behindNewerSeen(sessionId, prior?.revision ?? null)) {
         setLive(new Set([...live, sessionId]));
+        reportSessionReadFrame(update, 'applied', performance.now() - readFrameStartedAt);
       }
       return;
     }

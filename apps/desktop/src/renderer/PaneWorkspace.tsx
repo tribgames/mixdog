@@ -2,6 +2,7 @@ import type React from 'react';
 import { memo, useContext, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useScreenSessions, useVisibleSessions } from './use-visible-sessions';
+import { EntryOnScreenContext, SessionEntryRegistration } from './use-session-entry-trace';
 import { DESKTOP_PET_SESSION_ID, DesktopPetPublisher, useDesktopPetSessionIds } from './desktop-pet-publisher';
 import { t } from './i18n';
 import { useMobileRemoteSurface } from './mobile-surface';
@@ -325,17 +326,28 @@ export function PaneWorkspace({
   const { focusedLeafId } = workspace;
   const multi = workspace.leaves.length > 1;
   useComposerPresenter(conversationLeaves, focusedLeafId, workspace, onFocusSelection);
-  let conversationPortals: React.ReactNode[] = [];
+  const conversationPortals: React.ReactNode[] = [];
   if (renderConversation) {
-    conversationPortals = conversationLeaves.map((entry) => {
+    for (const entry of conversationLeaves) {
       const { leaf, active, handoff, parked, retained, warm, owner } = entry;
       const shown = !handoff && !parked && !retained && !entry.outgoing && !entry.preparing;
       const focused = leaf.id === focusedLeafId;
+      const onScreen = !singlePaneMode || focused;
+      if (!mobileSurface && onScreen && (shown || entry.preparing) && active.kind === 'session') {
+        conversationPortals.push(
+          <SessionEntryRegistration
+            key={`entry:${owner}`}
+            sessionId={active.id}
+            pane={leaf.id}
+            visit={entry.visit ?? 0}
+          />
+        );
+      }
       const focusPane = (): void => {
         workspace.focusLeaf(leaf.id);
         onFocusSelection(active);
       };
-      return (
+      conversationPortals.push(
         <PersistentPanePortal
           key={owner}
           targetId={paneConversationSlotId(leaf.id)}
@@ -356,9 +368,11 @@ export function PaneWorkspace({
               >
                 <PaneHandOverContext.Provider value={handOverOf(entry)}>
                   <RetainedConversation retained={retained}>
-                    <PaneKeyContext.Provider value={leaf.id}>
-                      {renderConversation(active, focused && shown, focusPane, leaf.id, warm, !parked && !retained)}
-                    </PaneKeyContext.Provider>
+                    <EntryOnScreenContext.Provider value={onScreen}>
+                      <PaneKeyContext.Provider value={leaf.id}>
+                        {renderConversation(active, focused && shown, focusPane, leaf.id, warm, !parked && !retained)}
+                      </PaneKeyContext.Provider>
+                    </EntryOnScreenContext.Provider>
                   </RetainedConversation>
                 </PaneHandOverContext.Provider>
                 <UnansweredPresentation />
@@ -367,7 +381,7 @@ export function PaneWorkspace({
           </SurfaceActiveContext.Provider>
         </PersistentPanePortal>
       );
-    });
+    }
   }
   // The desktop pet: a side chat with Mixy.
   if (!mobileSurface) {

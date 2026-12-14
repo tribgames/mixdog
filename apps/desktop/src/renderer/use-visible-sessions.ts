@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { defaultSessionLaneStore } from './session-lane-store';
+import { reportSessionEntry } from './session-read-diagnostics';
 import { useWorkspaceCovered } from './workspace-cover';
 
 /** Until startup settles, an empty set is the boot's provisional New Task frame, not a view. */
@@ -80,6 +81,7 @@ function registerVisibleSessions(sessionIds: readonly string[]): void {
   let attempt = 0;
   const run = async (): Promise<void> => {
     let accepted = false;
+    for (const id of ids) reportSessionEntry(id, 'visible-register', { attempt: attempt + 1 });
     try {
       accepted = (await register(ids)) === true;
     } catch {
@@ -87,6 +89,7 @@ function registerVisibleSessions(sessionIds: readonly string[]): void {
     }
     if (cancelled || accepted) return;
     const delay = Math.min(1_000, 80 * 2 ** Math.min(attempt++, 4));
+    for (const id of ids) reportSessionEntry(id, 'visible-retry', { attempt, retryMs: delay });
     timer = window.setTimeout(() => {
       void run();
     }, delay);

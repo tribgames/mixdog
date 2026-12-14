@@ -235,12 +235,13 @@ const HARNESS = `
       currentContextTokens: 80000, currentContextSource: 'last_api_request',
     },
   };
-  function Quiet({ width, readout }) {
-    const quiet = readout ? { ...quietSession, stats: { ...quietSession.stats, usageReadout: readout } } : quietSession;
+  function Quiet({ width, readout, entering }) {
+    const session = entering ? { sessionId: 'entering-session', contextTokens: quietSession.contextTokens } : quietSession;
+    const quiet = readout ? { ...session, stats: { ...session.stats, usageReadout: readout } } : session;
     return <aside className="session-rail" style={{ width }}>
       <div className="session-rail-body">
         <div className="session-rail-content">
-          <InfoSection open onToggle={noop} snapshot={quiet} sessionId={quiet.sessionId} workspace={null} projectPath=""
+          <InfoSection open onToggle={noop} snapshot={quiet} sessionId={quiet.sessionId} workspace={null} projectPath={entering ? PROJECT : ''}
             projectLabel="app" projects={[]} locked={false} agentMode={false} answersModelPickerRequests={false} model={model}
             sessionChoices={[]} onFlash={noop} onOpenCommandSurface={noop} />
           <ContextSection open onToggle={noop} snapshot={quiet} onViewDetails={noop} />
@@ -248,10 +249,10 @@ const HARNESS = `
       </div>
     </aside>;
   }
-  window.mountQuiet = (width, readout) => {
+  window.mountQuiet = (width, readout, entering) => {
     installScrollbarMetrics();
     root ??= createRoot(document.getElementById('root'));
-    flushSync(() => root.render(<Quiet width={width} readout={readout} />));
+    flushSync(() => root.render(<Quiet width={width} readout={readout} entering={entering} />));
   };
   // Info's usage row: its line's form (worded, or icons) and whether it stands whole on one line after the mark.
   window.usageLine = () => {
@@ -952,14 +953,22 @@ async function loadFixture() {
       write: false,
       format: 'iife',
       jsx: 'automatic',
-      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/renderer/"' },
-      loader,
+      define: {
+        'process.env.NODE_ENV': '"production"',
+        'import.meta.url': '"http://localhost/renderer/"',
+        'import.meta.env.DEV': 'false',
+        'import.meta.glob': 'noGlob',
+      },
+      banner: { js: 'const noGlob = () => ({});' },
+      external: ['electron'],
+      loader: { ...loader, '.jpg': 'empty', '.webm': 'empty' },
       plugins: [
         {
-          name: 'worker-stub',
+          name: 'vite-suffix-stub',
           setup(builder) {
-            builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
-            builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
+            builder.onResolve({ filter: /\?(raw|worker)$/ }, (args) => ({ path: args.path, namespace: 'vite-suffix' }));
+            builder.onLoad({ filter: /\?raw$/, namespace: 'vite-suffix' }, () => ({ contents: '', loader: 'text' }));
+            builder.onLoad({ filter: /\?worker$/, namespace: 'vite-suffix' }, () => ({
               contents: 'export default class {};',
               loader: 'js',
             }));
@@ -1187,6 +1196,37 @@ test('the panel at 400px and at its 300px minimum with a busy session: nothing o
     assert.ok(select.listed?.inBody, `${width}px: the project listbox opens in the body`);
     assert.ok(select.listed.box.top >= select.trigger.bottom, `${width}px: below the row`);
     assert.ok(select.closed, `${width}px: Escape closes the listbox`);
+  }
+});
+
+test('on first entry the model and context stay in place as branch and usage arrive', async () => {
+  const { page, errors } = await openFixture();
+  const positions = () =>
+    page.evaluate(() => ({
+      model: document.querySelector('.session-rail-model').getBoundingClientRect().top,
+      context: document.querySelector('[data-category="context"]').getBoundingClientRect().top,
+    }));
+  await page.evaluate((width) => {
+    window.branchGate = Promise.withResolvers();
+    window.mountQuiet(width, undefined, true);
+  }, SESSION_RAIL_MIN_WIDTH);
+  try {
+    await page.evaluate(() => document.fonts.ready);
+    await frames(page);
+    const first = await positions();
+    await page.evaluate(() => window.branchGate.resolve());
+    await page.waitForSelector('[data-category="info"] button.session-rail-row:has(> svg.lucide-git-branch)');
+    const branch = await positions();
+    await page.evaluate((width) => window.mountQuiet(width, { input: 1200, output: 300 }, true), SESSION_RAIL_MIN_WIDTH);
+    await page.waitForSelector('.session-rail-usage .composer-usage-readout');
+    const usage = await positions();
+    assert.deepEqual({ branch, usage }, { branch: first, usage: first });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.evaluate(() => {
+      window.branchGate.resolve();
+      delete window.branchGate;
+    });
   }
 });
 

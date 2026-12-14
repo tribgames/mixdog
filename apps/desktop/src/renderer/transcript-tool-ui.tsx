@@ -253,6 +253,8 @@ interface ToolActivityGroupProps {
   disclosureScope?: string;
   /** The turn the group belongs to; scopes what is asked once per task. */
   turnKey?: string;
+  /** The turn can still append calls to this group, even between calls. */
+  running?: boolean;
   /** Live trailing output reported by the currently running shell call. */
   liveOutput?: string;
 }
@@ -283,6 +285,7 @@ export function liveTailLines(text: string | undefined, maxLines = 5): string {
 function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: ToolActivityGroupProps): boolean {
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
+  if (Boolean(previous.running) !== Boolean(next.running)) return false;
   if ((previous.liveOutput ?? '') !== (next.liveOutput ?? '')) return false;
   if (previous.items === next.items) return true;
   return (
@@ -368,6 +371,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items,
   disclosureScope = '',
   turnKey = '',
+  running = false,
   liveOutput,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
@@ -388,25 +392,27 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   };
   const contentId = useId();
   const outcomeUnknown = useToolOutcomeUnknown();
-  const pending = calls.findLast((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
+  let pending = false;
+  let startedAt = 0;
+  for (const item of calls) {
+    if (toolItemDone(item) || outcomeUnknown(item.id)) continue;
+    pending = true;
+    const start = toolItemStartedAt(item);
+    if (start && (!startedAt || start < startedAt)) startedAt = start;
+  }
   const summary = useMemo(() => {
-    if (pending) {
-      const { category, verb, headerSubject, subjectIsTarget } = desktopToolActivityItemPresentation(pending);
-      const label = category === 'Patch' ? verb : desktopToolActivitySummary([pending]);
-      return headerSubject && subjectIsTarget && (category === 'Read' || category === 'Patch')
-        ? `${label} · ${headerSubject}`
-        : label;
-    }
-    const settled = calls.every(
-      (item) =>
-        toolItemDone(item) &&
-        !(
-          desktopToolActivityCategory(item.name, item.args) === 'Shell' &&
-          toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
-        )
-    );
+    const settled =
+      !running &&
+      calls.every(
+        (item) =>
+          toolItemDone(item) &&
+          !(
+            desktopToolActivityCategory(item.name, item.args) === 'Shell' &&
+            toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
+          )
+      );
     return desktopToolActivitySummary(items, settled);
-  }, [pending, items, calls]);
+  }, [running, items, calls]);
   // Settled changes count as soon as they land; a call still running (or
   // failed) has no counts yet, and the running readout stays its own.
   const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);
@@ -445,7 +451,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             {t('Running')}
           </span>
         )}
-        {pending && <ToolWorkingStatus startedAt={toolItemStartedAt(pending)} />}
+        {pending && <ToolWorkingStatus startedAt={startedAt} />}
         <FoldedFindHint folded={!open} text={() => toolItemsFindText(items)} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />

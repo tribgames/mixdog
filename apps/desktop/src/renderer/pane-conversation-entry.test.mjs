@@ -12,6 +12,7 @@ const PANE = 'pane-entry';
  *  conversation is put up as it is, the session not shown in a pane. `stuckScroll`: the viewport takes no scroll. */
 async function showPane(t, sessionId, { reads = [], moves = [], switched = true, stuckScroll = false } = {}) {
   const pane = await installPhonePaneDom(t, { mobile: false });
+  const diagnostics = [];
   const { PanePresentationContext } = await import('./pane-presentation.ts');
   const { PaneKeyContext } = await import('./pane-key-context.ts');
   const { voidReaderPlace } = await import('./transcript-list-reader-place.ts');
@@ -25,6 +26,7 @@ async function showPane(t, sessionId, { reads = [], moves = [], switched = true,
     });
   }
   pane.dom.window.mixdogDesktop = {
+    rendererDiagnostic: (entry) => diagnostics.push(entry),
     prefetchSession: (id, _limit, _trace, options) => {
       reads.push([id, options ?? null]);
       return new Promise(() => {});
@@ -56,6 +58,7 @@ async function showPane(t, sessionId, { reads = [], moves = [], switched = true,
   const doc = pane.dom.window.document;
   return {
     pane,
+    diagnostics,
     /** Animation frames and the tasks between them until nothing is left to run. */
     async settle() {
       for (let round = 0; round < 20; round += 1) {
@@ -179,4 +182,10 @@ test("an entry whose reader is never placed (its end pin does not land): past a 
   await act(async () => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS));
   await view.settle();
   assert.ok(view.retry(), 'an attempt that fails again offers Retry again');
+  const stages = view.diagnostics.filter((event) => event.stage.startsWith('entry-'));
+  assert.deepEqual(
+    stages.filter((event) => ['entry-start', 'entry-lane', 'entry-unavailable', 'entry-retry', 'entry-visible'].includes(event.stage)).map((event) => event.stage),
+    ['entry-start', 'entry-lane', 'entry-unavailable', 'entry-retry', 'entry-unavailable']
+  );
+  assert.equal(new Set(stages.map((event) => event.traceId)).size, 1, 'one visit across the failed placement and Retry');
 });

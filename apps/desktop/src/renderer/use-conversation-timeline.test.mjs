@@ -4,6 +4,8 @@ import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TRANSCRIPT_ENTRY_REPORT_MS, useConversationTimeline } from './use-conversation-timeline';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
+import { PaneHandOverContext } from './session-rail-layout.ts';
+import { EntryOnScreenContext } from './use-session-entry-trace.ts';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { forgetTranscriptVirtualSnapshot, rememberTranscriptVirtualMeasurements } from './transcript-virtual-cache';
 import { PaneKeyContext } from './pane-key-context';
@@ -138,7 +140,16 @@ function mount(
       React.createElement('div', { key: row.key }, renderTranscriptRow(row, index, rows))
     );
   }
-  const Harness = () => React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Timeline));
+  const Harness = ({ handOver = null, shown = true }) =>
+    React.createElement(
+      EntryOnScreenContext.Provider,
+      { value: shown },
+      React.createElement(
+        PaneHandOverContext.Provider,
+        { value: handOver },
+        React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Timeline))
+      )
+    );
   act(() => root.render(React.createElement(Harness)));
   const tick = (time) => {
     now = time;
@@ -156,6 +167,8 @@ function mount(
     window: document.defaultView,
     hidden: () => calls.hidden.at(-1),
     ready: () => document.querySelector('[data-entry-pending]').remove(),
+    leave: () => act(() => root.render(React.createElement(Harness, { handOver: 'outgoing' }))),
+    show: (shown) => act(() => root.render(React.createElement(Harness, { shown }))),
     visit: (key) => {
       identity.current = key;
       act(() => root.render(React.createElement(Harness)));
@@ -178,9 +191,27 @@ test('no rows and no read out is entered as empty in its first commit, hiding no
 });
 
 test('no rows while a read of older rows is out is not entered until the read ends', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const entry = mount(t, { items: [], source: { transcriptOlderReading: true } });
+  const records = [];
+  entry.window.mixdogDesktop = { rendererDiagnostic: (record) => records.push(record) };
   entry.tick(16);
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS));
   assert.deepEqual(entry.calls.revealed, []);
+  assert.deepEqual(records.map(({ stage, itemCount, waits }) => [stage, itemCount, waits]), [
+    ['entry-waiting', 0, ['read-older']],
+  ]);
+});
+
+test('leaving during the handover cancels the old wait diagnostic even before the pane is parked', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const entry = mount(t, { items: [], live: ITEMS, source: { transcriptAroundReading: true } });
+  const records = [];
+  entry.window.mixdogDesktop = { rendererDiagnostic: (record) => records.push(record) };
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS - 1));
+  entry.leave();
+  act(() => t.mock.timers.tick(1));
+  assert.deepEqual(records, []);
 });
 
 test('populated rows report hidden until revealed, and are recorded only then', (t) => {
@@ -217,6 +248,10 @@ test('a visit whose place is read around writes what it waits on at its deadline
   assert.deepEqual(records[0].waits, ['reader-place', 'read-around']);
   act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS * 2));
   assert.equal(records.length, 1, 'and no second');
+  entry.show(false);
+  entry.show(true);
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS));
+  assert.equal(records.length, 2, 'showing the same carousel pane again starts a new wait');
   assert.deepEqual(entry.calls.revealed, [], 'nothing is entered by it');
 });
 

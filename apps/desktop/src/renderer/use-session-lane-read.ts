@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { reportSessionRead } from './session-read-diagnostics';
+import { reportPaneEntry, reportSessionRead } from './session-read-diagnostics';
+import { useReaderPane } from './transcript-list-reader-place';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { recoverCachedSessionFrame, usesVisibleSessionActivation } from './session-read-request';
 import { defaultSessionLaneStore } from './session-lane-store';
@@ -39,6 +40,9 @@ export function useSessionLaneRead({
   const [retry, setRetry] = useState<{ sessionId: string } | null>(null);
   const handledRetry = useRef<typeof retry>(null);
   const restoreOwed = useRestoreOwed(sessionId, !hidden);
+  const pane = useReaderPane();
+  const tracePane = useRef(pane);
+  tracePane.current = pane;
   // The pane waits for a lane it does not have, or for the restore of the one it shows.
   const waiting = !hasLane || restoreOwed;
   const wait = `${sessionId}\n${visit}`;
@@ -57,6 +61,7 @@ export function useSessionLaneRead({
     // never arrived. Late data still recovers the pane.
     const timer = window.setTimeout(() => {
       reportSessionRead(sessionId, 'wait-expired', { hasLane });
+      reportPaneEntry(sessionId, tracePane.current, visit, 'wait-expired', { hasLane });
       asking.abort();
       fail();
     }, TRANSCRIPT_READ_TIMEOUT_MS);
@@ -75,9 +80,10 @@ export function useSessionLaneRead({
       asking.abort();
       window.clearTimeout(timer);
     };
-  }, [hasLane, hidden, read, reconcileOnMount, retry, sessionId, wait, waiting]);
+  }, [hasLane, hidden, read, reconcileOnMount, retry, sessionId, visit, wait, waiting]);
   return {
     readUnavailable: Boolean(sessionId) && !hidden && waiting && unavailableWait === wait,
+    reportRetry: () => reportPaneEntry(sessionId, pane, visit, 'entry-retry', { hasLane }),
     retryRead: () => setRetry({ sessionId }),
   };
 }

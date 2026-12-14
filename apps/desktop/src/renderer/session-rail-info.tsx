@@ -348,6 +348,15 @@ export function DraftInfoSection({
   );
 }
 
+function EmptyInfoRow({ icon: Icon, label }: { icon: typeof Activity; label: string }) {
+  return (
+    <div className="session-rail-row session-rail-muted">
+      <Icon size={14} className="session-rail-ic" aria-hidden="true" />
+      <span className="session-rail-cut">{label} —</span>
+    </div>
+  );
+}
+
 export function InfoSection({
   open,
   onToggle,
@@ -419,6 +428,9 @@ export function InfoSection({
           locked={locked}
           onViewChanges={onViewChanges}
           onFlash={onFlash}
+          emptyTrigger={
+            sessionId && projectPath && !routines ? <EmptyInfoRow icon={GitBranch} label={t('Branch')} /> : undefined
+          }
           renderTrigger={(button, view) => (
             <button
               {...button}
@@ -461,8 +473,9 @@ const sameLiveRate = (left: Snapshot, right: Snapshot) =>
 function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
   const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
   const usage = usageWithCostVariants(lane ? { ...snapshot, spinner: lane.spinner } : snapshot);
-  // A session that has not run yet has no usage to read.
-  if (!usage.some((items) => items.length > 0)) return null;
+  if (!usage.some((items) => items.length > 0)) {
+    return sessionId ? <EmptyInfoRow icon={Activity} label={t('Usage')} /> : null;
+  }
   return (
     <button type="button" className="session-rail-row session-rail-usage" title={t('Open usage')} onClick={onOpen}>
       <Activity size={14} className="session-rail-ic" aria-hidden="true" />
