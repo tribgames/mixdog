@@ -570,7 +570,7 @@ async function canReusePreparedRuntime(fingerprint) {
 }
 
 async function prepareDesktopNativeTools() {
-  const downloadDataDir = join(runtimeDir, 'native-downloads');
+  const downloadDataDir = join(desktopDir, '.cache', 'native-downloads');
   // Linux packaging may supply graph built against an older glibc
   // baseline (see linux-build-native-old-glibc.sh); a tool present in that
   // directory replaces the pinned release download for this build.
@@ -646,7 +646,6 @@ async function prepareDesktopNativeTools() {
       await assertTargetArchitecture(destination, `Window library ${name}`);
     }
   }
-  await rm(downloadDataDir, { recursive: true, force: true });
 }
 
 function runNpm(args, options = {}) {
@@ -670,15 +669,19 @@ async function prepareRuntime(manifest, fingerprint) {
   const previousNpmCache = process.env.npm_config_cache;
 
   try {
-    await timed('native-tools', () => prepareDesktopNativeTools());
     await mkdir(stagingDir, { recursive: true });
     // Local preparation keeps tarballs/logs in a disposable cache (see runNpm); CI supplies its restored cache.
     process.env.npm_config_cache = npmCacheDir;
-    await timed('npm-ci', () =>
-      installProductionModules(stagingDir, embeddingTarget.key, {
-        extraRoots: desktopExtraRoots(embeddingTarget.platform),
-      })
-    );
+    const setupResults = await Promise.allSettled([
+      timed('native-tools', () => prepareDesktopNativeTools()),
+      timed('npm-ci', () =>
+        installProductionModules(stagingDir, embeddingTarget.key, {
+          extraRoots: desktopExtraRoots(embeddingTarget.platform),
+        })
+      ),
+    ]);
+    const setupFailure = setupResults.find((result) => result.status === 'rejected');
+    if (setupFailure) throw setupFailure.reason;
     const onnx = onnxRuntimeSupported(embeddingTarget.platform, embeddingTarget.arch);
     const ortBinarySource = onnx
       ? join(stagingDir, 'node_modules', ORT_PACKAGE, ortBinaryDir(embeddingTarget.platform, embeddingTarget.arch))

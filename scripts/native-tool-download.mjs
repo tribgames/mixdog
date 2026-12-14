@@ -126,12 +126,17 @@ export async function downloadNativeTool(kind, target, cacheDir) {
     /* absent or unreadable: download it */
   }
   const temporary = `${destination}.tmp-${process.pid}-${Date.now()}`;
-  await download(url, temporary, label);
-  const actual = await sha256File(temporary);
-  if (actual !== expectedSha256) {
-    await rm(temporary, { force: true });
-    throw new Error(`${label}: sha256 mismatch — expected ${expectedSha256}, got ${actual}`);
+  let published = false;
+  try {
+    await download(url, temporary, label);
+    const actual = await sha256File(temporary);
+    if (actual !== expectedSha256) {
+      throw new Error(`${label}: sha256 mismatch — expected ${expectedSha256}, got ${actual}`);
+    }
+    await rename(temporary, destination);
+    published = true;
+    return destination;
+  } finally {
+    if (!published) await rm(temporary, { force: true }).catch(() => {});
   }
-  await rename(temporary, destination);
-  return destination;
 }
