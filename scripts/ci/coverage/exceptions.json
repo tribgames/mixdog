@@ -7342,6 +7342,168 @@
         "native/core/crates/mixdog-remote/Cargo.toml",
         "lib",
         "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_direct_matrix"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_direct_matrix"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_direct_matrix"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_relay"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_relay"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_relay"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_session_matrix"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_session_matrix"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
+        "webrtc::bulk_bench::bulk_bench_session_matrix"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a timing measurement: run by hand on an idle machine",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand on an idle machine with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "lib",
+        "mixdog_remote",
         "webrtc::interop::interop_server"
       ],
       "platform": "linux",
@@ -7388,6 +7550,114 @@
       "replacement": {
         "kind": "none",
         "reason": "started per scenario by tests/interop/driver.mjs, which is run by hand with Playwright browsers (INTEROP_NODE_MODULES); no lane of the gate runs the driver"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_attachments::what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_attachments::what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_attachments::what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_binary_records::deflate_settings_for_the_parts_of_a_large_message"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_binary_records::deflate_settings_for_the_parts_of_a_large_message"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-remote/Cargo.toml",
+        "test",
+        "it",
+        "transport_binary_records::deflate_settings_for_the_parts_of_a_large_message"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "a measurement that prints timings",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: timing measurement run by hand with --run-ignored only"
       }
     },
     {
