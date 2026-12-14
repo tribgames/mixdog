@@ -21,9 +21,12 @@ import { connectionQuality } from './network-conditions';
 import { paneActiveSessionIds } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { WorkspaceSelection } from './nav-types';
-import { isMobileDeviceSurface } from './mobile-surface';
+import { isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
 import { isElectronRenderer, isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
+import { preloadTurnReview } from './ComposerDock';
+import { preloadSessionRail } from './conversation-pane-composer-dock';
 import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
+import { getSessionPanelShown } from './side-panel-preferences';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from './sidebar-view-layout';
 import { asRecord, navigationKey } from './text-format';
 import { readRailPrefs } from './use-usage-rail-pin';
@@ -185,6 +188,14 @@ export function useStartupCommitMeasurement() {
     );
     const duration = performance.getEntriesByName('mixdog:startup:entry-to-first-commit').at(-1)?.duration;
     console.info(`[perf] desktop startup first commit: ${duration?.toFixed(1) ?? '?'}ms`);
+  }, []);
+}
+
+export function useAppSessionRailPreload() {
+  useEffect(() => {
+    if (hiddenPanelsStayCold() || isMobileRemoteSurface() || !getSessionPanelShown()) return;
+    void preloadSessionRail().catch(() => {});
+    void preloadTurnReview().catch(() => {});
   }, []);
 }
 

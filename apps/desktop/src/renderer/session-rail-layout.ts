@@ -197,14 +197,17 @@ export function useSessionRailSlot(leafId: string): SessionRailSlot {
   );
 }
 
+/** Whether the pane's session panel is currently mounted and uncovered. */
+export function isSessionRailOpen(leafId: string): boolean {
+  const slot = sessionRailSlot(leafId);
+  return Boolean(slot.element && !slot.covered);
+}
+
 /** Whether the pane's session panel is mounted and uncovered. */
 export function useSessionRailOpen(leafId: string): boolean {
   return useSyncExternalStore(
     subscribeSessionRailSlots,
-    () => {
-      const slot = sessionRailSlot(leafId);
-      return Boolean(slot.element && !slot.covered);
-    },
+    () => isSessionRailOpen(leafId),
     () => false
   );
 }

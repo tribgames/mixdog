@@ -1,6 +1,7 @@
 import {
   useAppAgentRailPreload,
   useAppModuleWarmup,
+  useAppSessionRailPreload,
   useAppThemePreference,
   useStartupCommitMeasurement,
 } from '../use-app-boot';
@@ -10,6 +11,7 @@ import {
 export function useAppFrameBootEffects(startupSettled: boolean) {
   useAppModuleWarmup(startupSettled);
   useStartupCommitMeasurement();
+  useAppSessionRailPreload();
   useAppAgentRailPreload();
   useAppThemePreference();
 }

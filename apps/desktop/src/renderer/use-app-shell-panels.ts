@@ -11,6 +11,8 @@ import { announceDrawerDismiss, paintDrawerIntent, settleDrawerIntent } from './
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import {
   getSidePanelMode,
+  readSidebarOpen,
+  SIDEBAR_OPEN_KEY,
   sidePanelLayout,
   subscribeSidePanelMode,
   type SidePanelMode,
@@ -34,8 +36,6 @@ import { useSidePanelOpenFlip } from './app-side-panel-flip';
 import { usePageHideFlush } from './layout-persistence';
 import { NEW_SCHEDULE_REQUEST_EVENT } from './routine-editor-request';
 import { BOTTOM_SHEET_QUERY, NARROW_SHELL_QUERY, useResponsiveShellBands } from './use-responsive-shell-bands';
-
-const SIDEBAR_OPEN_KEY = 'mixdog.desktop-sidebar-open.v1';
 
 const withPanel = <T extends string>(current: ReadonlySet<T>, panel: T): ReadonlySet<T> =>
   current.has(panel) ? current : new Set([...current, panel]);
@@ -236,15 +236,7 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     if (!desktopFeatureEnabled('sessions')) return false;
     if (activeSidePanelLayout.sidebarLockedOpen) return true;
-    try {
-      if (responsiveSidePanels) return false;
-      // First launch starts with the session sidebar OPEN (user decision):
-      // only an explicit stored "false" (the user folded it before) keeps it
-      // minimized. The right dock still defaults to closed.
-      return window.localStorage.getItem(SIDEBAR_OPEN_KEY) !== 'false';
-    } catch {
-      return false;
-    }
+    return !responsiveSidePanels && readSidebarOpen();
   });
   const desktopSidebarOpen = useRef(sidebarOpen);
   const persistSidebarState = useCallback(() => {

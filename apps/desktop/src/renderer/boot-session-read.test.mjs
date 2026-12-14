@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startRestoredSessionReads } from './boot-session-read.ts';
+import {
+  restoredUncoveredRailSessionIds,
+  startRestoredSessionReads,
+  storedRightDockCoversSession,
+} from './boot-session-read.ts';
 import { previewSessionTranscript, requestSessionRead } from './session-read-request.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { enforceRendererCacheBudget } from './renderer-cache-budget.ts';
 import { createPaneLeaf } from './pane-layout.ts';
+import {
+  PANE_DOCK_FILE_SURFACE,
+  PANE_DOCK_FILES_SURFACE,
+  PANE_DOCK_TERMINAL_SURFACE,
+  PANE_SIDE_DOCK_KEY,
+} from './pane-side-dock-model.ts';
+import { SESSION_DOCK_SURFACES_KEY } from './session-side-surface-policy.ts';
 
 const PANE_LAYOUT_KEY = 'mixdog.desktop.pane-layout.v1';
 
@@ -13,14 +24,31 @@ function storedLayout(selection) {
   return JSON.stringify({ layout: leaf, focusedLeafId: leaf.id });
 }
 
-function fixture(t, { layout = null, file = null, remote = false, prefetchSession, previewSession }) {
+function fixture(
+  t,
+  {
+    layout = null,
+    file = null,
+    remote = false,
+    prefetchSession,
+    previewSession,
+    innerWidth = 1460,
+    innerHeight = 864,
+    storage = {},
+  }
+) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const values = new Map(layout === null ? [] : [[PANE_LAYOUT_KEY, layout]]);
+  const values = new Map([
+    ...Object.entries(storage),
+    ...(layout === null ? [] : [[PANE_LAYOUT_KEY, layout]]),
+  ]);
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {
       setTimeout,
       clearTimeout,
+      innerWidth,
+      innerHeight,
       localStorage: { getItem: (key) => values.get(key) ?? null },
       ...(remote ? { mixdogRemoteServer: 'https://relay.example' } : {}),
       mixdogDesktop: { prefetchSession, previewSession, readPaneLayoutFile: () => file },
@@ -101,6 +129,10 @@ test('the profile-file layout restores when localStorage has none', (t) => {
   });
   startRestoredSessionReads();
   assert.deepEqual(calls, ['from_file']);
+  window.localStorage.getItem = () => {
+    throw new Error('storage unavailable');
+  };
+  assert.deepEqual(restoredUncoveredRailSessionIds(), ['from_file']);
 });
 
 for (const [name, layout] of [
@@ -199,4 +231,218 @@ test('an in-flight preview returns false and does not recreate a lane deleted an
   resolvePreview({ sessionId: 'gone-preview', items: [{ id: 'u1', kind: 'user', text: 'late' }] });
   assert.equal(await pending, false, 'rejected preview reports false');
   assert.equal(defaultSessionLaneStore.get('gone-preview'), null, 'deleted lane stays absent');
+});
+
+test('restoredUncoveredRailSessionIds skips narrow panes and panes covered by an open right-side dock', (t) => {
+  const single = storedLayout({ kind: 'session', id: 'wide-open' });
+
+  // Wide window, dock closed -> uncovered.
+  fixture(t, { layout: single, innerWidth: 1460, innerHeight: 864 });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), ['wide-open']);
+
+  fixture(t, {
+    layout: storedLayout({ kind: 'session', id: 'sess_home_lead' }),
+    storage: { 'mixdog.desktop.routines-tile-open.v1': 'open' },
+  });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), [], 'a restored Routines panel covers the home rail');
+
+  // Narrow window where workspace width after rail + sidebar cannot fit sessionRailFit -> covered.
+  fixture(t, { layout: single, innerWidth: 960, innerHeight: 864 });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), [], 'narrow pane skips boot context warmup');
+
+  // Split panes where one pane is wide enough and the other is too narrow.
+  const wideLeaf = createPaneLeaf({ kind: 'session', id: 'wide-side' }, 'leaf_wide');
+  const narrowLeaf = createPaneLeaf({ kind: 'session', id: 'narrow-side' }, 'leaf_narrow');
+  const split = JSON.stringify({
+    layout: { type: 'split', direction: 'row', ratio: 0.65, first: wideLeaf, second: narrowLeaf },
+    focusedLeafId: 'leaf_wide',
+  });
+  fixture(t, { layout: split, innerWidth: 1460, innerHeight: 864 });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    ['wide-side'],
+    'only the split pane with enough room for the session rail warms at boot'
+  );
+
+  // Wide window, shared right-side dock open on the pane -> covered.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({ leaf_a: { open: true, view: 'pull-requests', surface: '' } }),
+    },
+  });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), [], 'open right-side dock covers rail and skips warmup');
+
+  // Persisted session-owned view (`session-diff`) folds closed on boot, leaving the rail uncovered.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({ leaf_a: { open: true, view: 'session-diff', surface: '' } }),
+    },
+  });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), ['wide-open'], 'session-owned view folds closed on boot');
+
+  // Wide window, dock open at the bottom -> does not cover the right-hand session rail.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({ leaf_a: { open: true, view: 'pull-requests', surface: '' } }),
+      'mixdog.desktop.side-panel-position.v1': 'bottom',
+    },
+  });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), ['wide-open'], 'bottom dock leaves session rail uncovered');
+
+  // Side-panel mode keep-open defaults an unseen pane to the first right-side view (`routines`, session-owned),
+  // which `sessionSideDockEntryForSession` folds on a plain session, leaving the rail uncovered.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: { 'mixdog.desktop.side-panel-mode.v1': 'keep-open' },
+  });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    ['wide-open'],
+    'keep-open folds session-owned default view on a plain session'
+  );
+
+  // 900px desktop window still keeps the sidebar open (> 760px), leaving too little workspace width for the rail.
+  fixture(t, { layout: single, innerWidth: 900, innerHeight: 864 });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), [], '900px window accounts for open sidebar and skips warmup');
+
+  // Height-driven collapse of a vertical split leaves only the focused pane visible.
+  const topLeaf = createPaneLeaf({ kind: 'session', id: 'top-focused' }, 'leaf_top');
+  const bottomLeaf = createPaneLeaf({ kind: 'session', id: 'bottom-collapsed' }, 'leaf_bottom');
+  const verticalSplit = JSON.stringify({
+    layout: { type: 'split', direction: 'column', ratio: 0.5, first: topLeaf, second: bottomLeaf },
+    focusedLeafId: 'leaf_top',
+  });
+  fixture(t, { layout: verticalSplit, innerWidth: 1460, innerHeight: 300 });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    ['top-focused'],
+    'short window collapses vertical split to focused pane only'
+  );
+
+  // Destination session with a held open right-side dock is detected as covered even when the current session is uncovered.
+  const sampleFolder = { project: 'C:/p', rel: 'src', nonce: 1 };
+  const sampleFile = { path: 'C:/p/src/a.ts', rel: 'src/a.ts', label: 'a.ts', project: 'C:/p', nonce: 1, openedAt: 1 };
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({
+        leaf_a: {
+          open: false,
+          owner: 'wide-open',
+          folder: sampleFolder,
+          surface: PANE_DOCK_FILES_SURFACE,
+          held: {
+            'dest-with-dock': { open: true, surface: PANE_DOCK_FILES_SURFACE, folder: sampleFolder },
+            'dest-closed': { open: false, surface: PANE_DOCK_FILES_SURFACE, folder: sampleFolder },
+          },
+        },
+      }),
+    },
+  });
+  assert.equal(storedRightDockCoversSession('leaf_a', 'dest-with-dock'), true);
+  assert.equal(storedRightDockCoversSession('leaf_a', 'dest-closed'), false);
+
+  // Remembered per-session right-side terminal overrides a closed pane dock on both boot and session switches.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({ leaf_a: { open: false, owner: 'wide-open', surface: '' } }),
+      [SESSION_DOCK_SURFACES_KEY]: JSON.stringify({
+        'wide-open': { surface: PANE_DOCK_TERMINAL_SURFACE },
+        'dest-with-terminal': { surface: PANE_DOCK_TERMINAL_SURFACE },
+      }),
+    },
+  });
+  assert.deepEqual(restoredUncoveredRailSessionIds(), [], 'remembered right-side terminal covers rail at boot');
+  assert.equal(storedRightDockCoversSession('leaf_a', 'dest-with-terminal'), true);
+  assert.equal(storedRightDockCoversSession('leaf_a', 'dest-plain'), false);
+
+  // A folded pane-local Files surface (direct or parked) takes precedence over a remembered terminal, leaving the rail uncovered.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({
+        leaf_a: { open: false, owner: 'wide-open', surface: PANE_DOCK_FILES_SURFACE, folder: sampleFolder },
+      }),
+      [SESSION_DOCK_SURFACES_KEY]: JSON.stringify({
+        'wide-open': { surface: PANE_DOCK_TERMINAL_SURFACE },
+      }),
+    },
+  });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    ['wide-open'],
+    'folded Files surface takes precedence over remembered terminal and keeps rail uncovered'
+  );
+  assert.equal(storedRightDockCoversSession('leaf_a', 'wide-open'), false);
+
+  // Parked folded Files surface restored for its owner also takes precedence over a remembered terminal.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({
+        leaf_a: {
+          open: false,
+          view: 'session-diff',
+          surface: '',
+          owner: 'wide-open',
+          folder: sampleFolder,
+          parked: { open: false, surface: PANE_DOCK_FILES_SURFACE },
+        },
+      }),
+      [SESSION_DOCK_SURFACES_KEY]: JSON.stringify({
+        'wide-open': { surface: PANE_DOCK_TERMINAL_SURFACE },
+      }),
+    },
+  });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    ['wide-open'],
+    'parked folded Files surface keeps owner rail uncovered over remembered terminal'
+  );
+  assert.equal(storedRightDockCoversSession('leaf_a', 'wide-open'), false);
+
+  // A foreign owner's file tabs behind an open shared right-side view still keep the shared dock open for another session.
+  fixture(t, {
+    layout: single,
+    innerWidth: 1460,
+    innerHeight: 864,
+    storage: {
+      [PANE_SIDE_DOCK_KEY]: JSON.stringify({
+        leaf_a: {
+          open: true,
+          view: 'pull-requests',
+          surface: '',
+          owner: 'other-session',
+          files: [sampleFile],
+          parked: { open: true, surface: PANE_DOCK_FILE_SURFACE },
+        },
+      }),
+    },
+  });
+  assert.deepEqual(
+    restoredUncoveredRailSessionIds(),
+    [],
+    'open shared view with foreign file owner still covers rail at boot'
+  );
+  assert.equal(storedRightDockCoversSession('leaf_a', 'wide-open'), true);
 });

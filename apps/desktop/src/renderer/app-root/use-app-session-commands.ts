@@ -125,6 +125,8 @@ export function useAppSessionCommands(
 
   const { openSession } = useAppSessionOpen({
     navigationEpoch,
+    focusedLeafIdRef,
+    dockOpen: sideDocks.sessionDockOpen,
     closeSidebarForNavigation,
     setRequestedSessionId,
     sessions,

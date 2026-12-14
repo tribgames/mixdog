@@ -1,5 +1,16 @@
 export type SidePanelMode = 'close-left' | 'close-right' | 'close-both' | 'keep-open';
 
+export const SIDEBAR_OPEN_KEY = 'mixdog.desktop-sidebar-open.v1';
+
+export function readSidebarOpen(): boolean {
+  try {
+    // An unset preference starts open; inaccessible storage starts folded.
+    return window.localStorage.getItem(SIDEBAR_OPEN_KEY) !== 'false';
+  } catch {
+    return false;
+  }
+}
+
 const SIDE_PANEL_MODE_KEY = 'mixdog.desktop.side-panel-mode.v1';
 const CHANGE_EVENT = 'mixdog:side-panel-mode-changed';
 const DEFAULT_MODE: SidePanelMode = 'close-both';

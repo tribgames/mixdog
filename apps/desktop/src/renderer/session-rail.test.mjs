@@ -7264,3 +7264,518 @@ test('useSessionRailOpen flips false when a rail slot becomes covered or closes'
   assert.equal(states.at(-1), false, 'flips false directly from open when closed');
   await act(async () => root.render(null));
 });
+
+test('Context persists per-session row height across restarts without guessing for unseen sessions', async (t) => {
+  const { ContextSection, SESSION_RAIL_CONTEXT_PARTS_KEY } = await import('./session-rail-info.tsx');
+  let resolveStatus;
+  const { document, root } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'reopen-known-session',
+        contextTokens: 200000,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        }),
+    },
+    (win) => {
+      win.localStorage.setItem(SESSION_RAIL_CONTEXT_PARTS_KEY, JSON.stringify({ 'reopen-known-session': 5 }));
+    }
+  );
+  const body = () => document.querySelector('[data-category="context"] .session-rail-context');
+  assert.equal(body().style.minHeight, '144px', 'known session reserves 14 + 5 * 26 px immediately after restart');
+
+  await act(async () => {
+    resolveStatus({
+      value: {
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+        request: { toolSchemaBreakdown: { code: { tokens: 3000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(body().style.minHeight, '', 'minHeight clears once rows render');
+  assert.equal(
+    JSON.parse(window.localStorage.getItem(SESSION_RAIL_CONTEXT_PARTS_KEY))['reopen-known-session'],
+    3,
+    'persisted row count updates to latest category count'
+  );
+
+  // Truly unseen session still never borrows height from persisted sessions.
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'truly-unseen-after-boot',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(body().style.minHeight, '', 'unseen session never guesses minHeight from persisted sessions');
+  await act(async () => root.render(null));
+});
+
+test('Context persisted row counts enforce bounded LRU cap at 200 sessions and refresh recency on revisit', async (t) => {
+  const { ContextSection, SESSION_RAIL_CONTEXT_PARTS_KEY } = await import('./session-rail-info.tsx');
+  const seeded = {};
+  for (let i = 0; i < 200; i += 1) seeded[`lru-old-${i}`] = 3;
+
+  const threeCategories = {
+    value: {
+      messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      request: { toolSchemaBreakdown: { code: { tokens: 3000 } } },
+    },
+  };
+  const { root } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'lru-old-0',
+        contextTokens: 200000,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    { invokeCapability: async () => threeCategories },
+    (win) => {
+      win.localStorage.setItem(SESSION_RAIL_CONTEXT_PARTS_KEY, JSON.stringify(seeded));
+    }
+  );
+  // Revisiting lru-old-0 with the same count (3) refreshes its LRU recency so the next new session evicts lru-old-1.
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'lru-newest-200',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+    await Promise.resolve();
+  });
+  const stored = JSON.parse(window.localStorage.getItem(SESSION_RAIL_CONTEXT_PARTS_KEY));
+  assert.equal(Object.keys(stored).length, 200, 'bounded LRU keeps at most 200 sessions');
+  assert.equal(stored['lru-old-0'], 3, 'revisited session keeps its slot even when row count did not change');
+  assert.equal(stored['lru-old-1'], undefined, 'least recently visited entry evicted');
+  assert.equal(stored['lru-newest-200'], 3, 'newest entry persisted');
+  await act(async () => root.render(null));
+});
+
+test('Context persisted row counts prioritize in-memory updates when localStorage is readable but rejects writes', async (t) => {
+  const { ContextSection, SESSION_RAIL_CONTEXT_PARTS_KEY } = await import('./session-rail-info.tsx');
+  const pending = [];
+  const backing = new Map([[SESSION_RAIL_CONTEXT_PARTS_KEY, JSON.stringify({ 'quota-stale-session': 5 })]]);
+  const { document, root } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'quota-stale-session',
+        provider: 'openai',
+        model: 'gpt-5',
+        contextTokens: 200000,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: (request) => {
+        if (request?.capability !== 'contextStatus') return Promise.resolve({ value: null });
+        return new Promise((resolve) => {
+          pending.push(resolve);
+        });
+      },
+    },
+    (win) => {
+      const storage = {
+        getItem(key) {
+          return backing.get(key) ?? null;
+        },
+        setItem() {
+          throw new Error('QuotaExceededError');
+        },
+      };
+      Object.defineProperty(win, 'localStorage', {
+        configurable: true,
+        get() {
+          return storage;
+        },
+      });
+    }
+  );
+  const body = () => document.querySelector('[data-category="context"] .session-rail-context');
+  assert.equal(body().style.minHeight, '144px', 'initial mount reserves the readable persisted 5-row height');
+
+  await act(async () => {
+    pending.shift()({
+      value: {
+        sessionId: 'quota-stale-session',
+        provider: 'openai',
+        model: 'gpt-5',
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+        request: { toolSchemaBreakdown: { code: { tokens: 3000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(document.querySelectorAll('[data-category="context"] .session-rail-part').length, 3);
+
+  // Switch routes so cached status is no longer drawable and ContextSection must reserve height while loading.
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'quota-stale-session',
+          provider: 'anthropic',
+          model: 'claude-4',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 42000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(
+    body().style.minHeight,
+    '92px',
+    'in-memory 3-row count (14 + 3 * 26) overrides stale persisted 5-row count after failed storage write'
+  );
+
+  // Another window adding an unrelated session evicts this session from persisted storage without wiping its in-memory override.
+  backing.set('mixdog.desktop.session-rail-context-parts.v1', JSON.stringify({ 'other-window-session': 4 }));
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'quota-stale-session',
+          provider: 'google',
+          model: 'gemini-3',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 43000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(
+    body().style.minHeight,
+    '92px',
+    'external storage eviction does not drop the failed-write in-memory override'
+  );
+  while (pending.length > 0) {
+    await act(async () => {
+      pending.shift()({ value: null });
+      await Promise.resolve();
+    });
+  }
+  await act(async () => root.render(null));
+});
+
+test('Context persisted row counts tolerate throwing localStorage', async (t) => {
+  const { ContextSection } = await import('./session-rail-info.tsx');
+  let resolveThrowing;
+  const { document: doc2, root: root2 } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'throwing-storage-session',
+        contextTokens: 200000,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: () =>
+        new Promise((resolve) => {
+          resolveThrowing = resolve;
+        }),
+    },
+    (win) => {
+      Object.defineProperty(win, 'localStorage', {
+        configurable: true,
+        get() {
+          return {
+            getItem() {
+              throw new Error('blocked');
+            },
+            setItem() {
+              throw new Error('quota');
+            },
+          };
+        },
+      });
+    }
+  );
+  assert.equal(
+    doc2.querySelector('[data-category="context"] .session-rail-context').style.minHeight,
+    '',
+    'throwing storage still renders cleanly'
+  );
+  await act(async () => {
+    resolveThrowing({
+      value: {
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(doc2.querySelectorAll('[data-category="context"] .session-rail-part').length, 2);
+  await act(async () => root2.render(null));
+});
+
+test('warmSessionContextStatus respects rail visibility and deduplicates with targeted prefetch without duplicate IPC', async (t) => {
+  const {
+    ContextSection,
+    contextRouteKey,
+    onContextStatusPrefetchSettled,
+    prefetchContextStatus,
+    warmSessionContextStatus,
+  } = await import('./session-rail-info.tsx');
+  const { publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const { setSessionPanelShown } = await import('./side-panel-preferences.ts');
+  const { document, root } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['HTMLElement', 'Node', 'Event', 'CustomEvent', 'MutationObserver'],
+  });
+  const asked = [];
+  const resolvers = [];
+  window.mixdogDesktop = {
+    invokeCapability: (request) => {
+      if (request?.capability !== 'contextStatus') return Promise.resolve({ value: null });
+      asked.push(request);
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    },
+  };
+  const leafId = 'warm-visibility-leaf';
+  const railHost = document.createElement('div');
+  t.after(() => {
+    publishSessionRailSlot(leafId, null);
+    defaultSessionLaneStore.clear();
+    setSessionPanelShown(true);
+  });
+
+  setSessionPanelShown(true);
+  // No mounted rail slot: skipped.
+  warmSessionContextStatus('unmounted-rail-session', { leafId });
+  assert.equal(asked.length, 0, 'unmounted rail slot skips context warmup');
+
+  // Covered rail slot (narrow pane or open right-side dock): skipped even though global preference is enabled.
+  publishSessionRailSlot(leafId, { element: railHost, sessionId: 'other', draftId: '', covered: true });
+  warmSessionContextStatus('covered-rail-session', { leafId });
+  assert.equal(asked.length, 0, 'covered rail slot skips context warmup');
+
+  // Uncovered rail slot still skips rooms and hidden global preference.
+  publishSessionRailSlot(leafId, { element: railHost, sessionId: 'other', draftId: '', covered: false });
+  warmSessionContextStatus('sess_room_abcdef12', { leafId });
+  assert.equal(asked.length, 0, 'group rooms are skipped');
+
+  setSessionPanelShown(false);
+  warmSessionContextStatus('hidden-rail-session', { leafId });
+  assert.equal(asked.length, 0, 'hidden session rail skips context warmup');
+
+  // 1. Known lane measurement at click warmup -> targeted prefetch shares the exact single IPC.
+  setSessionPanelShown(true);
+  const routeKey = contextRouteKey('openai', 'gpt-5');
+  defaultSessionLaneStore.apply({
+    sessionId: 'warm-known-lane',
+    snapshot: {
+      sessionId: 'warm-known-lane',
+      provider: 'openai',
+      model: 'gpt-5',
+      contextTokens: 200000,
+      stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 1234 },
+      items: [],
+    },
+  });
+  warmSessionContextStatus('warm-known-lane', { leafId });
+  assert.equal(asked.length, 1, 'known-lane warmup dispatches one IPC');
+  const ownerKnown = {};
+  const releaseKnown = prefetchContextStatus('warm-known-lane', 40000, {
+    source: 'last_api_request',
+    updatedAt: 1234,
+    routeKey,
+    owner: ownerKnown,
+  });
+  t.after(releaseKnown);
+  assert.equal(asked.length, 1, 'targeted pane prefetch joins known-lane warmup with zero duplicate IPC');
+  let knownSettled = '';
+  onContextStatusPrefetchSettled(
+    'warm-known-lane',
+    (reason) => {
+      knownSettled = reason;
+    },
+    40000,
+    { source: 'last_api_request', updatedAt: 1234, routeKey, owner: ownerKnown }
+  );
+  await act(async () => {
+    resolvers.shift()({
+      value: {
+        sessionId: 'warm-known-lane',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 1234 },
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(knownSettled, 'settled', 'shared warmup settles targeted waiter');
+
+  // 2. Cold lane at click warmup -> lane arrives mid-flight -> targeted prefetch promotes the unleased warmup with 1 IPC total.
+  const askedBeforeCold = asked.length;
+  warmSessionContextStatus('warm-cold-to-targeted', { leafId });
+  assert.equal(asked.length, askedBeforeCold + 1, 'cold warmup dispatches one IPC');
+  const ownerCold = {};
+  const releaseCold = prefetchContextStatus('warm-cold-to-targeted', 45000, {
+    source: 'last_api_request',
+    updatedAt: 5678,
+    routeKey,
+    owner: ownerCold,
+  });
+  t.after(releaseCold);
+  assert.equal(
+    asked.length,
+    askedBeforeCold + 1,
+    'targeted prefetch promotes in-flight unleased warmup instead of cancelling and firing a duplicate IPC'
+  );
+  let coldSettled = '';
+  onContextStatusPrefetchSettled(
+    'warm-cold-to-targeted',
+    (reason) => {
+      coldSettled = reason;
+    },
+    45000,
+    { source: 'last_api_request', updatedAt: 5678, routeKey, owner: ownerCold }
+  );
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        prefetchOwner: ownerCold,
+        snapshot: {
+          sessionId: 'warm-cold-to-targeted',
+          provider: 'openai',
+          model: 'gpt-5',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 45000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 5678 },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, askedBeforeCold + 1, 'ContextSection adopts the promoted warmup with no extra IPC');
+  await act(async () => {
+    resolvers.shift()({
+      value: {
+        sessionId: 'warm-cold-to-targeted',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 45000, source: 'last_api_request', updatedAt: 5678 },
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(coldSettled, 'settled', 'promoted warmup settles targeted waiter');
+  assert.equal(document.querySelectorAll('[data-category="context"] .session-rail-part').length, 2);
+
+  // 3. Cold lane at click warmup -> preparing pane leases untargeted warmup -> first lane arrives with valid limit and pending/null reading -> promotes warmup with 1 IPC.
+  const askedBeforePending = asked.length;
+  warmSessionContextStatus('warm-cold-to-pending', { leafId });
+  assert.equal(asked.length, askedBeforePending + 1, 'cold warmup dispatches one IPC');
+  const ownerPending = {};
+  const releaseUntargetedLease = prefetchContextStatus('warm-cold-to-pending', undefined, {
+    owner: ownerPending,
+  });
+  t.after(releaseUntargetedLease);
+  assert.equal(asked.length, askedBeforePending + 1, 'preparing pane leases in-flight cold warmup without extra IPC');
+  const releasePending = prefetchContextStatus('warm-cold-to-pending', null, {
+    source: 'pending',
+    routeKey,
+    owner: ownerPending,
+  });
+  t.after(releasePending);
+  assert.equal(
+    asked.length,
+    askedBeforePending + 1,
+    'pending null reading promotes owner-leased cold warmup without duplicate IPC'
+  );
+  await act(async () => {
+    resolvers.shift()({
+      value: {
+        sessionId: 'warm-cold-to-pending',
+        provider: 'openai',
+        model: 'gpt-5',
+        messages: { semantic: { system: { tokens: 2000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+
+  // 4. Destination session with a held open right-side dock skips warmup even when the outgoing pane is uncovered.
+  const { PANE_DOCK_FILES_SURFACE, PANE_SIDE_DOCK_KEY } = await import('./pane-side-dock-model.ts');
+  const folder = { project: 'C:/p', rel: 'src', nonce: 1 };
+  window.localStorage.setItem(
+    PANE_SIDE_DOCK_KEY,
+    JSON.stringify({
+      [leafId]: {
+        open: false,
+        owner: 'other',
+        surface: PANE_DOCK_FILES_SURFACE,
+        folder,
+        held: { 'dest-covered-session': { open: true, surface: PANE_DOCK_FILES_SURFACE, folder } },
+      },
+    })
+  );
+  const askedBeforeDestCovered = asked.length;
+  warmSessionContextStatus('dest-covered-session', { leafId });
+  assert.equal(asked.length, askedBeforeDestCovered, 'destination session with open right-side dock skips warmup');
+  window.localStorage.removeItem(PANE_SIDE_DOCK_KEY);
+  warmSessionContextStatus('dest-with-changes', {
+    leafId,
+    dockOpen: (leaf, session) => leaf === leafId && session === 'dest-with-changes',
+  });
+  assert.equal(asked.length, askedBeforeDestCovered, 'a live Changes panel covers the rail without a stored dock');
+
+  await act(async () => root.render(null));
+});
+
+test('session-rail.css matches the model loading placeholder height to the rail row height', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('./session-rail.css', import.meta.url), 'utf8');
+  assert.match(
+    css,
+    /\.session-rail-model\s*>\s*\.route-controls\s*>\s*\.initial-surface--control\s*\{[^}]*height:\s*var\(--session-rail-row\)/,
+    'model loading placeholder inside the session rail must match --session-rail-row (32px)'
+  );
+});

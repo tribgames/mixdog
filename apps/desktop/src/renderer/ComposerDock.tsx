@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ApprovalOpenSessionContext } from './approval-prompt';
+import { deferredModule, useDeferredModule } from './deferred-module';
 import { IslandSegmentPending } from './composer-island-state';
 import {
   ComposerIsland,
@@ -28,9 +29,10 @@ import { useStableEvent } from './use-stable-event';
 
 // The changed-files segment only paints for a file-touching turn, so its diff
 // analysis stays out of the first-screen bundle.
-type TurnReviewModule = typeof import('./TurnReview');
-let loadedReviewModule: TurnReviewModule | null = null;
-let reviewModulePromise: Promise<TurnReviewModule> | null = null;
+export const turnReviewModule = deferredModule(() => import('./TurnReview'));
+export function preloadTurnReview(): Promise<unknown> {
+  return turnReviewModule.load();
+}
 
 /** Just over the island's own 2.5 s flash, so one showing completes. */
 const WORKTREE_FLASH_MS = 2_600;
@@ -76,26 +78,7 @@ interface ComposerDockProps {
 
 /** The changed-files segment's component, once its module has loaded. */
 export function useTurnReviewBar() {
-  const [reviewModule, setReviewModule] = useState(() => loadedReviewModule);
-  const [moduleFailure, setModuleFailure] = useState<{ error: unknown } | null>(null);
-  useEffect(() => {
-    if (reviewModule) return undefined;
-    let active = true;
-    reviewModulePromise ??= import('./TurnReview').then((module) => (loadedReviewModule = module));
-    void reviewModulePromise.then(
-      (module) => {
-        if (active) setReviewModule(module);
-      },
-      (error: unknown) => {
-        if (active) setModuleFailure({ error });
-      }
-    );
-    return () => {
-      active = false;
-    };
-  }, [reviewModule]);
-  if (moduleFailure) throw moduleFailure.error;
-  return reviewModule?.TurnReviewBar;
+  return useDeferredModule(turnReviewModule)?.TurnReviewBar;
 }
 
 /** True while a new `flash` (by key) is showing: the island's own 2.5 s and a

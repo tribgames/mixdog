@@ -28,14 +28,19 @@ import { projectContextChoice } from './composer-support';
 import { FittedReadout, liveTokensPerSecond, usageWithCostVariants } from './composer-usage-readout';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
+import { safeLocalStorage } from './local-storage';
+import { isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
 import { BranchChip } from './BranchChip';
+import { type SessionDockOpen, storedRightDockCoversSession } from './boot-session-read';
 import { ModelSelector, useDraftRouteChoices } from './model-controls';
 import { showLocalizedErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
 import { projectIdentity } from './project-catalog-cache';
 import { RendererLruCache } from './renderer-lru-cache';
 import type { RouteSessionChoice } from './route-editor-panes';
+import { isSessionRailOpen } from './session-rail-layout';
 import { openOnArrow, RailPickMark, RailSection } from './session-rail-parts';
+import { getSessionPanelShown } from './side-panel-preferences';
 import {
   effectiveSessionCompactEpoch,
   notifyObservedSessionCompactEpoch,
@@ -48,7 +53,7 @@ import {
 import { groupProjectSessions } from './session-sidebar-sections';
 import { sessionProjectMove } from './session-project-move';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
-import { useContextUsage } from './transcript-status';
+import { contextMetrics, useContextUsage } from './transcript-status';
 import { BranchIslandSegment } from './WorktreeIslandSegment';
 import type { ComposerIslandFlash } from './ComposerIsland';
 
@@ -483,6 +488,8 @@ type ContextStatusOptions = {
   routeKey?: string;
   compactEpoch?: number | null;
   owner?: object;
+  /** Warm without pinning an owner lease (used by startup/click preloads before a pane mounts). */
+  unleased?: boolean;
 };
 
 type DrawableContextMeta = {
@@ -570,7 +577,8 @@ function ownerMinGen(owner: object | undefined, sessionId: string): number {
 export function recordContextPrefetchOwnerReading(
   owner: object | undefined,
   sessionId: string,
-  reading: number | null | undefined
+  reading: number | null | undefined,
+  hadNumericStatus = false
 ): void {
   if (!owner) return;
   if (!sessionId) {
@@ -587,7 +595,10 @@ export function recordContextPrefetchOwnerReading(
   let floorGen = sameSession ? current.floorGen : 0;
   if (reading === null) {
     const ownsPreBoundary = [...inFlightEntries(sessionId), ...prefetchedEntries(sessionId)].some(
-      (entry) => entry.ownerRefs.has(owner) && entryPreBoundary(entry)
+      (entry) =>
+        entry.ownerRefs.has(owner) &&
+        entryPreBoundary(entry) &&
+        (hadNumericStatus || entry.dispatchedReading !== undefined || entry.settled !== null)
     );
     if ((sameSession && current.reading !== null) || ownsPreBoundary) {
       floorGen = Math.max(floorGen, contextStatusGenSeq);
@@ -612,7 +623,14 @@ const contextStatusPrefetched = new Map<string, Set<PrefetchEntry>>();
 const contextStatusLatestGen = new Map<string, number>();
 const activeContextSessionCounts = new Map<string, number>();
 let contextStatusGenSeq = 0;
-const contextPartCounts = new Map<string, number>();
+
+export const SESSION_RAIL_CONTEXT_PARTS_KEY = 'mixdog.desktop.session-rail-context-parts.v1';
+const CONTEXT_PART_COUNTS_MAX = 200;
+let parsedContextPartCountsStorage: Storage | null = null;
+let parsedContextPartCountsRaw = '';
+let parsedContextPartCounts = new Map<string, number>();
+let parsedContextPartCountsNewest = '';
+const memoryContextPartCounts = new Map<string, number>();
 
 function isSessionFencePinned(sessionId: string): boolean {
   return (
@@ -1216,14 +1234,162 @@ function nextContextStatusGen(sessionId: string): number {
   return next;
 }
 
-function rememberContextPartCount(sessionId: string, count: number): void {
-  if (count <= 0 || !sessionId) return;
-  contextPartCounts.delete(sessionId);
-  contextPartCounts.set(sessionId, count);
-  if (contextPartCounts.size > 64) {
-    const oldest = contextPartCounts.keys().next().value;
-    if (oldest !== undefined) contextPartCounts.delete(oldest);
+function trimContextPartCounts(map: Map<string, number>): void {
+  while (map.size > CONTEXT_PART_COUNTS_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
   }
+}
+
+function parseContextPartCounts(raw: string): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!raw) return map;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return map;
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (id && typeof value === 'number' && Number.isInteger(value) && value > 0) {
+        map.set(id, value);
+      }
+    }
+  } catch {
+    return map;
+  }
+  trimContextPartCounts(map);
+  return map;
+}
+
+function lastMapKey(map: Map<string, number>): string {
+  let last = '';
+  for (const key of map.keys()) last = key;
+  return last;
+}
+
+function contextPartCountStore(storage: Storage): Map<string, number> | null {
+  let raw = '';
+  try {
+    raw = storage.getItem(SESSION_RAIL_CONTEXT_PARTS_KEY) || '';
+  } catch {
+    return null;
+  }
+  if (storage !== parsedContextPartCountsStorage) {
+    parsedContextPartCountsStorage = storage;
+    parsedContextPartCountsRaw = raw;
+    parsedContextPartCounts = parseContextPartCounts(raw);
+    parsedContextPartCountsNewest = lastMapKey(parsedContextPartCounts);
+    memoryContextPartCounts.clear();
+  } else if (raw !== parsedContextPartCountsRaw) {
+    const previousPersisted = parsedContextPartCounts;
+    const nextPersisted = parseContextPartCounts(raw);
+    parsedContextPartCountsRaw = raw;
+    parsedContextPartCounts = nextPersisted;
+    parsedContextPartCountsNewest = lastMapKey(nextPersisted);
+    if (!raw) {
+      memoryContextPartCounts.clear();
+    } else {
+      for (const id of [...memoryContextPartCounts.keys()]) {
+        const nextValue = nextPersisted.get(id);
+        if (nextValue !== undefined && nextValue !== previousPersisted.get(id)) {
+          memoryContextPartCounts.delete(id);
+        }
+      }
+    }
+  }
+  return parsedContextPartCounts;
+}
+
+function knownContextPartCount(sessionId: string): number | undefined {
+  if (!sessionId) return undefined;
+  const storage = safeLocalStorage();
+  const persisted = storage ? contextPartCountStore(storage) : null;
+  return memoryContextPartCounts.get(sessionId) ?? persisted?.get(sessionId);
+}
+
+function rememberContextPartCount(sessionId: string, count: number): void {
+  if (!Number.isInteger(count) || count <= 0 || !sessionId) return;
+  const storage = safeLocalStorage();
+  const map = storage ? contextPartCountStore(storage) : null;
+  if (!storage || !map) {
+    if (memoryContextPartCounts.get(sessionId) === count && lastMapKey(memoryContextPartCounts) === sessionId) {
+      return;
+    }
+    memoryContextPartCounts.delete(sessionId);
+    memoryContextPartCounts.set(sessionId, count);
+    trimContextPartCounts(memoryContextPartCounts);
+    return;
+  }
+  if (
+    memoryContextPartCounts.size === 0 &&
+    map.get(sessionId) === count &&
+    parsedContextPartCountsNewest === sessionId
+  ) {
+    return;
+  }
+  if (
+    memoryContextPartCounts.size > 0 &&
+    memoryContextPartCounts.get(sessionId) === count &&
+    lastMapKey(memoryContextPartCounts) === sessionId
+  ) {
+    return;
+  }
+  const next = new Map(map);
+  for (const [id, pendingCount] of memoryContextPartCounts) {
+    next.delete(id);
+    next.set(id, pendingCount);
+  }
+  next.delete(sessionId);
+  next.set(sessionId, count);
+  trimContextPartCounts(next);
+  const serialized = JSON.stringify(Object.fromEntries(next));
+  if (serialized === parsedContextPartCountsRaw) {
+    memoryContextPartCounts.clear();
+    parsedContextPartCountsNewest = lastMapKey(parsedContextPartCounts);
+    return;
+  }
+  try {
+    storage.setItem(SESSION_RAIL_CONTEXT_PARTS_KEY, serialized);
+    parsedContextPartCounts = next;
+    parsedContextPartCountsRaw = serialized;
+    parsedContextPartCountsStorage = storage;
+    parsedContextPartCountsNewest = sessionId;
+    memoryContextPartCounts.clear();
+  } catch {
+    memoryContextPartCounts.delete(sessionId);
+    memoryContextPartCounts.set(sessionId, count);
+    trimContextPartCounts(memoryContextPartCounts);
+  }
+}
+
+/** Warms `sessionId`'s context breakdown ahead of pane mount without holding a lease. */
+export function warmSessionContextStatus(
+  sessionId: string,
+  options?: { leafId?: string; preMount?: boolean; dockOpen?: SessionDockOpen }
+): void {
+  if (!sessionId || roomIdOfSession(sessionId)) return;
+  if (isMobileDeviceSurface() || isMobileRemoteSurface() || !getSessionPanelShown()) return;
+  if (!options?.preMount) {
+    const leafId = options?.leafId ?? '';
+    if (!isSessionRailOpen(leafId) || storedRightDockCoversSession(leafId, sessionId, options?.dockOpen)) return;
+  }
+  const lane = defaultSessionLaneStore.get(sessionId);
+  if (lane) {
+    const laneContext = contextMetrics(lane);
+    const laneReading = laneContext.limit > 0 ? laneContext.used : undefined;
+    if (laneReading !== undefined) {
+      const laneRouteKey = contextRouteKey(lane.sessionProvider ?? lane.provider, lane.sessionModel ?? lane.model);
+      const laneCompactEpoch = effectiveSessionCompactEpoch(sessionId, sessionCompactEpoch(sessionId));
+      prefetchContextStatus(sessionId, laneReading, {
+        source: laneContext.source,
+        updatedAt: laneContext.updatedAt ?? null,
+        routeKey: laneRouteKey,
+        compactEpoch: laneCompactEpoch,
+        unleased: true,
+      });
+      return;
+    }
+  }
+  prefetchContextStatus(sessionId, undefined, { unleased: true });
 }
 
 /** Warms the session's context breakdown in parallel with session read.
@@ -1238,15 +1404,17 @@ export function prefetchContextStatus(
   // Entering a null reading (compaction or route reset) fences out any prior settled
   // numeric breakdown immediately so a numeric reading arriving mid-wait before ContextSection
   // mounts cannot resurrect pre-compaction proportions.
+  let hadNumericStatus = false;
   if (reading === null) {
     const existing = contextStatuses.peek(sessionId);
     if (existing && existing.reading !== null) {
+      hadNumericStatus = true;
       contextStatuses.delete(sessionId);
     }
   }
   if (options?.owner) {
     const owner = options.owner;
-    recordContextPrefetchOwnerReading(owner, sessionId, reading);
+    recordContextPrefetchOwnerReading(owner, sessionId, reading, hadNumericStatus);
     const floorGen = ownerMinGen(owner, sessionId);
     if (reading === null && floorGen > 0) {
       const detachPreBoundary = (entry: PrefetchEntry) => {
@@ -1263,7 +1431,13 @@ export function prefetchContextStatus(
     }
   } else if (reading === null) {
     const cancelUnleasedPreBoundary = (entry: PrefetchEntry) => {
-      if (entryPreBoundary(entry) && entry.ownerRefs.size === 0) cancelPrefetchEntry(entry);
+      if (
+        entryPreBoundary(entry) &&
+        entry.ownerRefs.size === 0 &&
+        (hadNumericStatus || entry.dispatchedReading !== undefined || entry.settled !== null)
+      ) {
+        cancelPrefetchEntry(entry);
+      }
     };
     for (const inflight of inFlightEntries(sessionId)) cancelUnleasedPreBoundary(inflight);
     for (const prefetched of prefetchedEntries(sessionId)) cancelUnleasedPreBoundary(prefetched);
@@ -1272,15 +1446,40 @@ export function prefetchContextStatus(
   const routeKey = options?.routeKey ?? '';
   const existingInFlight = findMatchingInFlight(sessionId, reading, options);
   if (existingInFlight) {
-    return leasePrefetchEntry(existingInFlight, options?.owner);
+    return options?.unleased ? () => {} : leasePrefetchEntry(existingInFlight, options?.owner);
   }
   const target = queryTarget(reading, options, compactEpoch);
   const existingPrefetched = findMatchingPrefetched(sessionId, reading, options, target);
   if (existingPrefetched) {
-    return leasePrefetchEntry(existingPrefetched, options?.owner);
+    return options?.unleased ? () => {} : leasePrefetchEntry(existingPrefetched, options?.owner);
   }
   if (hasDrawableContextStatus(sessionId, reading, options)) {
     return () => {};
+  }
+  if (reading !== undefined && !(reading === null && hadNumericStatus)) {
+    const minGen = ownerMinGen(options?.owner, sessionId);
+    const promotable = [...inFlightEntries(sessionId)]
+      .reverse()
+      .find(
+        (candidate) =>
+          !candidate.cancelled &&
+          !candidate.adopted &&
+          (candidate.ownerRefs.size === 0 ||
+            (options?.owner !== undefined &&
+              candidate.ownerRefs.size === 1 &&
+              candidate.ownerRefs.has(options.owner))) &&
+          candidate.dispatchedReading === undefined &&
+          !(minGen > 0 && candidate.gen <= minGen) &&
+          !isBehindCompactEpoch(null, candidate.compactEpoch, compactEpoch)
+      );
+    if (promotable) {
+      promotable.dispatchedReading = reading;
+      promotable.dispatchedSource = options?.source;
+      promotable.dispatchedUpdatedAt = options?.updatedAt;
+      promotable.dispatchedRouteKey = routeKey;
+      promotable.compactEpoch = compactEpoch;
+      return options?.unleased ? () => {} : leasePrefetchEntry(promotable, options?.owner);
+    }
   }
   const invoke = window.mixdogDesktop?.invokeCapability;
   if (typeof invoke !== 'function') return () => {};
@@ -1316,20 +1515,30 @@ export function prefetchContextStatus(
     .then((outcome) => {
       if (outcome.ok && statusMatchesSession(sessionId, outcome.value)) {
         const statusCompact = statusCompactCount(outcome.value);
+        const entryTarget = queryTarget(
+          entry.dispatchedReading,
+          {
+            source: entry.dispatchedSource,
+            updatedAt: entry.dispatchedUpdatedAt,
+            routeKey: entry.dispatchedRouteKey,
+          },
+          entry.compactEpoch
+        );
         if (!entry.cancelled && !entry.adopted) {
           const liveEpoch = effectiveSessionCompactEpoch(sessionId, sessionCompactEpoch(sessionId));
           if (!isBehindCompactEpoch(statusCompact, entry.compactEpoch, liveEpoch)) {
             const settleEpoch = settleCompactEpoch(statusCompact, liveEpoch);
-            const settleTarget = target ? { ...target, compactEpoch: settleEpoch } : null;
+            const settleTarget = entryTarget ? { ...entryTarget, compactEpoch: settleEpoch } : null;
             const exactForTarget =
               settleTarget === null
                 ? true
                 : statusMatchesTarget(sessionId, outcome.value, prefetchDispatchedMeta(entry), settleTarget);
             const info = statusMeasurementInfo(outcome.value);
             const sRoute = statusRouteKey(outcome.value);
-            const settledReading = info.reading !== undefined ? info.reading : (reading ?? null);
-            const settledSource = info.source ?? options?.source ?? 'pending';
-            const settledUpdatedAt = info.updatedAt !== undefined ? info.updatedAt : (options?.updatedAt ?? null);
+            const settledReading = info.reading !== undefined ? info.reading : (entry.dispatchedReading ?? null);
+            const settledSource = info.source ?? entry.dispatchedSource ?? 'pending';
+            const settledUpdatedAt =
+              info.updatedAt !== undefined ? info.updatedAt : (entry.dispatchedUpdatedAt ?? null);
             const fallbackForTarget =
               settleTarget === null
                 ? true
@@ -1338,7 +1547,7 @@ export function prefetchContextStatus(
                     outcome.value,
                     {
                       reading: settledReading,
-                      routeKey,
+                      routeKey: entry.dispatchedRouteKey,
                       statusRouteKey: sRoute,
                       compactEpoch: entry.compactEpoch,
                       statusCompactEpoch: statusCompact,
@@ -1378,10 +1587,10 @@ export function prefetchContextStatus(
             const liveEpoch = effectiveSessionCompactEpoch(sessionId, sessionCompactEpoch(sessionId));
             const settleEpoch = settleCompactEpoch(statusCompact, liveEpoch);
             entry.eligible =
-              target === null
+              entryTarget === null
                 ? true
                 : statusMatchesTarget(sessionId, outcome.value, prefetchDispatchedMeta(entry), {
-                    ...target,
+                    ...entryTarget,
                     compactEpoch: settleEpoch,
                   });
           }
@@ -1395,7 +1604,7 @@ export function prefetchContextStatus(
       drainPrefetchWaiters(entry, !entry.cancelled && entry.eligible ? 'settled' : 'cancelled');
     });
   addPrefetchEntry(contextStatusInFlight, entry);
-  return leasePrefetchEntry(entry, options?.owner);
+  return options?.unleased ? () => {} : leasePrefetchEntry(entry, options?.owner);
 }
 
 /** While mounted, the session counts as shown: its compaction fence stays pinned (`isSessionFencePinned`). */
@@ -2083,7 +2292,7 @@ export function ContextSection({
   const held = mix ? rankContextCategories(mix.categories) : [];
   const parts = mix && (mix.categorized > 0 || mix.held === 0) ? held : [];
   if (parts.length > 0) rememberContextPartCount(sessionId, parts.length);
-  const knownParts = sessionId ? contextPartCounts.get(sessionId) : undefined;
+  const knownParts = knownContextPartCount(sessionId);
   // Retain only this session's own known height while awaiting a matching reading
   // (never guess from another session's category count).
   const reservedContextHeight =

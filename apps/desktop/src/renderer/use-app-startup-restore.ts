@@ -7,6 +7,8 @@ import { markBootStage } from './boot-metrics';
 import type { Snapshot } from './desktop-types';
 import type { NavigationSelection, WorkspaceSelection } from './navigation';
 import { startupRestorePlan } from './renderer-logic.mjs';
+import type { SessionDockOpen } from './boot-session-read';
+import { warmSessionContextStatus } from './session-rail-info';
 import { resolvedStoredProjectPath } from './use-draft-pane-preferences';
 
 export function startupRestoreCatalogPending({
@@ -35,6 +37,8 @@ export function startupRestoreSessionPending({
 
 export function useAppStartupRestore({
   restoredFromStorage,
+  focusedLeafId,
+  dockOpen,
   startupFocusedPaneSelection,
   startupNavigationSelection,
   startFresh,
@@ -60,6 +64,8 @@ export function useAppStartupRestore({
   lastProjectStorageKey,
 }: {
   restoredFromStorage: boolean;
+  focusedLeafId?: string;
+  dockOpen?: SessionDockOpen;
   startupFocusedPaneSelection: WorkspaceSelection | null | undefined;
   startupNavigationSelection: NavigationSelection | null | undefined;
   /** "Start screen" asks for a projectless new conversation on this launch. */
@@ -107,6 +113,9 @@ export function useAppStartupRestore({
     if (restoredFromStorage && startupFocusedPaneSelection) {
       restoredStartupNavigation.current = true;
       if (startupNavigationSelection) {
+        if (startupNavigationSelection.kind === 'session') {
+          warmSessionContextStatus(startupNavigationSelection.id, { leafId: focusedLeafId ?? '', dockOpen });
+        }
         selectionRef.current = startupNavigationSelection;
         setSelection(startupNavigationSelection);
         viewedSessionRef.current = startupNavigationSelection.kind === 'session' ? startupNavigationSelection.id : '';
@@ -171,6 +180,7 @@ export function useAppStartupRestore({
       // Diagnostics only.
     }
     if (plan.action === 'activate') {
+      warmSessionContextStatus(plan.sessionId, { leafId: focusedLeafId ?? '', dockOpen });
       const current = sessions.find((session) => session.id === plan.sessionId);
       activateSelection(
         { kind: 'session', id: plan.sessionId },
@@ -200,7 +210,9 @@ export function useAppStartupRestore({
     settleStartup();
   }, [
     activateSelection,
+    dockOpen,
     effectiveDraftProjectPath,
+    focusedLeafId,
     lastNewTaskPrefs,
     lastProjectStorageKey,
     lastSessionStorageKey,

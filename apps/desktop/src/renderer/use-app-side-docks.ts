@@ -147,8 +147,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
   const groupsForSession = (sessionId: string) => paneRightGroupsFor(workbenchSideLayout.layout.right, sessionId);
   /** The dock entry the leaf actually shows: the pane's own entry overridden by
    *  its session's browser/terminal/diff/visualize surface. */
-  const displayedDockEntry = (leafId: string) => {
-    const sessionId = sessionOfLeaf(leafId);
+  const displayedDockEntry = (leafId: string, sessionId = sessionOfLeaf(leafId)) => {
     return {
       sessionId,
       entry: sessionSideDockEntryForSession(
@@ -158,10 +157,14 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
         sessionDiffs.get(sessionId) ?? null,
         sessionPanelViewIn(groupsForSession(sessionId), sessionPanelViews.get(sessionId)),
         panelViewFronts.has(sessionId),
-        ownerOfLeaf(leafId)
+        sessionId || ownerOfLeaf(leafId)
       ),
     };
   };
+  const sessionDockOpen = useStableEvent(
+    (leafId: string, sessionId: string) =>
+      workbenchSideLayout.layout.right.length > 0 && displayedDockEntry(leafId, sessionId).entry.open
+  );
   // Session-owned surfaces (visualize, browser, terminal, session diff) open
   // the dock without touching the pane entry's own `open`, so the back button
   // must follow what is displayed, not the raw pane entry.
@@ -299,6 +302,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     activeSideViews,
     setActiveSideViews,
     paneSideDocks,
+    sessionDockOpen,
     focusedPaneDockOpen,
     sidebarDiff,
     setSidebarDiff,

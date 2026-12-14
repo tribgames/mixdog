@@ -113,6 +113,8 @@ export function useAppSessionLifecycle(shell: AppWorkspaceShell, nav: AppNavigat
   });
   useAppStartupRestore({
     restoredFromStorage: paneWorkspace.restoredFromStorage,
+    focusedLeafId: paneWorkspace.focusedLeafId,
+    dockOpen: shell.sideDocks.sessionDockOpen,
     startupFocusedPaneSelection,
     startupNavigationSelection,
     startFresh,

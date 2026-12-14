@@ -17,10 +17,15 @@ import { DesktopErrorBoundary, installGlobalRendererDiagnostics } from './Render
 import './font-faces-styles';
 import './bootstrap-styles';
 import './webview-zoom';
-import { isNativeDesktopWindow } from './remote-ui-projection';
+import { isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
 import { installShellViewport } from './shell-viewport';
 import { installFocusModality } from './focus-modality';
-import { installMobileSurfaceMarker } from './mobile-surface';
+import { installMobileSurfaceMarker, isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
+import { preloadTurnReview } from './ComposerDock';
+import { preloadSessionRail } from './conversation-pane-composer-dock';
+import { restoredUncoveredRailSessionIds } from './boot-session-read';
+import { warmSessionContextStatus } from './session-rail-info';
+import { getSessionPanelShown } from './side-panel-preferences';
 import { installMotionVisibility } from './motion-visibility';
 import { installDecorativeMotionSync } from './decorative-motion-sync';
 import { installChatTextSize } from './chat-text-size-preference';
@@ -75,6 +80,15 @@ applyStoredUserTheme();
 // here: usePaneWorkspace first authorizes them against the durable catalog.
 defaultSessionLaneStore.start();
 holdStartupReads();
+if (!isMobileDeviceSurface() && !isMobileRemoteSurface() && getSessionPanelShown()) {
+  void preloadSessionRail().catch(() => {});
+  void preloadTurnReview().catch(() => {});
+  if (!isRemoteHostRenderer()) {
+    for (const sessionId of restoredUncoveredRailSessionIds()) {
+      warmSessionContextStatus(sessionId, { preMount: true });
+    }
+  }
+}
 
 const nativeDesktop = isNativeDesktopWindow();
 let criticalFontsReady: Promise<unknown> = Promise.resolve();

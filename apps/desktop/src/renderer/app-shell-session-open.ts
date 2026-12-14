@@ -6,10 +6,14 @@ import { t } from './i18n';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
 import { confirmSessionOpen } from './session-open-intent';
+import type { SessionDockOpen } from './boot-session-read';
+import { warmSessionContextStatus } from './session-rail-info';
 import { isDeletedSession } from './app-session-catalog';
 
 interface SessionOpenProps {
   navigationEpoch: React.MutableRefObject<number>;
+  focusedLeafIdRef?: React.MutableRefObject<string>;
+  dockOpen?: SessionDockOpen;
   closeSidebarForNavigation: () => void;
   setRequestedSessionId: (id: string) => void;
   sessions: DesktopSessionSummary[];
@@ -28,6 +32,8 @@ export function beginProjectNavigation(
 
 export function useAppSessionOpen({
   navigationEpoch,
+  focusedLeafIdRef,
+  dockOpen,
   closeSidebarForNavigation,
   setRequestedSessionId,
   sessions,
@@ -51,6 +57,7 @@ export function useAppSessionOpen({
     if (navigationEpoch.current !== navigationToken) return;
     // The navigation goes ahead: the press or focus that led here is an open.
     confirmSessionOpen(sessionId);
+    warmSessionContextStatus(sessionId, { leafId: focusedLeafIdRef?.current ?? '', dockOpen });
     const session = sessions.find((item) => item.id === sessionId);
     finishPendingConversationHandoff();
     // Pin explicit titles such as "Reviewer · tag" across pane moves and

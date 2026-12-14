@@ -727,6 +727,9 @@ button.session-rail-row:focus-visible {
   /* The row's wash reaches past the controls' box, as every row's does. */
   overflow: visible;
 }
+.session-rail-model > .route-controls > .initial-surface--control {
+  height: var(--session-rail-row);
+}
 .session-rail-model .route-editor {
   flex: 1 1 auto;
   display: block;

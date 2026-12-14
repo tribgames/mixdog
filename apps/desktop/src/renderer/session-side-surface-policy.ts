@@ -10,7 +10,7 @@ import {
   type PaneSideDockEntry,
   paneDockRestored,
   withPaneLocalOwner,
-} from './pane-side-dock';
+} from './pane-side-dock-model';
 import { navigationKey } from './text-format';
 import { sessionOfPromotedDraft } from './composer-draft';
 

@@ -14,7 +14,7 @@ import { Composer, OrchestrationModeSelect, WorkflowSelect } from './Composer';
 import { useSessionRouteChoices } from './model-controls';
 import { ComposerContextChips } from './composer-context-chips';
 import { ProjectContextSelector } from './composer-support';
-import { ComposerDock } from './ComposerDock';
+import { ComposerDock, preloadTurnReview } from './ComposerDock';
 import type { ConversationProps } from './conversation-pane-props';
 import { useComposerUserMessages } from './conversation-pane-user-messages';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
@@ -32,7 +32,13 @@ import { useHeldPromptRestore } from './use-composer-prompt-restore';
 
 // The panel's categories load with the first panel offered; until they have,
 // the composer keeps the island and the controls the panel would take.
-const sessionRailModule = deferredModule(() => import('./SessionRail'));
+export const sessionRailModule = deferredModule(() => {
+  void preloadTurnReview().catch(() => {});
+  return import('./SessionRail');
+});
+export function preloadSessionRail(): Promise<unknown> {
+  return sessionRailModule.load();
+}
 
 export type ConversationComposerDockProps = Pick<
   ConversationProps,
