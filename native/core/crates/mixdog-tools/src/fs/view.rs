@@ -642,7 +642,7 @@ impl Retired {
 
 /// The view a call's tag names.
 pub(super) enum Found {
-    Held(View),
+    Held(Box<View>),
     /// The view was evicted and the file is no longer the text it showed.
     Changed,
     Unknown,
@@ -869,7 +869,7 @@ impl ViewStore {
     /// now, whose text is `cur`.
     pub(super) fn lookup(&self, scope: &str, path: &str, tag: &str, cur: &Arc<Vec<String>>, raw: Hash) -> Found {
         if let Some(view) = self.find(scope, path, tag) {
-            return Found::Held(view);
+            return Found::Held(Box::new(view));
         }
         let digest = digest_of(cur);
         let inner = self.lock();
@@ -878,7 +878,7 @@ impl ViewStore {
             return Found::Unknown;
         }
         match named.find(|r| r.raw == raw && r.digest == digest) {
-            Some(r) => Found::Held(r.view(cur)),
+            Some(r) => Found::Held(Box::new(r.view(cur))),
             None => Found::Changed,
         }
     }

@@ -197,7 +197,7 @@ impl EditTool {
             (None, None, None, _) => Err(NoView::Missing(None)),
             (Some(Err(given)), ..) => Err(NoView::NotATag(given)),
             (Some(Ok(tag)), ..) => match views.lookup(&scope, &key, tag, &cur, raw) {
-                Found::Held(view) => Ok(views.with_searched(&scope, &key, view, &cur, raw, pre, ctx.options.response, &wanted)),
+                Found::Held(view) => Ok(views.with_searched(&scope, &key, *view, &cur, raw, pre, ctx.options.response, &wanted)),
                 Found::Changed => Err(NoView::Changed(tag)),
                 Found::Unknown => Err(NoView::Unknown(tag)),
             },

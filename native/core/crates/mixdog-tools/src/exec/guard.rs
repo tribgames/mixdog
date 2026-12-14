@@ -185,8 +185,7 @@ fn without_redirections(words: Vec<String>) -> Vec<String> {
 /// a stage that runs nothing: `command -v`/`-V` only asks where a program is.
 fn program_words(stage: &str) -> Option<Vec<String>> {
     let mut words = without_redirections(tokenize(stage)?);
-    loop {
-        let Some(first) = words.first() else { break };
+    while let Some(first) = words.first() {
         if LEADING_WORDS.contains(&first.to_lowercase().as_str()) {
             words.remove(0);
         } else if first.starts_with(['(', '{']) {

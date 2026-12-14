@@ -42,6 +42,8 @@ fn link_with_index(root: &Path, nodes: &mut [Node]) -> (Arc<HashSet<String>>, Ar
     (files, Arc::new(index), inputs)
 }
 
+type RelinkedIndex = (Option<Arc<HashSet<String>>>, Option<Arc<GraphIndex>>);
+
 impl Graph {
     /// The next generation's file set and resolver index, carried from this one when membership and import metadata are
     /// unchanged; when raw imports changed, the reparsed nodes' imports are resolved again against them.
@@ -51,7 +53,7 @@ impl Graph {
         reparsed: &[usize],
         raw_imports_changed: bool,
         cancel: Option<&AtomicBool>,
-    ) -> Result<(Option<Arc<HashSet<String>>>, Option<Arc<GraphIndex>>), String> {
+    ) -> Result<RelinkedIndex, String> {
         if !raw_imports_changed {
             return Ok((self.file_set.get().cloned(), self.graph_index.get().cloned()));
         }

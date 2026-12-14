@@ -398,11 +398,11 @@ impl PaymentRefReader for RecoveringRefReader<'_> {
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
 async fn probe_page_payment_recovering(
     page: &PageCtx,
-    mut recovery: Option<&mut RefRecoveryContext>,
+    recovery: Option<&mut RefRecoveryContext>,
     targets: &[PaymentTarget],
     child_sessions: &[BrowserChildSession],
 ) -> Result<PaymentProbe, RunError> {
-    let mut reader = RecoveringRefReader { page, recovery: recovery.as_deref_mut(), error: None };
+    let mut reader = RecoveringRefReader { page, recovery, error: None };
     match probe_page_payment_with(page.host(), &page.page_id, targets, child_sessions, page.token(), &mut reader).await {
         Some(probe) => Ok(probe),
         None => Err(reader.error.unwrap_or_else(|| ApprovalError::PaymentCheckFailed.into())),

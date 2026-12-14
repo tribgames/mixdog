@@ -502,7 +502,10 @@ async fn a_release_with_a_pending_decision_answers_stays_and_the_sweep_moves_on(
     crate::session::goal_lane::DECISION_HOLDS.lock().unwrap().push((C1.to_owned(), arrived_tx, go_rx));
     let admit = admit();
     let prep = world.trees.prepare(ROOT, &admit).await;
-    arrived.await.expect("the opened member's continuation decision is held");
+    // Cold record-only opens skip Goal startup; a concurrent `for_use` open promotes `C1` and starts its Goal decision.
+    let c1 = world.directory.open_handle(&ThreadId::from(C1), &CallContext::internal("test")).await.expect("opened");
+    arrived.await.expect("the promoted member's continuation decision is held");
+    crate::eventually_on!(&[&c1.cell.stepped], || c1.cell.goal_pending.load(std::sync::atomic::Ordering::SeqCst).then_some(())).await;
     assert!(matches!(world.trees.commit(prep, &admit).await, TreeOutcome::Archived(_)), "the tree's commit answered, its release acknowledged");
     assert!(world.directory.handle(&ThreadId::from(C1)).is_some(), "the member with a pending decision stays loaded");
     let prep = world.trees.prepare("sess_next", &admit).await;

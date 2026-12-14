@@ -55,8 +55,10 @@ pub use find::FindTool;
 pub use glob::GlobTool;
 pub(crate) use glob::glob_files;
 pub use glob::glob_result_roots;
+#[cfg(all(test, windows))]
+pub(super) use glob::parse_root_len;
 #[cfg(test)]
-pub(super) use glob::{GLOB_ACCUM_CAP, glob_patterns, glob_scope, parse_root_len};
+pub(super) use glob::{GLOB_ACCUM_CAP, glob_patterns, glob_scope};
 #[cfg(test)]
 pub(super) use grep::oversize_notice;
 pub use grep::{GrepTool, SearchTimer};
