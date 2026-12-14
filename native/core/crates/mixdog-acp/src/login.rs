@@ -845,7 +845,7 @@ impl Agents {
         let program_path = installed.program.path.clone();
         let version = installed.version.clone();
         let home = self.home(preset);
-        let staging = home.with_file_name(format!("{}{}{}", preset.id, crate::registry::LOGIN_HOME, uuid::Uuid::new_v4().simple()));
+        let staging = home.with_file_name(format!("{}{}pid-{}-{}", preset.id, crate::registry::LOGIN_HOME, std::process::id(), uuid::Uuid::new_v4().simple()));
         let staging = AbsPath::new(&staging).ok_or_else(|| format!("{} is not an absolute folder", staging.display()))?;
         let files = self.parts.files.clone();
         files.make_folder(staging.clone()).await?;

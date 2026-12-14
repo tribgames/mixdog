@@ -290,31 +290,39 @@ impl Agents {
 
     /// Clears away what the builds of the registry agents Mixdog keeps current left behind: every folder of a preset's
     /// builds but the installed one (a build an update could not remove, an unpack that was ended), and the staging
-    /// homes of sign-ins that did not end. Run at the daemon's start, before any of their processes runs.
+    /// homes of sign-ins that did not end.
     pub(crate) async fn sweep_builds(&self) {
+        if self.shared_home.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         for preset in &self.parts.presets {
             if !matches!(preset.distribution, Distribution::Registry { kept_current: true, .. }) {
                 continue;
             }
-            let installed = match self.installed(preset).await {
-                Ok(installed) => installed.map(|installed| installed.version),
-                // A record that cannot be read names no build to keep: what is there is left as it is.
-                Err(_) => continue,
-            };
-            let folder = self.builds(preset);
-            let Ok(root) = absolute(folder.clone()) else { continue };
-            for name in self.parts.files.folders(root).await.unwrap_or_default() {
-                if Some(&name) != installed.as_ref()
-                    && let Ok(old) = absolute(folder.join(&name))
-                {
-                    crate::connection::remove_folder(self.parts.files.as_ref(), old, OLD_BUILD).await;
+            {
+                let _unpack = self.unpacking.acquire().await.expect("the unpack gate is never closed");
+                let folder = self.builds(preset);
+                if let Ok(root) = absolute(folder.clone()) {
+                    // Only sweep non-staging version folders when the active build record is readable and resolved;
+                    // a transient read/resolve error must never look like "no build installed" and delete a live version.
+                    let active = self.installed(preset).await.ok().flatten().map(|installed| installed.version);
+                    for name in self.parts.files.folders(root).await.unwrap_or_default() {
+                        let removable = match active.as_deref() {
+                            Some(installed) => name != installed,
+                            None => name.starts_with(STAGING),
+                        };
+                        if removable && let Ok(old) = absolute(folder.join(&name)) {
+                            crate::connection::remove_folder(self.parts.files.as_ref(), old, OLD_BUILD).await;
+                        }
+                    }
                 }
             }
             let home = self.home(preset);
             let (Some(homes), Some(own)) = (home.parent(), home.file_name().map(|name| format!("{}{LOGIN_HOME}", name.to_string_lossy()))) else { continue };
             let Ok(root) = absolute(homes.to_path_buf()) else { continue };
             for name in self.parts.files.folders(root).await.unwrap_or_default() {
-                if name.starts_with(&own)
+                if let Some(rest) = name.strip_prefix(&own)
+                    && !is_live_pid_staging(rest)
                     && let Ok(staging) = absolute(homes.join(&name))
                 {
                     crate::connection::remove_folder(self.parts.files.as_ref(), staging, "the staging home of a sign-in that did not end").await;
@@ -369,6 +377,13 @@ where
         let _ = tx.send(work.await);
     }));
     rx.await.expect("the place task never panics")
+}
+
+fn is_live_pid_staging(rest: &str) -> bool {
+    rest.strip_prefix("pid-")
+        .and_then(|after| after.split('-').next())
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| pid == std::process::id() || mixdog_statefile::process_exists(pid))
 }
 
 #[cfg(test)]
@@ -441,6 +456,69 @@ mod tests {
         assert!(refused.contains("refused") && refused.contains(&build.sha256), "{refused}");
     }
 
+    struct NoRefusals;
+    #[async_trait]
+    impl crate::agents::Refusals for NoRefusals {
+        async fn read(&self) -> std::collections::HashMap<String, String> {
+            std::collections::HashMap::new()
+        }
+        async fn keep(&self, _: std::collections::HashMap<String, String>) {}
+        async fn read_windows(&self) -> crate::agents::Windows {
+            std::collections::HashMap::new()
+        }
+        async fn keep_windows(&self, _: crate::agents::Windows) {}
+    }
+
+    struct NoProcesses;
+    #[async_trait]
+    impl mixdog_core_api::domain::process::ProcessManager for NoProcesses {
+        async fn spawn(
+            &self,
+            _: mixdog_core_api::domain::process::SpawnRequest,
+        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn subscribe(
+            &self,
+            _: &mixdog_protocol::ProcessHandle,
+            _: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn subscribe_holding(
+            &self,
+            _: &mixdog_protocol::ProcessHandle,
+            _: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        async fn write_stdin(&self, _: &mixdog_protocol::ProcessHandle, _: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn close_stdin(&self, _: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn resize_pty(
+            &self,
+            _: &mixdog_protocol::ProcessHandle,
+            _: mixdog_core_api::domain::process::PtySize,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn kill(&self, _: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
     /// Cancelling `place` while a post-unpack file-lane rename is still in flight keeps `Unpacking` held until the
     /// rename finishes, so the next install cannot acquire the gate and remove `.staging-*` underneath it.
     #[tokio::test]
@@ -449,60 +527,7 @@ mod tests {
         use tokio::sync::Notify;
 
         use crate::agents::AgentsParts;
-        use crate::agents::Refusals;
         use crate::files::TextFiles;
-        use mixdog_core_api::domain::common::EventSource;
-        use mixdog_core_api::domain::process::ProcessError;
-        use mixdog_core_api::domain::process::ProcessEvent;
-        use mixdog_core_api::domain::process::ProcessInfo;
-        use mixdog_core_api::domain::process::ProcessManager;
-        use mixdog_core_api::domain::process::PtySize;
-        use mixdog_core_api::domain::process::SpawnRequest;
-        use mixdog_core_api::domain::process::SpawnedProcess;
-        use mixdog_protocol::ProcessHandle;
-
-        struct NoRefusals;
-        #[async_trait]
-        impl Refusals for NoRefusals {
-            async fn read(&self) -> std::collections::HashMap<String, String> {
-                std::collections::HashMap::new()
-            }
-            async fn keep(&self, _: std::collections::HashMap<String, String>) {}
-            async fn read_windows(&self) -> crate::agents::Windows {
-                std::collections::HashMap::new()
-            }
-            async fn keep_windows(&self, _: crate::agents::Windows) {}
-        }
-
-        struct NoProcesses;
-        #[async_trait]
-        impl ProcessManager for NoProcesses {
-            async fn spawn(&self, _: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn subscribe_holding(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            async fn write_stdin(&self, _: &ProcessHandle, _: Vec<u8>) -> Result<(), ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn close_stdin(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn resize_pty(&self, _: &ProcessHandle, _: PtySize) -> Result<(), ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
-                Err(ProcessError::UnknownHandle)
-            }
-            fn list(&self) -> Vec<ProcessInfo> {
-                Vec::new()
-            }
-        }
-
         struct BlockingRename {
             entered: Arc<Notify>,
             release: Arc<Notify>,
@@ -600,5 +625,65 @@ mod tests {
         release.notify_one();
         rename_done.await;
         let _permit = agents.unpacking.clone().acquire_owned().await.expect("Unpacking releases once rename completes");
+    }
+
+    #[tokio::test]
+    async fn sweep_builds_preserves_live_login_staging_and_skips_shared_home() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("official preset");
+        let data_dir = dir.path().join("acp-agents");
+        let files = Arc::new(crate::files::ServiceFiles {
+            files: Arc::new(mixdog_workspace::localfs::LocalFileService::new()),
+            lane: mixdog_rt::testing::tokens().interactive_io,
+        });
+        let homes = absolute(data_dir.join("homes")).unwrap();
+        let live = format!("antigravity{LOGIN_HOME}pid-{}-active", std::process::id());
+        let dead = format!("antigravity{LOGIN_HOME}pid-99999999-dead");
+        let legacy = format!("antigravity{LOGIN_HOME}leftover");
+        for name in [&live, &dead, &legacy] {
+            files.make_folder(absolute(homes.as_path().join(name)).unwrap()).await.unwrap();
+        }
+        let builds = absolute(data_dir.join("bin").join(&preset.id)).unwrap();
+        files.make_folder(absolute(builds.as_path().join("0.9.0")).unwrap()).await.unwrap();
+        let Distribution::Registry { helpers, .. } = &preset.distribution else { panic!("registry preset") };
+        for program in std::iter::once("agy").chain(helpers.iter().map(String::as_str)) {
+            files.create(absolute(builds.as_path().join("1.0.0").join(program)).unwrap(), String::new()).await.unwrap();
+        }
+        files.create(absolute(builds.as_path().join(INSTALLED)).unwrap(), json!({"version":"1.0.0","cmd":"agy"}).to_string()).await.unwrap();
+
+        let make_agents = || {
+            Agents::new(crate::agents::AgentsParts {
+                refusals: Arc::new(NoRefusals),
+                presets: vec![preset.clone()],
+                processes: Arc::new(NoProcesses),
+                files: files.clone(),
+                fit: crate::mcp::in_process_fit(),
+                enabled: Arc::new(|| true),
+                changed: Arc::new(|| {}),
+                probe_cwd: dir.path().to_path_buf(),
+                definitions: data_dir.clone(),
+                data_dir: data_dir.clone(),
+                temp_dir: dir.path().join("acp-tmp"),
+                env: Arc::new(|_: &str| None),
+                mcp_bridge: None,
+                registry: None,
+            })
+        };
+
+        // Shared home (`mixdog exec`): sweep_builds must leave every build and staging folder untouched.
+        let shared = make_agents();
+        shared.mark_shared_home().await;
+        shared.sweep_builds().await;
+        let mut versions = files.folders(builds.clone()).await.unwrap();
+        versions.sort();
+        assert_eq!(versions, ["0.9.0", "1.0.0"]);
+        let staged = files.folders(homes.clone()).await.unwrap();
+        assert!(staged.contains(&dead) && staged.contains(&legacy) && staged.contains(&live));
+
+        // Owning daemon: removes stale build, dead-PID staging, and legacy staging, while preserving kept build and live-PID staging.
+        let owner = make_agents();
+        owner.sweep_builds().await;
+        assert_eq!(files.folders(builds).await.unwrap(), ["1.0.0"]);
+        assert_eq!(files.folders(homes).await.unwrap(), [live]);
     }
 }

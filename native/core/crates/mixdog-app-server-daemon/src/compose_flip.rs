@@ -1843,13 +1843,26 @@ async fn start_acp_agents(b: &Built, config: &Config) -> Arc<mixdog_acp::agents:
         Ok(false) => {}
         Err(error) => mixdog_rt::node_stderr!("[acp] whether this profile used the ACP agents was not kept: {error}"),
     }
-    // What earlier runs left: the servers' temporary folders of daemons gone since, builds that are not the installed one,
-    // and the staging homes of sign-ins that did not end.
-    acp_agents.sweep_leftovers().await;
     if b.acp_data_dir.is_some() {
         // `mixdog exec` borrows the host's ACP home without owning its session store: hold shared storage locks and
         // never reconcile.
         acp_agents.mark_shared_home().await;
+    }
+    // What earlier runs left: the servers' temporary folders of daemons gone since, builds that are not the installed one,
+    // and the staging homes of sign-ins that did not end. Swept behind startup so large leftover trees do not stall boot.
+    {
+        let agents = acp_agents.clone();
+        let cancel = b.cancel.child_token();
+        let log = b.log.clone();
+        drop(mixdog_rt::spawn("acp-sweep-leftovers", mixdog_rt::TaskClass::Work, async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = agents.sweep_leftovers() => {
+                    log.boot_mark("acp-leftovers-swept");
+                }
+            }
+        }));
     }
     acp_agents
 }
@@ -2547,7 +2560,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let gauge = mixdog_core::run_host::live_gauge::LiveGauge::new(); // wu-context-status-13 (FILED)
 
     // ---- 5. the agents, the hosts and the domain seams ------------------------------------------------------------------
+    b.log.boot_mark("before-acp-agents-start");
     let acp_agents = start_acp_agents(&b, &config).await;
+    b.log.boot_mark("after-acp-agents-start");
     // The turn path's own request source, for the tools an agent is handed (bound to the agents once the dispatcher is).
     let acp_next = side_wiring.next();
     // A reply an agent begins with no prompt open gets a turn of its own, queued as a notification of the thread.
