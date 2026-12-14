@@ -1129,7 +1129,8 @@ mod tests {
     fn an_enqueued_change_blocks_coverage_before_the_worker_applies_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let (watcher, _rx) = watcher();
+        // Drive synthetic events without an OS watcher so platform directory-creation events (macOS FSEvents) cannot race `pending`.
+        let watcher = recording();
         watcher.watch("root", &root, true).unwrap();
         let before = watcher.recursive_revision(&root).unwrap();
         let (tx, worker_queue) = unbounded();

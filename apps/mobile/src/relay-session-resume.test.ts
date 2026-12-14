@@ -253,7 +253,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
   const state: ConnectorState = { active: null, current: null, parked: null };
   const messages = counted<unknown>();
   const closed: Array<{ code: number; reason: string }> = [];
-  const sinkClosed: Array<{ code: number; reason: string }> = [];
+  const sinkClosed = counted<{ code: number; reason: string }>();
   const resumes = counted<number>();
   let dials = 0;
   const deps: RelayConnectorDeps = {
@@ -299,7 +299,9 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
     /** Settles once `n` messages reached the client. */
     received: messages.reach,
     closed,
-    sinkClosed,
+    sinkClosed: sinkClosed.items,
+    /** Settles once the client sink saw the session close. */
+    sinkEnded: () => sinkClosed.reach(1),
     resumed: () => resumes.items.length,
     /** Settles once the session was taken up on a new leg. */
     taken: () => resumes.reach(1),
@@ -321,8 +323,9 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   const handshake = { ms: performance.now() - dialedAt, up: first.bytes(), down: far.written(first), words: first.sent.length };
   await far.send(first, { method: 'item/completed', params: { n: 1 } });
   writer.send(request(1));
-  await settle();
-  await far.settled();
+  await me.received(1);
+  await far.received(1);
+  await handled(far, writer);
   assert.deepEqual(me.messages, [{ method: 'item/completed', params: { n: 1 } }]);
   assert.deepEqual(far.delivered, [JSON.parse(request(1))]);
   const fullBytes = first.bytes();
@@ -337,9 +340,8 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
 
   const redialedAt = performance.now();
   far.challenge(second);
-  await settle();
+  await me.taken();
   await far.settled();
-  await settle();
   assert.equal(me.resumed(), 1);
   const proof = second.sent.filter((d): d is string => typeof d === 'string');
   const resume = {
@@ -360,8 +362,9 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   // The PC retransmits what the phone already has, then what it sent during the gap.
   far.resend(second, 1);
   await far.send(second, { method: 'item/completed', params: { n: 2 } });
-  await settle();
-  await far.settled();
+  await me.received(2);
+  await far.received(2);
+  await handled(far, writer);
   assert.deepEqual(me.messages, [
     { method: 'item/completed', params: { n: 1 } },
     { method: 'item/completed', params: { n: 2 } },
@@ -395,9 +398,8 @@ test('a resume the PC refuses (past its window, or it restarted) hands the leg o
   first.onclose?.({ code: 1006, reason: '' });
   far.answer('refused');
   far.challenge(second);
-  await settle();
+  await me.sinkEnded();
   await far.settled();
-  await settle();
   assert.equal(me.resumed(), 0);
   assert.equal(me.sinkClosed.length, 1, 'the session ends and the client reconnects');
   assert.equal(me.state.parked?.ws, second, 'the leg waits for the next connection');
@@ -416,9 +418,8 @@ test('an answer that does not prove the session (a relay replaying the phone its
   writer.send(request(2));
   far.answer('forged');
   far.challenge(second);
-  await settle();
+  await me.sinkEnded();
   await far.settled();
-  await settle();
   assert.equal(me.resumed(), 0);
   assert.equal(me.sinkClosed.length, 1, 'the session ends');
   assert.equal(me.state.parked, null, 'the unproven leg is not handed over');
