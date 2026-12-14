@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Cette version rationalise le moteur d'agents avec des prompts et des spécifications d'outils allégés, une exploration plus rapide et une édition par lignes en moins de tours, ainsi qu'une consommation de jetons réduite — incluant la mise en cache des prompts Claude pendant 1 heure pour les sous-agents —, aux côtés de 15 thèmes de couleurs et du basculement de secours en cours de tâche pour les agents ACP.
 
 ### Nouvelles fonctionnalités

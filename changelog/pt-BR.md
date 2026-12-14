@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Esta versão simplifica a estrutura dos agentes com prompts e especificações de ferramentas mais enxutos, exploração mais rápida e edição por linhas em menos turnos, além de menor consumo de tokens — incluindo cache de prompt de 1 hora no Claude para subagentes —, junto com 15 temas de cores e fallback no meio da tarefa para agentes ACP.
 
 ### Novos recursos

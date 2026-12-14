@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Diese Version macht die Agenten-Umgebung schlanker – mit kürzeren Prompts und Werkzeugbeschreibungen, schnellerer Erkundung, zeilenbasierter Bearbeitung in weniger Durchgängen und geringerem Token-Verbrauch einschließlich 1-stündigem Claude-Prompt-Caching für Sub-Agenten – und ergänzt 15 Farbdesigns sowie einen Kontingent-Fallback mitten im Durchgang für ACP-Agenten.
 
 ### Neue Funktionen

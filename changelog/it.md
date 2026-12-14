@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Questa versione snellisce l'ambiente degli agenti con prompt e specifiche degli strumenti più essenziali, un'esplorazione più rapida e modifiche basate sui numeri di riga in meno turni, e un minor consumo di token — inclusa la cache dei prompt Claude di 1 ora per i sotto-agenti —, insieme a 15 temi colore e al fallback a metà attività per gli agenti ACP.
 
 ### Nuove funzionalità

@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Bản phát hành này tinh gọn khung điều phối agent với prompt và mô tả công cụ gọn nhẹ hơn, khám phá mã nhanh hơn và chỉnh sửa theo số dòng trong ít lượt hơn, đồng thời giảm chi phí token — bao gồm bộ nhớ đệm prompt Claude 1 giờ cho agent phụ — bên cạnh 15 giao diện màu và khả năng chuyển sang mô hình dự phòng giữa tác vụ cho agent ACP.
 
 ### Tính năng mới

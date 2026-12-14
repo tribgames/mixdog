@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 This release streamlines the agent harness with leaner prompts and tool specs, faster exploration and line-based editing in fewer turns, and lower token overhead including 1-hour Claude prompt caching for sub-agents, alongside 15 colour themes and mid-task fallback for ACP agents.
 
 ### New features

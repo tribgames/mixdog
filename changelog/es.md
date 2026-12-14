@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-14
+
 Esta versión optimiza el entorno de agentes con prompts y especificaciones de herramientas más ligeros, exploración más rápida y edición por líneas en menos turnos, y menor consumo de tokens —incluido el caché de prompts de Claude de 1 hora para subagentes—, junto con 15 temas de color y respaldo a mitad de tarea para agentes ACP.
 
 ### Nuevas funciones
