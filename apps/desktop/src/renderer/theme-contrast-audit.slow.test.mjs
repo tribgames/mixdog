@@ -625,7 +625,8 @@ async function openAudit(t) {
       .audit-block.mixdog-settings { height: auto !important; max-height: none !important; overflow: visible !important; }
       .audit-block .route-sheet { position: relative !important; inset: auto !important; transform: none !important; }`,
   });
-  await page.addScriptTag({ content: 'window.process = { env: {}, platform: "win32" };' });
+  // Freeze Date.now so running-tool elapsed text cannot tick across a width boundary mid-auditPass.
+  await page.addScriptTag({ content: 'window.process = { env: {}, platform: "win32" }; Date.now = () => 1767268800000;' });
   await page.addScriptTag({ content: bundle.outputFiles.find((entry) => entry.path.endsWith('.js')).text });
   assert.deepEqual(errors, [], 'the harness loads');
   return { page, errors };

@@ -3271,6 +3271,7 @@ struct Launched {
 /// priority is kept for the assertions, and an optional hook runs right after spawn (before promotion) to test live opt-out evaluation.
 struct NormalPriorityProcesses {
     inner: Arc<mixdog_spawn::LocalProcessManager>,
+    wait_for_output: bool,
     launched: Mutex<HashMap<u32, Launched>>,
     on_spawn: Mutex<Option<Box<dyn FnMut(u32) + Send>>>,
     /// Every job the shell tool asked to demote.
@@ -3278,8 +3279,26 @@ struct NormalPriorityProcesses {
 }
 
 impl NormalPriorityProcesses {
-    fn new(inner: Arc<mixdog_spawn::LocalProcessManager>) -> Self {
-        Self { inner, launched: Mutex::new(HashMap::new()), on_spawn: Mutex::new(None), demoted: Mutex::new(Vec::new()) }
+    fn new(inner: Arc<mixdog_spawn::LocalProcessManager>, wait_for_output: bool) -> Self {
+        Self { inner, wait_for_output, launched: Mutex::new(HashMap::new()), on_spawn: Mutex::new(None), demoted: Mutex::new(Vec::new()) }
+    }
+
+    async fn wait_until_running(&self, handle: &ProcessHandle) {
+        if !self.wait_for_output {
+            return;
+        }
+        let mut sub = self.inner.subscribe(handle, Some(0)).expect("ready subscription attaches");
+        let got_output = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(event) = sub.next().await {
+                if matches!(event, ProcessEvent::Output { .. }) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .expect("child emitted ready output before promotion");
+        assert!(got_output, "child exited before emitting ready output");
     }
 
     fn prepare_spawned(&self, pid: u32) {
@@ -3306,12 +3325,14 @@ impl NormalPriorityProcesses {
 impl ProcessManager for NormalPriorityProcesses {
     async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
         let spawned = self.inner.spawn(request).await?;
+        self.wait_until_running(&spawned.handle).await;
         self.prepare_spawned(spawned.pid);
         Ok(spawned)
     }
 
     async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
         let (spawned, events) = self.inner.spawn_subscribed(request).await?;
+        self.wait_until_running(&spawned.handle).await;
         self.prepare_spawned(spawned.pid);
         Ok((spawned, events))
     }
@@ -3322,6 +3343,7 @@ impl ProcessManager for NormalPriorityProcesses {
         cancel: CancellationToken,
     ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
         let (spawned, events) = self.inner.spawn_subscribed_cancellable(request, cancel).await?;
+        self.wait_until_running(&spawned.handle).await;
         self.prepare_spawned(spawned.pid);
         Ok((spawned, events))
     }
@@ -3387,17 +3409,23 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
 
     use mixdog_spawn::priority;
 
+    // On Unix, emit a ready line before sleeping and keep a trailing command so `/bin/sh` finishes
+    // `execve` (and XNU's shadow-proc switch) before promotion and never tail-calls `execve` for `sleep`.
+    const BG_PRIORITY_SLEEP: &str = if cfg!(windows) { LONG_SLEEP } else { "echo ready; sleep 30; :" };
+
     let mut rig = rig();
     let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-    let normal_pm = Arc::new(NormalPriorityProcesses::new(local_pm));
+    let normal_pm = Arc::new(NormalPriorityProcesses::new(local_pm, cfg!(unix)));
     rig.manager = normal_pm.clone();
     let owner = ThreadId::from("t");
 
     // 1. A job launched above below-normal is below normal after promotion; one launched at or below it is not raised.
-    let started = body(rig.shell.run(&ctx(&rig, "bg-prio-default"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &|_| None).await);
+    let started =
+        body(rig.shell.run(&ctx(&rig, "bg-prio-default"), serde_json::json!({"command": BG_PRIORITY_SLEEP, "background": true}), false, &|_| None).await);
     assert!(started.starts_with("background task\n"), "{started}");
     let job = rig.runtime.get(&owner, "task-bg-prio-default").expect("promoted job exists");
     assert!(job.pid > 0, "real child has a pid");
+    assert!(normal_pm.asked_to_demote(&job.handle), "promoted job must request demotion");
     let launched = normal_pm.launched(job.pid);
     if launched.low {
         assert_eq!(priority::inspect::priority_raw(job.pid), launched.raw, "a job launched at or below below-normal keeps its priority");
@@ -3427,7 +3455,8 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
 
     // 4. MIXDOG_BG_PRIORITY=0 leaves a job at the priority it launched at.
     let opt_out = |key: &str| (key == priority::BG_PRIORITY_ENV).then(|| "0".to_owned());
-    let started = body(rig.shell.run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &opt_out).await);
+    let started =
+        body(rig.shell.run(&ctx(&rig, "bg-prio-optout"), serde_json::json!({"command": BG_PRIORITY_SLEEP, "background": true}), false, &opt_out).await);
     assert!(started.starts_with("background task\n"), "{started}");
     let optout_job = rig.runtime.get(&owner, "task-bg-prio-optout").expect("opt-out job exists");
     // What the tool asked for, not the nice the OS reports: a hosted runner has changed a job's nice from outside the test.
@@ -3444,7 +3473,7 @@ async fn promoted_background_shell_runs_below_normal_priority_unless_opted_out()
     }));
     let live_env = |key: &str| (key == priority::BG_PRIORITY_ENV && live_opt_out.load(Ordering::SeqCst)).then(|| "0".to_owned());
     let started =
-        body(rig.shell.run(&ctx(&rig, "bg-prio-live-optout"), serde_json::json!({"command": LONG_SLEEP, "background": true}), false, &live_env).await);
+        body(rig.shell.run(&ctx(&rig, "bg-prio-live-optout"), serde_json::json!({"command": BG_PRIORITY_SLEEP, "background": true}), false, &live_env).await);
     *normal_pm.on_spawn.lock().unwrap() = None;
     assert!(started.starts_with("background task\n"), "{started}");
     let live_job = rig.runtime.get(&owner, "task-bg-prio-live-optout").expect("live opt-out job exists");
