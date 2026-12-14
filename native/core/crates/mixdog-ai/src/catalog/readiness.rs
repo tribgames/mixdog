@@ -185,17 +185,32 @@ fn closing() -> RegistryError {
     RegistryError { message: "runtime is closing".into(), code: None }
 }
 
+fn canonical_readiness_provider(id: &str) -> &str {
+    if id == "acp-antigravity-cli" { "acp-antigravity" } else { id }
+}
+
 /// The providers a request's map enables, each with the map's entry, by name.
 fn asked_providers(requested: &Map<String, Value>) -> Vec<(String, Value)> {
-    let mut asked: Vec<(String, Value)> =
-        requested.iter().filter(|(_, entry)| entry.get("enabled") == Some(&Value::Bool(true))).map(|(name, entry)| (name.clone(), entry.clone())).collect();
+    let mut by_name: HashMap<String, Value> = HashMap::new();
+    for (name, entry) in requested {
+        if entry.get("enabled") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        let canonical = canonical_readiness_provider(name);
+        if canonical == name.as_str() {
+            by_name.insert(canonical.to_owned(), entry.clone());
+        } else {
+            by_name.entry(canonical.to_owned()).or_insert_with(|| entry.clone());
+        }
+    }
+    let mut asked: Vec<(String, Value)> = by_name.into_iter().collect();
     asked.sort_by(|a, b| a.0.cmp(&b.0));
     asked
 }
 
 const API_PROVIDER_IDS: [&str; 9] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun", "mixdog-local"];
 
-const OAUTH_PROVIDER_IDS: [&str; 10] = [
+const OAUTH_PROVIDER_IDS: [&str; 11] = [
     "openai-oauth",
     "anthropic-oauth",
     "grok-oauth",
@@ -206,6 +221,7 @@ const OAUTH_PROVIDER_IDS: [&str; 10] = [
     "cursor-oauth",
     "devin-oauth",
     "antigravity-oauth",
+    "acp-antigravity",
 ];
 
 /// `custom-` and a lowercase UUID.
@@ -219,7 +235,7 @@ fn is_custom_provider_id(id: &str) -> bool {
 /// an OAuth provider (a dev-gated one only while `available` says it is on),
 /// or an enabled custom provider the config defines.
 pub fn is_known_provider(provider: &str, config: &Value, available: &dyn Fn(&str) -> bool) -> bool {
-    let id = mixdog_js::js_trim(provider);
+    let id = canonical_readiness_provider(mixdog_js::js_trim(provider));
     if id.is_empty() {
         return false;
     }
@@ -993,6 +1009,25 @@ mod tests {
         ready.invalidate_provider_caches(false);
         assert_eq!(dropped.load(Ordering::SeqCst), 2, "both kinds of invalidation drop them");
         assert!(ready.bind_invalidation(Arc::new(|| {})).is_err(), "a second bind is refused");
+    }
+
+    #[test]
+    fn is_known_provider_and_asked_providers_normalize_legacy_acp_antigravity_cli() {
+        let empty = json!({});
+        let seen = Mutex::new(Vec::<String>::new());
+        let available = |id: &str| {
+            seen.lock().unwrap().push(id.to_owned());
+            id == "acp-antigravity"
+        };
+        assert!(is_known_provider("acp-antigravity", &empty, &available));
+        assert!(is_known_provider("acp-antigravity-cli", &empty, &available));
+        assert!(is_known_provider("  acp-antigravity-cli  ", &empty, &available));
+        assert!(!is_known_provider("acp-unknown", &empty, &available));
+        assert_eq!(*seen.lock().unwrap(), ["acp-antigravity", "acp-antigravity", "acp-antigravity"]);
+        assert!(!is_known_provider("acp-antigravity-cli", &empty, &|_| false));
+
+        let requested = config(json!({ "acp-antigravity-cli": { "enabled": true } }));
+        assert_eq!(asked_providers(&requested), vec![("acp-antigravity".to_owned(), json!({ "enabled": true }))]);
     }
 }
 

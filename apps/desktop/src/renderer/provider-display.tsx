@@ -51,6 +51,8 @@ const PROVIDER_RANKS: Readonly<Record<string, number>> = {
   'command-code-oauth': 33.5,
   'mimo-oauth': 34,
   'antigravity-oauth': 31,
+  'acp-antigravity': 31.5,
+  'acp-antigravity-cli': 31.5,
   'cursor-oauth': 32,
   'devin-oauth': 32.5,
   'opencode-go-oauth': 34.5,

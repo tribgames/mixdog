@@ -89,6 +89,11 @@
       "credentialPathEnv": "ANTIGRAVITY_OAUTH_CREDENTIALS_PATH",
       "modelCatalogFile": "antigravity-oauth-models.json"
     },
+    "acp-antigravity": {
+      "credentialFile": "acp-antigravity.json",
+      "credentialPathEnv": "ACP_ANTIGRAVITY_CREDENTIALS_PATH",
+      "modelCatalogFile": "acp-antigravity-models.json"
+    },
     "opencode-go-oauth": {
       "credentialFile": "opencode-go-oauth.json",
       "credentialPathEnv": "OPENCODE_GO_OAUTH_CREDENTIALS_PATH",

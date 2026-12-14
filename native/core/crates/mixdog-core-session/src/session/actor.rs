@@ -1821,17 +1821,25 @@ pub(super) struct ProvisionalToolIdentity {
     pub(super) item_id: mixdog_core_api::ids::ItemId,
     pub(super) started_at: Option<i64>,
     pub(super) at: Option<i64>,
+    pub(super) input_ready_at: Option<i64>,
 }
 
 impl ProvisionalToolIdentity {
+    fn of(id: &mixdog_core_api::ids::ItemId, started_at: Option<i64>, meta: &mixdog_protocol::ItemMeta) -> Self {
+        Self { item_id: id.clone(), started_at, at: meta.at, input_ready_at: meta.ext.get("inputReadyAt").and_then(Value::as_i64) }
+    }
+
     /// A stored call's card takes the id and the start times its provisional card showed.
-    pub(super) fn stamp(&self, id: &mut mixdog_core_api::ids::ItemId, started_at: &mut Option<i64>, at: &mut Option<i64>) {
+    pub(super) fn stamp(&self, id: &mut mixdog_core_api::ids::ItemId, started_at: &mut Option<i64>, meta: &mut mixdog_protocol::ItemMeta) {
         *id = self.item_id.clone();
         if self.started_at.is_some() {
             *started_at = self.started_at;
         }
         if self.at.is_some() {
-            *at = self.at;
+            meta.at = self.at;
+        }
+        if let Some(ready) = self.input_ready_at {
+            meta.ext.insert("inputReadyAt".into(), Value::from(ready));
         }
     }
 }
@@ -3131,7 +3139,8 @@ impl SessionActor {
                     // The card now carries the subject of the arguments the model completed: a preview would only go back.
                     self.tool_args.forget(id);
                     if let Some(call_id) = run.call_id.as_deref()
-                        && (self.tool_call_committed_or_in_flight(call_id)
+                        && (self.early_results.contains_key(call_id)
+                            || self.tool_call_committed_or_in_flight(call_id)
                             || self
                                 .projected
                                 .window
@@ -3155,26 +3164,27 @@ impl SessionActor {
                                 if live_run.call_id != run.call_id {
                                     replaced_call_id = live_run.call_id.clone();
                                 }
-                                Some((live_run.started_at, live_meta.at))
+                                Some(ProvisionalToolIdentity::of(live_id, live_run.started_at, live_meta))
                             }
                             _ => None,
                         })
-                        .or_else(|| {
-                            run.call_id.as_deref().and_then(|cid| self.provisional_tool_identities.get(cid)).map(|identity| (identity.started_at, identity.at))
-                        });
+                        .or_else(|| run.call_id.as_deref().and_then(|cid| self.provisional_tool_identities.get(cid)).cloned());
                     if let Some(old_call_id) = replaced_call_id {
                         self.provisional_tool_identities.remove(&old_call_id);
                     }
                     let now = self.deps.clock.now_ms();
                     run.live = Some(true);
                     run.completed_count = Some(0);
-                    run.started_at = existing.and_then(|(started, _)| started).or(run.started_at).or(Some(now));
-                    meta.at = existing.and_then(|(_, at)| at).or(meta.at).or(Some(now));
+                    run.started_at = existing.as_ref().and_then(|prior| prior.started_at).or(run.started_at).or(Some(now));
+                    meta.at = existing.as_ref().and_then(|prior| prior.at).or(meta.at).or(Some(now));
+                    if !meta.ext.contains_key("inputStreaming") {
+                        let ready = existing.and_then(|prior| prior.input_ready_at).unwrap_or(now);
+                        meta.ext.insert("inputReadyAt".into(), Value::from(ready));
+                    }
                     meta.turn_id.get_or_insert_with(|| turn.clone());
                     meta.ext.insert("provisional".into(), Value::Bool(true));
                     if let Some(call_id) = run.call_id.as_deref() {
-                        self.provisional_tool_identities
-                            .insert(call_id.to_owned(), ProvisionalToolIdentity { item_id: id.clone(), started_at: run.started_at, at: meta.at });
+                        self.provisional_tool_identities.insert(call_id.to_owned(), ProvisionalToolIdentity::of(id, run.started_at, meta));
                     }
                     for note in &mut notes {
                         if note.method == "item/started" {
@@ -3236,7 +3246,7 @@ impl SessionActor {
                         } else if live
                             && let Some(identity) = self.projected.live.iter().find_map(|live_item| match &live_item.item {
                                 ThreadItem::ToolCall { id, run, meta, .. } if run.result.is_none() && run.call_id.as_deref() == Some(call_id) => {
-                                    Some(ProvisionalToolIdentity { item_id: id.clone(), started_at: run.started_at, at: meta.at })
+                                    Some(ProvisionalToolIdentity::of(id, run.started_at, meta))
                                 }
                                 _ => None,
                             })
@@ -3265,7 +3275,7 @@ impl SessionActor {
                         if let ThreadItem::ToolCall { id, run, meta, .. } = item
                             && let Some(identity) = run.call_id.as_deref().and_then(|cid| provisional_calls.get(cid))
                         {
-                            identity.stamp(id, &mut run.started_at, &mut meta.at);
+                            identity.stamp(id, &mut run.started_at, meta);
                         }
                     }
                 }
@@ -3306,7 +3316,7 @@ impl SessionActor {
                                     && run.result.is_none()
                                     && let Some(identity) = run.call_id.as_deref().and_then(|cid| provisional_calls.get(cid))
                                 {
-                                    identity.stamp(id, &mut run.started_at, &mut meta.at);
+                                    identity.stamp(id, &mut run.started_at, meta);
                                 }
                                 Shown::Item(item)
                             }
@@ -3976,6 +3986,14 @@ impl SessionActor {
             self.tail.retain(|unit| unit.ordinal < rewind.to_ordinal);
             // A record committed and not yet sent that the rewind removed is no occurrence of the new lineage.
             self.unit_jobs.retain(|job| !matches!(job, units::UnitJob::Unit(unit) if unit.ordinal >= rewind.to_ordinal));
+        }
+        // An earlier result can still be in the outbox when the withdrawal is queued.
+        if let Change::LiveEnded(id) = &entry.change
+            && let Some(ThreadItem::ToolCall { run, .. }) = self.acked.live.iter().find(|live| live.item.id() == id).map(|live| &live.item)
+            && let Some(call_id) = run.call_id.as_deref()
+        {
+            self.early_results.remove(call_id);
+            Arc::make_mut(&mut self.calls).released(call_id);
         }
         self.acked.apply(&entry.change, ordinal);
         // A room member's handed-off questions moved: its room is published again once this view
@@ -5128,7 +5146,7 @@ impl SessionActor {
             let identity = self.provisional_tool_identities.get(&call_id).cloned().or_else(|| {
                 self.projected.live.iter().find_map(|live| match &live.item {
                     ThreadItem::ToolCall { id, run, meta, .. } if run.result.is_none() && run.call_id.as_deref() == Some(call_id.as_str()) => {
-                        Some(ProvisionalToolIdentity { item_id: id.clone(), started_at: run.started_at, at: meta.at })
+                        Some(ProvisionalToolIdentity::of(id, run.started_at, meta))
                     }
                     _ => None,
                 })
@@ -5138,6 +5156,9 @@ impl SessionActor {
             entry.insert("itemId".into(), Value::String(identity.item_id.as_str().to_owned()));
             if let Some(started_at) = identity.started_at {
                 entry.insert("startedAt".into(), Value::from(started_at));
+            }
+            if let Some(ready) = identity.input_ready_at {
+                entry.insert("inputReadyAt".into(), Value::from(ready));
             }
             if let Some(at) = identity.at {
                 entry.insert("at".into(), Value::from(at));
@@ -5461,6 +5482,18 @@ impl SessionActor {
         let ThreadItem::ToolCall { run, .. } = &update else { return };
         let Some(call) = run.call_id.clone() else { return };
         if self.acked.shown_for(&update).is_none() {
+            // A positioned reader still holds this call as a loose row, not a stored unit.
+            if let Some(live) = self.acked.live.iter_mut().find(|live| super::seams::updates(&live.item, &update)) {
+                live.item = super::seams::merge_update(&live.item, &update);
+                if let Some(projected) = self.projected.live.iter_mut().find(|entry| entry.item.id() == live.item.id()) {
+                    projected.item = live.item.clone();
+                }
+                self.tool_args.forget(live.item.id());
+                notes.push(Note::new(
+                    "item/started",
+                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: live.turn.clone(), item: live.item.clone(), room_view: None },
+                ));
+            }
             self.early_results.insert(call, (row.clone(), update));
             return;
         }

@@ -192,8 +192,9 @@ function watchProviders(api: UsageApi, providers: readonly string[]): () => void
   };
 }
 
-/** Only OAuth subscriptions keep an account roster. */
-const supportsAccounts = (provider: string) => provider.endsWith('-oauth');
+/** OAuth subscriptions (including the unified `acp-antigravity` provider) keep an account roster. */
+export const supportsProviderAccounts = (provider: string): boolean =>
+  provider.endsWith('-oauth') || provider === 'acp-antigravity';
 
 /** The account rosters of `providers` while `enabled`; reread when the account
  *  list changes or a new quota result lands. */
@@ -203,7 +204,7 @@ export function useUsageAccountPools(
   enabled: boolean
 ): ReadonlyMap<string, UsageAccountPool> {
   const current = useSyncExternalStore(subscribe, () => pools);
-  const key = providers.filter(supportsAccounts).join('|');
+  const key = providers.filter(supportsProviderAccounts).join('|');
   useEffect(() => {
     const wanted = key ? key.split('|') : [];
     if (!enabled || !api?.invokeCapability || wanted.length === 0) return undefined;

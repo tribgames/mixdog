@@ -247,6 +247,10 @@ pub(super) fn apply_identity(
     if text(header, "provider") == "openai-oauth" {
         options.parent_session_id = Some(text(header, "parentSessionId").to_owned()).filter(|parent| !parent.is_empty());
     }
+    let cwd = text(header, "cwd");
+    if !cwd.is_empty() && options.cwd.is_none() {
+        options.cwd = Some(cwd.to_owned());
+    }
     // The spend belongs to the thread, whatever id the provider sees: a Codex request's `session_id` is its wire id, which
     // the ledger and the session's header do not know. An attribution set upstream stays.
     options.usage_session_id.get_or_insert_with(|| thread.as_str().to_owned());
@@ -1243,6 +1247,7 @@ impl HostRunParts {
         // The generation of the history `source` loaded, read with its rows: the run moves it on only for its own rewrite (or
         // a reload of the stored history), so an attempt built after a rewrite it did not make is refused, never re-stamped.
         options.tail_generation = Some(source.generation);
+        options.cwd = Some(cwd.to_string_lossy().into_owned());
         Ok(RequestParts { provider, cwd, tool_set, settings, options })
     }
 

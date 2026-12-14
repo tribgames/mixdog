@@ -307,6 +307,12 @@ impl MediaGenerator for StudioGenerator {
                 Ok(image_result(out))
             }
             ACP_ANTIGRAVITY_LANE => {
+                let max = super::acp_image::ACP_IMAGE_BATCH_MAX;
+                let count = match options.get("count").filter(|v| !v.is_null()) {
+                    None => 1,
+                    Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=max).contains(n))
+                        .ok_or_else(|| MediaFailure::new(format!("count must be a whole number from 1 to {max}"), "MEDIA_OPTION_UNSUPPORTED"))?,
+                };
                 let Some(backend) = parts.acp_image.as_ref() else {
                     return Err(MediaFailure::new("Antigravity is not available in this session.", "MEDIA_LANE_UNAUTHENTICATED"));
                 };
@@ -327,8 +333,9 @@ impl MediaGenerator for StudioGenerator {
                     .map(str::to_owned);
                 // No limit of its own: a turn the agent never answers ends with the agent's session or a cancel, and the
                 // job gives up its lane slot at its slot time meanwhile.
-                let out = backend.generate(AcpImageRequest { provider: lane.to_owned(), prompt, aspect_ratio, references: acp_refs }, &cancel).await?;
-                Ok(GeneratedMedia::single(out.bytes, out.mime, out.revised_prompt, None, out.usage))
+                let out = backend.generate(AcpImageRequest { provider: lane.to_owned(), count, prompt, aspect_ratio, references: acp_refs }, &cancel).await?;
+                let outputs = out.images.into_iter().map(|(bytes, mime)| MediaOutput::new(bytes, mime, None)).collect();
+                Ok(GeneratedMedia { outputs, revised_prompt: out.revised_prompt, usage: out.usage, credits: None, warning: None })
             }
             DREAMINA_LANE => {
                 let dreamina = self.dreamina()?;

@@ -469,7 +469,7 @@ mod tests {
     use crate::agents::Windows;
     use crate::files::FileLock;
     use crate::files::TextFiles;
-    use crate::preset::builtin;
+    use crate::preset::test_presets;
 
     struct NoRefusals;
     #[async_trait::async_trait]
@@ -596,7 +596,7 @@ mod tests {
     }
 
     fn test_agents(data_dir: &Path, files: Arc<TempFsFiles>) -> Arc<Agents> {
-        let presets: Vec<AgentPreset> = builtin().into_iter().filter(|p| p.id == "antigravity").collect();
+        let presets: Vec<AgentPreset> = test_presets().into_iter().filter(|p| p.id == "antigravity").collect();
         Agents::new(AgentsParts {
             refusals: Arc::new(NoRefusals),
             presets,
@@ -860,7 +860,7 @@ mod tests {
         redirects.insert(canonical_home.join("antigravity-acp").join("brain").join(escaped_id), canonical_agy_dir);
 
         let files: Arc<dyn TextFiles> = Arc::new(RedirectingFiles { inner: TempFsFiles::new(), redirects });
-        let presets: Vec<AgentPreset> = builtin().into_iter().filter(|p| p.id == "antigravity").collect();
+        let presets: Vec<AgentPreset> = test_presets().into_iter().filter(|p| p.id == "antigravity").collect();
         let agents = Agents::new(AgentsParts {
             refusals: Arc::new(NoRefusals),
             presets,
@@ -1073,7 +1073,7 @@ mod tests {
         seed_agent_session(&home, unowned_id);
 
         let files: Arc<dyn TextFiles> = Arc::new(NoLockFiles(TempFsFiles::new()));
-        let presets: Vec<AgentPreset> = builtin().into_iter().filter(|p| p.id == "antigravity").collect();
+        let presets: Vec<AgentPreset> = test_presets().into_iter().filter(|p| p.id == "antigravity").collect();
         let agents = Agents::new(AgentsParts {
             refusals: Arc::new(NoRefusals),
             presets,
@@ -1105,7 +1105,7 @@ mod tests {
         use mixdog_core_session::session::purge::SessionAgentProcesses;
 
         let dir = tempfile::tempdir().unwrap();
-        let presets = builtin();
+        let presets = test_presets();
         let unmanaged = presets.iter().find(|p| p.session_storage().is_none()).expect("builtin preset without managed storage").id.clone();
         let agents = Agents::new(AgentsParts {
             refusals: Arc::new(NoRefusals),

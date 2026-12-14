@@ -91,9 +91,12 @@ pub(super) fn gemini_image_controls() -> Value {
     json!({ "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9"], "maxReferences": 3 })
 }
 
-/// The agent's own image tool names an aspect ratio only.
+/// Studio batches single-image calls in one turn.
 fn acp_image_controls() -> Value {
-    json!({ "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], "maxReferences": 3 })
+    json!({
+        "aspectRatio": ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"],
+        "maxReferences": 3, "maxCount": super::acp_image::ACP_IMAGE_BATCH_MAX
+    })
 }
 
 /// The ChatGPT image engine's output settings: the subscription backend draws one image per call.

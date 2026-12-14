@@ -45,7 +45,7 @@ fn the_fake_agents_process() {
 fn fake_preset() -> AgentPreset {
     let test = test_name("the_fake_agents_process");
     let run = |argument: &str| -> Vec<String> { ["--exact", &test, "--nocapture", "--", AGENT, argument].map(str::to_owned).to_vec() };
-    let shipped = mixdog_app_server_daemon::acp_tools::builtin_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the CLI's preset");
+    let shipped = mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the CLI's preset");
     AgentPreset {
         command: std::env::current_exe().expect("the test binary").to_string_lossy().into_owned(),
         args: run("acp"),
@@ -179,7 +179,7 @@ fn boundary_on(dir: &Path, provider: &str, host: &Path, host_env: &BTreeMap<Stri
         provider_config: None,
         route_profile,
         agents_dir: &agents,
-        agent_presets: &mixdog_app_server_daemon::acp_tools::builtin_presets(),
+        agent_presets: &mixdog_acp::preset::test_presets(),
         host_env,
         host_data_dir: host,
         temp_dir: &tmp,
@@ -221,7 +221,7 @@ fn daemon_first_start(host: &Path) {
         let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
         let publisher = Arc::new(mixdog_core_api::mock::MockStatePublisher::default());
         let (config, _) = mixdog_core_config::config::Config::open(host.join("mixdog-config.json"), publisher, lanes).await.expect("the host's settings");
-        let providers: Vec<String> = mixdog_app_server_daemon::acp_tools::builtin_presets().into_iter().map(|preset| preset.provider).collect();
+        let providers: Vec<String> = mixdog_acp::preset::test_presets().into_iter().map(|preset| preset.provider).collect();
         mixdog_core_config::tool_modules::carry_acp_agents(&config, &providers, async { false }).await.expect("kept");
     });
 }
@@ -285,11 +285,161 @@ fn a_route_profiles_role_on_an_acp_agent_is_refused_by_name() {
 #[test]
 fn no_host_credential_is_looked_up_for_an_acp_agent() {
     let dir = tempfile::tempdir().unwrap();
-    let presets = mixdog_app_server_daemon::acp_tools::builtin_presets();
+    let presets = mixdog_acp::preset::test_presets();
     let mut opts = options(dir.path());
     opts.provider = Some("acp-antigravity".into());
     opts.route_profile = Some(r#"{"routes": {"worker": {"provider": "openai-oauth", "model": "m"}}}"#.into());
     assert_eq!(crate::exec::credential_providers(&opts, &presets), ["openai-oauth"]);
     opts.provider = Some("openai".into());
     assert_eq!(crate::exec::credential_providers(&opts, &presets), ["openai", "openai-oauth"]);
+}
+
+/// With production `preset::builtin()` (empty ACP presets), legacy `--provider acp-antigravity-cli` and saved profile
+/// routes naming `"acp-antigravity-cli"` resolve cleanly to native OAuth `"acp-antigravity"`.
+#[test]
+fn legacy_acp_antigravity_cli_resolves_to_native_oauth_with_empty_builtin_presets() {
+    use crate::exec::boundary::CredentialBinding;
+
+    let builtin = mixdog_acp::preset::builtin();
+    assert!(builtin.is_empty(), "production builtin ACP presets must be empty");
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(agents.join("worker")).unwrap();
+    std::fs::write(agents.join("worker").join("agent.json"), "{}").unwrap();
+    let host = dir.path().join("host-data");
+    std::fs::create_dir_all(&host).unwrap();
+    let cred_path = host.join("acp-antigravity.json");
+    std::fs::write(&cred_path, r#"{"access_token":"tok","refresh_token":"ref"}"#).unwrap();
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let env = BTreeMap::new();
+
+    let lead_profile = r#"{
+        "routes": {
+            "lead": { "provider": "acp-antigravity-cli", "model": "gemini-3-flash" },
+            "worker": { "provider": "acp-antigravity-cli", "model": "gemini-3-flash" }
+        },
+        "leadFallback": { "provider": "acp-antigravity-cli", "model": "claude-sonnet-4-6" }
+    }"#;
+    let boundary = Boundary::create(&BoundaryRequest {
+        provider: "acp-antigravity-cli",
+        model: "gemini-3-flash",
+        effort: None,
+        fast: false,
+        provider_config: None,
+        route_profile: Some(lead_profile),
+        agents_dir: &agents,
+        agent_presets: &builtin,
+        host_env: &env,
+        host_data_dir: &host,
+        temp_dir: &tmp,
+        credentials: &Creds,
+    })
+    .expect("legacy acp-antigravity-cli lead and profile resolve to native acp-antigravity");
+
+    assert_eq!(boundary.runtime_config["presets"][0]["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.runtime_config["presets"][0]["fallbacks"][0]["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.runtime_config["agents"]["worker"]["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.runtime_config["providers"]["acp-antigravity"]["enabled"], json!(true));
+    assert!(boundary.runtime_config["providers"].get("acp-antigravity-cli").is_none());
+    assert_eq!(boundary.runtime_config["modules"]["acpAgents"]["enabled"], json!(false));
+    assert_eq!(boundary.credential, Some(CredentialBinding { provider: "acp-antigravity".into(), path: cred_path.clone() }));
+    assert!(boundary.role_credentials.is_empty());
+    assert_eq!(boundary.audit["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.audit["authMode"], json!("in-process-host-oauth-binding"));
+    std::fs::remove_dir_all(&boundary.root_dir).unwrap();
+
+    let role_profile = r#"{
+        "routes": {
+            "worker": { "provider": "acp-antigravity-cli", "model": "gemini-3-flash" }
+        },
+        "leadFallback": { "provider": "acp-antigravity-cli", "model": "claude-sonnet-4-6" }
+    }"#;
+    let boundary = Boundary::create(&BoundaryRequest {
+        provider: "openai",
+        model: "gpt-5",
+        effort: None,
+        fast: false,
+        provider_config: None,
+        route_profile: Some(role_profile),
+        agents_dir: &agents,
+        agent_presets: &builtin,
+        host_env: &env,
+        host_data_dir: &host,
+        temp_dir: &tmp,
+        credentials: &Creds,
+    })
+    .expect("saved profile routes naming acp-antigravity-cli bind native acp-antigravity OAuth");
+
+    assert_eq!(boundary.runtime_config["agents"]["worker"]["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.runtime_config["presets"][0]["fallbacks"][0]["provider"], json!("acp-antigravity"));
+    assert_eq!(boundary.runtime_config["providers"]["acp-antigravity"]["enabled"], json!(true));
+    assert!(boundary.runtime_config["providers"].get("acp-antigravity-cli").is_none());
+    assert_eq!(boundary.role_credentials, vec![CredentialBinding { provider: "acp-antigravity".into(), path: cred_path }]);
+    std::fs::remove_dir_all(&boundary.root_dir).unwrap();
+}
+
+/// Legacy `acp-antigravity-cli` Lead and profile routes preload and bind a non-default selected pool account
+/// (never silently falling back to the default credential file or refusing execution).
+#[test]
+fn legacy_acp_antigravity_cli_preloads_and_binds_non_default_selected_account() {
+    use crate::exec::boundary::CredentialBinding;
+    use crate::exec::launcher::ResolvedCredentials;
+
+    let builtin = mixdog_acp::preset::builtin();
+    assert!(builtin.is_empty(), "production builtin ACP presets must be empty");
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(agents.join("worker")).unwrap();
+    std::fs::write(agents.join("worker").join("agent.json"), "{}").unwrap();
+    let host = dir.path().join("host-data");
+    std::fs::create_dir_all(&host).unwrap();
+    let default_cred = host.join("acp-antigravity.json");
+    std::fs::write(&default_cred, r#"{"access_token":"default-tok","refresh_token":"default-ref"}"#).unwrap();
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let store = mixdog_ai::accounts::AccountStore::new(host.clone(), io);
+    let work_id = mixdog_ai::accounts::new_account_id();
+    let work_cred = store.account_path("acp-antigravity", &work_id).expect("account path").expect("work path");
+    std::fs::create_dir_all(work_cred.parent().unwrap()).unwrap();
+    std::fs::write(&work_cred, r#"{"access_token":"work-tok","refresh_token":"work-ref"}"#).unwrap();
+    runtime.block_on(async {
+        store.register("acp-antigravity", &work_id, "work", true).await.expect("register work account");
+        store.select_if("acp-antigravity", Some("default"), &work_id, None).await.expect("select work account");
+        assert_eq!(store.current_slot("acp-antigravity").await, work_id);
+    });
+
+    let mut opts = options(dir.path());
+    opts.provider = Some("acp-antigravity-cli".into());
+    opts.route_profile = Some(r#"{"routes": {"worker": {"provider": "acp-antigravity-cli", "model": "gemini-3-flash"}}}"#.into());
+    let providers = crate::exec::credential_providers(&opts, &builtin);
+    assert_eq!(providers, vec!["acp-antigravity"]);
+
+    let creds = runtime.block_on(ResolvedCredentials::read(&tokens, &providers, &host));
+    let env = BTreeMap::new();
+    let boundary = Boundary::create(&BoundaryRequest {
+        provider: "acp-antigravity-cli",
+        model: "gemini-3-flash",
+        effort: None,
+        fast: false,
+        provider_config: None,
+        route_profile: opts.route_profile.as_deref(),
+        agents_dir: &agents,
+        agent_presets: &builtin,
+        host_env: &env,
+        host_data_dir: &host,
+        temp_dir: &tmp,
+        credentials: &creds,
+    })
+    .expect("legacy route binds non-default selected pool account");
+
+    assert_eq!(boundary.credential, Some(CredentialBinding { provider: "acp-antigravity".into(), path: work_cred.clone() }));
+    assert_ne!(boundary.credential.as_ref().map(|b| &b.path), Some(&default_cred));
+    std::fs::remove_dir_all(&boundary.root_dir).unwrap();
 }

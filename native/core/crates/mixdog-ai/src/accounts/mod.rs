@@ -43,7 +43,7 @@ use crate::oauth::Probe;
 use crate::oauth::pace::Pace;
 use crate::oauth::pace::SystemPace;
 
-pub const ACCOUNT_PROVIDERS: [&str; 10] = [
+pub const ACCOUNT_PROVIDERS: [&str; 11] = [
     "openai-oauth",
     "anthropic-oauth",
     "grok-oauth",
@@ -53,6 +53,7 @@ pub const ACCOUNT_PROVIDERS: [&str; 10] = [
     "cursor-oauth",
     "devin-oauth",
     "antigravity-oauth",
+    "acp-antigravity",
     "opencode-go-oauth",
 ];
 /// Node's tri-state credential probe (oauthCredentialProbeState): a deliberate logout is Absent,
@@ -261,7 +262,7 @@ type SelectionHook = Arc<dyn Fn() + Send + Sync>;
 
 /// `(provider, file in the data folder, variable that names another file)` of each OAuth provider's own credential
 /// (`*_CREDENTIALS_PATH` of the provider modules' `loadTokens()`).
-const OWN_FILES: [(&str, &str, &str); 10] = [
+const OWN_FILES: [(&str, &str, &str); 11] = [
     ("openai-oauth", "openai-oauth.json", "OPENAI_OAUTH_CREDENTIALS_PATH"),
     ("anthropic-oauth", "anthropic-oauth-credentials.json", "ANTHROPIC_OAUTH_CREDENTIALS_PATH"),
     ("grok-oauth", "grok-oauth.json", "GROK_OAUTH_CREDENTIALS_PATH"),
@@ -272,6 +273,7 @@ const OWN_FILES: [(&str, &str, &str); 10] = [
     ("cursor-oauth", "cursor-oauth.json", "CURSOR_OAUTH_CREDENTIALS_PATH"),
     ("devin-oauth", "devin-oauth.json", "DEVIN_OAUTH_CREDENTIALS_PATH"),
     ("antigravity-oauth", "antigravity-oauth.json", "ANTIGRAVITY_OAUTH_CREDENTIALS_PATH"),
+    ("acp-antigravity", "acp-antigravity.json", "ACP_ANTIGRAVITY_CREDENTIALS_PATH"),
 ];
 
 /// The provider's own credential file under data folder `dir`: the one its variable in `var` names, else its file in `dir`.
@@ -425,6 +427,32 @@ impl AccountStore {
 
     pub fn roster_path(&self) -> PathBuf {
         self.dir.join("provider-accounts.json")
+    }
+
+    pub async fn adopt_antigravity_login(&self, http: &dyn crate::transport::HttpSend, cancel: &mixdog_rt::CancellationToken) -> Result<bool, AccountError> {
+        use crate::providers::antigravity_cli::credentials::{PROVIDER_ID, managed_personal_login};
+
+        if self.remote_client || self.path_vars()("ACP_ANTIGRAVITY_CREDENTIALS_PATH").is_some_and(|path| !path.is_empty()) {
+            return Ok(false);
+        }
+        let target = self.credential_file(PROVIDER_ID, "default")?;
+        if !matches!(target.load_document_checked().await?, Probe::Absent) {
+            return Ok(false);
+        }
+        // A disconnect keeps an empty pool: its presence rules out importing the old login again.
+        let unclaimed = || async {
+            Ok::<_, AccountError>(file::peek_roster(&self.io, self.roster_path()).await?.is_some_and(|r| r["providers"].get(PROVIDER_ID).is_none()))
+        };
+        if !unclaimed().await? {
+            return Ok(false);
+        }
+        let discovery = managed_personal_login(&self.dir, &target, http, self.now_ms());
+        let Some(result) = cancel.run_until_cancelled(discovery).await else { return Ok(false) };
+        let Some(doc) = result? else { return Ok(false) };
+        if !unclaimed().await? {
+            return Ok(false);
+        }
+        Ok(target.replace_if(|stored| stored.is_empty(), doc).await?)
     }
 
     /// Where `id`'s credential lives: `None` for `default`, whose file is the

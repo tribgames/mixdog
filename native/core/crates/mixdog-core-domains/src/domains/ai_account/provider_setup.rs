@@ -29,7 +29,7 @@ pub(super) fn api_provider_ids() -> impl Iterator<Item = &'static str> {
 }
 
 /// `OAUTH_PROVIDERS`: id, name and description, in the order the setup lists them.
-const OAUTH_PROVIDERS: [(&str, &str, &str); 10] = [
+const OAUTH_PROVIDERS: [(&str, &str, &str); 11] = [
     ("openai-oauth", "OpenAI OAuth", "Mixdog OAuth credentials"),
     ("anthropic-oauth", "Anthropic OAuth", "Mixdog OAuth credentials"),
     ("grok-oauth", "Grok OAuth", "Mixdog OAuth credentials (Grok Build)"),
@@ -40,6 +40,7 @@ const OAUTH_PROVIDERS: [(&str, &str, &str); 10] = [
     ("cursor-oauth", "Cursor OAuth", "Sign in with your Cursor account"),
     ("devin-oauth", "Devin", "Sign in with your Devin account"),
     ("antigravity-oauth", "Antigravity OAuth", "Sign in with Google (Gemini + Claude)"),
+    ("acp-antigravity", "Antigravity ACP", "Sign in with Google (Gemini, Claude, GPT + image & web search)"),
 ];
 
 const VERTEX_ADC_MODE: &str = "adc";

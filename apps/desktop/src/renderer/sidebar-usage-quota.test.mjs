@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { press } from './test-support/pointer-press.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { SidebarUsage, usagePinEntries } from './SidebarUsage.tsx';
+import { supportsProviderAccounts, useUsageAccountPools } from './usage-account-pools.ts';
+import { usagePinAccountEntries, usagePinRosterFromSetup } from './usage-pin-entries.ts';
 import {
   applyAccountUsageWindows,
   publishUsageDashboard,
@@ -93,6 +95,79 @@ test('the Antigravity agent is an entry of its own beside the OAuth one, each wi
     ['antigravity-acp', 'Antigravity ACP', 60],
   ]);
   assert.deepEqual(shown([oauth]), [['antigravity', 'Antigravity OAuth', 20]]);
+});
+
+test('Antigravity ACP roster and multi-account expansion load canonical acp-antigravity through useUsageAccountPools and resolve legacy CLI rows', async (t) => {
+  assert.equal(supportsProviderAccounts('acp-antigravity'), true);
+  assert.equal(supportsProviderAccounts('openai-oauth'), true);
+  assert.equal(supportsProviderAccounts('openai'), false);
+
+  const roster = usagePinRosterFromSetup({
+    oauth: [
+      { id: 'antigravity-oauth', authenticated: true },
+      { id: 'acp-antigravity', authenticated: true },
+    ],
+    api: [],
+  });
+  assert.deepEqual(roster, [
+    { key: 'antigravity', bars: 1 },
+    { key: 'antigravity-acp', bars: 1 },
+  ]);
+
+  const { root } = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element'], rootId: 'root' });
+  const requested = [];
+  const api = {
+    async invokeCapability({ capability, args }) {
+      assert.equal(capability, 'getProviderAccounts');
+      requested.push(args[0]);
+      return {
+        value: {
+          selectedId: 'acct-1',
+          accounts: [
+            {
+              id: 'acct-1',
+              label: 'Work',
+              email: 'work@mixdog.test',
+              usage: { windows: [{ label: '7D', usedPct: 35 }] },
+            },
+            {
+              id: 'acct-2',
+              label: 'Personal',
+              email: 'personal@mixdog.test',
+              usage: { windows: [{ label: '7D', usedPct: 75 }] },
+            },
+          ],
+        },
+      };
+    },
+  };
+  let loadedPools = new Map();
+  function PoolProbe() {
+    loadedPools = useUsageAccountPools(api, ['acp-antigravity', 'openai'], true);
+    return null;
+  }
+  await act(async () => root.render(React.createElement(PoolProbe)));
+  await act(async () => {});
+  assert.deepEqual(requested, ['acp-antigravity']);
+  assert.equal(loadedPools.get('acp-antigravity')?.accounts.length, 2);
+
+  for (const rowId of ['acp-antigravity', 'acp-antigravity-cli']) {
+    const entries = usagePinEntries({
+      rows: [{ id: rowId, label: 'Antigravity ACP', group: 'oauth', authenticated: true, windows: [{ label: '7D', usedPct: 35 }] }],
+    });
+    assert.deepEqual(
+      entries.map((entry) => [entry.key, entry.provider, entry.percent]),
+      [['antigravity-acp', 'acp-antigravity', 35]]
+    );
+    const expanded = usagePinAccountEntries(entries, loadedPools, 'long');
+    assert.deepEqual(
+      expanded.map((entry) => [entry.key, entry.provider, entry.percent, entry.accountIndex, entry.accountSelected]),
+      [
+        ['antigravity-acp:acct-1', 'acp-antigravity', 35, 1, true],
+        ['antigravity-acp:acct-2', 'acp-antigravity', 75, 2, false],
+      ]
+    );
+  }
 });
 
 test('an agent row whose quota a provider row shows is listed once, under that provider', async (t) => {

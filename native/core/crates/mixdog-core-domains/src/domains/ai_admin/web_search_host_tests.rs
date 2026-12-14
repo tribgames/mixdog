@@ -207,7 +207,7 @@ async fn follows_main_resolves_antigravity_acp_routes_and_skips_own_orchestratio
         let candidates = routes.candidates(&thread_of(1)).await.unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].family, SearchFamily::Acp);
-        assert_eq!((candidates[0].provider.as_str(), candidates[0].model.as_str()), (provider, model));
+        assert_eq!((candidates[0].provider.as_str(), candidates[0].model.as_str()), (ANTIGRAVITY, model));
         assert_eq!(candidates[0].effort.as_deref(), Some("high"));
     }
 

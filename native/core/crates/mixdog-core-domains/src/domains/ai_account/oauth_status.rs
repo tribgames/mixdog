@@ -246,6 +246,32 @@ fn describe_antigravity(tokens: &Value, now: f64) -> Value {
     with_fields(out, fields)
 }
 
+fn describe_antigravity_cli(tokens: &Value, now: f64) -> Value {
+    if !truthy(tokens.get("access_token")) {
+        return not_set("Mixdog token store");
+    }
+    let revoked = tokens.get("reauth_required") == Some(&Value::Bool(true));
+    let has_refresh = !revoked && truthy(tokens.get("refresh_token"));
+    let expires_at = js_number(tokens.get("expires_at"));
+    let expired = expires_at > 0.0 && expires_at <= now;
+    let usable = !revoked && (!expired || has_refresh);
+    let email = text(tokens.get("email"));
+    let detail = email.unwrap_or("Mixdog token store").to_owned();
+    let mut out = Map::new();
+    out.insert("authenticated".into(), json!(!revoked));
+    if let Some(plan) = text(tokens.get("plan")) {
+        out.insert("plan".into(), json!(plan));
+    }
+    out.insert("usable".into(), json!(usable));
+    out.insert("refreshable".into(), json!(has_refresh));
+    out.insert("reauthRequired".into(), json!(!usable));
+    out.insert("status".into(), json!(if usable { "Signed In" } else { "Reauth Required" }));
+    out.insert("detail".into(), json!(detail));
+    let mut fields = identity_fields(tokens.get("account_id"), tokens.get("email"));
+    fields.push(("email", json!(email.unwrap_or_default())));
+    with_fields(out, fields)
+}
+
 /// `describeAnthropicOAuthCredentials`: `creds` is `loadCredentials()`'s document.
 fn describe_anthropic(creds: &Value, now: f64) -> Value {
     let has_inference_scope = creds.get("scopes").and_then(Value::as_array).is_some_and(|scopes| scopes.iter().any(|scope| scope == "user:inference"));
@@ -339,8 +365,8 @@ fn not_set_detail(provider: &str) -> &'static str {
     }
 }
 
-/// The ten OAuth providers, in the order the setup lists them.
-pub const PROVIDERS: [&str; 10] = [
+/// The eleven OAuth providers, in the order the setup lists them.
+pub const PROVIDERS: [&str; 11] = [
     "openai-oauth",
     "anthropic-oauth",
     "grok-oauth",
@@ -351,11 +377,12 @@ pub const PROVIDERS: [&str; 10] = [
     "cursor-oauth",
     "devin-oauth",
     "antigravity-oauth",
+    "acp-antigravity",
 ];
 
 /// `describe<Provider>OAuthCredentials()` over the document the provider's loader returned
 /// (`oauth_credentials::load_oauth_credentials`; `None` when it returned nothing) and the clock
-/// (`Date.now()` in epoch milliseconds). `None` for a provider that is not one of the ten.
+/// (`Date.now()` in epoch milliseconds). `None` for an unknown provider.
 pub fn describe_oauth(provider: &str, loaded: Option<&Value>, now_ms: i64) -> Option<Value> {
     let now = now_ms as f64;
     if !PROVIDERS.contains(&provider) {
@@ -372,6 +399,7 @@ pub fn describe_oauth(provider: &str, loaded: Option<&Value>, now_ms: i64) -> Op
         "mimo-oauth" => describe_mimo(tokens),
         "cursor-oauth" => describe_cursor(tokens, now),
         "devin-oauth" => describe_devin(tokens, now),
+        "acp-antigravity" => describe_antigravity_cli(tokens, now),
         _ => describe_antigravity(tokens, now),
     })
 }

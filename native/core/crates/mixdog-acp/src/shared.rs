@@ -1379,7 +1379,7 @@ mod tests {
     fn test_agents(processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager>) -> Arc<Agents> {
         let cwd = std::env::current_dir().expect("cwd");
         Agents::new(crate::agents::AgentsParts {
-            presets: crate::preset::builtin(),
+            presets: crate::preset::test_presets(),
             processes,
             files: Arc::new(DummyFiles),
             fit: crate::mcp::in_process_fit(),
@@ -1617,7 +1617,7 @@ mod tests {
     }
 
     fn official() -> AgentPreset {
-        crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("official preset")
+        crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("official preset")
     }
 
     /// (a) A session leaves a server that advertises no close: from then on the server takes no session, and the session

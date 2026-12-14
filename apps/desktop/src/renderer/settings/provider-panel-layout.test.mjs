@@ -12,8 +12,7 @@ const { restore } = installTestDom(null, {
 });
 test.after(restore);
 const { createRoot } = await import('react-dom/client');
-const { ProvidersPanel } = await import('./provider-panel.tsx');
-
+const { OAuthControl, ProvidersPanel } = await import('./provider-panel.tsx');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const ROSTERS = {
@@ -36,7 +35,7 @@ const SETUP = {
   ],
 };
 
-async function mountPanel(t, setup = SETUP, saveKey = async () => true) {
+async function mountPanel(t, setup = SETUP, saveKey = async () => true, extraData = {}) {
   window.mixdogDesktop = { getQuotaAutoResume: async () => true, setQuotaAutoResume: async (next) => next };
   const runs = [];
   let root = null;
@@ -65,7 +64,7 @@ async function mountPanel(t, setup = SETUP, saveKey = async () => true) {
       root.render(
         React.createElement(ProvidersPanel, {
           api,
-          data: { providerSetup: setup, __loadedSections: ['providerSetup'] },
+          data: { providerSetup: setup, __loadedSections: ['providerSetup'], ...extraData },
           pending: '',
           run: async (capability, args, key) => {
             runs.push([capability, args, key]);
@@ -455,4 +454,258 @@ test('the custom provider add action sits in the header and an empty list says s
   assert.equal(add.textContent, '');
   assert.equal(add.dataset.tooltip, 'Add custom provider');
   assert.equal(section.querySelector('.settings-empty').textContent, 'No custom providers yet.');
+});
+
+test('Antigravity ACP renders once under OAuth providers and hides empty legacy ACP section', async (t) => {
+  ROSTERS['acp-antigravity'] = { selectedId: null, auto: true, accounts: [] };
+  const acpSetup = {
+    oauth: [{ id: 'acp-antigravity', name: 'Antigravity ACP' }],
+    api: [],
+  };
+  const emptyToolModules = { toolModules: { acpAgents: { enabled: true, agents: [] } } };
+  const { settle, unmount } = await mountPanel(t, acpSetup, async () => true, emptyToolModules);
+
+  assert.equal(document.querySelector('[data-acp-agents]'), null);
+  assert.ok(!document.body.textContent.includes('No agents were reported'));
+  assert.deepEqual(
+    [...document.querySelectorAll('.provider-accounts-empty-row b')].map((el) => el.textContent),
+    ['Antigravity ACP']
+  );
+
+  // Multi-account state: renders once as a connected OAuth provider card with both accounts and still no legacy ACP section.
+  ROSTERS['acp-antigravity'] = {
+    selectedId: 'ag-1',
+    auto: true,
+    accounts: [
+      { id: 'ag-1', label: 'Work', email: 'work@mixdog.test', authenticated: true },
+      { id: 'ag-2', label: 'Personal', email: 'personal@mixdog.test', authenticated: true },
+    ],
+  };
+  await act(async () => window.dispatchEvent(new window.Event('mixdog:provider-accounts-changed')));
+  await settle();
+
+  assert.equal(document.querySelector('[data-acp-agents]'), null);
+  assert.ok(!document.body.textContent.includes('No agents were reported'));
+  const cards = [...document.querySelectorAll('[data-account-provider="acp-antigravity"]')];
+  assert.equal(cards.length, 1);
+  assert.deepEqual(
+    [...cards[0].querySelectorAll('[data-account-id]')].map((el) => el.dataset.accountId),
+    ['ag-1', 'ag-2']
+  );
+  await unmount();
+});
+
+test('ProvidersPanel still renders AcpProviders when toolModules.acpAgents.agents is non-empty', async (t) => {
+  const toolModules = {
+    toolModules: {
+      acpAgents: {
+        enabled: true,
+        agents: [
+          {
+            id: 'external-agent',
+            label: 'External Agent',
+            provider: 'acp-external',
+            state: 'signedOut',
+            canSignIn: true,
+            models: [],
+          },
+        ],
+      },
+    },
+  };
+  await mountPanel(t, SETUP, async () => true, toolModules);
+  const section = document.querySelector('[data-acp-agents]');
+  assert.ok(section);
+  assert.ok(section.querySelector('[data-acp-agent="external-agent"]'));
+});
+
+test('OAuthControl for acp-antigravity supports manual redirect paste, wait labels, and direct failure reason', async (t) => {
+  let pushLoginUpdate = null;
+  const opened = [];
+  const begin = Promise.withResolvers();
+  window.mixdogDesktop = {
+    openExternal: async (url) => opened.push(url),
+    sections: {
+      subscribeLoginUpdated(listener) {
+        pushLoginUpdate = listener;
+        return () => {
+          pushLoginUpdate = null;
+        };
+      },
+      subscribeLoginFeedLost() {
+        return () => {};
+      },
+      async loginFeed() {
+        return { lost: false, state: null };
+      },
+    },
+  };
+  const runs = [];
+  let rejectComplete = null;
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  const api = {
+    invokeCapability: async () => ({ value: {} }),
+  };
+  await act(async () =>
+    root.render(
+      React.createElement(OAuthControl, {
+        api,
+        provider: { id: 'acp-antigravity', name: 'Antigravity ACP' },
+        disabled: false,
+        addAccount: true,
+        run: async (capability, args, key) => {
+          runs.push([capability, args, key]);
+          if (capability === 'beginOAuthProviderLogin') {
+            await begin.promise;
+            return {
+              flowId: 'flow-acp-1',
+              provider: 'acp-antigravity',
+              url: null,
+              manualUrl: null,
+              userCode: null,
+              state: 'pending',
+              completed: false,
+              settling: false,
+              error: null,
+              manualCodeSupported: false,
+            };
+          }
+          if (capability === 'completeOAuthProviderLogin') {
+            return new Promise((_resolve, reject) => {
+              rejectComplete = reject;
+            });
+          }
+          return undefined;
+        },
+      })
+    )
+  );
+
+  // Initial Starting state: no URL and manualCodeSupported is false, so only the starting label shows.
+  await click(document.querySelector('button[aria-label="Add account"]'));
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  assert.equal(
+    dialog.querySelector('.settings-oauth-wait').textContent,
+    'Starting the agent and waiting for the sign-in page…'
+  );
+  assert.equal(dialog.querySelector('form.settings-oauth-code'), null);
+  await act(async () => begin.resolve());
+  assert.deepEqual(opened, []);
+
+  // Authorize state from loginUpdated: URL + manualUrl arrive with manualCodeSupported: true.
+  const authUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=agy';
+  const authorize = () =>
+    pushLoginUpdate({
+      flowId: 'flow-acp-1',
+      state: {
+        flowId: 'flow-acp-1',
+        provider: 'acp-antigravity',
+        url: authUrl,
+        manualUrl: authUrl,
+        userCode: null,
+        state: 'pending',
+        completed: false,
+        settling: false,
+        error: null,
+        manualCodeSupported: true,
+      },
+    });
+  await act(authorize);
+  await act(authorize);
+  assert.deepEqual(opened, [authUrl]);
+  await click(dialog.querySelector('button[aria-label="Open again"]'));
+  assert.deepEqual(opened, [authUrl, authUrl]);
+  assert.equal(dialog.querySelector('.settings-oauth-wait').textContent, 'Finish signing in in your browser.');
+  assert.equal(dialog.querySelector('.settings-oauth-code b').textContent, 'Sign-in redirect URL or code');
+  const codeInput = dialog.querySelector('input[name="code"]');
+  assert.equal(codeInput.placeholder, 'Paste the final redirect URL or code');
+
+  // Submitting the pasted redirect URL invokes completeOAuthProviderLogin while loginUpdated publishes settling: true.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(
+      codeInput,
+      'http://127.0.0.1:41234/callback?code=abc'
+    );
+    codeInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await act(async () => codeInput.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.deepEqual(
+    runs.filter(([capability]) => capability === 'completeOAuthProviderLogin'),
+    [['completeOAuthProviderLogin', ['flow-acp-1', 'http://127.0.0.1:41234/callback?code=abc'], 'oauth-complete-acp-antigravity']]
+  );
+  await act(async () =>
+    pushLoginUpdate({
+      flowId: 'flow-acp-1',
+      state: {
+        flowId: 'flow-acp-1',
+        provider: 'acp-antigravity',
+        url: authUrl,
+        manualUrl: authUrl,
+        userCode: null,
+        state: 'pending',
+        completed: false,
+        settling: true,
+        error: null,
+        manualCodeSupported: true,
+      },
+    })
+  );
+  assert.equal(dialog.querySelector('.settings-oauth-wait').textContent, 'Signed in. Reading the models…');
+  assert.equal(dialog.querySelector('form.settings-oauth-code'), null);
+
+  // Terminal failed state from loginUpdated (and rejected complete promise): failure reason renders directly.
+  const failureMessage = 'agy binary download failed: 503 Service Unavailable';
+  await act(async () => {
+    pushLoginUpdate({
+      flowId: 'flow-acp-1',
+      state: {
+        flowId: 'flow-acp-1',
+        provider: 'acp-antigravity',
+        url: null,
+        manualUrl: null,
+        userCode: null,
+        state: 'failed',
+        completed: false,
+        settling: false,
+        error: failureMessage,
+        manualCodeSupported: false,
+      },
+    });
+    rejectComplete(new Error(failureMessage));
+  });
+  const alert = dialog.querySelector('[role="alert"]');
+  assert.ok(alert?.textContent.includes(failureMessage));
+  assert.ok(!alert?.textContent.includes("Sign-in didn't finish."));
+});
+
+test('closing Antigravity ACP during startup cancels the late flow without opening a page', async (t) => {
+  const begin = Promise.withResolvers();
+  const cancelled = [];
+  const opened = [];
+  window.mixdogDesktop = { openExternal: async (url) => opened.push(url) };
+  const root = createRoot(document.querySelector('main'));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () =>
+    root.render(
+      React.createElement(OAuthControl, {
+        api: { invokeCapability: async () => ({ value: {} }) },
+        provider: { id: 'acp-antigravity' },
+        disabled: false,
+        run: async (capability, args) => {
+          if (capability === 'beginOAuthProviderLogin') return begin.promise;
+          if (capability === 'cancelOAuthProviderLogin') cancelled.push(args);
+        },
+      })
+    )
+  );
+  await click(buttonIn(document, 'Connect'));
+  await click(document.querySelector('[aria-label="Close OAuth login"]'));
+  await act(async () => begin.resolve({ flowId: 'late', state: 'pending', url: 'https://accounts.google.com/' }));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.deepEqual(cancelled, [['late']]);
+  assert.deepEqual(opened, []);
 });

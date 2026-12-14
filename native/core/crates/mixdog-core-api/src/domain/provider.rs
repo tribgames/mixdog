@@ -433,6 +433,10 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn is_context_only(&self) -> bool {
+        self.raw.as_ref().is_some_and(|raw| raw.get("context_only") == Some(&JsonValue::Bool(true)) && raw.get("context_tokens").is_some_and(JsonValue::is_u64))
+    }
+
     /// `reasoningUsage(usage).reasoningTokensComplete` for a usage that carries its figure:
     /// a figure is present and was not marked incomplete.
     pub fn reasoning_complete(&self) -> bool {
@@ -935,6 +939,8 @@ impl SentOn {
 /// content: two identities always compare equal.
 #[derive(Clone, Default, Debug)]
 pub struct SendIdentity {
+    /// A parked tool outlives the response stream, but not its owning turn.
+    pub turn_cancel: Option<tokio_util::sync::CancellationToken>,
     id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The wire a gateway's latest attempt of this send went out on: the send's own route (Node keeps it per send,
     /// `wire-route.mjs` `sendOnRoute`), so concurrent sends of one model on different wires never share it.
@@ -1478,6 +1484,8 @@ impl Eq for SendIdentity {}
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct RequestOptions {
     pub session_id: Option<String>,
+    /// Working directory of the session, when known; used by local CLI providers (`agy acp`).
+    pub cwd: Option<String>,
     /// Connection pool key; `session_id` when absent.
     pub transport_scope: Option<String>,
     pub effort: Option<String>,

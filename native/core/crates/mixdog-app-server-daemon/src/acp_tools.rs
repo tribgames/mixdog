@@ -70,7 +70,16 @@ pub fn builtin_presets() -> Vec<mixdog_acp::preset::AgentPreset> {
 /// Each agent's route by the provider whose account and quota it shares: what the catalog prices an agent's usage as
 /// (`CatalogService::bind_shared_quotas`).
 pub fn shared_quotas(presets: &[AgentPreset]) -> std::collections::BTreeMap<String, String> {
-    presets.iter().filter_map(|preset| Some((preset.provider.clone(), preset.same_quota_as.clone()?))).collect()
+    let mut map = std::collections::BTreeMap::from([
+        ("acp-antigravity".to_owned(), "antigravity-oauth".to_owned()),
+        ("acp-antigravity-cli".to_owned(), "antigravity-oauth".to_owned()),
+    ]);
+    for preset in presets {
+        if let Some(shared) = preset.same_quota_as.as_ref() {
+            map.insert(preset.provider.clone(), shared.clone());
+        }
+    }
+    map
 }
 
 /// The sessions' tool surfaces, and the table of their tool calls that went on in the background.
@@ -1047,7 +1056,505 @@ impl mixdog_services::media::AcpImageBackend for AcpImageAdapter {
                 wait: None,
             }
         })?;
-        Ok(mixdog_services::media::AcpImageReply { bytes: reply.bytes, mime: reply.mime, revised_prompt: reply.revised_prompt, usage: reply.usage })
+        Ok(mixdog_services::media::AcpImageReply { images: vec![(reply.bytes, reply.mime)], revised_prompt: reply.revised_prompt, usage: reply.usage })
+    }
+}
+
+/// Runtime dependencies for native ephemeral `agy acp` image generation and web search sessions.
+#[derive(Clone)]
+pub struct NativeAgyEphemeralDeps {
+    pub data_dir: std::path::PathBuf,
+    pub accounts: mixdog_ai::accounts::AccountStore,
+    pub rotation: Arc<mixdog_ai::accounts::rotation::AccountRotation>,
+    pub http: Arc<dyn mixdog_ai::transport::HttpSend>,
+    pub download_http: reqwest::Client,
+    pub now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+const AGY_SIGNED_OUT_MESSAGE: &str = "Antigravity ACP is signed out. Sign in to it in Settings.";
+const AGY_UNREADABLE_CREDENTIALS_MESSAGE: &str = "Antigravity ACP credentials could not be read. Sign in again in Settings.";
+
+fn agy_error_to_provider_error(
+    error: &mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError,
+) -> mixdog_core_api::domain::provider::ProviderError {
+    use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+    use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ProviderError};
+    match error {
+        AgyEphemeralError::WithUsage { error, usage } => {
+            let mut pe = agy_error_to_provider_error(error);
+            let mut partial = usage.to_core_usage();
+            partial.raw = Some(serde_json::json!(usage));
+            pe.partial_usage = Some(Box::new(partial));
+            pe
+        }
+        AgyEphemeralError::Refused(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Policy, DeliveryState::Accepted);
+            pe.should_retry = Some(false);
+            pe.code = Some("refused".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::NotSignedIn(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
+            pe.status = Some(401);
+            pe.reauth_required = true;
+            pe.code = Some("not_signed_in".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::Auth(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
+            pe.status = Some(401);
+            pe.reauth_required = true;
+            pe.code = Some("auth".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::RateLimited(m) => {
+            let mut pe = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
+            pe.status = Some(429);
+            pe.code = Some("rate_limited".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::Cancelled(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+            pe.code = Some("cancelled".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::Unavailable(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
+            pe.code = Some("unavailable".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+        AgyEphemeralError::Failed(m) => {
+            let mut pe = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
+            pe.code = Some("failed".to_owned());
+            pe.message = m.clone();
+            pe
+        }
+    }
+}
+
+fn pool_error_to_agy_error(error: mixdog_ai::accounts::rotation::PoolError) -> mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError {
+    use mixdog_ai::accounts::rotation::Cause;
+    use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+    use mixdog_core_api::domain::provider::ErrorKind;
+    let message = error.message();
+    match error.cause {
+        Cause::Cancelled => AgyEphemeralError::Cancelled(message),
+        Cause::AccountsExhausted { .. } | Cause::CoolingDown { .. } => AgyEphemeralError::RateLimited(message),
+        Cause::PinMissing => AgyEphemeralError::NotSignedIn(message),
+        Cause::Store(err) => AgyEphemeralError::Failed(err.to_string()),
+        Cause::Message(msg) => AgyEphemeralError::Failed(msg),
+        Cause::Provider(pe) => {
+            let pe_msg = pe.message.clone();
+            let error = match pe.code.as_deref() {
+                Some("not_signed_in") => AgyEphemeralError::NotSignedIn(pe_msg),
+                Some("auth") => AgyEphemeralError::Auth(pe_msg),
+                Some("rate_limited") => AgyEphemeralError::RateLimited(pe_msg),
+                Some("cancelled") => AgyEphemeralError::Cancelled(pe_msg),
+                Some("unavailable") => AgyEphemeralError::Unavailable(pe_msg),
+                Some("failed") => AgyEphemeralError::Failed(pe_msg),
+                Some("refused") => AgyEphemeralError::Refused(pe_msg),
+                _ => match pe.kind {
+                    ErrorKind::Auth => AgyEphemeralError::Auth(pe_msg),
+                    ErrorKind::RateLimited | ErrorKind::QuotaExhausted => AgyEphemeralError::RateLimited(pe_msg),
+                    ErrorKind::Transient | ErrorKind::Overloaded | ErrorKind::ServiceTierUnavailable => AgyEphemeralError::Unavailable(pe_msg),
+                    _ => AgyEphemeralError::Failed(pe_msg),
+                },
+            };
+            match pe.partial_usage.as_deref().and_then(|usage| usage.raw.as_ref()).and_then(mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage::from_json) {
+                Some(usage) => AgyEphemeralError::WithUsage { error: Box::new(error), usage },
+                None => error,
+            }
+        }
+    }
+}
+
+struct AgyAccountSender<F> {
+    accounts: mixdog_ai::accounts::AccountStore,
+    attempt: F,
+}
+
+#[async_trait]
+impl<T, F, Fut> mixdog_ai::accounts::rotation::AccountSender<T> for AgyAccountSender<F>
+where
+    T: Send + 'static,
+    F: Fn(String) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<T, mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError>> + Send + 'static,
+{
+    fn cooldown_policy(&self, _account_id: &str) -> Option<mixdog_ai::accounts::rotation::CooldownPolicy> {
+        Some(mixdog_ai::accounts::rotation::CooldownPolicy { rotate_on_rate_limit: true, ..Default::default() })
+    }
+
+    async fn send(&self, account_id: &str, _scoped: bool) -> Result<T, mixdog_ai::accounts::rotation::Failed> {
+        use mixdog_ai::accounts::CredentialState;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+        let provider = mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        match self.accounts.credential_state(provider, account_id).await {
+            Ok(CredentialState::Present) => {}
+            Ok(CredentialState::Absent) => {
+                let err = AgyEphemeralError::NotSignedIn(AGY_SIGNED_OUT_MESSAGE.to_owned());
+                return Err(mixdog_ai::accounts::rotation::Failed::new(agy_error_to_provider_error(&err)));
+            }
+            Ok(CredentialState::Unreadable) | Err(_) => {
+                let err = AgyEphemeralError::Auth(AGY_UNREADABLE_CREDENTIALS_MESSAGE.to_owned());
+                return Err(mixdog_ai::accounts::rotation::Failed::new(agy_error_to_provider_error(&err)));
+            }
+        }
+        (self.attempt)(account_id.to_owned()).await.map_err(|error| mixdog_ai::accounts::rotation::Failed::new(agy_error_to_provider_error(&error)))
+    }
+
+    fn stamp(&self, _result: &mut T, _account_id: &str, _binding_id: &str) {}
+
+    fn notify(&self, _stage: mixdog_ai::accounts::rotation::Stage) {}
+}
+
+impl NativeAgyEphemeralDeps {
+    fn is_antigravity(provider: &str) -> bool {
+        mixdog_ai::service::routes::canonical_route_provider(provider) == mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID
+    }
+
+    async fn eligible_credential_state(&self) -> mixdog_ai::accounts::CredentialState {
+        use mixdog_ai::accounts::{CredentialState, Policy};
+        let provider = mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        let current = self.accounts.current_slot(provider).await;
+        let mut state = self.accounts.credential_state(provider, &current).await.unwrap_or(CredentialState::Unreadable);
+        if state == CredentialState::Present || mixdog_ai::accounts::has_explicit_provider_auth_binding(provider) {
+            return state;
+        }
+        let Ok(pool) = self.accounts.pool(provider).await else {
+            return state;
+        };
+        if pool.policy() == Policy::Manual || pool.selected_id.as_deref().unwrap_or("default") != current {
+            return state;
+        }
+        for row in &pool.accounts {
+            if row.id == current {
+                continue;
+            }
+            match self.accounts.credential_state(provider, &row.id).await {
+                Ok(CredentialState::Present) => return CredentialState::Present,
+                Ok(CredentialState::Unreadable) => state = CredentialState::Unreadable,
+                Ok(CredentialState::Absent) | Err(_) => {}
+            }
+        }
+        state
+    }
+
+    async fn run_with_rotation<T, F, Fut>(
+        &self,
+        model: &str,
+        cancel: &CancellationToken,
+        attempt: F,
+    ) -> Result<T, mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError>
+    where
+        T: Send + 'static,
+        F: Fn(String) -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = Result<T, mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError>> + Send + 'static,
+    {
+        use mixdog_ai::accounts::CredentialState;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+        let provider = mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        if cancel.is_cancelled() {
+            return Err(AgyEphemeralError::Cancelled("canceled".to_owned()));
+        }
+        match self.eligible_credential_state().await {
+            CredentialState::Present => {}
+            CredentialState::Absent => return Err(AgyEphemeralError::NotSignedIn(AGY_SIGNED_OUT_MESSAGE.to_owned())),
+            CredentialState::Unreadable => return Err(AgyEphemeralError::Auth(AGY_UNREADABLE_CREDENTIALS_MESSAGE.to_owned())),
+        }
+        let current = self.accounts.current_slot(provider).await;
+        let explicit_binding = mixdog_ai::accounts::has_explicit_provider_auth_binding(provider);
+        let scoped_override =
+            !explicit_binding && self.accounts.pool(provider).await.ok().is_some_and(|pool| pool.selected_id.as_deref().unwrap_or("default") != current);
+        if explicit_binding || scoped_override {
+            return attempt(current).await;
+        }
+        let ctx = mixdog_ai::accounts::rotation::SendContext {
+            model: model.to_owned(),
+            session_id: None,
+            bound_hint: None,
+            cancel: cancel.clone(),
+            implicit_plan_usage: None,
+            plan_meters_apply: true,
+            account_pin: None,
+        };
+        let sender = AgyAccountSender { accounts: self.accounts.clone(), attempt };
+        self.rotation.pool_send(provider, &ctx, &sender).await.map_err(pool_error_to_agy_error)
+    }
+
+    fn ctx_for(&self, slot: &str) -> Result<mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralCtx, String> {
+        let provider = mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        let credential_file = self.accounts.credential_file(provider, slot).map_err(|error| error.to_string())?;
+        Ok(mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralCtx {
+            data_dir: self.data_dir.clone(),
+            credential_file,
+            http: self.http.clone(),
+            download_http: self.download_http.clone(),
+            now_ms: self.now_ms.clone(),
+        })
+    }
+}
+
+fn map_agy_image_error(error: mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError) -> mixdog_services::media::MediaFailure {
+    let (code, message) = match error {
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::WithUsage { error, usage } => {
+            let mut failure = map_agy_image_error(*error);
+            failure.usage = agy_media_usage(Some(&usage), 0).map(Box::new);
+            return failure;
+        }
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Refused(m) => ("MEDIA_REFUSED", m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::NotSignedIn(m)
+        | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Auth(m) => ("MEDIA_AUTH_REJECTED", m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => ("MEDIA_RATE_LIMITED", m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Cancelled(m) => ("MEDIA_CANCELED", m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Unavailable(m)
+        | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed(m) => ("MEDIA_PROVIDER_ERROR", m),
+    };
+    mixdog_services::media::MediaFailure { message, code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None }
+}
+
+fn map_agy_search_error(error: mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError) -> mixdog_tools::web::AcpSearchError {
+    match error {
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::WithUsage { error, usage } => {
+            let (usage, excludes) = agy_search_usage(&usage);
+            map_agy_search_error(*error).with_usage(Some(usage), excludes)
+        }
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Refused(m) => mixdog_tools::web::AcpSearchError::refusal(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::NotSignedIn(m)
+        | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Auth(m) => mixdog_tools::web::AcpSearchError::sign_in(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => mixdog_tools::web::AcpSearchError::capacity(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Cancelled(m) => mixdog_tools::web::AcpSearchError::cancelled(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Unavailable(m) => mixdog_tools::web::AcpSearchError::unavailable(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed(m) => mixdog_tools::web::AcpSearchError::failed(m),
+    }
+}
+
+fn build_agy_search_request(request: &mixdog_tools::web::AcpSearchRequest) -> mixdog_ai::providers::antigravity_cli::ephemeral::AgySearchRequest {
+    let mut query = request.query.trim().to_owned();
+    if let Some(site) = request.site.as_deref().map(str::trim).filter(|site| !site.is_empty()) {
+        query.push_str(&format!("\nSite filter: restrict results to {site}"));
+    }
+    if let Some(locale) = &request.locale {
+        let formatted = match locale {
+            Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            Value::Null => None,
+            other => Some(other.to_string()),
+        };
+        if let Some(locale) = formatted {
+            query.push_str(&format!("\nLocale: {locale}"));
+        }
+    }
+    let trimmed_model = request.model.trim();
+    let model = (!trimmed_model.is_empty() && trimmed_model != "default").then(|| trimmed_model.to_owned());
+    let context_size = (!request.context_size.trim().is_empty()).then(|| request.context_size.clone());
+    mixdog_ai::providers::antigravity_cli::ephemeral::AgySearchRequest {
+        query,
+        model,
+        effort: request.effort.clone(),
+        max_results: Some(request.max_results),
+        context_size,
+    }
+}
+
+fn agy_media_usage(usage: Option<&mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage>, count: usize) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(u) = usage {
+        if u.input_tokens > 0 {
+            map.insert("inputTokens".into(), serde_json::json!(u.input_tokens));
+        }
+        if u.cached_read_tokens > 0 {
+            map.insert("cachedTokens".into(), serde_json::json!(u.cached_read_tokens));
+        }
+        let output = u.output_tokens.saturating_add(u.thought_tokens.unwrap_or(0));
+        if output > 0 {
+            map.insert("outputTokens".into(), serde_json::json!(output));
+        }
+    }
+    if count > 0 {
+        map.insert("images".into(), serde_json::json!(count));
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+fn agy_search_usage(usage: &mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage) -> (mixdog_core_api::domain::provider::Usage, bool) {
+    let input_excludes_cache = mixdog_acp::surface::input_excludes_cache(&TurnUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cached_read_tokens: usage.cached_read_tokens,
+        cached_write_tokens: usage.cached_write_tokens,
+        thought_tokens: usage.thought_tokens,
+        total_tokens: Some(usage.total_tokens),
+        ..Default::default()
+    });
+    (usage.to_core_usage(), input_excludes_cache)
+}
+
+/// Image generation backend routing `acp-antigravity` through native ephemeral `agy acp`
+/// sessions while delegating any other ACP preset to [`AcpImageAdapter`].
+pub struct NativeAgyImageBackend {
+    deps: NativeAgyEphemeralDeps,
+    fallback: AcpImageAdapter,
+}
+
+impl NativeAgyImageBackend {
+    pub fn new(deps: NativeAgyEphemeralDeps, fallback: Arc<mixdog_acp::image::AgentImageGen>) -> Self {
+        Self { deps, fallback: AcpImageAdapter(fallback) }
+    }
+}
+
+#[async_trait]
+impl mixdog_services::media::AcpImageBackend for NativeAgyImageBackend {
+    async fn authenticated(&self, provider: &str) -> bool {
+        if NativeAgyEphemeralDeps::is_antigravity(provider) {
+            return self.deps.eligible_credential_state().await == mixdog_ai::accounts::CredentialState::Present;
+        }
+        self.fallback.authenticated(provider).await
+    }
+
+    async fn unavailable_reason(&self, provider: &str) -> Option<String> {
+        if NativeAgyEphemeralDeps::is_antigravity(provider) {
+            return match self.deps.eligible_credential_state().await {
+                mixdog_ai::accounts::CredentialState::Present | mixdog_ai::accounts::CredentialState::Absent => None,
+                mixdog_ai::accounts::CredentialState::Unreadable => Some(AGY_UNREADABLE_CREDENTIALS_MESSAGE.to_owned()),
+            };
+        }
+        self.fallback.unavailable_reason(provider).await
+    }
+
+    async fn catalog_models(&self, provider: &str) -> Result<Vec<Value>, mixdog_services::media::catalog::CatalogFailure> {
+        if !NativeAgyEphemeralDeps::is_antigravity(provider) {
+            return self.fallback.catalog_models(provider).await;
+        }
+        match self.deps.eligible_credential_state().await {
+            mixdog_ai::accounts::CredentialState::Present => {}
+            mixdog_ai::accounts::CredentialState::Absent => {
+                return Err(mixdog_services::media::catalog::CatalogFailure {
+                    code: Some("MEDIA_AUTH_REJECTED".to_owned()),
+                    timed_out: false,
+                    message: Some(AGY_SIGNED_OUT_MESSAGE.to_owned()),
+                });
+            }
+            mixdog_ai::accounts::CredentialState::Unreadable => {
+                return Err(mixdog_services::media::catalog::CatalogFailure {
+                    code: Some("MEDIA_AUTH_REJECTED".to_owned()),
+                    timed_out: false,
+                    message: Some(AGY_UNREADABLE_CREDENTIALS_MESSAGE.to_owned()),
+                });
+            }
+        }
+        Ok(vec![serde_json::json!({
+            "id": mixdog_ai::providers::antigravity_cli::ephemeral::IMAGE_MODEL_ID,
+            "displayName": mixdog_ai::providers::antigravity_cli::ephemeral::IMAGE_MODEL_LABEL,
+            "description": "Antigravity's built-in image generator over ACP.",
+            "imageGeneration": true,
+        })])
+    }
+
+    async fn generate(
+        &self,
+        request: mixdog_services::media::AcpImageRequest,
+        cancel: &CancellationToken,
+    ) -> Result<mixdog_services::media::AcpImageReply, mixdog_services::media::MediaFailure> {
+        if !NativeAgyEphemeralDeps::is_antigravity(&request.provider) {
+            return self.fallback.generate(request, cancel).await;
+        }
+        let mapped = mixdog_ai::providers::antigravity_cli::ephemeral::AgyImageRequest {
+            prompt: request.prompt,
+            count: request.count,
+            aspect_ratio: request.aspect_ratio,
+            references: request
+                .references
+                .into_iter()
+                .map(|r| mixdog_ai::providers::antigravity_cli::ephemeral::AgyImageReference { bytes: r.bytes, mime: r.mime, name: r.name })
+                .collect(),
+        };
+        let deps = self.deps.clone();
+        let run_cancel = cancel.clone();
+        let reply = self
+            .deps
+            .run_with_rotation(mixdog_ai::providers::antigravity_cli::ephemeral::IMAGE_MODEL_ID, cancel, move |slot| {
+                let deps = deps.clone();
+                let mapped = mapped.clone();
+                let cancel = run_cancel.clone();
+                async move {
+                    let ctx = deps.ctx_for(&slot).map_err(mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed)?;
+                    mixdog_ai::providers::antigravity_cli::ephemeral::generate_image(&ctx, mapped, &cancel).await
+                }
+            })
+            .await
+            .map_err(map_agy_image_error)?;
+        Ok(mixdog_services::media::AcpImageReply {
+            usage: agy_media_usage(reply.usage.as_ref(), reply.images.len()),
+            images: reply.images,
+            revised_prompt: reply.revised_prompt,
+        })
+    }
+}
+
+/// Web search backend routing `acp-antigravity` through native ephemeral `agy acp`
+/// sessions while delegating any other ACP preset to [`mixdog_acp::search::AgentWebSearch`].
+pub struct NativeAgySearchBackend {
+    deps: NativeAgyEphemeralDeps,
+    fallback: Arc<mixdog_acp::search::AgentWebSearch>,
+}
+
+impl NativeAgySearchBackend {
+    pub fn new(deps: NativeAgyEphemeralDeps, fallback: Arc<mixdog_acp::search::AgentWebSearch>) -> Arc<Self> {
+        Arc::new(Self { deps, fallback })
+    }
+}
+
+#[async_trait]
+impl mixdog_tools::web::AcpSearchBackend for NativeAgySearchBackend {
+    async fn search(
+        &self,
+        request: mixdog_tools::web::AcpSearchRequest,
+        cancel: &CancellationToken,
+    ) -> Result<mixdog_tools::web::AcpSearchReply, mixdog_tools::web::AcpSearchError> {
+        if !NativeAgyEphemeralDeps::is_antigravity(&request.provider) {
+            return self.fallback.search(request, cancel).await;
+        }
+        let mapped = build_agy_search_request(&request);
+        let model_scope = mapped.model.clone().unwrap_or_default();
+        let deps = self.deps.clone();
+        let run_cancel = cancel.clone();
+        let reply = self
+            .deps
+            .run_with_rotation(&model_scope, cancel, move |slot| {
+                let deps = deps.clone();
+                let mapped = mapped.clone();
+                let cancel = run_cancel.clone();
+                async move {
+                    let ctx = deps.ctx_for(&slot).map_err(mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed)?;
+                    mixdog_ai::providers::antigravity_cli::ephemeral::search_web(&ctx, mapped, &cancel).await
+                }
+            })
+            .await
+            .map_err(map_agy_search_error)?;
+        let (usage, input_excludes_cache) = match reply.usage.as_ref() {
+            Some(u) => {
+                let (converted, excludes) = agy_search_usage(u);
+                (Some(converted), excludes)
+            }
+            None => (None, false),
+        };
+        let source = |item: mixdog_ai::providers::antigravity_cli::ephemeral::AgySearchSource| mixdog_tools::web::NativeSource {
+            url: item.url, title: item.title, snippet: item.snippet, published_date: item.published_date,
+        };
+        let citations = reply.sources.into_iter().map(source).collect();
+        let calls = reply.calls.into_iter()
+            .map(|call| mixdog_tools::web::SearchCall {
+                query: call.query,
+                urls: call.sources.iter().map(|item| item.url.clone()).collect(),
+                sources: call.sources.into_iter().map(source).collect(),
+            })
+            .collect();
+        Ok(mixdog_tools::web::AcpSearchReply { answer: reply.answer, model: reply.served_model, citations, calls, usage, input_excludes_cache })
     }
 }
 
@@ -1074,7 +1581,7 @@ mod tests {
     use super::*;
 
     fn shipped(id: &str) -> AgentPreset {
-        builtin_presets().into_iter().find(|preset| preset.id == id).expect("a shipped preset")
+        mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == id).expect("a shipped preset")
     }
 
     /// The agents of `presets` over the data folder `dir`, whose processes never start, switched on while `enabled`.
@@ -1379,7 +1886,7 @@ mod tests {
     #[tokio::test]
     async fn a_route_on_a_model_of_the_other_preset_is_refused_by_its_turn_before_the_agents_state() {
         let dir = tempfile::tempdir().expect("a data folder");
-        let agents = test_agents(dir.path(), builtin_presets(), || false);
+        let agents = test_agents(dir.path(), mixdog_acp::preset::test_presets(), || false);
         let turns = AgentTurns {
             agents: agents.clone(),
             now_ms: Arc::new(|| 0_i64),
@@ -1826,5 +2333,332 @@ mod tests {
         assert!(!adapter.authenticated("acp-antigravity").await);
         let not_installed = adapter.unavailable_reason("acp-antigravity").await.expect("not-installed reason");
         assert!(not_installed.contains("not installed"), "unexpected reason: {not_installed}");
+    }
+
+    struct FixedPace(u64);
+
+    #[async_trait]
+    impl mixdog_ai::oauth::pace::Pace for FixedPace {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+
+        async fn wait(&self, _duration: std::time::Duration) {}
+    }
+
+    struct NoopUsageProbe;
+
+    #[async_trait]
+    impl mixdog_ai::accounts::rotation::UsageProbe for NoopUsageProbe {
+        async fn measure(&self, _provider: &str, _account_id: &str, _force: bool) {}
+    }
+
+    struct UnusedHttp;
+
+    #[async_trait]
+    impl mixdog_ai::transport::HttpSend for UnusedHttp {
+        async fn send(
+            &self,
+            _request: mixdog_core_api::domain::provider::WireRequest,
+            _exchange: mixdog_ai::transport::Exchange,
+        ) -> Result<mixdog_ai::transport::HttpResponse, mixdog_core_api::domain::provider::ProviderError> {
+            Err(mixdog_core_api::domain::provider::ProviderError::new(
+                mixdog_core_api::domain::provider::ErrorKind::Unknown,
+                mixdog_core_api::domain::provider::DeliveryState::NotSent,
+            ))
+        }
+    }
+
+    fn test_agy_deps(dir: &std::path::Path, now_ms: u64) -> NativeAgyEphemeralDeps {
+        let tokens = mixdog_rt::testing::tokens();
+        let pace: Arc<dyn mixdog_ai::oauth::pace::Pace> = Arc::new(FixedPace(now_ms));
+        let accounts = mixdog_ai::accounts::AccountStore::new(
+            dir.to_path_buf(),
+            mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+        )
+        .with_clock(pace.clone());
+        let rotation = Arc::new(mixdog_ai::accounts::rotation::AccountRotation::new(accounts.clone(), Arc::new(NoopUsageProbe), pace));
+        NativeAgyEphemeralDeps {
+            data_dir: dir.to_path_buf(),
+            accounts,
+            rotation,
+            http: Arc::new(UnusedHttp),
+            download_http: reqwest::Client::new(),
+            now_ms: Arc::new(move || i64::try_from(now_ms).unwrap_or(0)),
+        }
+    }
+
+    async fn seed_agy_credentials(accounts: &mixdog_ai::accounts::AccountStore, slot: &str) {
+        accounts
+            .credential_file(mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID, slot)
+            .expect("credential file")
+            .save(&serde_json::json!({
+                "access_token": format!("access-{slot}"),
+                "refresh_token": format!("refresh-{slot}"),
+            }))
+            .await
+            .expect("save credentials");
+    }
+
+    #[tokio::test]
+    async fn native_agy_manual_policy_and_explicit_scope_never_rotate() {
+        use mixdog_ai::accounts::{AccountChange, Policy, with_provider_account};
+        use mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+        use mixdog_services::media::AcpImageBackend as _;
+
+        const NOW: u64 = 1_700_000_000_000;
+        const BACKUP: &str = "11111111-1111-4111-8111-111111111111";
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let deps = test_agy_deps(dir.path(), NOW);
+        seed_agy_credentials(&deps.accounts, "default").await;
+        seed_agy_credentials(&deps.accounts, BACKUP).await;
+        deps.accounts.register(PROVIDER_ID, BACKUP, "Backup", true).await.expect("register backup");
+        deps.accounts
+            .change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), policy: Some(Policy::Manual), ..Default::default() })
+            .await
+            .expect("set manual policy");
+
+        let cancel = CancellationToken::new();
+
+        // Manual policy must never rotate on rate limit.
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let attempts_rl = attempts.clone();
+        let rl_err = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_rl = attempts_rl.clone();
+                async move {
+                    attempts_rl.lock().expect("lock").push(slot);
+                    Err::<String, AgyEphemeralError>(AgyEphemeralError::RateLimited("429".into()))
+                }
+            })
+            .await;
+        assert!(matches!(rl_err, Err(AgyEphemeralError::RateLimited(_))), "expected rate limited, got {rl_err:?}");
+        assert_eq!(*attempts.lock().expect("lock"), vec!["default".to_owned()]);
+
+        // Clear cooldown and confirm Manual policy also refuses to rotate on auth failure.
+        deps.accounts.clear_quota_state(PROVIDER_ID, "default").await.expect("clear quota state");
+        attempts.lock().expect("lock").clear();
+        let attempts_auth = attempts.clone();
+        let auth_err = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_auth = attempts_auth.clone();
+                async move {
+                    attempts_auth.lock().expect("lock").push(slot);
+                    Err::<String, AgyEphemeralError>(AgyEphemeralError::Auth("revoked".into()))
+                }
+            })
+            .await;
+        assert!(matches!(auth_err, Err(AgyEphemeralError::Auth(_))), "expected auth error, got {auth_err:?}");
+        assert_eq!(*attempts.lock().expect("lock"), vec!["default".to_owned()]);
+
+        // Under Manual policy, signing out the selected account must report unauthenticated even when a backup is signed in.
+        deps.accounts.credential_file(PROVIDER_ID, "default").expect("default file").remove().await.expect("remove default");
+        let agents = test_agents(dir.path(), vec![shipped("antigravity")], || true);
+        let backend = NativeAgyImageBackend::new(deps.clone(), mixdog_acp::image::AgentImageGen::new(agents));
+        assert!(!backend.authenticated(PROVIDER_ID).await);
+        assert_eq!(backend.unavailable_reason(PROVIDER_ID).await, None);
+        attempts.lock().expect("lock").clear();
+        let attempts_missing = attempts.clone();
+        let signed_out = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_missing = attempts_missing.clone();
+                async move {
+                    attempts_missing.lock().expect("lock").push(slot);
+                    Ok::<String, AgyEphemeralError>("should-not-run".into())
+                }
+            })
+            .await;
+        assert!(matches!(signed_out, Err(AgyEphemeralError::NotSignedIn(_))), "expected signed out, got {signed_out:?}");
+        assert!(attempts.lock().expect("lock").is_empty());
+
+        // Under automatic policy, an explicit scoped account binding stays pinned to that account only.
+        seed_agy_credentials(&deps.accounts, "default").await;
+        deps.accounts
+            .change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), policy: Some(Policy::Limit), ..Default::default() })
+            .await
+            .expect("set automatic policy");
+        attempts.lock().expect("lock").clear();
+        let attempts_scoped = attempts.clone();
+        let scoped_err = with_provider_account(PROVIDER_ID, BACKUP, async {
+            assert!(backend.authenticated(PROVIDER_ID).await);
+            deps.run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_scoped = attempts_scoped.clone();
+                async move {
+                    attempts_scoped.lock().expect("lock").push(slot);
+                    Err::<String, AgyEphemeralError>(AgyEphemeralError::RateLimited("bound-429".into()))
+                }
+            })
+            .await
+        })
+        .await;
+        assert!(matches!(scoped_err, Err(AgyEphemeralError::RateLimited(_))), "expected rate limited, got {scoped_err:?}");
+        assert_eq!(*attempts.lock().expect("lock"), vec![BACKUP.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn native_agy_auto_policy_skips_cooled_down_and_rotates_on_rate_limit_and_auth() {
+        use mixdog_ai::accounts::{AccountChange, BlockOptions, Policy};
+        use mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+        use mixdog_services::media::AcpImageBackend as _;
+
+        const NOW: u64 = 1_700_000_000_000;
+        const BACKUP: &str = "22222222-2222-4222-8222-222222222222";
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let deps = test_agy_deps(dir.path(), NOW);
+        seed_agy_credentials(&deps.accounts, "default").await;
+        seed_agy_credentials(&deps.accounts, BACKUP).await;
+        deps.accounts.register(PROVIDER_ID, BACKUP, "Backup", true).await.expect("register backup");
+        deps.accounts
+            .change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), policy: Some(Policy::Limit), ..Default::default() })
+            .await
+            .expect("set automatic policy");
+
+        let cancel = CancellationToken::new();
+
+        // Pre-blocked default account is skipped completely without being invoked.
+        deps.accounts.block(PROVIDER_ID, "default", i64::try_from(NOW).expect("now") + 60_000, "", BlockOptions::default()).await.expect("block default");
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let attempts_skip = attempts.clone();
+        let skipped = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_skip = attempts_skip.clone();
+                async move {
+                    attempts_skip.lock().expect("lock").push(slot.clone());
+                    Ok::<String, AgyEphemeralError>(format!("served:{slot}"))
+                }
+            })
+            .await
+            .expect("backup should serve while default is cooling down");
+        assert_eq!(skipped, format!("served:{BACKUP}"));
+        assert_eq!(*attempts.lock().expect("lock"), vec![BACKUP.to_owned()]);
+
+        // Clear cooldown, re-select default, and confirm 429 rotates and records a cooldown block on default.
+        deps.accounts.clear_quota_state(PROVIDER_ID, "default").await.expect("clear default");
+        deps.accounts.change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), ..Default::default() }).await.expect("select default");
+        attempts.lock().expect("lock").clear();
+        let attempts_rl = attempts.clone();
+        let rotated_rl = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_rl = attempts_rl.clone();
+                async move {
+                    attempts_rl.lock().expect("lock").push(slot.clone());
+                    if slot == "default" { Err(AgyEphemeralError::RateLimited("429".into())) } else { Ok(format!("served:{slot}")) }
+                }
+            })
+            .await
+            .expect("should rotate on rate limit");
+        assert_eq!(rotated_rl, format!("served:{BACKUP}"));
+        assert_eq!(*attempts.lock().expect("lock"), vec!["default".to_owned(), BACKUP.to_owned()]);
+        let pool_after_rl = deps.accounts.pool(PROVIDER_ID).await.expect("pool");
+        let default_blocks = pool_after_rl.account("default").expect("default account").blocks();
+        assert!(
+            default_blocks.iter().any(|block| block.blocked_until > i64::try_from(NOW).expect("now")),
+            "rate limit should record a cooldown block on default"
+        );
+
+        // Clear cooldown, re-select default, and confirm auth failure rotates to backup instead of stalling.
+        deps.accounts.clear_quota_state(PROVIDER_ID, "default").await.expect("clear default");
+        deps.accounts.change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), ..Default::default() }).await.expect("select default");
+        attempts.lock().expect("lock").clear();
+        let attempts_auth = attempts.clone();
+        let rotated_auth = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_auth = attempts_auth.clone();
+                async move {
+                    attempts_auth.lock().expect("lock").push(slot.clone());
+                    if slot == "default" { Err(AgyEphemeralError::Auth("token revoked".into())) } else { Ok(format!("served:{slot}")) }
+                }
+            })
+            .await
+            .expect("should rotate past auth-failed first account");
+        assert_eq!(rotated_auth, format!("served:{BACKUP}"));
+        assert_eq!(*attempts.lock().expect("lock"), vec!["default".to_owned(), BACKUP.to_owned()]);
+
+        // Removing default's credentials still leaves the pool authenticated via backup and rotates cleanly.
+        deps.accounts.clear_quota_state(PROVIDER_ID, "default").await.expect("clear default");
+        deps.accounts.change(PROVIDER_ID, AccountChange { selected_id: Some("default".into()), ..Default::default() }).await.expect("select default");
+        deps.accounts.credential_file(PROVIDER_ID, "default").expect("default file").remove().await.expect("remove default");
+        let agents = test_agents(dir.path(), vec![shipped("antigravity")], || true);
+        let backend = NativeAgyImageBackend::new(deps.clone(), mixdog_acp::image::AgentImageGen::new(agents));
+        assert!(backend.authenticated(PROVIDER_ID).await);
+        attempts.lock().expect("lock").clear();
+        let attempts_missing = attempts.clone();
+        let rotated_missing = deps
+            .run_with_rotation("gemini-3-pro", &cancel, move |slot| {
+                let attempts_missing = attempts_missing.clone();
+                async move {
+                    attempts_missing.lock().expect("lock").push(slot.clone());
+                    Ok::<String, AgyEphemeralError>(format!("served:{slot}"))
+                }
+            })
+            .await
+            .expect("should rotate past signed-out default");
+        assert_eq!(rotated_missing, format!("served:{BACKUP}"));
+        assert_eq!(*attempts.lock().expect("lock"), vec![BACKUP.to_owned()]);
+    }
+
+    #[test]
+    fn native_agy_billed_refusals_keep_usage_and_do_not_count_images() {
+        use mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+        let usage = AcpUsage { input_tokens: 19, cached_read_tokens: 3, total_tokens: 22, thought_tokens: Some(2), ..Default::default() };
+        let refusal = AgyEphemeralError::WithUsage { usage, error: Box::new(AgyEphemeralError::Refused("policy".into())) };
+        let provider = agy_error_to_provider_error(&refusal);
+        let failure = pool_error_to_agy_error(mixdog_ai::accounts::rotation::PoolError {
+            cause: mixdog_ai::accounts::rotation::Cause::Provider(provider),
+            quota_exhausted: None,
+        });
+        assert_eq!(failure, refusal);
+        let media = map_agy_image_error(failure.clone());
+        assert_eq!(media.code.as_deref(), Some("MEDIA_REFUSED"));
+        assert_eq!(*media.usage.unwrap(), serde_json::json!({ "inputTokens": 19, "cachedTokens": 3, "outputTokens": 2 }));
+        let search = map_agy_search_error(failure);
+        assert!(search.input_excludes_cache);
+        assert_eq!(search.usage.unwrap().input_tokens, 19);
+        assert_eq!(agy_media_usage(None, 2).unwrap()["images"], 2);
+    }
+
+    #[test]
+    fn native_agy_maps_media_canceled_and_forwards_search_effort_and_context_size() {
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+
+        let failure = map_agy_image_error(AgyEphemeralError::Cancelled("aborted".into()));
+        assert_eq!(failure.code.as_deref(), Some("MEDIA_CANCELED"));
+        assert_eq!(failure.message, "aborted");
+
+        let full = build_agy_search_request(&mixdog_tools::web::AcpSearchRequest {
+            provider: "acp-antigravity".into(),
+            model: "gemini-3-pro".into(),
+            effort: Some("high".into()),
+            query: "rust edition 2024".into(),
+            site: Some("doc.rust-lang.org".into()),
+            locale: Some(Value::String("en-US".into())),
+            max_results: 5,
+            context_size: "medium".into(),
+        });
+        assert_eq!(full.model.as_deref(), Some("gemini-3-pro"));
+        assert_eq!(full.effort.as_deref(), Some("high"));
+        assert_eq!(full.context_size.as_deref(), Some("medium"));
+        assert_eq!(full.max_results, Some(5));
+        assert!(full.query.contains("Site filter: restrict results to doc.rust-lang.org"));
+        assert!(full.query.contains("Locale: en-US"));
+
+        let blank_context = build_agy_search_request(&mixdog_tools::web::AcpSearchRequest {
+            provider: "acp-antigravity".into(),
+            model: "default".into(),
+            effort: None,
+            query: "hello".into(),
+            site: None,
+            locale: None,
+            max_results: 3,
+            context_size: "   ".into(),
+        });
+        assert_eq!(blank_context.model, None);
+        assert_eq!(blank_context.effort, None);
+        assert_eq!(blank_context.context_size, None);
     }
 }

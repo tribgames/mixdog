@@ -344,7 +344,7 @@ async fn unavailable_acp_candidate_falls_through_to_next_candidate_and_fails_una
         ProviderSearchSender::new(host, sender_deps(Arc::new(Ledger::default()), NativeSearchUsageSinks::new())),
     );
     let err = search.search(search_request(), CancellationToken::new()).await.unwrap_err();
-    assert!(matches!(err, NativeSearchError::Unavailable(ref msg) if msg.contains("acp-antigravity") && msg.contains("acp-antigravity-cli")), "{err:?}");
+    assert!(matches!(err, NativeSearchError::Unavailable(ref msg) if msg.matches("acp-antigravity").count() == 2), "{err:?}");
 }
 
 #[tokio::test]
@@ -467,6 +467,28 @@ async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta()
 }
 
 #[tokio::test]
+async fn billed_unavailability_records_the_failed_search_before_fallback() {
+    let host = Arc::new(MixedHost {
+        main: json!({}),
+        stored: json!({ "provider": "acp-antigravity", "model": "gemini-3-flash" }),
+        hosted_replies: Arc::default(),
+        hosted_seen: Arc::default(),
+        acp_ready_error: None,
+    });
+    let usage = Usage { input_tokens: 30, output_tokens: 7, ..Default::default() };
+    let backend = ScriptedAcpBackend::new([Err(AcpSearchError::unavailable("upstream unavailable").with_usage(Some(usage), false))]);
+    let ledger = Arc::new(Ledger::default());
+    let search = HostedWebSearch::new(
+        ConfiguredSearchRoutes::new(host.clone()),
+        ProviderSearchSender::with_acp(host, sender_deps(ledger.clone(), NativeSearchUsageSinks::new()), backend),
+    );
+    assert!(search.search(search_request(), CancellationToken::new()).await.is_err());
+    let rows = ledger.0.lock().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status.as_str(), rows[0].output), ("failed", 7.0));
+}
+
+#[tokio::test]
 async fn acp_search_without_search_web_call_is_a_failure_and_still_records_usage() {
     let host = Arc::new(MixedHost {
         main: json!({}),
@@ -557,7 +579,7 @@ async fn mixed_chain_falls_back_on_capacity_and_surfaces_sign_in_refusal_and_not
         ProviderSearchSender::with_acp(host.clone(), sender_deps(Arc::new(Ledger::default()), NativeSearchUsageSinks::new()), backend),
     );
     let result = search.search(search_request(), CancellationToken::new()).await.unwrap();
-    assert_eq!(result.provider, "acp-antigravity-cli");
+    assert_eq!(result.provider, "acp-antigravity");
     assert_eq!(result.answer, "From ACP fallback.");
     assert_eq!(*host.hosted_seen.lock().unwrap(), ["openai/gpt-5.2"]);
 

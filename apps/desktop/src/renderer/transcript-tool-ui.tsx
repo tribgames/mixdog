@@ -253,9 +253,6 @@ interface ToolActivityGroupProps {
   disclosureScope?: string;
   /** The turn the group belongs to; scopes what is asked once per task. */
   turnKey?: string;
-  /** The turn is still running and ends in this group: its next call lands
-   *  here, so the group does not read finished between two calls. */
-  running?: boolean;
   /** Live trailing output reported by the currently running shell call. */
   liveOutput?: string;
 }
@@ -286,7 +283,6 @@ export function liveTailLines(text: string | undefined, maxLines = 5): string {
 function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: ToolActivityGroupProps): boolean {
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
-  if (Boolean(previous.running) !== Boolean(next.running)) return false;
   if ((previous.liveOutput ?? '') !== (next.liveOutput ?? '')) return false;
   if (previous.items === next.items) return true;
   return (
@@ -296,8 +292,9 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
 
 /** When a tool call started (epoch ms). Transcript items carry their start as
  *  `at`; `startedAt` wins where a projection provides one. */
-function toolItemStartedAt(item: { startedAt?: unknown; at?: unknown }): number {
-  const value = Number(item.startedAt || item.at || 0);
+function toolItemStartedAt(item: TranscriptItem): number {
+  const ready = desktopToolActivityCategory(item.name, item.args) === 'Patch' && item.inputReadyAt;
+  const value = Number(ready || item.startedAt || item.at || 0);
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
@@ -371,7 +368,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items,
   disclosureScope = '',
   turnKey = '',
-  running = false,
   liveOutput,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
@@ -392,23 +388,25 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   };
   const contentId = useId();
   const outcomeUnknown = useToolOutcomeUnknown();
-  const pending = items.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
-  // Past tense only once nothing in the group runs, a background command
-  // included, and the turn will add no more calls to it.
-  const settled = useMemo(
-    () =>
-      !running &&
-      calls.every(
-        (item) =>
-          toolItemDone(item) &&
-          !(
-            desktopToolActivityCategory(item.name, item.args) === 'Shell' &&
-            toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
-          )
-      ),
-    [calls, running]
-  );
-  const summary = useMemo(() => desktopToolActivitySummary(items, settled), [items, settled]);
+  const pending = calls.findLast((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
+  const summary = useMemo(() => {
+    if (pending) {
+      const { category, verb, headerSubject, subjectIsTarget } = desktopToolActivityItemPresentation(pending);
+      const label = category === 'Patch' ? verb : desktopToolActivitySummary([pending]);
+      return headerSubject && subjectIsTarget && (category === 'Read' || category === 'Patch')
+        ? `${label} · ${headerSubject}`
+        : label;
+    }
+    const settled = calls.every(
+      (item) =>
+        toolItemDone(item) &&
+        !(
+          desktopToolActivityCategory(item.name, item.args) === 'Shell' &&
+          toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
+        )
+    );
+    return desktopToolActivitySummary(items, settled);
+  }, [pending, items, calls]);
   // Settled changes count as soon as they land; a call still running (or
   // failed) has no counts yet, and the running readout stays its own.
   const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);
@@ -418,15 +416,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   // An older group on a phone holds cut outputs: read them while the reader
   // rests nearby, so opening a call shows its whole output at once.
   useToolOutputPrefetch(groupRef, disclosureScope, calls);
-  // The readout times only work that is running now, so it is absent while
-  // the model thinks between calls.
-  const pendingStartedAt = useMemo(() => {
-    const starts = calls
-      .filter((item) => !toolItemDone(item))
-      .map(toolItemStartedAt)
-      .filter((value) => value > 0);
-    return starts.length ? Math.min(...starts) : 0;
-  }, [calls]);
 
   return (
     <article
@@ -456,7 +445,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             {t('Running')}
           </span>
         )}
-        {pending && <ToolWorkingStatus startedAt={pendingStartedAt} />}
+        {pending && <ToolWorkingStatus startedAt={toolItemStartedAt(pending)} />}
         <FoldedFindHint folded={!open} text={() => toolItemsFindText(items)} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />

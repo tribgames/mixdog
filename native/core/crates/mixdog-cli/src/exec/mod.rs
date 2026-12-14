@@ -266,8 +266,9 @@ fn credential_providers(options: &ExecOptions, agent_presets: &[AgentPreset]) ->
     let named = std::iter::once(route::clean(options.provider.as_deref()).to_owned())
         .chain(options.route_profile.as_deref().map(profile::providers_named).unwrap_or_default());
     for provider in named {
-        if !providers.contains(&provider) && !agent_presets.iter().any(|preset| preset.provider == provider) {
-            providers.push(provider);
+        let canonical = boundary::canonical_provider(&provider, agent_presets).to_owned();
+        if !providers.contains(&canonical) && !agent_presets.iter().any(|preset| preset.provider == canonical) {
+            providers.push(canonical);
         }
     }
     providers

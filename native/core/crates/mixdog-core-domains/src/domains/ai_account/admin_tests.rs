@@ -103,6 +103,7 @@ impl LoginFlow for FakeFlow {
 }
 
 struct FakeOAuth {
+    id: &'static str,
     has_flow: bool,
     started: Arc<Mutex<Vec<String>>>,
     signed_in: Arc<AtomicBool>,
@@ -119,9 +120,12 @@ impl FakeOAuth {
 #[async_trait]
 impl OAuthProvider for FakeOAuth {
     fn id(&self) -> &'static str {
-        "openai-oauth"
+        self.id
     }
     async fn describe(&self, _: &str) -> Value {
+        if self.id == "acp-antigravity" {
+            return json!({ "authenticated": true, "identityId": "acct-a" });
+        }
         json!({ "authenticated": self.signed_in.load(Ordering::SeqCst) })
     }
     async fn forget(&self, _: &str) -> Result<Value, String> {
@@ -163,7 +167,7 @@ async fn rig_over(has_flow: bool, adc: Result<Option<String>, String>, http: Arc
     let started = Arc::new(Mutex::new(Vec::new()));
     let signed_in = Arc::new(AtomicBool::new(false));
     let admin = ProviderAdmin::new(
-        vec![Arc::new(FakeOAuth { has_flow, started: started.clone(), signed_in: signed_in.clone() })],
+        vec![Arc::new(FakeOAuth { id: "openai-oauth", has_flow, started: started.clone(), signed_in: signed_in.clone() })],
         world.builder.clone(),
         world.accounts.clone(),
         world.vault.clone(),
@@ -220,9 +224,31 @@ impl UsageSource for SignedIn {
     ) -> Result<Option<mixdog_ai::service::oauth_usage::UsageAuth>, UsageError> {
         Ok(Some(mixdog_ai::service::oauth_usage::UsageAuth::plain(json!({ "access_token": "tok", "account_id": "acct-a" }))))
     }
-    async fn provider_snapshot(&self, _: &str, _: &str, _: &mut Option<mixdog_ai::service::oauth_usage::UsageAuth>) -> Result<Option<Value>, UsageError> {
+    async fn provider_snapshot(&self, provider: &str, account: &str, sent: &mut Option<mixdog_ai::service::oauth_usage::UsageAuth>) -> Result<Option<Value>, UsageError> {
+        if provider == "acp-antigravity" {
+            *sent = self.ensure_auth(provider, account, None).await?;
+            return Ok(Some(json!({ "provider": provider, "plan": "Google AI Ultra", "quotaWindows": [{ "label": "7D", "usedPct": 25 }] })));
+        }
         Ok(None)
     }
+}
+
+#[tokio::test]
+async fn antigravity_settings_only_show_a_measured_plan_for_the_same_sign_in() {
+    let mut rig = rig_over(true, Ok(None), Arc::new(Offline), Arc::new(SignedIn)).await;
+    let provider = "acp-antigravity";
+    Arc::get_mut(&mut rig.admin).unwrap().providers.push(Arc::new(FakeOAuth {
+        id: provider, has_flow: false, started: rig.started.clone(), signed_in: rig.signed_in.clone(),
+    }));
+    let file = rig.world.accounts.credential_file(provider, "default").unwrap();
+    file.save(&json!({ "access_token": "tok", "refresh_token": "r", "account_id": "acct-a" })).await.unwrap();
+    let route = RouteInfo { provider: provider.into(), model: String::new(), account_id: "default".into() };
+    assert!(rig.admin.oauth_usage.fetch_snapshot(&route, true).await.is_some());
+    let roster = rig.admin.list_provider_accounts(provider).await.unwrap();
+    assert_eq!(roster["accounts"][0]["plan"], "Google AI Ultra");
+    file.save(&json!({ "access_token": "tok-b", "refresh_token": "r", "account_id": "acct-b" })).await.unwrap();
+    let roster = rig.admin.list_provider_accounts(provider).await.unwrap();
+    assert!(roster["accounts"][0].get("plan").is_none());
 }
 
 #[tokio::test]

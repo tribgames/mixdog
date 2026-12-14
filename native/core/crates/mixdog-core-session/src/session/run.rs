@@ -991,6 +991,7 @@ pub(crate) enum ProducerMsg {
     CanSendNow {
         turn: TurnId,
         qid: QueuedId,
+        interrupt: bool,
         reply: oneshot::Sender<bool>,
     },
     ReserveSteers {
@@ -1240,7 +1241,13 @@ impl RunPort {
     /// prioritized for immediate send-now in this turn (never already carried, steered, held, or dequeued).
     pub async fn can_send_now(&self, qid: &QueuedId) -> bool {
         let (reply, rx) = oneshot::channel();
-        matches!(self.call(ProducerMsg::CanSendNow { turn: self.turn.clone(), qid: qid.clone(), reply }, rx).await, Ok(true))
+        matches!(self.call(ProducerMsg::CanSendNow { turn: self.turn.clone(), qid: qid.clone(), interrupt: false, reply }, rx).await, Ok(true))
+    }
+
+    pub async fn interrupt_for_send_now(&self, qid: QueuedId) -> bool {
+        let (reply, rx) = oneshot::channel();
+        // Acceptance cancels this run before the actor replies.
+        self.send(ProducerMsg::CanSendNow { turn: self.turn.clone(), qid, interrupt: true, reply }).await.is_ok() && rx.await.unwrap_or(false)
     }
 
     /// Notified when a queued entry becomes durable on this thread.

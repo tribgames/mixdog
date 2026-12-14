@@ -309,6 +309,7 @@ fn message_in(m: w::ProxyMessage) -> Result<p::Message, Invalid> {
 fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
     Ok(p::RequestOptions {
         session_id: o.session_id,
+        cwd: None,
         // The connection scope and the model's output ceiling are this PC's to derive.
         transport_scope: None,
         effort: o.effort,

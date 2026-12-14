@@ -16,12 +16,14 @@ fn an_earlier_sends_late_settlement_neither_suppresses_nor_closes_a_later_wait()
     assert!(waits.open.is_empty());
 }
 
-/// The owner's case with the real run: a response calls two tools, which start as their blocks stream (eager dispatch, so the
-/// first's gate answer precedes the step's usage); the first finishes and the second stays blocked. Before the second is
-/// released the feed carries the usage, both cards, the first's closed card, and a message the person sent meanwhile.
+/// One streamed call finishes, another stays blocked, and a third is withdrawn and settles before the next response reuses its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_step_with_a_blocked_eager_call_is_published_as_it_happens() {
-    let scripted = Arc::new(Scripted {
+    let finish_response = Arc::new(tokio::sync::Notify::new());
+    let omitted = Arc::new(tokio::sync::Notify::new());
+    SETTLED_HOOKS.lock().unwrap().push(("reused".into(), omitted.clone()));
+    let call = |id: &str, name: &str| ToolCall { id: id.into(), name: name.into(), arguments: json!({}), native_type: None };
+    let scripted = Scripted {
         id: ProviderId::from("scripted"),
         policy: RetryPolicy::codex_default(),
         keepalive: KeepaliveSchedule::SPEC,
@@ -29,15 +31,19 @@ async fn a_step_with_a_blocked_eager_call_is_published_as_it_happens() {
         script: Mutex::new(VecDeque::from([
             vec![
                 StreamEvent::TextDelta("looking".into()),
-                StreamEvent::ToolCallDone(ToolCall { id: "c1".into(), name: "probe".into(), arguments: json!({}), native_type: None }),
-                StreamEvent::ToolCallDone(ToolCall { id: "c2".into(), name: "blocker".into(), arguments: json!({}), native_type: None }),
-                StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+                StreamEvent::ToolCallDone(call("c1", "probe")),
+                StreamEvent::ToolCallDone(call("c2", "blocker")),
+                StreamEvent::ToolCallDone(call("reused", "omitted")),
+                StreamEvent::ReturnedCalls(vec![call("c1", "probe"), call("c2", "blocker")]),
+                tool_use(),
             ],
+            vec![StreamEvent::ToolCallDone(call("reused", "replacement")), tool_use()],
             vec![StreamEvent::TextDelta("all done".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
         ])),
         requests: Mutex::new(Vec::new()),
         fail_first: std::sync::atomic::AtomicBool::new(false),
-    });
+    };
+    let scripted = Arc::new(HeldScripted(scripted, finish_response.clone(), 0));
     let spec = |name: &str| ToolSpec {
         name: name.into(),
         title: None,
@@ -55,8 +61,13 @@ async fn a_step_with_a_blocked_eager_call_is_published_as_it_happens() {
     let rig = Rig::new();
     let workspace = tempfile::tempdir().unwrap();
     let mut deps = rig.deps_parts(rig.store.clone());
-    let more: Vec<Arc<dyn Tool>> =
-        vec![Arc::new(Probe(spec("probe"), ran.clone(), ran_now.clone())), Arc::new(Blocker(spec("blocker"), blocked.clone(), release.clone()))];
+    let release_omitted = Arc::new(tokio::sync::Notify::new());
+    let more: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(Probe(spec("probe"), ran.clone(), ran_now.clone())),
+        Arc::new(Blocker(spec("blocker"), blocked.clone(), release.clone())),
+        Arc::new(Blocker(spec("omitted"), Arc::new(tokio::sync::Notify::new()), release_omitted.clone())),
+        Arc::new(Blocker(spec("replacement"), Arc::new(tokio::sync::Notify::new()), release.clone())),
+    ];
     deps.runs = Arc::new(RunHostFactory::new(
         mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
         mixdog_tools::web::NativeSearchUsageSinks::new(),
@@ -83,9 +94,19 @@ async fn a_step_with_a_blocked_eager_call_is_published_as_it_happens() {
     let frames = || rig.feeds.frames(id.as_str());
     fn card_told(frames: &[(u64, String, Value)], call: &str, closed: bool) -> bool {
         frames.iter().any(|(_, method, params)| {
-            method == "item/completed" && params["item"]["run"]["callId"] == call && params["item"]["run"]["completedAt"].is_null() != closed
+            matches!(method.as_str(), "item/started" | "item/completed")
+                && params["item"]["run"]["callId"] == call
+                && params["item"]["run"]["completedAt"].is_null() != closed
         })
     }
+    eventually_on_awaiting(
+        || "the first tool closes while the response is still streaming".to_owned(),
+        &[handle.stepped()],
+        || (card_told(&frames(), "c1", true) && card_told(&frames(), "c2", false)).then_some(()),
+    )
+    .await;
+    assert!(!card_told(&frames(), "c2", true));
+    finish_response.notify_one();
     let told = || {
         let frames = frames();
         let method = |wanted: &str| frames.iter().any(|(_, method, _)| method == wanted);
@@ -101,12 +122,27 @@ async fn a_step_with_a_blocked_eager_call_is_published_as_it_happens() {
         || told().then_some(()),
     )
     .await;
-    assert!(
-        !frames().iter().any(|(_, method, params)| method == "item/completed"
-            && params["item"]["run"]["callId"] == "c2"
-            && !params["item"]["run"]["completedAt"].is_null()),
-        "the blocked call's card is not closed"
-    );
+    assert!(!card_told(&frames(), "c2", true), "the blocked call's card is not closed");
+    eventually_on_awaiting(
+        || "the final list withdrew the omitted call".to_owned(),
+        &[handle.stepped()],
+        || frames().iter().any(|(_, _, p)| p["item"]["run"]["callId"] == "reused" && p["item"]["meta"]["ext"]["withdrawn"] == true).then_some(()),
+    )
+    .await;
+    release_omitted.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(30), omitted.notified()).await.expect("withdrawn call settled");
+    release.notify_one();
+    eventually_on_awaiting(
+        || "the next response reuses the withdrawn id".to_owned(),
+        &[handle.stepped()],
+        || {
+            frames()
+                .iter()
+                .find(|(_, method, p)| method == "item/completed" && p["item"]["name"] == "replacement" && p["item"]["run"]["callId"] == "reused")
+                .map(|(_, _, p)| assert!(p["item"]["run"]["completedAt"].is_null(), "a withdrawn call cannot close its replacement"))
+        },
+    )
+    .await;
     release.notify_one();
     eventually_on_awaiting(|| "the turn settled".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
 }

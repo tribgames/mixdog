@@ -128,6 +128,8 @@ export function ProviderAccountsList({
           const selectable = !selected && account.authenticated && !account.reauthRequired;
           const lifted = drag?.moved && drag.from === index;
           const usage = listOnly ? null : resolveAccountUsage(provider, account);
+          const identity = account.email || account.identity;
+          const meta = [identity !== account.label && identity, account.plan].filter(Boolean).join(' · ');
           let usageNote = '';
           if (usage && account.reauthRequired) usageNote = t('Shown after signing in again');
           else if (usage && usage.windows.length === 0) usageNote = t('Usage not checked yet');
@@ -258,10 +260,7 @@ export function ProviderAccountsList({
                             </span>
                           )}
                         </div>
-                        {(account.email || account.identity) &&
-                          (account.email || account.identity) !== account.label && (
-                            <small className="provider-account-meta">{account.email || account.identity}</small>
-                          )}
+                        {meta && <small className="provider-account-meta" title={meta}>{meta}</small>}
                         {usageNote && <small className="provider-account-meta">{usageNote}</small>}
                       </div>
                     </div>

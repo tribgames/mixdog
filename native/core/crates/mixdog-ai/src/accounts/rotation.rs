@@ -41,7 +41,7 @@ mod session_binding;
 mod session_binding_tests;
 
 pub(crate) fn uses_bound_plan_evidence(provider: &str) -> bool {
-    matches!(provider, "anthropic-oauth" | "antigravity-oauth" | "cursor-oauth" | "opencode-go-oauth")
+    matches!(provider, "anthropic-oauth" | "antigravity-oauth" | "acp-antigravity" | "cursor-oauth" | "opencode-go-oauth")
 }
 
 /// The cooldown an account's provider asks for when the server named none.

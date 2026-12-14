@@ -47,6 +47,15 @@ fn entry_of(input: SteerInput) -> SteerEntry {
 
 #[async_trait::async_trait]
 impl SteerSource for SteerQueue {
+    async fn wait_for_send_now(&self) {
+        loop {
+            let qid = self.port.wait_prioritized().await;
+            if self.port.interrupt_for_send_now(qid).await {
+                return;
+            }
+        }
+    }
+
     async fn drain(&self, request: DrainRequest) -> Vec<SteerEntry> {
         match self.port.take_steers(request).await {
             Ok(inputs) => inputs.into_iter().map(entry_of).collect(),

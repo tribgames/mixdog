@@ -18,9 +18,10 @@ use super::keys::Environment;
 use super::providers::ProviderBuilder;
 use crate::accounts::CredentialState;
 
-/// The OAuth entries of `buildDefaultConfig`, in order. The first six always exist; the rest only
+/// The OAuth entries of `buildDefaultConfig`, in order. The first seven always exist; the rest only
 /// while their Developer option is on (`isOAuthProviderAvailable`).
-const OAUTH_ALWAYS: [&str; 6] = ["openai-oauth", "anthropic-oauth", "grok-oauth", "muse-code-oauth", "command-code-oauth", "opencode-go-oauth"];
+const OAUTH_ALWAYS: [&str; 7] =
+    ["openai-oauth", "anthropic-oauth", "grok-oauth", "muse-code-oauth", "command-code-oauth", "opencode-go-oauth", "acp-antigravity"];
 const OAUTH_DEV_GATED: [&str; 4] = ["mimo-oauth", "cursor-oauth", "devin-oauth", "antigravity-oauth"];
 
 pub struct EffectiveProviders {
@@ -254,6 +255,7 @@ mod tests {
                 "muse-code-oauth",
                 "command-code-oauth",
                 "opencode-go-oauth",
+                "acp-antigravity",
                 "mixdog-local"
             ]
         );

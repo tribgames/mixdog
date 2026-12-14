@@ -500,7 +500,7 @@ function desktopToolActivityUnit(
  *  its group line's words, one phrase from start to end; how the call ended is
  *  its outcome beside it. A tool-named row ("Agent", "Task", "Browser") keeps
  *  its action in the subject. */
-function toolActivityRowVerb(category: string, done: string, noun: string): string {
+function toolActivityRowVerb(category: string, done: string, noun: string, applying: boolean): string {
   switch (toolActivityUnitKey(category, done, noun)) {
     // A viewed image and a read resource are files read, as their group says.
     case 'Read|Read|file':
@@ -533,7 +533,7 @@ function toolActivityRowVerb(category: string, done: string, noun: string): stri
       return t('Create file');
     case 'Patch|Edited|file':
     case 'Patch|Changed|file':
-      return t('Edit file');
+      return applying ? t('Editing') : t('Edit file');
     case 'Patch|Deleted|file':
       return t('Delete file');
     case 'Patch|Checked|file':
@@ -573,9 +573,9 @@ function toolActivityRowVerb(category: string, done: string, noun: string): stri
   }
 }
 
-export function desktopToolActivityRowVerb(name: unknown, args: unknown, described = false): string {
+export function desktopToolActivityRowVerb(name: unknown, args: unknown, described = false, applying = false): string {
   const unit = desktopToolActivityUnit(name, args, described);
-  return toolActivityRowVerb(unit.category, unit.done, unit.noun) || unit.label;
+  return toolActivityRowVerb(unit.category, unit.done, unit.noun, applying) || unit.label;
 }
 
 export interface ToolActivityBrowserPage {

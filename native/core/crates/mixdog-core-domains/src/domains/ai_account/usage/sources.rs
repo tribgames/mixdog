@@ -12,6 +12,7 @@ use mixdog_ai::service::admin_route::clean;
 use mixdog_ai::service::api_usage::ApiUsageService;
 use mixdog_ai::service::oauth_usage::OAuthUsage;
 use mixdog_ai::service::oauth_usage::RouteInfo;
+use mixdog_ai::service::routes::canonical_route_provider;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route_write::StatuslineUsage;
@@ -71,9 +72,9 @@ async fn current_route(accounts: &AccountStore, provider: &str) -> RouteInfo {
 /// refreshes, or `None` when it refreshes nothing (not an OAuth provider, or one the registry does
 /// not hold).
 pub fn statusline_target(route: &Route, registered: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
-    let provider = clean(route.get("provider"));
+    let provider = canonical_route_provider(&clean(route.get("provider")));
     let model = clean(route.get("model"));
-    (provider.contains("oauth") && registered(&provider)).then_some((provider, model))
+    (ACCOUNT_PROVIDERS.contains(&provider.as_str()) && registered(&provider)).then_some((provider, model))
 }
 
 /// The route change's refresh of the statusline reading: the usage service measures the route's
@@ -123,5 +124,35 @@ impl UsageSources for ProviderUsageSources {
 
     async fn fetch_api(&self, provider: &str, force: bool) -> Result<Option<Value>, String> {
         self.api.fetch(provider, force).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn route(value: Value) -> Route {
+        value.as_object().cloned().expect("route object")
+    }
+
+    #[test]
+    fn statusline_target_accepts_canonical_account_providers_including_acp_antigravity() {
+        let registered = |name: &str| matches!(name, "acp-antigravity" | "openai-oauth");
+        assert_eq!(
+            statusline_target(&route(json!({ "provider": "acp-antigravity", "model": "gemini-3-pro" })), &registered),
+            Some(("acp-antigravity".to_owned(), "gemini-3-pro".to_owned()))
+        );
+        assert_eq!(
+            statusline_target(&route(json!({ "provider": "acp-antigravity-cli", "model": "gemini-3-pro" })), &registered),
+            Some(("acp-antigravity".to_owned(), "gemini-3-pro".to_owned()))
+        );
+        assert_eq!(
+            statusline_target(&route(json!({ "provider": "openai-oauth", "model": "gpt-5" })), &registered),
+            Some(("openai-oauth".to_owned(), "gpt-5".to_owned()))
+        );
+        assert_eq!(statusline_target(&route(json!({ "provider": "openai", "model": "gpt-5" })), &|_| true), None);
+        assert_eq!(statusline_target(&route(json!({ "provider": "custom-oauth", "model": "m" })), &|_| true), None);
     }
 }

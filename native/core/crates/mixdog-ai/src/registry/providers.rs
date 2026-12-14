@@ -61,7 +61,7 @@ pub const NO_ENABLED_PROVIDERS: &str = "PROVIDERS_NONE_ENABLED";
 /// A provider name that is injected from an on-disk credential probe instead
 /// of the saved config; `get` registers one lazily once its credential reads
 /// as present.
-pub const OAUTH_PROVIDER_NAMES: [&str; 10] = [
+pub const OAUTH_PROVIDER_NAMES: [&str; 11] = [
     "anthropic-oauth",
     "openai-oauth",
     "grok-oauth",
@@ -71,12 +71,13 @@ pub const OAUTH_PROVIDER_NAMES: [&str; 10] = [
     "cursor-oauth",
     "devin-oauth",
     "antigravity-oauth",
+    "acp-antigravity",
     "opencode-go-oauth",
 ];
 
 /// Retired provider ids: a saved route or session naming one is served by its
 /// replacement account.
-const RETIRED_PROVIDER_ALIASES: [(&str, &str); 1] = [("opencode-go", "opencode-go-oauth")];
+const RETIRED_PROVIDER_ALIASES: [(&str, &str); 2] = [("opencode-go", "opencode-go-oauth"), ("acp-antigravity-cli", "acp-antigravity")];
 
 /// The key under which a custom provider's additional key ids join its entry.
 pub const CUSTOM_KEY_IDS: &str = "customKeyIds";

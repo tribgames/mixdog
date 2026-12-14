@@ -20,7 +20,7 @@ const OPENAI_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 const OPENAI_PROFILE_CLAIM: &str = "https://api.openai.com/profile";
 
 /// `(provider, file in the data folder, variable that names another file)`.
-const FILES: [(&str, &str, &str); 10] = [
+const FILES: [(&str, &str, &str); 11] = [
     ("openai-oauth", "openai-oauth.json", "OPENAI_OAUTH_CREDENTIALS_PATH"),
     ("anthropic-oauth", "anthropic-oauth-credentials.json", "ANTHROPIC_OAUTH_CREDENTIALS_PATH"),
     ("grok-oauth", "grok-oauth.json", "GROK_OAUTH_CREDENTIALS_PATH"),
@@ -31,6 +31,7 @@ const FILES: [(&str, &str, &str); 10] = [
     ("cursor-oauth", "cursor-oauth.json", "CURSOR_OAUTH_CREDENTIALS_PATH"),
     ("devin-oauth", "devin-oauth.json", "DEVIN_OAUTH_CREDENTIALS_PATH"),
     ("antigravity-oauth", "antigravity-oauth.json", "ANTIGRAVITY_OAUTH_CREDENTIALS_PATH"),
+    ("acp-antigravity", "acp-antigravity.json", "ACP_ANTIGRAVITY_CREDENTIALS_PATH"),
 ];
 
 /// The credential file of `provider` without an account binding: the file the provider's
@@ -247,6 +248,23 @@ fn load_antigravity(raw: &Value) -> Option<Value> {
     }))
 }
 
+fn load_antigravity_cli(raw: &Value) -> Option<Value> {
+    if !truthy(raw.get("access_token")) || !truthy(raw.get("refresh_token")) {
+        return None;
+    }
+    let string_of = |values: &[Option<&Value>]| js_string(&or_empty(first_truthy(values)));
+    Some(json!({
+        "access_token": js_string(&raw["access_token"]),
+        "refresh_token": js_string(&raw["refresh_token"]),
+        "expires_at": number(normalize_expires_at_ms(non_null(raw.get("expires_at")).or(raw.get("expiresAt")))),
+        "email": string_of(&[raw.get("email")]),
+        "account_id": string_of(&[raw.get("account_id"), raw.get("user_id")]),
+        "reauth_required": raw.get("reauth_required") == Some(&Value::Bool(true)),
+        "plan": raw.get("plan").and_then(Value::as_str),
+        "source": "own",
+    }))
+}
+
 fn load_anthropic(raw: &Value, path: &Path) -> Option<Value> {
     let oauth = raw.get("claudeAiOauth")?;
     if !truthy(oauth.get("accessToken")) {
@@ -307,6 +325,7 @@ pub fn load_oauth_credentials(provider: &str, path: &Path, now_ms: i64, cursor_e
         "mimo-oauth" => load_mimo(&raw),
         "cursor-oauth" | "devin-oauth" => load_token_file(&raw),
         "antigravity-oauth" => load_antigravity(&raw),
+        "acp-antigravity" => load_antigravity_cli(&raw),
         _ => None,
     };
     // The credentials of the loaded sign-in (the loaders' own fields) are credentials from this read on, this status read

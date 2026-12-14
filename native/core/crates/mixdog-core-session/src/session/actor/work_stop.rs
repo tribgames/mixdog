@@ -501,12 +501,14 @@ impl SessionActor {
     /// Re-holds any unheld delivery-uncertain user prompts (e.g. a resend prioritized onto a turn
     /// that failed or was interrupted before reserving it) so they never remain unheld at `now`.
     pub(super) fn rehold_uncertain_prompts(&mut self) {
+        let successor = self.reserved_successor();
         let targets: Vec<(String, Value)> = self
             .projected
             .queue
             .iter()
             .filter(|q| {
-                !self.queued_stopped(q)
+                !self.queued_frozen(q)
+                    && successor.as_deref() != Some(q.qid.as_str())
                     && !self.sending_steers.contains_key(&q.qid)
                     && super::super::control::is_delivery_uncertain(&q.entry)
                     && super::super::control::is_user_prompt_entry(&q.entry)
@@ -645,34 +647,11 @@ impl SessionActor {
             Ok(op_ref) => op_ref,
             Err(error) => return fail(self, error, tx),
         };
-        if interrupted {
-            #[cfg(any(test, feature = "test-support"))]
-            self.cell.start_fence("takeover");
-            // The one point that decides it: a Stop that fired first (a room's, from outside the actor) ends the run its own
-            // way. The abort's text is the takeover's own: a tool call it cuts short reads that, not a Stop's cancellation.
-            let abort = mixdog_agent::cancel::Abort {
-                message: mixdog_agent::cancel::session_closed(self.id.as_str(), TAKEOVER_ABORT),
-                reason: mixdog_agent::interrupt::AbortReason::from_name("interrupt"),
-            };
-            if !self.cell.abort_first(turn, &abort).unwrap_or(false) {
-                let receipt = refused(TakeoverRefusal::StopClaimed);
-                return self.answer_refused(&req, op.clone(), receipt, tx);
-            }
-            self.abort_requests(turn.clone());
-        }
         let takeover = Takeover { op: op.as_str().to_owned(), turn: turn.clone(), message: queued.qid.clone(), submission, interrupted, successor: None };
-        if interrupted {
-            let run = self.run.as_ref().expect("the running turn");
-            run.prompt.decide_and_record(Some(false), &canceller, true, false);
-            let (work, row) = (run.work.clone(), run.input_item.as_str().to_owned());
-            let note = json!({ "op": takeover.op, "message": takeover.message });
-            let (sid, _) = self.record_stop_noting(&work, Some(turn), Some(&row), None, false, Some(note));
-            if let Some(run) = self.run.as_mut() {
-                run.stop.get_or_insert(sid);
-                run.interrupt_end = Some(super::InterruptEnd::Message);
-            }
+        if !self.claim_takeover(takeover, &canceller) {
+            let receipt = refused(TakeoverRefusal::StopClaimed);
+            return self.answer_refused(&req, op.clone(), receipt, tx);
         }
-        self.cell.stop_latches.reserve(&self.id, takeover);
         // `prioritizeQueued`: the message goes to the front of the queue. The receipt rides this record, the takeover's last.
         let mut entry = queued.entry.clone();
         entry["priority"] = json!("now");
@@ -683,13 +662,58 @@ impl SessionActor {
         let record =
             Record::Queue(QueueRecord { qid: id(&queued.qid), action: QueueAction::Prioritize, reason: None, op: op_ref, entry: Some(Slot::Inline(entry)) });
         self.accept_record(record, Class::Control, display, Vec::new(), vec![Effect::Reply { op: Some(op), tx: Some(tx), value: receipt }]);
-        if !interrupted {
-            return;
+    }
+
+    pub(super) fn interrupt_for_priority(&mut self, turn: &TurnId, qid: &QueuedId) -> bool {
+        if self.deleting || self.shutting_down || self.end_parked() || self.compacting() || self.compaction_held() || self.core_hold() != StartHold::Open
+            || self.cell.stop_latches.takeover(&self.id).is_some_and(|taken| &taken.turn == turn)
+            || !self.run.as_ref().is_some_and(|run| &run.turn == turn && run.stop.is_none() && run.interrupt_end.is_none() && !run.cancel.is_aborted())
+        {
+            return false;
         }
+        let Some(queued) = self.projected.queue.iter().find(|q| q.qid == qid.as_str() && !self.queued_frozen(q)) else { return false };
+        if self.deliverable_entry(&queued.entry).is_err() {
+            return false;
+        }
+        let submission = queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
+        let takeover = Takeover {
+            op: qid.as_str().to_owned(), turn: turn.clone(), message: queued.qid.clone(), submission, interrupted: true, successor: None,
+        };
+        self.claim_takeover(takeover, "")
+    }
+
+    fn claim_takeover(&mut self, takeover: Takeover, canceller: &str) -> bool {
+        let turn = &takeover.turn;
+        let interrupted = takeover.interrupted;
+        if interrupted {
+            #[cfg(any(test, feature = "test-support"))]
+            self.cell.start_fence("takeover");
+            // The one point that decides it: a Stop that fired first (a room's, from outside the actor) ends the run its own
+            // way. The abort's text is the takeover's own: a tool call it cuts short reads that, not a Stop's cancellation.
+            let abort = mixdog_agent::cancel::Abort {
+                message: mixdog_agent::cancel::session_closed(self.id.as_str(), TAKEOVER_ABORT),
+                reason: mixdog_agent::interrupt::AbortReason::from_name("interrupt"),
+            };
+            if !self.cell.abort_first(turn, &abort).unwrap_or(false) {
+                return false;
+            }
+            self.abort_requests(turn.clone());
+            let run = self.run.as_ref().expect("the running turn");
+            run.prompt.decide_and_record(Some(false), canceller, true, false);
+            let (work, row) = (run.work.clone(), run.input_item.as_str().to_owned());
+            let note = json!({ "op": takeover.op, "message": takeover.message });
+            let (sid, _) = self.record_stop_noting(&work, Some(turn), Some(&row), None, false, Some(note));
+            if let Some(run) = self.run.as_mut() {
+                run.stop.get_or_insert(sid);
+                run.interrupt_end = Some(super::InterruptEnd::Message);
+            }
+        }
+        self.cell.stop_latches.reserve(&self.id, takeover);
         // An Agent's turn ended by its user is the live parent signal for the agent jobs it started (`abortSession`).
-        if self.agent_only() {
+        if interrupted && self.agent_only() {
             self.deps.agent_signals.agent_turn_aborted(self.id.as_str());
         }
+        true
     }
 
     pub(super) fn stop_busy(&mut self) -> BusyStop {

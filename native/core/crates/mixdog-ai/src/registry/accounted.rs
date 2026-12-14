@@ -60,6 +60,7 @@ pub(crate) fn carry<F: std::future::Future>(work: F) -> impl std::future::Future
 #[derive(Default)]
 struct Report {
     observed: Option<(Usage, Option<String>)>,
+    cancellation: Option<tokio::sync::oneshot::Receiver<Usage>>,
     usage: Option<Usage>,
     served: Option<String>,
     fallback: bool,
@@ -70,7 +71,7 @@ struct Report {
 impl Report {
     fn note_billing_event(&mut self, event: &StreamEvent) {
         match event {
-            StreamEvent::Usage(usage) => self.usage = Some(usage.clone()),
+            StreamEvent::Usage(usage) if !usage.is_context_only() => self.usage = Some(usage.clone()),
             StreamEvent::ServedModel(model) => self.served = Some(model.clone()),
             _ => {}
         }
@@ -92,6 +93,15 @@ impl Report {
             error.partial_model = model.map(Box::from);
         }
     }
+}
+
+/// A transport that receives its final usage in the cancellation acknowledgement.
+pub(crate) fn cancellation_usage() -> Option<tokio::sync::oneshot::Sender<Usage>> {
+    ATTEMPT_USAGE.try_with(|journal| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).current.cancellation = Some(rx);
+        tx
+    }).ok()
 }
 
 /// A cumulative provider observation that the stream has not necessarily emitted yet.
@@ -688,7 +698,19 @@ impl ModelStream for AccountedStream {
                     ..Completed::default()
                 };
                 self.leave_wire();
-                let write = self.pending.write(async move { accounting.finish(Outcome::Completed(done)).await });
+                let parked = matches!(stop, Some(mixdog_core_api::domain::provider::StopReason::ToolUse)).then_some(report.cancellation).flatten();
+                let write = self.pending.write(async move {
+                    let recorded = accounting.finish(Outcome::Completed(done)).await;
+                    if let Some(rx) = parked {
+                        // The tool must run before this prompt can settle. A normal continuation drops the sender.
+                        tokio::spawn(async move {
+                            if let Ok(usage) = rx.await {
+                                accounting.save_parked_usage(usage, report.served).await;
+                            }
+                        });
+                    }
+                    recorded
+                });
                 self.terminal = Some((write, Some(Ok(StreamEvent::Completed { stop, pricing_model, request_ms }))));
                 self.written().await
             }
@@ -743,10 +765,15 @@ mod speed_tests;
 impl Drop for PendingOpen {
     fn drop(&mut self) {
         if self.open.is_some() {
-            let (accounting, report) = self.close();
-            let (usage, model) = report.partial();
-            let outcome = Outcome::Cancelled { reported: usage.map(Facts::from), model: model.map(str::to_owned) };
-            drop(self.write(async move { accounting.finish(outcome).await }));
+            let (accounting, mut report) = self.close();
+            drop(self.write(async move {
+                if let Some(rx) = report.cancellation.take() && let Ok(usage) = rx.await {
+                    report.usage = Some(usage);
+                }
+                let (usage, model) = report.partial();
+                let outcome = Outcome::Cancelled { reported: usage.map(Facts::from), model: model.map(str::to_owned) };
+                accounting.finish(outcome).await
+            }));
         }
     }
 }

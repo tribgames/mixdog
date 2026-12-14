@@ -378,12 +378,12 @@ impl super::acp_image::AcpImageBackend for RecordingAcpImage {
         request: super::acp_image::AcpImageRequest,
         _cancel: &CancellationToken,
     ) -> Result<super::acp_image::AcpImageReply, super::jobs::MediaFailure> {
+        let count = request.count;
         self.seen.lock().unwrap().push(request);
         Ok(super::acp_image::AcpImageReply {
-            bytes: b"\x89PNG\r\n\x1a\nacp-out".to_vec(),
-            mime: "image/png".into(),
+            images: vec![(b"\x89PNG\r\n\x1a\nacp-out".to_vec(), "image/png".into()); count],
             revised_prompt: Some("refined cat".into()),
-            usage: Some(json!({ "inputTokens": 100, "outputTokens": 20, "images": 1 })),
+            usage: Some(json!({ "inputTokens": 100, "outputTokens": 20, "images": count })),
         })
     }
 }
@@ -440,8 +440,18 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
     assert_eq!(generated.revised_prompt.as_deref(), Some("refined cat"));
     assert_eq!(generated.usage, Some(json!({ "inputTokens": 100, "outputTokens": 20, "images": 1 })));
 
+    let mut batch = request("acp-antigravity", "image", "antigravity-image", "");
+    batch.options = json!({ "count": 2 });
+    let batch = generator.generate(batch).await.unwrap();
+    assert_eq!(batch.outputs.len(), 2);
+    assert_eq!(batch.usage.unwrap()["images"], 2);
+    let mut invalid = request("acp-antigravity", "image", "antigravity-image", "");
+    invalid.options = json!({ "count": 0 });
+    assert!(generator.generate(invalid).await.is_err());
     let recorded = acp.seen.lock().unwrap();
-    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].count, 1);
+    assert_eq!(recorded[1].count, 2);
     assert_eq!(recorded[0].provider, "acp-antigravity");
     assert_eq!(recorded[0].aspect_ratio.as_deref(), Some("16:9"));
     assert_eq!(recorded[0].references.len(), 1);
@@ -467,7 +477,7 @@ impl super::acp_image::AcpImageBackend for SlowAcpImage {
         _cancel: &CancellationToken,
     ) -> Result<super::acp_image::AcpImageReply, super::jobs::MediaFailure> {
         mixdog_rt::time::sleep(self.0).await;
-        Ok(super::acp_image::AcpImageReply { bytes: b"\x89PNG\r\n\x1a\nslow".to_vec(), mime: "image/png".into(), revised_prompt: None, usage: None })
+        Ok(super::acp_image::AcpImageReply { images: vec![(b"\x89PNG\r\n\x1a\nslow".to_vec(), "image/png".into())], revised_prompt: None, usage: None })
     }
 }
 

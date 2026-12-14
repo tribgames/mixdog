@@ -2320,7 +2320,7 @@ test('a group header keeps the present form while any call runs and reads past t
       return document.querySelector('.tool-activity-title')?.textContent?.trim();
     };
     const running = call('s2', 'shell', { command: 'b' }, { startedAt: 1 });
-    assert.equal(await title([calls[2], running]), 'Run 2 commands');
+    assert.equal(await title([calls[2], running]), 'Run 1 command');
     assert.equal(await title([calls[2], calls[3]]), 'Ran 2 commands');
     const background = call(
       'bg',
@@ -2910,6 +2910,41 @@ test('a started call the transcript keeps out takes no row: control tools, skill
   assert.deepEqual(shownCalls(hidden), []);
   const shown = tell('item/started', call('t', 'task', { action: 'status', task_id: 't-1' }));
   assert.deepEqual(shownCalls(shown), ['t*']);
+});
+
+test('the live heading follows the current call from input to result without waiting for the turn', async (t) => {
+  const { call, tell } = await liveCallFold();
+  const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
+  const now = freezeClock(t);
+  const read = call('r', 'read', { file_path: 'src/plan.ts' });
+  const edit = call('p', 'apply_patch', {}, { provisional: true, inputStreaming: true });
+  read.run.startedAt = now - 40_000;
+  edit.run.startedAt = now - 12_000;
+  const show = async (item) => {
+    const items = tell('item/started', item).items.filter((row) => row.kind === 'tool');
+    await act(async () => dom.root.render(React.createElement(ToolActivityGroup, { items, running: true })));
+    return document.querySelector('.tool-activity-title').textContent;
+  };
+  const finish = (item) => ({
+    ...item,
+    meta: { ...item.meta, status: 'completed' },
+    run: { ...item.run, result: 'ok', completedAt: now },
+  });
+  try {
+    assert.match(await show(read), /plan\.ts/);
+    assert.equal(await show(edit), 'Preparing edits');
+    assert.equal(document.querySelector('.tool-working-elapsed').textContent, '12s');
+    const ready = { ...edit, meta: { ...edit.meta, ext: { provisional: true, inputReadyAt: now } } };
+    assert.equal(await show(ready), 'Editing');
+    assert.equal(document.querySelector('.tool-working-elapsed'), null);
+    assert.match(await show(finish(ready)), /plan\.ts/);
+    assert.equal(await show(finish(read)), 'Edited 1 file, Read file');
+    assert.equal(document.querySelector('.tool-working-elapsed'), null);
+    assert.equal(await show(call('g', 'grep', { pattern: 'private search literal' }, {})), 'Search code');
+  } finally {
+    await act(async () => dom.root.unmount());
+    dom.close();
+  }
 });
 
 test('a started call grows its row with each preview, unannounced until its commit, which carries the completed arguments', async (t) => {

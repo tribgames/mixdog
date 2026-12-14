@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_ai::catalog::CatalogService;
-use mixdog_ai::service::routes::{DefaultSearchFallback, is_web_search_capable_provider};
+use mixdog_ai::service::routes::{DefaultSearchFallback, is_web_search_capable_provider, web_search_provider_family};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Config;
 use mixdog_core_ports::ports::route::LiveRoute;
@@ -80,6 +80,7 @@ impl SearchHost for RegistrySearchHost {
     async fn provider(&self, provider: &str) -> Result<Option<SearchProvider>, String> {
         self.ready(provider).await?;
         Ok(match self.facts.sender(None, provider).await? {
+            Some(RouteSender::Provider(_)) if web_search_provider_family(provider) == "acp" => Some(SearchProvider::Acp),
             Some(RouteSender::Provider(adapter)) => Some(SearchProvider::Hosted(adapter)),
             Some(RouteSender::Agent(_)) => Some(SearchProvider::Acp),
             None => None,

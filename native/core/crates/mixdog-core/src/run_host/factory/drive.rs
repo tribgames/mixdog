@@ -1241,7 +1241,6 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         cancel: cancel.clone(),
         requests: std::sync::atomic::AtomicU32::new(0),
         streamed_calls: Mutex::new(Vec::new()),
-        held_early: Mutex::new(None),
         task_waits: Mutex::default(),
         context: context.clone(),
         sink: sink.clone(),

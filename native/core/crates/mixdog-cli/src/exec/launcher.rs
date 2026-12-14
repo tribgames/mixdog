@@ -69,12 +69,13 @@ impl ResolvedCredentials {
         );
         let mut by_provider = HashMap::new();
         for provider in providers {
-            let api_key = keys.get(provider).await.ok().flatten();
-            let pool_credential = match accounts.current_provider_account_id(provider).await {
-                Ok(id) => accounts.account_path(provider, &id).ok().flatten(),
+            let canonical = mixdog_ai::service::routes::canonical_route_provider(provider);
+            let api_key = keys.get(&canonical).await.ok().flatten();
+            let pool_credential = match accounts.current_provider_account_id(&canonical).await {
+                Ok(id) => accounts.account_path(&canonical, &id).ok().flatten(),
                 Err(_) => None,
             };
-            by_provider.insert(provider.clone(), (api_key, pool_credential));
+            by_provider.insert(canonical, (api_key, pool_credential));
         }
         Self { by_provider }
     }
@@ -82,10 +83,12 @@ impl ResolvedCredentials {
 
 impl HostCredentials for ResolvedCredentials {
     fn api_key(&self, provider: &str) -> Option<String> {
-        self.by_provider.get(provider).and_then(|(key, _)| key.clone())
+        let canonical = mixdog_ai::service::routes::canonical_route_provider(provider);
+        self.by_provider.get(&canonical).and_then(|(key, _)| key.clone())
     }
     fn pool_credential(&self, provider: &str, _host_data_dir: &Path) -> Option<PathBuf> {
-        self.by_provider.get(provider).and_then(|(_, path)| path.clone())
+        let canonical = mixdog_ai::service::routes::canonical_route_provider(provider);
+        self.by_provider.get(&canonical).and_then(|(_, path)| path.clone())
     }
 }
 

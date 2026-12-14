@@ -1953,7 +1953,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_cli_check_and_usage_disable_auto_updater_with_literal_true() {
         let _ = mixdog_rt::testing::tokens();
-        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         let processes = Arc::new(AgyProbeProcesses::default());
         let cwd = std::env::temp_dir();
         let agents = Agents::new(AgentsParts {
@@ -1995,7 +1995,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cli_whose_acp_mode_never_answers_fails_its_check_within_the_probes_bound() {
         let _ = mixdog_rt::testing::tokens();
-        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         let processes = Arc::new(AgyProbeProcesses { silent: true, ..AgyProbeProcesses::default() });
         let cwd = std::env::temp_dir();
         let agents = Agents::new(AgentsParts {
@@ -2028,7 +2028,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cli_whose_version_run_never_ends_fails_its_check_and_the_run_is_ended() {
         let _ = mixdog_rt::testing::tokens();
-        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         let processes = Arc::new(AgyProbeProcesses { version_hangs: true, ..AgyProbeProcesses::default() });
         let cwd = std::env::temp_dir();
         let agents = Agents::new(AgentsParts {
@@ -2062,7 +2062,7 @@ mod tests {
     #[tokio::test]
     async fn the_official_servers_quota_is_never_read_from_the_clis_report() {
         let _ = mixdog_rt::testing::tokens();
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
         let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset").clone();
         let processes = Arc::new(AgyProbeProcesses::default());
@@ -2121,7 +2121,7 @@ mod tests {
     #[tokio::test]
     async fn a_reading_with_room_ends_the_stop_the_account_signed_out_of_outside_mixdog_met() {
         let _ = mixdog_rt::testing::tokens();
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
         let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset").clone();
         // The new account's report: the other models' weekly limit untouched.
@@ -2170,7 +2170,7 @@ mod tests {
     #[tokio::test]
     async fn a_reading_begun_before_a_stop_does_not_end_it() {
         let _ = mixdog_rt::testing::tokens();
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset").clone();
         let room = json!({ "groups": [{ "name": "Claude and GPT models", "buckets": [
             { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1, "reset_time": "2030-01-08T03:00:00Z" },
@@ -2220,7 +2220,7 @@ mod tests {
     /// The agents over the CLI's preset whose quota notice is known, with `processes` for its runs, the CLI read ready.
     fn quota_agents(processes: Arc<AgyProbeProcesses>) -> (Arc<Agents>, AgentPreset) {
         let _ = mixdog_rt::testing::tokens();
-        let mut presets = crate::preset::builtin();
+        let mut presets = crate::preset::test_presets();
         let cli = presets.iter_mut().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset");
         cli.quirks.quota_notice_prefix = Some(QUOTA_NOTICE.into());
         let cli = cli.clone();
@@ -2511,7 +2511,7 @@ mod tests {
     async fn no_agents_cli_runs_until_the_agents_are_turned_on() {
         let _ = mixdog_rt::testing::tokens();
         // The CLI alone: an official server's step before it would hold the CLI's update.
-        let presets: Vec<AgentPreset> = crate::preset::builtin().into_iter().filter(|preset| preset.id == "antigravity-cli").collect();
+        let presets: Vec<AgentPreset> = crate::preset::test_presets().into_iter().filter(|preset| preset.id == "antigravity-cli").collect();
         let cli = presets[0].clone();
         let turned_on = json!({ "builtins": { "acpAgents": { "installed": true } }, "modules": { "acpAgents": { "enabled": true } } });
         for (profile, ran) in [(json!({}), Vec::<&str>::new()), (turned_on, vec!["--version", "update", "--version", "acp", "--print"])] {
@@ -2604,7 +2604,7 @@ mod tests {
         for (case, refused, windows, files, used) in cases {
             let agents = Agents::new(AgentsParts {
                 refusals: Arc::new(Kept { refused, windows }),
-                presets: crate::preset::builtin(),
+                presets: crate::preset::test_presets(),
                 processes: Arc::new(AgyProbeProcesses::default()),
                 files: Arc::new(Held(files)),
                 fit: crate::mcp::in_process_fit(),
@@ -2629,7 +2629,7 @@ mod tests {
     #[tokio::test]
     async fn quota_read_is_launched_restricted_and_other_cli_runs_are_not() {
         let _ = mixdog_rt::testing::tokens();
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
         let cli = presets.iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset").clone();
         let processes = Arc::new(AgyProbeProcesses::default());
@@ -2708,7 +2708,7 @@ mod tests {
     #[tokio::test]
     async fn quota_read_forwards_preset_report_restrictions() {
         let _ = mixdog_rt::testing::tokens();
-        let base = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let base = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         for (env_remove, no_child_processes) in [(vec!["DISPLAY".to_owned(), "WAYLAND_DISPLAY".to_owned()], true), (Vec::new(), false)] {
             let mut preset = base.clone();
             preset.usage = Some(UsageReport::Command {
@@ -2830,7 +2830,7 @@ mod tests {
         }
         let path_env = std::env::join_paths([bin.as_path()]).unwrap().to_string_lossy().into_owned();
 
-        let mut presets = crate::preset::builtin();
+        let mut presets = crate::preset::test_presets();
         let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
         let cli_preset = presets.iter_mut().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         if let Some(UsageReport::Command { no_child_processes, .. }) = &mut cli_preset.usage {
@@ -2919,7 +2919,7 @@ mod tests {
         }
         let path_env = std::env::join_paths([bin.as_path()]).unwrap().to_string_lossy().into_owned();
 
-        let mut presets = crate::preset::builtin();
+        let mut presets = crate::preset::test_presets();
         let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
         let cli_preset = presets.iter_mut().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         if let Some(UsageReport::Command { no_child_processes, .. }) = &mut cli_preset.usage {
@@ -3014,7 +3014,7 @@ mod tests {
         }
         let path_env = std::env::join_paths([shims.as_path()]).unwrap().to_string_lossy().into_owned();
 
-        let mut presets = crate::preset::builtin();
+        let mut presets = crate::preset::test_presets();
         let official = presets.iter().find(|preset| preset.id == "antigravity").expect("antigravity preset").clone();
         let cli_preset = presets.iter_mut().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         if let Some(UsageReport::Command { no_child_processes, .. }) = &mut cli_preset.usage {
@@ -3097,7 +3097,7 @@ mod tests {
     #[tokio::test]
     async fn cli_probe_check_and_shutdown_wait_for_probe_process_to_exit() {
         let _ = mixdog_rt::testing::tokens();
-        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
         let cwd = std::env::temp_dir();
 
         // Normal check completion: `check_cli` must await the killed ACP probe's exit before returning.

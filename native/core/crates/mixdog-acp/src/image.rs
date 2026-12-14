@@ -1699,7 +1699,7 @@ mod tests {
 
     #[test]
     fn image_only_preset_enables_only_generate_image_and_leaves_ordinary_preset_unchanged() {
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset");
         let Some(OwnToolsOff::SessionMeta(ordinary_meta)) = &official.own_tools_off else {
             panic!("expected SessionMeta on official antigravity preset");

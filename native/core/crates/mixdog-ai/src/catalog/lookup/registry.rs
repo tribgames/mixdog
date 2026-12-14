@@ -51,7 +51,8 @@ fn row_of(provider: &str) -> Option<Row> {
         "grok-oauth" => Row { models_dev: Some("xai"), same_endpoint: false, limits_authoritative: true, ..BASE },
         "muse-code-oauth" => Row { models_dev: Some("meta"), limits_authoritative: true, seed: Some(Seed::Muse), ..BASE },
         "mimo-oauth" => Row { models_dev: Some("xiaomi"), same_endpoint: false, limits_authoritative: true, seed: Some(Seed::Mimo), ..BASE },
-        "antigravity-oauth" | "acp-antigravity" | "acp-antigravity-cli" => Row { relay: true, ladder_final: true, ..BASE },
+        "antigravity-oauth" => Row { relay: true, ladder_final: true, ..BASE },
+        "acp-antigravity" | "acp-antigravity-cli" => Row { relay: true, limits_authoritative: true, ladder_final: true, ..BASE },
         "command-code-oauth" => Row { relay: true, limits_authoritative: true, ..BASE },
         "cursor-oauth" | "devin-oauth" | "cursor-api" | "opencode-go" => Row { relay: true, ..BASE },
         "opencode-go-oauth" => Row { models_dev: Some("opencode-go"), relay: true, limits_authoritative: true, ..BASE },
@@ -145,28 +146,44 @@ pub fn priced_variant(provider: &str, id: &str) -> Option<Variant> {
     Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, row_multiplier: None })
 }
 
-/// Actual usable context window cap of a model served through Antigravity, reflecting its server-side limits
-/// (256,000 for Gemini/Claude on Antigravity ACP and for `gemini-4-*` on the Antigravity login; 128,000 for
-/// `gpt-oss-*`). The Gemini API itself serves the window its model list reports.
+pub(super) fn is_acp_antigravity(provider: &str) -> bool {
+    matches!(mixdog_js::js_trim(provider).to_ascii_lowercase().as_str(), "acp-antigravity" | "acp-antigravity-cli")
+}
+
+/// Server-side context window cap applied to legacy `antigravity-oauth` `gemini-4-*` rows.
+pub(super) fn antigravity_oauth_window_cap(model: &str, provider: &str) -> Option<u64> {
+    let m = mixdog_js::js_trim(model).to_ascii_lowercase();
+    let p = mixdog_js::js_trim(provider).to_ascii_lowercase();
+    (p == "antigravity-oauth" && m.starts_with("gemini-4-")).then_some(256_000)
+}
+
+/// Cold fallback context window for Antigravity ACP models when the provider reports none
+/// (`1_048_576` for Gemini chat families, `1_000_000` for Claude Opus/Sonnet/Fable/Mythos,
+/// `200_000` for other Claude models, `131_072` for `gpt-oss-*` and `gemini-nano-banana*`),
+/// plus the legacy `antigravity-oauth` `gemini-4-*` cap (`256_000`). Provider-supplied limits
+/// on Antigravity ACP are authoritative and are never capped down by this fallback.
 pub fn guess_context_window(model: &str, provider: &str) -> Option<u64> {
     let m = mixdog_js::js_trim(model).to_ascii_lowercase();
     let p = mixdog_js::js_trim(provider).to_ascii_lowercase();
     if m.is_empty() {
         return None;
     }
-    let is_acp_antigravity = matches!(p.as_str(), "acp-antigravity" | "acp-antigravity-cli");
-    if is_acp_antigravity {
-        if m.starts_with("gpt-oss") {
-            return Some(128_000);
+    if is_acp_antigravity(&p) {
+        if m.starts_with("gpt-oss") || m.starts_with("gemini-nano-banana") {
+            return Some(131_072);
         }
-        if m.starts_with("gemini-") || m.starts_with("claude-") {
-            return Some(256_000);
+        if m.starts_with("gemini-") {
+            return Some(1_048_576);
         }
+        if let Some(rest) = m.strip_prefix("claude-") {
+            if ["opus", "sonnet", "fable", "mythos"].iter().any(|kind| rest.starts_with(kind)) {
+                return Some(1_000_000);
+            }
+            return Some(200_000);
+        }
+        return None;
     }
-    if p == "antigravity-oauth" && m.starts_with("gemini-4-") {
-        return Some(256_000);
-    }
-    None
+    antigravity_oauth_window_cap(&m, &p)
 }
 
 /// `VERIFIED_CORRECTIONS[provider][model]`.
@@ -178,7 +195,7 @@ pub fn metadata_correction(provider: &str, model: &str) -> Option<Obj> {
         out.insert("reasoningOptions".into(), json!([{"type": "effort", "values": levels}]));
         return Some(out);
     }
-    if let Some(cap) = guess_context_window(model, &key) {
+    if let Some(cap) = antigravity_oauth_window_cap(model, &key) {
         let mut out = Obj::new();
         out.insert("contextWindow".into(), json!(cap));
         out.insert("maxContextWindow".into(), json!(cap));

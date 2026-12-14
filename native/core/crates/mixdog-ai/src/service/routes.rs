@@ -64,6 +64,7 @@ pub fn canonical_route_provider(value: &str) -> String {
         "xai-api" => "xai",
         "gemini-api" => "gemini",
         "anthropic-api" => "anthropic",
+        "acp-antigravity-cli" => "acp-antigravity",
         other => other,
     }
     .to_owned()

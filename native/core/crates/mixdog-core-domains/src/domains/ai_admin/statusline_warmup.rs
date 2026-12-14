@@ -9,9 +9,11 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_ai::accounts::ACCOUNT_PROVIDERS;
 use mixdog_ai::catalog::ProviderReadiness;
 use mixdog_ai::service::admin_route::Obj;
 use mixdog_ai::service::admin_route::clean;
+use mixdog_ai::service::routes::canonical_route_provider;
 use mixdog_core_config::config::Config;
 use serde_json::Value;
 use serde_json::json;
@@ -84,7 +86,8 @@ impl Bindings {
     /// `oauthProviderId()`.
     fn oauth_route(&self) -> Option<Obj> {
         let route = (self.route)();
-        clean(route.get("provider")).contains("oauth").then_some(route)
+        let provider = canonical_route_provider(&clean(route.get("provider")));
+        ACCOUNT_PROVIDERS.contains(&provider.as_str()).then_some(route)
     }
 }
 
@@ -228,7 +231,7 @@ impl StatuslineWarmup {
             return Ok(None);
         }
         bound.prep.ensure_config_for_route_provider();
-        let provider = clean(route.get("provider"));
+        let provider = canonical_route_provider(&clean(route.get("provider")));
         if !bound.prep.ensure_provider_ready(&provider).await? || bound.gates.closing() {
             return Ok(None);
         }
@@ -273,5 +276,61 @@ impl StatuslineWarmup {
                 None => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ai_admin::model_warmup::WarmupMarks;
+
+    struct NoopPrep;
+
+    #[async_trait]
+    impl UsagePrep for NoopPrep {
+        async fn keychain_prewarm(&self) {}
+        fn ensure_config_for_route_provider(&self) {}
+        async fn ensure_provider_ready(&self, _provider: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    struct NoopSink;
+
+    impl StatuslineSink for NoopSink {
+        fn refresh_route(&self, _route: &Obj) {}
+    }
+
+    struct NoopGates;
+
+    impl WarmupMarks for NoopGates {
+        fn profile(&self, _event: &str, _detail: Option<Value>) {}
+        fn running(&self, _slot: &'static str, _running: bool) {}
+    }
+
+    impl WarmupGates for NoopGates {
+        fn busy(&self) -> Option<&'static str> {
+            None
+        }
+        fn closing(&self) -> bool {
+            false
+        }
+        fn closed(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn bindings_for(provider: &str) -> Bindings {
+        let route = json!({ "provider": provider, "model": "m" }).as_object().cloned().expect("route object");
+        Bindings { route: Arc::new(move || route.clone()), prep: Arc::new(NoopPrep), sink: Arc::new(NoopSink), gates: Arc::new(NoopGates) }
+    }
+
+    #[test]
+    fn oauth_route_admits_acp_antigravity_and_rejects_non_account_providers() {
+        assert!(bindings_for("acp-antigravity").oauth_route().is_some());
+        assert!(bindings_for("acp-antigravity-cli").oauth_route().is_some());
+        assert!(bindings_for("openai-oauth").oauth_route().is_some());
+        assert!(bindings_for("openai").oauth_route().is_none());
+        assert!(bindings_for("custom-oauth").oauth_route().is_none());
     }
 }

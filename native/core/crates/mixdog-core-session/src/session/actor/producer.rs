@@ -444,8 +444,8 @@ impl SessionActor {
             ProducerMsg::PeekSteers { turn, request, reply } => {
                 self.peek_steers(turn, request, reply);
             }
-            ProducerMsg::CanSendNow { turn, qid, reply } => {
-                self.can_send_now(turn, &qid, reply);
+            ProducerMsg::CanSendNow { turn, qid, interrupt, reply } => {
+                self.can_send_now(turn, &qid, interrupt, reply);
             }
             ProducerMsg::ReserveSteers { turn, request, only_qid, expected, now_ms, before, cancel, reply } => {
                 self.prepare_reserve_steers(turn, request, only_qid, expected, now_ms, before, cancel, reply);
@@ -679,7 +679,7 @@ impl SessionActor {
         let _ = reply.send(preview);
     }
 
-    fn can_send_now(&self, turn: TurnId, qid: &QueuedId, reply: oneshot::Sender<bool>) {
+    fn can_send_now(&mut self, turn: TurnId, qid: &QueuedId, interrupt: bool, reply: oneshot::Sender<bool>) {
         let valid = self.active(&turn)
             && !self.run.as_ref().is_some_and(|run| run.token.is_cancelled())
             && self.projected.queue.iter().find(|q| q.qid == qid.as_str()).is_some_and(|q| {
@@ -690,7 +690,8 @@ impl SessionActor {
                     && q.entry.get("priority").and_then(Value::as_str) == Some("now")
                     && self.can_claim_steer(q.qid.as_str(), &q.entry)
             });
-        let _ = reply.send(valid);
+        let accepted = valid && (!interrupt || (!reply.is_closed() && self.interrupt_for_priority(&turn, qid)));
+        let _ = reply.send(accepted);
     }
 
     fn matches_expected_groups(actual: &[SteerInput], expected: &[ExpectedSteerGroup]) -> bool {

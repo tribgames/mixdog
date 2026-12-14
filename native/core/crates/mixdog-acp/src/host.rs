@@ -1018,7 +1018,7 @@ mod tests {
 
     fn test_agents(files: Arc<dyn TextFiles>, processes: Arc<dyn ProcessManager>) -> (Arc<Agents>, AgentPreset, AbsPath) {
         let cwd = std::env::current_dir().expect("cwd");
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let preset = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
         let agents = Agents::new(AgentsParts {
             presets: presets.clone(),
@@ -1954,7 +1954,7 @@ mod tests {
         let processes = MockStandbyProcesses::new();
         let enabled = Arc::new(AtomicBool::new(false));
         let cwd = std::env::current_dir().expect("cwd");
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let preset = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
         let agents = Agents::new(AgentsParts {
             presets,

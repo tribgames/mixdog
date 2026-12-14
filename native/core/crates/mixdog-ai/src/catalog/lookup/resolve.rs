@@ -675,7 +675,10 @@ impl Lookup<'_> {
             row.map(|row| roster_row_metadata(provider, &row, listed.is_some() && states_efforts_of(&row, original_id)))
         };
         let seed = source.as_ref().and_then(|s| registry::seed_row(s, original_id));
-        if meta.is_none() && cached.is_none() && seed.is_none() && guess.is_none() {
+        let acp_fallback = registry::is_acp_antigravity(provider)
+            .then(|| registry::guess_context_window(original_id, provider).or_else(|| registry::guess_context_window(&id, provider)))
+            .flatten();
+        if meta.is_none() && cached.is_none() && seed.is_none() && guess.is_none() && acp_fallback.is_none() {
             return None;
         }
         let listed_meta = listed.map(|(row, stated)| roster_row_metadata(provider, row, stated));
@@ -698,6 +701,12 @@ impl Lookup<'_> {
             meta = merge_metadata(meta, Some(roster), true, !authoritative);
         }
         meta = with_seed_fallback(meta, seed.as_ref(), source_provider);
+        if let Some(fallback) = acp_fallback {
+            let target = meta.get_or_insert_with(Obj::new);
+            if !truthy(target.get("contextWindow")) {
+                target.insert("contextWindow".into(), json!(fallback));
+            }
+        }
         let ladders = [cached.as_ref().and_then(|c| c.get("rawProviderModel")), listed]
             .into_iter()
             .flatten()
@@ -815,7 +824,7 @@ pub fn enrich_model_stating(lookup: &Lookup<'_>, listed: &Value, stated: bool) -
     }
     let mut window = first_truthy(&[listed.get("contextWindow"), meta.get("contextWindow")]).cloned();
     let mut max_window = first_truthy(&[listed.get("maxContextWindow"), meta.get("maxContextWindow")]).cloned();
-    if let Some(cap) = registry::guess_context_window(id, provider) {
+    if let Some(cap) = registry::antigravity_oauth_window_cap(id, provider) {
         window = match window.as_ref().and_then(Value::as_u64) {
             Some(current) => Some(json!(current.min(cap))),
             None => Some(json!(cap)),

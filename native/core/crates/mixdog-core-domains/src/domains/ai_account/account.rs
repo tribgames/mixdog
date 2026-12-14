@@ -339,6 +339,8 @@ impl AccountService {
                 // The credential is renewed first, so the setup read below reports its new expiry.
                 if let Some((provider, minimum)) = renewal_of(params)? {
                     admin.renew_provider_credential(provider, minimum).await.map_err(into)?;
+                } else if flag("force") || flag("refresh") {
+                    admin.check_acp_upgrade().await;
                 }
                 self.setup.get(flag("force"), flag("refresh"), flag("unlockKeychain"), flag("recheckKeychain")).await.map_err(into)?;
                 json!({})

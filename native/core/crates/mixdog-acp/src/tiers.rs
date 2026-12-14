@@ -141,7 +141,7 @@ mod tests {
     }
 
     fn quirks(id: &str) -> Quirks {
-        crate::preset::builtin().into_iter().find(|preset| preset.id == id).expect("the preset").quirks
+        crate::preset::test_presets().into_iter().find(|preset| preset.id == id).expect("the preset").quirks
     }
 
     /// What `agy` 1.5.15 lists, in its order (a part of it).

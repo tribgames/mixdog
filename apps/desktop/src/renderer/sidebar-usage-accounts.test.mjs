@@ -717,3 +717,86 @@ test('opening the account picker moves focus into its popup at the end of the pa
   assert.ok(popup);
   assert.ok(popup.contains(document.activeElement), 'focus is inside the popup');
 });
+
+test('acp-antigravity loads multi-account roster in SidebarUsage (collapsed, expanded, picker) and ActivityRail', async (t) => {
+  const { root } = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Element'], rootId: 'root' });
+  Object.defineProperty(window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 2000 });
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  const requested = [];
+  const acpApi = {
+    async invokeCapability({ capability, args }) {
+      assert.equal(capability, 'getProviderAccounts');
+      requested.push(args[0]);
+      if (args[0] === 'acp-antigravity') {
+        return {
+          value: roster([
+            { id: 'ag-1', label: 'Work', email: 'work@mixdog.test', usage: { windows: [{ label: '7D', usedPct: 35 }] } },
+            { id: 'ag-2', label: 'Personal', email: 'personal@mixdog.test', usage: { windows: [{ label: '7D', usedPct: 75 }] } },
+          ]),
+        };
+      }
+      return { value: { selectedId: null, accounts: [] } };
+    },
+  };
+  publishUsageDashboard({
+    rows: [
+      {
+        id: 'acp-antigravity',
+        label: 'Antigravity ACP',
+        group: 'oauth',
+        authenticated: true,
+        windows: [{ label: '7D', usedPct: 35 }],
+      },
+    ],
+  });
+
+  // Collapsed SidebarUsage: fetches acp-antigravity accounts and renders the picker trigger with account count.
+  const acpRow = () => document.querySelector('[data-usage-provider="antigravity-acp"]');
+  await act(async () => root.render(React.createElement(SidebarUsage, { api: acpApi })));
+  await waitFor(() => acpRow()?.querySelector('.provider-account-picker-trigger.has-label'));
+  assert.ok(requested.includes('acp-antigravity'));
+  assert.equal(text(acpRow().querySelector('.provider-account-picker-trigger.has-label')), 'Work · 2 accounts');
+
+  // Expanded SidebarUsage: renders each acp-antigravity account row and keeps the account picker button.
+  await act(async () => root.render(React.createElement(SidebarUsage, { api: acpApi, accountsExpanded: true })));
+  await waitFor(() => acpRow()?.querySelectorAll('.sidebar-usage-account').length === 2);
+  assert.equal(text(acpRow().querySelector('.sidebar-usage-account-count')), '2 accounts');
+  assert.ok(acpRow().querySelector('.provider-account-picker-trigger'));
+  assert.deepEqual(
+    [...acpRow().querySelectorAll('.sidebar-usage-account-name')].map(text),
+    ['Work', 'Personal']
+  );
+  assert.deepEqual(
+    [...acpRow().querySelectorAll('.sidebar-usage-account .sidebar-usage-meter b')].map(text),
+    ['35%', '75%']
+  );
+
+  // ActivityRail with expanded accounts: loads acp-antigravity roster and expands both account slots.
+  const settings = { usagePinned: true, usageAccountsExpanded: true, usageRailShortLong: false, usageRailSlotsAll: true };
+  window.mixdogDesktop = {
+    readActivityRailPins: async () => null,
+    subscribeActivityRailPins: () => () => {},
+    readSettings: async () => ({ ...settings }),
+    updateSetting: async (key, value) => {
+      settings[key] = value;
+      return { ...settings };
+    },
+  };
+  await act(async () =>
+    root.render(
+      React.createElement(ActivityRail, {
+        settingsOpen: false,
+        onOpenSettings() {},
+        usageApi: acpApi,
+        navigationItems: [],
+        activeNavigationId: null,
+        onSelectNavigation() {},
+      })
+    )
+  );
+  await waitFor(() => pinKeys().length === 2);
+  assert.deepEqual(pinKeys(), ['antigravity-acp:ag-1', 'antigravity-acp:ag-2']);
+});

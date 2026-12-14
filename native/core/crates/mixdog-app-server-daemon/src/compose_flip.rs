@@ -842,7 +842,7 @@ mod tests {
         let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder));
         let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
 
-        let presets = mixdog_acp::preset::builtin();
+        let presets = mixdog_acp::preset::test_presets();
         let antigravity = presets.iter().find(|p| p.provider == "acp-antigravity").expect("builtin antigravity preset");
         let mut seeded = mixdog_acp::agents::Windows::new();
         seeded.entry(antigravity.id.clone()).or_default().insert("gemini-3-flash".into(), 250_000);
@@ -2868,8 +2868,16 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             random_hex: Arc::new(|| rand::random::<[u8; 16]>().iter().map(|byte| format!("{byte:02x}")).collect()),
         },
     ));
+    let agy_ephemeral_deps = crate::acp_tools::NativeAgyEphemeralDeps {
+        data_dir: b.data_dir.clone(),
+        accounts: account_store.clone(),
+        rotation: rotation.clone(),
+        http: http_send.clone(),
+        download_http: reqwest::Client::new(),
+        now_ms: now_ms.clone(),
+    };
     let acp_image: Arc<dyn mixdog_services::media::AcpImageBackend> =
-        Arc::new(crate::acp_tools::AcpImageAdapter(mixdog_acp::image::AgentImageGen::new(acp_agents.clone())));
+        Arc::new(crate::acp_tools::NativeAgyImageBackend::new(agy_ephemeral_deps.clone(), mixdog_acp::image::AgentImageGen::new(acp_agents.clone())));
     // The Dreamina connector: the lane's sign-in check and catalog, its generations, and the connector settings.
     let dreamina = mixdog_services::media::Dreamina::new(
         Arc::new(mixdog_services::media::ProcessCli::new(
@@ -2981,6 +2989,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 crate::mcp_surface::UrlOpener::is_wsl(&b.env),
             ),
         });
+    if !model_proxy_client_mode && b.acp_data_dir.is_none() && acp_agents.enabled() && acp_agents.preset_of_route("acp-antigravity").is_none() {
+        provider_admin.start_acp_upgrade(http_send.clone(), b.cancel.child_token()).await;
+    }
     // The one settings effects: `DomainSeams.settings_effects` and the MCP inputs hold this `Arc`.
     let settings_effects = crate::domain_seams::settings_effects::DaemonSettingsEffects::new(
         configured_shell.clone(),
@@ -4038,7 +4049,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             account: Arc::new(account_store.clone()), // the roster each row's account is read from
             now: mixdog_tools::web::SenderDeps::system_clock(),
         },
-        mixdog_acp::search::AgentWebSearch::new(acp_agents.clone()),
+        crate::acp_tools::NativeAgySearchBackend::new(agy_ephemeral_deps, mixdog_acp::search::AgentWebSearch::new(acp_agents.clone())),
     );
     let hosted_search: Arc<dyn mixdog_tools::web::NativeWebSearch> =
         mixdog_tools::web::HostedWebSearch::new(mixdog_tools::web::ConfiguredSearchRoutes::new(search_host), search_sender);

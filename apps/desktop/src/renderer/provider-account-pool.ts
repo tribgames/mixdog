@@ -25,6 +25,7 @@ export type ProviderAccount = {
   identity?: string;
   /** Sign-in email of the real account, when the provider exposes one. */
   email?: string;
+  plan?: string;
   blockedUntil?: number;
   usage?: { windows?: UsageWindow[]; checkedAt?: number } | null;
   /** The limit holding the account: account-wide, or only one model family's

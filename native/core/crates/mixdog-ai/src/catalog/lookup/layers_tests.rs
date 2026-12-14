@@ -144,20 +144,80 @@ fn enrichment_adds_the_catalogs_facts_to_a_listed_row_and_keeps_the_rows_own_lim
 }
 
 #[test]
-fn antigravity_and_gemini_4_context_windows_are_capped_accurately() {
+fn antigravity_acp_cold_fallback_matches_families_and_keeps_legacy_oauth_cap() {
     let tables = Tables::new(json!({}), json!({}), Vec::new());
     let lookup = tables.lookup();
-    for model in ["gemini-4-neon", "gemini-4-neon-high", "gemini-4-argon", "gemini-4-hydrogen", "claude-opus-5.5"] {
-        let meta = lookup.lookup(model, "acp-antigravity", None).expect("known Antigravity ACP cap");
-        assert_eq!(meta["contextWindow"], json!(256_000), "{model}");
-        let enriched = enrich_model(&lookup, &json!({ "id": model, "provider": "acp-antigravity", "contextWindow": 1_048_576, "maxContextWindow": 1_048_576 }));
-        assert_eq!(enriched["contextWindow"], json!(256_000), "enriched {model} capped below 1M");
-        assert_eq!(enriched["maxContextWindow"], json!(256_000), "enriched {model} maxContextWindow capped consistently");
+    for (model, want) in [
+        ("gemini-4-carbon", 1_048_576),
+        ("gemini-4-argon", 1_048_576),
+        ("gemini-4-hydrogen", 1_048_576),
+        ("gemini-4-neon", 1_048_576),
+        ("gemini-4-neon-high", 1_048_576),
+        ("gemini-3.8-flash", 1_048_576),
+        ("claude-opus-5-5", 1_000_000),
+        ("claude-opus-5.5", 1_000_000),
+        ("claude-sonnet-5-5", 1_000_000),
+        ("claude-sonnet-5.5", 1_000_000),
+        ("claude-haiku-4-5", 200_000),
+        ("gpt-oss-120b-medium", 131_072),
+        ("gemini-nano-banana-3", 131_072),
+    ] {
+        assert_eq!(super::guess_context_window(model, "acp-antigravity"), Some(want), "{model}");
+        let meta = lookup.lookup(model, "acp-antigravity", None).expect("known Antigravity ACP cold fallback");
+        assert_eq!(meta["contextWindow"], json!(want), "{model}");
+        let cold_enriched = enrich_model(&lookup, &json!({ "id": model, "provider": "acp-antigravity" }));
+        assert_eq!(cold_enriched["contextWindow"], json!(want), "cold enriched {model}");
+        assert!(cold_enriched.get("maxContextWindow").is_none(), "cold fallback does not fabricate maxContextWindow for {model}");
     }
-    let oss = lookup.lookup("gpt-oss-120b-medium", "acp-antigravity-cli", None).expect("known gpt-oss cap");
-    assert_eq!(oss["contextWindow"], json!(128_000));
+    let oss = lookup.lookup("gpt-oss-120b-medium", "acp-antigravity-cli", None).expect("known gpt-oss fallback");
+    assert_eq!(oss["contextWindow"], json!(131_072));
+    assert_eq!(super::guess_context_window("gpt-oss-120b-medium", "acp-antigravity-cli"), Some(131_072));
+    assert_eq!(super::guess_context_window("default", "acp-antigravity"), None);
+    assert_eq!(super::guess_context_window("custom-model-v1", "acp-antigravity"), None);
+
+    // Legacy antigravity-oauth retains its existing cap unchanged.
     assert_eq!(super::guess_context_window("gemini-4-neon", "antigravity-oauth"), Some(256_000));
-    assert_eq!(super::guess_context_window("gpt-oss-120b-medium", "acp-antigravity-cli"), Some(128_000));
+    let oauth_enriched = enrich_model(
+        &lookup,
+        &json!({ "id": "gemini-4-neon", "provider": "antigravity-oauth", "contextWindow": 1_048_576, "maxContextWindow": 1_048_576 }),
+    );
+    assert_eq!(oauth_enriched["contextWindow"], json!(256_000));
+    assert_eq!(oauth_enriched["maxContextWindow"], json!(256_000));
+}
+
+#[test]
+fn antigravity_acp_provider_supplied_limits_are_authoritative_through_enrichment() {
+    let tables = Tables {
+        litellm: Overlay::from_projected_litellm(&project_litellm(&json!({}))),
+        models_dev: Overlay::from_projected_models_dev(&project_models_dev(&json!({}))),
+        rosters: Rosters::from_rows([("acp-antigravity-models.json".to_owned(), vec![json!({ "id": "gemini-4-neon", "contextWindow": 256_000 })])]),
+    };
+    let lookup = tables.lookup();
+
+    // Full 1M and larger-than-fallback supplied limits survive uncapped.
+    for (model, window) in [("gemini-4-neon", 1_048_576), ("gemini-4-neon", 2_000_000), ("claude-opus-5-5", 1_000_000), ("gpt-oss-120b-medium", 262_144)] {
+        let enriched = enrich_model(&lookup, &json!({ "id": model, "provider": "acp-antigravity", "contextWindow": window, "maxContextWindow": window }));
+        assert_eq!(enriched["contextWindow"], json!(window), "{model}");
+        assert_eq!(enriched["maxContextWindow"], json!(window), "{model} maxContextWindow");
+    }
+
+    // Smaller supplied window survives without inflating maxContextWindow to the cold fallback.
+    let smaller = enrich_model(&lookup, &json!({ "id": "gemini-4-neon", "provider": "acp-antigravity", "contextWindow": 512_000 }));
+    assert_eq!(smaller["contextWindow"], json!(512_000));
+    assert!(smaller.get("maxContextWindow").is_none());
+
+    // Distinct supplied contextWindow and maxContextWindow both survive.
+    let split = enrich_model(&lookup, &json!({ "id": "gemini-4-neon", "provider": "acp-antigravity", "contextWindow": 256_000, "maxContextWindow": 512_000 }));
+    assert_eq!(split["contextWindow"], json!(256_000));
+    assert_eq!(split["maxContextWindow"], json!(512_000));
+
+    // Unknown models with provider-supplied windows stay untouched.
+    let custom = enrich_model(
+        &lookup,
+        &json!({ "id": "custom-model-v1", "provider": "acp-antigravity", "contextWindow": 400_000, "maxContextWindow": 400_000 }),
+    );
+    assert_eq!(custom["contextWindow"], json!(400_000));
+    assert_eq!(custom["maxContextWindow"], json!(400_000));
 }
 
 /// The Gemini API serves the window its own model list reports: Antigravity's cap is not that provider's.
@@ -188,7 +248,7 @@ fn capability_only_override_keeps_litellm_rates_and_capped_limits() {
     });
     let tables = Tables::new(litellm, json!({}), Vec::new());
     let lookup = tables.lookup();
-    for (provider, window) in [("gemini", 1_048_576), ("antigravity-oauth", 256_000), ("acp-antigravity", 256_000)] {
+    for (provider, window) in [("gemini", 1_048_576), ("antigravity-oauth", 256_000), ("acp-antigravity", 1_048_576)] {
         let meta = lookup.lookup("gemini-4-neon", provider, None).expect("priced neon");
         assert_eq!(meta["contextWindow"], json!(window), "{provider}");
         assert!(close(&meta["inputCostPerM"], 3.0), "{provider}: {meta:?}");
@@ -196,4 +256,11 @@ fn capability_only_override_keeps_litellm_rates_and_capped_limits() {
         assert!(close(&meta["cacheReadCostPerM"], 0.3), "{provider}: {meta:?}");
         assert_eq!(meta["pricingSource"], json!("litellm"), "{provider}");
     }
+    let supplied = enrich_model(
+        &lookup,
+        &json!({ "id": "gemini-4-neon", "provider": "acp-antigravity", "contextWindow": 512_000, "maxContextWindow": 512_000 }),
+    );
+    assert_eq!(supplied["contextWindow"], json!(512_000));
+    assert_eq!(supplied["maxContextWindow"], json!(512_000));
+    assert!(close(&supplied["inputCostPerM"], 3.0) && close(&supplied["outputCostPerM"], 15.0) && close(&supplied["cacheReadCostPerM"], 0.3));
 }

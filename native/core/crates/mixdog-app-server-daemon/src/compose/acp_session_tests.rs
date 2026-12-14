@@ -47,7 +47,7 @@ fn the_fake_agents_process() {
 fn fake_preset() -> AgentPreset {
     let test = format!("{}::the_fake_agents_process", module_path!().split_once("::").expect("a module of the crate").1);
     let run = |argument: &str| -> Vec<String> { ["--exact", &test, "--nocapture", "--", AGENT, argument].map(str::to_owned).to_vec() };
-    let shipped = crate::acp_tools::builtin_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the CLI's preset");
+    let shipped = mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the CLI's preset");
     AgentPreset {
         command: std::env::current_exe().expect("the test binary").to_string_lossy().into_owned(),
         args: run("acp"),

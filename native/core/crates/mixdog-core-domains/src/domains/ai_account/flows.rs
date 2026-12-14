@@ -209,6 +209,7 @@ fn login_deadline(provider: &str, device: bool) -> Option<(Duration, Option<&'st
         "devin-oauth" => (minutes(5), Some("Browser authentication timed out after 300000ms")),
         "mimo-oauth" => (minutes(5), Some("MiMo login timed out after 300s")),
         "antigravity-oauth" => (minutes(5), Some("Antigravity OAuth browser authentication timed out after 300000ms")),
+        "acp-antigravity" => (minutes(10), Some("Antigravity CLI login timed out after 10m")),
         "command-code-oauth" => (minutes(2), Some("Command Code login timed out after 120s")),
         _ => return None,
     })

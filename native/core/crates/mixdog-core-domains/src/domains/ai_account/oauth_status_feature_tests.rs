@@ -24,7 +24,7 @@ fn summary(row: &Value) -> (String, bool, bool, bool, bool) {
 #[test]
 fn only_the_ten_providers_are_described_and_each_with_nothing_stored_is_not_set() {
     assert_eq!(describe_oauth("unknown", None, NOW), None);
-    assert_eq!(PROVIDERS.len(), 10);
+    assert_eq!(PROVIDERS.len(), 11);
     for provider in PROVIDERS {
         let row = describe_oauth(provider, None, NOW).unwrap();
         assert_eq!(summary(&row), ("Not Set".to_owned(), false, false, false, false), "{provider}");
@@ -74,6 +74,17 @@ fn key_style_providers_are_valid_with_a_key_and_never_expire() {
     assert_eq!(describe_oauth("muse-code-oauth", Some(&json!({})), NOW).unwrap()["status"], "Not Set");
     assert_eq!(described("command-code-oauth", json!({ "userId": "u1", "userName": "Ada" }))["detail"], "Mixdog token store; API key");
     assert_eq!(described("mimo-oauth", json!({ "uid": "u9" }))["identityId"], "u9");
+}
+
+#[test]
+fn revoked_antigravity_cli_keeps_identity_and_plan_but_requires_reconnect() {
+    let row = described("acp-antigravity", json!({
+        "access_token": "a", "refresh_token": "r", "expires_at": NOW + MINUTE, "email":"sample@example.com",
+        "reauth_required": true, "plan":"Plus"
+    }));
+    assert_eq!(summary(&row), ("Reauth Required".to_owned(), false, false, false, true));
+    assert_eq!(row["plan"], "Plus");
+    assert_eq!(row["email"], "sample@example.com");
 }
 
 #[test]

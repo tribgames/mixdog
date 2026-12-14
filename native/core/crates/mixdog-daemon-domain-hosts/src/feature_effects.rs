@@ -71,7 +71,7 @@ impl FeatureEffects for DaemonFeatureEffects {
     }
 
     fn acp_agents_status(&self) -> Option<Value> {
-        Some(self.acp_agents.status())
+        (!self.acp_agents.presets().is_empty()).then(|| self.acp_agents.status())
     }
 
     async fn verify_acp_agents(&self) {

@@ -389,6 +389,7 @@ impl Run {
         let mut options = self.config.options.clone();
         // One identity per send, shared by its attempts: the run's options would hand every send of the run the same one.
         options.send_identity = self.send_identity.clone();
+        options.send_identity.turn_cancel = Some(self.cancel.clone());
         options.provider_state = self.provider_state.clone();
         let provider = Arc::clone(&self.provider);
         options.send_group = Some(self.send_group.get_or_insert_with(|| SendGroup::new(provider)).id.clone());
@@ -1026,8 +1027,23 @@ impl Run {
         let mut observed_done_ids = std::collections::HashSet::<String>::new();
         let gate = WireGate::arm(&self.settle_gate, &mut *stream);
         let mut streamed_step = crate::batch::StepCalls::default();
+        let steer = self.env.steer.clone();
+        let mut send_now = std::pin::pin!(steer.wait_for_send_now());
+        let preemptible = provider.id().as_str() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
+        let turn_cancel = self.cancel.clone();
         loop {
-            let mut pending = std::pin::pin!(stream.next());
+            let watch = preemptible && !builder.completed() && builder.so_far().tool_calls.is_empty();
+            let mut pending = std::pin::pin!(async {
+                if !watch {
+                    return stream.next().await;
+                }
+                tokio::select! {
+                    biased;
+                    () = turn_cancel.cancelled() => None,
+                    () = &mut send_now => None,
+                    next = stream.next() => next,
+                }
+            });
             // The stages an open stream raises (a WebSocket resume's retry) are delivered with each poll that raised them,
             // as an attempt's are.
             let ready = std::future::poll_fn(|cx| {
@@ -1048,6 +1064,10 @@ impl Run {
                     next
                 }
             };
+            if watch && self.cancel.is_cancelled() {
+                gate.close();
+                return Err(AgentError::Aborted);
+            }
             let event = match next {
                 None => break,
                 Some(Err(error)) => {
@@ -1060,6 +1080,12 @@ impl Run {
                 }
                 Some(Ok(event)) => event,
             };
+            if let StreamEvent::Usage(usage) = &event
+                && usage.is_context_only()
+            {
+                self.env.observer.context_update(self.iterations, &self.model, usage.clone(), self.send_started_ms);
+                continue;
+            }
             // The boundaries the stream's events are: a whole protocol payload, and the first output among them. An adapter that
             // publishes its own has already moved the attempt; the same boundary is then a no-op.
             if is_protocol_payload(&event) {

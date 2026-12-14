@@ -4518,6 +4518,22 @@ async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts
                     run.cancel.cancelled().await;
                     RunOutcome::Interrupted
                 }
+                "work-3" => {
+                    at.store(4, SeqCst);
+                    s.notify_waiters();
+                    let qid = run.port.wait_prioritized().await;
+                    let permit = run.port.reserve_steer_by_id(qid, drain(DrainStage::Terminal), 1_000, None, run.cancel.clone()).await.unwrap().unwrap();
+                    let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm");
+                    armed.journal_intent().await.unwrap();
+                    armed.mark_exposed();
+                    let _ = armed.finish(super::run::DeliveryOutcome::PossiblySent).await;
+                    at.store(5, SeqCst);
+                    s.notify_waiters();
+                    let qid = run.port.wait_prioritized().await;
+                    assert!(run.port.interrupt_for_send_now(qid).await);
+                    run.cancel.cancelled().await;
+                    RunOutcome::Interrupted
+                }
                 _ => RunOutcome::Completed(Default::default()),
             }
         })
@@ -4582,6 +4598,20 @@ async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts
     assert_eq!(receipt["kind"], "accepted", "{receipt}");
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && lock(&started).len() == 3).then_some(())).await;
     assert_eq!(*lock(&started), ["work-1", "work-2", "held takeover"]);
+
+    turn(&handle, "work-3", "op-6").await;
+    eventually_on!(&[&stage], || (reached.load(SeqCst) == 4).then_some(())).await;
+    let reply = handle.request(request(
+        "turn/start",
+        json!({ "threadId": handle.id, "opId": "op-7", "input": { "prompt": "now", "options": { "priority": "later" } } }),
+        "op-7",
+    )).await.unwrap();
+    let Reply::Value(queued) = reply else { panic!("turn/start answers a value") };
+    handle.cell.steer(None, QueuedId::from(queued["queuedId"].as_str().unwrap())).unwrap();
+    eventually_on!(&[&stage], || (reached.load(SeqCst) == 5).then_some(())).await;
+    handle.cell.steer(None, QueuedId::from(queued["queuedId"].as_str().unwrap())).unwrap();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && lock(&started).len() == 5).then_some(())).await;
+    assert_eq!(*lock(&started), ["work-1", "work-2", "held takeover", "work-3", "now"]);
 }
 
 /// Stopping a running turn when only a `later` ("run after the task") message is queued must stop as with an empty

@@ -154,6 +154,7 @@ pub fn credential_until(provider: &str, doc: &Map<String, Value>) -> f64 {
         "muse-code-oauth" => always(non_blank(doc.get("accessToken")) && non_blank(doc.get("apiKey"))),
         "opencode-go-oauth" => always(non_blank(doc.get("access_token")) && non_blank(doc.get("refresh_token"))),
         "antigravity-oauth" => always(both("access_token", "refresh_token") && truthy(doc.get("project_id"))),
+        "acp-antigravity" => always(both("access_token", "refresh_token") && doc.get("reauth_required") != Some(&Value::Bool(true))),
         _ => 0.0,
     }
 }

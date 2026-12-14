@@ -49,6 +49,8 @@ type OAuthLoginFlowOptions = {
   onDone?(): void;
   /** Overrides "signs in on another machine" (default: a remote client). */
   remote?: boolean;
+  /** The client owns the page, which may arrive after the start reply. */
+  deferredPage?: boolean;
   /** The caller's dialog when it spans several flows (a sign-in of steps): Back closes it with the caller's close
    *  while it is open, between two flows too. */
   dialog?: { open: boolean; close(): void };
@@ -124,6 +126,17 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
   const flowState = String(flow?.state || '');
   // A remote client signs in on its own machine.
   const remote = options.remote ?? isRemoteHostRenderer();
+  const attempt = useRef(0);
+  const opened = useRef('');
+  const page = options.deferredPage ? signInPageUrl(flow) : '';
+  useEffect(() => {
+    if (!flowId || flowState !== 'pending' || !page || opened.current === flowId) return;
+    opened.current = flowId;
+    openSignInPage(page);
+  }, [flowId, flowState, page]);
+  useEffect(() => () => {
+    attempt.current++;
+  }, []);
   useEffect(() => {
     if (!flowId || flowState !== 'pending') return undefined;
     const sections = window.mixdogDesktop?.sections;
@@ -213,31 +226,46 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     };
     void latest.current.refresh().then(finish, () => finish(latest.current.statusError));
   }, [flowId, flowState]);
+  const cancel = (id: string) => {
+    void options.run(options.cancelCapability, [id], `oauth-cancel-${keyId}`, false);
+  };
   const start = async (begin: (remote: boolean) => Promise<unknown>) => {
+    const current = ++attempt.current;
     setErrorCause('');
     setPasteErrorState('');
     setPastedKey(null);
     completedFlowRef.current = '';
+    if (options.deferredPage) setFlow({ state: 'pending' });
     try {
       const next = await begin(remote);
+      const started = record(next);
+      if (options.deferredPage) {
+        if (attempt.current !== current) {
+          if (started.flowId && started.state === 'pending') cancel(String(started.flowId));
+          return;
+        }
+        if (!started.flowId) throw new WordedError(t("Sign-in didn't finish."));
+      }
       if (next) {
-        const started = record(next);
         setFlow(mergeFlowStatus(null, started));
-        if (remote && started.state === 'pending') openSignInPage(started.manualUrl || started.url);
+        if (remote && !options.deferredPage && started.state === 'pending') openSignInPage(started.manualUrl || started.url);
       }
     } catch (reason) {
+      if (options.deferredPage) {
+        if (attempt.current !== current) return;
+        setFlow({ state: 'failed' });
+      }
       setErrorCause(reason);
     }
   };
   const close = () => {
+    attempt.current++;
     completedFlowRef.current = '';
     setFlow(null);
     setErrorCause('');
     setPasteErrorState('');
     setPastedKey(null);
-    if (flowId && flowState === 'pending') {
-      void options.run(options.cancelCapability, [flowId], `oauth-cancel-${keyId}`, false);
-    }
+    if (flowId && flowState === 'pending') cancel(flowId);
   };
   const closeRef = useRef(close);
   closeRef.current = options.dialog?.close ?? close;

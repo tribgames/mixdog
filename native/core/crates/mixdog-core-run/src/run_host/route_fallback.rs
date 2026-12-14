@@ -3621,6 +3621,22 @@ mod reconsider_tests {
         assert_eq!(primary.get("selectedContextWindow"), Some(&json!(400_000)));
     }
 
+    #[test]
+    fn a_fallbacks_automatic_window_keeps_following_the_provider_across_turns() {
+        use crate::run_host::session_context_meta::resolve_context_meta;
+
+        let next = json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" });
+        let mut header = Value::Object(route_fields(&next, Some(256_000)));
+        header["rawContextWindow"] = json!(256_000);
+        let report = json!({ "contextWindow": 1_048_576 });
+        for _ in 0..2 {
+            let meta = resolve_context_meta(report.as_object(), None, "acp-antigravity", "gemini-4-neon", &header, false);
+            assert_eq!(meta.raw_context_window, json!(1_048_576));
+            header["rawContextWindow"] = meta.raw_context_window;
+            header["contextWindow"] = meta.context_window;
+        }
+    }
+
     #[tokio::test]
     async fn preflight_rescan_respects_standing_auth_and_transient_cooldown_failures() {
         // 1. Primary failed with 401 (`auth`) and unchanged credential fingerprint; fallback B is now unavailable.

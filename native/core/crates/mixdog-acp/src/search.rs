@@ -1639,7 +1639,7 @@ mod tests {
 
     #[test]
     fn search_only_preset_enables_search_web_and_keeps_other_tools_disabled() {
-        let presets = crate::preset::builtin();
+        let presets = crate::preset::test_presets();
         let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset");
         let search = search_only_preset(official).expect("SessionMeta preset supports search-only isolation");
         let Some(OwnToolsOff::SessionMeta(meta)) = &search.own_tools_off else {
@@ -2220,7 +2220,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         assert_eq!(err.usage.as_ref().unwrap().output_tokens, 5);
 
         // Readiness refusals map cleanly.
-        let preset = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("preset");
+        let preset = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("preset");
         assert_eq!(refusal_to_error(&preset, &Refusal::Off).kind, AcpSearchErrorKind::NotInstalled);
         assert_eq!(refusal_to_error(&preset, &Refusal::NotReady(Readiness::NotInstalled)).kind, AcpSearchErrorKind::NotInstalled);
         assert_eq!(
@@ -2466,7 +2466,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         customize: impl FnOnce(&mut [crate::preset::AgentPreset]),
     ) -> Arc<Agents> {
         let cwd = std::env::current_dir().expect("cwd");
-        let mut presets = crate::preset::builtin();
+        let mut presets = crate::preset::test_presets();
         customize(&mut presets);
         let agents = Agents::new(crate::agents::AgentsParts {
             presets: presets.clone(),
@@ -3411,7 +3411,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let agent = ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() };
         let manager = Arc::new(InputClosing { agent, closed: AtomicBool::new(false) });
         let agents = test_shared_agents_for_search(Arc::new(TrackingFiles::new()), manager.clone());
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let official = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let program = crate::session::Program::at("fake-agent");
         let mut seq = 0u64;
 
@@ -3456,7 +3456,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let manager =
             Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
         let agents = test_shared_agents_for_search(Arc::new(TrackingFiles::new()), manager);
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let official = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let program = crate::session::Program::at("fake-agent");
         let mut seq = 0u64;
 
@@ -3560,7 +3560,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
         let killed = Arc::new(AtomicBool::new(false));
         let agent = ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() };
         let agents = test_shared_agents_for_search(Arc::new(TrackingFiles::new()), Arc::new(NoRoomFor { agent, refused: json!(95) }));
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let official = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let program = crate::session::Program::at("fake-agent");
         let mut seq = 0u64;
 
@@ -3649,7 +3649,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
         let files = Arc::new(TrackingFiles::new());
         let agents = test_agents_for_search(files.clone(), manager);
-        let official = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let official = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         let search_preset = search_only_preset(&official).expect("search preset");
         let program = crate::session::Program::at("fake-agent");
 
@@ -4001,7 +4001,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             Arc::new(ScriptedAgent { events: Mutex::new(Some(event_rx)), written_tx, written_buf: Mutex::new(String::new()), killed: killed.clone() });
         let files = Arc::new(TrackingFiles::new());
         let agents = test_agents_for_search(files, manager);
-        let mut load_preset = crate::preset::builtin().into_iter().find(|p| p.id == "antigravity").expect("official preset");
+        let mut load_preset = crate::preset::test_presets().into_iter().find(|p| p.id == "antigravity").expect("official preset");
         load_preset.quirks.reopen = crate::preset::Reopen::Load;
         let program = crate::session::Program::at("fake-agent");
 

@@ -995,7 +995,7 @@ impl World {
         #[allow(clippy::disallowed_methods, reason = "a test writes the fake agent's settings")]
         std::fs::write(dir.path().join("fake-agent.env"), lines.join("\n")).expect("the fake's settings");
         let fake = mixdog_testkit::bin_exe!("mixdog-acp-fake-agent");
-        let shipped = mixdog_acp::preset::builtin();
+        let shipped = mixdog_acp::preset::test_presets();
         let mut presets: Vec<AgentPreset> = ids
             .iter()
             .map(|id| {
@@ -6799,7 +6799,7 @@ async fn the_official_server_is_installed_from_the_registry_and_kept_current_onl
 
 /// The official server's preset as it ships: held at one version, the registry not followed.
 fn hold(preset: &mut AgentPreset, _: &std::path::Path) {
-    let shipped = mixdog_acp::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
+    let shipped = mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
     let (Distribution::Registry { source: held, .. }, Distribution::Registry { source, .. }) = (shipped.distribution, &mut preset.distribution) else {
         panic!("the official server is a registry agent")
     };
@@ -6809,7 +6809,7 @@ fn hold(preset: &mut AgentPreset, _: &std::path::Path) {
 /// The build of the held official server for this system, as the shipped preset names it; `None` on a system it has no
 /// build for (an Intel Mac, where the preset is unsupported).
 fn held_build() -> Option<mixdog_acp::preset::PinnedBuild> {
-    let shipped = mixdog_acp::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
+    let shipped = mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("the official preset");
     let Distribution::Registry { source: BuildSource::Pinned { builds, .. }, .. } = shipped.distribution else { panic!("the official server is held") };
     let target = mixdog_acp::registry::this_target()?;
     builds.into_iter().find(|build| build.target == target)
@@ -9211,7 +9211,7 @@ async fn cold_reopen_adding_rules_without_prior_digest_opens_fresh_session() {
 #[tokio::test]
 async fn antigravity_context_window_cap_enforced() {
     // Verify built-in Antigravity preset caps directly.
-    let presets = mixdog_acp::preset::builtin();
+    let presets = mixdog_acp::preset::test_presets();
     let neon = presets.iter().find(|p| p.id == "antigravity").expect("official antigravity preset");
     assert!(!neon.quirks.fs_read_text_file, "official Neon preset must disable fs.readTextFile");
     assert_eq!(neon.quirks.effective_context_window("gemini-4-neon", 1_048_576), 256_000);

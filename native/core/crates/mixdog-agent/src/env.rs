@@ -101,6 +101,10 @@ pub struct SteerEntry {
 
 #[async_trait]
 pub trait SteerSource: Send + Sync {
+    async fn wait_for_send_now(&self) {
+        std::future::pending().await
+    }
+
     /// Takes the queued input for this boundary from the session actor, which
     /// owns the queue; the loop races the call against the run token.
     async fn drain(&self, request: DrainRequest) -> Vec<SteerEntry>;
@@ -310,7 +314,7 @@ pub struct CompactEvent {
 }
 
 /// What Node's `usageDeltaEvent` carries about one model call beyond the token counts.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct UsageDelta {
     /// `response.model || model`: the model that answered.
     pub model: String,
@@ -527,6 +531,8 @@ pub enum Retracted {
 /// The run's view for clients (feed), non-blocking.
 pub trait RunObserver: Send + Sync {
     fn event(&self, event: RunEvent);
+
+    fn context_update(&self, _iteration: u32, _model: &str, _usage: mixdog_core_api::domain::provider::Usage, _sent_at_ms: i64) {}
 
     /// A known local wait while there is no model response to supervise.
     fn local_wait(&self, _phase: Option<&'static str>) {}

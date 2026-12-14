@@ -12,6 +12,7 @@ use super::jobs::MediaFailure;
 pub const ACP_ANTIGRAVITY_LANE: &str = "acp-antigravity";
 pub const ACP_ANTIGRAVITY_MODEL_ID: &str = "antigravity-image";
 pub const ACP_ANTIGRAVITY_MODEL_LABEL: &str = "Antigravity Image";
+pub(super) const ACP_IMAGE_BATCH_MAX: usize = 10;
 
 #[derive(Clone, Debug)]
 pub struct AcpImageReference {
@@ -23,6 +24,7 @@ pub struct AcpImageReference {
 #[derive(Clone, Debug)]
 pub struct AcpImageRequest {
     pub provider: String,
+    pub count: usize,
     pub prompt: String,
     pub aspect_ratio: Option<String>,
     pub references: Vec<AcpImageReference>,
@@ -30,8 +32,7 @@ pub struct AcpImageRequest {
 
 #[derive(Clone, Debug)]
 pub struct AcpImageReply {
-    pub bytes: Vec<u8>,
-    pub mime: String,
+    pub images: Vec<(Vec<u8>, String)>,
     pub revised_prompt: Option<String>,
     pub usage: Option<Value>,
 }

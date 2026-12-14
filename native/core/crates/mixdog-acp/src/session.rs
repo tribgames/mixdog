@@ -1619,7 +1619,7 @@ impl AgentSession {
 
     #[cfg(test)]
     fn test_session(connection: Arc<Connection>, host: Host, session_id: &str) -> Arc<Self> {
-        let mut preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("antigravity preset");
+        let mut preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("antigravity preset");
         preset.quirks.replies_without_prompt = true;
         let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
         // As an open finds it: what the server it runs on said of itself.
@@ -1966,7 +1966,7 @@ mod tests {
     }
 
     fn antigravity() -> AgentPreset {
-        crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the preset")
+        crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the preset")
     }
 
     fn agent_file(preset: &AgentPreset) -> &AgentFile {
@@ -2020,7 +2020,7 @@ mod tests {
     /// the preset's.
     #[test]
     fn a_program_starts_with_its_own_arguments_and_environment_beside_the_presets() {
-        let official = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("the preset");
+        let official = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("the preset");
         let program = Program { path: "server".into(), args: vec!["--uid=".into()], env: vec![("GEMINI_HOME".into(), "home".into())] };
         let started = launch(&official, &program, here());
         assert_eq!((started.program.as_str(), started.args.as_slice()), ("server", ["--uid=".to_owned()].as_slice()));

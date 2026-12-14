@@ -455,6 +455,9 @@ fn restored_calls(calls: &[Value], meta: &Row, provisional: Option<&Map<String, 
         if let Some(started_at) = started_at {
             row.insert("startedAt".into(), num_value(started_at));
         }
+        if let Some(ready) = prov.and_then(|entry| entry.get("inputReadyAt")).and_then(Value::as_i64) {
+            row.insert("inputReadyAt".into(), Value::from(ready));
+        }
         if let Some(at) = at {
             row.insert("completedAt".into(), num_value(at));
         }

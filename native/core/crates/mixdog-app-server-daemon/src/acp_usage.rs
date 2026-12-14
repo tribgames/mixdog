@@ -567,7 +567,7 @@ mod tests {
     #[async_trait]
     impl AgentQuotas for Cli {
         fn presets(&self) -> Vec<AgentPreset> {
-            crate::acp_tools::builtin_presets()
+            mixdog_acp::preset::test_presets()
         }
 
         fn reports(&self, preset: &AgentPreset) -> bool {
@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn meter_providers_groups_each_from_preset_with_the_meter_it_reads() {
-        let builtin = mixdog_acp::preset::builtin();
+        let builtin = mixdog_acp::preset::test_presets();
         assert!(meter_providers(&builtin).is_empty(), "each shipped preset reads the account it runs under");
 
         // A standalone meter is omitted, a valid FromPreset joins its target, and a chained or unknown target is ignored.

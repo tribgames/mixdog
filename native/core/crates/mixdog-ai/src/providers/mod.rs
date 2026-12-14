@@ -4,6 +4,7 @@
 
 pub mod action_input;
 pub mod anthropic;
+pub mod antigravity_cli;
 pub mod compat;
 pub mod connect;
 pub mod cursor;

@@ -13,6 +13,7 @@ pub mod message_class;
 pub mod redact;
 pub mod section;
 pub mod shared_text;
+pub mod stored_args;
 pub mod text_class;
 pub mod thread;
 pub mod tool_call_ids;

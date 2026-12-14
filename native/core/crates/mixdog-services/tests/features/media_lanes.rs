@@ -1025,6 +1025,7 @@ async fn acp_antigravity_lane_lists_image_only_and_uses_agent_label_on_catalog_e
     assert_eq!(acp["kinds"], json!(["image"]));
     assert_eq!(acp["image"]["defaultModel"], json!("antigravity-image"));
     assert_eq!(acp["image"]["controls"]["maxReferences"], json!(3));
+    assert_eq!(acp["image"]["controls"]["maxCount"], json!(10));
     assert_eq!(acp["video"], Value::Null);
     let resolved = lanes.resolve("acp-antigravity", "image", "").await.expect("resolve default model");
     assert_eq!((resolved.model.as_str(), resolved.kind.as_str()), ("antigravity-image", "image"));

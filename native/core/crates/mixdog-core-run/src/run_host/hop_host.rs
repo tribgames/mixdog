@@ -324,6 +324,9 @@ fn canonical_oauth_provider(provider: &str) -> Option<&'static str> {
     if lower == "opencode-go" {
         return Some("opencode-go-oauth");
     }
+    if lower == "acp-antigravity-cli" {
+        return Some("acp-antigravity");
+    }
     OAUTH_PROVIDER_NAMES.iter().copied().find(|name| *name == lower)
 }
 
@@ -688,7 +691,7 @@ fn canonical_json_bytes(value: &Value) -> Vec<u8> {
     out
 }
 
-const OAUTH_OWN_FILES: [(&str, &str, &str); 10] = [
+const OAUTH_OWN_FILES: [(&str, &str, &str); 11] = [
     ("openai-oauth", "openai-oauth.json", "OPENAI_OAUTH_CREDENTIALS_PATH"),
     ("anthropic-oauth", "anthropic-oauth-credentials.json", "ANTHROPIC_OAUTH_CREDENTIALS_PATH"),
     ("grok-oauth", "grok-oauth.json", "GROK_OAUTH_CREDENTIALS_PATH"),
@@ -699,6 +702,7 @@ const OAUTH_OWN_FILES: [(&str, &str, &str); 10] = [
     ("cursor-oauth", "cursor-oauth.json", "CURSOR_OAUTH_CREDENTIALS_PATH"),
     ("devin-oauth", "devin-oauth.json", "DEVIN_OAUTH_CREDENTIALS_PATH"),
     ("antigravity-oauth", "antigravity-oauth.json", "ANTIGRAVITY_OAUTH_CREDENTIALS_PATH"),
+    ("acp-antigravity", "acp-antigravity.json", "ACP_ANTIGRAVITY_CREDENTIALS_PATH"),
 ];
 
 /// Non-secret SHA-256 fingerprint of the active OAuth credential material/slot, never a coarse presence flag.

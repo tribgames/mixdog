@@ -165,6 +165,7 @@ pub fn roster_files(provider: &str) -> &'static [&'static str] {
         "muse-code-oauth" => &["muse-code-oauth-models.json"],
         "mimo-oauth" => &["mimo-oauth-models.json"],
         "antigravity-oauth" => &["antigravity-oauth-models.json"],
+        "acp-antigravity" => &["acp-antigravity-models.json"],
         "command-code-oauth" => &["command-code-oauth-models.json"],
         "opencode-go-oauth" => &["opencode-go-oauth-models.json"],
         _ => &[],
@@ -173,7 +174,7 @@ pub fn roster_files(provider: &str) -> &'static [&'static str] {
 
 /// `rosterProviders()`: the providers whose roster files differ, in the registry's order (`anthropic` shares
 /// `anthropic-oauth`'s file and is not listed again).
-pub const ROSTER_PROVIDERS: [&str; 9] = [
+pub const ROSTER_PROVIDERS: [&str; 10] = [
     "openai-oauth",
     "anthropic-oauth",
     "gemini",
@@ -181,6 +182,7 @@ pub const ROSTER_PROVIDERS: [&str; 9] = [
     "muse-code-oauth",
     "mimo-oauth",
     "antigravity-oauth",
+    "acp-antigravity",
     "command-code-oauth",
     "opencode-go-oauth",
 ];

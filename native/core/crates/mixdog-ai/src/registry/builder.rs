@@ -1442,6 +1442,18 @@ impl DefaultProviderBuilder {
         )
     }
 
+    fn build_antigravity_cli(&self, name: &str) -> Result<Arc<dyn ProviderAdapter>, String> {
+        let built = Arc::new(crate::providers::antigravity_cli::AntigravityCliAdapter::new(
+            self.env.accounts.data_dir().to_path_buf(),
+            self.file(name)?,
+            self.env.http.clone(),
+            reqwest::Client::new(),
+            self.env.listing.clone(),
+        ));
+        self.declare(name, built.clone());
+        Ok(built)
+    }
+
     async fn build_antigravity(&self, name: &str) -> Result<Arc<dyn ProviderAdapter>, String> {
         let store = Arc::new(FileTokenStore(self.file(name)?));
         let built = google::antigravity(
@@ -1652,6 +1664,7 @@ impl DefaultProviderBuilder {
             "gemini" => self.build_gemini(name, cfg).await,
             "vertex-ai" => self.build_vertex(name, cfg).await,
             "antigravity-oauth" => self.build_antigravity(name).await,
+            "acp-antigravity" => self.build_antigravity_cli(name),
             "xai" | "deepseek" | "openrouter" | "stepfun" | "mimo-oauth" | "command-code-oauth" | "muse-code-oauth" | "opencode-go-oauth" => {
                 self.build_compat(name, cfg).await
             }
@@ -1778,7 +1791,7 @@ impl super::key_pool::AccountEngines for OAuthEngines {
     }
 
     fn cooldown_policy(&self, _account: &str) -> Option<crate::accounts::rotation::CooldownPolicy> {
-        (self.provider == "antigravity-oauth").then(antigravity_cooldown_policy)
+        matches!(self.provider.as_str(), "antigravity-oauth" | "acp-antigravity").then(antigravity_cooldown_policy)
     }
 
     /// A subscription meter is the plan's own: a destination the configuration redirects to another service has no

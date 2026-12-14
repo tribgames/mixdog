@@ -481,16 +481,12 @@ impl SessionActor {
             if let ThreadItem::ToolCall { id, run, meta, .. } = item
                 && let Some(identity) = run.call_id.as_deref().and_then(|cid| self.provisional_tool_identities.get(cid))
             {
-                if *id != identity.item_id {
-                    *id = identity.item_id.clone();
-                    changed = true;
-                }
-                if identity.started_at.is_some() && run.started_at != identity.started_at {
-                    run.started_at = identity.started_at;
-                    changed = true;
-                }
-                if identity.at.is_some() && meta.at != identity.at {
-                    meta.at = identity.at;
+                if *id != identity.item_id
+                    || (identity.started_at.is_some() && run.started_at != identity.started_at)
+                    || (identity.at.is_some() && meta.at != identity.at)
+                    || (identity.input_ready_at.is_some() && meta.ext.get("inputReadyAt").and_then(serde_json::Value::as_i64) != identity.input_ready_at)
+                {
+                    identity.stamp(id, &mut run.started_at, meta);
                     changed = true;
                 }
             }

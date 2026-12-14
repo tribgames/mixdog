@@ -246,6 +246,9 @@ impl CredentialFile {
         &self.path
     }
 
+    pub(crate) fn io(&self) -> CredentialIo {
+        self.io
+    }
     /// One daemon-log line for a refresh that marked this file's sign-in as needing a new login: the provider, the
     /// account (its id under `provider-accounts/<provider>/`, else `default`) and the status of the answer; no token.
     pub async fn note_marked_reauth(&self, provider: &str, status: u16) {

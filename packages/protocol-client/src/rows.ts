@@ -967,6 +967,8 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
       if (item.toolMeta !== undefined) member.toolMeta = item.toolMeta;
       if (item.stopped === true) member.stopped = true;
       if (item.provisional === true) member.provisional = true;
+      if (item.inputStreaming === true) member.inputStreaming = true;
+      if (finite(item.inputReadyAt)) member.inputReadyAt = item.inputReadyAt;
       // The row's own id names the call from its first card to its stored row: the core keeps the card's id when the
       // provider's id comes late (`run.callId` then changes) and gives the stored call the card's id
       // (`apply_provisional_tool_identities`). A live member's id is its provider id.

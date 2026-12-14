@@ -710,6 +710,21 @@ impl SendAccounting {
         }
     }
 
+    pub(super) async fn save_parked_usage(&self, usage: Usage, model: Option<String>) {
+        let facts = Facts::from(&usage);
+        if facts.recordable() {
+            let row = Row {
+                id: format!("{}:parked", self.identity.request_id),
+                facts: Some(facts),
+                model,
+                completed: None,
+                timed: false,
+                outcome: Some(RowOutcome::Cancelled { attempts: 1 }),
+            };
+            self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut Recorded::default()).await;
+        }
+    }
+
     async fn save_abandoned(&self, recorded: &mut Recorded) {
         for (index, attempt) in self.abandoned.iter().enumerate() {
             if attempt.facts.recordable() {

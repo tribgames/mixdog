@@ -72,13 +72,21 @@ async fn provisional_tool_call_start_done_commit_and_result_dedup_without_duplic
                 return RunOutcome::Completed(Default::default());
             };
             // 1. Provisional start (args still streaming).
-            run.port.item_started(provisional_call("call:c1", "c1", "read", json!({}))).await.expect("provisional start");
+            let mut start = provisional_call("call:c1", "c1", "read", json!({}));
+            if let ThreadItem::ToolCall { meta, .. } = &mut start {
+                meta.ext.insert("inputStreaming".into(), Value::Bool(true));
+            }
+            run.port.item_started(start).await.expect("provisional start");
             let _ = stage.send("started");
             go.recv().await;
 
             // 2. Provisional done (full parsed args, same id).
             run.port.item_started(provisional_call("call:c1", "c1", "read", json!({ "file_path": "a.rs" }))).await.expect("provisional done");
             let _ = stage.send("done");
+            go.recv().await;
+
+            run.port.early_result(json!({ "role": "tool", "toolCallId": "c1", "content": "early" })).await.expect("early result");
+            let _ = stage.send("early");
             go.recv().await;
 
             // 3. Committed assistant message with tool call (real RecordTranscript assigns an opaque id,
@@ -144,9 +152,21 @@ async fn provisional_tool_call_start_done_commit_and_result_dedup_without_duplic
     .await;
     let cards = tool_cards(&handle);
     assert_eq!(cards.len(), 1, "provisional done updates in place without duplicating");
-    let ThreadItem::ToolCall { id, run, .. } = &cards[0] else { panic!("tool call") };
+    let ThreadItem::ToolCall { id, run, meta, .. } = &cards[0] else { panic!("tool call") };
     assert_eq!(id.as_str(), "call:c1");
     assert_eq!(run.started_at, Some(10_000), "provisional start time preserved across arg completion");
+    assert_eq!(meta.ext.get("inputReadyAt"), Some(&json!(10_400)));
+    assert!(!meta.ext.contains_key("inputStreaming"));
+
+    go_tx.send(()).expect("finish the streamed call while its batch is still open");
+    assert_eq!(stage_rx.recv().await, Some("early"));
+    crate::eventually_on!(&[&handle.cell.stepped, &*rig.feeds.published], || {
+        let told = rig.feeds.frames(handle.id.as_str()).iter().any(|(_, _, params)| {
+            params["item"]["id"] == "call:c1" && params["item"]["run"]["result"] == "early" && params["item"]["meta"]["ext"]["provisional"] == true
+        });
+        (told && matches!(tool_cards(&handle).as_slice(), [ThreadItem::ToolCall { run, .. }] if run.completed_at.is_some())).then_some(())
+    })
+    .await;
 
     // Advance clock before assistant commit: committed card takes over id and started_at with zero duplicates.
     rig.clock.0.store(10_800, SeqCst);
@@ -158,9 +178,9 @@ async fn provisional_tool_call_start_done_commit_and_result_dedup_without_duplic
     let ThreadItem::ToolCall { id, run, .. } = &cards[0] else { panic!("tool call") };
     assert_eq!(id.as_str(), "call:c1");
     assert_eq!(run.started_at, Some(10_000), "committed card preserves original provisional start time");
-    assert!(run.result.is_none());
+    assert!(run.result.is_some(), "the assistant commit must not reopen the call");
 
-    // Tool result closes the same card.
+    // The final result replaces the early output on that card.
     rig.clock.0.store(11_200, SeqCst);
     go_tx.send(()).expect("advance to result");
     crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
@@ -168,7 +188,7 @@ async fn provisional_tool_call_start_done_commit_and_result_dedup_without_duplic
     assert_eq!(cards.len(), 1, "tool result closes existing card without duplicating");
     let ThreadItem::ToolCall { id, run, .. } = &cards[0] else { panic!("tool call") };
     assert_eq!(id.as_str(), "call:c1");
-    assert!(run.result.is_some());
+    assert!(matches!(&run.result, Some(mixdog_protocol::MaybeBlob::Inline(text)) if text == "file contents"));
 
     // Immediate frame flush was emitted on item/started for toolCall.
     let frames = rig.feeds.frames(handle.id.as_str());
@@ -276,7 +296,11 @@ async fn positioned_provisional_tool_call_keeps_id_and_started_at_across_commit_
             let Some((stage, mut go)) = steps.lock().unwrap().take() else {
                 return RunOutcome::Completed(Default::default());
             };
-            run.port.item_started(provisional_call("call:p1", "p1", "read", json!({}))).await.expect("start");
+            let mut start = provisional_call("call:p1", "p1", "read", json!({}));
+            if let ThreadItem::ToolCall { meta, .. } = &mut start {
+                meta.ext.insert("inputStreaming".into(), Value::Bool(true));
+            }
+            run.port.item_started(start).await.expect("start");
             let _ = stage.send("started");
             go.recv().await;
 
@@ -368,6 +392,7 @@ async fn positioned_provisional_tool_call_keeps_id_and_started_at_across_commit_
     assert_eq!(first_unit["id"], "call:p1", "committed positioned unit preserves provisional id");
     assert_eq!(first_unit["run"]["startedAt"], 20_000, "committed positioned unit preserves startedAt");
     assert_eq!(first_unit["meta"]["at"], 20_000, "committed positioned unit preserves meta.at");
+    assert_eq!(first_unit["meta"]["ext"]["inputReadyAt"], 20_500);
 
     // Now deliver tool result which triggers `UnitJob::Record` reread of the assistant record.
     rig.clock.0.store(21_500, SeqCst);
@@ -378,6 +403,7 @@ async fn positioned_provisional_tool_call_keeps_id_and_started_at_across_commit_
     assert_eq!(closed_unit["id"], "call:p1", "reread positioned unit after result preserves provisional id");
     assert_eq!(closed_unit["run"]["startedAt"], 20_000, "reread positioned unit preserves startedAt");
     assert_eq!(closed_unit["meta"]["at"], 20_000, "reread positioned unit preserves meta.at");
+    assert_eq!(closed_unit["meta"]["ext"]["inputReadyAt"], 20_500);
     reply.feed.detach(sub);
     drop(directory);
 }

@@ -302,5 +302,9 @@ fn antigravity_acp_providers_belong_to_the_acp_web_search_family_and_resolve_rou
     });
     let chain = native_web_search_routes(&mixed, None, &|_, _| None).unwrap();
     let pairs: Vec<(&str, &str)> = chain.iter().map(|c| (c.provider.as_str(), c.model.as_str())).collect();
-    assert_eq!(pairs, [("acp-antigravity", "gemini-3-flash"), ("openai", "gpt-5.2"), ("acp-antigravity-cli", "claude-opus-4-6")]);
+    assert_eq!(pairs, [("acp-antigravity", "gemini-3-flash"), ("openai", "gpt-5.2"), ("acp-antigravity", "claude-opus-4-6")]);
+    let legacy_primary = json!({ "provider": "acp-antigravity-cli", "model": "claude-opus-4-6" });
+    let legacy_chain = native_web_search_routes(&legacy_primary, None, &|_, _| None).unwrap();
+    let legacy_pairs: Vec<(&str, &str)> = legacy_chain.iter().map(|c| (c.provider.as_str(), c.model.as_str())).collect();
+    assert_eq!(legacy_pairs, [("acp-antigravity", "claude-opus-4-6")]);
 }

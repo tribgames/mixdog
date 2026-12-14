@@ -523,6 +523,7 @@ pub struct AgentPreset {
     pub same_quota_as: Option<String>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn antigravity_installer() -> Command {
     let command = |program: &str, args: &[&str]| Command { program: program.into(), args: args.iter().map(|arg| (*arg).to_owned()).collect() };
     if cfg!(windows) {
@@ -537,6 +538,7 @@ fn antigravity_installer() -> Command {
 
 /// Where the agy CLI is, past `agy` on `PATH`: where its installer puts it, the folders Homebrew links into (which an app
 /// started from the Finder or the Dock has no `PATH` to), and the same under its other name.
+#[cfg(any(test, feature = "test-support"))]
 fn antigravity_installed_at() -> Vec<Location> {
     let under = |env: &str, path: &str| Location { env: Some(env.into()), path: path.into() };
     let at = |path: &str| Location { env: None, path: path.into() };
@@ -556,6 +558,7 @@ fn antigravity_installed_at() -> Vec<Location> {
 /// directly to stderr behind a marker. When this executable's path cannot be expressed for `webbrowser`, `BROWSER` is
 /// still set to a non-shell no-op executable so the agent never opens a system or console browser, while the agent's
 /// own link line stays the URL source.
+#[cfg(any(test, feature = "test-support"))]
 fn antigravity_env() -> Vec<(String, String)> {
     let browser = crate::login::current_browser_env();
     if let Some(reason) = browser.fallback_reason {
@@ -566,6 +569,7 @@ fn antigravity_env() -> Vec<(String, String)> {
 
 /// Google's official ACP server held at 1.5.2, the build this preset was measured on, from Google's own download host.
 /// No build for an Intel Mac, where 1.5.2 hangs at its start and the preset is not supported.
+#[cfg(any(test, feature = "test-support"))]
 fn official_server_builds() -> BuildSource {
     let build = |target: &str, folder: &str, file: &str, cmd: &str, sha256: &str| PinnedBuild {
         target: target.into(),
@@ -588,11 +592,13 @@ fn official_server_builds() -> BuildSource {
 
 /// The model ids of Google's own models in Antigravity's list: Google's official ACP server runs them, and offers no
 /// other model to a client it does not name as an editor.
+#[cfg(any(test, feature = "test-support"))]
 fn gemini() -> Vec<String> {
     vec!["gemini-".into()]
 }
 
 /// What the agy CLI and Google's official ACP server share.
+#[cfg(any(test, feature = "test-support"))]
 fn antigravity_quirks() -> Quirks {
     Quirks {
         // Its `session/load` replays past tool calls.
@@ -632,11 +638,14 @@ fn antigravity_quirks() -> Quirks {
     }
 }
 
-/// The presets Mixdog ships. Antigravity's Gemini models run on Google's official ACP server, every other model on the
-/// agy CLI: each preset is a provider of its own, signed in on its own (the server in a home Mixdog keeps, the CLI where
-/// the CLI keeps it), so each reads the quota of the account it runs under, priced as the provider that signs in with
-/// Google.
+/// The ACP agent presets Mixdog ships.
 pub fn builtin() -> Vec<AgentPreset> {
+    Vec::new()
+}
+
+/// Test-only preset fixtures for exercising the generic ACP runner, registry, login, quota, and session tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_presets() -> Vec<AgentPreset> {
     let official = AgentPreset {
         id: "antigravity".into(),
         // One Antigravity to the user: the two presets are told apart by their providers alone.
@@ -815,7 +824,12 @@ mod tests {
     }
 
     fn shipped(id: &str) -> AgentPreset {
-        builtin().into_iter().find(|preset| preset.id == id).expect("the preset")
+        test_presets().into_iter().find(|preset| preset.id == id).expect("the preset")
+    }
+
+    #[test]
+    fn builtin_returns_no_shipped_presets() {
+        assert!(builtin().is_empty());
     }
 
     /// Antigravity's two presets are two providers that split its models between them, every model to exactly one, and
@@ -845,63 +859,6 @@ mod tests {
         );
         assert!(matches!(official.distribution, Distribution::Registry { .. }) && official.version_args.is_empty());
         assert!(matches!(cli.distribution, Distribution::Cli { .. }));
-    }
-
-    /// The official server is held at 1.5.2, the registry not followed: each system's archive and SHA-256 as measured on
-    /// Google's own download host, and a build exactly where the preset is supported (none for an Intel Mac).
-    #[test]
-    fn the_official_server_is_held_at_its_measured_version() {
-        let Distribution::Registry { source: BuildSource::Pinned { version, builds }, allowed_archive_hosts, supported, .. } =
-            shipped("antigravity").distribution
-        else {
-            panic!("the official server is held at one version")
-        };
-        assert_eq!(version, Version::new(1, 5, 2));
-        let releases = "https://dl.google.com/agy-extensions/releases";
-        let measured = [
-            (
-                "windows-x86_64",
-                "windows/agy-acp-server-1.5.2-windows-x86_64.zip",
-                "agy_acp_server.exe",
-                "5cbadd4f4df698572473d8890fc26ec2dc1724501f06e3a963941daec2bd21d6",
-            ),
-            (
-                "windows-aarch64",
-                "windows/agy-acp-server-1.5.2-windows-arm64.zip",
-                "agy_acp_server.exe",
-                "8a4b2ea8df2ffefae33309348752e9119d21a6d36090c0eb48631c2e8f5781ab",
-            ),
-            (
-                "darwin-aarch64",
-                "macos/agy-acp-server-1.5.2-darwin-arm64.zip",
-                "agy_acp_server.par",
-                "123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845",
-            ),
-            (
-                "linux-x86_64",
-                "linux/agy-acp-server-1.5.2-linux-x86_64.zip",
-                "agy_acp_server.par",
-                "99dd8612450805011619d7b8447ce374c289e00549d8557f36790e1dd6256852",
-            ),
-            (
-                "linux-aarch64",
-                "linux/agy-acp-server-1.5.2-linux-arm64.zip",
-                "agy_acp_server.par",
-                "e729e05ef54ef0763e48900032466b47fa7c9939cde257f93ba49410ab577acb",
-            ),
-        ];
-        let named: Vec<(&str, String, &str, &str)> =
-            builds.iter().map(|build| (build.target.as_str(), build.archive.clone(), build.cmd.as_str(), build.sha256.as_str())).collect();
-        let expected: Vec<(&str, String, &str, &str)> =
-            measured.iter().map(|&(target, file, cmd, sha256)| (target, format!("{releases}/{file}"), cmd, sha256)).collect();
-        assert_eq!(named, expected);
-        for build in &builds {
-            assert!(crate::registry::allowed_archive(&build.archive, &allowed_archive_hosts), "{build:?}");
-            let args: &[&str] = if build.target.starts_with("linux") { &["--uid="] } else { &[] };
-            assert_eq!(build.args, args, "{build:?}");
-        }
-        let here = crate::registry::this_target();
-        assert_eq!(supported, here.is_some_and(|target| builds.iter().any(|build| build.target == target)), "{here:?}");
     }
 
     /// The CLI is looked for under its other name too, and on macOS in the folders Homebrew links into, which an app

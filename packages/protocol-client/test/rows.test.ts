@@ -268,6 +268,15 @@ test('provisional live tool calls take their rows as they start, keep them throu
   const merged = mergeToolRows([prompt, provRead, provEdit, provShell].flatMap(rowsOf));
   assert.deepEqual(members(merged), ['c-read*', 'c-edit*', 'c-shell*']);
 
+  const streaming = { ...provEdit, meta: { ...(provEdit.meta as Obj), ext: { provisional: true, inputStreaming: true } } };
+  const writing = (edit: Obj) =>
+    mergeToolRows([prompt, provRead, edit].flatMap(rowsOf))
+      .flatMap((row) => (row.toolMembers as Obj[] | undefined) ?? [row])
+      .filter((row) => row.inputStreaming)
+      .map((row) => row.id);
+  assert.deepEqual(writing(streaming), ['c-edit']);
+  assert.deepEqual(writing(provEdit), [], 'a ready call may still be provisional');
+
   // Through sessionReducer + desktopSessionState: started calls show, a withdrawn one leaves, the commit keeps the card.
   let fold = sessionReducer.initial({ thread: { id: 't-prov' }, state: {}, items: [prompt] });
   fold = sessionReducer.apply(fold, { method: 'item/started', params: { turnId: 't1', item: provRead } });

@@ -18,7 +18,7 @@ use serde_json::json;
 use super::*;
 
 fn antigravity_preset() -> mixdog_acp::preset::AgentPreset {
-    crate::acp_tools::builtin_presets().into_iter().find(|preset| preset.id == "antigravity").expect("builtin antigravity preset")
+    mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("builtin antigravity preset")
 }
 
 fn seed_agent_session(acp_data_dir: &Path, session_id: &str) {

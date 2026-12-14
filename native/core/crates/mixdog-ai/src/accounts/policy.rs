@@ -41,7 +41,7 @@ fn auth_block_model(block: &Block) -> Option<String> {
 pub fn scoped_window_labels(provider: &str) -> &'static [&'static str] {
     match provider {
         "anthropic-oauth" => &["EXTRA"],
-        "antigravity-oauth" => &["7D Argon", "5H Claude/GPT", "7D Claude/GPT"],
+        "antigravity-oauth" | "acp-antigravity" => &["7D Argon", "5H Claude/GPT", "7D Claude/GPT"],
         "cursor-oauth" => &["Basic", "API"],
         _ => &[],
     }

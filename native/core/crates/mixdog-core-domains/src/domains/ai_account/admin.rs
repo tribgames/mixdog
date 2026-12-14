@@ -166,6 +166,8 @@ pub struct ProviderAdmin {
     credential_io: CredentialIo,
     /// `accountUsageSweeps`: the providers whose roster a background usage sweep is measuring now.
     usage_sweeps: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    acp_upgrade: tokio::sync::Mutex<Option<Arc<dyn mixdog_ai::transport::HttpSend>>>,
+    acp_claimed: CancellationToken,
 }
 
 /// Five minutes: the age other clients keep a per-account reading for (oh-my-pi `USAGE_REPORT_TTL_MS`).
@@ -214,7 +216,7 @@ pub(crate) fn selected_of(pool: Result<mixdog_ai::accounts::Pool, AccountError>)
 }
 
 /// One roster row of `listProviderAccounts`.
-async fn account_row(oauth: &Arc<dyn OAuthProvider>, row: &Account, now: i64, use_credits: bool) -> Value {
+async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &Account, now: i64, use_credits: bool) -> Value {
     let auth = oauth.describe(&row.id).await;
     let field = |key: &str| auth.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or("").to_owned();
     let (email, account_id, org) = (field("email"), field("accountId"), field("orgName"));
@@ -237,6 +239,23 @@ async fn account_row(oauth: &Arc<dyn OAuthProvider>, row: &Account, now: i64, us
     out.insert("label".into(), json!(row.label));
     out.insert("authenticated".into(), json!(auth.get("authenticated") == Some(&Value::Bool(true))));
     out.insert("reauthRequired".into(), json!(auth.get("reauthRequired") == Some(&Value::Bool(true))));
+    if oauth.id() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID {
+        let mut plan = field("plan");
+        if plan.is_empty() {
+            let id = field("identityId");
+            let owner = if id.is_empty() { &email } else { &id };
+            let route = RouteInfo { provider: oauth.id().to_owned(), model: String::new(), account_id: row.id.clone() };
+            if !owner.is_empty() && let Some(reading) = usage.read_cached(&route, true).await {
+                let stamp = mixdog_ai::catalog::account_fingerprint(&[oauth.id(), owner]);
+                if mixdog_ai::service::oauth_usage::reading_belongs(oauth.id(), &reading, Some(&stamp)) {
+                    plan = clean(reading.get("plan"));
+                }
+            }
+        }
+        if !plan.is_empty() {
+            out.insert("plan".into(), json!(plan));
+        }
+    }
     out.insert("usage".into(), row.usage.as_ref().map_or(Value::Null, |u| serde_json::to_value(u).unwrap_or(Value::Null)));
     out.insert("blockedUntil".into(), account_blocked_until(row, "").filter(|t| *t != 0).map_or(Value::Null, |t| json!(t)));
     out.insert("limit".into(), limit);
@@ -458,7 +477,39 @@ impl ProviderAdmin {
             oauth_usage,
             credential_io,
             usage_sweeps: Arc::default(),
+            acp_upgrade: Default::default(),
+            acp_claimed: CancellationToken::new(),
         })
+    }
+
+    pub async fn start_acp_upgrade(self: &Arc<Self>, http: Arc<dyn mixdog_ai::transport::HttpSend>, cancel: CancellationToken) {
+        *self.acp_upgrade.lock().await = Some(http);
+        let admin = self.clone();
+        drop(mixdog_rt::spawn("acp.adopt-login", mixdog_rt::TaskClass::Work, async move {
+            cancel.run_until_cancelled(admin.check_acp_upgrade()).await;
+        }));
+    }
+
+    pub(super) async fn check_acp_upgrade(&self) {
+        let Ok(mut pending) = self.acp_upgrade.try_lock() else { return };
+        let Some(http) = pending.as_ref() else { return };
+        match self.accounts.adopt_antigravity_login(http.as_ref(), &self.acp_claimed).await {
+            Ok(adopted) => {
+                *pending = None;
+                if adopted {
+                    self.refresh.after_credential_change();
+                }
+            }
+            Err(_) => tracing::warn!("[acp] Previous sign-in unavailable; check again on provider refresh"),
+        }
+    }
+
+    async fn claim_sign_in(&self, id: &str) {
+        if id == mixdog_ai::providers::antigravity_cli::PROVIDER_ID {
+            // Interrupt discovery, but let an already-started write finish before reading the default account.
+            self.acp_claimed.cancel();
+            *self.acp_upgrade.lock().await = None;
+        }
     }
 
     fn sweep_account_usage(&self, provider: &str, rows: &[Account], selected: Option<&str>) {
@@ -529,6 +580,10 @@ impl ProviderAdmin {
         truthy(auth.get("authenticated"))
     }
 
+    fn connected(provider: &str, auth: &Value) -> bool {
+        Self::authenticated(auth) || (provider == mixdog_ai::providers::antigravity_cli::PROVIDER_ID && truthy(auth.get("reauthRequired")))
+    }
+
     fn status_of(auth: &Value) -> Value {
         auth.get("status").filter(|s| truthy(Some(s))).cloned().unwrap_or(Value::Null)
     }
@@ -555,6 +610,7 @@ impl ProviderAdmin {
         Self::require_local()?;
         let id = mixdog_js::js_trim(provider);
         let oauth = self.oauth(id).ok_or_else(|| Failure::error(format!("unknown OAuth provider \"{id}\"")))?;
+        self.claim_sign_in(id).await;
         let account = self.current_account_id(id).await?;
         let name = provider_display_name(id);
         let flow = oauth.login_flow(&account).ok_or_else(|| Failure::error(format!("{name} login did not complete")))?;
@@ -607,8 +663,9 @@ impl ProviderAdmin {
         }
         assert_login_options(options)?;
         let add_account = options.get("addAccount") == Some(&Value::Bool(true));
+        self.claim_sign_in(&id).await;
         let account = self.login_account(&id, options, add_account).await?;
-        let include_default = Self::authenticated(&oauth.describe("default").await);
+        let include_default = Self::connected(&id, &oauth.describe("default").await);
         if add_account && self.accounts.pool(&id).await.map_err(acct)?.accounts.len() >= MAX_ACCOUNTS {
             return Err(Failure::error("At most 20 accounts can be connected."));
         }
@@ -719,7 +776,7 @@ impl ProviderAdmin {
         let oauth = self.oauth(provider).ok_or_else(|| Failure::type_error("Unknown OAuth provider."))?;
         let pool = self.accounts.pool(provider).await.map_err(acct)?;
         let rows: Vec<Account> = if pool.accounts.is_empty() {
-            if Self::authenticated(&oauth.describe("default").await) {
+            if Self::connected(provider, &oauth.describe("default").await) {
                 let mut row = Account::new("default");
                 row.label = Some("Account 1".into());
                 row.usage = self.accounts.implicit_usage(provider, &pool).await;
@@ -739,7 +796,7 @@ impl ProviderAdmin {
         let use_credits = pool.uses_credits();
         let mut accounts: Vec<Value> = Vec::with_capacity(rows.len());
         for row in &rows {
-            accounts.push(account_row(oauth, row, now, use_credits).await);
+            accounts.push(account_row(oauth, &self.oauth_usage, row, now, use_credits).await);
         }
         let selected = pool.selected_id.clone().filter(|s| !s.is_empty()).or_else(|| rows.first().map(|r| r.id.clone()));
         let mut out = Map::new();
@@ -894,6 +951,7 @@ impl ProviderAdmin {
         Self::require_local()?;
         let id = mixdog_js::js_trim(provider).to_owned();
         if let Some(oauth) = self.oauth(&id) {
+            self.claim_sign_in(&id).await;
             let account = match requested {
                 Some(requested) => requested.to_owned(),
                 None => self.current_account_id(&id).await?,

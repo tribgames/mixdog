@@ -13,6 +13,7 @@ use mixdog_ai::client_versions::ClientVersions;
 use mixdog_ai::oauth::pace::Pace;
 use mixdog_ai::oauth::{CredentialFile, CredentialIo, PkceLoginFlow, Probe};
 use mixdog_ai::providers::anthropic::oauth::AnthropicLogin;
+use mixdog_ai::providers::antigravity_cli::credentials::AntigravityCliLogin;
 use mixdog_ai::providers::compat::login::command_code::{CommandCodeLogin, default_cli_auth_path};
 use mixdog_ai::providers::compat::login::mimo::{MimoLogin, key_name_path};
 use mixdog_ai::providers::compat::login::muse::MuseCodeLogin;
@@ -205,6 +206,7 @@ impl FileOAuth {
                 let cli = CredentialFile::new(wiring.cli_auth.clone(), io);
                 Arc::new(CommandCodeLogin::new(http, file, cli, wiring.accounts.clone()))
             }
+            "acp-antigravity" => Arc::new(AntigravityCliLogin::with_default_http(wiring.accounts.data_dir().to_path_buf(), file)),
             _ => return None,
         })
     }
@@ -237,7 +239,12 @@ impl OAuthProvider for FileOAuth {
         describe_oauth(id, loaded.as_ref(), now).unwrap_or_else(|| json!({}))
     }
     async fn forget(&self, account: &str) -> Result<Value, String> {
-        forget_file(self.id, &self.file(account)?).await
+        let file = self.file(account)?;
+        if self.id == "acp-antigravity" {
+            let removed = mixdog_ai::providers::antigravity_cli::credentials::forget_account_and_staged(self.wiring.accounts.data_dir(), &file).await?;
+            return Ok(json!({ "removed": removed }));
+        }
+        forget_file(self.id, &file).await
     }
     async fn renew(&self, account: &str, minimum_validity_ms: u64) -> Result<(), String> {
         if self.id != "anthropic-oauth" {

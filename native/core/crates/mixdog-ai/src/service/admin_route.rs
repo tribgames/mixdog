@@ -266,13 +266,18 @@ pub fn model_meta_looks_resolved(meta: Option<&Value>) -> bool {
 
 // resolveRoute
 
+fn canonical_antigravity_provider(provider: &str) -> &str {
+    if provider == "acp-antigravity-cli" { "acp-antigravity" } else { provider }
+}
+
 /// The provider a provider-less Main selector falls to; `is_known(provider, config)` is
 /// `isKnownProvider`.
 pub fn resolve_default_provider(config: &Obj, is_known: &dyn Fn(&str, &Obj) -> bool) -> String {
     let selected = find_preset(config, config.get("default"));
     let configured = clean(selected.and_then(|p| p.get("provider")));
-    if !configured.is_empty() && is_known(&configured, config) {
-        return configured;
+    let canonical = canonical_antigravity_provider(&configured);
+    if !canonical.is_empty() && is_known(canonical, config) {
+        return canonical.to_owned();
     }
     DEFAULT_PROVIDER.to_owned()
 }
@@ -1164,5 +1169,19 @@ mod admin_route_tests {
         assert!(saved(json!({ "provider": "p", "model": "m", "contextPercent": 20, "contextDefaultPercent": 20 })).get("contextPercent").is_none());
         assert!(saved(json!({ "provider": "p", "model": "m", "contextTokens": null })).get("contextPercent").is_none());
         assert_eq!(saved(json!({ "provider": "p", "model": "m", "contextPercent": 50, "contextDefaultPercent": 20 }))["contextPercent"], json!(50));
+    }
+
+    #[test]
+    fn resolve_default_provider_normalizes_legacy_acp_antigravity_cli() {
+        let config = obj(json!({
+            "default": "main",
+            "presets": [{ "id": "main", "name": "Main", "provider": "acp-antigravity-cli", "model": "gemini-3-pro" }]
+        }));
+        let is_known = |provider: &str, _: &Obj| provider == "acp-antigravity";
+        assert_eq!(resolve_default_provider(&config, &is_known), "acp-antigravity");
+
+        let route = resolve_route(&config, &obj(json!({ "model": "gemini-3-flash" })), &is_known).unwrap();
+        assert_eq!(route.get("provider"), Some(&json!("acp-antigravity")));
+        assert_eq!(route.get("model"), Some(&json!("gemini-3-flash")));
     }
 }

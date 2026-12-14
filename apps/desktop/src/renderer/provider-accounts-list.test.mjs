@@ -802,6 +802,21 @@ test('settings show only removal for healthy accounts, reconnect for expired acc
   assert.equal(document.querySelector('[aria-expanded="true"]'), null);
 });
 
+test('Antigravity settings keep the reported plan beside its own account identity', async (t) => {
+  const render = harness(t);
+  const accounts = [
+    { id: 'a', label: 'Work', email: 'work@example.test', plan: 'Google AI Ultra' },
+    { id: 'b', label: 'other@example.test', email: 'other@example.test', plan: 'Google AI Pro' },
+    { id: 'c', label: 'Third', identity: 'third@example.test' },
+  ].map((account) => ({ ...account, authenticated: true, reauthRequired: false }));
+  const api = { invokeCapability: async () => ({ value: { selectedId: 'a', accounts, auto: true } }) };
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'acp-antigravity' }));
+  const meta = (id) => document.querySelector(`[data-account-id="${id}"] .provider-account-meta`).textContent;
+  assert.equal(meta('a'), 'work@example.test · Google AI Ultra');
+  assert.equal(meta('b'), 'Google AI Pro');
+  assert.equal(meta('c'), 'third@example.test');
+});
+
 test('account rows show every usage window, the limit holding them and the switching policy', async (t) => {
   const render = harness(t);
   const now = Date.now();

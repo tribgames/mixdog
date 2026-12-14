@@ -221,10 +221,32 @@ fn explicit_provider_entry(provider: &str, raw: &str) -> Result<Value, String> {
     Ok(normalized)
 }
 
+pub(super) fn canonical_provider<'a>(provider: &'a str, agent_presets: &[AgentPreset]) -> &'a str {
+    if provider == "acp-antigravity-cli" && !agent_presets.iter().any(|preset| preset.provider == provider) { "acp-antigravity" } else { provider }
+}
+
+fn normalize_profile_providers(profile: &mut RouteProfile, agent_presets: &[AgentPreset]) {
+    let rewrite = |route: &mut Value| {
+        let replacement = route.get("provider").and_then(Value::as_str).and_then(|raw| {
+            let canonical = canonical_provider(clean(Some(raw)), agent_presets);
+            (canonical != raw).then(|| canonical.to_owned())
+        });
+        if let Some(canonical) = replacement {
+            route["provider"] = Value::String(canonical);
+        }
+    };
+    for route in profile.agents.values_mut() {
+        rewrite(route);
+    }
+    if let Some(fallback) = profile.lead_fallback.as_mut() {
+        rewrite(fallback);
+    }
+}
+
 fn audit_document(
     contract: &Value,
     request: &BoundaryRequest<'_>,
-    effort: &str,
+    lead: &LeadRoute<'_>,
     config_bytes: &[u8],
     auth_mode: &str,
     catalogs: u32,
@@ -239,10 +261,10 @@ fn audit_document(
     let mut audit = json!({
         "schemaVersion": contract["schemaVersion"],
         "mode": "headless-exec-pristine",
-        "provider": clean(Some(request.provider)),
-        "model": clean(Some(request.model)),
-        "effort": if effort.is_empty() { Value::Null } else { json!(effort) },
-        "fast": request.fast,
+        "provider": lead.provider,
+        "model": lead.model,
+        "effort": if lead.effort.is_empty() { Value::Null } else { json!(lead.effort) },
+        "fast": lead.fast,
         "configSha256": format!("{:x}", Sha256::digest(config_bytes)),
         "authMode": auth_mode,
         "authArtifactFilesCopied": 0,
@@ -363,7 +385,7 @@ impl Boundary {
     pub fn create(request: &BoundaryRequest<'_>) -> Result<Self, String> {
         validate_explicit_route(Some(request.provider), Some(request.model), request.effort)?;
         let contract = contract();
-        let provider = clean(Some(request.provider)).to_owned();
+        let provider = canonical_provider(clean(Some(request.provider)), request.agent_presets).to_owned();
         let model = clean(Some(request.model)).to_owned();
         let effort = clean(request.effort).to_lowercase();
         let root_dir = tempfile::Builder::new().prefix("mixdog-headless-pristine-").tempdir_in(request.temp_dir).map_err(|err| err.to_string())?.keep();
@@ -396,7 +418,18 @@ impl Boundary {
         };
         let env = scrubbed_env(contract, request.host_env, root_dir, &data_dir, &runtime_root, custom.as_ref().and(api_key_env));
         let lead = LeadRoute { provider, model, effort, fast: request.fast };
-        let profile = request.route_profile.map(|raw| profile::parse(raw, &lead, request.agents_dir)).transpose()?.unwrap_or_default();
+        let mut profile = match request.route_profile {
+            Some(raw) => profile::parse(raw, &lead, request.agents_dir).or_else(|err| {
+                if provider == "acp-antigravity" && !request.agent_presets.iter().any(|preset| preset.provider == "acp-antigravity-cli") {
+                    let legacy_lead = LeadRoute { provider: "acp-antigravity-cli", model, effort, fast: request.fast };
+                    profile::parse(raw, &legacy_lead, request.agents_dir)
+                } else {
+                    Err(err)
+                }
+            })?,
+            None => RouteProfile::default(),
+        };
+        normalize_profile_providers(&mut profile, request.agent_presets);
         let agent_of = |on: &str| request.agent_presets.iter().find(|preset| preset.provider == on);
         // An ACP agent signs in with its own CLI and runs unless the host switched the feature off: the run that names it
         // asks for it, and installs or updates nothing of it.
@@ -483,7 +516,7 @@ impl Boundary {
         for (other, key) in role_keys {
             runtime_config["providers"][&other]["apiKey"] = key;
         }
-        let mut audit = audit_document(contract, request, effort, config_bytes.as_bytes(), auth_mode, catalogs, &profile);
+        let mut audit = audit_document(contract, request, &lead, config_bytes.as_bytes(), auth_mode, catalogs, &profile);
         if agent.is_some() {
             audit["personalState"]["hostConfigRead"] = json!(true);
         }

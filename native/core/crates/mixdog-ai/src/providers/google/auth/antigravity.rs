@@ -53,7 +53,7 @@ pub fn client_id() -> String {
     decode(&CLIENT_ID_PARTS)
 }
 
-fn client_secret() -> String {
+pub(crate) fn client_secret() -> String {
     decode(&CLIENT_SECRET_PARTS)
 }
 

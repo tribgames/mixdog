@@ -551,7 +551,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().expect("temp dir");
-        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity").expect("official preset");
+        let preset = crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("official preset");
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let done = Arc::new(Notify::new());

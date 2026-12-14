@@ -343,6 +343,7 @@ impl HostedSearchSender for ProviderSearchSender {
         };
         if let Err(error) = &sent
             && error.kind == AcpSearchErrorKind::Unavailable
+            && error.usage.is_none()
         {
             return Err(HostedSearchError::unavailable(error.message.clone()));
         }
@@ -388,13 +389,18 @@ impl HostedSearchSender for ProviderSearchSender {
                     AcpSearchErrorKind::SignIn => ErrorKind::Auth,
                     AcpSearchErrorKind::Refusal => ErrorKind::Policy,
                     AcpSearchErrorKind::NotInstalled | AcpSearchErrorKind::Failed => ErrorKind::Unknown,
-                    AcpSearchErrorKind::Cancelled | AcpSearchErrorKind::Unavailable => unreachable!(),
+                    AcpSearchErrorKind::Unavailable => ErrorKind::Transient,
+                    AcpSearchErrorKind::Cancelled => unreachable!(),
                 };
                 let mut failure = ProviderError::new(kind, DeliveryState::NotSent);
                 failure.message = error.message.clone();
                 failure.partial_usage = error.usage.map(Box::new);
                 let _ = accounting.finish(Outcome::Failed(&failure)).await;
-                Err(HostedSearchError { message: error.message, capacity: error.kind == AcpSearchErrorKind::Capacity, unavailable: false })
+                Err(HostedSearchError {
+                    message: error.message,
+                    capacity: error.kind == AcpSearchErrorKind::Capacity,
+                    unavailable: error.kind == AcpSearchErrorKind::Unavailable,
+                })
             }
         }
     }

@@ -1061,7 +1061,10 @@ export function desktopToolActivityItemPresentation(
     if (diffPatch) diffCounts = patchLineCounts(diffPatch);
     else diffCounts = digest?.counts ?? (gitPatchCounts ? facts.patchCounts : null);
   }
-  const callVerb = desktopToolActivityRowVerb(name, item.args, Boolean(facts.described));
+  const callVerb =
+    model.pending && category === 'Patch' && item.inputStreaming === true
+      ? t('Preparing edits')
+      : desktopToolActivityRowVerb(name, item.args, Boolean(facts.described), model.pending && item.inputReadyAt != null);
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(
