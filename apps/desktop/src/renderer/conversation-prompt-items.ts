@@ -148,12 +148,14 @@ export function turnPromptItems(
 
 /**
  * The messages sent while a turn runs that the model has not read yet, in
- * order: the session runtime's queue (whatever surface typed them), then this
- * pane's submits the runtime has not published yet; a published entry
- * replaces its local twin by id. Each shows as a user bubble at the end of the
- * transcript until its durable row lands.
+ * order: the runtime queue with unsettled entries in their last published
+ * places, then this pane's submits the runtime has not published yet.
  */
-export function steerPromptItems(sessionQueue: readonly unknown[], pending: readonly PendingPromptItem[]) {
+export function steerPromptItems(
+  sessionQueue: readonly unknown[],
+  pending: readonly PendingPromptItem[],
+  previous: readonly PendingPromptItem[] = []
+) {
   const twins = new Map(pending.map((item) => [String(item.id), item]));
   const local = new Map([...twins].filter(([, item]) => item.queuedBehindTurn));
   const rows: PendingPromptItem[] = [];
@@ -186,6 +188,21 @@ export function steerPromptItems(sessionQueue: readonly unknown[], pending: read
       ...(record.typed === true ? { typed: true } : {}),
       ...(images?.length ? { images: images as NonNullable<TranscriptItem['images']> } : {}),
     });
+  }
+  // The queue can drain ahead of the durable rows. Keep its last published
+  // order and priority, not the order in which the prompts were typed.
+  if (local.size && previous.length) {
+    let place = 0;
+    for (const item of previous) {
+      if (!item.queueEntry) continue;
+      const id = String(item.id);
+      if (local.delete(id)) {
+        rows.splice(place, 0, item.steerLocal ? item : { ...item, steerLocal: true });
+        place += 1;
+      } else {
+        place = Math.max(place, rows.findIndex((row) => row.id === id) + 1);
+      }
+    }
   }
   for (const item of local.values()) {
     rows.push({

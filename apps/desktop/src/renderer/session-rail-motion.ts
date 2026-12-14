@@ -38,7 +38,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   const folds = view.CSS?.supports?.('interpolate-size', 'allow-keywords') === true;
   let isSettling = initialSettling;
   const still = () => !folds || reduced?.matches === true || isSettling;
-  const present = new Set<HTMLElement>();
+  const present = new Map<HTMLElement, ResizeObserverSize | undefined>();
   const moving = new Map<HTMLElement, Animation>();
   const leaving = new Set<HTMLElement>();
 
@@ -63,6 +63,26 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
     };
   };
 
+  const resize = folds
+    ? new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const section = entry.target as HTMLElement;
+          const previous = present.get(section);
+          const size = entry.borderBoxSize[0];
+          present.set(section, size);
+          if (!previous || previous.inlineSize !== size.inlineSize || previous.blockSize === size.blockSize || still()) {
+            continue;
+          }
+          // Another row may arrive during the fold. Land at this size, then ease from it to the next.
+          fold(section, { height: `${previous.blockSize}px` }, { height: `${size.blockSize}px` });
+        }
+      })
+    : null;
+  const watch = (section: HTMLElement, size?: ResizeObserverSize) => {
+    present.set(section, size);
+    resize?.observe(section, { box: 'border-box' });
+  };
+
   const settle = (section: HTMLElement) => {
     moving.get(section)?.cancel();
     moving.delete(section);
@@ -72,11 +92,14 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
     }
     section.style.removeProperty('overflow');
     section.style.removeProperty('interpolate-size');
+    watch(section, present.get(section));
   };
 
   /** Every fold starts where the section stands, so one that turns round or takes over another goes on from there. */
   const fold = (section: HTMLElement, from: Keyframe, to: Keyframe) => {
     moving.get(section)?.cancel();
+    // The fold changes the observed height itself. Resume at the new natural size.
+    resize?.unobserve(section);
     // Hidden, not clipped: a column's item is no shorter than its content unless it scrolls.
     section.style.overflow = 'hidden';
     section.style.setProperty('interpolate-size', 'allow-keywords');
@@ -87,6 +110,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
 
   const leave = (section: HTMLElement, record: MutationRecord) => {
     present.delete(section);
+    resize?.unobserve(section);
     if (still()) return;
     // The section React let go of stands in its place, inert, while it closes.
     const next = record.nextSibling?.parentNode === root ? record.nextSibling : null;
@@ -106,7 +130,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   };
 
   const arrive = (section: HTMLElement) => {
-    present.add(section);
+    watch(section);
     // The same category back before its last section has closed: the new section takes its place and goes on from
     // there. Only where nothing but closing sections stands between the two, so the order React keeps is untouched;
     // with a section of the panel between them the old one closes where it is and the new one opens where it belongs.
@@ -141,8 +165,9 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
     observer.takeRecords();
     for (const section of [...moving.keys()]) settle(section);
     observer.takeRecords();
+    resize?.disconnect();
     present.clear();
-    for (const node of root.children) if (isSection(node)) present.add(node);
+    for (const node of root.children) if (isSection(node)) watch(node);
   };
   const setSettling = (next: boolean) => {
     if (isSettling === next) {
@@ -166,6 +191,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
       observer.disconnect();
       reduced?.removeEventListener('change', onReduced);
       for (const section of [...moving.keys()]) settle(section);
+      resize?.disconnect();
     },
   };
 }

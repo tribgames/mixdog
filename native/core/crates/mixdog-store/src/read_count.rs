@@ -16,6 +16,19 @@ pub fn take(session: &str) -> u64 {
     COUNTS.lock().expect("count lock").get_or_insert_default().remove(session).unwrap_or(0)
 }
 
+static OPENS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+pub(crate) fn opened(dir: &std::path::Path) {
+    if let Some(session) = dir.file_name().and_then(|name| name.to_str()) {
+        *OPENS.lock().expect("count lock").get_or_insert_default().entry(session.to_owned()).or_default() += 1;
+    }
+}
+
+/// Log files opened for indexed frame reads since the last call.
+pub fn take_opens(session: &str) -> u64 {
+    OPENS.lock().expect("count lock").get_or_insert_default().remove(session).unwrap_or(0)
+}
+
 static STEPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 /// The index ran `n` more steps of its statements' programs for a read of `session`'s history: every statement the read

@@ -572,7 +572,7 @@ const settle = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
 };
 
-async function openPositionedClient() {
+async function openPositionedClient(positionedReplayOwner?: (threadId: string) => object | undefined) {
   const net = new MockNetwork();
   const connecting = connect<SessionFold>({
     target: { id: 'local' },
@@ -581,6 +581,7 @@ async function openPositionedClient() {
     capabilities: options.capabilities,
     threadReducer: sessionReducer,
     positionedTranscripts: true,
+    ...(positionedReplayOwner ? { positionedReplayOwner } : {}),
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
   });
@@ -599,7 +600,10 @@ async function openPositionedClient() {
   assert.equal(resume1.params.resumeFrom, undefined);
   conn1.serverSend({
     id: resume1.id,
-    result: { thread: { id: 't' }, subscription: { id: 'sub-1', mode: 'snapshot', epoch: 'e1', startSeq: 1 } },
+    result: {
+      thread: { id: 't' },
+      subscription: { id: 'sub-1', mode: 'snapshot', epoch: 'e1', startSeq: 1, replayTail: 0 },
+    },
   });
   await resumed;
   conn1.serverSend({
@@ -622,6 +626,140 @@ async function openPositionedClient() {
   await settle();
   return { client, conn1, handshake };
 }
+
+test('a released window returns from its confirmed position without publishing the detached fold before the reply', async (t) => {
+  let owner = {};
+  const { client, conn1 } = await openPositionedClient(() => owner);
+  t.after(() => client.close());
+  const leave = async () => {
+    const leaving = client.unsubscribeThread('t');
+    const release = JSON.parse(await conn1.nextSent());
+    assert.equal(release.method, 'thread/unsubscribe');
+    conn1.serverSend({ id: release.id, result: {} });
+    await leaving;
+    assert.equal(client.store.thread('t'), undefined);
+    assert.equal(client.threadSubscription('t').followed, false);
+  };
+  const original = client.store.thread('t')?.state.items;
+  await leave();
+  const back = client.resumeThread('t', { lastItems: 32 });
+  const request = JSON.parse(await conn1.nextSent());
+  assert.deepEqual(request.params.resumeFrom, {
+    epoch: 'e1',
+    seq: 1,
+    window: { lastItems: 32 },
+    subscriptionId: 'sub-1',
+    windowVersion: 1,
+  });
+  assert.equal(client.store.thread('t'), undefined);
+  conn1.serverSend({
+    id: request.id,
+    result: { subscription: { id: 'sub-2', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 2, replayTail: 0 } },
+  });
+  await back;
+  const returned = client.store.thread('t');
+  assert.equal(returned?.state.items, original);
+  assert.equal(returned?.order, client.feedPosition('t')?.order);
+  assert.equal(client.threadSubscription('t').subscriptionId, 'sub-2');
+  await leave();
+  const edited = client.resumeThread('t', { lastItems: 32 });
+  const second = JSON.parse(await conn1.nextSent());
+  assert.equal(second.params.resumeFrom.subscriptionId, 'sub-2');
+  conn1.serverSend({
+    id: second.id,
+    result: { subscription: { id: 'sub-3', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 2, replayTail: 1 } },
+  });
+  await edited;
+  assert.equal(client.threadSubscription('t').replayPending, true, 'a replacement at the same seq is still owed');
+  conn1.serverSend({
+    method: 'thread/transcript/changed',
+    params: { threadId: 't', lineage: 0, change: { op: 'replace', unit: unit(user('r8', 'updated')) } },
+    feed: { id: 't', epoch: 'e1', seq: 1 },
+  });
+  assert.equal(await client.whenThreadSettled('t'), true);
+  assert.equal(client.store.thread('t')?.state.items[0]?.text, 'updated');
+  await leave();
+  owner = {};
+  const evicted = client.resumeThread('t', { lastItems: 32 });
+  const fresh = JSON.parse(await conn1.nextSent());
+  assert.equal(fresh.params.resumeFrom, undefined);
+  conn1.serverSend({
+    id: fresh.id,
+    result: { subscription: { id: 'sub-4', mode: 'snapshot', epoch: 'e2', startSeq: 1 } },
+  });
+  await evicted;
+  assert.equal(client.store.thread('t'), undefined);
+});
+
+test('eviction during a positioned revisit requires a fresh snapshot, and a later unsubscribe wins over its reply', async (t) => {
+  let owner: object | undefined = {};
+  const { client, conn1 } = await openPositionedClient(() => owner);
+  t.after(() => client.close());
+  const left = client.unsubscribeThread('t');
+  conn1.serverSend({ id: JSON.parse(await conn1.nextSent()).id, result: {} });
+  await left;
+  const back = client.resumeThread('t', { lastItems: 32 });
+  const request = JSON.parse(await conn1.nextSent());
+  assert.equal(request.params.resumeFrom.subscriptionId, 'sub-1');
+  owner = undefined;
+  conn1.serverSend({
+    id: request.id,
+    result: { subscription: { id: 'sub-2', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 2, replayTail: 0 } },
+  });
+  const fresh = JSON.parse(await conn1.nextSent());
+  assert.equal(fresh.params.resumeFrom, undefined);
+  assert.equal(client.store.thread('t'), undefined);
+  const cancelled = assert.rejects(back, { detail: { kind: 'requestTimeout', method: 'thread/resume', sent: true } });
+  const release = client.unsubscribeThread('t');
+  const leave = JSON.parse(await conn1.nextSent());
+  conn1.serverSend({
+    id: fresh.id,
+    result: { subscription: { id: 'sub-3', mode: 'snapshot', epoch: 'e2', startSeq: 1 } },
+  });
+  conn1.serverSend({ id: leave.id, result: {} });
+  await Promise.all([cancelled, release]);
+  assert.equal(client.threadSubscription('t').followed, false);
+  assert.equal(client.store.thread('t'), undefined);
+});
+
+test('a recovery snapshot replaces the positioned replay tail but still owes catch-up frames', async (t) => {
+  const { client, conn1, handshake } = await openPositionedClient();
+  t.after(() => client.close());
+  conn1.serverClose(1006, 'drop');
+  const conn = await handshake();
+  const resume = JSON.parse(await conn.nextSent());
+  const folds: [number, boolean, boolean][] = [];
+  const caughtUp = new Promise<void>((resolve) => {
+    const off = client.store.subscribe((change) => {
+      if (change.type !== 'thread' || change.threadId !== 't') return;
+      const seq = client.store.thread('t')!.feed.seq;
+      folds.push([seq, client.threadSubscription('t').replayPending, change.replayComplete === true]);
+      if (seq === 3) {
+        off();
+        resolve();
+      }
+    });
+  });
+  conn.serverSend({
+    id: resume.id,
+    result: { subscription: { id: 'sub-2', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 4, replayTail: 1 } },
+  });
+  conn.serverSend({
+    method: 'thread/snapshot',
+    params: { thread: { id: 't' }, state: {}, items: [], hasOlder: false },
+    feed: { id: 't', epoch: 'e1', seq: 2 },
+  });
+  conn.serverSend({
+    method: 'thread/runtime/updated',
+    params: { threadId: 't', value: { busy: false } },
+    feed: { id: 't', epoch: 'e1', seq: 3 },
+  });
+  await caughtUp;
+  assert.deepEqual(folds, [
+    [2, true, false],
+    [3, false, true],
+  ]);
+});
 
 test('a positioned client reconnects by replaying missed frames and records, preserving scrolled ranges and continuing window moves', async () => {
   const { client, conn1, handshake } = await openPositionedClient();

@@ -423,6 +423,7 @@ export function TranscriptList({
       );
       const entering = element.style.visibility === 'hidden';
       const viewRect = element.getBoundingClientRect();
+      const visibleBottom = viewRect.bottom - bottomInset.current;
       let checkStart = entering ? win.start : visStart;
       let checkEnd = visEnd;
       if (viewRect.height > 0) {
@@ -433,8 +434,8 @@ export function TranscriptList({
           const rect = el.getBoundingClientRect();
           const intersects =
             rect.height === 0
-              ? rect.top >= viewRect.top - 1 && rect.top <= viewRect.bottom + 1
-              : rect.bottom > viewRect.top && rect.top < viewRect.bottom;
+              ? rect.top >= viewRect.top - 1 && rect.top <= visibleBottom + 1
+              : rect.bottom > viewRect.top && rect.top < visibleBottom;
           if (!intersects) continue;
           if (!entering && i < checkStart) checkStart = i;
           if (i > checkEnd) checkEnd = i;
@@ -623,6 +624,7 @@ export function TranscriptList({
     if (!element?.isConnected || win.start < 0 || win.end < win.start) return null;
     const viewRect = element.getBoundingClientRect();
     if (viewRect.height <= 0) return null;
+    const visibleBottom = viewRect.bottom - bottomInset.current;
     const logicalTop = element.scrollTop + deviation.amount();
     const pinnedFirst: LiveAnchor[] = [];
     const inside: LiveAnchor[] = [];
@@ -634,7 +636,7 @@ export function TranscriptList({
       if (!el?.isConnected || el.dataset.pinnedOutside === 'true') continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
-      if (rect.top >= viewRect.bottom) break;
+      if (rect.top >= visibleBottom) break;
       if (rect.bottom > viewRect.top + 0.5) {
         const documentTop = logicalTop + (rect.top - viewRect.top);
         if (rect.top < viewRect.top - 0.5) {
@@ -643,7 +645,7 @@ export function TranscriptList({
           const inner = captureInnerReadingAnchor(el, viewRect);
           if (holdsReaderTop(hostRef, { key: row.key, start: documentTop, end: documentTop + rect.height }, logicalTop)) {
             pinnedFirst.push({ key: row.key, index: i, documentEdge: documentTop, edge: 'top', inner });
-          } else if (isStreamingRow || rect.bottom >= viewRect.bottom - 0.5) {
+          } else if (isStreamingRow || rect.bottom >= visibleBottom - 0.5) {
             crossing.push({ key: row.key, index: i, documentEdge: documentTop, edge: 'top', inner });
           } else {
             crossing.push({
@@ -804,7 +806,7 @@ export function TranscriptList({
     },
     onChange: () => {
       applySpacers();
-      if (followingRef.current) pinEndNow();
+      if (followingRef.current) pinEndNow(false);
       else compensateReadingAnchor(false);
       syncLayoutReadiness();
     },
@@ -965,7 +967,7 @@ export function TranscriptList({
             if (rect.bottom <= viewRect.top) continue;
             // A place the rows cannot reach yet is reached as the rows mounted below the view take their heights: those
             // are parsed with the entry too, so its reader is shown where its place puts it, never at a clamp.
-            if (rect.top >= viewRect.bottom && !owedPlaceRef.current) continue;
+            if (rect.top >= viewRect.bottom - bottomInset.current && !owedPlaceRef.current) continue;
             // Below the anchor before above it at the same distance: a place's row reads downward from its top.
             const distance = Math.abs(i - anchor) * 2 + (i < anchor ? 1 : 0);
             if (!next || distance < next.distance) next = { key, distance };
@@ -973,6 +975,7 @@ export function TranscriptList({
           if (!next) return;
           taken.add(next.key);
           entryRowsRef.current = taken;
+          exactRowHeightsRef.current.delete(next.key);
           entryRowsDirtyRef.current = true;
           // Parsed and placed before the reveal looks at the rows (use-transcript-reveal.ts).
           flushSync(() => setEntryRowsVersion((version) => version + 1));
@@ -1204,7 +1207,7 @@ export function TranscriptList({
   onEstimatesRelearned.current = () => {
     model.invalidateEstimates();
     applySpacers();
-    if (followingRef.current) pinEndNow();
+    if (followingRef.current) pinEndNow(false);
     else compensateReadingAnchor();
     commitWindowIfChanged(-1, true);
     syncLayoutReadiness();
@@ -1226,7 +1229,7 @@ export function TranscriptList({
         lastHeightRef.current = viewHeight;
         if (options?.dockInset || heightChanged) {
           applySpacers();
-          if (followingRef.current) pinEndNow();
+          if (followingRef.current) pinEndNow(false);
           else compensateReadingAnchor(false);
           if (heightChanged) commitWindowIfChanged(-1, true);
           syncLayoutReadiness();
@@ -1255,7 +1258,7 @@ export function TranscriptList({
       measureMountedRows();
       syncDockInset();
       applySpacers();
-      if (followingRef.current) pinEndNow();
+      if (followingRef.current) pinEndNow(false);
       else compensateReadingAnchor(true, prevWidth > 0);
       commitWindowIfChanged(-1, true);
       syncLayoutReadiness();
@@ -1377,12 +1380,12 @@ export function TranscriptList({
         clearHeldEstimates();
         model.clearMeasuredExcept();
       }
-      const measuredChanged = measureMountedRows(wasLaidOut && !widthChanged && !rowsChanged && !entryDirty);
+      const measuredChanged = measureMountedRows(wasLaidOut && !widthChanged && !rowsChanged);
       applySpacers(renderWindow);
       // Rows at the pane's foot begin wherever their height leaves them.
       if (spacer.current?.parentElement?.dataset.rowsAtFoot === 'true') readScrollInset(true);
       if (followingRef.current) {
-        pinEndNow();
+        pinEndNow(false);
       } else if (pendingPlace) {
         if (landPendingPlace()) pendingPlaceRef.current = false;
       } else {
@@ -1659,7 +1662,7 @@ export function TranscriptList({
           h.measureMountedRows();
           h.syncDockInset();
           h.applySpacers();
-          if (followingRef.current) h.pinEndNow();
+          if (followingRef.current) h.pinEndNow(false);
           else if (h.pendingPlace) {
             if (h.landPendingPlace()) pendingPlaceRef.current = false;
           } else h.compensateReadingAnchor(true, widthChanged);
@@ -1732,7 +1735,7 @@ export function TranscriptList({
 
         h.applySpacers();
         if (followingRef.current) {
-          h.pinEndNow();
+          h.pinEndNow(false);
         } else {
           h.compensateReadingAnchor();
         }
@@ -1825,7 +1828,7 @@ export function TranscriptList({
               const latest = latestViewportHandlers.current;
               const changed = latest.measureMountedRows(true);
               latest.applySpacers();
-              if (followingRef.current) latest.pinEndNow();
+              if (followingRef.current) latest.pinEndNow(false);
               else if (!latest.pendingPlace) latest.compensateReadingAnchor();
               if (changed) latest.commitWindowIfChanged(-1, true);
               latest.syncLayoutReadiness();
@@ -1897,7 +1900,7 @@ export function TranscriptList({
         h.measureMountedRows();
         h.syncDockInset();
         h.applySpacers();
-        if (followingRef.current) h.pinEndNow();
+        if (followingRef.current) h.pinEndNow(false);
         else if (h.pendingPlace) {
           if (h.landPendingPlace()) pendingPlaceRef.current = false;
         } else h.compensateReadingAnchor(true);

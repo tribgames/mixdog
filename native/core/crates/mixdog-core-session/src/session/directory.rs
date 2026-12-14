@@ -330,8 +330,7 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
             if seed_tail && !items.is_empty() {
                 let position = super::reads::record_position(items[0].id().as_str());
                 let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position, items: items.clone(), ordinal: Some(divider.ordinal) };
-                let bytes = super::reads::unit_bytes(&unit);
-                tail_units.push(super::reads::StoredUnit { ordinal: divider.ordinal, unit, bytes });
+                tail_units.push(super::reads::StoredUnit { ordinal: divider.ordinal, unit, bytes: 0 });
             }
             for item in items {
                 state.push_shown(divider.ordinal, item);
@@ -361,15 +360,13 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
                     items: unit_items,
                     ordinal: Some(ordinal),
                 };
-                let bytes = super::reads::unit_bytes(&unit);
-                tail_units.push(super::reads::StoredUnit { ordinal, unit, bytes });
+                tail_units.push(super::reads::StoredUnit { ordinal, unit, bytes: 0 });
             }
             for entry in &shown {
                 let super::seams::Shown::Update(update) = entry else { continue };
                 for stored in &mut tail_units {
                     if let Some(row) = stored.unit.items.iter_mut().find(|row| super::seams::updates(row, update)) {
                         *row = super::seams::merge_update(row, update);
-                        stored.bytes = super::reads::unit_bytes(&stored.unit);
                         break;
                     }
                 }
@@ -403,6 +400,9 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
             let drop_count = tail_units.len() - cap;
             tail_units.drain(..drop_count);
             older = true;
+        }
+        for stored in &mut tail_units {
+            stored.bytes = super::reads::unit_bytes(&stored.unit);
         }
         SeededTail { units: tail_units, older }
     });

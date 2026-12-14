@@ -883,6 +883,8 @@ export function appendLiveTranscriptRows({
   const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || `${sessionKey}:active`;
   if (liveItem) pushLiveAssistantRow(builder, sessionKey, settled, liveItem, activeTurnKey);
 
+  // Unread prompts are not output of the running turn.
+  const opened = turnRunning && !opening ? openTailToolActivity(builder.rows) : -1;
   steerItems.forEach((item, index) => {
     pushBuilderItem(
       builder,
@@ -904,7 +906,6 @@ export function appendLiveTranscriptRows({
       steerItems.length && opening ? builder.currentTurnKey : runTurnKey(builder.rows, activeTurnKey)
     );
   }
-  const opened = turnRunning ? openTailToolActivity(builder.rows) : -1;
   settledUnder.set(builder.rows, { rows: settled.rows, opened });
   const under = prior ? settledUnder.get(prior) : undefined;
   if (prior && under) {
@@ -986,9 +987,11 @@ function pushThinkingRow(
 /** Shows the tool group a running turn ends in as open; the row it replaced, or -1. */
 function openTailToolActivity(rows: TranscriptRowModel[]): number {
   let tail = rows.length - 1;
-  const passes = (row: TranscriptRowModel | undefined) =>
-    row?._tag === 'Thinking' || (row?._tag === 'AssistantPart' && !row.live && isLiveOnlyTranscriptRow(row.item));
-  while (tail >= 0 && passes(rows[tail])) tail -= 1;
+  while (tail >= 0) {
+    const row = rows[tail];
+    if (row?._tag !== 'AssistantPart' || row.live || !isLiveOnlyTranscriptRow(row.item)) break;
+    tail -= 1;
+  }
   const row = rows[tail];
   if (row?._tag !== 'ToolActivity') return -1;
   let open = openGroupRows.get(row);

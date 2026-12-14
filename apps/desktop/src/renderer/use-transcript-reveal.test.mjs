@@ -144,6 +144,24 @@ test('the rows in view rest at their final boxes: a body in view still to parse,
   assert.equal(entry.revealed(), true, 'shown in the frame they settle');
 });
 
+test('a body covered by the composer does not delay entry, but a partially visible one does', async (t) => {
+  const entry = mount(t);
+  const view = entry.document.getElementById('viewport');
+  view.style.setProperty('--transcript-dock-inset', '30px');
+  const box = { height: 25, top: 70, bottom: 95 };
+  const marker = pendingRow(entry, box);
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), true, 'entire body below the visible edge');
+  box.top = 69;
+  box.bottom = 94;
+  entry.again();
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), false, 'one pixel of the pending row visible');
+  marker.remove();
+  entry.tick(16);
+  assert.equal(entry.revealed(), true);
+});
+
 test('what lies out of view or arrives later holds nothing: a body above the view, dock chrome undecided', async (t) => {
   const entry = mount(t);
   pendingRow(entry, { height: 140, top: -200, bottom: -60 });

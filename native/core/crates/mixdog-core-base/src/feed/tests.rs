@@ -1089,6 +1089,7 @@ mod positioned {
         let resume = positioned_resume(&feed, 1, Window::Positioned(3), "a", v1);
         let decision = attach(&feed, &b, "b", Window::Positioned(3), Some(resume));
         assert_eq!((decision.mode, decision.start_seq, decision.live_seq), (AttachMode::Replay, 2, 4));
+        assert_eq!(decision.replay_tail, Some(2));
         assert_eq!(lanes(&b), ["b:insert#11@1", "b:insert#12@1", "b:replace#4@1", "b:progress@2", "b:evt@3", "b:insert#13@3", "b:replace#12@3"]);
 
         let continued = feed.grant(&sub("b")).expect("continued grant");

@@ -256,6 +256,7 @@ export function useTranscriptFollow({
   const { cancelJumpPin, startJumpPin } = useJumpPin({ viewport, followingRef, scrollToEndRef });
   const publish = useCallback(
     (next: boolean) => {
+      const heldForDisclosure = disclosureHold.current !== null;
       disclosureHold.current = null;
       openedOverEnd.current = null;
       followingRef.current = next;
@@ -274,7 +275,8 @@ export function useTranscriptFollow({
       // The timeline anchor is part of the same decision, not a consequence of
       // the re-render that follows it. A held selection or scrollbar press keeps the end unwritten, and follow says so with it.
       const kept = next && !endHeld();
-      setAnchorBottomRef?.current?.(kept, next && !kept);
+      // A disclosure already released the end and chose its row. Releasing again would replace that anchor.
+      if (next || !heldForDisclosure) setAnchorBottomRef?.current?.(kept, next && !kept);
       setFollowing((current) => (current === kept ? current : kept));
       // The jump control follows the pinned flag.
       if (viewport.current) scheduleScrollState(viewport.current);

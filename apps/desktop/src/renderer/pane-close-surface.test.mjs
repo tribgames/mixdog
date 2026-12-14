@@ -289,7 +289,7 @@ async function mountPresentingWorkspace(t) {
                   )
                 ),
             renderConversation: (selection, focused) =>
-              React.createElement(PresentingConversation, { id: selection.id, focused }),
+              React.createElement(PresentingConversation, { id: selection.id ?? selection.draftId, focused }),
             onFocusSelection: noop,
           })
         )
@@ -304,6 +304,23 @@ async function mountPresentingWorkspace(t) {
     },
   };
 }
+
+test('a single tab keeps the promoted draft visible until the next session can paint', async (t) => {
+  const view = await mountPresentingWorkspace(t);
+  const show = (selection) => view.render([view.leaf([selection])]);
+  await show({ kind: 'new', draftId: 'draft' });
+  const original = view.surfaceOf('draft');
+  view.presentations.get('draft').keep();
+  await show({ kind: 'session', id: 'a' });
+  assert.equal(view.surfaceOf('a'), original, 'the first prompt stays in its pane');
+  await show({ kind: 'session', id: 'b' });
+  assert.equal(view.surfaceOf('b').hasAttribute('data-preparing'), true, 'the next session prepares out of sight');
+  assert.equal(view.surfaceOf('a'), original);
+  assert.equal(original.hasAttribute('aria-hidden'), false);
+  await act(async () => view.presentations.get('b').ready());
+  assert.equal(view.surfaceOf('a'), null);
+  assert.equal(view.surfaceOf('b').hasAttribute('aria-hidden'), false);
+});
 
 test('switching from an open file to a preparing session holds the file handoff until ready without exposing a parked session', async (t) => {
   const sessionA = { kind: 'session', id: 'a', title: 'a' };

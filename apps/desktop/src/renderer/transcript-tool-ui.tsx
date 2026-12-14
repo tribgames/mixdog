@@ -197,7 +197,7 @@ function useToolActivityDisclosure(
   appear: boolean;
   onLanded: () => void;
   /** Called by the reader's toggle before it flips the state. */
-  announce: () => void;
+  announce: (opening?: boolean) => void;
 } {
   const [rendered, setRendered] = useState(panelOpen);
   if (panelOpen && !rendered) setRendered(true);
@@ -220,11 +220,13 @@ function useToolActivityDisclosure(
     landed?.();
   }, []);
 
-  const announce = useCallback(() => {
+  const announce = useCallback((opening = !panelOpenRef.current) => {
     // Announced before a previous toggle lands, so the transcript holds the row throughout.
     const previous = toggleLanded.current;
-    toggleLanded.current = announceDisclosureToggle(rowRef.current, !panelOpenRef.current);
+    toggleLanded.current = announceDisclosureToggle(rowRef.current, opening);
     previous?.();
+    // Lifting a preview grows an already open body; its open flag won't change.
+    if (opening && panelOpenRef.current) setLandedOpen(null);
     setAnnounced((count) => count + 1);
   }, [rowRef]);
 
@@ -1336,6 +1338,10 @@ function ToolActivityItemRow({
     announce();
     onToggle();
   };
+  const showMore = () => {
+    announce(true);
+    keepOpen();
+  };
   const copyGate = useMemo(
     () => (fullOutput.copyPending ? { load: fullOutput.load, failed: fullOutput.failed } : null),
     [fullOutput.copyPending, fullOutput.load, fullOutput.failed]
@@ -1387,7 +1393,7 @@ function ToolActivityItemRow({
           renderToolActivityDetails(
             presentation,
             contentId,
-            previewing ? keepOpen : null,
+            previewing ? showMore : null,
             openDiff,
             <FullToolOutputButton output={fullOutput} />,
             resolvedPreview.mode,

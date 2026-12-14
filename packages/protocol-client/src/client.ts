@@ -363,6 +363,12 @@ const windowCovers = (held: ResumeWindow, asked: ResumeWindow): boolean => {
 };
 const retainWindow = (asked: ResumeWindow, held: ResumeWindow | undefined): ResumeWindow =>
   held && windowCovers(held, asked) ? held : asked;
+interface DetachedThread {
+  fold: ThreadFold<Json>;
+  window: ResumeWindow;
+  subscriptionId: string;
+}
+
 /** The one attach of a thread: its `thread/resume` from the moment it is queued to its answer, and the snapshot request a
  *  legacy replay needs after it. It belongs to the thread, not to a caller or a window. */
 interface Attach {
@@ -518,7 +524,8 @@ class Engine implements ProtocolClient<Json> {
   private readonly subId = new Map<string, string>();
   private readonly awaitingSnapshot = new Set<string>();
   /** A null boundary is a legacy replay whose authoritative head is not known yet. */
-  private readonly replayThrough = new Map<string, number | null>();
+  private readonly replayThrough = new Map<string, { seq: number; tail: number } | null>();
+  private readonly replayable = new Set<string>();
   /** The window each thread's folded state (the one in `store.threads`) was built from. A reply that acknowledges a larger window
    *  is not that state until its snapshot is folded, so a resume after a disconnect claims this window, never the acknowledged one. */
   private readonly foldedWindow = new Map<string, ResumeWindow>();
@@ -526,6 +533,7 @@ class Engine implements ProtocolClient<Json> {
   private readonly tokenWindow = new Map<number, ResumeWindow>();
   /** The core subscription id whose positioned grant matches `store.threads`; survives disconnect so a positioned resume can replay. */
   private readonly foldedSubId = new Map<string, string>();
+  private detached = new WeakMap<object, DetachedThread>();
   /** The subscription id a token's snapshot will commit to `foldedSubId`. */
   private readonly tokenSubId = new Map<number, string>();
   /** The feeds whose resume cursor the core refused (`cursorInvalidated`): attached whole until one is answered. */
@@ -787,6 +795,8 @@ class Engine implements ProtocolClient<Json> {
     this.health.stop();
     this.generation++;
     this.recv.clear();
+    this.detached = new WeakMap();
+    this.replayable.clear();
     this.repeated.clear();
     this.awaitingSnapshot.clear();
     this.replayThrough.clear();
@@ -1073,6 +1083,7 @@ class Engine implements ProtocolClient<Json> {
     this.tokenWindow.clear();
     this.tokenSubId.clear();
     this.lostWindows.clear();
+    this.detached = new WeakMap();
     for (const threadId of [...this.held.keys(), ...this.heldRestoring.keys()]) this.releaseHeld(threadId);
     for (const w of this.readyWaiters.splice(0)) w.err(fail(detail));
     this.pulse();
@@ -1612,7 +1623,9 @@ class Engine implements ProtocolClient<Json> {
       this.resuming.delete(f.id);
     }
     const boundary = this.replayThrough.get(f.id);
-    const replayComplete = typeof boundary === 'number' && f.seq >= boundary;
+    if (boundary && snapshot) boundary.tail = 0;
+    else if (boundary && f.seq === boundary.seq && boundary.tail && standsAtFeed(resolved)) boundary.tail--;
+    const replayComplete = Boolean(boundary && (f.seq > boundary.seq || (f.seq === boundary.seq && !boundary.tail)));
     if (replayComplete) this.replayThrough.delete(f.id);
     this.store.emit({ type: 'thread', threadId: f.id, ...(replayComplete ? { replayComplete: true } : {}) });
   }
@@ -1735,11 +1748,11 @@ class Engine implements ProtocolClient<Json> {
     return v;
   }
 
-  private resumeParams(threadId: string, window: ResumeWindow, snapshot: boolean): Json {
-    const prev = snapshot ? undefined : this.store.threads.get(threadId);
-    const prevWindow = this.foldedWindow.get(threadId);
+  private resumeParams(threadId: string, window: ResumeWindow, snapshot: boolean, detached?: DetachedThread): Json {
+    const prev = snapshot ? undefined : (detached?.fold ?? this.store.threads.get(threadId));
+    const prevWindow = detached?.window ?? this.foldedWindow.get(threadId);
     const positioned = this.o.positionedTranscripts === true && isObj(window) && 'lastItems' in window;
-    const prevSubId = positioned ? this.foldedSubId.get(threadId) : undefined;
+    const prevSubId = positioned ? (detached?.subscriptionId ?? this.foldedSubId.get(threadId)) : undefined;
     const held = positioned && prev && isObj(prev.state) && isObj(prev.state.held) ? prev.state.held : undefined;
     const windowVersion = typeof held?.version === 'number' ? held.version : undefined;
     const resumeFrom =
@@ -1787,14 +1800,14 @@ class Engine implements ProtocolClient<Json> {
     if (window) {
       const boundary = s.liveSeq - 1;
       const folded = this.store.threads.get(feedId)?.feed;
+      const tail = s.replayTail ?? 0;
       if (s.mode === 'replay' && !Number.isSafeInteger(s.liveSeq)) {
         this.replayThrough.set(feedId, null);
       } else if (
         s.mode === 'replay' &&
-        boundary >= s.startSeq &&
-        (folded?.epoch !== s.epoch || folded.seq < boundary)
+        (tail > 0 || (boundary >= s.startSeq && (folded?.epoch !== s.epoch || folded.seq < boundary)))
       ) {
-        this.replayThrough.set(feedId, boundary);
+        this.replayThrough.set(feedId, { seq: boundary, tail });
       } else this.replayThrough.delete(feedId);
     }
     this.received(feedId, s.epoch, s.startSeq - 1);
@@ -1804,6 +1817,7 @@ class Engine implements ProtocolClient<Json> {
     this.dropToken(feedId);
     const token = ++this.tokenSeq;
     this.subToken.set(feedId, token);
+    if (window && s.replayTail !== undefined) this.replayable.add(feedId);
     if (window && s.mode === 'snapshot') {
       this.tokenWindow.set(token, window);
       if (s.id !== undefined) this.tokenSubId.set(token, s.id);
@@ -1812,6 +1826,7 @@ class Engine implements ProtocolClient<Json> {
 
   /** The feed's subscription token and the window its snapshot would have folded go together. */
   private dropToken(feedId: string): void {
+    this.replayable.delete(feedId);
     const token = this.subToken.get(feedId);
     if (token !== undefined) {
       this.tokenWindow.delete(token);
@@ -1878,7 +1893,26 @@ class Engine implements ProtocolClient<Json> {
     if (answered && windowCovers(answered.window, window) && (options?.join || windowCovers(window, answered.window)))
       return this.awaitAttach(answered, options, false);
 
-    const params = this.resumeParams(threadId, window, options?.force === true && this.awaitingSnapshot.has(threadId));
+    const owner = !this.subs.has(threadId) && this.o.positionedReplayOwner?.(threadId);
+    const cached = owner ? this.detached.get(owner) : undefined;
+    if (owner) this.detached.delete(owner);
+    const detached =
+      cached &&
+      !options?.force &&
+      !restoring &&
+      !this.store.threads.has(threadId) &&
+      cached.fold.feed.id === threadId &&
+      'lastItems' in cached.window &&
+      'lastItems' in window &&
+      cached.window.lastItems === window.lastItems
+        ? cached
+        : undefined;
+    const params = this.resumeParams(
+      threadId,
+      window,
+      options?.force === true && this.awaitingSnapshot.has(threadId),
+      detached
+    );
     let departed!: (sent: Promise<void>) => void;
     const sent = new Promise<void>((resolve) => (departed = resolve));
     void sent.catch(() => undefined);
@@ -1893,22 +1927,41 @@ class Engine implements ProtocolClient<Json> {
       // Register the attach before any transport can answer it.
       await Promise.resolve();
       if (restoring && generation !== this.generation) throw fail({ kind: 'connectionLost' });
-      const r = (await this.run(
+      let invalidated = false;
+      const accept = (v: Json) => {
+        if (attach.ended) return;
+        if (detached && this.resuming.get(threadId) !== attach)
+          throw fail({ kind: 'requestTimeout', method: 'thread/resume', sent: true });
+        const subscription = (v as unknown as ThreadResumeResponse).subscription;
+        if (detached && !invalidated && subscription.mode === 'replay') {
+          if (this.o.positionedReplayOwner?.(threadId) !== owner || subscription.replayTail === undefined) {
+            invalidated = true;
+            return;
+          }
+          const { feed, state } = detached.fold;
+          if (subscription.epoch !== feed.epoch || subscription.startSeq !== feed.seq + 1) {
+            const what = 'replay does not continue the detached window';
+            this.violation(1002, what);
+            throw fail({ kind: 'protocolViolation', what });
+          }
+          const order = this.received(threadId, feed.epoch, feed.seq);
+          this.store.threads.set(threadId, { feed, order, state: this.book?.folded(threadId, state) ?? state });
+          this.foldedWindow.set(threadId, detached.window);
+        }
+        this.answered(threadId, attach, v);
+        if (!restoring) {
+          this.subs.set(threadId, retainWindow(window, this.subs.get(threadId)));
+          this.lostWindows.delete(threadId);
+        } else {
+          const lost = this.lostWindows.get(threadId);
+          if (lost && windowCovers(window, lost)) this.lostWindows.delete(threadId);
+        }
+      };
+      let r = (await this.run(
         'thread/resume',
         params,
         INTERNAL,
-        (v) => {
-          // The thread was lost while the request was out: its answer cannot revive it.
-          if (attach.ended) return;
-          this.answered(threadId, attach, v);
-          if (!restoring) {
-            this.subs.set(threadId, retainWindow(window, this.subs.get(threadId)));
-            this.lostWindows.delete(threadId);
-          } else {
-            const lost = this.lostWindows.get(threadId);
-            if (lost && windowCovers(window, lost)) this.lostWindows.delete(threadId);
-          }
-        },
+        accept,
         restoring,
         (frame) => {
           departed(frame);
@@ -1916,6 +1969,19 @@ class Engine implements ProtocolClient<Json> {
         },
         limit
       )) as unknown as ThreadResumeResponse;
+      if (invalidated) {
+        if (this.resuming.get(threadId) !== attach || generation !== this.generation)
+          throw fail({ kind: 'requestTimeout', method: 'thread/resume', sent: true });
+        r = (await this.run(
+          'thread/resume',
+          this.resumeParams(threadId, window, true),
+          INTERNAL,
+          accept,
+          true,
+          undefined,
+          limit
+        )) as unknown as ThreadResumeResponse;
+      }
       // A replay an older core could not bound is resolved before the attach is: a phase of this attach, not another one.
       if (
         r.subscription.mode === 'replay' &&
@@ -2043,7 +2109,7 @@ class Engine implements ProtocolClient<Json> {
         this.replayThrough.delete(threadId);
         this.store.emit({ type: 'thread', threadId, replayComplete: true });
       } else {
-        this.replayThrough.set(threadId, head.seq);
+        this.replayThrough.set(threadId, { seq: head.seq, tail: 0 });
       }
       return;
     }
@@ -2093,6 +2159,8 @@ class Engine implements ProtocolClient<Json> {
   }
   /** `ProtocolClient.reopenThread`. */
   reopenThread(threadId: string, window: ResumeWindow, options?: ResumeOptions): Promise<ThreadResumeResponse> {
+    const owner = this.o.positionedReplayOwner?.(threadId);
+    if (owner) this.detached.delete(owner);
     const out = this.resuming.get(threadId);
     const desired = this.subs.get(threadId) ?? out?.window;
     if (desired)
@@ -2189,6 +2257,28 @@ class Engine implements ProtocolClient<Json> {
     };
   }
   async unsubscribeThread(threadId: string, options?: Pick<CallOptions, 'sent'>): Promise<void> {
+    const owner = this.o.positionedReplayOwner?.(threadId);
+    if (owner && this.o.positionedTranscripts && this.replayable.has(threadId) && this.subs.has(threadId)) {
+      const fold = this.store.threads.get(threadId);
+      const window = this.foldedWindow.get(threadId);
+      const subscriptionId = this.foldedSubId.get(threadId);
+      const held = fold && isObj(fold.state) ? fold.state.held : undefined;
+      const subscription = this.threadSubscription(threadId);
+      if (
+        fold &&
+        window &&
+        subscriptionId &&
+        isObj(held) &&
+        typeof held.version === 'number' &&
+        !subscription.snapshotPending &&
+        !subscription.replayPending &&
+        !subscription.restoring &&
+        !this.cursorReset.has(threadId) &&
+        subscription.subscriptionId === subscriptionId
+      ) {
+        this.detached.set(owner, { fold, window, subscriptionId });
+      }
+    }
     this.subs.delete(threadId);
     this.lostWindows.delete(threadId);
     this.cursorReset.delete(threadId);

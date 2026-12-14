@@ -20,7 +20,7 @@ const HARNESS = `
   import { flushSync } from 'react-dom';
   import { TurnChangesContext } from './TurnChangesCard';
   import { TranscriptList } from './TranscriptList';
-  import { setToolActivityExpansion } from './tool-activity-expansion';
+  import { setToolActivityExpansion, toggleToolActivityExpandAll } from './tool-activity-expansion';
   import { resetTurnChangesCache } from './turn-changes-model';
   import { resetTurnPreviews, runningTurnKeyOf } from './turn-preview-model';
   import { trailingTurnRuns, useConversationLinkSurfaces } from './use-conversation-link-surfaces';
@@ -126,7 +126,8 @@ const HARNESS = `
 
   window.fixture = {
     async mount(next, expansion = 'collapsed') {
-      setToolActivityExpansion(expansion);
+      if (expansion === 'all') toggleToolActivityExpandAll();
+      else setToolActivityExpansion(expansion);
       resetTurnChangesCache();
       resetTurnPreviews();
       state = next;
@@ -422,6 +423,31 @@ for (const reduced of [false, true]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test('showing the rest of a command preview keeps the first output line in view', async (t) => {
+  const { page, errors } = await openPage(t);
+  const items = [...history(5, 2), ...turn(9, 1)];
+  const command = items.find((item) => item.id === 'c9-0');
+  Object.assign(command, {
+    name: 'shell',
+    args: { command: 'npm test' },
+    result: Array.from({ length: 40 }, (_, index) => `line ${index}`).join('\n'),
+  });
+  const mounted = await page.evaluate((s) => window.fixture.mount(s, 'all'), { items, busy: false });
+  assert.equal(mounted.following, true);
+  const output = () => {
+    const element = document.querySelector('.tool-terminal-output');
+    return { top: element.getBoundingClientRect().top, lines: element.textContent.split('\n').length };
+  };
+  const before = await page.evaluate(output);
+  assert.equal(before.lines, 5);
+  await page.evaluate(() => document.querySelector('.tool-activity-preview-more').click());
+  await page.waitForFunction(() => !document.querySelector('[data-disclosure-animating]'));
+  const after = await page.evaluate(output);
+  assert.equal(after.lines, 40);
+  assert.equal(after.top, before.top, 'showing more does not scroll the existing lines away');
+  assert.deepEqual(errors, []);
+});
 
 test('a session left while a round eases keeps the size the round lands at', async (t) => {
   const { page, errors } = await openPage(t);

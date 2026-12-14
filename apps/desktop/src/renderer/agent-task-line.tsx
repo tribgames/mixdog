@@ -14,6 +14,7 @@ import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { approvalQuestions, type QuestionDraft } from './question-card-logic';
 import { approvalInstanceKey } from './renderer-logic.mjs';
 import { CopyControl } from './transcript-primitives';
+import { HeightSeat } from './transcript-height-motion';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { useSessionTitle } from './session-glance-store';
 import './agent-chat.css';
@@ -52,15 +53,6 @@ function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry;
   const questions = approvalQuestions(pending.args);
   if (!context || !id || !questions) return null;
   const settledResult = typeof pending.record === 'string' ? pending.record : answered?.id === id ? answered.result : null;
-  if (settledResult !== null) {
-    const item = { kind: 'tool', id, name: 'ask_user', args: pending.args, result: settledResult, status: 'done' };
-    return (
-      <>
-        {line}
-        <AskUserRecord item={item} />
-      </>
-    );
-  }
   const { chatSessionId } = context;
   const resolve = async (decision: ToolApprovalDecision) => {
     const accepted = await window.mixdogDesktop.resolveToolApprovalForSession(chatSessionId, id, decision);
@@ -70,13 +62,19 @@ function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry;
   return (
     <>
       {line}
-      <QuestionCard
-        key={approvalInstanceKey(id)}
-        questions={questions}
-        resolve={resolve}
-        draftsRef={context.relay?.id === id ? context.relay.draftsRef : undefined}
-        agentMode={context.agentMode}
-      />
+      <HeightSeat className="mx-handoff-question" motionKey={settledResult} arrives>
+        {settledResult === null ? (
+          <QuestionCard
+            key={approvalInstanceKey(id)}
+            questions={questions}
+            resolve={resolve}
+            draftsRef={context.relay?.id === id ? context.relay.draftsRef : undefined}
+            agentMode={context.agentMode}
+          />
+        ) : (
+          <AskUserRecord item={{ kind: 'tool', id, name: 'ask_user', args: pending.args, result: settledResult, status: 'done' }} />
+        )}
+      </HeightSeat>
     </>
   );
 }
@@ -95,7 +93,7 @@ export function RoomHandoffQuestions({ speaker }: { speaker: string }) {
   return (
     <div className="mx-handoff-block">
       {asked.map((question) => (
-        <RoomHandoffQuestion key={String(question.id)} pending={question} />
+        <RoomHandoffQuestion key={String(question.sessionId)} pending={question} />
       ))}
     </div>
   );

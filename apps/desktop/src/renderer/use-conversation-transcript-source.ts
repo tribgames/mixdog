@@ -72,8 +72,8 @@ export function useConversationTranscriptSource({
     transcriptHistoryActive: history.historyActive,
     /** Older rows exist above the ones shown (undefined: the host does not say). */
     transcriptHasOlder: history.hasOlder,
-    /** The rows shown begin with the conversation's first item (false while that is not known). */
-    transcriptHistoryStart: history.atStart,
+    /** A draft has no older rows, including while its new session's first snapshot is on the way. */
+    transcriptHistoryStart: !historySessionId || history.atStart,
     /** A read of older rows is out: its page lands above the rows shown. */
     transcriptOlderReading: history.olderReading,
     /** The rows around a record the pane is to open at are read (a search hit outside the window). */

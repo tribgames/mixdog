@@ -1143,10 +1143,29 @@ test('real multi-prompt drain keeps both bubbles visible when queued: [] arrives
   });
   assert.equal(pane.view.steerItems.length, 2);
 
+  const order = () => pane.view.steerItems.map((item) => item.id);
+  const [first, second] = pane.view.steerItems.map((item) => item.queueEntry);
+  const publish = (queued) => pane.show({ settledItems: baseRunning, busy: true, turnId: 'turn-1', queued });
+  const third = { id: 'other', displayText: 'another device', priority: 'later' };
+  await publish([first, second, third]);
+  await publish([first, third]);
+  assert.deepEqual(order(), ['sub-m1', 'sub-m2', 'other'], 'removing a later item does not displace the head');
+  await publish([{ ...third, priority: 'now' }, first]);
+  assert.deepEqual(order(), ['other', 'sub-m1', 'sub-m2'], 'the retained entry stays behind its predecessor');
+  await publish([first, second]);
+  await pane.show({
+    settledItems: baseRunning,
+    busy: true,
+    turnId: 'turn-1',
+    queued: [{ id: 'sub-m2', displayText: 'second steer', submittedAt: 11 }],
+  });
+  assert.deepEqual(order(), ['sub-m1', 'sub-m2'], 'the first dequeue does not reverse the bubbles');
+  assert.equal(pane.view.steerItems[0].steerLocal, true, 'the drained prompt no longer offers queue actions');
+
   // Core dequeues both prompts (queued: []) BEFORE the agent commits the first durable user row.
   await pane.show({ settledItems: baseRunning, busy: true, turnId: 'turn-1', queued: [] });
   assert.equal(pane.view.optimisticPrompts.length, 2, 'both bubbles stay visible across empty-queue handoff');
-  assert.equal(pane.view.steerItems.length, 2);
+  assert.deepEqual(order(), ['sub-m1', 'sub-m2']);
 
   // First durable user row lands: sub-m1 settles cleanly, sub-m2 stays visible.
   const withFirst = [...baseRunning, { kind: 'user', id: 'sub-m1', text: 'first steer', steered: true }];

@@ -7,6 +7,7 @@ import {
 } from '../../../../../packages/protocol-client/src/index.ts';
 import { createLinkLog } from '../../../../../packages/protocol-client/src/link-log.mjs';
 import type { InitializeResponse } from '../../../../../packages/protocol/src/index';
+import { defaultSessionLaneStore } from '../session-lane-store';
 import { createPortConnector, type CorePortBridge, type PortSlot } from './port-connector.ts';
 
 /** The protocol client's display name (a product name: not a UI sentence, never translated). */
@@ -80,6 +81,7 @@ export async function openDirectClient(o: OpenDirectClientOptions): Promise<Prot
     threadReducer: sessionReducer,
     // The window holds a window of each transcript the core keeps for it, not the conversation.
     positionedTranscripts: true,
+    positionedReplayOwner: defaultSessionLaneStore.replayOwner,
     clock: { sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
     random: Math.random,
     // A first connection that fails (the core still starting, its port late) is tried again on the client's own ladder.

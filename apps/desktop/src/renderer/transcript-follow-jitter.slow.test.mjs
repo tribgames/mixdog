@@ -201,6 +201,57 @@ async function streamingPane(t, { reply = true } = {}) {
   return { p, rest };
 }
 
+test('a reader just above the end stays on the same lines when the band behind the dock moves', async (t) => {
+  const { p } = await streamingPane(t, { reply: false });
+  await p.act(() => window.rig.core.stream('A', 'A long paragraph that fills the transcript. '.repeat(110)));
+  await p.run(() => window.rig.wheel('pane-1', -80));
+  const read = () => {
+    const view = document.querySelector('.transcript[data-session-key="A"]');
+    const band = view.querySelector('[data-tag="Thinking"]').getBoundingClientRect();
+    const reply = view.querySelector('.message.streaming').getBoundingClientRect();
+    return {
+      following: view.dataset.following,
+      top: reply.top,
+      bottom: reply.bottom,
+      fills: reply.top < view.getBoundingClientRect().top,
+      covered: band.top >= view.closest('.conversation').querySelector('.composer-region').getBoundingClientRect().top &&
+        band.top < view.getBoundingClientRect().bottom,
+    };
+  };
+  const before = await p.run(read);
+  assert.equal(before.following, 'false');
+  assert.ok(before.fills && before.covered, JSON.stringify(before));
+  await p.act(() => window.rig.core.stream('A', '\n\nAnother line of the answer. '.repeat(25)));
+  const after = await p.run(read);
+  assert.ok(after.bottom - after.top > before.bottom - before.top, 'the reply grew');
+  assert.equal(after.top, before.top, 'a hidden band is not a reading anchor');
+});
+
+test('opening a long changes list keeps its heading in view, and closing it returns to the end', async (t) => {
+  const { p } = await streamingPane(t, { reply: false });
+  await p.act(() => {
+    const { core } = window.rig;
+    const paths = Array.from({ length: 14 }, (_, index) => `src/item${index}.ts`);
+    core.changes('A-u31', paths);
+    core.reply('A', { body: 'Updated the files. '.repeat(200) });
+    core.end('A', { changes: true });
+    core.prompt('A');
+    core.reply('A', { body: 'One more answer.' });
+    core.end('A');
+  });
+  const heading = () => document.querySelector('.turn-changes-card').getBoundingClientRect().top;
+  const before = await p.run(heading);
+  assert.ok(await p.run(() => {
+    const card = document.querySelector('.turn-changes-card');
+    const top = card.closest('.transcript').getBoundingClientRect().top;
+    return card.closest('.transcript-virtual-row').getBoundingClientRect().top < top && card.getBoundingClientRect().top > top;
+  }), 'the card is visible under a reply starting above the viewport');
+  await p.act(() => document.querySelector('.turn-changes-more').click());
+  assert.equal(await p.run(heading), before, 'the reader keeps the top of the card');
+  await p.act(() => document.querySelector('.turn-changes-more').click());
+  assert.equal((await p.run(() => window.__jitter.sample())).following, true);
+});
+
 test('a turn that ends hands its live band to its footer without the spacer shrinking first or the tail moving', async (t) => {
   const problems = [];
   for (const changes of [false, true]) {

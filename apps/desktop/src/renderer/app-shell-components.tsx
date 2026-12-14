@@ -145,11 +145,15 @@ export const loadSidebarPanelModule = {
 /** A rail pane rendered from its deferred module: synchronous once loaded,
  *  the neutral first-read surface until then. A failed import throws to the
  *  panel boundary; its retry builds a fresh pane, whose load starts again. */
-function deferredSidebarPane<M, P extends object>(module: DeferredModule<M>, pick: (loaded: M) => ComponentType<P>) {
+function deferredSidebarPane<M, P extends object>(
+  module: DeferredModule<M>,
+  pick: (loaded: M) => ComponentType<P>,
+  placeholder: 'list' | 'rows' = 'list'
+) {
   // biome-ignore lint/correctness/noComponentHookFactories: callers keep each pane in state and build a fresh one only to retry a failed import
   return function DeferredSidebarPane(props: P) {
     const loaded = useDeferredModule(module);
-    if (!loaded) return <InitialSurface />;
+    if (!loaded) return <InitialSurface variant={placeholder} />;
     const Pane = pick(loaded);
     return <Pane {...props} />;
   };
@@ -158,7 +162,7 @@ function deferredSidebarPane<M, P extends object>(module: DeferredModule<M>, pic
 export const createSchedulesPane = () => deferredSidebarPane(sidebarPanelModules.schedules, (m) => m.SchedulesPane);
 export const createWebhooksPane = () => deferredSidebarPane(sidebarPanelModules.webhooks, (m) => m.WebhooksPane);
 export const createProjectsPane = () => deferredSidebarPane(sidebarPanelModules.projects, (m) => m.ProjectsPane);
-export const createWorkflowsPane = () => deferredSidebarPane(sidebarPanelModules.workflows, (m) => m.WorkflowsPane);
+export const createWorkflowsPane = () => deferredSidebarPane(sidebarPanelModules.workflows, (m) => m.WorkflowsPane, 'rows');
 export const createExtensionsPane = () => deferredSidebarPane(sidebarPanelModules.extensions, (m) => m.ExtensionsPane);
 export const createSkillsPane = () => deferredSidebarPane(sidebarPanelModules.skills, (m) => m.SkillsPane);
 

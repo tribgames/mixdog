@@ -7,8 +7,8 @@ import { useSessionRailMotion } from './session-rail-motion.ts';
 const h = React.createElement;
 
 /** A panel of `cards` for `session`, with the browser's animations stood in for: each is recorded and ends on demand. */
-async function mountPanel(t) {
-  const view = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Event'], rootId: 'root' });
+async function mountPanel(t, globals) {
+  const view = installTestDom(t, { expose: ['HTMLElement', 'Node', 'Event'], rootId: 'root', globals });
   view.window.CSS = { supports: () => true };
   const animations = [];
   view.window.HTMLElement.prototype.animate = function animate(frames) {
@@ -80,6 +80,46 @@ test('a card that arrives while the panel is shown opens from nothing to its own
   assert.equal(from.opacity, 0);
   assert.equal(to.height, 'auto', 'the height it has by then, not the one it had as it arrived');
   assert.equal(to.opacity, 1);
+});
+
+test('a retained section eases from its previous size as rows arrive and leave, never from another session', async (t) => {
+  const watched = new Map();
+  const panel = await mountPanel(t, {
+    ResizeObserver: class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+      observe(target) {
+        watched.set(target, this.callback);
+      }
+      unobserve(target) {
+        watched.delete(target);
+      }
+      disconnect() {
+        watched.clear();
+      }
+    },
+  });
+  await panel.render('s1', ['info', 'context']);
+  const target = panel.card('info');
+  const resize = (blockSize) =>
+    watched.get(target)?.([{ target, borderBoxSize: [{ blockSize, inlineSize: 300 }] }]);
+  resize(152);
+  assert.deepEqual(panel.running(), []);
+  resize(184);
+  assert.equal(panel.running().length, 1, 'the usage row moves the section below smoothly');
+  const [growth] = panel.running();
+  assert.equal(growth.frames[0].height, '152px');
+  assert.equal(growth.frames[1].height, '184px');
+  resize(165);
+  assert.deepEqual(panel.running(), [growth], 'the animation does not retrigger itself');
+  growth.end();
+  resize(152);
+  assert.equal(panel.running().length, 1, 'a row removed during the fold eases back from its landing height');
+  assert.equal(panel.running()[0].frames[0].height, '184px');
+  await panel.render('s2', ['info', 'context']);
+  resize(120);
+  assert.deepEqual(panel.running(), []);
 });
 
 test('a card that leaves closes in its place and is gone once closed', async (t) => {

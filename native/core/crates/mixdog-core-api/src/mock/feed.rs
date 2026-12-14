@@ -143,7 +143,7 @@ impl FeedSource for MockFeed {
             return Err(CoreError::ConnectionClosed);
         }
         let seq = state.seq;
-        let mut decision = AttachDecision { mode: AttachMode::Snapshot, epoch: shared.epoch.clone(), start_seq: seq + 1, live_seq: seq + 1 };
+        let mut decision = AttachDecision { mode: AttachMode::Snapshot, epoch: shared.epoch.clone(), start_seq: seq + 1, live_seq: seq + 1, replay_tail: None };
         let (lane, window, reservation) = match req.start {
             AttachStart::Open { lane, window, resume_from } => {
                 if let Some(resume) = &resume_from

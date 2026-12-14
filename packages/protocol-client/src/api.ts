@@ -461,6 +461,8 @@ export interface ConnectOptions<S = Json> {
   /** Every thread resumed with a `lastItems` window is resumed positioned (`positionedWindow`): the core holds the ranges of
    *  its transcript this client asks for (`thread/window/set`) and sends their rows, not every row of the conversation. */
   readonly positionedTranscripts?: boolean;
+  /** Identity of the cached view that can own a detached positioned fold. Eviction or replacement ends reuse. */
+  readonly positionedReplayOwner?: (threadId: string) => object | undefined;
   readonly clock: Clock;
   /** Uniform in [0, 1) for ladder jitter. */
   readonly random: () => number;

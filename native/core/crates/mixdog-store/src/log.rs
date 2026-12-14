@@ -625,7 +625,7 @@ fn decode_tail_unlaned(tail: TailRead) -> OpenedLog {
 
 /// J2: a window or open-set frame read and checked, left unparsed (decode parses it).
 pub fn read_frame_payload<L: IoLane>(_lane: &InLane<L>, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Vec<u8>, ReadError> {
-    let mut buf = read_frame_bytes(dir, pos, frame_len)?;
+    let mut buf = FrameReader::default().bytes(dir, pos, frame_len)?;
     // The payload is a part of the frame just read: the frame's buffer is cut down to it, not copied a second time.
     let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged_at(pos))?;
     let start = payload.as_ptr() as usize - buf.as_ptr() as usize;
@@ -654,14 +654,34 @@ fn read_or_damaged(file: &mut File, path: &Path, pos: FramePos, len: usize) -> R
     }
 }
 
-/// The `frame_len` bytes of the frame at `pos`, unchecked; a length past `MAX_FRAME_LEN` is damage at `pos`.
-fn read_frame_bytes(dir: &Path, pos: FramePos, frame_len: u64) -> Result<Vec<u8>, ReadError> {
-    if frame_len as usize > MAX_FRAME_LEN {
-        return Err(damaged_at(pos));
+/// Reuses the current log within one read job. A lineage can cross directories as well as segments.
+#[derive(Default)]
+pub struct FrameReader {
+    current: Option<(u32, PathBuf, File)>,
+}
+
+impl FrameReader {
+    fn bytes(&mut self, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Vec<u8>, ReadError> {
+        if frame_len > MAX_FRAME_LEN as u64 {
+            return Err(damaged_at(pos));
+        }
+        if self.current.as_ref().is_none_or(|(number, path, _)| *number != pos.file_no || path.parent() != Some(dir)) {
+            let path = dir.join(log_name(pos.file_no));
+            let file = File::open(&path).map_err(err(IoOp::Open, &path))?;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::read_count::opened(dir);
+            self.current = Some((pos.file_no, path, file));
+        }
+        let (_, path, file) = self.current.as_mut().expect("current log");
+        read_or_damaged(file, path, pos, frame_len as usize)
     }
-    let path = dir.join(log_name(pos.file_no));
-    let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
-    read_or_damaged(&mut file, &path, pos, frame_len as usize)
+
+    /// A committed frame, checked and parsed independently of every other read.
+    pub fn read<L: IoLane>(&mut self, _lane: &InLane<L>, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Record, ReadError> {
+        let buf = self.bytes(dir, pos, frame_len)?;
+        let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged_at(pos))?;
+        parse_record(payload).map_err(|_| damaged_at(pos))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -674,14 +694,8 @@ pub enum ReadError {
 }
 
 /// One positioned read of a committed frame, checked (header, CRC, terminator) and parsed.
-pub fn read_frame<L: IoLane>(_lane: &InLane<L>, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Record, ReadError> {
-    read_frame_unlaned(dir, pos, frame_len)
-}
-
-pub(crate) fn read_frame_unlaned(dir: &Path, pos: FramePos, frame_len: u64) -> Result<Record, ReadError> {
-    let buf = read_frame_bytes(dir, pos, frame_len)?;
-    let payload = framing::check_frame(&buf, pos.ordinal).map_err(|_| damaged_at(pos))?;
-    parse_record(payload).map_err(|_| damaged_at(pos))
+pub fn read_frame<L: IoLane>(lane: &InLane<L>, dir: &Path, pos: FramePos, frame_len: u64) -> Result<Record, ReadError> {
+    FrameReader::default().read(lane, dir, pos, frame_len)
 }
 
 /// The ordinal of the `session` frame (0, or a fork's `base.end_ordinal_exclusive`),
@@ -701,13 +715,12 @@ pub fn first_frame<L: IoLane>(_lane: &InLane<L>, dir: &Path) -> Result<FramePos,
 /// `read_frame` when only the position is known (open-set records, whose checkpoint
 /// entries carry `FramePos`): the header names the length.
 pub fn read_frame_at<L: IoLane>(lane: &InLane<L>, dir: &Path, pos: FramePos) -> Result<Record, ReadError> {
-    let path = dir.join(log_name(pos.file_no));
-    let mut file = File::open(&path).map_err(err(IoOp::Open, &path))?;
-    let header = read_or_damaged(&mut file, &path, pos, HEADER_LEN)?;
+    let mut reader = FrameReader::default();
+    let header = reader.bytes(dir, pos, HEADER_LEN as u64)?;
     let Ok(Some(len)) = framing::check_header(&header, pos.ordinal) else {
         return Err(damaged_at(pos));
     };
-    read_frame(lane, dir, pos, (len + FRAME_OVERHEAD) as u64)
+    reader.read(lane, dir, pos, (len + FRAME_OVERHEAD) as u64)
 }
 
 /// Committed frames read forward from a known frame start, across files, for projection

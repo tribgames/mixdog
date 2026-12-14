@@ -24,6 +24,7 @@ type SessionLaneSource = (listener: (update: DesktopSessionStateUpdate) => void)
 
 interface SessionLaneStore {
   get(sessionId: string): Snapshot | null;
+  replayOwner(sessionId: string): object | undefined;
   /** The authoritative content revision the cached lane was accepted at. */
   revision(sessionId: string): number | null;
   subscribe(sessionId: string, listener: () => void): () => void;
@@ -1066,6 +1067,13 @@ export function createSessionLaneStore({
       if (!entry) return null;
       snapshots.touch(sessionId);
       return entry.snapshot;
+    },
+    replayOwner(sessionId) {
+      const entry = snapshots.get(sessionId);
+      const view = entry?.snapshot;
+      if (!view || view.transcriptPreview || view.busy || isStreamingSnapshot(view)) return undefined;
+      if ((view.items?.length ?? 0) > HIDDEN_SESSION_ROW_BUDGET) return undefined;
+      return entry;
     },
     revision(sessionId) {
       return snapshots.get(sessionId)?.revision ?? null;

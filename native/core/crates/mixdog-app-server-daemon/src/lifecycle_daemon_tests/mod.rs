@@ -222,7 +222,7 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
             FeedPosition { epoch: FeedEpoch::from("e1"), seq: 0 }
         }
         fn attach(&self, _req: AttachRequest) -> Result<AttachDecision, CoreError> {
-            Ok(AttachDecision { mode: AttachMode::Snapshot, epoch: FeedEpoch::from("e1"), start_seq: 1, live_seq: 1 })
+            Ok(AttachDecision { mode: AttachMode::Snapshot, epoch: FeedEpoch::from("e1"), start_seq: 1, live_seq: 1, replay_tail: None })
         }
         fn carries(&self, _sub: &SubscriptionId, _window: &Window, _resume: &ResumeFrom) -> Option<AttachDecision> {
             None
@@ -243,7 +243,7 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
             FeedPosition { epoch: FeedEpoch::from("e1"), seq: 0 }
         }
         fn attach(&self, _req: AttachRequest) -> Result<AttachDecision, CoreError> {
-            Ok(AttachDecision { mode: AttachMode::Snapshot, epoch: FeedEpoch::from("e1"), start_seq: 1, live_seq: 1 })
+            Ok(AttachDecision { mode: AttachMode::Snapshot, epoch: FeedEpoch::from("e1"), start_seq: 1, live_seq: 1, replay_tail: None })
         }
         fn carries(&self, _sub: &SubscriptionId, _window: &Window, _resume: &ResumeFrom) -> Option<AttachDecision> {
             None

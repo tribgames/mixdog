@@ -322,13 +322,15 @@ pub struct AttachDecision {
     /// `S + 1`: the first seq published after this attach. A replay's frames are below it: they were published while the client
     /// was away.
     pub live_seq: u64,
+    /// Positioned deliveries at `live_seq - 1` queued after the final advancing frame.
+    pub replay_tail: Option<usize>,
 }
 
 impl AttachDecision {
     /// The decision for a held subscription that carries on ([`FeedSource::carries`]) in a feed at `head`: a replay
     /// after `resume`, whose frames the subscription delivered or still holds in its lane.
     pub fn carried(head: FeedPosition, resume: &ResumeFrom) -> Self {
-        Self { mode: AttachMode::Replay, epoch: head.epoch, start_seq: resume.position.seq + 1, live_seq: head.seq + 1 }
+        Self { mode: AttachMode::Replay, epoch: head.epoch, start_seq: resume.position.seq + 1, live_seq: head.seq + 1, replay_tail: None }
     }
 }
 

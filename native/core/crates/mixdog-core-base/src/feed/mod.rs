@@ -307,7 +307,7 @@ impl Shared {
 
     /// Replays missed positioned frames `(resume.seq, S]` and unit deliveries `[resume.seq, S]`
     /// into `lane`, continuing the prior subscription's grant when it and the ring still cover the gap.
-    fn replay_positioned(&self, state: &State, lane: &dyn Lane, resume: &ResumeFrom, window: &Window) -> Option<PositionedGrant> {
+    fn replay_positioned(&self, state: &State, lane: &dyn Lane, resume: &ResumeFrom, window: &Window) -> Option<(PositionedGrant, usize)> {
         if resume.position.epoch != self.epoch || resume.window != *window || !matches!(window, Window::Positioned(_)) {
             return None;
         }
@@ -325,10 +325,12 @@ impl Shared {
         let mut grant = retained.grant_before(after);
         let mut new_history = VecDeque::new();
         let mut frames = Vec::new();
+        let mut tail = 0;
         for entry in entries {
             match entry {
                 PositionedEntry::Frame(frame) => {
                     frames.push(frame.for_grant(Some(&grant)).clone());
+                    tail = 0;
                 }
                 PositionedEntry::Deliver(delivered) if delivered.id >= retained.floor_deliver_id => {
                     let Some(held) = grant.held(delivered.lineage, delivered.ordinal) else { continue };
@@ -344,6 +346,7 @@ impl Shared {
                         Held::Range => delivered.replace.as_ref()?.clone(),
                     };
                     frames.push(bytes);
+                    tail += 1;
                 }
                 PositionedEntry::Deliver(_) => {}
             }
@@ -351,7 +354,7 @@ impl Shared {
         if !push_all(lane, frames) {
             return None;
         }
-        Some(PositionedGrant { grant, floor_deliver_id: retained.floor_deliver_id, history: new_history })
+        Some((PositionedGrant { grant, floor_deliver_id: retained.floor_deliver_id, history: new_history }, tail))
     }
 
     /// Submits the leader's encode to cpu-interactive. The job owns the flight's [`Lead`]:
@@ -392,7 +395,7 @@ impl FeedSource for CoreFeed {
         let shared = &self.shared;
         let mut state = shared.lock();
         let seq = state.seq;
-        let mut decision = AttachDecision { mode: AttachMode::Snapshot, epoch: shared.epoch.clone(), start_seq: seq + 1, live_seq: seq + 1 };
+        let mut decision = AttachDecision { mode: AttachMode::Snapshot, epoch: shared.epoch.clone(), start_seq: seq + 1, live_seq: seq + 1, replay_tail: None };
         let mut replayed_positioned = None;
         let (lane, window, reservation) = match req.start {
             AttachStart::Open { lane, window, resume_from } => {
@@ -401,9 +404,10 @@ impl FeedSource for CoreFeed {
                 }
                 if let Some(resume) = &resume_from {
                     if matches!(window, Window::Positioned(_)) {
-                        if let Some(positioned) = shared.replay_positioned(&state, lane.as_ref(), resume, &window) {
+                        if let Some((positioned, tail)) = shared.replay_positioned(&state, lane.as_ref(), resume, &window) {
                             decision.mode = AttachMode::Replay;
                             decision.start_seq = resume.position.seq + 1;
+                            decision.replay_tail = Some(tail);
                             replayed_positioned = Some(positioned);
                         }
                     } else if shared.replay(&state, lane.as_ref(), resume, &window) {
@@ -439,6 +443,7 @@ impl FeedSource for CoreFeed {
         };
         let version = positioned.as_ref().map(|p| p.grant.version);
         if decision.mode == AttachMode::Snapshot {
+            decision.replay_tail = version.map(|_| 0);
             // The view may lag the frames (`publish_deferred`): the snapshot is the view's, at its seq, and the frames after it
             // follow from the ring. A ring that no longer holds them cannot serve the attach now; the lane lags and recovers once
             // the producer swaps a current view in.

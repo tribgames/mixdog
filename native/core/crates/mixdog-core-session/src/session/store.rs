@@ -3027,6 +3027,7 @@ impl StoreThreads {
         let mut rows = Vec::new();
         let mut marks = Vec::new();
         let mut read = 0;
+        let mut reader = log::FrameReader::default();
         loop {
             if let Some(ctl) = ctl {
                 ctl.check()?;
@@ -3051,7 +3052,7 @@ impl StoreThreads {
                         if let Some(ctl) = ctl {
                             ctl.record()?;
                         }
-                        rows.push(self.history_item(lane, id, &row)?);
+                        rows.push(self.history_item_with(lane, id, &row, &mut reader)?);
                         marks.push(row);
                     }
                     UnitRow::Boundary(divider) => {
@@ -3090,6 +3091,7 @@ impl StoreThreads {
         let mut rows = Vec::new();
         let mut marks = Vec::new();
         let mut read = 0;
+        let mut reader = log::FrameReader::default();
         loop {
             ctl.check()?;
             let room = want - read;
@@ -3106,7 +3108,7 @@ impl StoreThreads {
                 match unit {
                     UnitRow::Item(row) => {
                         ctl.record()?;
-                        rows.push(self.history_item(lane, id, &row)?);
+                        rows.push(self.history_item_with(lane, id, &row, &mut reader)?);
                         marks.push(row);
                     }
                     UnitRow::Boundary(divider) => {
@@ -3320,17 +3322,21 @@ impl StoreThreads {
     /// The item record of one history row: its frame, its body as its amends leave it (the newest that replaces it, and
     /// every later one that extends it), and both out-of-line slots read back.
     fn history_item(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, row: &HistoryRow) -> Result<ItemRecord, CoreError> {
+        self.history_item_with(lane, id, row, &mut log::FrameReader::default())
+    }
+
+    fn history_item_with(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, row: &HistoryRow, reader: &mut log::FrameReader) -> Result<ItemRecord, CoreError> {
         #[cfg(any(test, feature = "test-support"))]
         mixdog_store::read_count::add(id.as_str(), 1);
         let dir = self.dir(&row.session);
-        let Record::Item(mut item) = log::read_frame(lane, &dir, row.pos, row.frame_len).map_err(|e| Self::read_error(id, e))? else {
+        let Record::Item(mut item) = reader.read(lane, &dir, row.pos, row.frame_len).map_err(|e| Self::read_error(id, e))? else {
             return Err(unexpected("item"));
         };
         // Newest first, down to the amend whose body replaces the row's: only the amends read after it are extensions.
         let mut extensions = Vec::new();
         let mut replaced = None;
         for &(pos, len) in row.amends.iter().rev() {
-            let Record::Amend(amend) = log::read_frame(lane, &dir, pos, len).map_err(|e| Self::read_error(id, e))? else {
+            let Record::Amend(amend) = reader.read(lane, &dir, pos, len).map_err(|e| Self::read_error(id, e))? else {
                 return Err(unexpected("amend"));
             };
             match self.resolve(lane, &amend.body)? {
@@ -3756,11 +3762,12 @@ impl ThreadStore for StoreThreads {
         rows.truncate(WINDOW_ROWS);
         let mut window = Vec::with_capacity(rows.len());
         let mut ends = std::collections::HashMap::new();
+        let mut reader = log::FrameReader::default();
         for row in rows.iter().rev() {
             if let Some(end) = row.end {
                 ends.insert(row.iid.clone(), end);
             }
-            window.push((row.ordinal, self.history_item(lane, id, row)?));
+            window.push((row.ordinal, self.history_item_with(lane, id, row, &mut reader)?));
         }
         let archived = if !has_older { archived_ordinals(&rows) } else { self.archived_among(lane, &lineage, fold.base_cut, &rows)? };
         let dividers = self.window_dividers(lane, &lineage, fold.base_cut, &rows, has_older, true)?;
@@ -4088,7 +4095,8 @@ impl ThreadStore for StoreThreads {
         let rows = self.index.call_results_on_lane(lane, &shape.lineage, shape.base_cut, calls).map_err(|e| internal("history", &e))?;
         // Read after the rows: a rewind that landed meanwhile answers another revision, which the caller refuses.
         let rev = self.index.history_rev_on_lane(lane, &shape.lineage).map_err(|e| internal("history", &e))?;
-        let records = rows.iter().map(|row| self.history_item(lane, id, row)).collect::<Result<Vec<_>, _>>()?;
+        let mut reader = log::FrameReader::default();
+        let records = rows.iter().map(|row| self.history_item_with(lane, id, row, &mut reader)).collect::<Result<Vec<_>, _>>()?;
         Ok((rev, records))
     }
 

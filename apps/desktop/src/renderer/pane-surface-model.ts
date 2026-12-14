@@ -499,7 +499,11 @@ export function usePaneConversationOwners(
     releaseGates.current.delete(owner);
   }
   for (const owner of [...visits.current.keys()]) if (!ownerKeys.has(owner)) visits.current.delete(owner);
-  for (const owner of [...keptOwners.current]) if (!ownerKeys.has(owner)) keptOwners.current.delete(owner);
+  for (const owner of keptOwners.current) {
+    if (!conversationLeaves.some((entry) => entry.owner === owner && entry.active.kind === 'new')) {
+      keptOwners.current.delete(owner);
+    }
+  }
   /** The conversation under `owner` can be shown: its pane presents it. */
   const presentOwner = (owner: string): void => {
     const entry = shownLeaves.current.find((candidate) => candidate.owner === owner && candidate.preparing);

@@ -456,6 +456,7 @@ fn subscribed_frame(id: &RequestId, mut result: serde_json::Map<String, Value>, 
         epoch: decision.epoch.clone(),
         start_seq: decision.start_seq,
         live_seq: decision.live_seq,
+        replay_tail: decision.replay_tail,
     };
     result.insert("subscription".to_owned(), serde_json::to_value(subscription).expect("subscription serializes"));
     response_frame(id, &Value::Object(result))

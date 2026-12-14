@@ -18641,6 +18641,15 @@
         "mode": {
           "$ref": "#/definitions/SubscriptionMode"
         },
+        "replayTail": {
+          "description": "Positioned deliveries still to fold at `liveSeq - 1` after reaching that seq. Zero on a positioned snapshot.",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "startSeq": {
           "format": "uint64",
           "minimum": 0.0,

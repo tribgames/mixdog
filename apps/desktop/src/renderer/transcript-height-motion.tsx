@@ -1,4 +1,5 @@
 import { Component, type ContextType, createContext, createRef, type ReactNode } from 'react';
+import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 
 /** One box's step in a frame, as the list holding it is told. */
 export interface HeightMotionStep {
@@ -312,7 +313,12 @@ export class HeightSeat extends Component<HeightSeatProps> {
   declare context: ContextType<typeof HeightMotionHostContext>;
   private readonly box = createRef<HTMLDivElement>();
   private readonly content = createRef<HTMLDivElement>();
-  private readonly landed = () => this.props.onLanded?.();
+  private releaseDisclosure?: () => void;
+  private readonly landed = () => {
+    this.releaseDisclosure?.();
+    this.releaseDisclosure = undefined;
+    this.props.onLanded?.();
+  };
   /** The height painted before a trial began. */
   private beforeTrial: number | null = null;
   /** The window whose reader input this seat keeps watched. */
@@ -364,6 +370,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
       return null;
     }
     if (!box?.isConnected) return null;
+    // The control that revealed a held card may itself leave in this commit.
+    if (this.context && setOffByReader(box)) readerMoved.add(box);
     const from = fromTrial ?? box.getBoundingClientRect().height;
     // Held before the change reaches the page: no layout in between (a seat inside, the list) sees the row at its new
     // height, which near the end would pull the view's offset in with it.
@@ -378,6 +386,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
   override componentWillUnmount(): void {
     const box = this.box.current;
     if (box) stopHeight(box);
+    this.releaseDisclosure?.();
     if (this.watchedView) unwatchReaderInput(this.watchedView);
     this.watchedView = null;
   }
@@ -387,12 +396,18 @@ export class HeightSeat extends Component<HeightSeatProps> {
     const content = this.content.current;
     if (!box || !content) return;
     const collapsed = Boolean(this.props.collapsed);
+    const instant = landsAtOnce(this.context, box);
+    if (readerMoved.has(box) && box.closest(`[${TURN_END_MARK}]`)) {
+      const previous = this.releaseDisclosure;
+      this.releaseDisclosure = announceDisclosureToggle(box, content.getBoundingClientRect().height > from);
+      previous?.();
+    }
     easeHeight(box, content, {
       from,
       to: collapsed ? 0 : null,
       hold: collapsed,
       host: this.context,
-      instant: landsAtOnce(this.context, box),
+      instant,
       onLand: this.landed,
     });
   }

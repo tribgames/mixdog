@@ -955,6 +955,7 @@ async fn history_tail_reads_only_requested_tail_rows_from_long_session() {
     let _live = create_batched(&threads, tokens, name, (0..1_000).map(long_row).collect()).await;
     let id = ThreadId::from(name);
     let _ = mixdog_store::read_count::take(name);
+    let _ = mixdog_store::read_count::take_opens(name);
     let transcript: Arc<dyn Transcript> = Arc::new(RecordTranscript::new());
     let (history, complete) = super::reads::history_tail(&store, &transcript, lanes(tokens), &id, TAIL).await.expect("tail");
     let read = mixdog_store::read_count::take(name);
@@ -962,6 +963,7 @@ async fn history_tail_reads_only_requested_tail_rows_from_long_session() {
     assert_eq!(history.rows.len(), TAIL);
     assert_eq!(history.rows.last().expect("newest").0.id().as_str(), "a999");
     assert!(read <= (4 * TAIL) as u64, "reading {TAIL} tail rows touched {read} stored rows");
+    assert_eq!(mixdog_store::read_count::take_opens(name), 1, "the newest rows are all in the same log file");
 }
 
 /// A visible tool-result message: indexed by SQLite (`visible = 1`) and read from the log, but producing zero shown

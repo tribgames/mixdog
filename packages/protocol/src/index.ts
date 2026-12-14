@@ -6596,7 +6596,11 @@ export type Subscription = { id: SubscriptionId, mode: SubscriptionMode, epoch: 
  * The first seq published after this attach. A replay's frames are below it: they were published while the client was away
  * (Node's relay sent a phone only what happened while it was connected). Absent from a core that predates it.
  */
-liveSeq: number, };
+liveSeq: number,
+/**
+ * Positioned deliveries still to fold at `liveSeq - 1` after reaching that seq. Zero on a positioned snapshot.
+ */
+replayTail?: number, };
 
 /**
  * One subscription of one connection to one feed.

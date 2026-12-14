@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import {
   pendingPromptTranscriptItems,
   steerPromptItems,
@@ -31,10 +31,14 @@ export function useConversationSteering(
     () => (transcriptPendingPromptItems.length ? transcriptPendingPromptItems.map((item) => item.id) : NO_PROMPT_IDS),
     [transcriptPendingPromptItems]
   );
+  const previousSteers = useRef(NO_PENDING_PROMPTS);
   const steerItems = useMemo(() => {
-    const items = steerPromptItems(unsettledSessionQueue, pendingPromptItems);
+    const items = steerPromptItems(unsettledSessionQueue, pendingPromptItems, previousSteers.current);
     return items.length ? items : NO_PENDING_PROMPTS;
   }, [pendingPromptItems, unsettledSessionQueue]);
+  useLayoutEffect(() => {
+    previousSteers.current = steerItems;
+  }, [steerItems]);
   // The submit clock runs while the bubble is pending. The core publishes the
   // prompt's row with its turn's start (busy) in one state, so the running
   // turn takes the band over in the commit the bubble leaves.

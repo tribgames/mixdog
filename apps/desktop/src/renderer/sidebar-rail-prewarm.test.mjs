@@ -205,6 +205,22 @@ test('the desktop idle mount reaches a rail page already retained hidden', async
   }
 });
 
+test('Workflows uses the same row placeholders while loading its module and its data', async () => {
+  resetSidebarReferenceCache();
+  const { createWorkflowsPane, loadSidebarPanelModule } = await import('./app-shell-components.tsx');
+  const view = mount();
+  try {
+    await view.render(React.createElement(createWorkflowsPane(), { api: pendingApi(), active: true }));
+    await act(async () => loadSidebarPanelModule.workflows());
+    const rows = (root) => [...root.querySelectorAll('.initial-surface-row')].map((row) => row.className);
+    const waiting = rows(view.host());
+    assert.ok(waiting.length > 0, 'the data is still loading');
+    assert.deepEqual(rows(view.firstCommit()), waiting, 'the module and data placeholders have the same rows');
+  } finally {
+    await view.unmount();
+  }
+});
+
 test('a rail page whose chunk is loaded renders in its first commit, never through the Suspense fallback', async () => {
   seedReferences(CHANNEL_SETUP);
   const { createSchedulesPane, loadSidebarPanelModule } = await import('./app-shell-components.tsx');

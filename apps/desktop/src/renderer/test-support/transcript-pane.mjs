@@ -135,7 +135,7 @@ export async function mountTranscriptPane(t, { list = false, agentMode = false }
   releaseTranscriptRowLifecycle('s1');
   t.after(() => releaseTranscriptRowLifecycle('s1'));
   const { dom, document, root } = installTestDom(t, {
-    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
+    expose: ['Element', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
     rootId: 'root',
   });
   const defaultFiles = [

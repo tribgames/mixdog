@@ -125,22 +125,21 @@ function harness(t, chat = HOME) {
   // The chat pane's approvals (its composer's question binding), as Conversation.tsx wires them.
   const pane = { approvals: null };
   const route = { current: chat };
-  // One component for every render, so the pane's state lives on as in the app.
+  function Rows({ rows }) {
+    const { renderTranscriptRow } = useConversationRowRenderer(options);
+    return React.createElement(
+      React.Fragment,
+      null,
+      rows.map((row, index) =>
+        React.createElement('div', { key: row.key, 'data-row': row.key }, renderTranscriptRow(row, index, rows))
+      )
+    );
+  }
   function Pane({ rows, questions, own }) {
-    function Rows() {
-      const { renderTranscriptRow } = useConversationRowRenderer(options);
-      return React.createElement(
-        React.Fragment,
-        null,
-        rows.map((row, index) =>
-          React.createElement('div', { key: row.key, 'data-row': row.key }, renderTranscriptRow(row, index, rows))
-        )
-      );
-    }
     const snapshot = { sessionId: chat, items: [], toolApproval: own, handoffQuestions: questions ?? undefined };
     pane.approvals = useConversationApprovals(snapshot, route);
     const value = questions ? { chatSessionId: chat, questions, agentMode: true, relay: pane.approvals.relay } : null;
-    return React.createElement(HandoffQuestionsContext.Provider, { value }, React.createElement(Rows));
+    return React.createElement(HandoffQuestionsContext.Provider, { value }, React.createElement(Rows, { rows }));
   }
   const show = (rows, questions, { own = null } = {}) =>
     act(async () => root.render(React.createElement(Pane, { rows, questions, own })));
@@ -179,9 +178,8 @@ function harness(t, chat = HOME) {
 
 const cards = (host) => [...host.querySelectorAll('.question-card')];
 const optionLabels = (card) => [...card.querySelectorAll('.question-option-label')].map((label) => label.textContent);
-/** Each card with the hand-off line right before it (the session it belongs to). */
-const seats = (host) =>
-  cards(host).map((card) => card.previousElementSibling?.querySelector('.mx-handoff-name')?.textContent ?? '');
+const lineAbove = (card) => card.closest('.mx-handoff-question').previousElementSibling;
+const seats = (host) => cards(host).map((card) => lineAbove(card)?.querySelector('.mx-handoff-name')?.textContent ?? '');
 const click = (node) => act(async () => node.click());
 
 async function twoSessions(t) {
@@ -235,13 +233,29 @@ test("a handed-off session's question shows under its line with the same options
   assert.deepEqual(optionLabels(cards(host)[1]), ['API', 'Scrape']);
 });
 
+async function questionMotion(t) {
+  const { installHeightMotion, MOTION_MS } = await import('./test-support/height-motion.mjs');
+  const motion = installHeightMotion(window, (element) => {
+    if (element.classList.contains('question-card')) return 180;
+    if (element.classList.contains('ask-user-record')) return 36;
+  });
+  t.after(() => motion.restore());
+  return { height: motion.heightOf, land: () => act(async () => motion.frame(MOTION_MS)) };
+}
+
 test("a handed-off session's question is answered once through the chat and leaves with its copy", async (t) => {
   const { host, calls, opened, show, rows } = await twoSessions(t);
+  const motion = await questionMotion(t);
   await show(rows, [copy('q1', LEAD, RANK), copy('q2', TASK, MARKETS)]);
 
   // Answered here: through this chat's copy, once; the card leaves at once.
   const [rank] = cards(host);
+  const block = rank.closest('.mx-handoff-block');
+  const height = motion.height(block);
   await click(rank.querySelector('.question-option'));
+  assert.equal(motion.height(block), height, 'the answer starts at the height of its question');
+  await motion.land();
+  assert.equal(motion.height(block), height - 180 + 36);
   assert.equal(calls.length, 1);
   const [chat, id, decision] = calls[0];
   assert.deepEqual([chat, id, decision.approved], [HOME, 'q1', true]);
@@ -270,7 +284,7 @@ test('two open sends to one session carry its card once, at the newest line; an 
   assert.equal(host.querySelectorAll('.mx-handoff-line').length, 2);
   assert.equal(cards(host).length, 1, 'one card for the one request');
   const lastLine = [...host.querySelectorAll('.mx-handoff-line')].at(-1);
-  assert.equal(lastLine.nextElementSibling, cards(host)[0], 'under the newest line');
+  assert.equal(lineAbove(cards(host)[0]), lastLine, 'under the newest line');
 
   // Another device answered first: the chat's answer is refused, the card stays disabled.
   refuse();
@@ -284,6 +298,7 @@ test('two open sends to one session carry its card once, at the newest line; an 
 test("a room shows each member's handed-off question under its newest words, answered through the room once", async (t) => {
   const ROOM = roomSessionId('room123abc');
   const { host, calls, opened, show } = harness(t, ROOM);
+  const motion = await questionMotion(t);
   await act(async () =>
     publishSessionGlances([
       { id: LEAD, title: 'Rank model', preview: '', working: true },
@@ -333,6 +348,12 @@ test("a room shows each member's handed-off question under its newest words, ans
   assert.equal(calls.length, 1);
   assert.deepEqual([calls[0][0], calls[0][1], calls[0][2].approved], [ROOM, 'q1', true]);
   assert.deepEqual(seats(host), ['Markets']);
+  await motion.land();
+  const answeredHeight = motion.height(host);
+  await show(rows, [inRoom('q3', LEAD, 'gh', RANK), inRoom('q2', TASK, 'bench', MARKETS)]);
+  assert.equal(motion.height(host), answeredHeight, 'the next question starts at the height of the previous answer');
+  await motion.land();
+  assert.equal(motion.height(host), answeredHeight - 36 + 180);
   // Answered in the asking session: the host drops the copy, the card goes.
   await show(rows, [inRoom('q2', TASK, 'bench', MARKETS)]);
   await click(host.querySelector('.mx-handoff-line button'));
@@ -380,7 +401,7 @@ test("answered on either card, both settle into the session's answered record; c
   assert.deepEqual(cards(host), [], 'no live card left');
   assert.equal(records(host).length, 1);
   assert.equal(records(host)[0].outerHTML, await sessionRecord(RANK, ALL_FIVE), "the session's own answered card");
-  assert.ok(records(host)[0].previousElementSibling?.classList.contains('mx-handoff-line'), 'under its line');
+  assert.ok(lineAbove(records(host)[0])?.classList.contains('mx-handoff-line'), 'under its line');
   // Answered on the chat's card: once, to the asking session through this chat's copy.
   await show(rows, [copy('q2', LEAD, RANK)]);
   assert.deepEqual(records(host), [], 'a new question replaces the settled card');

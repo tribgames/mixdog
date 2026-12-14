@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type MutableRefObject, type RefObjec
 import { flushSync } from 'react-dom';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
 import { syncScrollProgress } from './scroll-progress';
-import { dockInsetMatches, onDockInsetLaidOut } from './transcript-list-dock-inset';
+import { dockInsetMatches, onDockInsetLaidOut, transcriptDockInset } from './transcript-list-dock-inset';
 import { TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
 import { transcriptScrollPosition } from './use-transcript-follow';
 
@@ -21,11 +21,12 @@ export function bodyPendingInView(root: HTMLElement, space: HTMLElement, below =
   const markers = space.querySelectorAll(BODY_PENDING);
   if (markers.length === 0) return false;
   const view = root.getBoundingClientRect();
+  const bottom = view.bottom - transcriptDockInset(root);
   for (const marker of markers) {
     const row = marker.closest<HTMLElement>(ROW);
     if (!row || row.querySelector(STREAMING)) continue;
     const box = row.getBoundingClientRect();
-    if (box.bottom > view.top && (below || box.top < view.bottom)) return true;
+    if (box.bottom > view.top && (below || box.top < bottom)) return true;
   }
   return false;
 }
@@ -41,9 +42,10 @@ function fontLoadingInView(root: HTMLElement, space: HTMLElement): boolean {
   const fonts = document.fonts;
   if (fonts?.status !== 'loading' || typeof fonts.check !== 'function') return false;
   const view = root.getBoundingClientRect();
+  const bottom = view.bottom - transcriptDockInset(root);
   for (const row of space.querySelectorAll<HTMLElement>(ROW)) {
     const box = row.getBoundingClientRect();
-    if (box.bottom <= view.top || box.top >= view.bottom) continue;
+    if (box.bottom <= view.top || box.top >= bottom) continue;
     for (const element of [row, ...row.querySelectorAll<HTMLElement>(FACES)]) {
       const text = element.textContent;
       if (!text) continue;

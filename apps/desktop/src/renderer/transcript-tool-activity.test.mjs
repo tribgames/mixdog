@@ -222,6 +222,18 @@ test('a live-only notice or compaction marker stays in chronological emission or
   assert.equal(live[3].open, true, 'the trailing live tool group stays open');
 });
 
+test('a waiting steer does not cut off the running shell group from its live output', () => {
+  const shell = { kind: 'tool', id: 'run', name: 'shell', args: { command: 'echo ready' } };
+  const settled = project([shell]);
+  const input = { sessionKey: 'session', settled, turnRunning: true, thinking: true };
+  const prior = appendLiveTranscriptRows(input);
+  const steer = { kind: 'user', id: 'next', text: 'next', steer: 'pending', pending: true };
+  const queued = appendLiveTranscriptRows({ ...input, steerItems: [steer], prior });
+  assert.equal(queued[0].open, true, 'live output stays attached while the prompt waits');
+  assert.equal(queued[0], prior[0]);
+  assert.equal(queued.find((row) => row._tag === 'UserMessage').item, steer);
+});
+
 test('a whitespace-only reply segment does not split the group, as after a reload', () => {
   const first = { kind: 'tool', id: 'first', name: 'read', result: 'ok' };
   const blank = { kind: 'assistant', id: 'blank', text: '\n\n' };

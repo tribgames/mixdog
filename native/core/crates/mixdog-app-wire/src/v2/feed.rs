@@ -106,6 +106,7 @@ pub enum SubscriptionMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct Subscription {
     pub id: SubscriptionId,
     pub mode: SubscriptionMode,
@@ -117,6 +118,9 @@ pub struct Subscription {
     #[serde(default)]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub live_seq: u64,
+    /// Positioned deliveries still to fold at `liveSeq - 1` after reaching that seq. Zero on a positioned snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_tail: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
