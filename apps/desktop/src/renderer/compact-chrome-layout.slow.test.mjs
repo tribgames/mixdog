@@ -186,8 +186,8 @@ test('compact chrome preserves input growth, readable rows and accessible action
       answer: '0px',
       answerStep: '8px',
       turnGap: '20px',
-      font: '14px',
-      line: '24px',
+      font: '15px',
+      line: '26px',
       menu: 30,
     });
     await page.evaluate(() => {

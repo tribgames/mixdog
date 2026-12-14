@@ -537,7 +537,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   text-align: center;
 }
 /* Task transcript scale: prose keeps paragraphs and lists on a
-   14/24 reading rhythm. Operational rows retain their smaller chrome scale. */
+   15/26 reading rhythm. Operational rows retain their smaller chrome scale. */
 /* 450 optical weight: variable Geist/Pretendard fill Hangul strokes the way
    heavier chat faces do — 400 read thin next to it. */
 /* Reading surface runs Pretendard-first for BOTH scripts: with Geist leading,
@@ -733,12 +733,18 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* One status slot, 16px lead-in + a 24px row = 40px below the content above
    it: the completion footer here and the live band row (TranscriptList: the
    row above a band takes no step, the band row leads in 16px). Swapping one
-   for the other cannot move the transcript. An end a later turn of its loop
-   follows drops its phrase and keeps its time in the same slot. */
-.message.assistant .response-footer:has(.turn-status, .response-time),
-.response-footer-trailing:has(.turn-status, .response-time) {
+   for the other cannot move the transcript. */
+.message.assistant .response-footer:has(.turn-status),
+.response-footer-trailing:has(.turn-status) {
   min-height: 24px;
   margin-top: 16px;
+}
+/* A mid-loop reply whose status phrase moved to a later turn keeps only its
+   end time, sitting flush under the message like a user prompt's foot line. */
+.message.assistant .response-footer:has(.response-time):not(:has(.turn-status)),
+.response-footer-trailing:has(.response-time):not(:has(.turn-status)) {
+  min-height: 24px;
+  margin-top: 0;
 }
 /* The footer of a turn with cards follows them (the status line is the last
    thing of the turn), outside the message: same copy control, same rhythm. */

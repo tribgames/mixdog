@@ -2459,7 +2459,7 @@ html[data-mixdog-mobile-tabs] .composer-island-flash {
   /* Same single-face rule as .message-body: typed Korean+Latin must not mix
      Geist/Pretendard ink densities inside one sentence. */
   font-family: var(--mx-font-prose);
-  /* The typing surface matches the submitted message exactly: one 14/24
+  /* The typing surface matches the submitted message: one 15/24
      content line at the same optical reading weight. */
   font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-body);

@@ -83,10 +83,10 @@ test('transcript type: reply ladder, code blocks, bubbles and the composers; rel
 
   const dark = await read();
   assert.deepEqual(dark.reply, {
-    h1: ['21px', '600', '28px'],
-    h2: ['17.5px', '600', '24px'],
-    h3: ['15.75px', '600', '24px'],
-    h4: ['14px', '600', '24px'],
+    h1: ['22.5px', '600', '28px'],
+    h2: ['18.75px', '600', '24px'],
+    h3: ['16.875px', '600', '24px'],
+    h4: ['15px', '600', '24px'],
   });
   assert.deepEqual(
     dark.notes,
@@ -98,12 +98,12 @@ test('transcript type: reply ladder, code blocks, bubbles and the composers; rel
     },
     'Markdown outside a message keeps the previous ladder'
   );
-  assert.deepEqual(dark.text, ['14px', '24px']);
+  assert.deepEqual(dark.text, ['15px', '26px']);
   assert.equal(dark.strong, '600');
   assert.deepEqual(dark.code, ['14px', '13px'], 'code: 14px padding, the Code size default of 13px');
   // 5% of the #e9e9e9 ink over the #111113 sheet.
   assert.equal(dark.bubble, 'color(srgb 0.10902 0.10902 0.116471)');
-  assert.deepEqual([dark.typing, dark.studioTyping], ['14px', '14px'], 'both composers type at the reply size');
+  assert.deepEqual([dark.typing, dark.studioTyping], ['15px', '15px'], 'both composers type at the reply size');
 
   // Reply code renders the Code size setting's pixels at every value, the default included.
   for (const codeSize of [16, 13]) {

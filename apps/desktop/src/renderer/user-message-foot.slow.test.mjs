@@ -541,9 +541,9 @@ test('the reply’s end time takes the sent message’s time style, its complete
     seen.slots,
     [
       { phrase: true, time: true, lead: '16px', height: 24 },
-      { phrase: false, time: true, lead: '16px', height: 24 },
+      { phrase: false, time: true, lead: '0px', height: 24 },
     ],
-    'an end a later turn follows keeps its time in the slot its phrase had'
+    'a completed turn keeps its 16px status lead; a mid-loop time-only footer sits flush like a user foot'
   );
   assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
   // The completed phrase keeps the live band's size; only the end time beside it is the smaller face.
@@ -559,7 +559,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
   }
   assert.equal(seen.elapsed.color, seen.status.color, 'the waiting clock is muted like the band’s');
   assert.equal(seen.weight, '500', 'the waiting phrase carries the band’s medium weight');
-  assert.equal(seen.body, '14px', 'message text stays 14px');
+  assert.equal(seen.body, '15px', 'message text stays 15px');
   for (const row of ['replyRow', 'waitingRow']) {
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }

@@ -131,7 +131,7 @@
   --mx-font-emphasis: calc(15px * var(--mx-content-scale, 1));
   --mx-font-body: calc(15px * var(--mx-content-scale, 1));
   /* Reply and prompt text in the transcript (.message-body). */
-  --mx-font-reply: calc(14px * var(--mx-content-scale, 1));
+  --mx-font-reply: calc(15px * var(--mx-content-scale, 1));
   --mx-font-panel-title: calc(16px * var(--mx-content-scale, 1));
   /* Rail panel titles (세션, 에이전트 …): the 16px panel tier — 18 read too
      large — in the title band (--mx-rail-panel-band).
@@ -179,9 +179,9 @@
   --mx-line-ui: calc(20px * var(--mx-content-scale, 1));
   --mx-line-emphasis: calc(22px * var(--mx-content-scale, 1));
   --mx-line-body: calc(24px * var(--mx-content-scale, 1));
-  /* PROSE ONLY: the transcript's reading line, 14/24 like the reference chat
-     apps (design/mockups/transcript-default-theme). */
-  --mx-line-prose: calc(24px * var(--mx-content-scale, 1));
+  /* PROSE ONLY, one step above the body rung: 15/26 gives Hangul/CJK and tall
+     scripts room without packing lines. Chrome rows keep 24. */
+  --mx-line-prose: calc(26px * var(--mx-content-scale, 1));
 }
 /* The chat scope reads the root's per-device scale. Literal content metrics
    inside the scope (markdown headings, tool-card captions, diff rows)

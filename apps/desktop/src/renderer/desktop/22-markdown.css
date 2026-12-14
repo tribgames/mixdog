@@ -579,7 +579,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   font-size: calc(13px * var(--mx-content-scale, 1));
   line-height: var(--mx-line-body);
 }
-/* Transcript prose (a message's body): the ladder in em of the 14px reply
+/* Transcript prose (a message's body): the ladder in em of the 15px reply
    text — h1 1.5, h2 1.25, h3 1.125, h4 at body size — at the 600 weight of
    inline bold (design/mockups/transcript-default-theme; the reference chat
    apps' ratios). A 21px h1 on the 24px line closed a two-line title up on
