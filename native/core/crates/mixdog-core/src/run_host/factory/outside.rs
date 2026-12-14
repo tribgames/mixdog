@@ -2008,7 +2008,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
             }
             let (state, error) = match fail_over(state, pre_progress, error).await {
                 Ok(step) => return step,
-                Err(stays) => stays,
+                Err(stays) => *stays,
             };
             if let Some(hooks) = &state.hooks
                 && !state.cancel.is_cancelled()
@@ -2045,7 +2045,7 @@ async fn fail_over(
     state: Box<PreparedOutside>,
     pre_progress: Option<Snapshot>,
     mut error: TurnError,
-) -> Result<OutsideRoundStep, (Box<PreparedOutside>, TurnError)> {
+) -> Result<OutsideRoundStep, Box<(Box<PreparedOutside>, TurnError)>> {
     if !state.cancel.is_cancelled()
         && !state.signal.is_aborted()
         && let Some(route_hop) = state.route.clone()
@@ -2137,7 +2137,7 @@ async fn fail_over(
             }
         }
     }
-    Err((state, error))
+    Err(Box::new((state, error)))
 }
 
 impl PreparedOutside {

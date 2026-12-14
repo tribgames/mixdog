@@ -199,6 +199,7 @@ mod tests {
                 relay_url: None,
                 app_version: None,
                 durability: mixdog_rt::testing::tokens().durability_io,
+                cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
                 dialer: Arc::new(NoDial),
                 registry: registry.clone(),
                 section: Arc::new(RemoteSection::new(Arc::new(MockStatePublisher::default()), section)),

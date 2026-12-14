@@ -17,15 +17,62 @@ const NOTICE = join(ROOT, 'LICENSES', 'rust-crates-NOTICE.txt');
 const MIT_TXT = join(ROOT, 'LICENSES', 'MIT.txt');
 
 // The release builds of .github/workflows/mixdogd-build.yml, each resolved as one cargo invocation (features unify within
-// it) for each target it ships on; the relay ships for x86_64 Linux only. Build dependencies resolve for the machine this
-// runs on, as cargo tree does.
-const DESKTOP_TARGETS = [
-  'x86_64-pc-windows-msvc',
-  'aarch64-apple-darwin',
-  'x86_64-apple-darwin',
-  'x86_64-unknown-linux-gnu',
-  'aarch64-unknown-linux-gnu',
-];
+// it) for each target it ships on; the relay ships for x86_64 Linux only. Normal dependencies come from `cargo tree`, and
+// build dependencies resolve from `cargo metadata` against each target triple (each release target builds natively on its
+// own OS), so the notice is identical regardless of host OS.
+const TARGET_CFG = {
+  'x86_64-pc-windows-msvc': {
+    target_arch: 'x86_64',
+    target_os: 'windows',
+    target_env: 'msvc',
+    target_family: 'windows',
+    windows: true,
+    unix: false,
+    target_pointer_width: '64',
+    target_endian: 'little',
+  },
+  'aarch64-apple-darwin': {
+    target_arch: 'aarch64',
+    target_os: 'macos',
+    target_env: '',
+    target_family: 'unix',
+    windows: false,
+    unix: true,
+    target_pointer_width: '64',
+    target_endian: 'little',
+  },
+  'x86_64-apple-darwin': {
+    target_arch: 'x86_64',
+    target_os: 'macos',
+    target_env: '',
+    target_family: 'unix',
+    windows: false,
+    unix: true,
+    target_pointer_width: '64',
+    target_endian: 'little',
+  },
+  'x86_64-unknown-linux-gnu': {
+    target_arch: 'x86_64',
+    target_os: 'linux',
+    target_env: 'gnu',
+    target_family: 'unix',
+    windows: false,
+    unix: true,
+    target_pointer_width: '64',
+    target_endian: 'little',
+  },
+  'aarch64-unknown-linux-gnu': {
+    target_arch: 'aarch64',
+    target_os: 'linux',
+    target_env: 'gnu',
+    target_family: 'unix',
+    windows: false,
+    unix: true,
+    target_pointer_width: '64',
+    target_endian: 'little',
+  },
+};
+const DESKTOP_TARGETS = Object.keys(TARGET_CFG);
 export const BUILDS = [
   { packages: ['mixdog-cli', 'mixdog-askpass'], targets: DESKTOP_TARGETS },
   { packages: ['mixdog-entry'], targets: DESKTOP_TARGETS },
@@ -74,6 +121,95 @@ export function treePackages(text) {
   for (const line of text.split(/\r?\n/)) {
     const match = /^(\S+) v(\S+)/.exec(line);
     if (match) out.add(`${match[1]} ${match[2]}`);
+  }
+  return out;
+}
+
+/** Whether a Cargo dependency target spec (null, a target triple, or a `cfg(...)` expression) matches `target`. */
+export function matchesTarget(spec, target) {
+  const info = TARGET_CFG[target];
+  if (!info) throw new Error(`unknown target triple ${target}`);
+  if (!spec) return true;
+  if (!spec.startsWith('cfg(')) return spec === target;
+  const tokens = spec.match(/\(|\)|,|[^\s(),=]+|=|"[^"]*"/g) ?? [];
+  let at = 0;
+  const fail = (why) => {
+    throw new Error(`${why} at token ${at + 1} of target cfg "${spec}"`);
+  };
+  const expr = () => {
+    const name = tokens[at++];
+    if (!name || ['(', ')', ',', '='].includes(name)) fail('cfg predicate expected');
+    if (tokens[at] === '(') {
+      at += 1;
+      const args = [];
+      if (tokens[at] !== ')') {
+        args.push(expr());
+        while (tokens[at] === ',') {
+          at += 1;
+          if (tokens[at] !== ')') args.push(expr());
+        }
+      }
+      if (tokens[at] !== ')') fail('unclosed parenthesis');
+      at += 1;
+      if (name === 'cfg') {
+        if (args.length !== 1) fail('cfg() expects one predicate');
+        return args[0];
+      }
+      if (name === 'all') return args.every(Boolean);
+      if (name === 'any') return args.some(Boolean);
+      if (name === 'not') {
+        if (args.length !== 1) fail('not() expects one predicate');
+        return !args[0];
+      }
+      fail(`unknown cfg combinator ${name}`);
+    }
+    if (tokens[at] === '=') {
+      at += 1;
+      const raw = tokens[at++];
+      if (!raw?.startsWith('"') || !raw.endsWith('"')) fail('quoted cfg value expected');
+      return info[name] === raw.slice(1, -1);
+    }
+    return Boolean(info[name]);
+  };
+  const result = expr();
+  if (at < tokens.length) fail(`unexpected ${tokens[at]}`);
+  return result;
+}
+
+/**
+ * `name version` of every build dependency (and its transitive normal and build dependencies) reachable from
+ * `normalNames` in `metadata.resolve` when `target` is the build host.
+ */
+export function buildDependencies(metadata, normalNames, target) {
+  const byId = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+  const byKey = new Map(metadata.packages.map((pkg) => [`${pkg.name} ${pkg.version}`, pkg]));
+  const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
+  const out = new Set();
+  const seen = new Set();
+  const visit = (id) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const pkg = byId.get(id);
+    if (!pkg) return;
+    out.add(`${pkg.name} ${pkg.version}`);
+    const node = nodes.get(id);
+    if (!node) return;
+    for (const dep of node.deps) {
+      if (dep.dep_kinds.some((dk) => (dk.kind === null || dk.kind === 'build') && matchesTarget(dk.target, target))) {
+        visit(dep.pkg);
+      }
+    }
+  };
+  for (const key of normalNames) {
+    const pkg = byKey.get(key);
+    if (!pkg) continue;
+    const node = nodes.get(pkg.id);
+    if (!node) continue;
+    for (const dep of node.deps) {
+      if (dep.dep_kinds.some((dk) => dk.kind === 'build' && matchesTarget(dk.target, target))) {
+        visit(dep.pkg);
+      }
+    }
   }
   return out;
 }
@@ -626,13 +762,15 @@ export function compareSets(before, after) {
   return { added: added.sort(), removed: removed.sort(), changed: changed.sort() };
 }
 
-function shippedNames() {
+function shippedNames(metadata) {
   const names = new Set();
   for (const { packages, targets } of BUILDS) {
     for (const target of targets) {
-      const args = ['tree', '--locked', '--offline', '-e', 'normal', '-e', 'build', '--target', target];
+      const args = ['tree', '--locked', '--offline', '-e', 'normal', '--target', target];
       args.push('--prefix', 'none', '--format', '{p}', ...packages.flatMap((pkg) => ['-p', pkg]));
-      for (const key of treePackages(cargo(args))) names.add(key);
+      const normal = treePackages(cargo(args));
+      for (const key of normal) names.add(key);
+      for (const key of buildDependencies(metadata, normal, target)) names.add(key);
     }
   }
   return names;
@@ -656,7 +794,7 @@ export function describePackages(packages, mitKey) {
 function main(argv) {
   const check = argv.includes('--check');
   const metadata = JSON.parse(cargo(['metadata', '--locked', '--offline', '--format-version', '1']));
-  const packages = shippedPackages(metadata, shippedNames());
+  const packages = shippedPackages(metadata, shippedNames(metadata));
   const shipped = new Set(packages.map((pkg) => `${pkg.name} ${pkg.version}`));
   const existing = existsSync(NOTICE) ? readFileSync(NOTICE, 'utf8') : '';
   const diff = compareSets(listedCrates(existing), shipped);

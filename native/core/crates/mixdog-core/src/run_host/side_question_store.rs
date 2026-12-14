@@ -41,7 +41,7 @@ enum Held {
     /// As the loop sent it, with the sender captured beside it.
     Sent { sender: Arc<dyn ForkSender>, side: SideMaterial },
     /// Its run's rows are saved and the store gives it again: read back from the store at each fork, byte for byte.
-    Stored { provider: Arc<dyn ProviderAdapter>, identity: StoredIdentity, store: Arc<dyn WarmStore> },
+    Stored { provider: Arc<dyn ProviderAdapter>, identity: Box<StoredIdentity>, store: Arc<dyn WarmStore> },
 }
 
 impl Entry {
@@ -52,7 +52,7 @@ impl Entry {
                 thread: thread.clone(),
                 provider_name: self.request.provider_name.clone(),
                 provider: provider.clone(),
-                identity: identity.clone(),
+                identity: identity.as_ref().clone(),
                 store: store.clone(),
                 reply: self.reply.clone(),
             }),
@@ -285,7 +285,7 @@ impl SideQuestionStore {
             let entry = lock(slot);
             match &entry.held {
                 Held::Sent { side, .. } => return Some((side.clone(), entry.reply.clone())),
-                Held::Stored { provider, identity, store } => (provider.clone(), identity.clone(), store.clone(), entry.reply.clone()),
+                Held::Stored { provider, identity, store } => (provider.clone(), identity.as_ref().clone(), store.clone(), entry.reply.clone()),
             }
         };
         let request = stored_request(thread, &identity, &store).await?;
@@ -337,7 +337,7 @@ impl SideQuestionStore {
             _ => return,
         };
         let released = match (identity, store) {
-            (Some(identity), Some(store)) => Some(std::mem::replace(&mut entry.held, Held::Stored { provider, identity, store })),
+            (Some(identity), Some(store)) => Some(std::mem::replace(&mut entry.held, Held::Stored { provider, identity: Box::new(identity), store })),
             _ => None,
         };
         drop(entry);

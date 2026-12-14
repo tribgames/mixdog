@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  buildDependencies,
   checkTexts,
   chooseLicences,
   classify,
@@ -14,6 +15,7 @@ import {
   describePackages,
   licenceFiles,
   listedCrates,
+  matchesTarget,
   mitNoticeKey,
   parseExpression,
   renderNotice,
@@ -384,4 +386,65 @@ test('set comparison names additions, removals and version changes', () => {
     removed: ['pem 3.0.6', 'wiremock 0.6.5'],
     changed: ['zip 2.6.1 -> 9.8.1'],
   });
+});
+
+test('target cfg predicates evaluate identically for every release target regardless of host OS', () => {
+  assert.equal(matchesTarget(null, 'x86_64-unknown-linux-gnu'), true);
+  assert.equal(matchesTarget('x86_64-pc-windows-msvc', 'x86_64-pc-windows-msvc'), true);
+  assert.equal(matchesTarget('x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu'), false);
+  assert.equal(matchesTarget('cfg(windows)', 'x86_64-pc-windows-msvc'), true);
+  assert.equal(matchesTarget('cfg(windows)', 'x86_64-unknown-linux-gnu'), false);
+  assert.equal(matchesTarget('cfg(unix)', 'aarch64-apple-darwin'), true);
+  assert.equal(matchesTarget('cfg(unix)', 'x86_64-pc-windows-msvc'), false);
+  assert.equal(matchesTarget('cfg(all(target_os = "linux", target_arch = "aarch64"))', 'aarch64-unknown-linux-gnu'), true);
+  assert.equal(matchesTarget('cfg(all(target_os = "linux", target_arch = "aarch64"))', 'x86_64-unknown-linux-gnu'), false);
+  assert.equal(matchesTarget('cfg(any(target_os = "macos", target_os = "windows"))', 'x86_64-apple-darwin'), true);
+  assert.equal(matchesTarget('cfg(not(windows))', 'x86_64-unknown-linux-gnu'), true);
+  assert.equal(matchesTarget('cfg(any())', 'x86_64-pc-windows-msvc'), false);
+  assert.equal(matchesTarget('cfg(all())', 'x86_64-pc-windows-msvc'), true);
+  assert.throws(() => matchesTarget('cfg(windows)', 'wasm32-unknown-unknown'), /unknown target triple/);
+  assert.throws(() => matchesTarget('cfg(windows', 'x86_64-pc-windows-msvc'), /unclosed parenthesis/);
+});
+
+test('buildDependencies resolves target-conditional build dependencies against the target triple', () => {
+  const pkg = (id, name, version) => ({ id, name, version });
+  const metadata = {
+    packages: [
+      pkg('cli', 'mixdog-cli', '1.0.0'),
+      pkg('winres', 'winresource', '0.1.34'),
+      pkg('toml', 'toml', '1.0.0'),
+      pkg('win-only', 'win-helper', '0.1.0'),
+      pkg('unix-only', 'unix-helper', '0.1.0'),
+      pkg('dev', 'dev-crate', '1.0.0'),
+    ],
+    resolve: {
+      nodes: [
+        {
+          id: 'cli',
+          deps: [
+            { pkg: 'winres', dep_kinds: [{ kind: 'build', target: 'cfg(windows)' }] },
+            { pkg: 'dev', dep_kinds: [{ kind: 'dev', target: null }] },
+          ],
+        },
+        {
+          id: 'winres',
+          deps: [
+            { pkg: 'toml', dep_kinds: [{ kind: null, target: null }] },
+            { pkg: 'win-only', dep_kinds: [{ kind: null, target: 'cfg(windows)' }] },
+            { pkg: 'unix-only', dep_kinds: [{ kind: null, target: 'cfg(unix)' }] },
+          ],
+        },
+        { id: 'toml', deps: [] },
+        { id: 'win-only', deps: [] },
+        { id: 'unix-only', deps: [] },
+        { id: 'dev', deps: [] },
+      ],
+    },
+  };
+  const normal = new Set(['mixdog-cli 1.0.0']);
+  assert.deepEqual(
+    [...buildDependencies(metadata, normal, 'x86_64-pc-windows-msvc')].sort(),
+    ['toml 1.0.0', 'win-helper 0.1.0', 'winresource 0.1.34']
+  );
+  assert.deepEqual([...buildDependencies(metadata, normal, 'x86_64-unknown-linux-gnu')], []);
 });

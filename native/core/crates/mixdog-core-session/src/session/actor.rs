@@ -1309,6 +1309,8 @@ pub(crate) enum Inbox {
     IdleRelease(oneshot::Sender<()>),
     /// Cold-record release: unloads an idle thread only if no `for_use` open promoted it.
     ColdRelease(oneshot::Sender<()>),
+    /// A cold record open was promoted to `for_use`: run the Goal startup skipped at cold open.
+    PromotedForUse,
 }
 
 /// A route move waiting for its new route's context status: applied, with those figures, when the read returns.
@@ -6008,6 +6010,10 @@ impl SessionActor {
                     self.cold_acks.push(ack);
                     self.on_idle_evict();
                 }
+            }
+            Inbox::PromotedForUse => {
+                self.refresh_goal();
+                self.schedule_goal_continuation();
             }
             Inbox::StoredPatch { req, tx, attempt } => self.stored_patch(req, tx, attempt),
             Inbox::Request { req, tx } => {

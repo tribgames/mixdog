@@ -73,6 +73,7 @@ fn runtime(dir: &std::path::Path, port: u16, wake: Arc<Wake>) -> RemoteRuntime {
         relay_url: Some(format!("ws://127.0.0.1:{port}")),
         app_version: None,
         durability: mixdog_rt::testing::tokens().durability_io,
+        cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
         dialer: Arc::new(NoDial),
         registry: Arc::new(DeviceRegistry::default()),
         section: Arc::new(RemoteSection::new(wake, RemoteSectionValue::default())),

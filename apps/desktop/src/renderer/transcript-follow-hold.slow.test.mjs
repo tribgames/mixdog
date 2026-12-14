@@ -707,6 +707,19 @@ test('a selection inside the reply that is still streaming holds follow: the sel
   assert.deepEqual(errors, []);
 });
 
+/** Waits until the trailing streaming reply has revealed through `last` and settled its layout. */
+async function waitForReplyWord(page, last) {
+  await page.waitForFunction(
+    (word) => {
+      const row = [...document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')].at(-1);
+      return row?.textContent.endsWith(word);
+    },
+    { timeout: 10_000, polling: 'raf' },
+    last
+  );
+  await page.evaluate(() => window.fixture.layout({}, 4));
+}
+
 /** The first line of the reply paragraphs' text in view, `below` px under the viewport's top or further. */
 async function textInView(page, below) {
   return page.evaluate((below) => {
@@ -753,8 +766,10 @@ test('a press on a held selection keeps the view where it is until the press res
   };
 
   // A click on the text beside the held selection: Chromium collapses it on the press, while the reply streams on below.
+  await waitForReplyWord(page, 'word19');
   const text = await select();
   await page.evaluate((s) => window.fixture.step(s), streaming(60));
+  await waitForReplyWord(page, 'word59');
   const before = await page.evaluate(() => window.fixture.sample());
   assert.ok(before.gap > 1, 'the reply grew below the held view');
   await page.mouse.move(text.x + 320, text.y);
@@ -780,6 +795,7 @@ test('a press on a held selection keeps the view where it is until the press res
   );
 
   // A new drag from a press on the held selection: held from the press through the release.
+  await waitForReplyWord(page, 'word109');
   const again = await select();
   await page.evaluate((s) => window.fixture.step(s), streaming(130));
   const dragFrom = await page.evaluate(() => window.fixture.sample());
@@ -951,7 +967,8 @@ test('a wheel up by the reader still releases follow while the turn streams', as
 test('holding the scrollbar thumb at the end while a turn streams keeps visible rows still until release', async (t) => {
   const { page, errors } = await mountedAtEnd(t);
   const states = turn();
-  await page.evaluate((s) => window.fixture.step(s), states[1]);
+  await page.evaluate((s) => window.fixture.step(s), states[0]);
+  await waitForReplyWord(page, 'word9');
   const bar = await page.evaluate(() => {
     const view = document.querySelector('.transcript');
     const rect = view.getBoundingClientRect();
@@ -961,7 +978,8 @@ test('holding the scrollbar thumb at the end while a turn streams keeps visible 
   const before = await page.evaluate(() => window.fixture.sample());
   await page.mouse.move(bar.x, bar.y);
   await page.mouse.down();
-  for (const state of states.slice(2, 7)) {
+  const extraReply = running(history, [reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010), reply('r1', 90, 2_050)]);
+  for (const state of [...states.slice(1, 8), extraReply]) {
     for (const [at, sample] of (await page.evaluate((s) => window.fixture.step(s), state)).entries()) {
       assert.deepEqual(sample.releases, [], `frame ${at}: holding scrollbar released follow`);
       assert.ok(sample.armed, `frame ${at}: follow stayed armed while held at end`);
@@ -971,9 +989,12 @@ test('holding the scrollbar thumb at the end while a turn streams keeps visible 
     }
   }
   const held = await page.evaluate(() => window.fixture.sample());
-  assert.ok(held.gap > 100, 'streamed rows grew below the held viewport');
+  assert.ok(held.gap > 100, `streamed rows grew below the held viewport (gap=${held.gap})`);
   await page.mouse.up();
-  assertHeld(await page.evaluate((s) => window.fixture.step(s), states[7]), 'after releasing scrollbar at end');
+  const afterRelease = running(history, [reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010), reply('r1', 90, 2_050)], {
+    liveItem: reply('r2', 40, 2_100, true),
+  });
+  assertHeld(await page.evaluate((s) => window.fixture.step(s), afterRelease), 'after releasing scrollbar at end');
   assert.deepEqual(errors, []);
 });
 

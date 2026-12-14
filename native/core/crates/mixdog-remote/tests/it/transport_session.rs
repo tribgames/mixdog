@@ -92,6 +92,10 @@ impl SessionEnv for Env {
     fn media_sources(&self) -> Arc<dyn MediaSources> {
         Arc::new(NoSources)
     }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
+    }
 }
 
 /// Opens every application record the PC wrote so far, in order.

@@ -376,7 +376,7 @@ fn reset_on(moment: &str) -> Option<u64> {
     let day: u32 = parts.next()?.strip_suffix(',')?.parse().ok()?;
     let year: i64 = parts.next()?.parse().ok()?;
     let (hh, mm) = parts.next()?.split_once(':')?;
-    if parts.next().is_some() || year < 1970 || year > 9999 {
+    if parts.next().is_some() || !(1970..=9999).contains(&year) {
         return None;
     }
     let hour: i64 = hh.parse().ok()?;

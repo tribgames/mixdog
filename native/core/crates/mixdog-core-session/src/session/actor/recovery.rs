@@ -281,8 +281,11 @@ impl SessionActor {
             let _ = ready.send(());
             // The end of `createLocalSessionRuntime` (`local-session-runtime.mjs`): the opened thread's lane reads its Goal,
             // and an active one continues once the thread is idle, with no client needed (Goal recovery's materialize).
-            self.refresh_goal();
-            self.schedule_goal_continuation();
+            // Record-only cold opens skip this so `goal_scheduled` cannot block immediate cold release; promotion runs it.
+            if self.cell.opened_for_use.load(SeqCst) {
+                self.refresh_goal();
+                self.schedule_goal_continuation();
+            }
             // Delivery-uncertain user prompts left behind by a crash stay held in the queue (never auto-replayed)
             // so restart/reconnect cannot duplicate a prompt whose outcome is unknown; the user may send it
             // again or remove it. Task notifications and other non-user entries are never held.

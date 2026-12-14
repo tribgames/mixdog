@@ -356,7 +356,7 @@ impl SessionActor {
     fn release_agent_process_at(&self, at: tokio::time::Instant, directory: &Arc<super::super::directory::DirInner>) {
         let (directory, latches, deletion, thread) = (Arc::downgrade(directory), self.cell.stop_latches.clone(), self.deps.deletion.clone(), self.id.clone());
         tokio::spawn(async move {
-            tokio::time::sleep_until(at).await;
+            mixdog_rt::time::sleep_until(at).await;
             let Some(directory) = directory.upgrade() else { return };
             latches.while_idle(&thread, || {
                 (directory.loaded(&thread).is_none() && directory.agent_idle_ends(&thread, at)).then(|| deletion.release_idle_agent_process(thread.as_str()))

@@ -26,6 +26,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use mixdog_rt::CancellationToken;
+use mixdog_rt::CpuBulk;
+use mixdog_rt::LaneToken;
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
@@ -107,6 +110,8 @@ pub trait SessionEnv: Send + Sync + 'static {
     /// The phone said it is in the background (`close{suspended}`).
     fn background(&self, client_id: &str);
     fn media_sources(&self) -> Arc<dyn MediaSources>;
+    /// The bulk CPU lane that packs (compresses, splits) large outbound messages off the async runtime.
+    fn pack_lane(&self) -> CpuBulk;
     /// What a new direct peer is built with: a test puts its own sockets and runtime in place of the machine's.
     #[cfg(test)]
     fn peer_config(&self, ice_servers: Vec<IceServer>) -> PeerConfig {
@@ -439,13 +444,18 @@ enum Work {
     Ready(Result<Prepared, SendError>),
 }
 
-/// A message's records, made on the blocking pool when that compresses or splits it: work that grows with the message and would
+/// A message's records, made on `lane` when that compresses or splits it: work that grows with the message and would
 /// otherwise hold a runtime worker.
-async fn pack_text(text: String, format: RecordFormat, id: u64) -> Result<Prepared, SendError> {
+async fn pack_text(lane: CpuBulk, text: String, format: RecordFormat, id: u64) -> Result<Prepared, SendError> {
     if !packs_off_runtime(text.len(), format) {
         return prepare_send(&text, format, id);
     }
-    tokio::task::spawn_blocking(move || prepare_send(&text, format, id)).await.unwrap_or_else(|error| Err(SendError::Other(error.to_string())))
+    let cancel = CancellationToken::new();
+    let job = match lane.submit_wait(&cancel, move |_| prepare_send(&text, format, id)).await {
+        Ok(job) => job,
+        Err(error) => return Err(SendError::Other(error.to_string())),
+    };
+    job.await.unwrap_or_else(|error| Err(SendError::Other(error.to_string())))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -572,7 +582,7 @@ impl TransportSession {
     }
 
     /// [`send`](Self::send) of a write `gate` may refuse (`SendOptions::gate`): `Ok(None)` when it did. The message takes its place
-    /// behind those sent before it now; one that compresses or splits is packed on the blocking pool ([`TransportSession::pack`]).
+    /// behind those sent before it now; one that compresses or splits is packed on the bulk CPU lane ([`TransportSession::pack`]).
     pub fn send_gated(self: &Arc<Self>, text: &str, droppable: bool, gate: Option<WriteGate>) -> BoxFuture<'static, SendResult> {
         let handed = self.hand_over(text, false);
         self.send_handed(handed, text, droppable, gate)
@@ -632,7 +642,7 @@ impl TransportSession {
             };
             let Some(Unpacked { work, options, waiter, handed }) = next else { return };
             let prepared = match work {
-                Work::Text(text, id) => pack_text(text, self.format, id).await,
+                Work::Text(text, id) => pack_text(self.env.pack_lane(), text, self.format, id).await,
                 Work::Ready(prepared) => prepared,
             };
             self.submit(prepared, options, waiter, handed);
@@ -814,7 +824,7 @@ impl MediaLink for SessionLink {
         let id = session.fragment_ids.fetch_add(1, Ordering::Relaxed) + 1;
         let text = message.to_string();
         let handed = session.hand_over(&text, false);
-        let prepared = match pack_text(text, session.format, id).await {
+        let prepared = match pack_text(session.env.pack_lane(), text, session.format, id).await {
             Ok(prepared) => prepared,
             Err(_) => {
                 session.run(|c| c.unhand(handed));

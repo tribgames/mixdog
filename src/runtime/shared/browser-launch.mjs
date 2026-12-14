@@ -86,13 +86,35 @@ export function buildPuppeteerLaunchArgs(extra = []) {
   return args;
 }
 
+const TEMP_PROFILE_LOCK_RE = /^The browser is already running for .+[\\/]puppeteer_dev_chrome_profile-/;
+
+function hasExplicitUserDataDir(options) {
+  if (typeof options?.userDataDir === 'string' && options.userDataDir.trim() !== '') return true;
+  return (
+    Array.isArray(options?.args) &&
+    options.args.some((arg) => typeof arg === 'string' && arg.startsWith('--user-data-dir'))
+  );
+}
+
+// On Windows, puppeteer-core checks for `lockfile` in `userDataDir` before rethrowing
+// BrowsersTimeoutError, so a 30 s launch timeout on a freshly created temp profile is
+// misreported as "The browser is already running for .../puppeteer_dev_chrome_profile-...".
+function isRetryableLaunchError(error, options) {
+  if (error?.name === 'TimeoutError') return true;
+  return (
+    !hasExplicitUserDataDir(options) &&
+    typeof error?.message === 'string' &&
+    TEMP_PROFILE_LOCK_RE.test(error.message)
+  );
+}
+
 // Observed CI failures: launches that never print the DevTools endpoint hit puppeteer's 30 s
 // TimeoutError (it closes the child itself): retried once, never after `signal` aborted.
 export async function launchPuppeteerBrowser(puppeteer, options, { signal = null } = {}) {
   try {
     return await puppeteer.launch(options);
   } catch (error) {
-    if (error?.name !== 'TimeoutError' || signal?.aborted) throw error;
+    if (!isRetryableLaunchError(error, options) || signal?.aborted) throw error;
     return puppeteer.launch(options);
   }
 }

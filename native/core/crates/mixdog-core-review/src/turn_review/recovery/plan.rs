@@ -54,11 +54,13 @@ pub(super) enum PlannedOp {
     },
 }
 
+type StageNames = HashMap<String, (Option<String>, Option<String>)>;
+
 /// The intent journal rows for `planned`'s filesystem effects, and the private stage and
 /// displacement sibling names pre-allocated for each, keyed by path.
-pub(super) fn intent_paths_for(planned: &[PlannedOp]) -> (Vec<RecoveryIntentPath>, HashMap<String, (Option<String>, Option<String>)>) {
+pub(super) fn intent_paths_for(planned: &[PlannedOp]) -> (Vec<RecoveryIntentPath>, StageNames) {
     let mut intent_paths: Vec<RecoveryIntentPath> = Vec::new();
-    let mut stage_names: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    let mut stage_names: StageNames = HashMap::new();
     for op in planned {
         match op {
             PlannedOp::Skip(_) | PlannedOp::AlreadyDesired { .. } => {}

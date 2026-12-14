@@ -371,10 +371,10 @@ fn starting_messages(
     stored: impl Iterator<Item = (ItemId, Value)>,
     (input_item, input, input_body): (&ItemId, AgentMessage, Value),
     committed_after_input: Vec<(ItemId, Value)>,
-) -> Result<Vec<AgentMessage>, RunOutcome> {
+) -> Result<Vec<AgentMessage>, Box<RunOutcome>> {
     // A stored row the codec cannot read fails the turn: dropping it would change the context. The row becomes the
     // message's own `stored` and the turn's registered body at once (one copy, shared).
-    let unreadable = |(error, body): (String, Value)| failed(format!("the model context holds a row this build cannot read: {error}"), body);
+    let unreadable = |(error, body): (String, Value)| Box::new(failed(format!("the model context holds a row this build cannot read: {error}"), body));
     // The system messages are the header's prompt fields, in Node's order and tiers (WP-PROMPT).
     let mut messages = system_messages(header);
     // The context the run starts from with the item each message is, for the rewrite a cancelled turn ends with: the stored
@@ -1186,7 +1186,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         Ok(messages) => messages,
         Err(outcome) => {
             flush_buffered_switches(switch_bus.as_ref(), port).await;
-            return PhaseOutcome::Done(outcome);
+            return PhaseOutcome::Done(*outcome);
         }
     };
 

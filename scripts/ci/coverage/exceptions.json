@@ -2914,6 +2914,40 @@
     {
       "id": [
         "node",
+        "apps/desktop/scripts/deploy-core-artifact.slow.test.mjs",
+        "the build reads its copy of the OAuth client, which no one but this user could open at any moment of its writing"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows access lists",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-guard.slow.test.mjs",
+        "Windows PowerShell reads a deploy record as UTF-8: a non-ASCII install path survives"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
         "powershell.exe: the cleanup sweeps snapshots outside this TEMP, unlinking live and dangling junctions first"
       ],
@@ -3385,6 +3419,23 @@
       "replacement": {
         "kind": "runs",
         "in": ["windows/desktop-computer/1of1#computer-live-activity"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/renderer/remote-transport-binary-records.test.mjs",
+        "what a 2 MiB range costs the phone as base64 parts and as an attached message"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "a measurement: set MIXDOG_TRANSPORT_MEASURE=1",
+      "owner": "release-engineering",
+      "reason": "opt-in measurement benchmark; skips unless MIXDOG_TRANSPORT_MEASURE=1",
+      "replacement": {
+        "kind": "none",
+        "reason": "local measurement run with MIXDOG_TRANSPORT_MEASURE=1"
       }
     },
     {

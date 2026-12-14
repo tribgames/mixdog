@@ -249,6 +249,8 @@ impl dreamina::SubmissionHook for JobSubmissionHook {
     }
 }
 
+type CancelTarget = (Arc<Mutex<HeldRecord>>, CancellationToken);
+
 /// Adds to `assets` what `earlier` collections of the same batch saved, each result once, and puts all of them in
 /// source order. An earlier result's warning was about its own collection.
 fn with_earlier(assets: &mut Vec<Value>, earlier: Vec<Value>) {
@@ -257,7 +259,7 @@ fn with_earlier(assets: &mut Vec<Value>, earlier: Vec<Value>) {
             continue;
         }
         if let Some(entry) = asset.as_object_mut() {
-            entry.remove("warning");
+            entry.shift_remove("warning");
         }
         assets.push(asset);
     }
@@ -1675,7 +1677,7 @@ impl MediaJobs {
 
     /// Reserves a cancel under the table's lock: the held record an open job of a lane that holds jobs must close,
     /// which is closed without the lock, so no read or settle waits on the disk. Err: the answer for an unknown job.
-    fn reserve_cancel(&self, id: &str) -> Result<Option<(Arc<Mutex<HeldRecord>>, CancellationToken)>, Value> {
+    fn reserve_cancel(&self, id: &str) -> Result<Option<CancelTarget>, Value> {
         let mut jobs = self.jobs.lock().unwrap();
         let Some(job) = jobs.get_mut(id) else { return Err(json!({"id": id, "canceled": false})) };
         let open = matches!(job.snapshot["status"].as_str(), Some("queued" | "running"));

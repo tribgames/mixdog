@@ -1,6 +1,6 @@
 import type { RecordValue, Project } from './desktop-types';
 import { uiTimeUnit } from './ui-format';
-import type { NavigationSelection, WorkspaceSelection } from './navigation';
+import type { NavigationSelection, WorkspaceSelection } from './nav-types';
 import { MAIN_BROWSER_PAGE_PREFIX } from '../shared/contract-browser';
 
 export function asRecord(value: unknown): RecordValue | null {

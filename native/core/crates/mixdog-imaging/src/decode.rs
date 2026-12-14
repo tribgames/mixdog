@@ -1703,7 +1703,7 @@ fn jpeg_working_bytes(frame: Option<JpegFrame<'_>>, info: &zune_jpeg::ImageInfo)
     let Some(JpegFrame { progressive, width, height, components, scanned: Some(scanned) }) = frame else {
         return Err(corrupt(Format::Jpeg, Stage::Header));
     };
-    let sampling: Vec<(u64, u64)> = components.chunks_exact(3).map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 0x0F).max(1))).collect();
+    let sampling: Vec<(u64, u64)> = components.as_chunks::<3>().0.iter().map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 0x0F).max(1))).collect();
     let (h_max, v_max) = sampling.iter().fold((1, 1), |(h, v), &(ch, cv)| (h.max(ch), v.max(cv)));
     // A grey frame is decoded as unsampled whatever it declares.
     let (sampling, h_max, v_max) = if sampling.len() == 1 { (vec![(1, 1)], 1, 1) } else { (sampling, h_max, v_max) };

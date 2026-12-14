@@ -410,14 +410,12 @@ pub fn sent_image_positions(message: &Value, pasted: &Value) -> Vec<(String, usi
     entries.into_iter().zip(tied).filter_map(|((key, _), at)| at.map(|at| (key, at))).collect()
 }
 
+type MaterializedPastedImages = (Option<Map<String, Value>>, Vec<(usize, String)>);
+
 /// `materializePastedImages(pastedImages, imageParts)` (`store.mjs:587-629`): each entry with the stored image it names, and
 /// the image part it is tied to ([`tie_pasted_images`]). The second answer is, for each entry tied to a part, that part's
 /// position in `image_parts` and the entry's file name.
-fn materialize_pasted_images(
-    store: &dyn PromptStore,
-    pasted: &Value,
-    image_parts: &[&Value],
-) -> Result<(Option<Map<String, Value>>, Vec<(usize, String)>), String> {
+fn materialize_pasted_images(store: &dyn PromptStore, pasted: &Value, image_parts: &[&Value]) -> Result<MaterializedPastedImages, String> {
     if !(pasted.is_object() || pasted.is_array()) {
         return Ok((None, Vec::new()));
     }

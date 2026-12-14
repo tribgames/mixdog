@@ -380,7 +380,7 @@ enum Source {
     SentOnly(Arc<ModelRequest>),
     /// Read from what is stored at each warm: nothing of the request's messages is held between warms. With an identity, the
     /// [`Source::Sent`] it replaced once the store gave that request again.
-    Stored(Option<StoredIdentity>),
+    Stored(Option<Box<StoredIdentity>>),
 }
 
 /// The request a warm replays (`side-question-store.mjs` snapshot) and the facts the warmer reads of it.
@@ -412,7 +412,7 @@ impl SavedWarm {
         let dropped = {
             let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(&*source, Source::Sent(current) if Arc::ptr_eq(current, &sent)) {
-                Some(std::mem::replace(&mut *source, Source::Stored(Some(identity))))
+                Some(std::mem::replace(&mut *source, Source::Stored(Some(Box::new(identity)))))
             } else {
                 None
             }
@@ -479,7 +479,7 @@ impl WarmRequest for SavedWarm {
         let source = {
             match &*self.source.lock().unwrap_or_else(PoisonError::into_inner) {
                 Source::Sent(request) | Source::SentOnly(request) => Ok(request.clone()),
-                Source::Stored(identity) => Err(identity.clone()),
+                Source::Stored(identity) => Err(identity.as_deref().cloned()),
             }
         };
         match source {

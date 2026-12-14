@@ -351,7 +351,10 @@ impl Process {
         eventually_on_awaiting(
             || format!("turn {op} settled"),
             &[handle.stepped()],
-            || (handle.header_snapshot().get("turnCoverage").cloned() != covered && !handle.turn_busy()).then_some(()),
+            || {
+                (handle.header_snapshot().get("turnCoverage").cloned() != covered && !handle.turn_busy() && !self.sessions.turn_in_flight(id.as_str()))
+                    .then_some(())
+            },
         )
         .await;
         handed

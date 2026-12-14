@@ -1373,7 +1373,7 @@ impl Run {
 
         self.warn_edit_syntax(trail, calls, &mut staged, &streamed).await;
 
-        self.finalize_results(calls, &mut staged, &was_executed, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits), response).await;
+        self.finalize_results((calls, &was_executed), &mut staged, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits), response).await;
         for message in staged.into_iter().flatten() {
             if let (Some(id), Some(kind)) = (message.tool_call_id(), message.tool_kind) {
                 self.emit(RunEvent::ToolResult { call_id: id.to_owned(), kind });
@@ -1403,9 +1403,8 @@ impl Run {
     /// handed to the cache only if still complete after offloading.
     async fn finalize_results(
         &mut self,
-        calls: &[ToolCall],
+        (calls, executed): (&[ToolCall], &[bool]),
         staged: &mut [Option<AgentMessage>],
-        executed: &[bool],
         tool_ms: &[i64],
         intervals: &mut [Vec<(i64, i64)>],
         cache: CacheRefs<'_>,

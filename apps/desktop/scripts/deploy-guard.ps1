@@ -9,8 +9,69 @@
   - a snapshot capture that names the instant it stands for and any path that changed while it was read.
 #>
 
+# Parses field 22 (starttime ticks since boot) of Linux `/proc/<pid>/stat`; null for dead/zombie or malformed entries.
+function Get-LinuxStatStartTicks {
+    param([string]$Stat)
+    if (-not $Stat) { return $null }
+    $rparen = $Stat.LastIndexOf(')')
+    if ($rparen -lt 0) { return $null }
+    $fields = $Stat.Substring($rparen + 1).Split([char[]]@(' ', "`t", "`r", "`n"), [StringSplitOptions]::RemoveEmptyEntries)
+    if ($fields.Length -le 19 -or $fields[0] -cin @('Z', 'X', 'x') -or $fields[19] -notmatch '^\d+$') { return $null }
+    return $fields[19]
+}
+
+function Get-LinuxProcStatBtime {
+    param([string]$ProcStat)
+    if (-not $ProcStat) { return $null }
+    if ($ProcStat -match '(?m)^btime\s+(\d+)\b') { return $Matches[1] }
+    return $null
+}
+
+function Format-LinuxProcessStarted {
+    param([string]$Ticks, [string]$BootId, [string]$Btime = '')
+    if (-not $Ticks) { return $null }
+    if ($BootId -and $BootId.Trim()) { return "boot:$($BootId.Trim()):ticks:$Ticks" }
+    if ($Btime -and $Btime.Trim()) { return "btime:$($Btime.Trim()):ticks:$Ticks" }
+    return $null
+}
+
+# Compares a legacy ISO-8601 start timestamp against a live process's .NET StartTime on Linux,
+# tolerating the sub-second to ~1s boot-time drift .NET exhibits across pwsh invocations.
+function Test-DeployLegacyStartMatch {
+    param([string]$Recorded, [DateTime]$ActualUtc)
+    if (-not $Recorded -or $Recorded.StartsWith('boot:') -or $Recorded.StartsWith('btime:') -or $Recorded.StartsWith('ticks:')) { return $false }
+    $parsed = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse($Recorded, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
+        return $false
+    }
+    return ([Math]::Abs(($ActualUtc.ToUniversalTime() - $parsed.UtcDateTime).TotalSeconds) -le 2.0)
+}
+
 function Get-DeployProcessIdentity {
     param([int]$Id)
+    # On Linux, .NET Process.StartTime adds /proc/<pid>/stat ticks to a per-process coarse boot-time estimate that
+    # drifts by milliseconds across separate pwsh invocations; combine kernel boot_id (or /proc/stat btime) + immutable
+    # starttime ticks instead. Never emit bare ticks without a boot discriminator.
+    if (Get-Variable -Name IsLinux -ValueOnly -ErrorAction SilentlyContinue) {
+        $statPath = "/proc/$Id/stat"
+        if (-not (Test-Path -LiteralPath $statPath -PathType Leaf)) { return $null }
+        try {
+            $ticks = Get-LinuxStatStartTicks ([IO.File]::ReadAllText($statPath))
+            if (-not $ticks) { return $null }
+            $bootId = ''
+            $bootPath = '/proc/sys/kernel/random/boot_id'
+            if (Test-Path -LiteralPath $bootPath -PathType Leaf) {
+                $bootId = [IO.File]::ReadAllText($bootPath).Trim()
+            }
+            $btime = ''
+            if (-not $bootId -and (Test-Path -LiteralPath '/proc/stat' -PathType Leaf)) {
+                $btime = [string](Get-LinuxProcStatBtime ([IO.File]::ReadAllText('/proc/stat')))
+            }
+            $started = Format-LinuxProcessStarted $ticks $bootId $btime
+            if ($started) { return [pscustomobject]@{ pid = $Id; started = $started } }
+        }
+        catch { return $null }
+    }
     $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
     if (-not $process) { return $null }
     try { return [pscustomobject]@{ pid = $Id; started = $process.StartTime.ToUniversalTime().ToString('o') } }
@@ -20,11 +81,22 @@ function Get-DeployProcessIdentity {
 function Test-DeployHolderAlive {
     param($Holder)
     if (-not $Holder) { return $false }
-    $now = Get-DeployProcessIdentity ([int]$Holder.pid)
+    $pidInt = [int]$Holder.pid
+    $now = Get-DeployProcessIdentity $pidInt
+    if (-not $now) { return $false }
     # PowerShell 7's ConvertFrom-Json reads an ISO time as a DateTime; Windows PowerShell keeps the text.
     $recorded = $Holder.started
     if ($recorded -is [datetime]) { $recorded = $recorded.ToUniversalTime().ToString('o') }
-    return [bool]($now -and $now.started -eq [string]$recorded)
+    $recordedText = [string]$recorded
+    if ($now.started -eq $recordedText) { return $true }
+    # Upgrade compatibility on Linux: a live claim written by the previous version holds an ISO timestamp.
+    if ((Get-Variable -Name IsLinux -ValueOnly -ErrorAction SilentlyContinue) -and -not $recordedText.StartsWith('boot:') -and -not $recordedText.StartsWith('btime:') -and -not $recordedText.StartsWith('ticks:')) {
+        $process = Get-Process -Id $pidInt -ErrorAction SilentlyContinue
+        if (-not $process) { return $false }
+        try { return (Test-DeployLegacyStartMatch $recordedText $process.StartTime.ToUniversalTime()) }
+        catch { return $false }
+    }
+    return $false
 }
 
 function Read-DeployRecord {
@@ -125,12 +197,12 @@ function Test-DeployClaimLive {
 
 function Get-InstallClaimPath {
     param([string]$InstallDir)
-    return ([IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '.deploy-lock.json')
+    return ([IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + '.deploy-lock.json')
 }
 
 function Get-DeployJournalPath {
     param([string]$InstallDir)
-    return ([IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '.deploy-journal.json')
+    return ([IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + '.deploy-journal.json')
 }
 
 # The journal of a swap: each entry is an installed path, where it was (or is about to be) moved aside, and whether the

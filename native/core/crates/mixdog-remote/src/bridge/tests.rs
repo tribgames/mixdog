@@ -349,6 +349,10 @@ impl SessionEnv for RelayEnv {
     fn media_sources(&self) -> Arc<dyn MediaSources> {
         Arc::new(NoSources)
     }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
+    }
 }
 
 /// The phone's end of the stream: what it has taken of the PC's relay messages, and every message it opened, in order.

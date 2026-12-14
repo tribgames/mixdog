@@ -10,7 +10,7 @@ import {
   type SideFileOpenOptions,
 } from './side-file-tabs';
 import { navigationKey } from './text-format';
-import type { WorkbenchSideViewGroup, WorkbenchSideViewId } from './workbench-side-view-layout';
+import type { WorkbenchSideViewGroup, WorkbenchSideViewId } from './workbench-side-view-model';
 
 export type PaneSideDockDiff = Extract<WorkspaceSelection, { kind: 'diff' }>;
 export type PaneSideDiffRequest = {

@@ -85,6 +85,41 @@ test('a holder is a process with its start time: another process reusing the pid
   assert.equal(JSON.parse(await readFile(claim, 'utf8')).deployId, 'next');
 });
 
+test('Linux /proc/<pid>/stat parser extracts immutable start ticks even with spaces/parens in comm and rejects zombies', () => {
+  const live = '3918 (node (worker)) S 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
+  const zombie = '3918 (node) Z 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
+  const dead = '3918 (node) X 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
+  assert.equal(ps(`Get-LinuxStatStartTicks ${quote(live)}`), '98765432');
+  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks ${quote(zombie)})) { 'null' }`), 'null');
+  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks ${quote(dead)})) { 'null' }`), 'null');
+  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks 'malformed')) { 'null' }`), 'null');
+  // Boot ID or /proc/stat btime distinguishes identical PID+ticks across reboots; bare ticks are never emitted.
+  assert.equal(
+    ps(`Format-LinuxProcessStarted '98765432' '11111111-2222-3333-4444-555555555555'`),
+    'boot:11111111-2222-3333-4444-555555555555:ticks:98765432'
+  );
+  assert.notEqual(
+    ps(`Format-LinuxProcessStarted '98765432' 'boot-a'`),
+    ps(`Format-LinuxProcessStarted '98765432' 'boot-b'`)
+  );
+  assert.equal(ps(`Get-LinuxProcStatBtime "cpu  1 2 3\`nbtime 1700001234\`nprocesses 9"`), '1700001234');
+  assert.equal(ps(`Format-LinuxProcessStarted '98765432' '' '1700001234'`), 'btime:1700001234:ticks:98765432');
+  assert.equal(ps(`if ($null -eq (Format-LinuxProcessStarted '98765432' '' '')) { 'null' }`), 'null');
+  // Legacy ISO claim compatibility on Linux: matches within small .NET clock drift, rejects stale/recycled PIDs.
+  assert.equal(
+    ps(`Test-DeployLegacyStartMatch '2026-12-14T00:00:00.5000000Z' ([DateTimeOffset]::Parse('2026-12-14T00:00:01.0000000Z').UtcDateTime)`),
+    'True'
+  );
+  assert.equal(
+    ps(`Test-DeployLegacyStartMatch '2001-01-01T00:00:00.0000000Z' ([DateTimeOffset]::Parse('2026-12-14T00:00:01.0000000Z').UtcDateTime)`),
+    'False'
+  );
+  assert.equal(
+    ps(`Test-DeployLegacyStartMatch 'boot:other:ticks:98765432' ([DateTime]::UtcNow)`),
+    'False'
+  );
+});
+
 test('a swap cut off after Mixdog.exe was moved aside, or after the new one was copied, is put back from its journal', async (t) => {
   const root = await base(t, 'mixdog-deploy-journal-');
   const install = join(root, 'Mixdog');

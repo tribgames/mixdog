@@ -336,6 +336,37 @@ function usePaneContextPrefetch({
   return prefetchOwnerRef.current;
 }
 
+/** Keeps the current visit's shown lane outside PaneConversation's closure context so long-lived callbacks
+ *  (onEntryRevealed, presentation effects) cannot pin an outgoing snapshot after a cold handoff. */
+function useShownPaneLane(
+  sessionId: string,
+  visit: number,
+  liveLane: Snapshot | null,
+  heldSnapshot: Snapshot | null,
+  presentedFresh: boolean,
+  live: boolean
+): Snapshot | null {
+  const entryKey = `${sessionId}\n${visit}`;
+  const shownLaneRef = useRef<{ entry: string; lane: Snapshot } | null>(null);
+  const shownLane = shownLaneRef.current?.entry === entryKey ? shownLaneRef.current.lane : null;
+  const lane = heldSnapshot ?? (presentedFresh && !live && !shownLane ? null : (liveLane ?? shownLane));
+  useLayoutEffect(() => {
+    shownLaneRef.current = lane && !heldSnapshot && sessionId ? { entry: entryKey, lane } : null;
+  }, [entryKey, heldSnapshot, lane, sessionId]);
+  return lane;
+}
+
+/** Isolates the memoized route snapshot from PaneConversation's closure context for the same reason. */
+function usePresentedRouteSnapshot(laneView: Snapshot, presentedSessionId: string): Snapshot {
+  return useMemo(
+    () =>
+      laneView === EMPTY_SNAPSHOT || laneView.sessionId === presentedSessionId
+        ? laneView
+        : { ...laneView, sessionId: presentedSessionId },
+    [laneView, presentedSessionId]
+  );
+}
+
 export const PaneConversation = memo(function PaneConversation({
   focused,
   sessionId,
@@ -364,13 +395,7 @@ export const PaneConversation = memo(function PaneConversation({
   // over the session's current state only: a lane kept from before the session was let go is what it showed then, and
   // is not shown as now. Once this visit has shown the session's lane, losing liveness (a snapshot-less update, the
   // store cleared on a reconnect) leaves what it shows as it is until a newer frame comes: the cover is the entry's.
-  const entryKey = `${sessionId}\n${presentation.visit}`;
-  const shownLaneRef = useRef<{ entry: string; lane: Snapshot } | null>(null);
-  const shownLane = shownLaneRef.current?.entry === entryKey ? shownLaneRef.current.lane : null;
-  const lane = heldSnapshot ?? (presentedFresh && !live && !shownLane ? null : (liveLane ?? shownLane));
-  useLayoutEffect(() => {
-    shownLaneRef.current = lane && !heldSnapshot && sessionId ? { entry: entryKey, lane } : null;
-  }, [entryKey, heldSnapshot, lane, sessionId]);
+  const lane = useShownPaneLane(sessionId, presentation.visit, liveLane, heldSnapshot, presentedFresh, live);
   const { readUnavailable, retryRead } = useSessionLaneRead({
     sessionId,
     visit: presentation.visit,
@@ -458,13 +483,7 @@ export const PaneConversation = memo(function PaneConversation({
     presentedSessionId && presentedLaneSnapshot ? paneConversationView(presentedLaneSnapshot) : EMPTY_SNAPSHOT;
   // The conversation is addressed as the session whose lane the pane reads, whatever the frame calls itself: its entry
   // is told under that name, which is the one the cover waits for.
-  const routeSnapshot = useMemo(
-    () =>
-      laneView === EMPTY_SNAPSHOT || laneView.sessionId === presentedSessionId
-        ? laneView
-        : { ...laneView, sessionId: presentedSessionId },
-    [laneView, presentedSessionId]
-  );
+  const routeSnapshot = usePresentedRouteSnapshot(laneView, presentedSessionId);
   const paneSnapshot = hidden ? EMPTY_SNAPSHOT : routeSnapshot;
   const paintGate = conversationSwitchPaintGate(heldPaintId, incomingPaintId, {
     hidden,

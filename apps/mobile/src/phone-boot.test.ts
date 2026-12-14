@@ -515,7 +515,7 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
 test('a media session that replaces another tells mounted previews to resolve their lane URLs again', async () => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
-  const { getMediaSessionEpoch } = await import('../../desktop/src/renderer/remote-file-preview.ts');
+  const { getMediaSessionEpoch } = await import('../../desktop/src/renderer/remote-media-session-state.ts');
   const identity = await generateRelayE2EEServerIdentity();
   const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
   const ctx = makeCtx(identity);

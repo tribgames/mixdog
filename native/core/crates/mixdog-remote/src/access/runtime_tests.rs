@@ -496,6 +496,7 @@ async fn runtime_over(dir: &std::path::Path, port: u16, events: Arc<dyn RemoteEv
         relay_url: Some(format!("ws://127.0.0.1:{port}")),
         app_version: None,
         durability: mixdog_rt::testing::tokens().durability_io,
+        cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
         dialer,
         registry: Arc::new(DeviceRegistry::default()),
         section: Arc::new(RemoteSection::new(Arc::new(Silent), RemoteSectionValue::default())),
@@ -2026,6 +2027,7 @@ async fn a_phone_that_cannot_sign_as_the_device_takes_nothing_of_its_sessions() 
     let (hello, kept) = create_client_handshake(&pairing, &challenge, transport(&phone)).unwrap();
     relay.send(&device, json!({ "type": "frame", "clientId": "p1", "data": hello.to_string() }));
     assert_eq!(relay.to_client("s1").await, Err(DEVICE_KEY_BOUND.to_owned()), "the pairing-secret session of its credential ended");
+    bridged(&runtime, "p1").await;
     relay.leave(&device, "p1");
 
     let unkeyed = relay.hello(&device, &pairing, "x1", CRED, ClientHandshakeOptions::default()).await;

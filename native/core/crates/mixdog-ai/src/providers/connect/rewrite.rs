@@ -197,6 +197,17 @@ impl Credential for StaticCredential {
 /// A refusal the provider answers by sending the request once more at once, encoded anew (Grok's client-version gate,
 /// `grok-oauth.mjs` `send`): true when the refused attempt's error is one.
 pub type Resend = Arc<dyn Fn(&ProviderError) -> bool + Send + Sync>;
+type MutatesState = Arc<dyn Fn(&ModelRequest) -> bool + Send + Sync>;
+
+struct AttemptTarget<'a> {
+    codec: &'a dyn WireCodec,
+    driver: &'a ModelDriver,
+    credential: &'a dyn Credential,
+    resend: Option<&'a Resend>,
+    label: &'a str,
+    settings: &'a FirstByteSettings,
+    stateful: bool,
+}
 
 /// One attempt of `codec` (an OpenAI-compatible wire: Chat Completions or Responses) through `driver` with `credential`:
 /// a rejected credential is refreshed and the request sent again, or a refusal `resend` names is sent again at once;
@@ -211,19 +222,11 @@ pub async fn run_attempt(
     label: &str,
     settings: &FirstByteSettings,
 ) -> Result<Box<dyn ModelStream>, ProviderError> {
-    run_attempt_with_state(codec, driver, credential, request, resend, label, settings, false).await
+    run_attempt_with_state(AttemptTarget { codec, driver, credential, resend, label, settings, stateful: false }, request).await
 }
 
-async fn run_attempt_with_state(
-    codec: &dyn WireCodec,
-    driver: &ModelDriver,
-    credential: &dyn Credential,
-    request: &ModelRequest,
-    resend: Option<&Resend>,
-    label: &str,
-    settings: &FirstByteSettings,
-    stateful: bool,
-) -> Result<Box<dyn ModelStream>, ProviderError> {
+async fn run_attempt_with_state(target: AttemptTarget<'_>, request: &ModelRequest) -> Result<Box<dyn ModelStream>, ProviderError> {
+    let AttemptTarget { codec, driver, credential, resend, label, settings, stateful } = target;
     // The credential first: a rewriter may read identity it loads.
     let mut attempt = credential.attempt().await?;
     let mut wire = codec.encode(request)?;
@@ -293,7 +296,7 @@ pub struct HttpAdapter {
     retry_line: Option<mixdog_core_api::domain::provider::RetryLine>,
     /// The stream windows, from the environment as Node reads it.
     first_byte: FirstByteSettings,
-    mutates_state: Option<Arc<dyn Fn(&ModelRequest) -> bool + Send + Sync>>,
+    mutates_state: Option<MutatesState>,
 }
 
 impl HttpAdapter {
@@ -379,14 +382,16 @@ impl ProviderAdapter for HttpAdapter {
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         let stateful = self.mutates_state.as_ref().is_some_and(|check| check(&request));
         run_attempt_with_state(
-            self.codec.as_ref(),
-            &self.driver,
-            self.credential.as_ref(),
+            AttemptTarget {
+                codec: self.codec.as_ref(),
+                driver: &self.driver,
+                credential: self.credential.as_ref(),
+                resend: self.resend.as_ref(),
+                label: self.id.as_str(),
+                settings: &self.first_byte,
+                stateful,
+            },
             &request,
-            self.resend.as_ref(),
-            self.id.as_str(),
-            &self.first_byte,
-            stateful,
         )
         .await
     }

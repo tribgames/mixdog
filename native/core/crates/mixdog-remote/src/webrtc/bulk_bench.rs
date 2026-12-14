@@ -686,6 +686,10 @@ impl crate::transport::session::SessionEnv for RelayEnv {
     fn media_sources(&self) -> Arc<dyn crate::media::MediaSources> {
         Arc::new(NoSources)
     }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
+    }
 }
 
 /// A download reply as the core writes one: 1 MiB of file bytes, base64 in JSON.
@@ -879,6 +883,10 @@ impl crate::transport::session::SessionEnv for DirectEnv {
 
     fn peer_config(&self, ice_servers: Vec<super::config::IceServer>) -> PeerConfig {
         desktop_config(ice_servers)
+    }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
     }
 }
 

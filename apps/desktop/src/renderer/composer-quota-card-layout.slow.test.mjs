@@ -264,6 +264,38 @@ test('the reset separator hides whenever the countdown wraps on narrow widths an
 
   for (const language of LANGUAGES) {
     await page.evaluate((next) => window.setLanguage(next), language);
+
+    // Wide desktop: reset stays on line 1 with the leading separator visible, then shrinks into the
+    // exact boundary where hiding `· ` alone would otherwise pull reset back up onto line 1 and oscillate.
+    await page.setViewport({ width: 1200, height: 800 });
+    await page.evaluate((next) => window.mountCard(next), pinnedCard);
+    const wide = await settled(page);
+    if (wide.resetWrapped) problems.push(`${language} 1200px: reset wrapped on wide viewport`);
+    if (wide.resetSepDisplay === 'none') problems.push(`${language} 1200px: reset separator hidden on wide viewport`);
+    if (wide.resetSepWidth <= 0) problems.push(`${language} 1200px: reset separator had zero width`);
+
+    const inlineWidth = wide.cardInnerChrome + wide.headResetWidth;
+    const dangerWidth = Math.floor(inlineWidth - wide.resetSepWidth / 2);
+    await page.evaluate((next) => window.setConversationWidth(next), dangerWidth);
+    await settled(page);
+    const { flips: dangerFlips, card: danger } = await page.evaluate(() => window.watchStability(6));
+    for (const part of danger.cut) problems.push(`${language} boundary ${dangerWidth}px: ${part}`);
+    if (dangerFlips > 0) problems.push(`${language} boundary ${dangerWidth}px: oscillated (${dangerFlips} flips)`);
+    if (!danger.resetWrapped) problems.push(`${language} boundary ${dangerWidth}px: reset pulled back onto line 1`);
+    if (danger.resetSepDisplay !== 'none') {
+      problems.push(`${language} boundary ${dangerWidth}px: separator visible while wrapped (${danger.resetSepDisplay})`);
+    }
+    if (danger.resetLeftDelta > 0.5) {
+      problems.push(`${language} boundary ${dangerWidth}px: wrapped reset misaligned by ${danger.resetLeftDelta}px`);
+    }
+
+    // Widening back restores line 1 and the visible `· ` separator.
+    await page.evaluate(() => window.setConversationWidth(null));
+    const restored = await settled(page);
+    if (restored.resetWrapped) problems.push(`${language} restored: reset stayed wrapped`);
+    if (restored.resetAttr !== null) problems.push(`${language} restored: data-reset-wrapped stayed set`);
+    if (restored.resetSepDisplay === 'none') problems.push(`${language} restored: separator stayed hidden`);
+
     for (const [label, card] of [
       ['pinned', pinnedCard],
       ['cap', capCard],
@@ -289,45 +321,22 @@ test('the reset separator hides whenever the countdown wraps on narrow widths an
           if (shown.resetLeftDelta > 0.5) {
             problems.push(`${language} ${label} ${width}px: wrapped reset misaligned by ${shown.resetLeftDelta}px`);
           }
-        } else if (shown.resetSepDisplay === 'none') {
-          problems.push(`${language} ${label} ${width}px: unwrapped reset hid separator`);
+        } else {
+          if (label === 'pinned' && width < inlineWidth - 1) {
+            problems.push(
+              `${language} ${label} ${width}px: failed to wrap below measured inline width (${Math.ceil(inlineWidth)}px)`
+            );
+          }
+          if (shown.resetSepDisplay === 'none') {
+            problems.push(`${language} ${label} ${width}px: unwrapped reset hid separator`);
+          }
         }
       }
     }
-
-    // Wide desktop: reset stays on line 1 with the leading separator visible, then shrinks into the
-    // exact boundary where hiding `· ` alone would otherwise pull reset back up onto line 1 and oscillate.
-    await page.setViewport({ width: 1200, height: 800 });
-    await page.evaluate((next) => window.mountCard(next), pinnedCard);
-    const wide = await settled(page);
-    if (wide.resetWrapped) problems.push(`${language} 1200px: reset wrapped on wide viewport`);
-    if (wide.resetSepDisplay === 'none') problems.push(`${language} 1200px: reset separator hidden on wide viewport`);
-    if (wide.resetSepWidth <= 0) problems.push(`${language} 1200px: reset separator had zero width`);
-
-    const dangerWidth = Math.floor(wide.cardInnerChrome + wide.headResetWidth - wide.resetSepWidth / 2);
-    await page.evaluate((next) => window.setConversationWidth(next), dangerWidth);
-    await settled(page);
-    const { flips: dangerFlips, card: danger } = await page.evaluate(() => window.watchStability(6));
-    for (const part of danger.cut) problems.push(`${language} boundary ${dangerWidth}px: ${part}`);
-    if (dangerFlips > 0) problems.push(`${language} boundary ${dangerWidth}px: oscillated (${dangerFlips} flips)`);
-    if (!danger.resetWrapped) problems.push(`${language} boundary ${dangerWidth}px: reset pulled back onto line 1`);
-    if (danger.resetSepDisplay !== 'none') {
-      problems.push(`${language} boundary ${dangerWidth}px: separator visible while wrapped (${danger.resetSepDisplay})`);
-    }
-    if (danger.resetLeftDelta > 0.5) {
-      problems.push(`${language} boundary ${dangerWidth}px: wrapped reset misaligned by ${danger.resetLeftDelta}px`);
-    }
-
-    // Widening back restores line 1 and the visible `· ` separator.
-    await page.evaluate(() => window.setConversationWidth(null));
-    const restored = await settled(page);
-    if (restored.resetWrapped) problems.push(`${language} restored: reset stayed wrapped`);
-    if (restored.resetAttr !== null) problems.push(`${language} restored: data-reset-wrapped stayed set`);
-    if (restored.resetSepDisplay === 'none') problems.push(`${language} restored: separator stayed hidden`);
   }
 
-  assert.ok(wrappedByWidth[320].has('en') && wrappedByWidth[320].has('ko'), 'en and ko wrap at 320px');
-  assert.ok(wrappedByWidth[360].has('en') && wrappedByWidth[360].has('ko'), 'en and ko wrap at 360px');
+  assert.ok(wrappedByWidth[320].size > 0, 'at least one language wraps at 320px');
+  assert.ok(wrappedByWidth[360].size > 0, 'at least one language wraps at 360px');
   assert.deepEqual(problems, []);
 });
 

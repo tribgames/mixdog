@@ -271,6 +271,7 @@ pub struct RemoteInputs {
     /// `(version, build)` of this install.
     pub app_version: (String, Option<String>),
     pub durability: DurabilityIo,
+    pub cpu_bulk: mixdog_rt::CpuBulk,
     pub dialer: Arc<LateDialer>,
     pub publisher: Arc<LatePublisher>,
 }
@@ -347,6 +348,7 @@ pub fn build_remote(inputs: RemoteInputs) -> Result<BuiltRemote, String> {
             relay_url,
             app_version: Some(inputs.app_version),
             durability: inputs.durability,
+            cpu_bulk: inputs.cpu_bulk,
             dialer: inputs.dialer,
             registry: registry.clone(),
             section,
@@ -627,6 +629,7 @@ mod tests {
             relay_env: Some("off".into()),
             app_version: ("1.0.0".into(), None),
             durability: mixdog_rt::testing::tokens().durability_io,
+            cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
             dialer: Arc::new(LateDialer::default()),
             publisher: publisher.clone(),
         })

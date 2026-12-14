@@ -351,6 +351,7 @@ fn remote(dir: &Path) -> Arc<RemoteRuntime> {
             relay_url: None,
             app_version: None,
             durability: mixdog_rt::testing::tokens().durability_io,
+            cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
             dialer: Arc::new(NoDial),
             registry: Arc::new(DeviceRegistry::default()),
             section: Arc::new(RemoteSection::new(Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), RemoteSectionValue::default())),

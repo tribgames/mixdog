@@ -1579,6 +1579,12 @@ impl DirInner {
         }
         self.boot_route(handle);
         self.spawn_resumed_tools(handle.clone());
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(msg)) = handle.inbox.try_send(super::actor::Inbox::PromotedForUse) {
+            let inbox = handle.inbox.clone();
+            drop(mixdog_rt::spawn("promote-for-use", TaskClass::Work, async move {
+                let _ = inbox.send(msg).await;
+            }));
+        }
     }
 
     /// Boots the thread's live route on its header and readies it in the background.

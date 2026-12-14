@@ -999,6 +999,10 @@ mod tests {
         fn media_sources(&self) -> Arc<dyn crate::media::MediaSources> {
             Arc::new(Quiet)
         }
+
+        fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+            mixdog_rt::testing::tokens().cpu_bulk
+        }
     }
 
     /// Opens the leg `leg` for `credential` and takes it as a paired device; its challenge text.

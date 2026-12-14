@@ -809,6 +809,7 @@ mod stall_tests {
 
     /// A work-runtime poll waiting for the shell registry's lock is named by its wait in the stall record.
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "test assertion: reads the stall log written before checking records")]
     fn a_poll_waiting_for_the_shell_registry_lock_is_named_in_the_stall_record() {
         let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("boot executors");
         let fx = fixture();

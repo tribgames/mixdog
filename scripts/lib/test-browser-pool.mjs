@@ -183,7 +183,17 @@ export async function startBrowserPool({ profileRoot }) {
   let closing = false;
   let closingPromise = null;
 
-  const shut = (entry) => entry.browser.close().catch(() => entry.browser.process()?.kill('SIGKILL'));
+  const shut = async (entry) => {
+    try {
+      await entry.browser.close();
+    } catch {
+      entry.browser.process?.()?.kill?.('SIGKILL');
+    } finally {
+      for (const stream of entry.browser.process?.()?.stdio ?? []) {
+        stream?.destroy?.();
+      }
+    }
+  };
 
   async function launch(moduleUrl, options, key, timeout, signal) {
     const puppeteerModule = await import(moduleUrl);
@@ -206,6 +216,11 @@ export async function startBrowserPool({ profileRoot }) {
       signal,
       ...(timeout !== undefined ? { timeout } : {}),
     });
+    // Puppeteer's PipeTransport detaches its own 'error' listeners on dispose and @puppeteer/browsers leaves
+    // stdin/stdout/stderr without one; on Linux, closing or killing Chrome can emit ECONNRESET from Pipe.onStreamRead.
+    for (const stream of browser.process?.()?.stdio ?? []) {
+      stream?.on?.('error', () => {});
+    }
     const entry = { browser, session: null, key, endpoint: '', targets: new Set() };
     running.add(entry);
     browser.once('disconnected', () => {

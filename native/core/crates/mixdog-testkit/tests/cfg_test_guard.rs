@@ -92,11 +92,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "a reader of the inline sensitive_carry tests alone: under `test-support` it would be unused",
     ),
     (
-        "mixdog-core-session/src/session/prompt_submission.rs",
-        "pub(crate) fn import_in_memory(",
-        "the intake of the in-memory stores of the inline prompt_submission and phone_chat tests alone: under `test-support` it would be unused",
-    ),
-    (
         "mixdog-core-session/src/session/agent_registry/rows.rs",
         "pub fn total(&self) -> usize {",
         "only the inline agent_registry/tests.rs work-budget assertions call Counts::total; rows is a private module and those tests stay in the library, while moved replays use the existing individual counters",
@@ -294,6 +289,41 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "mixdog-core-session/src/session/transcript_writer.rs",
         "fn draining_held(&self) -> usize {",
         "private draining-count reader for the inline transcript_writer tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core/src/lib.rs",
+        "compile_error!(",
+        "guards the library's own test build against missing test-features; under `test-support` alone it must not fire",
+    ),
+    (
+        "mixdog-core-session/src/lib.rs",
+        "compile_error!(",
+        "guards the library's own test build against missing test-features; under `test-support` alone it must not fire",
+    ),
+    (
+        "mixdog-core/src/run_host/side_question_store.rs",
+        "pub(crate) async fn side_material(",
+        "a reader of the inline warm_store and warm_ports tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core/src/run_host/side_question_store.rs",
+        "pub(crate) fn holds_sent(",
+        "a reader of the inline warm_store and warm_ports tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core-session/src/session/transcript_writer.rs",
+        "held: Arc<std::sync::atomic::AtomicUsize>,",
+        "a count of queued backfill rows only the inline transcript_writer tests read: kept for a replay build it would be updated and read by no one",
+    ),
+    ("mixdog-core-session/src/session/transcript_writer.rs", "impl Drop for Rows {", "the backfill-row count above"),
+    ("mixdog-core-session/src/session/transcript_writer.rs", "history_held: Arc<std::sync::atomic::AtomicUsize>,", "the backfill-row count above"),
+    ("mixdog-core-session/src/session/transcript_writer.rs", "history_held: Arc::default(),", "the backfill-row count above"),
+    ("mixdog-core-session/src/session/transcript_writer.rs", "self.history_held.fetch_add(rows.len(), Ordering::SeqCst);", "the backfill-row count above"),
+    ("mixdog-core-session/src/session/transcript_writer.rs", "held: self.history_held.clone(),", "the backfill-row count above"),
+    (
+        "mixdog-core-session/src/session/transcript_writer.rs",
+        "fn history_rows_queued(&self) -> usize {",
+        "private backfill-row count reader for the inline transcript_writer tests alone: under `test-support` it would be unused",
     ),
 ];
 

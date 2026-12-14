@@ -280,6 +280,7 @@ pub struct RuntimeConfig {
     pub relay_url: Option<String>,
     pub app_version: Option<(String, Option<String>)>,
     pub durability: DurabilityIo,
+    pub cpu_bulk: mixdog_rt::CpuBulk,
     pub dialer: Arc<dyn Dialer>,
     pub registry: Arc<DeviceRegistry>,
     pub section: Arc<RemoteSection>,
@@ -404,6 +405,7 @@ struct SessionEnvironment {
     inner: std::sync::Weak<Inner>,
     /// The client open this session belongs to: what it reports and ends is that open's, never a replacement's.
     generation: u64,
+    cpu_bulk: mixdog_rt::CpuBulk,
 }
 
 fn peer_ice_servers(servers: Vec<crate::ice::IceServer>) -> Vec<crate::webrtc::config::IceServer> {
@@ -470,6 +472,10 @@ impl crate::transport::session::SessionEnv for SessionEnvironment {
             Some(inner) => inner.sources.clone(),
             None => Arc::new(NoSources),
         }
+    }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        self.cpu_bulk
     }
 }
 
@@ -2591,7 +2597,8 @@ impl RemoteRuntime {
             let device = state.table.media_device_of(client_id).unwrap_or_default();
             (state.table.challenge_of(client_id).unwrap_or_default(), device, state.table.revocation_of(client_id).unwrap_or_default())
         };
-        let env: Arc<dyn crate::transport::session::SessionEnv> = Arc::new(SessionEnvironment { inner: Arc::downgrade(&self.inner), generation });
+        let env: Arc<dyn crate::transport::session::SessionEnv> =
+            Arc::new(SessionEnvironment { inner: Arc::downgrade(&self.inner), generation, cpu_bulk: self.inner.cfg.cpu_bulk });
         let session = crate::transport::session::TransportSession::open_under(env, client_id, device, &session_id, channel, revocation);
         self.inner.state().table.attach_transport(client_id, generation, session.clone());
         self.inner.cfg.registry.set_peer_transport_in(generation, client_id);

@@ -17,7 +17,7 @@ import {
 } from '../../desktop/src/renderer/remote-connection-state.ts';
 import { connectionTimeline, type ConnectionTimeline } from '../../desktop/src/renderer/remote-connection-timeline.ts';
 import { setRemoteHostName, setRemoteHostOpenAccess } from '../../desktop/src/renderer/remote-host-access-state.ts';
-import { notifyMediaSessionChanged } from '../../desktop/src/renderer/remote-file-preview.ts';
+import { notifyMediaSessionChanged } from '../../desktop/src/renderer/remote-media-session-state.ts';
 import { publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
 import { currentDeviceId, savePcName } from '../../desktop/src/renderer/remote-saved-pcs.ts';
 import type { SendLink } from '../../desktop/src/renderer/remote-shim-call-watch.ts';

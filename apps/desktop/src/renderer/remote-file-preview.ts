@@ -25,31 +25,18 @@ import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from '
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import type { RemotePageCache } from './remote-page-cache';
+import {
+  getMediaSessionEpoch,
+  hasMediaSessionListeners,
+  notifyMediaSessionChanged,
+  subscribeMediaSession,
+} from './remote-media-session-state';
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useSurfaceActive } from './surface-activity';
 
 export { createRemotePageCache, type RemotePageCache } from './remote-page-cache';
-
-// Streamed preview URLs embed the media session: when it changes (reconnect)
-// the old URLs are dead, so mounted previews must resolve theirs again.
-let mediaSessionEpoch = 0;
-const mediaSessionListeners = new Set<() => void>();
-
-/** Called when the authenticated media session is published or revoked. */
-export function notifyMediaSessionChanged(): void {
-  mediaSessionEpoch += 1;
-  for (const listener of [...mediaSessionListeners]) listener();
-}
-
-export function subscribeMediaSession(listener: () => void): () => void {
-  mediaSessionListeners.add(listener);
-  return () => {
-    mediaSessionListeners.delete(listener);
-  };
-}
-
-export const getMediaSessionEpoch = (): number => mediaSessionEpoch;
+export { getMediaSessionEpoch, notifyMediaSessionChanged, subscribeMediaSession } from './remote-media-session-state';
 
 /** Changes whenever the media session does; list it in the dependencies of an
  *  effect that calls `previewProjectFile` to re-resolve after a reconnect. */
@@ -536,7 +523,7 @@ function createBlobUrlCache() {
         hasEvictable = true;
       }
     }
-    if (hasInflight || (hasEvictable && mediaSessionListeners.size > 0)) {
+    if (hasInflight || (hasEvictable && hasMediaSessionListeners())) {
       needsRefreshOnVisible = true;
     }
     reclaim();

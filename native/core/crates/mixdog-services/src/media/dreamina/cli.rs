@@ -187,11 +187,14 @@ impl DreaminaCli for ProcessCli {
     }
 }
 
+/// Permit budget for a shared/exclusive semaphore gate: callers take one permit, exclusive holders take all.
+pub(super) const GATE_PERMITS: u32 = 1 << 20;
+
 /// The CLI as this core uses it: every call and install holds it shared, the automatic update alone; letting go of it,
 /// or of a run, wakes an update waiting for its turn.
 pub(super) struct SharedCli {
     pub(super) inner: Arc<dyn DreaminaCli>,
-    pub(super) uses: tokio::sync::RwLock<()>,
+    pub(super) uses: tokio::sync::Semaphore,
     pub(super) released: tokio::sync::Notify,
 }
 
@@ -201,12 +204,12 @@ impl SharedCli {
     }
 
     pub(super) async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
-        let _using = Released::new(self.uses.read().await, &self.released);
+        let _using = Released::new(self.uses.acquire().await.expect("dreamina cli gate never closes"), &self.released);
         self.inner.run(args, timeout, cancel).await
     }
 
     pub(super) async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
-        let _using = Released::new(self.uses.read().await, &self.released);
+        let _using = Released::new(self.uses.acquire().await.expect("dreamina cli gate never closes"), &self.released);
         self.inner.install(terminal, command).await
     }
 }

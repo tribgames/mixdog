@@ -38,7 +38,7 @@ mod models;
 pub(super) use cli::format_install_error;
 pub(super) use cli::redact_cli_text;
 pub use cli::{CliReply, DreaminaCli, ProcessCli};
-use cli::{Released, SharedCli, recommendation};
+use cli::{GATE_PERMITS, Released, SharedCli, recommendation};
 use contract::{Contract, EDITS, Edit, asked_languages, offered_languages, rework_flags};
 pub use contract::{
     EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_TRANSLATE, EDIT_UPSCALE, EDIT_VIDEO_EDIT, edit_kind, edit_offers, is_edit, upscale_edit,
@@ -579,7 +579,7 @@ pub struct Dreamina {
     swept: OnceCell<()>,
     /// Held shared by every run from its payer check to its end, and alone by a space switch, a stopped recovery or the
     /// automatic CLI update.
-    runs: tokio::sync::RwLock<()>,
+    runs: tokio::sync::Semaphore,
     /// One turn to query Dreamina for a run whose job holds no lane slot.
     followers: tokio::sync::Semaphore,
 }
@@ -1062,7 +1062,7 @@ impl Dreamina {
     pub(super) fn starting(cli: Arc<dyn DreaminaCli>, data_dir: &Path, io: DurabilityIo, update_cli: bool) -> Arc<Self> {
         let folder = data_dir.join("media");
         let dreamina = Arc::new(Self {
-            cli: SharedCli { inner: cli, uses: tokio::sync::RwLock::new(()), released: tokio::sync::Notify::new() },
+            cli: SharedCli { inner: cli, uses: tokio::sync::Semaphore::new(GATE_PERMITS as usize), released: tokio::sync::Notify::new() },
             file: folder.join("dreamina.json"),
             scratch: folder.join("dreamina"),
             io,
@@ -1084,7 +1084,7 @@ impl Dreamina {
             models_gen: AtomicU64::new(0),
             uploads: Mutex::default(),
             swept: OnceCell::new(),
-            runs: tokio::sync::RwLock::new(()),
+            runs: tokio::sync::Semaphore::new(GATE_PERMITS as usize),
             followers: tokio::sync::Semaphore::new(FOLLOWERS),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1271,14 +1271,14 @@ impl Dreamina {
 
     /// The runs and the CLI held alone while no charged run is journaled; none while anything else holds either, or the
     /// journal holds a run or cannot be read.
-    async fn alone_with_cli(&self) -> Option<(tokio::sync::RwLockWriteGuard<'_, ()>, tokio::sync::RwLockWriteGuard<'_, ()>)> {
+    async fn alone_with_cli(&self) -> Option<(tokio::sync::SemaphorePermit<'_>, tokio::sync::SemaphorePermit<'_>)> {
         // Read once without the runs held, so a space switch or a stopped recovery is not refused while a run is open;
         // again once held, as saving a job's results journals its open runs outside them.
         if !self.journal_empty().await {
             return None;
         }
-        let runs = self.runs.try_write().ok()?;
-        let calls = self.cli.uses.try_write().ok()?;
+        let runs = self.runs.try_acquire_many(GATE_PERMITS).ok()?;
+        let calls = self.cli.uses.try_acquire_many(GATE_PERMITS).ok()?;
         self.journal_empty().await.then_some((runs, calls))
     }
 
@@ -1579,7 +1579,7 @@ impl Dreamina {
             (None, Some(id)) if !id.is_empty() && !id.starts_with('0') && id.bytes().all(|byte| byte.is_ascii_digit()) => id,
             _ => return Err("space is \"personal\" or { \"team\": \"<team id>\" } with a team id from teams.".to_owned()),
         };
-        let Ok(switching) = self.runs.try_write() else {
+        let Ok(switching) = self.runs.try_acquire_many(GATE_PERMITS) else {
             return Err("A Dreamina run is under way; switch spaces once it ends.".to_owned());
         };
         let _switching = Released::new(switching, &self.cli.released);
@@ -1653,7 +1653,7 @@ impl Dreamina {
             .filter(|job| !job.is_empty())
             .ok_or_else(|| "stopRecovery is { \"job\": \"<job id>\", \"confirmed\": true }.".to_owned())?
             .to_owned();
-        let Ok(stopping) = self.runs.try_write() else {
+        let Ok(stopping) = self.runs.try_acquire_many(GATE_PERMITS) else {
             return Err("A Dreamina run is under way; stop the recovery once it ends.".to_owned());
         };
         let _stopping = Released::new(stopping, &self.cli.released);
@@ -2058,7 +2058,7 @@ impl Dreamina {
         let saved = self.saved().await;
         let work = ScratchGuard::new(&self.scratch, self.io);
         // A space switch waits for no run: it is refused while this one holds the gate.
-        let _running = Released::new(self.runs.read().await, &self.cli.released);
+        let _running = Released::new(self.runs.acquire().await.expect("dreamina run gate never closes"), &self.cli.released);
         let switched = match request.options.get(PAYER_OPTION).and_then(Value::as_str) {
             Some(bound) => bound != payer_key(&self.saved().await),
             None => false,

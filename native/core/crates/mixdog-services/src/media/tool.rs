@@ -1755,7 +1755,7 @@ impl MediaToolService {
         if clips > 0 {
             base.insert("clipCount".into(), json!(clips));
         }
-        Ok(Begun::Started(Started { job, prompt, requested_path, target, overwrite, lane_id, model_id, base }))
+        Ok(Begun::Started(Box::new(Started { job, prompt, requested_path, target, overwrite, lane_id, model_id, base })))
     }
 
     async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
@@ -1775,7 +1775,7 @@ impl MediaToolService {
         };
         let Started { job: started, prompt, requested_path, target, overwrite, lane_id, model_id, base } = match begun {
             Begun::Reply(reply) => return Ok(reply),
-            Begun::Started(started) => started,
+            Begun::Started(started) => *started,
         };
         if args.get("wait") == Some(&Value::Bool(false)) {
             let mut out = Map::new();
@@ -2539,7 +2539,7 @@ enum WaitOutcome {
 /// How a generate call's start ended: a reply that ends the call, or its job.
 enum Begun {
     Reply(Value),
-    Started(Started),
+    Started(Box<Started>),
 }
 
 /// A generate call's job as its start named it, with what its reply carries.

@@ -528,7 +528,7 @@ impl Catalog {
 
     /// Restores each `.replacing-*` backup whose target version is not usable and removes the
     /// rest, with every `.staging-*` directory and temp state file.
-    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
     fn settle_interrupted_switches(&self, entries: fs::ReadDir, platform_key: &str) {
         let mut replacing = Vec::new();
         let mut staging = Vec::new();

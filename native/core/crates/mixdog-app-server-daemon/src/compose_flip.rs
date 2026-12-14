@@ -2759,6 +2759,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         relay_env: (b.env)("MIXDOG_RELAY_URL"),
         app_version: (build_version.clone(), None),
         durability: b.tokens.durability_io,
+        cpu_bulk: b.tokens.cpu_bulk,
         dialer: late_dialer.clone(),
         publisher: remote_publisher,
     })

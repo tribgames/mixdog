@@ -87,6 +87,10 @@ impl SessionEnv for Env {
     fn media_sources(&self) -> Arc<dyn MediaSources> {
         Arc::new(NoSources)
     }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
+    }
 }
 
 /// A confirmed transport session between a PC offering `flags` and a phone that does (`binary_records`) or does not speak binary
@@ -477,26 +481,20 @@ async fn a_reply_is_overtaken_only_when_its_call_is_a_byte_range_read() {
     }
 }
 
-/// A large reply the PC does not attach is packed (deflated, split) on the blocking pool, never on the runtime, and the message sent
-/// after it still follows it. The runtime has one thread and the blocking pool one thread, which the test holds: while it is held
+/// A large reply the PC does not attach is packed (deflated, split) on the bulk CPU lane, never on the runtime, and the message sent
+/// after it still follows it. The runtime has one thread and the bulk CPU lane is held full: while it is held
 /// the runtime runs another task freely and not one record of the reply (or of the message behind it) is written, which work done
-/// on the runtime would have done within its first turns; once the pool is free both arrive, in order.
+/// on the runtime would have done within its first turns; once the lane is free both arrive, in order.
 #[test]
 fn a_large_reply_is_packed_on_the_blocking_pool_and_keeps_its_place() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().expect("a runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     runtime.block_on(async {
         for binary_phone in [true, false] {
             let mut pair = Pair::open(&challenge_flags(true, true, true), binary_phone).await;
             let reply = json!({ "id": 3, "result": { "text": "x".repeat(4 * 1024 * 1024) } }).to_string();
             let delta = r#"{"method":"thread/delta","params":{}}"#;
             assert!(packs_off_runtime(reply.len(), RecordFormat { deflate: true, binary: pair.binary }), "the reply is deflated");
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let (held_tx, held) = tokio::sync::oneshot::channel();
-            let pool = tokio::task::spawn_blocking(move || {
-                let _ = held_tx.send(());
-                let _ = released.recv();
-            });
-            held.await.expect("the blocking pool's one thread is held");
+            let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuBulk);
             let seen = pair.seen.clone();
             let beating = tokio::spawn(async move {
                 loop {
@@ -508,12 +506,13 @@ fn a_large_reply_is_packed_on_the_blocking_pool_and_keeps_its_place() {
             let written = records(&pair);
             let sent = pair.session.send(&reply, false);
             let behind = pair.session.send(delta, false);
+            held.met_by_a_submit().await;
             let beats = pair.seen.lock().unwrap().beats;
             while pair.seen.lock().unwrap().beats < beats + 1_000 {
                 tokio::task::yield_now().await;
             }
             assert_eq!(records(&pair), written, "binary {binary_phone}: nothing was packed on the runtime");
-            release.send(()).expect("the pool's thread waits");
+            drop(held);
             let mut assembler = MessageAssembler::with_format(AssemblyPool::default(), pair.binary);
             let mut read = Vec::new();
             while read.len() < 2 {
@@ -527,7 +526,6 @@ fn a_large_reply_is_packed_on_the_blocking_pool_and_keeps_its_place() {
             sent.await.expect("the reply is sealed");
             behind.await.expect("the delta is sealed");
             beating.abort();
-            pool.await.expect("the pool's thread is free");
             pair.session.close(EndReason::SessionEnded);
         }
     });

@@ -555,6 +555,7 @@ impl Harness {
             relay_env: Some(format!("ws://127.0.0.1:{}", relay.port)),
             app_version: (mixdog_rt::app_version().to_owned(), None),
             durability: tokens.durability_io,
+            cpu_bulk: tokens.cpu_bulk,
             dialer: late_dialer.clone(),
             publisher: late_publisher.clone(),
         })

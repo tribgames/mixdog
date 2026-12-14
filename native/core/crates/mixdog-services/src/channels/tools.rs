@@ -59,7 +59,7 @@ impl ToolDispatch {
                     if let Some(detail) = detail
                         && let Ok(Value::Object(mut fields)) = serde_json::to_value(detail)
                     {
-                        fields.remove("type");
+                        fields.shift_remove("type");
                         if !fields.is_empty() {
                             result["details"] = Value::Object(fields);
                         }

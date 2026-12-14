@@ -326,6 +326,7 @@ pub fn runtime_for(dir: PathBuf, port: u16, dialer: Arc<dyn Dialer>) -> RemoteRu
     runtime_with(dir, port, dialer, Arc::new(DeviceRegistry::default()))
 }
 /// [`runtime_for`] over a registry the caller shares with its dialer. Unless `dir` holds a roster, the [`PAIRED`] phones are paired.
+#[allow(clippy::disallowed_methods, reason = "test setup: seeds the initial roster file before the runtime starts")]
 pub fn runtime_with(dir: PathBuf, port: u16, dialer: Arc<dyn Dialer>, registry: Arc<DeviceRegistry>) -> RemoteRuntime {
     let roster = dir.join("clients.json");
     if !roster.exists() {
@@ -339,6 +340,7 @@ pub fn runtime_with(dir: PathBuf, port: u16, dialer: Arc<dyn Dialer>, registry: 
         relay_url: Some(format!("ws://127.0.0.1:{port}")),
         app_version: None,
         durability: mixdog_rt::testing::tokens().durability_io,
+        cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
         dialer,
         registry,
         section: Arc::new(RemoteSection::new(Arc::new(Silent), RemoteSectionValue::default())),

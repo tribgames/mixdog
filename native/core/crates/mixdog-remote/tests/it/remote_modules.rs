@@ -1343,6 +1343,7 @@ fn pair_runtime(dir: &std::path::Path) -> (mixdog_remote::access::runtime::Remot
         relay_url: Some("ws://127.0.0.1:9".to_owned()),
         app_version: None,
         durability: mixdog_rt::testing::tokens().durability_io,
+        cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
         dialer: Arc::new(crate::common::NoDial),
         registry: Arc::new(DeviceRegistry::default()),
         section: Arc::new(RemoteSection::new(Arc::new(crate::common::Silent), RemoteSectionValue::default())),
