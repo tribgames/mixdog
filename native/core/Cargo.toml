@@ -226,6 +226,10 @@ debug-assertions = false
 [profile.dev.package.mixdog-xlsx-formula]
 opt-level = 3
 
+# Pixel loops (Lanczos3 resampling, AVIF 10-bit YCbCr conversion) run over 12-16.7 MP canvases in tests; unoptimised, they time out at 120 s on 4-core CI runners.
+[profile.dev.package.mixdog-imaging]
+opt-level = 3
+
 [workspace.dependencies]
 # Internal crates (layering: SPEC §3.2; protocol/api crates at the bottom).
 mixdog-protocol = { path = "crates/mixdog-protocol" }

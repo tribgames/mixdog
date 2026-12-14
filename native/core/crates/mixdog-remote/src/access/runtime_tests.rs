@@ -1635,7 +1635,15 @@ async fn a_frame_handed_over_between_the_keep_and_the_sessions_detach_is_kept() 
     assert!(terminal_lane_output(delta.as_bytes()), "terminal output, which a full window drops on a leg");
     let sink = RuntimeSink { inner: runtime.inner.clone() };
     let _settling = sink.hand_over(ToPhone::Frame { peer_id: key.clone(), generation, frame: Frame::Text(delta) }).await;
+    // The preceding 256 KiB filler ran on the async packer task; wait for it to finish draining `delta` into the coordinator queue.
+    let queued = async {
+        while session.backlog().0 == 0 {
+            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    mixdog_rt::time::timeout(Duration::from_secs(5), queued).await.expect("admitted as kept, it waits in the queue");
     assert_eq!(session.backlog().0, 1, "admitted as kept, it waits in the queue");
+    assert!(!session.relay_parked(), "still admitted before the session heard of the keep");
 
     session.relay_detached();
     assert_eq!(session.backlog().0, 1, "and still waits once the session is kept");

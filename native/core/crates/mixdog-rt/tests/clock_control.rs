@@ -227,6 +227,7 @@ fn io_wake() {
     let io: SocketAddr = std::env::var(IO).expect("the I/O address").parse().expect("ip:port");
     drop(mixdog_rt::spawn("io", TaskClass::Work, async move {
         let stream = tokio::net::TcpStream::connect(io).await.expect("the test's I/O listener");
+        mixdog_rt::replay_event("io-connected");
         hold_here();
         read_some(&stream).await;
         event("io-read");
@@ -597,6 +598,7 @@ fn an_io_completion_counts_from_its_runtimes_unpark_hook_on() {
     let io = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let (core, mut control, mut gates) = gated("io-wake", &[io_env(&io)], "");
     let mut peer = accept(io, "the core's I/O task");
+    assert!(control.wait(DEADLINE, "io-connected").is_some());
     assert_eq!(control.advance(0), 0);
     gates.hold(&core, "unparked RT-W");
     peer.write_all(b"ping").expect("the I/O bytes");
