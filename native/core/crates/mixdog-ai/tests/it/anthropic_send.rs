@@ -223,6 +223,14 @@ async fn a_large_body_to_the_official_endpoint_is_sent_gzipped_and_a_small_or_fo
     assert!(header(&sent[1], "content-encoding").is_none(), "under 8 KiB goes plain");
     assert!(header(&sent[2], "content-encoding").is_none(), "only the official endpoint takes a compressed body");
     assert_eq!(sent[2].body, plain);
+    let failed = Endpoint::new([reply(200, OK)]);
+    let fallback = adapter(config(ModelCaps::default()), &failed).with_compressor(Arc::new(|_| Box::pin(async { Err("compression failed".into()) })));
+    send(&fallback, big).await.unwrap();
+    let sent = failed.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(header(&sent[0], "content-encoding").is_none());
+    assert_eq!(sent[0].body, plain);
+    assert!(!mixdog_ai::providers::anthropic::gzip_latched());
 }
 
 #[tokio::test]

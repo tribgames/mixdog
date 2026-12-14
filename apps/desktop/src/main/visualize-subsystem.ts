@@ -1,4 +1,3 @@
-// Lazy-loaded boundary for the visualize host and its loopback bridge.
+// Lazy-loaded boundary for the visualize host.
 export { approvalSurfaceSessionId } from './browser/approval-requester';
-export { VisualizeBridgeServer } from './visualize/bridge-server';
 export { createDesktopVisualize } from './visualize/host';

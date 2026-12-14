@@ -470,7 +470,7 @@ impl CacheWarmSend for AnthropicAdapter {
                 // A cache warm is no model attempt: the driver's auxiliary transport, timed by its own exchange, plain.
                 let admit =
                     Admit { request: warm_ref, manifest: manifest.as_ref(), secret: &secret, purpose: Purpose::Warm, announced: Admit::quiet(true), speed: "" };
-                let (mut response, _, write) = self.dispatch(Route::Aux, self.request_with(&wire, &secret), Some(&admit)).await?;
+                let (mut response, _, write) = self.dispatch(Route::Aux, self.request_with(wire, &secret), Some(&admit)).await?;
                 if !response.is_success() {
                     drop(write);
                     return Err(self.warm_failure(response, &secret).await);
@@ -606,7 +606,7 @@ impl ProviderAdapter for AnthropicAdapter {
         };
         let plain = self.plain(&request).await.map_err(exhausted)?;
         let secret = self.credentials.current().await.map_err(exhausted)?;
-        self.non_streaming(&request, &plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
+        self.non_streaming(&request, plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
     }
 
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
@@ -1567,8 +1567,7 @@ impl AnthropicAdapter {
         self
     }
 
-    fn request_with(&self, wire: &WireRequest, secret: &Secret) -> WireRequest {
-        let mut request = wire.clone();
+    fn request_with(&self, mut request: WireRequest, secret: &Secret) -> WireRequest {
         let Some((name, value)) = self.credentials.header(secret) else { return request };
         match &self.credentials {
             Credentials::Engine(credential) => credential.place(&mut request.headers, (name, value)),
@@ -1584,10 +1583,9 @@ impl AnthropicAdapter {
     /// waits for lane room. Dropping the attempt cancels the wait, or the
     /// queued job, so a cancelled request compresses nothing.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn gzip(&self, body: &[u8]) -> Result<Vec<u8>, ProviderError> {
-        let raw = body.to_vec();
+    async fn gzip(&self, raw: Arc<Vec<u8>>) -> Result<Vec<u8>, ProviderError> {
         if let Some(compress) = &self.compressor {
-            return compress(raw).await.map_err(|e| gzip_failure(&e));
+            return compress(Arc::unwrap_or_clone(raw)).await.map_err(|e| gzip_failure(&e));
         }
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
@@ -1595,7 +1593,8 @@ impl AnthropicAdapter {
             .gzip_lane
             .submit_wait(&cancel, move |_| {
                 let mut encoder = GzBuilder::new().operating_system(GZIP_OS).write(Vec::new(), Compression::default());
-                encoder.write_all(&raw)?;
+                encoder.write_all(raw.as_slice())?;
+                drop(raw);
                 encoder.finish()
             })
             .await
@@ -1607,8 +1606,10 @@ impl AnthropicAdapter {
     /// body is another), whose handle the response's boundaries are reported on, bound to the permit its write was admitted
     /// under ([`Self::dispatch`]).
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn post(&self, call: &ModelCall, wire: &WireRequest, admit: &Admit<'_>) -> Result<(HttpResponse, AttemptHandle, Tail), ProviderError> {
-        let (response, attempt, tail) = self.fetch_routed(Route::Model(call), self.request_with(wire, admit.secret), Some(admit)).await?;
+    async fn post(&self, call: &ModelCall, wire: &mut WireRequest, admit: &Admit<'_>) -> Result<(HttpResponse, AttemptHandle, Tail), ProviderError> {
+        let head =
+            WireRequest { transport: wire.transport, method: wire.method.clone(), url: wire.url.clone(), headers: wire.headers.clone(), body: Vec::new() };
+        let (response, attempt, tail) = self.fetch_routed(Route::Model(call), self.request_with(head, admit.secret), &mut wire.body, Some(admit)).await?;
         Ok((response, attempt.expect("a model route begins an attempt"), tail))
     }
 
@@ -1640,8 +1641,9 @@ impl AnthropicAdapter {
     /// the compressed body is drained and the same request sent once plain; when that plain send succeeds,
     /// compression is off for the rest of the process.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    pub async fn fetch(&self, request: WireRequest) -> Result<HttpResponse, ProviderError> {
-        self.fetch_routed(Route::Aux, request, None).await.map(|(response, ..)| response)
+    pub async fn fetch(&self, mut request: WireRequest) -> Result<HttpResponse, ProviderError> {
+        let mut body = std::mem::take(&mut request.body);
+        self.fetch_routed(Route::Aux, request, &mut body, None).await.map(|(response, ..)| response)
     }
 
     /// One request of [`Self::fetch`]'s rule, on `route`: a model request is an attempt of the driver (the plain re-send of a
@@ -1651,43 +1653,49 @@ impl AnthropicAdapter {
     async fn fetch_routed(
         &self,
         route: Route<'_>,
-        request: WireRequest,
+        mut head: WireRequest,
+        plain: &mut Vec<u8>,
         admit: Option<&Admit<'_>>,
     ) -> Result<(HttpResponse, Option<AttemptHandle>, Tail), ProviderError> {
-        let wire = &request;
         // An engine sends its body as its SDK did, plain, whatever its base URL; the process latch is not its own.
         let eligible = self.engine.is_none()
-            && wire.method.eq_ignore_ascii_case("POST")
-            && official_messages_url(&wire.url)
-            && wire.body.len() >= GZIP_MIN_BYTES
+            && head.method.eq_ignore_ascii_case("POST")
+            && official_messages_url(&head.url)
+            && plain.len() >= GZIP_MIN_BYTES
             && !GZIP_LATCHED.load(Ordering::SeqCst)
             && (self.settings)("MIXDOG_ANTHROPIC_REQ_GZIP").as_deref() != Some("0")
-            && !request.headers.iter().any(|h| h.0.eq_ignore_ascii_case("content-encoding"));
-        if !eligible {
-            return self.dispatch(route, request, admit).await;
-        }
-        let Ok(packed) = self.gzip(&wire.body).await else {
-            return self.dispatch(route, request, admit).await;
+            && !head.headers.iter().any(|h| h.0.eq_ignore_ascii_case("content-encoding"));
+        let packed = if eligible {
+            // The lane needs an owned input, but a refused write may still need the exact same bytes.
+            let raw = Arc::new(std::mem::take(plain));
+            let result = self.gzip(Arc::clone(&raw)).await;
+            *plain = Arc::unwrap_or_clone(raw);
+            result.ok()
+        } else {
+            None
         };
-        let mut compressed = request.clone();
-        compressed.body = packed;
-        // `withContentEncoding` drops the plain body's `content-length` and appends `Content-Encoding` after the
-        // request's own headers (`request-compression.mjs:39-48`).
-        compressed.headers.retain(|h| !h.0.eq_ignore_ascii_case("content-length"));
-        compressed.headers.push(("Content-Encoding".to_owned(), "gzip".to_owned()));
-        let (response, attempt, tail) = self.dispatch(route, compressed, admit).await?;
-        if !matches!(response.status, 400 | 415) {
-            return Ok((response, attempt, tail));
+        let retry = packed.is_some();
+        if let Some(body) = packed {
+            let mut compressed = WireRequest { body, ..head.clone() };
+            compressed.headers.retain(|h| !h.0.eq_ignore_ascii_case("content-length"));
+            compressed.headers.push(("Content-Encoding".to_owned(), "gzip".to_owned()));
+            let (response, attempt, tail) = self.dispatch(route, compressed, admit).await?;
+            if !matches!(response.status, 400 | 415) {
+                return Ok((response, attempt, tail));
+            }
+            // Settle the refused write empty before admitting the plain resend.
+            drop(tail);
+            drop(response.read_all().await);
         }
-        // Drained best-effort before the plain resend (`resendIfEncodingRejected`). The refused compressed write reported
-        // no usage: its permit settles empty, and the plain re-send is admitted on its own.
-        drop(tail);
-        drop(response.read_all().await);
-        let (retry, attempt, tail) = self.dispatch(route, request, admit).await?;
-        if retry.is_success() {
+        head.body = match route {
+            Route::Model(_) => plain.clone(),
+            Route::Aux => std::mem::take(plain),
+        };
+        let (response, attempt, tail) = self.dispatch(route, head, admit).await?;
+        if retry && response.is_success() {
             GZIP_LATCHED.store(true, Ordering::SeqCst);
         }
-        Ok((retry, attempt, tail))
+        Ok((response, attempt, tail))
     }
 
     /// The one place Messages requests reach the transport. A write that carries a session transcript (`admit`) is
@@ -1846,12 +1854,11 @@ impl AnthropicAdapter {
     async fn non_streaming(
         &self,
         request: &ModelRequest,
-        wire: &WireRequest,
+        mut wire: WireRequest,
         secret: &Secret,
         manifest: Option<&Arc<WireManifest>>,
         speed: &'static str,
     ) -> Result<Box<dyn ModelStream>, ProviderError> {
-        let mut wire = wire.clone();
         if let Some(body) = super::nonstream::body(&wire.body) {
             wire.body = body;
         }
@@ -1866,7 +1873,7 @@ impl AnthropicAdapter {
         let call = self.model_call(request, true);
         // A POST of its own: admitted at its write, on the credential it goes out on.
         let admit = Admit { request, manifest, secret, purpose: request.options.tail_purpose, announced: Admit::quiet(true), speed };
-        let (response, _, tail) = self.post(&call, &wire, &admit).await.map_err(exhausted)?;
+        let (response, _, tail) = self.post(&call, &mut wire, &admit).await.map_err(exhausted)?;
         let read = scrub_refusal(response.read_all().await.map_err(exhausted)?, secret);
         if !read.status.is_some_and(|status| (200..300).contains(&status)) {
             return Err(exhausted(self.codec.classify(&read)));
@@ -1972,7 +1979,7 @@ impl AnthropicAdapter {
         let wire =
             WireRequest { transport: TransportKind::Http1, method: "GET".to_owned(), url: listing_url(flavor, self.codec.config()), headers, body: Vec::new() };
         // A GET with no transcript: nothing to admit.
-        let response = self.driver.aux().send(self.request_with(&wire, &secret), exchange).await?;
+        let response = self.driver.aux().send(self.request_with(wire, &secret), exchange).await?;
         if !(200..300).contains(&response.status) {
             return Err(self.failure(response, &secret).await);
         }
@@ -2046,7 +2053,7 @@ impl AnthropicAdapter {
                     announced: Admit::quiet(false),
                     speed,
                 };
-                let (response, attempt, mut tail) = match self.post(&call, &wire, &admit).await {
+                let (response, attempt, mut tail) = match self.post(&call, &mut wire, &admit).await {
                     Ok(sent) => sent,
                     Err(error) => {
                         if error.tail_refusal.is_some()
@@ -2194,7 +2201,7 @@ impl AnthropicAdapter {
                 // A gateway that 404s the streaming endpoint but serves non-streaming: one non-streaming re-issue,
                 // nothing having streamed yet (anthropic.mjs:363-368).
                 if self.codec.flavor() == Flavor::ApiKey && rejected.status == Some(404) {
-                    return self.non_streaming(&request, &wire, &secret, manifest.as_ref(), speed).await;
+                    return self.non_streaming(&request, wire, &secret, manifest.as_ref(), speed).await;
                 }
                 if self.codec.flavor() == Flavor::OAuth {
                     word_oauth_refusal(&mut err, &rejected, &refusal, &secret.key);

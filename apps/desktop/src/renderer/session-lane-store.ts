@@ -33,13 +33,8 @@ interface SessionLaneStore {
   start(source?: SessionLaneSource | undefined): () => void;
   /** Test/manual injection of one lane frame. */
   apply(update: DesktopSessionStateUpdate): void;
-  /** Paint a stored tail only if a real lane has not already landed. A `warmup` seed (a session no pane is about to show)
-   *  may go like any lane no pane shows; any other waits for the next shown set. */
-  seedPreview(
-    sessionId: string,
-    snapshot: NonNullable<DesktopSessionStateUpdate['snapshot']>,
-    options?: { warmup?: boolean }
-  ): void;
+  /** Paint a stored tail only if a real lane has not already landed. Keep it until the next shown set. */
+  seedPreview(sessionId: string, snapshot: NonNullable<DesktopSessionStateUpdate['snapshot']>): void;
   /** The first state of a session the caller's operation created (a new task, a fork), as that operation answered it. Only a
    *  creating operation seeds: a settings reply never does. A session whose stream already delivered a state, or ended as
    *  gone, is its stream's: the answer is not applied. */
@@ -1151,9 +1146,9 @@ export function createSessionLaneStore({
       return halt;
     },
     apply,
-    seedPreview(sessionId, snapshot, options) {
+    seedPreview(sessionId, snapshot) {
       if (ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
-      if (!options?.warmup) seeded.add(sessionId);
+      seeded.add(sessionId);
       apply({ sessionId, snapshot: { ...snapshot, transcriptPreview: true }, frameSource: 'replay' });
     },
     seedCreatedSession(sessionId, snapshot) {

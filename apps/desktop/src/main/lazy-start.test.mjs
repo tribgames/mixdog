@@ -1,7 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createComputerStart, createLoginPopupStart } from './lazy-start.ts';
+import { createComputerStart, createLoginPopupStart, createVisualizeIpcProxy } from './lazy-start.ts';
+
+test('kept versions restore discovery, while a command starts the host and a renderer reload hydrates it', async () => {
+  const events = [];
+  const loading = Promise.withResolvers();
+  let started = false;
+  const ipc = createVisualizeIpcProxy({
+    hasVersions: () => true,
+    startBridge: async () => events.push('bridge'),
+    started: () => started,
+    ensure: () => {
+      started = true;
+      return loading.promise;
+    },
+  });
+  const read = async () => {
+    await ipc.hydrateShown();
+    return ipc.snapshot();
+  };
+  assert.deepEqual(await read(), []);
+  assert.deepEqual(events, ['bridge']);
+  assert.equal(started, false);
+  const opening = ipc.command({ action: 'activate', sessionId: 's', tabId: 't' });
+  const reloading = read();
+  loading.resolve({
+    command: async ({ tabId }) => events.push(`open ${tabId}`),
+    hydrateShown: async () => events.push('hydrate'),
+    snapshot: () => [{ sessionId: 's', active: 't' }],
+  });
+  await opening;
+  assert.deepEqual(await reloading, [{ sessionId: 's', active: 't' }]);
+  assert.deepEqual(events, ['bridge', 'open t', 'hydrate']);
+});
 
 function computerRig({ failFirstCreate = false } = {}) {
   const events = [];

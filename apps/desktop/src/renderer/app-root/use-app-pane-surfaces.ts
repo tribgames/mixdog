@@ -129,11 +129,7 @@ export function useAppPaneSurfaces(
     onboardingReady,
     startupSettled,
   });
-  useAppWorkspaceWarmup({
-    ready: desktopBootReady,
-    workspace: paneWorkspace,
-    sessions,
-  });
+  useAppWorkspaceWarmup({ ready: desktopBootReady, workspace: paneWorkspace });
 
   return { paneConversationSurface, paneFileEditors, paneUtilitySurfacePortals, paneUtilityTabs, desktopBootReady };
 }

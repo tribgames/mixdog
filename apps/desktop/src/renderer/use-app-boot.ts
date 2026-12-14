@@ -23,17 +23,12 @@ import type { usePaneWorkspace } from './pane-workspace-state';
 import type { WorkspaceSelection } from './nav-types';
 import { isMobileDeviceSurface } from './mobile-surface';
 import { isElectronRenderer, isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
-import { previewSessionTranscript, requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
+import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from './sidebar-view-layout';
 import { asRecord, navigationKey } from './text-format';
 import { readRailPrefs } from './use-usage-rail-pin';
 import { invokeOrHeld } from './section-capabilities';
 
-import type { DesktopSessionSummary } from '../shared/contract';
-
-/** Bounded so the warm reads stay a few small tails inside the renderer lane
- *  and daemon idle budgets. */
-const RECENT_SESSION_WARMUP_COUNT = 6;
 /** A phone with no touch this long takes its side-sheet panes anyway. */
 const PHONE_SHEET_PANE_IDLE_MS = 30_000;
 
@@ -314,22 +309,14 @@ export function useLaunchTabMeasurements() {
   }, []);
 }
 
-export function useAppWorkspaceWarmup({
-  ready,
-  workspace,
-  sessions,
-}: {
-  ready: boolean;
-  workspace: WarmupWorkspace;
-  sessions: readonly DesktopSessionSummary[];
-}) {
-  useTranscriptWarmup(ready, workspace, sessions);
+export function useAppWorkspaceWarmup({ ready, workspace }: { ready: boolean; workspace: WarmupWorkspace }) {
+  useTranscriptWarmup(ready, workspace);
   useSurfaceChunkWarmup(ready, workspace);
   useBootWarmupArm(ready);
   useSidebarChunkWarmup(ready);
 }
 
-function useTranscriptWarmup(ready: boolean, workspace: WarmupWorkspace, sessions: readonly DesktopSessionSummary[]) {
+function useTranscriptWarmup(ready: boolean, workspace: WarmupWorkspace) {
   useEffect(() => {
     if (!ready || usesVisibleSessionActivation() || backgroundWarmupThrottled()) return undefined;
     const sessionIds = paneActiveSessionIds(workspace.leaves, workspace.focusedLeafId);
@@ -345,24 +332,6 @@ function useTranscriptWarmup(ready: boolean, workspace: WarmupWorkspace, session
       for (const cancel of cancels) cancel();
     };
   }, [ready, workspace.focusedLeafId, workspace.leaves]);
-  // Once per boot, preview recent transcripts without opening their runtimes.
-  const recentWarmed = useRef(false);
-  useEffect(() => {
-    if (!ready || recentWarmed.current || !usesVisibleSessionActivation() || sessions.length === 0) return;
-    recentWarmed.current = true;
-    const open = new Set(paneActiveSessionIds(workspace.leaves, workspace.focusedLeafId));
-    sessions
-      .filter((session) => !session.archived && !session.sourceType && !open.has(session.id))
-      .sort((left, right) => (right.activityAt ?? right.updatedAt) - (left.activityAt ?? left.updatedAt))
-      .slice(0, RECENT_SESSION_WARMUP_COUNT)
-      .forEach((session, index) => {
-        scheduleBootWarmup({
-          id: `transcript:${session.id}`,
-          priority: BOOT_WARMUP.recentTranscript + index,
-          run: () => previewSessionTranscript(session.id, { warmup: true }),
-        });
-      });
-  }, [ready, sessions, workspace.focusedLeafId, workspace.leaves]);
 }
 
 /** What a tab's surface first imports, downloaded without evaluating it. */

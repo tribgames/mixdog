@@ -39,7 +39,7 @@ import { captureTakeoverOrDecline } from './takeover-capture';
 import { createTakeoverFeed } from './takeover-feed';
 import { observeCoreForMain } from './core-observers';
 import { createTakeoverStateHandler } from './takeover-state';
-import { createComputerStart, createLoginPopupStart } from './lazy-start';
+import { createComputerStart, createLoginPopupStart, createVisualizeIpcProxy } from './lazy-start';
 import { electronWindowForNativeId } from './computer/observation/window-handles';
 import {
   ConnectionPool,
@@ -110,7 +110,6 @@ import {
 } from './gpu-recovery';
 import { registerDesktopIpc } from './ipc';
 import type { BrowserIpcHost, BrowserLoginIpcHost } from './ipc-browser';
-import type { VisualizeIpcHost } from './ipc-visualize';
 import { HOST_CAPABILITIES } from './host/connection';
 import { notifyHostListsChanged } from './host-lists-changed';
 import { watchHostListsFeed } from './remote-hosts';
@@ -871,20 +870,32 @@ const reportVisualizePublishFailure = (target: 'host', error: unknown): void =>
 let visualize: DesktopVisualize | null = null;
 let visualizeBridge: VisualizeBridgeServer<object> | null = null;
 let visualizeInitPromise: Promise<DesktopVisualize> | null = null;
-let latestVisualizeShownSessions: string[] = [];
+let latestVisualizeShownSessions: string[] | null = null;
 // Sessions whose turn changed before visualize loaded and that no roster has listed since.
 const turnEdgesBeforeVisualize = new Set<string>();
 
-const visualizeNeverStarted = (): boolean =>
-  !visualize && !visualizeInitPromise && !existsSync(join(app.getPath('userData'), 'visualize-versions'));
+const visualizeStarted = (): boolean => !!(visualize || visualizeInitPromise);
+const hasVisualizeVersions = (): boolean => existsSync(join(app.getPath('userData'), 'visualize-versions'));
+
+async function startVisualizeBridge(): Promise<void> {
+  if (visualizeBridge || appClosing()) return;
+  const { VisualizeBridgeServer } = await import('./visualize/bridge-server');
+  if (visualizeBridge || appClosing()) return;
+  visualizeBridge = new VisualizeBridgeServer<object>({
+    dataDirectory: bridgeDiscoveryDirectory,
+    execute: async (command) => (await ensureVisualize()).execute(command),
+  });
+  visualizeBridge.start();
+}
 
 function ensureVisualize(): Promise<DesktopVisualize> {
   if (appClosing()) {
     return Promise.reject(new Error('Visualize is unavailable while the app is closing.'));
   }
+  if (visualizeInitPromise) return visualizeInitPromise;
   if (visualize) return Promise.resolve(visualize);
-  visualizeInitPromise ??= (async () => {
-    const mod = await loadVisualizeSubsystem();
+  visualizeInitPromise = (async () => {
+    const [mod] = await Promise.all([loadVisualizeSubsystem(), startVisualizeBridge()]);
     if (appClosing()) {
       throw new Error('Visualize is unavailable while the app is closing.');
     }
@@ -934,13 +945,7 @@ function ensureVisualize(): Promise<DesktopVisualize> {
       ownerSessionId: (sessionId) => mod.approvalSurfaceSessionId(sessionId, approvalSources),
     });
     visualize = created;
-    const bridge = new mod.VisualizeBridgeServer<object>({
-      dataDirectory: bridgeDiscoveryDirectory,
-      execute: (command) => created.execute(command),
-    });
-    visualizeBridge = bridge;
-    if (!appQuitting()) bridge.start();
-    if (latestVisualizeShownSessions.length > 0) {
+    if (latestVisualizeShownSessions !== null) {
       await created.setShownSessions(latestVisualizeShownSessions);
     }
     // Turn edges before this point went nowhere, and the roster runs up to 2 s behind them: each session's live row
@@ -958,25 +963,6 @@ function ensureVisualize(): Promise<DesktopVisualize> {
   return visualizeInitPromise;
 }
 
-function createVisualizeIpcProxy(): VisualizeIpcHost {
-  return {
-    snapshot: async () => {
-      if (visualizeNeverStarted()) return [];
-      return (await ensureVisualize()).snapshot();
-    },
-    hydrateShown: async () => {
-      if (visualizeNeverStarted()) return;
-      return (await ensureVisualize()).hydrateShown();
-    },
-    command: async (command) => (await ensureVisualize()).command(command),
-    paneText: async (sessionId, tabId, index) => (await ensureVisualize()).paneText(sessionId, tabId, index),
-    paneFile: async (sessionId, tabId, index) => (await ensureVisualize()).paneFile(sessionId, tabId, index),
-    setPanelSize: async (size) => (await ensureVisualize()).setPanelSize(size),
-    attachFeedback: async (sessionId, tabId) => (await ensureVisualize()).attachFeedback(sessionId, tabId),
-    captureRect: async (rect) => (await ensureVisualize()).captureRect(rect),
-    consumeChoiceGesture: async (target) => (await ensureVisualize()).consumeChoiceGesture(target),
-  };
-}
 // File and visualize pages come from the core page server: its origin is read once the core is up and again after each
 // reconnect (a restarted core listens on a new port), which also sends the page revokes a lost link left queued.
 function refreshCorePageOrigin(): void {
@@ -1492,9 +1478,9 @@ localProtocol.onEvent((event) => {
   void releaseDeletedSession([
     () => browserHost?.releaseSession(threadId),
     () =>
-      visualizeNeverStarted()
-        ? undefined
-        : ensureVisualize().then((ready) => ready.releaseSession(threadId)),
+      visualizeStarted() || hasVisualizeVersions()
+        ? ensureVisualize().then((ready) => ready.releaseSession(threadId))
+        : undefined,
     () => endSessionRuntime(threadId),
   ]);
 });
@@ -3375,7 +3361,12 @@ function installWindowIpc(
             readPermissions: async () => (await loadComputerSubsystem()).readComputerPermissions(),
             requestPermissions: async () => (await loadComputerSubsystem()).requestComputerPermissions(),
           },
-          visualize: createVisualizeIpcProxy(),
+          visualize: createVisualizeIpcProxy({
+            ensure: ensureVisualize,
+            started: visualizeStarted,
+            hasVersions: hasVisualizeVersions,
+            startBridge: startVisualizeBridge,
+          }),
         }
       : {}),
     remoteHosts: remoteHostsHandle(),

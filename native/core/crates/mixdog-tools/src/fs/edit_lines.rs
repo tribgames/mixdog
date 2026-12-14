@@ -11,6 +11,7 @@ use super::common::output_max_bytes;
 use super::edit_plan::Side;
 use super::edit_plan::unnumbered;
 use super::view::CONTEXT_ROWS;
+use super::view::Lines;
 use super::view::Place;
 use super::view::View;
 use super::view::estimate;
@@ -247,7 +248,7 @@ pub(super) enum NoView<'a> {
 /// Places `ops`, numbered in `view`, in `cur`. `by_name`: the call named the view; otherwise it is the file as it is now,
 /// holding only the rows earlier responses delivered that still stand at their numbers, and only those may be named.
 /// `via`: where the view's lines stand in `cur` as the session's own edits left them ([`ViewStore::via`]).
-pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, cur: &[String], via: Option<&[Option<usize>]>, ops: &[LineOp]) -> Planned {
+pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, cur: &Lines, via: Option<&[Option<usize>]>, ops: &[LineOp]) -> Planned {
     let last = cur.len() as u64;
     let clamp = |a: u64, b: u64| (a.min(last.max(1)), b.min(last).max(a.min(last.max(1)).saturating_sub(1)));
     let view = match view {
@@ -450,17 +451,17 @@ fn no_view_reason(why: NoView<'_>, path: &str) -> String {
 }
 
 /// The bytes the rows around `run` (1-based, inclusive) take in a refusal, about.
-fn rows_cost(cur: &[String], (a, b): (u64, u64)) -> usize {
+fn rows_cost(cur: &Lines, (a, b): (u64, u64)) -> usize {
     let first = a.saturating_sub(CONTEXT_ROWS).max(1) as usize;
     let last = ((b + CONTEXT_ROWS) as usize).min(cur.len());
-    cur.get(first - 1..last).map_or(0, |rows| rows.iter().map(|line| super::read::clip_line(line).len() + 16).sum())
+    cur.rows(first - 1..last).map(|line| super::read::clip_line(line).len() + 16).sum()
 }
 
 /// The runs of `named` a refusal shows unclipped, in order, while they fit the `room` left of the output budget.
-fn whole_within(cur: &[String], named: &[(u64, u64)], mut room: usize) -> Vec<(u64, u64)> {
+fn whole_within(cur: &Lines, named: &[(u64, u64)], mut room: usize) -> Vec<(u64, u64)> {
     let mut whole = Vec::new();
     for &(a, b) in named.iter().filter(|(a, b)| 1 <= *a && a <= b && *b as usize <= cur.len()) {
-        let size = cur[a as usize - 1..b as usize].iter().map(|line| line.len() + 16).sum::<usize>();
+        let size = cur.rows(a as usize - 1..b as usize).map(|line| line.len() + 16).sum::<usize>();
         if size <= room {
             room -= size;
             whole.push((a, b));
@@ -477,7 +478,9 @@ pub(super) fn ungutter(view: &View, ops: Vec<LineOp>) -> Result<Vec<LineOp>, Too
     ops.into_iter()
         .map(|mut op| {
             let (a, b) = op.kind.span();
-            let rows: Vec<String> = (a.saturating_sub(1).max(1)..=(b + 1).min(len)).map(|n| format!("{n}\t{}", view.lines[n as usize - 1])).collect();
+            let rows: Vec<String> = (a.saturating_sub(1).max(1)..=(b + 1).min(len))
+                .map(|n| format!("{n}\t{}", view.lines.get(n as usize - 1).expect("row within the view")))
+                .collect();
             // A `[path#TAG]` line above copied rows goes with their prefixes, as in `old_string`.
             let headed = usize::from(op.text.len() > 1 && op.text.first().is_some_and(|line| is_view_header(line)));
             let lines: Vec<(Side, &str)> =
@@ -495,7 +498,7 @@ pub(super) fn ungutter(view: &View, ops: Vec<LineOp>) -> Result<Vec<LineOp>, Too
 
 /// A short note naming each line an edit wrote that repeats the unchanged line beside it, as when the new text took in a
 /// neighbour as context; `None` when there is none.
-pub(super) fn echo_note(next: &[String], changed: &[(u64, u64)]) -> Option<String> {
+pub(super) fn echo_note(next: &Lines, changed: &[(u64, u64)]) -> Option<String> {
     let twin = |n: u64| {
         let (above, below) = (next.get(n as usize - 1)?, next.get(n as usize)?);
         (above == below && !above.trim().is_empty()).then(|| format!("lines {n}-{} (\"{}\")", n + 1, above.chars().take(60).collect::<String>()))

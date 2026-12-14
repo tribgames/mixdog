@@ -823,7 +823,7 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
     let owner_files = owner_type_files(graph, target_rels, query);
     let mut active_cids: Vec<(&str, u32)> = Vec::new();
     if let Some(id) = graph.token_id(symbol)
-        && !graph.calling_postings_by_id(id).is_empty()
+        && graph.calling_postings_by_id(id).len() != 0
     {
         active_cids.push((symbol, id));
     }
@@ -831,7 +831,7 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
         for name in exposed {
             if !active_cids.iter().any(|(n, _)| *n == name.as_str())
                 && let Some(id) = graph.token_id(name)
-                && !graph.calling_postings_by_id(id).is_empty()
+                && graph.calling_postings_by_id(id).len() != 0
             {
                 active_cids.push((name.as_str(), id));
             }
@@ -843,23 +843,17 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
 
     // Iterate ONLY nodes that actually contain a `CompactCall` targeting one of the exposed names
     // (via CSR `CallIndex`), avoiding scanning/hashing non-calling importers on every hop.
-    let merged_callers: Vec<u32>;
-    let calling_indices: &[u32] = if active_cids.len() == 1 {
-        graph.calling_postings_by_id(active_cids[0].1)
-    } else {
-        let mut all: Vec<u32> = Vec::new();
-        for &(_, cid) in &active_cids {
-            all.extend_from_slice(graph.calling_postings_by_id(cid));
-        }
-        all.sort_unstable();
-        all.dedup();
-        merged_callers = all;
-        &merged_callers
-    };
+    let mut callers = active_cids.iter().flat_map(|&(_, cid)| graph.calling_postings_by_id(cid));
+    let mut merged = Vec::new();
+    if active_cids.len() > 1 {
+        merged.extend(&mut callers);
+        merged.sort_unstable();
+        merged.dedup();
+    }
 
     let mut entries: Vec<Entry> = Vec::new();
     let mut matched_names: Vec<&str> = Vec::new();
-    for &idx in calling_indices {
+    for idx in merged.into_iter().chain(callers) {
         let node = &graph.nodes[idx as usize];
         if language.is_some_and(|l| node.lang != l) || !scope.contains(&node.rel) {
             continue;

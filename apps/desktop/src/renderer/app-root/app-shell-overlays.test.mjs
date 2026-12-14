@@ -163,7 +163,6 @@ test('AppShellOverlays renders a session-scoped command surface as the active vi
   assert.equal(contextSurface.closest('.mixdog-settings-layer')?.getAttribute('data-surface-active'), 'true');
 });
 const noop = () => {};
-const noSessions = [];
 const emptyWorkspace = { focusedLeafId: '', leaves: [] };
 const railViews = ['sessions', 'extensions', 'skills'];
 const ExtensionsPane = createExtensionsPane();
@@ -197,7 +196,7 @@ function SettingsShell() {
     []
   );
   useAppFrameBootEffects(true);
-  useAppWorkspaceWarmup({ ready: true, workspace: emptyWorkspace, sessions: noSessions });
+  useAppWorkspaceWarmup({ ready: true, workspace: emptyWorkspace });
   const openSettings = () => setSettingsOpen(true);
   const renderWorkbenchSideView = (_side, id, active) => {
     if (!active && !mountedSidebarPanels.has(id)) return null;

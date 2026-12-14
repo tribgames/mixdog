@@ -30,9 +30,6 @@ export const BOOT_WARMUP = Object.freeze({
    *  the same frame as its transcript. */
   sessionGoalModule: 55,
   surfaceChunk: 60,
-  /** The most recent sidebar sessions not open in a pane, so the first
-   *  click after launch paints from the lane, not a cold disk parse. */
-  recentTranscript: 62,
   commandSurfaceModule: 72,
   /** The subscription usage that dialog opens on, so its first open paints
    *  instead of waiting on a cold ledger read. */

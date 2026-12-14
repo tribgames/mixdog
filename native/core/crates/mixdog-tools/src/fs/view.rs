@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -39,32 +40,70 @@ pub const GREP_INLINE_MAX: usize = 20_000;
 pub const RESULT_INLINE_MAX: usize = 50_000;
 const TAG_NOTE: &str = "Edit these rows by number by giving the view on the line above as view. A result that reached you cut short, as a preview, names no view to use, and a row it left out is in no view: read those rows before editing them by number.";
 
-/// A file's lines as `read` numbers them: split at LF, a CR before it and a leading BOM dropped, no row after a final
-/// break.
-pub(super) fn text_lines(text: &str) -> Vec<String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
-    if lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines
+/// Offsets address the original UTF-8 text for splices; comparisons and tags see only the numbered rows.
+#[derive(Debug, Default)]
+pub(super) struct Lines {
+    text: Box<str>,
+    starts: Box<[u32]>,
 }
 
-/// About the memory [`text_lines`] of `text` holds, without building them: a slot for each line and the text itself. An
-/// estimate (a vector's spare capacity is not in it), for bounding what is held before it is read.
-pub(super) fn lines_cost(text: &str) -> usize {
-    (text.bytes().filter(|b| *b == b'\n').count() + 1) * size_of::<String>() + text.len()
+impl Lines {
+    pub(super) fn len(&self) -> usize {
+        self.starts.len().saturating_sub(1)
+    }
+
+    pub(super) fn get(&self, i: usize) -> Option<&str> {
+        let &[start, end] = self.starts.get(i..)?.first_chunk::<2>()?;
+        let line = &self.text[start as usize..end as usize];
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        Some(line.strip_suffix('\r').unwrap_or(line))
+    }
+
+    pub(super) fn rows(&self, range: Range<usize>) -> impl Iterator<Item = &str> {
+        range.map(|i| self.get(i).expect("line within the view"))
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>() + self.text.len() + size_of_val(&*self.starts)
+    }
+
+    /// Check the offset budget before splitting a pending view. The last offset ends the last numbered row.
+    pub(super) fn within(text: Box<str>, budget: usize) -> Option<Self> {
+        let skip = text.len() - text.strip_prefix('\u{feff}').unwrap_or(&text).len();
+        let body = &text[skip..];
+        let tail = body.rsplit('\n').next().unwrap_or_default();
+        let final_row = !matches!(tail, "" | "\r");
+        let slots = body.bytes().filter(|&b| b == b'\n').count() + 1 + usize::from(final_row);
+        if size_of::<Self>() + text.len() + slots * size_of::<u32>() > budget {
+            return None;
+        }
+        let mut starts = Vec::with_capacity(slots);
+        starts.push(skip as u32);
+        starts.extend(text.match_indices('\n').map(|(at, _)| u32::try_from(at + 1).expect("view offsets fit in u32")));
+        if final_row {
+            starts.push(u32::try_from(text.len()).expect("view offsets fit in u32"));
+        }
+        Some(Self { text, starts: starts.into_boxed_slice() })
+    }
+}
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && (self.text == other.text || self.rows(0..self.len()).eq(other.rows(0..other.len())))
+    }
+}
+
+/// A file's lines as `read` numbers them: no BOM, no extra row after the final break.
+pub(super) fn text_lines(text: &str) -> Lines {
+    Lines::within(text.into(), usize::MAX).expect("unbudgeted view")
 }
 
 pub(super) type Hash = [u8; 32];
 
 /// The hash of a file's normalized lines; every line ends in a break, so no two line lists hash the same input.
-fn digest_of(lines: &[String]) -> Hash {
+fn digest_of(lines: &Lines) -> Hash {
     let mut hasher = sha2::Sha256::new();
-    for line in lines {
+    for line in lines.rows(0..lines.len()) {
         hasher.update(line.as_bytes());
         hasher.update(b"\n");
     }
@@ -82,7 +121,7 @@ fn tag_of(digest: &Hash) -> String {
 }
 
 /// The tag of the text `lines`.
-pub(super) fn tag_of_lines(lines: &[String]) -> String {
+pub(super) fn tag_of_lines(lines: &Lines) -> String {
     tag_of(&digest_of(lines))
 }
 
@@ -300,7 +339,7 @@ pub(super) struct View {
     digest: Hash,
     /// [`digest_bytes`] of the file the view was taken from.
     raw: Hash,
-    pub lines: Arc<Vec<String>>,
+    pub lines: Arc<Lines>,
     shown: Shown,
     /// A read's view; otherwise an edit's result or refusal showed its rows.
     read: bool,
@@ -312,7 +351,7 @@ pub(super) struct View {
 }
 
 impl View {
-    fn new(key: Hash, digest: Hash, raw: Hash, lines: Arc<Vec<String>>, read: bool) -> Self {
+    fn new(key: Hash, digest: Hash, raw: Hash, lines: Arc<Lines>, read: bool) -> Self {
         Self { tag: tag_of(&key), key, digest, raw, lines, shown: Shown::default(), read, delivered: Delivered::default(), changed: false }
     }
 
@@ -359,10 +398,9 @@ impl View {
         }
     }
 
-    /// The memory the view holds: its lines (each line's heap and its slot), its runs, itself.
+    /// The memory the view holds: its text and offsets, its runs, itself.
     fn bytes(&self) -> usize {
-        let lines = self.lines.capacity() * size_of::<String>() + self.lines.iter().map(String::capacity).sum::<usize>();
-        lines + 2 * size_of::<usize>() + self.shown.bytes() + self.delivered.bytes() + self.tag.capacity() + size_of::<Self>()
+        self.lines.bytes() + 2 * size_of::<usize>() + self.shown.bytes() + self.delivered.bytes() + self.tag.capacity() + size_of::<Self>()
     }
 
     /// What this view showed, carried onto another text through `map` ([`Shown::carried`]).
@@ -510,13 +548,13 @@ fn searched_before<'a>(inner: &'a Inner, scope: &str, path: &str, now: Option<u6
 }
 
 /// The runs of `wanted` (1-based, inclusive) whose text stands more than once in `cur`.
-fn repeated_runs(cur: &[String], wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
+fn repeated_runs(cur: &Lines, wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
     wanted
         .iter()
         .copied()
         .filter(|&(a, b)| {
             let (first, last) = (a as usize, b as usize);
-            first >= 1 && first <= last && last <= cur.len() && agree_from(&cur[first - 1..last], cur).iter().filter(|&&run| run > last - first).count() > 1
+            first >= 1 && first <= last && last <= cur.len() && copies(cur, first - 1..last, cur).nth(1).is_some()
         })
         .collect()
 }
@@ -625,7 +663,7 @@ impl Retired {
     }
 
     /// The view it was, its text `lines` again.
-    fn view(&self, lines: &Arc<Vec<String>>) -> View {
+    fn view(&self, lines: &Arc<Lines>) -> View {
         View {
             tag: tag_of(&self.key),
             key: self.key,
@@ -679,7 +717,7 @@ impl ViewStore {
     /// `scope` through `source`; returns the view's tag, or `None` when the view is not kept: it does not fit the store's
     /// budget, or another view of the file, held or evicted, has its tag. A read's rows join the read view of the same
     /// text and bytes; a result's rows make a view of their own, under a tag no other result prints.
-    pub(super) fn record(&self, scope: &str, path: &str, lines: Arc<Vec<String>>, raw: Hash, shown: &Shown, source: Source) -> Option<String> {
+    pub(super) fn record(&self, scope: &str, path: &str, lines: Arc<Lines>, raw: Hash, shown: &Shown, source: Source) -> Option<String> {
         let digest = digest_of(&lines);
         let key = (scope.to_owned(), path.to_owned());
         let mut inner = self.lock();
@@ -697,7 +735,7 @@ impl ViewStore {
             let mut freed = 0;
             file.rows.retain(|&n, row| {
                 let line = lines.get((n as usize).wrapping_sub(1));
-                let keep = row.response > response || !covers(&shown.seen, n, n) || line.is_some_and(|line| row.text == *line || clip_line(line) == row.text);
+                let keep = row.response > response || !covers(&shown.seen, n, n) || line.is_some_and(|line| row.text == line || clip_line(line) == row.text);
                 if !keep {
                     freed += searched_cost(&row.text);
                 }
@@ -797,7 +835,7 @@ impl ViewStore {
 
     /// Notes that an edit by `scope` made the text `new` of `path` out of `old`, keeping the lines `map` names (line index
     /// before to index after). Edits noted before of a file that was not `old` when they ended say nothing of it now.
-    pub(super) fn record_step(&self, scope: &str, path: &str, old: &[String], new: &[String], map: &[Option<usize>]) {
+    pub(super) fn record_step(&self, scope: &str, path: &str, old: &Lines, new: &Lines, map: &[Option<usize>]) {
         let step = Step::of(digest_of(old), digest_of(new), map);
         let mut inner = self.lock();
         let Some(file) = inner.files.get_mut(&(scope.to_owned(), path.to_owned())) else { return };
@@ -819,8 +857,8 @@ impl ViewStore {
     /// Where each line of `view` stands in `cur`, the text of `path` now, as far as `scope` knows it: at its own index
     /// while the text is the view's, else where this session's own edits since left it. `None`: the file was changed in
     /// a way those edits do not account for.
-    pub(super) fn via(&self, scope: &str, path: &str, view: &View, cur: &[String]) -> Option<Vec<Option<usize>>> {
-        if *view.lines == cur {
+    pub(super) fn via(&self, scope: &str, path: &str, view: &View, cur: &Lines) -> Option<Vec<Option<usize>>> {
+        if view.lines.as_ref() == cur {
             return Some((0..cur.len()).map(Some).collect());
         }
         let inner = self.lock();
@@ -832,7 +870,7 @@ impl ViewStore {
     /// views of `old`, held or evicted, are rows of the new view where `map` (line index before to index after) leaves
     /// the line at its number. Those of responses before `now` stay delivered whatever becomes of the edit's result;
     /// those of `now` itself stay the rows of the calls that showed them, taken back with them.
-    pub(super) fn carry(&self, scope: &str, path: &str, old: &[String], tag: &str, map: &[Option<usize>], now: u64) {
+    pub(super) fn carry(&self, scope: &str, path: &str, old: &Lines, tag: &str, map: &[Option<usize>], now: u64) {
         let digest = digest_of(old);
         let key = (scope.to_owned(), path.to_owned());
         let mut inner = self.lock();
@@ -867,7 +905,7 @@ impl ViewStore {
 
     /// The view `tag` of `path` that `scope` holds, or one it evicted that was taken from `raw`, the hash of the file's bytes
     /// now, whose text is `cur`.
-    pub(super) fn lookup(&self, scope: &str, path: &str, tag: &str, cur: &Arc<Vec<String>>, raw: Hash) -> Found {
+    pub(super) fn lookup(&self, scope: &str, path: &str, tag: &str, cur: &Arc<Lines>, raw: Hash) -> Found {
         if let Some(view) = self.find(scope, path, tag) {
             return Found::Held(Box::new(view));
         }
@@ -895,7 +933,7 @@ impl ViewStore {
 
     /// The newest read view of `path` that `scope` holds or evicted: `Ok` while the file is the bytes it was taken from
     /// (`raw`, its text `cur`), else `Err` with its tag. Views of results recorded after it do not hide it.
-    pub(super) fn newest_read(&self, scope: &str, path: &str, cur: &Arc<Vec<String>>, raw: Hash) -> Option<Result<View, String>> {
+    pub(super) fn newest_read(&self, scope: &str, path: &str, cur: &Arc<Lines>, raw: Hash) -> Option<Result<View, String>> {
         if let Some(view) = self.latest_read(scope, path) {
             return Some(if view.is_of(&raw) { Ok(view) } else { Err(view.tag) });
         }
@@ -1005,7 +1043,7 @@ impl ViewStore {
         &self,
         scope: &str,
         path: &str,
-        cur: &Arc<Vec<String>>,
+        cur: &Arc<Lines>,
         raw: Hash,
         version: Option<FileVersion>,
         now: u64,
@@ -1047,7 +1085,7 @@ impl ViewStore {
         let repeated = if rows.iter().any(|(_, row)| !current(row)) { repeated_runs(cur, wanted) } else { Vec::new() };
         for (n, row) in rows {
             let Some(line) = cur.get((n as usize).wrapping_sub(1)) else { continue };
-            let exact = row.text == *line;
+            let exact = row.text == line;
             if !exact && clip_line(line) != row.text {
                 if changed {
                     seen.retain(|&m| m != n);
@@ -1106,7 +1144,7 @@ impl ViewStore {
         scope: &str,
         path: &str,
         mut view: View,
-        cur: &[String],
+        cur: &Lines,
         raw: Hash,
         version: Option<FileVersion>,
         now: Option<u64>,
@@ -1125,7 +1163,7 @@ impl ViewStore {
         for (n, row) in rows {
             let at = (n as usize).wrapping_sub(1);
             let (Some(line), Some(theirs)) = (cur.get(at), view.lines.get(at)) else { continue };
-            let exact = row.text == *line;
+            let exact = row.text == line;
             if !exact && clip_line(line) != row.text {
                 continue;
             }
@@ -1221,13 +1259,13 @@ fn body_row(line: &str) -> Option<(u64, &str)> {
 
 /// What a read body's rows showed of `lines`; `None` when it shows no row, or a row that is not the line it numbers (the
 /// file changed after it was rendered).
-pub(super) fn shown_by_rows(body: &str, lines: &[String]) -> Option<Shown> {
+pub(super) fn shown_by_rows(body: &str, lines: &Lines) -> Option<Shown> {
     let mut seen = Vec::new();
     let mut whole = Vec::new();
     for row in body.split('\n') {
         let Some((n, text)) = body_row(row) else { continue };
         let line = lines.get((n as usize).checked_sub(1)?)?;
-        if text == line.as_str() {
+        if text == line {
             whole.push(n);
         } else if clip_line(line) != text {
             return None;
@@ -1246,13 +1284,13 @@ pub(super) fn shown_by_rows(body: &str, lines: &[String]) -> Option<Shown> {
 /// `n\ttext` with `...` between runs that do not touch, and what they show.
 /// `whole` are runs shown unclipped; the other rows share what `cap` leaves of the output after them, as a read's rows
 /// share its output, and a row past it is left out, not shown.
-pub(super) fn rows_around(lines: &[String], spans: &[(u64, u64)], whole: &[(u64, u64)], cap: usize) -> (String, Shown) {
+pub(super) fn rows_around(lines: &Lines, spans: &[(u64, u64)], whole: &[(u64, u64)], cap: usize) -> (String, Shown) {
     rows_of(lines, &around(lines.len() as u64, spans), whole, cap)
 }
 
 /// [`rows_around`] the lines an edit wrote, a run of more than `2 * WRITTEN_EDGE_ROWS + 1` of them shown as its first and
 /// last `WRITTEN_EDGE_ROWS`.
-pub(super) fn rows_written(lines: &[String], spans: &[(u64, u64)]) -> (String, Shown) {
+pub(super) fn rows_written(lines: &Lines, spans: &[(u64, u64)]) -> (String, Shown) {
     let mut wanted = around(lines.len() as u64, spans);
     for &(a, b) in spans.iter().filter(|(a, b)| b + 1 > a + 2 * WRITTEN_EDGE_ROWS + 1) {
         let (cut_a, cut_b) = (a + WRITTEN_EDGE_ROWS, b - WRITTEN_EDGE_ROWS);
@@ -1278,17 +1316,17 @@ fn around(last: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
 
 /// The rows of `wanted` (merged runs), with `...` between runs; a line in `whole` is never clipped, and the other rows
 /// share what `cap` leaves after the `whole` ones.
-fn rows_of(lines: &[String], wanted: &[(u64, u64)], whole: &[(u64, u64)], cap: usize) -> (String, Shown) {
+fn rows_of(lines: &Lines, wanted: &[(u64, u64)], whole: &[(u64, u64)], cap: usize) -> (String, Shown) {
     let row_cost = |text: &str| text.len() + 16;
-    let mut room = cap.saturating_sub(whole.iter().flat_map(|&(a, b)| a..=b).filter_map(|n| lines.get(n as usize - 1)).map(|line| row_cost(line)).sum());
+    let mut room = cap.saturating_sub(whole.iter().flat_map(|&(a, b)| a..=b).filter_map(|n| lines.get(n as usize - 1)).map(row_cost).sum());
     let mut out: Vec<String> = Vec::new();
     let mut whole_rows = Vec::new();
     let mut seen = Vec::new();
     let mut left_out = false;
     for n in wanted.iter().flat_map(|&(a, b)| a..=b) {
-        let line = &lines[n as usize - 1];
+        let line = lines.get(n as usize - 1).expect("row within the view");
         let shown = if covers(whole, n, n) {
-            line.clone()
+            line.to_owned()
         } else {
             let shown = clip_line(line);
             if row_cost(&shown) > room {
@@ -1301,7 +1339,7 @@ fn rows_of(lines: &[String], wanted: &[(u64, u64)], whole: &[(u64, u64)], cap: u
         if seen.last().is_some_and(|last| last + 1 != n) {
             out.push("...".to_owned());
         }
-        if shown == *line {
+        if shown == line {
             whole_rows.push(n);
         }
         out.push(format!("{n}\t{shown}"));
@@ -1314,7 +1352,7 @@ fn rows_of(lines: &[String], wanted: &[(u64, u64)], whole: &[(u64, u64)], cap: u
 }
 
 /// Whole-file shown rows, for a text the caller wrote itself.
-pub(super) fn all_shown(lines: &[String]) -> Shown {
+pub(super) fn all_shown(lines: &Lines) -> Shown {
     Shown::whole(lines.len())
 }
 
@@ -1349,63 +1387,67 @@ impl Place {
     }
 }
 
-/// For each index `i` of `text`, how many items from `text[i]` on equal `pattern`'s first ones (Z-algorithm, linear).
-fn agree_from<T: PartialEq>(pattern: &[T], text: &[T]) -> Vec<usize> {
-    let s: Vec<Option<&T>> = pattern.iter().map(Some).chain(std::iter::once(None)).chain(text.iter().map(Some)).collect();
-    let n = s.len();
+/// Matches of `view`'s `run` in `text` (Z-algorithm). The separator and concatenation are virtual.
+fn copies(view: &Lines, run: Range<usize>, text: &Lines) -> impl Iterator<Item = usize> {
+    let len = run.len();
+    let n = len + 1 + text.len();
+    let line = |i: usize| if i < len { view.get(run.start + i) } else { i.checked_sub(len + 1).and_then(|j| text.get(j)) };
     let mut z = vec![0; n];
     let (mut l, mut r) = (0, 0);
     for i in 1..n {
         if i < r {
             z[i] = z[i - l].min(r - i);
         }
-        while i + z[i] < n && s[z[i]].is_some() && s[z[i]] == s[i + z[i]] {
+        while i + z[i] < n && z[i] < len && line(z[i]) == line(i + z[i]) {
             z[i] += 1;
         }
         if i + z[i] > r {
             (l, r) = (i, i + z[i]);
         }
     }
-    z.split_off(pattern.len() + 1)
-}
-
-/// The 0-based indexes at which `pattern` stands in `text`.
-fn copies(pattern: &[String], text: &[String]) -> Vec<usize> {
-    agree_from(pattern, text).iter().enumerate().filter(|&(_, &same)| same >= pattern.len()).map(|(p, _)| p).collect()
+    z.into_iter().skip(len + 1).enumerate().filter_map(move |(p, same)| (same >= len).then_some(p))
 }
 
 /// Where `view`'s lines `start..=end` (1-based) stand in `cur`. `via` is where each of the view's lines stands as the
 /// session's own edits left it ([`ViewStore::via`]): the run stands where they left all of it, in order. Without it the
 /// two texts are all there is to go by: the run stands where its text stands once in the view and once in the file, or
 /// else where it does so together with the view's lines right above and below it (one of them, at an end of the view).
-pub(super) fn locate(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, start: usize, end: usize) -> Place {
+pub(super) fn locate(view: &Lines, cur: &Lines, via: Option<&[Option<usize>]>, start: usize, end: usize) -> Place {
     if end < start {
         return Place::Gone;
     }
-    let run = &view[start - 1..end];
+    let run = start - 1..end;
     if let Some(via) = via {
         let to = |k: usize| via.get(start - 1 + k).copied().flatten();
         return match to(0) {
-            Some(p) if (1..run.len()).all(|k| to(k) == Some(p + k)) && cur.get(p..p + run.len()) == Some(run) => Place::At(p),
+            Some(p) if run.clone().enumerate().all(|(k, i)| to(k) == Some(p + k) && cur.get(p + k) == view.get(i)) => Place::At(p),
             _ => Place::Edited,
         };
     }
-    let here = copies(run, cur);
-    match (here.as_slice(), copies(run, view).len()) {
-        ([], _) => return Place::Gone,
-        (&[p], 1) => return Place::At(p),
-        _ => {}
+    let here: Vec<_> = copies(view, run, cur).collect();
+    if here.is_empty() {
+        return Place::Gone;
+    }
+    if let &[p] = here.as_slice()
+        && copies(view, start - 1..end, view).nth(1).is_none()
+    {
+        return Place::At(p);
     }
     let above = usize::from(start > 1);
-    let window = &view[start - 1 - above..(end + 1).min(view.len())];
-    match (copies(window, cur).as_slice(), copies(window, view).len()) {
-        (&[p], 1) if window.len() > run.len() => Place::Near(p + above),
-        _ => Place::Ambiguous(here),
+    let window = start - 1 - above..(end + 1).min(view.len());
+    let mut nearby = copies(view, window.clone(), cur);
+    if window.len() > end + 1 - start
+        && let Some(p) = nearby.next()
+        && nearby.next().is_none()
+        && copies(view, window, view).nth(1).is_none()
+    {
+        return Place::Near(p + above);
     }
+    Place::Ambiguous(here)
 }
 
 /// The runs of `wanted` (1-based, inclusive) that [`locate`] does not place at their own numbers in `cur`.
-fn misplaced(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
+fn misplaced(view: &Lines, cur: &Lines, via: Option<&[Option<usize>]>, wanted: &[(u64, u64)]) -> Vec<(u64, u64)> {
     wanted
         .iter()
         .copied()
@@ -1417,7 +1459,7 @@ fn misplaced(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, wan
 }
 /// Where the vanished `view` lines `start..=end` would begin in `cur` (0-based), judged by the nearest neighbour that
 /// [`locate`] places; `None` when none within reach is.
-pub(super) fn estimate(view: &[String], cur: &[String], via: Option<&[Option<usize>]>, start: usize, end: usize) -> Option<usize> {
+pub(super) fn estimate(view: &Lines, cur: &Lines, via: Option<&[Option<usize>]>, start: usize, end: usize) -> Option<usize> {
     for d in 1..=NEIGHBOUR_REACH as usize {
         if let Some(above) = start.checked_sub(d).filter(|n| *n >= 1)
             && let Some(p) = locate(view, cur, via, above, above).at()
@@ -1434,30 +1476,14 @@ pub(super) fn estimate(view: &[String], cur: &[String], via: Option<&[Option<usi
     None
 }
 
-/// The byte index each line of `text` starts at, as [`text_lines`] splits it.
-fn line_starts(text: &str) -> Vec<usize> {
-    let skip = text.len() - text.strip_prefix('\u{feff}').unwrap_or(text).len();
-    let body = &text[skip..];
-    if body.is_empty() {
-        return Vec::new();
-    }
-    let mut starts = vec![skip];
-    starts.extend(body.match_indices('\n').map(|(at, _)| skip + at + 1));
-    if body.ends_with('\n') {
-        starts.pop();
-    }
-    starts
-}
-
 /// Index map from the lines of `old` to those of `new`, the text a string edit made of it by writing, for each of
 /// `splices` (a byte range of `old` and the bytes written in its place, in order), other bytes: a line none of them
 /// touched, break included, whose bytes still begin a line and are that line.
-pub(super) fn splice_map(old: &str, old_lines: &[String], new: &str, new_lines: &[String], splices: &[(usize, usize, usize)]) -> Vec<Option<usize>> {
-    let (starts, new_starts) = (line_starts(old), line_starts(new));
-    let mut map = vec![None; old_lines.len()];
+pub(super) fn splice_map(old: &Lines, new: &Lines, splices: &[(usize, usize, usize)]) -> Vec<Option<usize>> {
+    let mut map = vec![None; old.len()];
     let (mut next, mut shift) = (0, 0isize);
     for (i, slot) in map.iter_mut().enumerate() {
-        let (begin, end) = (starts[i], starts.get(i + 1).copied().unwrap_or(old.len()));
+        let (begin, end) = (old.starts[i] as usize, old.starts[i + 1] as usize);
         while let Some(&(a, b, written)) = splices.get(next).filter(|&&(_, b, _)| b <= begin) {
             shift += written as isize - (b - a) as isize;
             next += 1;
@@ -1466,8 +1492,8 @@ pub(super) fn splice_map(old: &str, old_lines: &[String], new: &str, new_lines: 
             continue;
         }
         let Some(at) = begin.checked_add_signed(shift) else { continue };
-        if let Ok(j) = new_starts.binary_search(&at)
-            && new_lines.get(j) == Some(&old_lines[i])
+        if let Ok(j) = new.starts.binary_search_by_key(&at, |&pos| pos as usize)
+            && new.get(j) == old.get(i)
         {
             *slot = Some(j);
         }
@@ -1484,7 +1510,7 @@ pub(super) fn compose(first: &[Option<usize>], second: &[Option<usize>]) -> Vec<
 mod tests {
     use super::*;
 
-    fn lines(text: &str) -> Vec<String> {
+    fn lines(text: &str) -> Lines {
         text_lines(text)
     }
 
@@ -1500,6 +1526,7 @@ mod tests {
         let tag = record(&store, "a\r\nb\n").unwrap();
         assert!(is_tag(&tag), "{tag}");
         assert_eq!(Some(tag.clone()), record(&store, "\u{feff}a\nb"), "line ends, the BOM and a final break do not change the tag");
+        assert_eq!(lines("\u{feff}가\r\n\n🌐\n\r"), lines("가\n\n🌐"), "the last empty row is not numbered");
         assert_ne!(Some(tag), record(&store, "a\nc\n"));
         assert_ne!(record(&store, ""), record(&store, "\n"), "an empty file and one blank line number differently");
         assert_eq!(parse_tag("[src/a.rs#ab12cd34]").as_deref(), Some("AB12CD34"));
@@ -1554,7 +1581,8 @@ mod tests {
         let empty_lines = "\n".repeat(10_000);
         let digest = digest_of(&lines(&empty_lines));
         let one = View::new(digest, digest, digest_bytes(empty_lines.as_bytes()), Arc::new(lines(&empty_lines)), true);
-        assert!(one.bytes() >= 10_000 * size_of::<String>(), "every line's slot counts, also an empty line's");
+        assert!(one.bytes() >= empty_lines.len() + 10_000 * size_of::<u32>(), "every line's offset counts, also an empty line's");
+        assert!(one.bytes() < 10_000 * size_of::<String>(), "the entire view fits in less than the old line slots alone");
         let store = ViewStore { budget: one.bytes() / 2, ..ViewStore::default() };
         assert_eq!(record(&store, &empty_lines), None, "a view that cannot fit is not kept and gets no tag");
         assert!(store.lock().bytes <= store.budget);
@@ -1612,9 +1640,9 @@ mod tests {
     #[test]
     fn a_string_edits_map_keeps_only_lines_it_left_whole() {
         let (old, new) = ("A\nx\nB\nprefix-x\nC\nx\nD\n", "A\nx\nC\nx\nD\n");
-        let map = splice_map(old, &lines(old), new, &lines(new), &[(2, 13, 0)]);
+        let map = splice_map(&lines(old), &lines(new), &[(2, 13, 0)]);
         assert_eq!(map, [Some(0), None, None, None, Some(2), Some(3), Some(4)], "the `x` now at line 2 was part of `prefix-x`");
-        let joined = splice_map("a\nb\nc\n", &lines("a\nb\nc\n"), "ab\nc\n", &lines("ab\nc\n"), &[(1, 2, 0)]);
+        let joined = splice_map(&lines("a\nb\nc\n"), &lines("ab\nc\n"), &[(1, 2, 0)]);
         assert_eq!(joined, [None, None, Some(1)], "`b` no longer begins a line");
     }
 

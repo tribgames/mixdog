@@ -16,33 +16,25 @@ export function usesVisibleSessionActivation(): boolean {
   return !isRemoteHostRenderer() && typeof window.mixdogDesktop?.previewSession === 'function';
 }
 
-const previewsInFlight = new Map<string, { request: Promise<boolean>; warmup: boolean }>();
+const previewsInFlight = new Map<string, Promise<boolean>>();
 
-/** A preview can seed the paint cache, but must never fall back to a runtime-opening read. `warmup`: no pane is about to
- *  show the session (a boot warm-up of recent sessions), so its seed is not held for the next shown set. */
-export function previewSessionTranscript(
-  sessionId: string,
-  { warmup = false }: { warmup?: boolean } = {}
-): Promise<boolean> {
+/** A preview can seed the paint cache, but must never fall back to a runtime-opening read. */
+export function previewSessionTranscript(sessionId: string): Promise<boolean> {
   if (!sessionId || !usesVisibleSessionActivation()) return Promise.resolve(false);
   if (defaultSessionLaneStore.get(sessionId)) return Promise.resolve(true);
   const pending = previewsInFlight.get(sessionId);
-  if (pending) {
-    if (!warmup) pending.warmup = false;
-    return pending.request;
-  }
+  if (pending) return pending;
   const read = window.mixdogDesktop?.previewSession;
   if (!read) return Promise.resolve(false);
   let timer = 0;
   const deadline = new Promise<null>((resolve) => {
     timer = window.setTimeout(() => resolve(null), TRANSCRIPT_READ_TIMEOUT_MS);
   });
-  const entry = { request: Promise.resolve(false), warmup };
-  entry.request = Promise.race([Promise.resolve().then(() => read(sessionId)), deadline])
+  const request = Promise.race([Promise.resolve().then(() => read(sessionId)), deadline])
     .then(
       (snapshot) => {
         if (!snapshot) return false;
-        defaultSessionLaneStore.seedPreview(sessionId, snapshot, { warmup: entry.warmup });
+        defaultSessionLaneStore.seedPreview(sessionId, snapshot);
         return Boolean(defaultSessionLaneStore.get(sessionId));
       },
       () => false
@@ -51,8 +43,8 @@ export function previewSessionTranscript(
       window.clearTimeout(timer);
       previewsInFlight.delete(sessionId);
     });
-  previewsInFlight.set(sessionId, entry);
-  return entry.request;
+  previewsInFlight.set(sessionId, request);
+  return request;
 }
 
 function authoritativeLane(sessionId: string) {

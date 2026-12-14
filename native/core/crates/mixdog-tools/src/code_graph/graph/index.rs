@@ -5,7 +5,32 @@ use super::*;
 /// CSR inverted index mapping each dense word id to the sorted slice of `node_idx`es carrying it.
 pub(super) struct WordPostings {
     offsets: Box<[u32]>,
-    postings: Box<[u32]>,
+    postings: NodeIds,
+}
+
+enum NodeIds {
+    Small(Box<[u16]>),
+    Large(Box<[u32]>),
+}
+
+impl NodeIds {
+    fn new(nodes: usize, total: usize) -> Self {
+        if nodes <= usize::from(u16::MAX) + 1 { Self::Small(vec![0; total].into_boxed_slice()) } else { Self::Large(vec![0; total].into_boxed_slice()) }
+    }
+
+    fn set(&mut self, at: usize, node: usize) {
+        match self {
+            Self::Small(ids) => ids[at] = node as u16,
+            Self::Large(ids) => ids[at] = node as u32,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Small(ids) => size_of_val(&**ids),
+            Self::Large(ids) => size_of_val(&**ids),
+        }
+    }
 }
 
 impl WordPostings {
@@ -20,32 +45,34 @@ impl WordPostings {
             }
         }
         let mut offsets = vec![0u32; slot_count + 1];
-        let mut total = 0u32;
-        for (i, &c) in counts.iter().enumerate() {
-            offsets[i] = total;
-            total += c;
+        for (i, count) in counts.iter_mut().enumerate() {
+            offsets[i + 1] = offsets[i] + *count;
+            *count = offsets[i];
         }
-        offsets[slot_count] = total;
-        let mut postings = vec![0u32; total as usize];
-        let mut cursor = offsets[..slot_count].to_vec();
+        let mut postings = NodeIds::new(nodes.len(), offsets[slot_count] as usize);
+        let mut cursor = counts;
         for (node_idx, node) in nodes.iter().enumerate() {
             for id in ids_of(node) {
                 let slot = id as usize;
                 if slot < slot_count {
-                    postings[cursor[slot] as usize] = node_idx as u32;
+                    postings.set(cursor[slot] as usize, node_idx);
                     cursor[slot] += 1;
                 }
             }
         }
-        Self { offsets: offsets.into_boxed_slice(), postings: postings.into_boxed_slice() }
+        Self { offsets: offsets.into_boxed_slice(), postings }
     }
 
-    pub(super) fn postings(&self, id: u32) -> &[u32] {
+    pub(super) fn postings(&self, id: u32) -> impl ExactSizeIterator<Item = u32> + Clone + '_ {
         let slot = id as usize;
-        if slot + 1 >= self.offsets.len() {
-            return &[];
-        }
-        &self.postings[self.offsets[slot] as usize..self.offsets[slot + 1] as usize]
+        let range = match self.offsets.get(slot..).and_then(|rest| rest.first_chunk::<2>()) {
+            Some(&[start, end]) => start as usize..end as usize,
+            None => 0..0,
+        };
+        range.map(|at| match &self.postings {
+            NodeIds::Small(ids) => u32::from(ids[at]),
+            NodeIds::Large(ids) => ids[at],
+        })
     }
 
     pub(super) fn count(&self, id: usize) -> u32 {
@@ -56,7 +83,22 @@ impl WordPostings {
     }
 
     pub(super) fn heap_bytes(&self) -> u64 {
-        (4 * (self.offsets.len() + self.postings.len())) as u64
+        (size_of_val(&*self.offsets) + self.postings.bytes()) as u64
+    }
+
+    #[cfg(test)]
+    pub(super) fn payload(&self) -> (usize, usize) {
+        (self.offsets.last().copied().unwrap_or_default() as usize, self.postings.bytes())
+    }
+}
+
+#[test]
+fn a_word_past_the_first_65536_postings_still_finds_the_last_file() {
+    for files in [65_536, 65_537] {
+        let mut postings = NodeIds::new(files, 65_537);
+        postings.set(65_536, files - 1);
+        let index = WordPostings { offsets: Box::new([0, 65_536, 65_537]), postings };
+        assert_eq!(index.postings(1).collect::<Vec<_>>(), [files as u32 - 1]);
     }
 }
 

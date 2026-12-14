@@ -76,24 +76,21 @@ test('core-direct boot previews a restored transcript before registration withou
   assert.equal(defaultSessionLaneStore.liveSessionIds().has('restored'), false);
 });
 
-test('a warm-up preview of a recent session is not held for a pane, while a preview a pane is about to show is', async (t) => {
+test('a pane joining a restored preview shares the read and keeps the seed until the next shown set', async (t) => {
+  const reads = [];
   fixture(t, {
-    previewSession: async (id) => ({
-      sessionId: id,
-      items: [{ id: `${id}-row`, kind: 'user', text: 'x'.repeat(20_000) }],
-    }),
+    previewSession: async (id) => {
+      reads.push(id);
+      return { sessionId: id, items: [{ id: `${id}-row`, kind: 'user', text: 'x'.repeat(20_000) }] };
+    },
   });
-  assert.equal(await previewSessionTranscript('recent', { warmup: true }), true);
-  assert.equal(await previewSessionTranscript('restored'), true);
-  // A navigation that joins a warm-up still in flight holds what it lands.
-  const joinedWarmup = previewSessionTranscript('joined', { warmup: true });
-  const joined = previewSessionTranscript('joined');
-  assert.equal(await joinedWarmup, true);
+  const restoring = previewSessionTranscript('restored');
+  const joined = previewSessionTranscript('restored');
+  assert.equal(await restoring, true);
   assert.equal(await joined, true);
+  assert.deepEqual(reads, ['restored']);
   enforceRendererCacheBudget(1_000);
-  assert.equal(defaultSessionLaneStore.get('recent'), null, 'the warm-up seed makes room');
   assert.notEqual(defaultSessionLaneStore.get('restored'), null, 'the pending seed waits for the shown set');
-  assert.notEqual(defaultSessionLaneStore.get('joined'), null, 'the joined seed waits for the shown set');
 });
 
 test('the profile-file layout restores when localStorage has none', (t) => {

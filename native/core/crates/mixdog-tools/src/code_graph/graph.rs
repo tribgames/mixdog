@@ -415,14 +415,14 @@ impl Graph {
         self.origin.words().id_of(name)
     }
 
-    /// Sorted node indices whose tokens contain `name` (O(1) lookup via CSR `TokenIndex`).
-    pub fn token_postings(&self, name: &str) -> &[u32] {
-        self.token_id(name).map_or(&[], |id| self.token_index.postings(id))
+    /// Sorted node indices that contain at least one `CompactCall` targeting `word_id`.
+    pub fn calling_postings_by_id(&self, id: u32) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.call_index.postings(id)
     }
 
-    /// Sorted node indices that contain at least one `CompactCall` targeting `word_id`.
-    pub fn calling_postings_by_id(&self, id: u32) -> &[u32] {
-        self.call_index.postings(id)
+    #[cfg(test)]
+    pub(super) fn posting_payloads(&self) -> [(usize, usize); 2] {
+        [self.token_index.payload(), self.call_index.payload()]
     }
 
     fn current_dir_snapshot(&self) -> Option<Arc<DirSnapshot>> {
@@ -506,16 +506,20 @@ impl Graph {
     /// Candidate files of a name: the ones whose tokens contain it (O(matches) via CSR `TokenIndex`).
     pub fn token_candidates<'a>(&'a self, name: &'a str, language: Option<&'a str>) -> impl Iterator<Item = &'a Node> {
         let key = format!("{}|{name}", language.unwrap_or("*"));
-        let postings = self.token_postings(name);
+        let candidates = self
+            .token_id(name)
+            .into_iter()
+            .flat_map(|id| self.token_index.postings(id))
+            .map(|idx| &self.nodes[idx as usize])
+            .filter(move |n| language.is_none_or(|l| n.lang == l));
         let mut runtime = self.lookups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !runtime.keys.iter().any(|(k, _)| *k == key) {
-            let rels =
-                js_strings(postings.iter().map(|&idx| &self.nodes[idx as usize]).filter(|n| language.is_none_or(|l| n.lang == l)).map(|n| n.rel.as_str()));
+            let rels = js_strings(candidates.clone().map(|n| n.rel.as_str()));
             let bytes = 24 + js_str(&key) + rels;
             runtime.keys.push((key, bytes));
         }
         drop(runtime);
-        postings.iter().map(|&idx| &self.nodes[idx as usize]).filter(move |n| language.is_none_or(|l| n.lang == l))
+        candidates
     }
 
     /// Node `_formatNoSymbolMatches`: up to three other spellings of `symbol`, differing only in

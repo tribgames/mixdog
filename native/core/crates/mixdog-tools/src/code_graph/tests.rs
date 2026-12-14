@@ -1828,6 +1828,9 @@ fn measure_the_heap_of_this_repositorys_graph() {
     let built = started.elapsed();
     let source_bytes: u64 = graph.nodes.iter().filter_map(|n| n.fingerprint).map(|(size, _)| size).sum();
     let now = graph.base_heap_bytes();
+    for (name, (count, bytes)) in ["tokens", "callees"].into_iter().zip(graph.posting_payloads()) {
+        println!("{name}: {count} postings, {bytes} bytes ({} bytes at 32 bits)", count * size_of::<u32>());
+    }
     let words = graph.word_table();
     // What the tokens weighed as a `Vec<String>` per node (the representation before the word table).
     let tokens: u64 = graph.nodes.iter().map(|n| n.tokens.iter().map(|id| 24 + words.get(*id).len() as u64).sum::<u64>()).sum();

@@ -136,7 +136,7 @@ impl EditTool {
         // file written whole, the text before is not split into lines.
         let splices = splices.filter(|_| before.is_some_and(|text| text.len() as u64 <= MAX_VIEW_FILE_BYTES));
         let old = splices.and(before).map(text_lines).unwrap_or_default();
-        let map = splices.map(|splices| splice_map(before.unwrap_or_default(), &old, after, &lines, splices));
+        let map = splices.map(|splices| splice_map(&old, &lines, splices));
         views.keep_searched(&scope, &key, map.as_deref().unwrap_or_default(), versions.0, versions.1);
         if map.is_none() {
             views.forget_steps(&scope, &key);

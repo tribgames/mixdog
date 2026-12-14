@@ -1258,11 +1258,9 @@ struct PendingView {
     /// The view line and the body under it, as rendered and as the model reads them.
     texts: [String; 2],
     key: String,
-    lines: Arc<Vec<String>>,
+    lines: Arc<super::view::Lines>,
     raw: super::view::Hash,
     rows: super::view::Shown,
-    /// [`super::view::lines_cost`] of the file's text.
-    cost: usize,
 }
 
 tokio::task_local! {
@@ -1591,12 +1589,8 @@ impl ReadTool {
         let ReadText::Text { text, invalid_bytes: 0, .. } = decode_for_read(&bytes) else { return None };
         // What the views this answer waits on hold together stays within what the store may keep: past it a file gets no
         // view, before its lines are split.
-        let cost = super::view::lines_cost(&text);
-        let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.cost).sum());
-        if held.saturating_add(cost) > super::view::MAX_TOTAL_BYTES {
-            return None;
-        }
-        let lines = Arc::new(super::view::text_lines(&text));
+        let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.lines.bytes()).sum());
+        let lines = Arc::new(super::view::Lines::within(text.into_boxed_str(), super::view::MAX_TOTAL_BYTES.saturating_sub(held))?);
         let rows = super::view::shown_by_rows(body, &lines)?;
         let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
         let tagged = format!("{header}\n{body}");
@@ -1607,7 +1601,6 @@ impl ReadTool {
             lines,
             raw: super::view::digest_bytes(&bytes),
             rows,
-            cost,
         };
         PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
         Some(tagged)

@@ -48,7 +48,7 @@ test('restored tabs behind the shown one, and the goal capsule, are downloaded a
 
   function Boot() {
     useAppModuleWarmup(true);
-    useAppWorkspaceWarmup({ ready: true, workspace, sessions: [] });
+    useAppWorkspaceWarmup({ ready: true, workspace });
     return null;
   }
   await act(async () => root.render(React.createElement(Boot)));

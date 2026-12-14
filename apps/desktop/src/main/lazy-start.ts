@@ -1,3 +1,34 @@
+import type { VisualizeIpcHost } from './ipc-visualize';
+import type { DesktopVisualize } from './visualize/host';
+
+export function createVisualizeIpcProxy({
+  ensure,
+  started,
+  hasVersions,
+  startBridge,
+}: {
+  ensure(): Promise<DesktopVisualize>;
+  started(): boolean;
+  hasVersions(): boolean;
+  startBridge(): Promise<void>;
+}): VisualizeIpcHost {
+  return {
+    snapshot: async () => (started() ? (await ensure()).snapshot() : []),
+    hydrateShown: async () => {
+      // Kept files imply a discoverable command bridge, not live or parked tabs in this process.
+      if (!started() && hasVersions()) await startBridge();
+      if (started()) await (await ensure()).hydrateShown();
+    },
+    command: async (command) => (await ensure()).command(command),
+    paneText: async (sessionId, tabId, index) => (await ensure()).paneText(sessionId, tabId, index),
+    paneFile: async (sessionId, tabId, index) => (await ensure()).paneFile(sessionId, tabId, index),
+    setPanelSize: async (size) => (await ensure()).setPanelSize(size),
+    attachFeedback: async (sessionId, tabId) => (await ensure()).attachFeedback(sessionId, tabId),
+    captureRect: async (rect) => (await ensure()).captureRect(rect),
+    consumeChoiceGesture: async (target) => (await ensure()).consumeChoiceGesture(target),
+  };
+}
+
 export interface StartedHost {
   setBridgeEnabled(enabled: boolean): void;
 }
