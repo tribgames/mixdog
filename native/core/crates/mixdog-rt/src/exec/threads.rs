@@ -181,7 +181,8 @@ mod os {
     pub(super) struct CpuClock(Option<libc::clockid_t>);
 
     pub(super) fn current() -> (Option<u64>, CpuClock) {
-        let id = unsafe { libc::gettid() };
+        // glibc 2.28 (the Linux release container) does not export `gettid(2)`.
+        let id = unsafe { libc::syscall(libc::SYS_gettid) };
         let mut clock: libc::clockid_t = 0;
         let found = unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) } == 0;
         (u64::try_from(id).ok(), CpuClock(found.then_some(clock)))
