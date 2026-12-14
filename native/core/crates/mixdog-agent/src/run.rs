@@ -598,6 +598,8 @@ pub struct Run {
     pub(crate) response_number: u64,
     /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space` on the resolved model).
     pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
+    /// Handed calls from non-steerable outside agents ignore queued `UserInput` wakes on passive tool waits.
+    pub(crate) ignore_user_input_wake: bool,
     /// Concrete model id last reported by [`StreamEvent::ServedModel`] on the active attempt/turn (e.g. a Devin router assignment).
     pub(crate) served_model: Option<String>,
     /// The session's provider state as the run last saw it: the host's value at
@@ -763,6 +765,7 @@ impl Run {
             answer_by: Default::default(),
             response_number: crate::batch::next_response(),
             computer_coordinate_space: None,
+            ignore_user_input_wake: false,
             served_model: None,
             skipped_fallbacks: Vec::new(),
         }

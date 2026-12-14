@@ -1620,27 +1620,27 @@ impl SessionActor {
     }
 
     fn signal_notification_wake(&self, qid: &str, task_id: Option<&str>) {
-        let skip = {
+        let (skip, user_pending) = {
             let wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-            wake.user_pending || wake.broadcasted.contains(qid) || task_id.is_some_and(|id| wake.acknowledged_tasks.contains(id))
+            let skip = wake.broadcasted.contains(qid) || wake.consumed.contains(qid) || task_id.is_some_and(|id| wake.acknowledged_tasks.contains(id));
+            (skip, wake.user_pending)
         };
         if skip {
             return;
         }
         let released = self.deps.wakes.notification(&self.id, task_id);
         let mut wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-        wake.broadcasted.insert(qid.to_owned());
         if released > 0 {
+            wake.broadcasted.insert(qid.to_owned());
             wake.consumed.insert(qid.to_owned());
+        } else if !user_pending {
+            wake.broadcasted.insert(qid.to_owned());
         }
     }
 
     /// Releases passive waits of the running turn once a queued completion notification is durable and deliverable to it.
     pub(super) fn wake_queued_notification(&self, qid: &str, _task_id: Option<&str>) {
-        let (user_pending, deliverable) = self.refresh_wake_state();
-        if user_pending {
-            return;
-        }
+        let (_user_pending, deliverable) = self.refresh_wake_state();
         if let Some((_, task_id)) = deliverable.iter().find(|(id, _)| id == qid) {
             self.signal_notification_wake(qid, task_id.as_deref());
         }
@@ -1651,11 +1651,9 @@ impl SessionActor {
     /// non-user entries (meta prompts and completion notifications) are kept in sync with the queue and signal active
     /// waits whenever a newly deliverable entry can now be taken by `PreSend`.
     pub(super) fn sync_wake_pending(&self) {
-        let (user_pending, deliverable) = self.refresh_wake_state();
-        if !user_pending {
-            for (qid, task_id) in &deliverable {
-                self.signal_notification_wake(qid, task_id.as_deref());
-            }
+        let (_user_pending, deliverable) = self.refresh_wake_state();
+        for (qid, task_id) in &deliverable {
+            self.signal_notification_wake(qid, task_id.as_deref());
         }
     }
 

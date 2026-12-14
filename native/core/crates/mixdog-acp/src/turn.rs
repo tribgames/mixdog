@@ -583,7 +583,8 @@ impl Launch {
         let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, release, ended, fit, compaction_guard } = self;
         let call = ToolCall { id: id.clone(), name: ask.name.clone(), arguments: ask.arguments.clone(), native_type: None };
         let held = calls.clone();
-        let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space).await });
+        let ignore_user_input_wake = !session.steering_supported();
+        let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space, ignore_user_input_wake).await });
         let over = tokio::select! {
             biased;
             outcome = &mut running => Ok(outcome),

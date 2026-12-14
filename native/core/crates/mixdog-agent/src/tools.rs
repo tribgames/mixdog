@@ -735,6 +735,7 @@ mod tests {
             answer_by: Default::default(),
             response: None,
             computer_coordinate_space: Default::default(),
+            ignore_user_input_wake: false,
             live_cwd: None,
             clock: Arc::new(NoClock),
             tool_env: ToolEnv {
@@ -1017,6 +1018,8 @@ pub(crate) struct CallEnv {
     pub(crate) response: Option<u64>,
     /// Pointer coordinate convention declared for the active model/route on `computer` calls.
     pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
+    /// Passive tool waits ignore queued `UserInput` wakes ([`CallOptions::ignore_user_input_wake`]).
+    pub(crate) ignore_user_input_wake: bool,
 }
 /// When an agent outside the loop must have the answer to the call it waits on ([`CallOptions::answer_by`]), shared by a run
 /// and its calls: cleared for a call that agent no longer waits on, which a tool that has not started yet then never sees.
@@ -1375,6 +1378,7 @@ fn tool_context(
             defer_edit_syntax_check: spec.name == "edit",
             user_invoked: false,
             response: env.response,
+            ignore_user_input_wake: env.ignore_user_input_wake,
         },
         review: env.tool_env.review.clone(),
     }

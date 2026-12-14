@@ -357,6 +357,10 @@ impl SessionWake {
         if self.user_pending {
             return Some(mixdog_tools::exec::WakeReason::UserInput);
         }
+        self.take_queued_notification(waited_task_id).map(mixdog_tools::exec::WakeReason::Notification)
+    }
+
+    pub fn take_queued_notification(&mut self, waited_task_id: Option<&str>) -> Option<Option<String>> {
         let waited = waited_task_id.map(str::trim).filter(|id| !id.is_empty());
         let found = self
             .notifications
@@ -369,9 +373,8 @@ impl SessionWake {
             .cloned();
         let (qid, task_id) = found?;
         self.consumed.insert(qid);
-        Some(mixdog_tools::exec::WakeReason::Notification(task_id))
+        Some(task_id)
     }
-
     pub fn has_notification(&self) -> bool {
         !self.user_pending
             && self

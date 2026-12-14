@@ -2795,6 +2795,11 @@ impl SessionDirectory {
                 lock(&handle.cell.wake).take_queued(waited_task_id)
             }
 
+            fn take_queued_notification(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<Option<String>> {
+                let handle = self.0.upgrade()?.loaded(thread)?;
+                lock(&handle.cell.wake).take_queued_notification(waited_task_id)
+            }
+
             fn has_notification(&self, thread: &ThreadId) -> bool {
                 self.0.upgrade().and_then(|dir| dir.loaded(thread)).is_some_and(|handle| lock(&handle.cell.wake).has_notification())
             }

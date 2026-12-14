@@ -1937,8 +1937,9 @@ impl ShellTool {
         }
 
         let finish = || completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit);
-        // New user input or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
-        let wait = (hold > 0 && args.background != Some(true)).then(|| runtime.config.wake.begin(&ctx.thread_id));
+        // New user input (when the active caller can receive mid-turn steering) or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
+        let wait = (hold > 0 && args.background != Some(true))
+            .then(|| runtime.config.wake.begin_with_options(&ctx.thread_id, None, !ctx.options.ignore_user_input_wake));
         let ends = if hold == 0 {
             None
         } else {

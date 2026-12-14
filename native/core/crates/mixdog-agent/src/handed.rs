@@ -458,17 +458,19 @@ impl HandedCalls {
     /// [`Self::call`] for an agent that must have the answer by `answer_by`: a tool that holds its answer for work to end
     /// ends the hold by then ([`mixdog_core_api::domain::tool::CallOptions::answer_by`]).
     pub async fn call_by(&self, call: ToolCall, answer_by: Option<std::time::Instant>) -> Handed {
-        self.call_by_in_space(call, answer_by, self.computer_coordinate_space).await
+        self.call_by_in_space(call, answer_by, self.computer_coordinate_space, false).await
     }
 
-    /// [`Self::call_by`] with an explicit pointer coordinate convention resolved for the active agent session/model.
+    /// [`Self::call_by`] with an explicit pointer coordinate convention and passive-wait user-input wake policy resolved
+    /// for the active agent session/model.
     pub async fn call_by_in_space(
         &self,
         call: ToolCall,
         answer_by: Option<std::time::Instant>,
         space: mixdog_core_api::domain::computer::CoordinateSpace,
+        ignore_user_input_wake: bool,
     ) -> Handed {
-        self.calls_by(std::slice::from_ref(&call), answer_by, space).await.pop().expect("an outcome for every call")
+        self.calls_by(std::slice::from_ref(&call), answer_by, space, ignore_user_input_wake).await.pop().expect("an outcome for every call")
     }
 
     /// Runs `calls`, made together, in their order, each as [`Self::call`] runs one: each stretch of consecutive calls
@@ -476,7 +478,7 @@ impl HandedCalls {
     /// its own once every call before it has ended. A refused or failed call does not stop the calls after it. The
     /// outcomes are in the calls' order; what a batch adds beside its results is given with its last call's.
     pub async fn calls(&self, calls: &[ToolCall]) -> Vec<Handed> {
-        self.calls_by(calls, None, self.computer_coordinate_space).await
+        self.calls_by(calls, None, self.computer_coordinate_space, false).await
     }
 
     async fn calls_by(
@@ -484,10 +486,12 @@ impl HandedCalls {
         calls: &[ToolCall],
         answer_by: Option<std::time::Instant>,
         space: mixdog_core_api::domain::computer::CoordinateSpace,
+        ignore_user_input_wake: bool,
     ) -> Vec<Handed> {
         let mut lane = (*lock(&self.fresh))(Arc::clone(&self.repeat));
         *lock(&lane.answer_by) = answer_by;
         lane.run.computer_coordinate_space = Some(space);
+        lane.run.ignore_user_input_wake = ignore_user_input_wake;
         let ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
         {
             let mut active = lock(&self.active);

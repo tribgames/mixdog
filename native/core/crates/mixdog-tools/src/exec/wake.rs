@@ -24,6 +24,15 @@ pub trait QueuedWake: Send + Sync {
     /// is neither returned nor consumed.
     fn take_queued(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<WakeReason>;
 
+    /// Returns (and for a one-shot notification wake, consumes) a deliverable notification wake already queued for
+    /// `thread` when a wait that ignores `UserInput` begins.
+    fn take_queued_notification(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<Option<String>> {
+        match self.take_queued(thread, waited_task_id) {
+            Some(WakeReason::Notification(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Whether `thread` currently holds an unconsumed deliverable notification wake (read-only).
     fn has_notification(&self, _thread: &ThreadId) -> bool {
         false
@@ -38,6 +47,7 @@ struct Waiter {
     /// Task id this waiter is waiting on; a notification for this same task does not release the wait as a "still running"
     /// notification wake, since its own settled signal delivers the completion.
     waited_task_id: Option<String>,
+    wake_on_user_input: bool,
     reason: Mutex<Option<WakeReason>>,
     notify: Notify,
 }
@@ -51,11 +61,14 @@ fn clean_task_id(task_id: Option<&str>) -> Option<String> {
 }
 
 impl Waiter {
-    fn new(waited_task_id: Option<String>) -> Self {
-        Self { waited_task_id, reason: Mutex::new(None), notify: Notify::new() }
+    fn new(waited_task_id: Option<String>, wake_on_user_input: bool) -> Self {
+        Self { waited_task_id, wake_on_user_input, reason: Mutex::new(None), notify: Notify::new() }
     }
 
     fn release(&self, wake: WakeReason) -> bool {
+        if matches!(wake, WakeReason::UserInput) && !self.wake_on_user_input {
+            return false;
+        }
         let mut reason = lock(&self.reason);
         match (&*reason, &wake) {
             (None, _) => {
@@ -113,8 +126,15 @@ impl WakeHub {
     /// Starts a wait for `thread` on `task_id` (when waiting on a specific task). User input outranks a notification,
     /// and a pending notification for `task_id` itself does not release this wait.
     pub fn begin_for_task(self: &Arc<Self>, thread: &ThreadId, task_id: Option<&str>) -> WaitGuard {
+        self.begin_with_options(thread, task_id, true)
+    }
+
+    /// Starts a wait for `thread` on `task_id` with explicit control over whether queued `UserInput` wakes release it.
+    /// When `wake_on_user_input` is `false`, pending user input does not release the wait, while deliverable background
+    /// task notifications still do.
+    pub fn begin_with_options(self: &Arc<Self>, thread: &ThreadId, task_id: Option<&str>, wake_on_user_input: bool) -> WaitGuard {
         let waited = clean_task_id(task_id);
-        let waiter = Arc::new(Waiter::new(waited.clone()));
+        let waiter = Arc::new(Waiter::new(waited.clone(), wake_on_user_input));
 
         let user_pending = {
             let mut state = lock(&self.state);
@@ -122,28 +142,39 @@ impl WakeHub {
             state.user_pending.contains(thread)
         };
 
-        if user_pending {
+        if wake_on_user_input && user_pending {
             waiter.release(WakeReason::UserInput);
         } else if lock(&waiter.reason).is_none() {
             let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
             for source in sources {
-                if matches!(lock(&waiter.reason).as_ref(), Some(WakeReason::UserInput)) {
-                    break;
-                }
-                let Some(reason) = source.take_queued(thread, waited.as_deref()) else { continue };
-                match reason {
-                    WakeReason::UserInput => {
-                        let waiters: Vec<Arc<Waiter>> = lock(&self.state).waiters.get(thread).cloned().unwrap_or_default();
-                        for active in &waiters {
-                            active.release(WakeReason::UserInput);
-                        }
+                if wake_on_user_input {
+                    if matches!(lock(&waiter.reason).as_ref(), Some(WakeReason::UserInput)) {
                         break;
                     }
-                    WakeReason::Notification(id) => {
-                        let id = clean_task_id(id.as_deref());
-                        if waited.is_none() || id != waited {
-                            self.notification(thread, id.as_deref());
+                    let Some(reason) = source.take_queued(thread, waited.as_deref()) else { continue };
+                    match reason {
+                        WakeReason::UserInput => {
+                            let waiters: Vec<Arc<Waiter>> = lock(&self.state).waiters.get(thread).cloned().unwrap_or_default();
+                            for active in &waiters {
+                                active.release(WakeReason::UserInput);
+                            }
+                            break;
                         }
+                        WakeReason::Notification(id) => {
+                            let id = clean_task_id(id.as_deref());
+                            if waited.is_none() || id != waited {
+                                self.notification(thread, id.as_deref());
+                            }
+                        }
+                    }
+                } else {
+                    if lock(&waiter.reason).is_some() {
+                        break;
+                    }
+                    let Some(id) = source.take_queued_notification(thread, waited.as_deref()) else { continue };
+                    let id = clean_task_id(id.as_deref());
+                    if waited.is_none() || id != waited {
+                        self.notification(thread, id.as_deref());
                     }
                 }
             }
@@ -489,9 +520,45 @@ mod tests {
         let thread = ThreadId::from("t");
         let wait = hub.begin(&thread);
         assert!(!wait.woken());
-
         hub.sync_pending(&thread, true);
         assert!(hub.user_pending(&thread));
         assert_eq!(wait.released().await, WakeReason::UserInput);
+    }
+
+    #[tokio::test]
+    async fn wait_ignoring_user_input_stays_asleep_on_user_input_but_wakes_on_notifications() {
+        struct BothQueued {
+            notif: Mutex<Option<Option<String>>>,
+        }
+        impl QueuedWake for BothQueued {
+            fn take_queued(&self, _thread: &ThreadId, _waited_task_id: Option<&str>) -> Option<WakeReason> {
+                Some(WakeReason::UserInput)
+            }
+            fn take_queued_notification(&self, _thread: &ThreadId, _waited_task_id: Option<&str>) -> Option<Option<String>> {
+                self.notif.lock().unwrap().take()
+            }
+        }
+
+        let hub = WakeHub::new();
+        let thread = ThreadId::from("t");
+        hub.user_input(&thread);
+        assert!(hub.user_pending(&thread));
+
+        // Pre-existing user_pending + subsequent user_input/sync_pending do not wake an ignoring waiter.
+        let wait = hub.begin_with_options(&thread, None, false);
+        assert!(!wait.woken(), "pre-existing user_pending must not release a wait ignoring UserInput");
+        assert_eq!(hub.user_input(&thread), 0);
+        hub.sync_pending(&thread, true);
+        assert!(!wait.woken(), "subsequent user_input/sync_pending must not release a wait ignoring UserInput");
+
+        // Deliverable notifications still release it even while user_pending is true.
+        assert_eq!(hub.notification(&thread, Some("job-1")), 1);
+        assert_eq!(wait.released().await, WakeReason::Notification(Some("job-1".into())));
+        drop(wait);
+
+        // Pre-queued notification is also taken when entering while user_pending is true.
+        hub.register_queued(Arc::new(BothQueued { notif: Mutex::new(Some(Some("job-2".into()))) }));
+        let pre = hub.begin_with_options(&thread, None, false);
+        assert_eq!(pre.released().await, WakeReason::Notification(Some("job-2".into())));
     }
 }

@@ -3792,7 +3792,7 @@ fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
     for raw in [include_str!("specs/task.json"), include_str!("specs/task.agent.json")] {
         let spec: JsonValue = serde_json::from_str(raw).unwrap();
         let desc = spec["description"].as_str().unwrap();
-        assert!(desc.contains("new user input or a deliverable task notification arrives"), "{desc}");
+        assert!(desc.contains("new user input (if mid-turn steering is supported) or a deliverable task notification arrives"), "{desc}");
         let props = &spec["inputSchema"]["properties"];
         assert_eq!(props["action"]["enum"], serde_json::json!(["list", "read", "wait", "cancel"]));
         assert_eq!(props["output"]["enum"], serde_json::json!(["new", "tail"]));
@@ -3801,7 +3801,7 @@ fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
     for raw in [include_str!("specs/shell.powershell.json"), include_str!("specs/shell.posix.json")] {
         let spec: JsonValue = serde_json::from_str(raw).unwrap();
         let desc = spec["description"].as_str().unwrap();
-        assert!(desc.contains("on new user input or a deliverable task notification, backgrounds"), "{desc}");
+        assert!(desc.contains("on new user input (if mid-turn steering is supported) or a deliverable task notification, backgrounds"), "{desc}");
         let props = &spec["inputSchema"]["properties"];
         for key in ["command", "cwd", "background", "wait_ms", "timeout_ms"] {
             assert!(props.get(key).is_some(), "missing {key}");
@@ -5057,5 +5057,65 @@ mod undo_provenance_tests {
         let rec = prov.get("task-survrace").expect("provenance record");
         assert!(rec.state.is_terminal(), "provenance must be marked settled even if survivors exit before track_survivors: {rec:?}");
         assert!(rec.settled_at_ms.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_and_task_wait_ignore_user_input_wake_when_configured_but_honor_notifications_and_cancel() {
+        let rig = rig();
+        let hub = rig.runtime.config.wake.clone();
+        let thread = ThreadId::from("t");
+
+        // 1. Default (`ignore_user_input_wake == false`) still backgrounds shell immediately on pending user input.
+        hub.user_input(&thread);
+        let default_out = body(rig.shell.call(&ctx(&rig, "s-default"), serde_json::json!({"command": "long-running-cmd", "wait_ms": 5_000})).await);
+        assert!(default_out.contains("moved to background on new user input"), "default shell must background on user input: {default_out}");
+
+        let foreground = async |id: &str, on_wait: &dyn Fn(&ToolContext)| {
+            let mut call = ctx(&rig, id);
+            call.options.ignore_user_input_wake = true;
+            let run = rig.shell.call(&call, serde_json::json!({"command": "long-running-cmd", "wait_ms": 60_000}));
+            tokio::pin!(run);
+            tokio::select! {
+                outcome = &mut run => panic!("shell returned before registering its wait: {}", body(outcome)),
+                () = async {
+                    while hub.active_waits(&thread) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                } => on_wait(&call),
+            }
+            run.await
+        };
+
+        // 2. With `ignore_user_input_wake == true`, pending user input must NOT background shell early; it waits for the
+        //    foreground command to finish (or hit its own hold/notification/cancel).
+        let done_out = foreground("s-nosteer", &|_| {
+            // Extra user_input while waiting must still be ignored.
+            assert_eq!(hub.user_input(&thread), 0);
+            // Exiting the process completes the foreground shell normally.
+            let mut senders = rig.processes.senders.lock().unwrap();
+            let (tx, seq) = senders.get_mut(&ProcessHandle("task-s-nosteer".into())).unwrap();
+            send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        })
+        .await;
+        let done_text = body(Ok(done_out.expect("foreground success")));
+        assert!(!done_text.contains("moved to background"), "non-steerable shell must finish in foreground: {done_text}");
+
+        // 3. Deliverable task notifications STILL wake a foreground shell even while `user_pending` is true.
+        let notif_out = foreground("s-notif", &|_| assert_eq!(hub.notification(&thread, Some("task-other")), 1)).await;
+        let notif_text = body(notif_out);
+        assert!(
+            notif_text.contains("moved to background") && !notif_text.contains("new user input"),
+            "notification must still background non-steerable shell: {notif_text}"
+        );
+
+        // 4. `task wait` with `ignore_user_input_wake == true` does not refuse on `user_pending` and runs to ceiling.
+        let mut wait_ctx = ctx(&rig, "w-nosteer");
+        wait_ctx.options.ignore_user_input_wake = true;
+        let waited = body(rig.task.call(&wait_ctx, serde_json::json!({"action": "wait", "task_id": "task-s-default", "timeout_ms": 10_000})).await);
+        assert!(waited.contains("Wait ceiling reached"), "non-steerable task wait must not refuse on user_pending: {waited}");
+
+        // 5. Explicit cancellation still cancels a foreground shell immediately even while `ignore_user_input_wake == true`.
+        let cancelled = foreground("s-cancel", &|call| call.cancel.cancel()).await.unwrap_err();
+        assert_eq!(cancelled.code, ToolErrorCode::Cancelled);
     }
 }
