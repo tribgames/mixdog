@@ -402,9 +402,10 @@ export const STORES = {
   mixdogd: ['mixdog-cli'],
   relay: ['mixdog-relay'],
 };
-// The key mixdogd-windows keeps the Windows dev programs under, before store_key_mixdogd_dev (release-gate.yml
-// `mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-`, on an X64 runner either way).
-export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-dev-controls-';
+// The key mixdogd-windows keeps the Windows dev programs under on hosted windows-2022 (zstd compression), before
+// store_key_mixdogd_dev (release-gate.yml `mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-${{ steps.store-compression.outputs.flavor }}-dev-controls-`,
+// on an X64 runner either way). Self-hosted Windows runners without zstd write `-gzip-` entries, which never trigger hosted hand-off.
+export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-zstd-dev-controls-';
 
 /**
  * The inputs of a program built from `packages`, as indexes into `stage`: every tracked file of the crates its build compiles, the
@@ -647,8 +648,9 @@ export function selectCore({
         // delays core-tests-macos. Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
         // runner does not recompile workspace crates, unless the dev daemon builds there: queued behind that build it ended
         // the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends (613-973 s on release calls) before
-        // desktop-computer, which waits for that build. It stays on `windows-2022` on release calls so `mixdog-pc2` stays
-        // free for `mixdogd-build.yml`; Linux stays on hosted `ubuntu-22.04`.
+        // desktop-computer, which waits for that build. Linux lint runs on `mixdog-pc-linux2` when online on non-release
+        // runs (keeping `mixdog-pc-linux` free for `core-build-linux` and `mixdogd-linux`). On release calls, both stay on
+        // their hosted runners so `mixdog-pc2` and `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
@@ -656,7 +658,9 @@ export function selectCore({
               ? OWN_MACS.macos_side
               : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
-                : runner,
+                : os === 'linux' && !reserveForMixdogd && ownMachines.includes('mixdog-pc-linux2')
+                  ? 'mixdog-pc-linux2'
+                  : runner,
         }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);

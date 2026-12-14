@@ -127,7 +127,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/1of3",
+      "id": "linux/desktop-slow/1of6",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -148,7 +148,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/2of3",
+      "id": "linux/desktop-slow/2of6",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -160,7 +160,43 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/3of3",
+      "id": "linux/desktop-slow/3of6",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/4of6",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/5of6",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/6of6",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -850,7 +886,14 @@
       "exclude": ["apps/desktop/src/main/web-push-electron-runtime.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#root", "linux/desktop-slow/2of3#root", "linux/desktop-slow/3of3#root"]
+          "anyOf": [
+            "linux/desktop-slow/1of6#root",
+            "linux/desktop-slow/2of6#root",
+            "linux/desktop-slow/3of6#root",
+            "linux/desktop-slow/4of6#root",
+            "linux/desktop-slow/5of6#root",
+            "linux/desktop-slow/6of6#root"
+          ]
         }
       ]
     },
@@ -861,7 +904,7 @@
       "include": ["apps/desktop/src/main/web-push-electron-runtime.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#desktop-slow-web-push"]
+          "anyOf": ["linux/desktop-slow/1of6#desktop-slow-web-push"]
         }
       ]
     },
@@ -872,7 +915,7 @@
       "include": ["apps/relay/lib/web-push.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#child:apps/relay/lib/web-push.test.mjs"]
+          "anyOf": ["linux/desktop-slow/1of6#child:apps/relay/lib/web-push.test.mjs"]
         }
       ]
     },

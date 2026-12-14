@@ -156,15 +156,16 @@ jobs:
         run: >-
           node scripts/ci/forget-kept-programs.mjs
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
-      # Match release-gate.yml self-hosted CARGO_BUILD_JOBS caps (DESKTOP-IBLP835 20c: 10; M4 10c: 6) without enabling
+      # Cap parallel compile jobs on self-hosted runners so concurrent legs do not oversubscribe the host
+      # (DESKTOP-IBLP835 20c: 8 Windows + 5 + 5 Linux = 18; M4 10c: 4 + 4 macOS = 8) without enabling
       # the parallel-compiler wrapper (shipped binaries compile on plain stable).
       - name: Cap parallel compile jobs on self-hosted runners
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            echo "CARGO_BUILD_JOBS=10" >> "$GITHUB_ENV"
+            echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
           elif [ "$RUNNER_OS" = macOS ]; then
-            echo "CARGO_BUILD_JOBS=6" >> "$GITHUB_ENV"
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
           fi
       # A hosted runner's: the project's own machine keeps its registry.
       - name: Restore cargo registry
@@ -212,7 +213,7 @@ jobs:
             # libvpx's configure takes its architecture from `uname -m` for every Darwin from 20 on and x86_64 for those
             # before (build/make/configure.sh, process_common_toolchain): named Darwin 19, it builds for the target.
             export CHOST=x86_64-apple-darwin19
-            export MAKEFLAGS="-j$(sysctl -n hw.ncpu)"
+            export MAKEFLAGS="-j4"
           fi
           cargo build --locked --release --manifest-path native/core/Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass --target ${{ matrix.target }}
           cargo build --locked --release --manifest-path native/core/Cargo.toml -p mixdog-entry --bin mixdog --target ${{ matrix.target }}
@@ -280,7 +281,7 @@ jobs:
             keep="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-release-build"
             mkdir -p "$keep/target-${{ matrix.target }}"
             target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$IMAGE")
-            jobs=(-e CARGO_BUILD_JOBS=6)
+            jobs=(-e CARGO_BUILD_JOBS=5)
           fi
           mkdir -p out "$keep/cargo-registry" "$keep/cargo-git"
           docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET \

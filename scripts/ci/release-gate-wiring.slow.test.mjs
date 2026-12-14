@@ -405,7 +405,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     assert.ok(!stepsOf(gate.jobs[name]).some((step) => /\bcargo\s/.test(step.run ?? '')), name);
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-slow']), /MIXDOGD_BIN|mixdogd/);
   assert.deepEqual(gate.jobs['desktop-slow'].needs, 'changes');
-  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3] });
+  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3, 4, 5, 6] });
   assert.deepEqual(gate.jobs['desktop-tests'].needs, 'changes');
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-tests']), /MIXDOGD_BIN|computer|windows|mixdogd/);
 
@@ -418,7 +418,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
   );
   assert.match(
     runOf(gate.jobs['desktop-slow']),
-    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/3/
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/6/
   );
   assert.doesNotMatch(
     JSON.stringify(gate.jobs['desktop-tests']),
@@ -1919,6 +1919,28 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
     assert.match(proof.run, /dev-store\.mjs dev-controls/);
     assert.match(save.if, /steps\.dev-inputs\.outputs\.cacheable == 'true'/);
   }
+  // mixdogd-windows separates its store key by active cache compression flavor (zstd vs gzip), and changes queries
+  // only zstd entries so a gzip entry written by self-hosted mixdog-pc2 never routes mixdogd-windows to a cold hosted miss.
+  const winDaemonSteps = stepsOf(gate.jobs['mixdogd-windows']);
+  const winCompressionIdx = winDaemonSteps.findIndex((step) => step.id === 'store-compression');
+  const winStoreIdx = winDaemonSteps.findIndex((step) => step.id === 'store');
+  assert.ok(winCompressionIdx >= 0 && winCompressionIdx < winStoreIdx, 'mixdogd-windows detects compression before restore');
+  assert.match(winDaemonSteps[winCompressionIdx].run, /command -v zstd >\/dev\/null 2>&1/);
+  assert.match(winDaemonSteps[winCompressionIdx].run, /flavor=zstd/);
+  assert.match(winDaemonSteps[winCompressionIdx].run, /flavor=gzip/);
+  assert.equal(
+    winDaemonSteps[winStoreIdx].with.key,
+    'mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-${{ steps.store-compression.outputs.flavor }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}'
+  );
+  assert.match(
+    stepsOf(gate.jobs.changes).find((step) => step.id === 'core').run,
+    /caches\?key=mixdogd-dev-windows-X64-zstd-dev-controls-&/
+  );
+  assert.equal(
+    stepsOf(gate.jobs['mixdogd-linux']).find((step) => step.id === 'store-compression'),
+    undefined,
+    'mixdogd-linux stays clean without compression-flavor routing'
+  );
   // the dependency entry is written by a build of every crate only, never by a push's selection
   for (const step of stepsOf(gate.jobs['core-build-linux']).filter((s) =>
     /in the cache|Save the compiled dependencies/.test(s.name ?? '')
@@ -2793,11 +2815,11 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     (s) => s.name === 'Cap parallel compile jobs on self-hosted runners'
   );
   assert.ok(mixdogdCapStep, 'mixdogd-build.yml caps self-hosted compile jobs');
-  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=10/);
-  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=6/);
+  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=8/);
+  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=4/);
   const mixdogdSteps = stepsOf(mixdogdBuild.jobs.build);
   const mixdogdLinuxContainerStep = mixdogdSteps.find((s) => /linux-build-core-old-glibc\.sh/.test(s.run ?? ''));
-  assert.match(mixdogdLinuxContainerStep.run, /jobs=\(-e CARGO_BUILD_JOBS=6\)/);
+  assert.match(mixdogdLinuxContainerStep.run, /jobs=\(-e CARGO_BUILD_JOBS=5\)/);
   assert.match(mixdogdLinuxContainerStep.run, /"\$\{jobs\[@\]\}"/);
   for (const [label, text] of [
     ['mixdogd-build.yml', read('.github/workflows/mixdogd-build.yml')],
@@ -2837,7 +2859,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.equal(lintCapStep.if, "runner.environment == 'self-hosted'");
   assert.match(
     lintCapStep.run,
-    /if \[\[ "\$\{\{ matrix\.os \}\}" == macos \]\]; then\s+echo "CARGO_BUILD_JOBS=2" >> "\$GITHUB_ENV"\s+else\s+echo "CARGO_BUILD_JOBS=8" >> "\$GITHUB_ENV"\s+fi/
+    /if \[\[ "\$\{\{ matrix\.os \}\}" == macos \]\]; then\s+echo "CARGO_BUILD_JOBS=2" >> "\$GITHUB_ENV"\s+elif \[\[ "\$\{\{ matrix\.os \}\}" == linux \]\]; then\s+echo "CARGO_BUILD_JOBS=3" >> "\$GITHUB_ENV"\s+else\s+echo "CARGO_BUILD_JOBS=4" >> "\$GITHUB_ENV"\s+fi/
   );
   const lintTargetStep = stepsOf(gate.jobs['core-lint']).find((s) => /CARGO_TARGET_DIR=/.test(s.run ?? ''));
   assert.ok(lintTargetStep, 'core-lint keeps its target folder outside the checkout on self-hosted runners');
@@ -2896,11 +2918,11 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.match(crossDockerfile, /ARG RUST_TOOLCHAIN/);
   assert.match(crossDockerfile, /MIXDOG_PREPARED_TOOLCHAIN="\$\{RUST_TOOLCHAIN\}"/);
 
-  // x86_64 macOS libvpx source build runs make across all cores
+  // x86_64 macOS libvpx source build caps make parallelism to avoid oversubscribing the 10-core M4 alongside the arm64 leg
   const nativeBuildStep = stepsOf(mixdogdBuild.jobs.build).find((s) => s.name === 'Build the programs');
   assert.match(
     nativeBuildStep.run,
-    /export CHOST=x86_64-apple-darwin19\s+export MAKEFLAGS="-j\$\(sysctl -n hw\.ncpu\)"/
+    /export CHOST=x86_64-apple-darwin19\s+export MAKEFLAGS="-j4"/
   );
 
   // macOS builds and tests in one job (`core-tests-macos`), with no archive build or separate pg job
@@ -3009,11 +3031,11 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
       .replaceAll('${{ env.CARGO_AUDIT_VERSION }}', '0.23.0')
       .replaceAll("${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}", 'shipping')
       .replaceAll('${{ steps.signing-module.outputs.month }}', '2026-12')
+      .replaceAll('${{ steps.store-compression.outputs.flavor }}', 'zstd')
       .replace(/\$\{\{\s*steps\.apt-key\.outputs\.key\s*\}\}/g, `office-debs-v1-ARM64-${h.slice(0, 32)}`)
       .replace(/\$\{\{\s*[^}]*signer_pin[^}]*\}\}/g, '0123456789abcdef')
       .replace(/\$\{\{[^}]+\}\}/g, h);
   };
-
   const savingActions = new Set();
   for (const entry of readdirSync(actionsDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;

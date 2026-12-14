@@ -417,20 +417,35 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
   // core-real (linux) always runs on hosted ubuntu-22.04 so the PC avoids a 4th concurrent Rust build;
-  // core-lint (windows) routes to mixdog-pc2 on non-release runs, while release calls keep
-  // mixdog-pc2, and mixdog-m4-gate free for mixdogd-build.yml and signing/packaging
+  // core-lint (linux) routes to mixdog-pc-linux2 and core-lint (windows) routes to mixdog-pc2 on non-release runs,
+  // while release calls keep mixdog-pc-linux2, mixdog-pc2, and mixdog-m4-gate free for
+  // mixdogd-build.yml and signing/packaging
   const realAndLint = (ownMachines, opts = {}) => {
     const run = select([], { all: true, ownMachines, ...opts });
     const of = (matrix, os) => JSON.parse(run[matrix]).include.find((entry) => entry.os === os).runner;
-    return [of('core_real_matrix', 'linux'), of('lint_matrix', 'windows')];
+    return [of('core_real_matrix', 'linux'), of('lint_matrix', 'linux'), of('lint_matrix', 'windows')];
   };
-  assert.deepEqual(realAndLint([]), ['ubuntu-22.04', 'windows-2022']);
-  assert.deepEqual(realAndLint(['mixdog-pc-linux']), ['ubuntu-22.04', 'windows-2022']);
-  assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2']), ['ubuntu-22.04', 'mixdog-pc2']);
+  assert.deepEqual(realAndLint([]), ['ubuntu-22.04', 'ubuntu-22.04', 'windows-2022']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux']), ['ubuntu-22.04', 'ubuntu-22.04', 'windows-2022']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2']), [
+    'ubuntu-22.04',
+    'mixdog-pc-linux2',
+    'mixdog-pc2',
+  ]);
   assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2'], { release: true }), [
+    'ubuntu-22.04',
     'ubuntu-22.04',
     'windows-2022',
   ]);
+  // A push/PR Linux-only change also routes core-lint (linux) to mixdog-pc-linux2 when online
+  assert.deepEqual(
+    JSON.parse(select(['native/core/crates/delta/src/lib.rs'], { ownMachines: ['mixdog-pc-linux', 'mixdog-pc-linux2'] }).lint_matrix).include,
+    [{ os: 'linux', runner: 'mixdog-pc-linux2' }]
+  );
+  assert.deepEqual(
+    JSON.parse(select(['native/core/crates/delta/src/lib.rs'], { ownMachines: ['mixdog-pc-linux'] }).lint_matrix).include,
+    [{ os: 'linux', runner: 'ubuntu-22.04' }]
+  );
   const releaseLinuxOwn = select([], {
     all: true,
     release: true,
@@ -456,6 +471,10 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   assert.equal(
     JSON.parse(releaseLinuxOwn.core_real_matrix).include.find((entry) => entry.os === 'macos').runner,
     'macos-15'
+  );
+  assert.equal(
+    JSON.parse(releaseLinuxOwn.lint_matrix).include.find((entry) => entry.os === 'linux').runner,
+    'ubuntu-22.04'
   );
   assert.equal(
     JSON.parse(releaseLinuxOwn.lint_matrix).include.find((entry) => entry.os === 'macos').runner,
@@ -504,6 +523,11 @@ test('the full gate (a call, a manual full run) selects every crate on the three
       gateName
     );
     assert.equal(nonReleaseCall.macos_side, 'mixdog-m4-build2', gateName);
+    assert.equal(
+      JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'linux').runner,
+      'mixdog-pc-linux2',
+      gateName
+    );
     assert.equal(
       JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'macos').runner,
       'mixdog-m4-build2',
@@ -556,14 +580,30 @@ test('mixdog-pc2 never takes both the Windows dev daemon and core-lint: a stored
   assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${build.key}`])).runners, ['windows-2022', 'mixdog-pc2']);
   // an entry of other inputs is no hit
   assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${'0'.repeat(40)}`])).runners, ['mixdog-pc2', 'windows-2022']);
+  // a gzip-only cache entry (written by self-hosted mixdog-pc2 without zstd) or legacy unflavored key never triggers hosted hand-off
+  assert.deepEqual(
+    routed(new Set([`mixdogd-dev-windows-X64-gzip-dev-controls-${build.key}`])).runners,
+    ['mixdog-pc2', 'windows-2022']
+  );
+  assert.deepEqual(
+    routed(new Set([`mixdogd-dev-windows-X64-dev-controls-${build.key}`])).runners,
+    ['mixdog-pc2', 'windows-2022']
+  );
 });
 
 test('the stored key core-select looks for is the one mixdogd-windows keeps', () => {
   const gate = parse(readFileSync(new URL('../../.github/workflows/release-gate.yml', import.meta.url), 'utf8'));
-  const store = gate.jobs['mixdogd-windows'].steps.find((step) => step.id === 'store');
+  const steps = gate.jobs['mixdogd-windows'].steps;
+  const compression = steps.find((step) => step.id === 'store-compression');
+  const store = steps.find((step) => step.id === 'store');
+  assert.ok(compression && steps.indexOf(compression) < steps.indexOf(store));
+  assert.match(compression.run, /command -v zstd/);
+  assert.match(compression.run, /flavor=zstd/);
+  assert.match(compression.run, /flavor=gzip/);
   const key = store.with.key
     .replace('${{ matrix.os }}', 'windows')
     .replace('${{ runner.arch }}', 'X64')
+    .replace('${{ steps.store-compression.outputs.flavor }}', 'zstd')
     .replace('${{ needs.changes.outputs.store_key_mixdogd_dev }}', '');
   assert.equal(key, WINDOWS_DEV_STORE);
   assert.match(

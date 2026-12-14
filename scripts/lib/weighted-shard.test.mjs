@@ -85,7 +85,7 @@ test('partitionWeighted balances heavy files by LPT, respects pins, handles unkn
   );
 });
 
-test('desktop-shard-weights.json covers desktop slow and fast lanes as complete disjoint 3-way partitions', () => {
+test('desktop-shard-weights.json covers desktop slow (6-way) and fast (3-way) lanes as complete disjoint partitions', () => {
   const desktopDir = join(ROOT, 'apps/desktop');
   const listDesktop = (extraArgs) =>
     execFileSync(process.execPath, [join(ROOT, 'scripts/test.mjs'), '--list', ...extraArgs], {
@@ -96,32 +96,33 @@ test('desktop-shard-weights.json covers desktop slow and fast lanes as complete 
       .map((line) => line.trim().split(/\s+/)[1])
       .filter(Boolean);
 
-  for (const [lane, excludePath] of [
-    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs'],
-    ['fast', 'src/main/protocol/event-loop-lag.test.mjs'],
+  for (const [lane, excludePath, shardCount] of [
+    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs', 6],
+    ['fast', 'src/main/protocol/event-loop-lag.test.mjs', 3],
   ]) {
     const all = listDesktop(['--lane', lane, '--exclude-path', excludePath]).sort();
-    const shards = [1, 2, 3].map((shard) =>
+    const shards = Array.from({ length: shardCount }, (_, idx) =>
       listDesktop([
         '--lane',
         lane,
         '--exclude-path',
         excludePath,
-        `--test-shard=${shard}/3`,
+        `--test-shard=${idx + 1}/${shardCount}`,
         '--shard-weights',
         WEIGHTS_PATH,
       ])
     );
     const combined = shards.flat();
     assert.equal(combined.length, all.length, `${lane}: combined shard count equals unsharded count`);
-    assert.deepEqual([...combined].sort(), all, `${lane}: disjoint union of shards 1..3 equals full lane`);
+    assert.deepEqual([...combined].sort(), all, `${lane}: disjoint union of shards 1..${shardCount} equals full lane`);
     const cfg = loadShardWeights(WEIGHTS_PATH, lane);
     if (lane === 'slow') {
-      // Every Linux Electron slow test is pinned to shard 1 so shards 2 and 3 need no Electron binary.
+      // Every Linux Electron slow test is pinned to shard 1 so shards 2..6 need no Electron binary.
       for (const pinned of ['scripts/electron-fuses.slow.test.mjs', 'src/main/sharp-electron-linux.slow.test.mjs']) {
         assert.ok(shards[0].includes(pinned), `slow shard 1 includes ${pinned}`);
-        assert.ok(!shards[1].includes(pinned), `slow shard 2 excludes ${pinned}`);
-        assert.ok(!shards[2].includes(pinned), `slow shard 3 excludes ${pinned}`);
+        for (let i = 1; i < shardCount; i += 1) {
+          assert.ok(!shards[i].includes(pinned), `slow shard ${i + 1} excludes ${pinned}`);
+        }
       }
       const loads = shards.map((bucket) => bucket.reduce((sum, file) => sum + weightForFile(file, cfg), 0));
       const ratio = Math.max(...loads) / Math.min(...loads);

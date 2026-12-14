@@ -460,15 +460,16 @@ jobs:
           fi
           echo "eligible own machines: ${online:-none}" >&2
           args+=(--own-machines "$online")
-          # The Windows dev programs the store already holds (core-select.mjs WINDOWS_DEV_STORE), on main or this ref: with its
-          # entry, mixdogd-windows only hands the programs off, on a hosted runner, and leaves mixdog-pc2 to core-lint. A listing
-          # that fails lists nothing, and the daemon builds where it did before.
+          # The Windows dev programs the store already holds in zstd format (core-select.mjs WINDOWS_DEV_STORE), on main or this
+          # ref: with a hosted-compatible zstd entry, mixdogd-windows only hands the programs off, on a hosted runner, and leaves
+          # mixdog-pc2 to core-lint. Gzip entries saved by self-hosted Windows runners without zstd use `-gzip-` and are excluded
+          # here so they never route mixdogd-windows to a cold hosted miss. A listing that fails lists nothing.
           stored="$RUNNER_TEMP/stored-keys"
           : > "$stored"
           refs=(refs/heads/main)
           if [[ "$GITHUB_REF" != refs/heads/main && -n "$GITHUB_REF" ]]; then refs+=("$GITHUB_REF"); fi
           for ref in "${refs[@]}"; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=mixdogd-dev-windows-X64-dev-controls-&ref=$ref&per_page=100" \
+            gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=mixdogd-dev-windows-X64-zstd-dev-controls-&ref=$ref&per_page=100" \
               --jq '.actions_caches[].key' >> "$stored" || echo "the store listing of $ref failed" >&2
           done
           args+=(--stored-keys "$stored")
@@ -1165,7 +1166,7 @@ jobs:
 
   # Every *.test.mjs under apps/desktop runs here by existing. The fast lane is
   # split in three; the slow lane (*.slow.test.mjs, git-cli owns minutes of real
-  # git process work) is its own job (desktop-slow), also in three shards; the gate finishes at the longest of them.
+  # git process work) is its own job (desktop-slow), in six shards; the gate finishes at the longest of them.
   # Depends on nothing a producer builds, so its receipts do not wait on or die with the Windows boot's inputs (desktop-computer).
   desktop-tests:
     needs: changes
@@ -1470,7 +1471,7 @@ jobs:
         with:
           name: windows-desktop-computer-1of1
 
-  # The desktop's slow lane, in three shards like the fast one. No *.slow.test.* file under apps/desktop reads MIXDOGD_BIN or
+  # The desktop's slow lane, in six shards. No *.slow.test.* file under apps/desktop reads MIXDOGD_BIN or
   # MIXDOG_TEST_NATIVE_DIR (nor imports a module that does), so it takes no daemon and waits for no producer.
   desktop-slow:
     needs: changes
@@ -1480,12 +1481,12 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-22.04
     env:
-      MIXDOG_LEG: linux/desktop-slow/${{ matrix.shard }}of3
+      MIXDOG_LEG: linux/desktop-slow/${{ matrix.shard }}of6
       MIXDOG_LEG_OS: linux
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1581,12 +1582,12 @@ jobs:
       # suites resolve in native-tools/.
       - name: Stage the native tools
         run: node scripts/stage-native-tools.mjs
-      - name: Run the desktop slow lane (shard ${{ matrix.shard }}/3)
+      - name: Run the desktop slow lane (shard ${{ matrix.shard }}/6)
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-slow.json
         # Cap worker processes on 4-vCPU runners so concurrent cold Chrome + esbuild launches do not contend with heavy bundling tests.
-        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
+        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/6 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
       # web-push-electron-runtime.slow.test.mjs runs apps/relay/lib/web-push.test.mjs under Electron, whose receipt is a child slot of
       # the plan's: a shard gets its files by their place in the lane's list, which any new slow file moves, so it runs here, in shard 1.
       - name: Run the Electron Web Push check by itself
@@ -1633,7 +1634,7 @@ jobs:
       - name: Upload the evidence of this leg
         uses: ./.github/actions/upload-evidence
         with:
-          name: linux-desktop-slow-${{ matrix.shard }}of3
+          name: linux-desktop-slow-${{ matrix.shard }}of6
 
 
   # Every *.test.mjs in the relay package runs here by existing
@@ -2463,7 +2464,7 @@ jobs:
       # concurrent jobs do not oversubscribe CPU/RAM and stall critical-path builds or trigger test timeouts.
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
-        run: printf 'CARGO_BUILD_JOBS=6\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
+        run: printf 'CARGO_BUILD_JOBS=5\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
       - uses: ./.github/actions/rustc-threads
       - name: Build the test binaries once (nextest archive)
         env:
@@ -2688,13 +2689,22 @@ jobs:
         shell: bash
     steps:
       # The key names the features the build enables: a program built with others is never taken for these (run 46145354382 stored
-      # a mixdogd built with none, whose provider requests went to the real API).
+      # a mixdogd built with none, whose provider requests went to the real API). It also includes the active archive compression
+      # flavor (zstd vs gzip) so a gzip entry saved on a self-hosted runner without zstd never collides with hosted windows-2022.
+      - name: Detect cache archive compression
+        id: store-compression
+        run: |
+          if command -v zstd >/dev/null 2>&1; then
+            echo "flavor=zstd" >> "$GITHUB_OUTPUT"
+          else
+            echo "flavor=gzip" >> "$GITHUB_OUTPUT"
+          fi
       - name: Take the programs of these inputs from the store
         id: store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
-          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
+          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-${{ steps.store-compression.outputs.flavor }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) across runs, shared with
       # core-tests-windows; the check below still refuses any untracked Cargo test target.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -3362,11 +3372,11 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
       # Critical-path Windows job on DESKTOP-IBLP835 (20 cores shared with mixdog-pc2, mixdog-pc-linux, mixdog-pc-linux2):
-      # match local cargo-gate's two-build share (10 jobs, 8 front-end threads) so the single-crate tail
-      # (mixdog-core-session -> mixdog-core -> test) saturates more cores while rustc-slot caps global concurrency.
+      # budget across the four concurrent PC lanes stays at 20 jobs total (8 + 5 + 4 + 3) while 8 front-end threads
+      # saturate the single-crate tail (mixdog-core-session -> mixdog-core -> test).
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
-        run: printf 'CARGO_BUILD_JOBS=10\nMIXDOG_RUSTC_THREADS=8\n' >> "$GITHUB_ENV"
+        run: printf 'CARGO_BUILD_JOBS=8\nMIXDOG_RUSTC_THREADS=8\n' >> "$GITHUB_ENV"
       - uses: ./.github/actions/rustc-threads
       # The one build of this job: every later nextest command is given the two files written here and compiles nothing.
       - name: Build the test binaries once
@@ -3964,8 +3974,10 @@ jobs:
         run: |
           if [[ "${{ matrix.os }}" == macos ]]; then
             echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          elif [[ "${{ matrix.os }}" == linux ]]; then
+            echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
           else
-            echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
           fi
       # A hosted runner's entry only: the project's own machine keeps its build folder.
       - name: Resolve the version-neutral Cargo cache key

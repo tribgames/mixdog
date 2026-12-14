@@ -20,9 +20,10 @@ run in the root fast and slow lanes. The lane comes from the file name:
 | `*.electron.test.mjs` | electron | `npm run test:electron` (apps/desktop); needs a real Electron and window-capture surface, never two runs at once |
 
 A file over ~10s alone is renamed `*.slow.test.mjs`; nothing else changes. The
-desktop fast lane is split three ways with `--test-shard=N/3` (forwarded to
-`node --test`), one machine per shard. The root default lane is sharded the
-same way by `scripts/ci/node-shards.mjs`, which sizes the count from the files
+desktop fast lane is split three ways and the slow lane six ways, one machine
+per shard. `scripts/test.mjs` assigns files using `scripts/ci/desktop-shard-weights.json`
+before calling `node --test`. The root default lane is sharded by
+`scripts/ci/node-shards.mjs`, which sizes the count from the files
 the lane discovers (one shard per 250 files, at most three; one today).
 
 ## Runner flags
