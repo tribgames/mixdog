@@ -397,7 +397,7 @@ pub async fn close_resolved_with_isolation(
             ..ClosedView::default()
         });
     }
-    let descendants = sessions.descendant_session_ids(session_id).await?;
+    let descendants = if !keep_row { sessions.descendant_session_ids(session_id).await? } else { Vec::new() };
     let mut hide_failed = Vec::new();
     sessions.clear_statusline_route(session_id);
     cancel_session_tasks(tasks, session_id, target, scope, owner_close);
