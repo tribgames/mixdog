@@ -723,13 +723,16 @@ impl Run {
     /// `settleSendResult` for a completed send: the request becomes the session's prefix baseline, the usage-based cache
     /// miss check runs (`traceActualCacheMiss`), and the one-shot intent is spent.
     fn settle_prefix(&mut self, response: &ModelResponse) {
-        let previous_guard = std::mem::replace(&mut self.carry.prefix_guard, self.guard_candidate.take());
-        self.prefix_guard_cache.remember_settled();
-        self.trace_actual_cache_miss(response, previous_guard.as_ref());
+        let had_previous_guard = self.carry.prefix_guard.is_some();
+        self.carry.prefix_guard = self.guard_candidate.take();
+        if let Some(guard) = self.carry.prefix_guard.as_mut() {
+            guard.settled_cache = self.prefix_guard_cache.remember_settled();
+        }
+        self.trace_actual_cache_miss(response, had_previous_guard);
         self.cache_break_intent = None;
     }
 
-    fn trace_actual_cache_miss(&mut self, response: &ModelResponse, previous_guard: Option<&crate::prefix_guard::Snapshot>) {
+    fn trace_actual_cache_miss(&mut self, response: &ModelResponse, had_previous_guard: bool) {
         use crate::cache_observation::{self, Request};
         use mixdog_core_api::domain::cache_tail::Counters;
 
@@ -790,7 +793,7 @@ impl Run {
             }
             record.insert("previousCachedPrefixTokens".into(), serde_json::json!(miss.previous_prefix));
             record.insert("idleMs".into(), serde_json::json!(miss.idle_ms));
-            record.insert("missingPrefixGuardBaseline".into(), serde_json::json!(previous_guard.is_none()));
+            record.insert("missingPrefixGuardBaseline".into(), serde_json::json!(!had_previous_guard));
             // These wire details compare adjacent requests, not necessarily the last measured observation.
             if let Some(changes) = mixdog_ai::providers::anthropic::prefix_trace::changes(thread) {
                 record.extend(changes);
@@ -2645,5 +2648,144 @@ mod retry_escalation_tests {
         )
         .await;
         assert_eq!(native_gemini_bridged, vec![(CoordinateSpace::Normalized1000, false)]);
+    }
+
+    #[tokio::test]
+    async fn cross_turn_run_reuses_prefix_digests_through_carry_snapshot_and_releases_on_drop() {
+        use std::collections::VecDeque;
+
+        use mixdog_core_api::domain::provider::Content;
+        use mixdog_core_api::domain::provider::Message;
+        use mixdog_core_api::domain::provider::Role;
+        use mixdog_core_api::domain::provider::StopReason;
+        use mixdog_core_api::domain::provider::StreamEvent;
+
+        struct SimpleStream(VecDeque<StreamEvent>);
+
+        #[async_trait]
+        impl ModelStream for SimpleStream {
+            async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+                self.0.pop_front().map(Ok)
+            }
+            fn delivery(&self) -> DeliveryState {
+                DeliveryState::Accepted
+            }
+            fn on_wire_left(&mut self, _left: Arc<dyn Fn() + Send + Sync>) {}
+        }
+
+        struct OkProvider {
+            id: ProviderId,
+            codec: MockCodec,
+            policy: RetryPolicy,
+            keepalive: KeepaliveSchedule,
+        }
+
+        #[async_trait]
+        impl ProviderAdapter for OkProvider {
+            fn id(&self) -> &ProviderId {
+                &self.id
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                &self.codec
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                &self.policy
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                &self.keepalive
+            }
+            async fn attempt(&self, _request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                Ok(Box::new(SimpleStream(
+                    vec![
+                        StreamEvent::TextDelta("ok".into()),
+                        StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                    ]
+                    .into(),
+                )))
+            }
+            fn release_send(&self, _group: &str) {}
+        }
+
+        let make_run = |messages: Vec<AgentMessage>, carry: RunCarry| {
+            let provider = Arc::new(OkProvider {
+                id: ProviderId::from("anthropic"),
+                codec: MockCodec,
+                policy: RetryPolicy::codex_default(),
+                keepalive: KeepaliveSchedule::SPEC,
+            });
+            let env = RunEnv {
+                clock: Arc::new(FixedClock),
+                jitter: Arc::new(HalfJitter),
+                waiter: Arc::new(RecordingWait::default()),
+                decider: Arc::new(StandardRetryDecider),
+                steer: Arc::new(EmptySteer),
+                observer: Arc::new(RecordingObserver::default()),
+                sink: Arc::new(NullSink),
+                gate: Arc::new(AllowAll),
+                guards: Arc::new(NoGuards),
+                compactor: None,
+                route: None,
+                skills: None,
+                hooks: None,
+                reuse: None,
+                reactions: None,
+                tail: None,
+                mcp: None,
+                side: None,
+                step_judge: None,
+                artifacts: None,
+                images: None,
+                failures: None,
+            };
+            let tokens = mixdog_rt::testing::tokens();
+            let tool_env = ToolEnv {
+                thread_id: ThreadId::from("t-prefix"),
+                turn_id: TurnId::from("r-prefix"),
+                cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("temp cwd"),
+                surface: SurfaceKind::Lead,
+                io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+                approvals: Arc::new(MockApprovalGate::default()),
+                files: Arc::new(MockFileService::default()),
+                processes: Arc::new(MockProcessManager::default()),
+                progress: Arc::new(MockProgress::default()),
+                deadline_of: None,
+                notify: None,
+                review: None,
+            };
+            let config = RunConfig::new(ThreadId::from("t-prefix"), TurnId::from("r-prefix"), "claude-sonnet-4-6");
+            Run::new(env, CancellationToken::new(), provider, ToolSet::with_builtins(Vec::new(), Vec::new()), tool_env, config, messages, carry)
+        };
+
+        let body = format!("standalone-carry-prefix-body: {}", "item ".repeat(120));
+        let turn1_messages = vec![
+            AgentMessage::new(Message::new(Role::System, Content::Text("rules".into()))),
+            AgentMessage::new(Message::new(Role::User, Content::Text(body.as_str().into()))),
+        ];
+        crate::prefix_guard::reset_test_digest_calls();
+        let out1 = make_run(turn1_messages, RunCarry::default()).run().await.expect("turn 1 completes");
+        assert_eq!(crate::prefix_guard::test_digest_calls(), 2, "turn 1 digests both prefix messages");
+
+        let turn2_messages = vec![
+            AgentMessage::new(Message::new(Role::System, Content::Text("rules".into()))),
+            AgentMessage::new(Message::new(Role::User, Content::Text(body.as_str().into()))),
+            AgentMessage::assistant("ok", Vec::new()),
+            AgentMessage::user("follow-up"),
+        ];
+        let carry2 = RunCarry { prefix_guard: out1.carry.prefix_guard.clone(), ..RunCarry::default() };
+        drop(out1);
+        crate::prefix_guard::reset_test_digest_calls();
+        let out2 = make_run(turn2_messages, carry2).run().await.expect("turn 2 completes");
+        assert_eq!(crate::prefix_guard::test_digest_calls(), 2, "turn 2 carrying previous Snapshot reuses settled prefix digests and hashes only new messages");
+
+        let guard2 = out2.carry.prefix_guard.clone().expect("turn 2 settled guard");
+        drop(out2);
+        let mut probe = crate::prefix_guard::SnapshotCache::default();
+        probe.seed_from_settled(&guard2);
+        let weak_msg = probe.entry_weak(1).expect("settled message cached while Snapshot lives");
+        drop(probe);
+        assert!(weak_msg.upgrade().is_some(), "held settled Snapshot retains cached Arc<Message>");
+
+        drop(guard2);
+        assert!(weak_msg.upgrade().is_none(), "dropping last settled Snapshot releases Arc<Message> immediately");
     }
 }

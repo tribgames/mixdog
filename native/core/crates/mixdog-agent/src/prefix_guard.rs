@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::Weak;
 
 use serde_json::Map;
 use serde_json::Value;
@@ -41,7 +42,7 @@ pub(crate) fn is_rewrite_intent(intent: &str) -> bool {
 }
 
 /// The fingerprint of one request (`snapshot`).
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub message_hashes: Vec<String>,
     pub request_prefix_hash: String,
@@ -49,6 +50,19 @@ pub struct Snapshot {
     pub model: String,
     pub tool_schema_hash: String,
     pub native_tool_schema_hash: String,
+    #[doc(hidden)]
+    pub settled_cache: SettledCacheLease,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.message_hashes == other.message_hashes
+            && self.request_prefix_hash == other.request_prefix_hash
+            && self.provider == other.provider
+            && self.model == other.model
+            && self.tool_schema_hash == other.tool_schema_hash
+            && self.native_tool_schema_hash == other.native_tool_schema_hash
+    }
 }
 
 /// What the comparison is told about the request (`options`).
@@ -122,6 +136,16 @@ fn finish_hex(hasher: Sha256) -> String {
 #[cfg(test)]
 std::thread_local! {
     static TEST_DIGEST_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_digest_calls() {
+    TEST_DIGEST_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn test_digest_calls() -> usize {
+    TEST_DIGEST_CALLS.with(std::cell::Cell::get)
 }
 
 fn message_digest(m: &Message) -> String {
@@ -301,34 +325,53 @@ const MAX_SETTLED_SNAPSHOT_CACHES: usize = 8;
 const MAX_CACHED_MESSAGES_PER_SNAPSHOT: usize = 4_096;
 const MAX_SETTLED_SNAPSHOT_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone)]
+#[derive(Debug)]
+struct LeaseInner;
+
+/// Cloneable lease tying a settled [`Snapshot`] to its cached per-message digests.
+/// Dropping the last clone unlinks the entry from `SETTLED_SNAPSHOT_CACHES`.
+#[derive(Clone, Debug, Default)]
+pub struct SettledCacheLease(Option<Arc<LeaseInner>>);
+
+impl Drop for LeaseInner {
+    fn drop(&mut self) {
+        let removed = {
+            let mut caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            caches.iter().position(|entry| std::ptr::eq(entry.lease.as_ptr(), self)).and_then(|index| caches.remove(index))
+        };
+        drop(removed);
+    }
+}
+
 struct SettledSnapshotEntry {
+    lease: Weak<LeaseInner>,
     entries: Arc<[(Arc<Message>, String, usize)]>,
     approx_bytes: usize,
 }
 
 static SETTLED_SNAPSHOT_CACHES: LazyLock<Mutex<VecDeque<SettledSnapshotEntry>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
-fn insert_settled_snapshot(caches: &mut VecDeque<SettledSnapshotEntry>, entry: SettledSnapshotEntry, max_entries: usize, max_bytes: usize) {
+fn insert_settled_snapshot(
+    caches: &mut VecDeque<SettledSnapshotEntry>,
+    entry: SettledSnapshotEntry,
+    max_entries: usize,
+    max_bytes: usize,
+) -> (bool, Vec<SettledSnapshotEntry>) {
+    let mut evicted = Vec::new();
     if entry.entries.is_empty() || entry.approx_bytes > max_bytes {
-        return;
-    }
-    let len = entry.entries.len();
-    let Some(tail_hash) = entry.entries.last().map(|(_, hash, _)| hash.as_str()) else {
-        return;
-    };
-    if let Some(idx) = caches.iter().position(|c| c.entries.len() == len && c.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash)) {
-        caches.remove(idx);
+        return (false, evicted);
     }
     caches.push_front(entry);
-    let mut total_bytes: usize = caches.iter().map(|c| c.approx_bytes).sum();
+    let mut total_bytes = caches.iter().fold(0usize, |acc, c| acc.saturating_add(c.approx_bytes));
     while caches.len() > max_entries || (caches.len() > 1 && total_bytes > max_bytes) {
-        if let Some(evicted) = caches.pop_back() {
-            total_bytes = total_bytes.saturating_sub(evicted.approx_bytes);
+        if let Some(popped) = caches.pop_back() {
+            total_bytes = total_bytes.saturating_sub(popped.approx_bytes);
+            evicted.push(popped);
         } else {
             break;
         }
     }
+    (true, evicted)
 }
 
 /// Per-message digest cache carried across request attempts so unchanged prefix messages
@@ -344,28 +387,37 @@ impl SnapshotCache {
         self.entries.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn entry_weak(&self, index: usize) -> Option<Weak<Message>> {
+        self.entries.get(index).map(|(msg, _, _)| Arc::downgrade(msg))
+    }
+
     pub(crate) fn seed_from_settled(&mut self, previous: &Snapshot) {
-        let Some(tail_hash) = previous.message_hashes.last() else {
+        let Some(lease) = previous.settled_cache.0.as_ref() else {
             return;
         };
-        let len = previous.message_hashes.len();
         let found = {
             let caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            caches.iter().find(|entry| entry.entries.len() == len && entry.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash)).cloned()
+            caches.iter().find(|entry| std::ptr::eq(entry.lease.as_ptr(), Arc::as_ptr(lease))).map(|entry| (Arc::clone(&entry.entries), entry.approx_bytes))
         };
-        if let Some(found) = found {
-            self.entries = found.entries.as_ref().to_vec();
-            self.approx_bytes = found.approx_bytes;
+        if let Some((entries, approx_bytes)) = found {
+            self.entries = entries.as_ref().to_vec();
+            self.approx_bytes = approx_bytes;
         }
     }
 
-    pub(crate) fn remember_settled(&self) {
+    pub(crate) fn remember_settled(&self) -> SettledCacheLease {
         if self.entries.is_empty() || self.entries.len() > MAX_CACHED_MESSAGES_PER_SNAPSHOT || self.approx_bytes > MAX_SETTLED_SNAPSHOT_CACHE_BYTES {
-            return;
+            return SettledCacheLease::default();
         }
-        let snapshot = SettledSnapshotEntry { entries: Arc::from(self.entries.as_slice()), approx_bytes: self.approx_bytes };
-        let mut caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        insert_settled_snapshot(&mut caches, snapshot, MAX_SETTLED_SNAPSHOT_CACHES, MAX_SETTLED_SNAPSHOT_CACHE_BYTES);
+        let lease = Arc::new(LeaseInner);
+        let snapshot = SettledSnapshotEntry { lease: Arc::downgrade(&lease), entries: Arc::from(self.entries.as_slice()), approx_bytes: self.approx_bytes };
+        let (inserted, evicted) = {
+            let mut caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            insert_settled_snapshot(&mut caches, snapshot, MAX_SETTLED_SNAPSHOT_CACHES, MAX_SETTLED_SNAPSHOT_CACHE_BYTES)
+        };
+        drop(evicted);
+        if inserted { SettledCacheLease(Some(lease)) } else { SettledCacheLease::default() }
     }
 }
 
@@ -396,6 +448,7 @@ fn snapshot_with_hashes<N: std::fmt::Debug>(message_hashes: Vec<String>, tools: 
         model: model.to_owned(),
         tool_schema_hash: finish_hex(tools_hasher),
         native_tool_schema_hash: finish_hex(native_hasher),
+        settled_cache: SettledCacheLease::default(),
     }
 }
 
@@ -656,21 +709,89 @@ mod tests {
     fn settled_snapshot_cache_enforces_byte_budget_and_skips_oversized_entries() {
         let make_entry = |tag: &str, approx_bytes: usize| {
             let msg = Arc::new(Message::new(Role::User, Content::Text(tag.into())));
-            let hash = format!("hash-{tag}");
-            SettledSnapshotEntry { entries: Arc::from(vec![(msg, hash, approx_bytes)]), approx_bytes }
+            let weak_msg = Arc::downgrade(&msg);
+            let lease = Arc::new(LeaseInner);
+            let entry =
+                SettledSnapshotEntry { lease: Arc::downgrade(&lease), entries: Arc::from(vec![(msg, format!("hash-{tag}"), approx_bytes)]), approx_bytes };
+            (lease, weak_msg, entry)
         };
 
         let mut caches = VecDeque::new();
-        insert_settled_snapshot(&mut caches, make_entry("huge", 2_000), 8, 1_000);
+        let (_huge_lease, huge_msg, huge_entry) = make_entry("huge", 2_000);
+        let (inserted, evicted) = insert_settled_snapshot(&mut caches, huge_entry, 8, 1_000);
+        drop(evicted);
+        assert!(!inserted);
         assert!(caches.is_empty());
+        assert!(huge_msg.upgrade().is_none(), "oversized entry must not retain messages");
 
-        insert_settled_snapshot(&mut caches, make_entry("s1", 400), 8, 1_000);
-        insert_settled_snapshot(&mut caches, make_entry("s2", 400), 8, 1_000);
-        insert_settled_snapshot(&mut caches, make_entry("s3", 400), 8, 1_000);
+        let (l1, w1, e1) = make_entry("s1", 400);
+        let (l2, w2, e2) = make_entry("s2", 400);
+        let (l3, w3, e3) = make_entry("s3", 400);
+        assert!(insert_settled_snapshot(&mut caches, e1, 8, 1_000).0);
+        assert!(insert_settled_snapshot(&mut caches, e2, 8, 1_000).0);
+        let (inserted, evicted) = insert_settled_snapshot(&mut caches, e3, 8, 1_000);
+        drop(evicted);
+        assert!(inserted);
         assert_eq!(caches.len(), 2);
         let total: usize = caches.iter().map(|c| c.approx_bytes).sum();
         assert!(total <= 1_000, "retained bytes {total} exceeded budget");
         assert_eq!(caches[0].entries[0].1, "hash-s3");
         assert_eq!(caches[1].entries[0].1, "hash-s2");
+        assert!(w1.upgrade().is_none(), "evicted entry must drop its Arc<Message> even while its lease handle still lives");
+        assert!(w2.upgrade().is_some());
+        assert!(w3.upgrade().is_some());
+        drop(l1);
+
+        let (_l4, w4, e4) = make_entry("s4", 400);
+        let (inserted, evicted) = insert_settled_snapshot(&mut caches, e4, 2, 10_000);
+        drop(evicted);
+        assert!(inserted);
+        assert_eq!(caches.len(), 2);
+        assert!(w2.upgrade().is_none());
+        assert!(w3.upgrade().is_some());
+        assert!(w4.upgrade().is_some());
+        drop((l2, l3));
+    }
+
+    #[test]
+    fn settled_snapshot_lease_seeds_while_held_unlinks_on_last_drop_and_ignores_equality() {
+        let mut msgs = vec![Message::new(Role::User, Content::Text("lease-m0".into())), Message::new(Role::Assistant, Content::Text("lease-m1".into()))];
+        let mut cache = SnapshotCache::default();
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let mut settled = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);
+        let weak_m0 = Arc::downgrade(&cache.entries[0].0);
+        let weak_m1 = Arc::downgrade(&cache.entries[1].0);
+
+        settled.settled_cache = cache.remember_settled();
+        drop(cache);
+        assert!(weak_m0.upgrade().is_some() && weak_m1.upgrade().is_some(), "settled lease keeps cached messages live");
+
+        // Lease is excluded from Snapshot fingerprint equality.
+        let unleased = snapshot::<()>(&msgs, &[], &[], "anthropic", "m");
+        assert_eq!(settled, unleased);
+
+        // An unleased snapshot with identical hashes must not seed from another lease.
+        let mut unseeded = SnapshotCache::default();
+        unseeded.seed_from_settled(&unleased);
+        assert!(unseeded.is_empty());
+
+        // Cloning the snapshot keeps the lease alive across drops and seeds cross-turn digest reuse.
+        let cloned = settled.clone();
+        drop(settled);
+        assert!(weak_m0.upgrade().is_some() && weak_m1.upgrade().is_some(), "cloned snapshot still owns the lease");
+
+        msgs.push(Message::new(Role::User, Content::Text("lease-m2".into())));
+        let mut next_cache = SnapshotCache::default();
+        next_cache.seed_from_settled(&cloned);
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let next = snapshot_with_cache::<()>(&mut next_cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1, "seeded turn digests only the newly appended message");
+        assert_eq!(next, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+        drop(next_cache);
+
+        // Dropping the last snapshot clone unlinks the settled entry and releases its Arc<Message> immediately.
+        drop(cloned);
+        assert!(weak_m0.upgrade().is_none() && weak_m1.upgrade().is_none(), "last lease drop must release settled message bodies");
     }
 }
