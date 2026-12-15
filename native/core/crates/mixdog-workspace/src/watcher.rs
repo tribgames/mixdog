@@ -154,6 +154,12 @@ pub fn backend_told() -> Option<Instant> {
 }
 
 fn enqueue_event(tx: &Sender<Message>, pending: &Arc<AtomicUsize>, event: notify::Result<notify::Event>) {
+    if let Ok(event) = &event
+        && !event.need_rescan()
+        && matches!(event.kind, EventKind::Access(_))
+    {
+        return;
+    }
     #[cfg(feature = "count-jobs")]
     if let Ok(event) = &event
         && !matches!(event.kind, EventKind::Access(_))
@@ -167,12 +173,32 @@ fn enqueue_event(tx: &Sender<Message>, pending: &Arc<AtomicUsize>, event: notify
     let _ = tx.send(Message::Event(event, change));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// Collects changed paths for a trailing window (`window_ms`) and pushes batches to the sink.
+    Batched(u64),
+    /// Tracks recursive OS coverage revisions only; never batches paths or pushes to the sink.
+    CoverageOnly,
+}
+
 struct Sub {
     path: PathBuf,
     recursive: bool,
     git_dirs: Vec<PathBuf>,
-    /// The trailing window this watch's events are collected for before they are pushed.
-    window_ms: u64,
+    delivery: Delivery,
+}
+
+impl Sub {
+    fn delivers_events(&self) -> bool {
+        matches!(self.delivery, Delivery::Batched(_))
+    }
+
+    fn window_ms(&self) -> Option<u64> {
+        match self.delivery {
+            Delivery::Batched(window_ms) => Some(window_ms),
+            Delivery::CoverageOnly => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -188,7 +214,11 @@ struct OsPath {
     /// ([`crate::pathguard::without_dot_steps`]): the backend is never given such a step.
     given: Option<(PathBuf, bool)>,
     recursive_refs: usize,
+    /// Recursive subscribers directly rooted at this path (excludes external git-dir watches).
+    recursive_sub_refs: usize,
     direct_refs: usize,
+    /// Refcounted git dirs attached by recursive subscribers rooted at this path.
+    git_dirs: Vec<(PathBuf, usize)>,
     coverage: Option<Arc<()>>,
     non_ignored_coverage: Option<Arc<()>>,
     ignore_matcher: Option<RootIgnoreMatcher>,
@@ -279,11 +309,45 @@ impl OsPath {
             self.non_ignored_coverage = Some(Arc::new(()));
         }
     }
+
+    fn add_git_dirs(&mut self, git_dirs: &[PathBuf]) {
+        let mut seen = Vec::with_capacity(git_dirs.len());
+        for git in git_dirs {
+            let key = comparable(git);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key.clone());
+            if let Some((_, refs)) = self.git_dirs.iter_mut().find(|(existing, _)| comparable(existing) == key) {
+                *refs += 1;
+            } else {
+                self.git_dirs.push((git.clone(), 1));
+            }
+        }
+    }
+
+    fn remove_git_dirs(&mut self, git_dirs: &[PathBuf]) {
+        let mut seen = Vec::with_capacity(git_dirs.len());
+        for git in git_dirs {
+            let key = comparable(git);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key.clone());
+            if let Some(pos) = self.git_dirs.iter().position(|(existing, _)| comparable(existing) == key) {
+                self.git_dirs[pos].1 -= 1;
+                if self.git_dirs[pos].1 == 0 {
+                    self.git_dirs.swap_remove(pos);
+                }
+            }
+        }
+    }
 }
 
 struct State {
     watcher: Option<Backend>,
     subs: HashMap<String, Sub>,
+    batched_subs: usize,
     os: HashMap<PathBuf, OsPath>,
     registry: crate::watch::WatchRegistry,
     /// Told when a hold's end opens a watch's handles again.
@@ -524,17 +588,20 @@ impl State {
         self.watcher.as_mut().map_or(Ok(()), Backend::settle)
     }
 
-    /// Opens again the OS watches under `root` that no other hold covers; the ids of the watches they serve.
+    /// Opens again the OS watches under `root` that no other hold covers; the ids of the event-delivering watches they serve.
     fn reopen_under(&mut self, root: &Path) -> Vec<String> {
         let paths: Vec<PathBuf> = self.os.values().map(|entry| entry.path.clone()).filter(|path| is_within(root, path) && !held(path)).collect();
         for path in &paths {
             // One the mutation left missing stays closed; its watches are told all the same.
             let _ = self.apply(path);
         }
+        if self.batched_subs == 0 {
+            return Vec::new();
+        }
         let reopened: Vec<PathBuf> = paths.iter().map(|path| comparable(path)).collect();
         self.subs
             .iter()
-            .filter(|(_, sub)| std::iter::once(&sub.path).chain(&sub.git_dirs).any(|path| reopened.contains(&comparable(path))))
+            .filter(|(_, sub)| sub.delivers_events() && std::iter::once(&sub.path).chain(&sub.git_dirs).any(|path| reopened.contains(&comparable(path))))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -576,6 +643,13 @@ impl State {
             return Some(named.clone());
         }
         let real = &self.os.get(&comparable(registered))?.real;
+        forms.iter().find_map(|form| below(real, form)).map(|rest| joined(registered, &rest))
+    }
+
+    fn spelled_with(registered: &Path, real: &Path, forms: &[PathBuf]) -> Option<PathBuf> {
+        if let Some(named) = forms.first().filter(|named| is_within(registered, named)) {
+            return Some(named.clone());
+        }
         forms.iter().find_map(|form| below(real, form)).map(|rest| joined(registered, &rest))
     }
 
@@ -645,6 +719,7 @@ impl FolderWatcher {
         let state = Arc::new(Mutex::new(State {
             watcher: Some(watcher),
             subs: HashMap::new(),
+            batched_subs: 0,
             os: HashMap::new(),
             registry: crate::watch::WatchRegistry::default(),
             sink: sink.clone(),
@@ -675,7 +750,7 @@ impl FolderWatcher {
         if !allow() {
             return Ok(false);
         }
-        Self::attach(&mut state, id, path, recursive, BATCH_WINDOW_MS)?;
+        Self::attach(&mut state, id, path, recursive, Delivery::Batched(BATCH_WINDOW_MS))?;
         Ok(true)
     }
 
@@ -683,10 +758,18 @@ impl FolderWatcher {
     /// the watch's alone; every other watch keeps its own, and consumers of one OS watch share the events, not the timing.
     pub fn watch_windowed(&self, id: &str, path: &Path, recursive: bool, window_ms: u64) -> WsResult<()> {
         let mut state = self.lock();
-        Self::attach(&mut state, id, path, recursive, window_ms)
+        Self::attach(&mut state, id, path, recursive, Delivery::Batched(window_ms))
     }
 
-    fn attach(state: &mut State, id: &str, path: &Path, recursive: bool, window_ms: u64) -> WsResult<()> {
+    /// Attaches a coverage-only recursive watch `id` to `path`: shares OS watches and maintains
+    /// coverage revisions like a recursive [`Self::watch`], without batching path strings or
+    /// pushing events to the sink.
+    pub fn watch_coverage(&self, id: &str, path: &Path) -> WsResult<()> {
+        let mut state = self.lock();
+        Self::attach(&mut state, id, path, true, Delivery::CoverageOnly)
+    }
+
+    fn attach(state: &mut State, id: &str, path: &Path, recursive: bool, delivery: Delivery) -> WsResult<()> {
         if state.subs.contains_key(id) {
             return Err(WsError::invalid("Watch id is already in use."));
         }
@@ -695,17 +778,33 @@ impl FolderWatcher {
         state.add_os(path, recursive).inspect_err(|_| {
             state.registry.remove(path, recursive);
         })?;
+        if recursive && let Some(entry) = state.os.get_mut(&comparable(path)) {
+            entry.recursive_sub_refs += 1;
+            entry.add_git_dirs(&git_dirs);
+        }
         for git in git_dirs.iter().filter(|g| !is_within(path, g)) {
             // A git dir that cannot be watched only loses its own events.
             let _ = state.add_os(git, true);
         }
-        state.subs.insert(id.to_owned(), Sub { path: path.to_path_buf(), recursive, git_dirs, window_ms });
+        if matches!(delivery, Delivery::Batched(_)) {
+            state.batched_subs += 1;
+        }
+        state.subs.insert(id.to_owned(), Sub { path: path.to_path_buf(), recursive, git_dirs, delivery });
         Ok(())
     }
 
     pub fn unwatch(&self, id: &str) {
         let mut state = self.lock();
         let Some(sub) = state.subs.remove(id) else { return };
+        if sub.delivers_events() {
+            state.batched_subs = state.batched_subs.saturating_sub(1);
+        }
+        if sub.recursive
+            && let Some(entry) = state.os.get_mut(&comparable(&sub.path))
+        {
+            entry.recursive_sub_refs = entry.recursive_sub_refs.saturating_sub(1);
+            entry.remove_git_dirs(&sub.git_dirs);
+        }
         state.registry.remove(&sub.path, sub.recursive);
         state.remove_os(&sub.path, sub.recursive);
         for git in sub.git_dirs.iter().filter(|g| !is_within(&sub.path, g)) {
@@ -789,10 +888,10 @@ impl FolderWatcher {
         self.lock().os.len()
     }
 
-    /// The batch window watch `id` was registered with; `None` for an id not watched.
+    /// The batch window watch `id` was registered with; `None` for an id not watched or a coverage-only watch.
     #[cfg(feature = "count-jobs")]
     pub fn window_of(&self, id: &str) -> Option<u64> {
-        self.lock().subs.get(id).map(|sub| sub.window_ms)
+        self.lock().subs.get(id).and_then(Sub::window_ms)
     }
 }
 
@@ -810,10 +909,15 @@ impl Drop for FolderWatcher {
 type Pending = HashMap<(String, ChangeKind), BTreeSet<String>>;
 
 fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
-    let base_kind = classify(&event.kind);
-    if matches!(event.kind, EventKind::Access(_)) {
+    if matches!(event.kind, EventKind::Access(_)) || event.paths.is_empty() || state.subs.is_empty() {
         return;
     }
+    let track_coverage = state.os.values().any(|os| os.recursive_sub_refs > 0 && os.coverage.is_some());
+    let deliver_events = state.batched_subs > 0;
+    if !track_coverage && !deliver_events {
+        return;
+    }
+    let base_kind = classify(&event.kind);
     let mut changed_all_roots = BTreeSet::new();
     let mut changed_non_ignored_roots = BTreeSet::new();
     let mut invalidate_ignore_roots = BTreeSet::new();
@@ -822,54 +926,77 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
         // Matched by resolved root, whatever spelling the backend named the file in; each watch takes it in its own spelling: two
         // watches may name one folder through different links.
         let forms = state.forms(reported);
-        for (id, sub) in &state.subs {
-            let in_folder = state.spelled(&sub.path, &forms);
-            let in_git = in_folder
-                .as_ref()
-                .and_then(|path| sub.git_dirs.iter().find(|g| is_within(g, path)).map(|g| (g, path.clone())))
-                .or_else(|| sub.git_dirs.iter().find_map(|g| state.spelled(g, &forms).map(|path| (g, path))));
-            let path = match (&in_git, in_folder) {
-                (Some((_, path)), _) => path.clone(),
-                (None, Some(path)) => path,
-                (None, None) => continue,
-            };
+        if track_coverage {
             // All-changes coverage observes every event, including ignored folders and git internals;
             // non-ignored coverage evaluates the root's cached ignore rules while unconditionally
             // pruning `.git` / `node_modules` and always invalidating on ignore control files.
-            if sub.recursive {
-                let root_key = comparable(&sub.path);
-                changed_all_roots.insert(root_key.clone());
-                match &in_git {
-                    Some((git, _)) => {
+            // Evaluated once per recursive root so coverage-only subscribers never duplicate work.
+            for (root_key, os) in &state.os {
+                if os.recursive_sub_refs == 0 || os.coverage.is_none() {
+                    continue;
+                }
+                let in_folder = State::spelled_with(&os.path, &os.real, &forms);
+                let mut matched_git = false;
+                let mut recognized_as_git_by_all = false;
+                for (git, refs) in &os.git_dirs {
+                    let git_path = in_folder.as_ref().and_then(|path| is_within(git, path).then(|| path.clone())).or_else(|| state.spelled(git, &forms));
+                    if let Some(path) = git_path {
+                        matched_git = true;
+                        // A git dir known to only some subscribers still counts as a folder path for the rest.
+                        if *refs == os.recursive_sub_refs {
+                            recognized_as_git_by_all = true;
+                        }
                         let relative = below(git, &path).unwrap_or_default();
                         if is_git_ignore_rule_path(&relative) {
                             invalidate_ignore_roots.insert(root_key.clone());
-                            changed_non_ignored_roots.insert(root_key);
+                            changed_non_ignored_roots.insert(root_key.clone());
                         }
                     }
-                    None => {
-                        let relative = below(&sub.path, &path).unwrap_or_default();
-                        if is_ignore_control_file(&relative) || is_dot_git_ignore_rule_path(&relative) {
-                            invalidate_ignore_roots.insert(root_key.clone());
-                            changed_non_ignored_roots.insert(root_key);
-                        } else if !is_search_pruned_path(&relative) {
-                            ignore_candidates.push((root_key, relative));
-                        }
+                }
+                if matched_git || in_folder.is_some() {
+                    changed_all_roots.insert(root_key.clone());
+                }
+                if !recognized_as_git_by_all && let Some(path) = in_folder {
+                    let relative = below(&os.path, &path).unwrap_or_default();
+                    if is_ignore_control_file(&relative) || is_dot_git_ignore_rule_path(&relative) {
+                        invalidate_ignore_roots.insert(root_key.clone());
+                        changed_non_ignored_roots.insert(root_key.clone());
+                    } else if !changed_non_ignored_roots.contains(root_key) && !is_search_pruned_path(&relative) {
+                        ignore_candidates.push((root_key.clone(), relative));
                     }
                 }
             }
-            let kind = if let Some((git, _)) = in_git {
-                let relative = below(git, &path).unwrap_or_default();
-                if !git_event_delivered(&relative) {
+        }
+        if deliver_events {
+            for (id, sub) in &state.subs {
+                if !sub.delivers_events() {
                     continue;
                 }
-                ChangeKind::Git
-            } else if sub.recursive || path.parent().is_some_and(|p| comparable(p) == comparable(&sub.path)) || comparable(&path) == comparable(&sub.path) {
-                base_kind
-            } else {
-                continue;
-            };
-            pending.entry((id.clone(), kind)).or_default().insert(path.to_string_lossy().into_owned());
+                let in_folder = state.spelled(&sub.path, &forms);
+                let in_git = in_folder
+                    .as_ref()
+                    .and_then(|path| sub.git_dirs.iter().find(|g| is_within(g, path)).map(|g| (g.as_path(), path.clone())))
+                    .or_else(|| sub.git_dirs.iter().find_map(|g| state.spelled(g, &forms).map(|path| (g.as_path(), path))));
+                let (path, kind) = match (in_git, in_folder) {
+                    (Some((git, path)), _) => {
+                        let relative = below(git, &path).unwrap_or_default();
+                        if !git_event_delivered(&relative) {
+                            continue;
+                        }
+                        (path, ChangeKind::Git)
+                    }
+                    (None, Some(path)) => {
+                        if sub.recursive || path.parent().is_some_and(|p| comparable(p) == comparable(&sub.path)) || comparable(&path) == comparable(&sub.path)
+                        {
+                            (path, base_kind)
+                        } else {
+                            continue;
+                        }
+                    }
+                    (None, None) => continue,
+                };
+                pending.entry((id.clone(), kind)).or_default().insert(path.to_string_lossy().into_owned());
+            }
         }
     }
     for root in &invalidate_ignore_roots {
@@ -945,15 +1072,20 @@ impl Batcher {
     fn arm(&mut self, state: &State, now: Instant) {
         for (id, _) in self.pending.keys() {
             if !self.flush_at.contains_key(id) {
-                let window_ms = state.subs.get(id).map_or(BATCH_WINDOW_MS, |sub| sub.window_ms);
+                let window_ms = state.subs.get(id).and_then(Sub::window_ms).unwrap_or(BATCH_WINDOW_MS);
                 self.flush_at.insert(id.clone(), now + Duration::from_millis(window_ms));
             }
         }
     }
 
     fn overflow(&mut self, state: &State, now: Instant) {
-        for id in state.subs.keys() {
-            self.pending.entry((id.clone(), ChangeKind::Overflow)).or_default();
+        if state.batched_subs == 0 {
+            return;
+        }
+        for (id, sub) in &state.subs {
+            if sub.delivers_events() {
+                self.pending.entry((id.clone(), ChangeKind::Overflow)).or_default();
+            }
         }
         self.arm(state, now);
     }
@@ -990,6 +1122,15 @@ pub(crate) fn queue_test_change(watcher: &FolderWatcher, path: PathBuf) {
     let mut batcher = Batcher::default();
     batcher.event(&mut watcher.lock(), &event, Instant::now());
     // Deliberately do not deliver the batch: search freshness must not depend on it.
+}
+
+#[cfg(test)]
+pub(crate) fn test_route_change(watcher: &FolderWatcher, path: PathBuf) -> Vec<(String, ChangeKind, Vec<String>)> {
+    let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path);
+    let now = Instant::now();
+    let mut batcher = Batcher::default();
+    batcher.event(&mut watcher.lock(), &event, now);
+    batcher.flush(now + Duration::from_millis(BATCH_WINDOW_MS)).into_iter().map(|((id, kind), paths)| (id, kind, paths.into_iter().collect())).collect()
 }
 
 fn run(rx: Receiver<Message>, state: Arc<Mutex<State>>, sink: Arc<dyn ChangeSink>) {
@@ -1542,5 +1683,341 @@ mod tests {
         Batcher::default().event(&mut watcher.lock(), &rescan, Instant::now());
         assert!(watcher.coverage_for("w", true).is_none());
         assert!(watcher.coverage_for("w", false).is_none());
+    }
+
+    #[test]
+    fn coverage_only_watch_updates_revisions_without_batching_or_delivering_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::pathguard::canonical(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let watcher = FolderWatcher::without_backend(Arc::new(Collect(Mutex::new(tx))));
+        watcher.watch_coverage("cov-1", &root).unwrap();
+        watcher.watch_coverage("cov-2", &root).unwrap();
+        assert_eq!(watcher.open_watches(), 1);
+        #[cfg(feature = "count-jobs")]
+        assert_eq!(watcher.window_of("cov-1"), None);
+
+        let all_before = watcher.coverage_for("cov-1", true).expect("all coverage");
+        let non_before = watcher.coverage_for("cov-1", false).expect("non-ignored coverage");
+        assert!(Arc::ptr_eq(&all_before, &watcher.coverage_for("cov-2", true).unwrap()));
+        assert!(Arc::ptr_eq(&non_before, &watcher.coverage_for("cov-2", false).unwrap()));
+        assert!(Arc::ptr_eq(&all_before, &watcher.recursive_revision(&root).unwrap()));
+        assert!(Arc::ptr_eq(&non_before, &watcher.recursive_revision_for(&root, false).unwrap()));
+
+        let start = Instant::now();
+        let mut batcher = Batcher::default();
+        for noisy in [root.join("target/debug/foo.o"), root.join("node_modules/pkg/index.js"), root.join(".git/objects/ab/cd")] {
+            let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(noisy);
+            batcher.event(&mut watcher.lock(), &event, start);
+        }
+        assert!(batcher.deadline().is_none(), "coverage-only noise must not arm a batch deadline");
+        assert!(batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS)).is_empty());
+
+        let all_after_noise = watcher.coverage_for("cov-1", true).unwrap();
+        let non_after_noise = watcher.coverage_for("cov-1", false).unwrap();
+        assert!(!Arc::ptr_eq(&all_before, &all_after_noise));
+        assert!(Arc::ptr_eq(&non_before, &non_after_noise));
+
+        let mut current = non_after_noise;
+        for relevant in [root.join("src/lib.rs"), root.join(".git/info/exclude")] {
+            let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(relevant.clone());
+            batcher.event(&mut watcher.lock(), &event, start);
+            assert!(batcher.deadline().is_none());
+            assert!(batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS)).is_empty());
+            let next = watcher.coverage_for("cov-1", false).unwrap();
+            assert!(!Arc::ptr_eq(&current, &next), "expected {} to bump non-ignored coverage", relevant.display());
+            current = next;
+        }
+
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        let gitignore_event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(".gitignore"));
+        batcher.event(&mut watcher.lock(), &gitignore_event, start);
+        let after_gitignore = watcher.coverage_for("cov-1", false).unwrap();
+        assert!(!Arc::ptr_eq(&current, &after_gitignore));
+
+        let unignored_target = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("target/debug/foo.o"));
+        batcher.event(&mut watcher.lock(), &unignored_target, start);
+        let after_unignored = watcher.coverage_for("cov-1", false).unwrap();
+        assert!(!Arc::ptr_eq(&after_gitignore, &after_unignored));
+        assert!(batcher.deadline().is_none());
+
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        batcher.event(&mut watcher.lock(), &rescan, start);
+        assert!(watcher.coverage_for("cov-1", true).is_none());
+        assert!(watcher.coverage_for("cov-1", false).is_none());
+        assert!(watcher.recursive_revision(&root).is_none());
+        assert!(batcher.deadline().is_none(), "rescan must not arm a batch deadline for coverage-only watches");
+        assert!(batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS)).is_empty());
+
+        watcher.watch_coverage("cov-3", &root).unwrap();
+        let rearmed = watcher.coverage_for("cov-1", true).expect("rearmed coverage");
+        assert!(!Arc::ptr_eq(&all_after_noise, &rearmed));
+
+        let hold = hold_root(&root).unwrap();
+        assert!(watcher.coverage_for("cov-1", true).is_none());
+        drop(hold);
+        let after_hold = watcher.coverage_for("cov-1", true).expect("reopened coverage");
+        assert!(!Arc::ptr_eq(&rearmed, &after_hold));
+        assert!(rx.try_recv().is_err(), "coverage-only watches must never deliver sink events");
+
+        let mut under = watcher.subs_under(std::slice::from_ref(&root));
+        under.sort();
+        assert_eq!(under, ["cov-1", "cov-2", "cov-3"]);
+
+        watcher.unwatch("cov-1");
+        assert!(Arc::ptr_eq(&after_hold, &watcher.coverage_for("cov-2", true).unwrap()));
+        watcher.unwatch("cov-2");
+        watcher.unwatch("cov-3");
+        assert_eq!(watcher.open_watches(), 0);
+    }
+
+    #[test]
+    fn coverage_only_and_ordinary_watches_share_os_watch_while_only_ordinary_receives_batches_and_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::pathguard::canonical(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+
+        for coverage_first in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let watcher = FolderWatcher::without_backend(Arc::new(Collect(Mutex::new(tx))));
+            if coverage_first {
+                watcher.watch_coverage("cov-1", &root).unwrap();
+                watcher.watch("ordinary", &root, true).unwrap();
+                watcher.watch_coverage("cov-2", &root).unwrap();
+            } else {
+                watcher.watch("ordinary", &root, true).unwrap();
+                watcher.watch_coverage("cov-1", &root).unwrap();
+                watcher.watch_coverage("cov-2", &root).unwrap();
+            }
+            assert_eq!(watcher.open_watches(), 1);
+            let before = watcher.coverage_for("cov-1", true).unwrap();
+
+            let start = Instant::now();
+            let mut batcher = Batcher::default();
+            for path in [root.join("src/main.rs"), root.join(".git/index")] {
+                let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path);
+                batcher.event(&mut watcher.lock(), &event, start);
+            }
+            assert_eq!(batcher.deadline(), Some(start + Duration::from_millis(BATCH_WINDOW_MS)));
+            let batch = batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS));
+            assert_eq!(
+                batch,
+                [
+                    (("ordinary".into(), ChangeKind::Modified), BTreeSet::from([root.join("src/main.rs").to_string_lossy().into_owned()])),
+                    (("ordinary".into(), ChangeKind::Git), BTreeSet::from([root.join(".git/index").to_string_lossy().into_owned()])),
+                ]
+            );
+            let after_change = watcher.coverage_for("cov-1", true).unwrap();
+            assert!(!Arc::ptr_eq(&before, &after_change));
+            assert!(Arc::ptr_eq(&after_change, &watcher.coverage("ordinary").unwrap()));
+
+            let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+            batcher.event(&mut watcher.lock(), &rescan, start);
+            assert!(watcher.coverage_for("cov-1", true).is_none());
+            assert!(watcher.coverage("ordinary").is_none());
+            let overflow = batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS));
+            assert_eq!(overflow, [(("ordinary".into(), ChangeKind::Overflow), BTreeSet::new())]);
+
+            let hold = hold_root(&root).unwrap();
+            drop(hold);
+            let resumed: Vec<_> = rx.try_iter().collect();
+            assert_eq!(resumed, [("ordinary".to_owned(), Vec::new(), ChangeKind::Overflow)]);
+            let reopened = watcher.coverage_for("cov-1", true).expect("reopened coverage");
+
+            watcher.unwatch("ordinary");
+            assert_eq!(watcher.open_watches(), 1);
+            assert!(Arc::ptr_eq(&reopened, &watcher.coverage_for("cov-1", true).unwrap()));
+            let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("after.rs"));
+            batcher.event(&mut watcher.lock(), &event, start);
+            assert!(batcher.deadline().is_none(), "no batch deadline once ordinary watch is gone");
+            assert!(!Arc::ptr_eq(&reopened, &watcher.coverage_for("cov-1", true).unwrap()));
+
+            watcher.unwatch("cov-1");
+            watcher.unwatch("cov-2");
+            assert_eq!(watcher.open_watches(), 0);
+        }
+
+        // A coverage-only watch on a subfolder below its repo root tracks external git-dir coverage without batching.
+        let repo = root.join("subrepo");
+        let app = repo.join("app");
+        std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        let watcher = recording();
+        watcher.watch_coverage("app-cov", &app).unwrap();
+        assert_eq!(watcher.open_watches(), 2);
+        let all_before = watcher.coverage_for("app-cov", true).unwrap();
+        let non_before = watcher.coverage_for("app-cov", false).unwrap();
+
+        let start = Instant::now();
+        let mut batcher = Batcher::default();
+        let head = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(repo.join(".git/HEAD"));
+        batcher.event(&mut watcher.lock(), &head, start);
+        assert!(batcher.deadline().is_none());
+        let all_after_head = watcher.coverage_for("app-cov", true).unwrap();
+        let non_after_head = watcher.coverage_for("app-cov", false).unwrap();
+        assert!(!Arc::ptr_eq(&all_before, &all_after_head));
+        assert!(Arc::ptr_eq(&non_before, &non_after_head));
+
+        let exclude = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(repo.join(".git/info/exclude"));
+        batcher.event(&mut watcher.lock(), &exclude, start);
+        assert!(batcher.deadline().is_none());
+        assert!(!Arc::ptr_eq(&non_after_head, &watcher.coverage_for("app-cov", false).unwrap()));
+
+        watcher.unwatch("app-cov");
+        assert_eq!(watcher.open_watches(), 0);
+    }
+
+    #[test]
+    fn coverage_only_watch_preserves_symlink_spellings_and_direct_watch_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = crate::pathguard::canonical(dir.path()).unwrap().join("project");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = real.with_file_name("link-to-project");
+
+        for coverage_is_link in [true, false] {
+            for named in [&real, &link] {
+                let watcher = recording();
+                if coverage_is_link {
+                    watcher.watch("real", &real, true).unwrap();
+                    watcher.watch_coverage("link", &link).unwrap();
+                } else {
+                    watcher.watch_coverage("real", &real).unwrap();
+                    watcher.watch("link", &link, true).unwrap();
+                }
+                watcher.lock().os.get_mut(&comparable(&link)).unwrap().real = real.clone();
+                let (real_before, link_before) = (watcher.coverage_for("real", false).unwrap(), watcher.coverage_for("link", false).unwrap());
+
+                let batch = batch_of(&watcher, &named.join("a.txt"));
+                let expected = if coverage_is_link { modified("real", real.join("a.txt")) } else { modified("link", link.join("a.txt")) };
+                assert_eq!(batch, [expected]);
+                assert!(!Arc::ptr_eq(&real_before, &watcher.coverage_for("real", false).unwrap()));
+                assert!(!Arc::ptr_eq(&link_before, &watcher.coverage_for("link", false).unwrap()));
+            }
+        }
+
+        // Direct batched watch and coverage-only recursive watch sharing one root stay isolated.
+        let watcher = recording();
+        watcher.watch("direct", &real, false).unwrap();
+        watcher.watch_coverage("cov", &real).unwrap();
+        assert_eq!(watcher.open_watches(), 1);
+        let cov_before = watcher.coverage_for("cov", false).unwrap();
+
+        let start = Instant::now();
+        let mut batcher = Batcher::default();
+        let deep = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(real.join("sub/deep.rs"));
+        batcher.event(&mut watcher.lock(), &deep, start);
+        assert!(batcher.deadline().is_none(), "nested file must not deliver to direct watch or coverage-only watch");
+        let cov_after_deep = watcher.coverage_for("cov", false).unwrap();
+        assert!(!Arc::ptr_eq(&cov_before, &cov_after_deep));
+
+        let top = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(real.join("top.txt"));
+        batcher.event(&mut watcher.lock(), &top, start);
+        assert_eq!(batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS)), [modified("direct", real.join("top.txt"))]);
+        assert!(!Arc::ptr_eq(&cov_after_deep, &watcher.coverage_for("cov", false).unwrap()));
+
+        watcher.unwatch("cov");
+        assert_eq!(watcher.open_watches(), 1);
+        assert_eq!(batch_of(&watcher, &real.join("still.txt")), [modified("direct", real.join("still.txt"))]);
+        watcher.unwatch("direct");
+        assert_eq!(watcher.open_watches(), 0);
+    }
+
+    #[test]
+    fn coverage_only_watch_enforces_duplicate_id_and_pending_queue_ordering() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::pathguard::canonical(dir.path()).unwrap();
+        let watcher = recording();
+
+        watcher.watch_coverage("dup", &root).unwrap();
+        assert!(watcher.watch("dup", &root, true).is_err());
+        assert!(watcher.watch_coverage("dup", &root).is_err());
+        watcher.unwatch("dup");
+
+        watcher.watch("dup", &root, false).unwrap();
+        assert!(watcher.watch_coverage("dup", &root).is_err());
+        watcher.unwatch("dup");
+
+        watcher.watch_coverage("cov", &root).unwrap();
+        let before = watcher.coverage_for("cov", true).unwrap();
+        let (tx, worker_queue) = unbounded();
+
+        let access = notify::Event::new(EventKind::Access(notify::event::AccessKind::Any)).add_path(root.join("read.txt"));
+        enqueue_event(&tx, &watcher.pending, Ok(access));
+        assert!(worker_queue.try_recv().is_err(), "non-rescan access event is dropped before worker queue");
+        assert!(Arc::ptr_eq(&before, &watcher.coverage_for("cov", true).unwrap()));
+
+        let modify = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("changed.txt"));
+        enqueue_event(&tx, &watcher.pending, Ok(modify));
+        assert!(watcher.coverage_for("cov", true).is_none());
+        let Message::Event(Ok(event), queued) = worker_queue.recv().unwrap() else { panic!("queued modify") };
+        let mut batcher = Batcher::default();
+        batcher.event(&mut watcher.lock(), &event, Instant::now());
+        assert!(watcher.coverage_for("cov", true).is_none());
+        drop(queued);
+        assert!(!Arc::ptr_eq(&before, &watcher.coverage_for("cov", true).unwrap()));
+        assert!(batcher.deadline().is_none());
+
+        let access_rescan = notify::Event::new(EventKind::Access(notify::event::AccessKind::Any)).set_flag(notify::event::Flag::Rescan);
+        enqueue_event(&tx, &watcher.pending, Ok(access_rescan));
+        assert!(watcher.coverage_for("cov", true).is_none());
+        let Message::Event(Ok(event), queued) = worker_queue.recv().unwrap() else { panic!("queued rescan") };
+        batcher.event(&mut watcher.lock(), &event, Instant::now());
+        drop(queued);
+        assert!(watcher.coverage_for("cov", true).is_none());
+        assert!(batcher.deadline().is_none());
+    }
+
+    #[test]
+    fn separate_git_dir_added_after_recursive_watch_still_invalidates_non_ignored_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::pathguard::canonical(dir.path()).unwrap();
+        let watcher = recording();
+
+        // Registered before `git init --separate-git-dir`: its snapshot has no git dirs.
+        watcher.watch("before-git", &root, true).unwrap();
+
+        let separate_git = root.join("custom-git");
+        std::fs::create_dir_all(separate_git.join("info")).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: custom-git\n").unwrap();
+        assert_eq!(git_dirs_of(&root), vec![separate_git.clone()]);
+
+        watcher.watch_coverage("search", &root).unwrap();
+        assert_eq!(watcher.open_watches(), 1);
+        let all_before = watcher.coverage_for("search", true).unwrap();
+        let non_before = watcher.coverage_for("search", false).unwrap();
+
+        let tracked = separate_git.join("tracked.txt");
+        std::fs::write(&tracked, "x").unwrap();
+        let start = Instant::now();
+        let mut batcher = Batcher::default();
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(tracked.clone());
+        batcher.event(&mut watcher.lock(), &event, start);
+        assert_eq!(batcher.flush(start + Duration::from_millis(BATCH_WINDOW_MS)), [modified("before-git", tracked)]);
+        let all_after = watcher.coverage_for("search", true).unwrap();
+        let non_after = watcher.coverage_for("search", false).unwrap();
+        assert!(!Arc::ptr_eq(&all_before, &all_after));
+        assert!(!Arc::ptr_eq(&non_before, &non_after), "files under a separate git dir unknown to an earlier subscriber must invalidate non-ignored coverage");
+
+        // Once the earlier subscriber leaves, every remaining subscriber recognizes `custom-git` as Git.
+        watcher.unwatch("before-git");
+        let head = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(separate_git.join("HEAD"));
+        batcher.event(&mut watcher.lock(), &head, start);
+        assert!(batcher.deadline().is_none());
+        let all_after_head = watcher.coverage_for("search", true).unwrap();
+        let non_after_head = watcher.coverage_for("search", false).unwrap();
+        assert!(!Arc::ptr_eq(&all_after, &all_after_head));
+        assert!(Arc::ptr_eq(&non_after, &non_after_head));
+
+        let exclude = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(separate_git.join("info/exclude"));
+        batcher.event(&mut watcher.lock(), &exclude, start);
+        assert!(batcher.deadline().is_none());
+        assert!(!Arc::ptr_eq(&non_after_head, &watcher.coverage_for("search", false).unwrap()));
+
+        watcher.unwatch("search");
+        assert_eq!(watcher.open_watches(), 0);
     }
 }
