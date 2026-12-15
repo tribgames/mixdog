@@ -51,13 +51,20 @@ fn utc(ms: u64) -> Option<String> {
 }
 
 pub(super) fn add_context(config: &OpenAiConfig, request: &ModelRequest, budget: CodexPersistent, now: u64, body: &mut Map<String, Value>) {
+    if !body.get("input").is_some_and(Value::is_array) {
+        return;
+    }
+    let start = request.options.parent_session_id.is_none().then(|| config.context.persistent_start(request, budget, now));
+    add_context_with_start(budget, start, now, body);
+}
+
+pub(super) fn add_context_with_start(budget: CodexPersistent, start: Option<u64>, now: u64, body: &mut Map<String, Value>) {
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else { return };
     let mut guidance = format!("<persistent_mode>\n{GUIDANCE}");
-    if request.options.parent_session_id.is_none() {
-        let start = config.context.persistent_start(request, budget, now);
-        if let Some(deadline) = start.checked_add(u64::from(budget.budget_seconds) * 1000).and_then(utc) {
-            guidance.push_str(&format!("\nTask deadline: {deadline}."));
-        }
+    if let Some(start) = start
+        && let Some(deadline) = start.checked_add(u64::from(budget.budget_seconds) * 1000).and_then(utc)
+    {
+        guidance.push_str(&format!("\nTask deadline: {deadline}."));
     }
     guidance.push_str("\n</persistent_mode>");
     let after_system = input.iter().take_while(|item| item["role"] == "developer").count();

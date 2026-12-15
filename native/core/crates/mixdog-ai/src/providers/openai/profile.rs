@@ -500,7 +500,6 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
         }
         SystemPlacement::InputItems => {}
     }
-    let keyed_instructions = keyed_instructions.or_else(|| instructions.clone());
     let fallback_memo = SchemaMemo::default();
     let mut excluded = Vec::new();
     let custom = profile.input.custom_tools;
@@ -513,7 +512,7 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
     );
     let summary = profile.reasoning.as_ref().is_some_and(|spec| spec.summary);
     let persistent = profile.reasoning.as_ref().is_some_and(|spec| spec.persistent);
-    let reasoning = match (inputs.effort, profile.reasoning.as_ref()) {
+    let mut reasoning = match (inputs.effort, profile.reasoning.as_ref()) {
         (Some(projection), spec) => {
             let effort = match spec {
                 Some(spec) if projection.initial_effort == crate::effort::PERSISTENT_EFFORT => wire_effort(spec, Some(&projection.initial_effort)),
@@ -535,7 +534,7 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
     let derived = inputs.prompt_cache_key.map(|derive| {
         derive(&super::cache_key::Prefix {
             model: &request.model,
-            instructions: keyed_instructions.as_deref().unwrap_or_default(),
+            instructions: keyed_instructions.as_deref().or(instructions.as_deref()).unwrap_or_default(),
             tools: &tools,
             effort: reasoning.as_ref().and_then(|r| r.get("effort")).and_then(Value::as_str),
             service_tier: profile.service_tier.as_deref(),
@@ -545,6 +544,8 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
 
     let mut body = Map::new();
     let mut input = Some(input);
+    let has_tools = !tools.is_empty();
+    let mut tools = Some(tools);
     for field in &profile.order {
         let (key, value): (&str, Option<Value>) = match field {
             BodyField::Model => ("model", Some(json!(request.model))),
@@ -554,23 +555,23 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
             ),
             BodyField::PreviousResponseId => ("previous_response_id", previous_response_id.as_ref().map(|id| json!(id))),
             BodyField::Input => ("input", input.take().map(Value::Array)),
-            BodyField::Tools => ("tools", (!tools.is_empty()).then(|| Value::Array(tools.clone()))),
+            BodyField::Tools => ("tools", has_tools.then(|| tools.take()).flatten().map(Value::Array)),
             BodyField::ToolChoice => (
                 "tool_choice",
                 match profile.tool_choice {
                     ToolChoicePolicy::AutoDefault => Some(wire_tool_choice(options.tool_choice.as_deref())),
-                    ToolChoicePolicy::NoneOnly => (!tools.is_empty() && options.tool_choice.as_deref() == Some("none")).then(|| json!("none")),
+                    ToolChoicePolicy::NoneOnly => (has_tools && options.tool_choice.as_deref() == Some("none")).then(|| json!("none")),
                 },
             ),
             BodyField::ParallelToolCalls => (
                 "parallel_tool_calls",
                 match profile.parallel_tool_calls {
                     ParallelToolCalls::Always => Some(json!(parallel)),
-                    ParallelToolCalls::WithTools => (!tools.is_empty()).then(|| json!(parallel)),
+                    ParallelToolCalls::WithTools => has_tools.then(|| json!(parallel)),
                     ParallelToolCalls::Omit => None,
                 },
             ),
-            BodyField::Reasoning => ("reasoning", reasoning.clone()),
+            BodyField::Reasoning => ("reasoning", reasoning.take()),
             BodyField::Store => ("store", Some(json!(profile.store))),
             BodyField::Stream => ("stream", profile.stream.then(|| json!(true))),
             BodyField::StreamOptions => ("stream_options", profile.stream_options.clone()),

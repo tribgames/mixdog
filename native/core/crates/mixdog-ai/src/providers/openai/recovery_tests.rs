@@ -840,3 +840,71 @@ async fn stateful_veto_does_not_fire_for_store_true_without_conversation_or_back
     let decision = decider.verdict(&err, &state, adapter.retry_policy(), JitterSamples { step: 0.5, advice: 0.5 });
     assert!(matches!(decision.verdict, Verdict::Retry { .. }), "expected Retry, got {:?}", decision.verdict);
 }
+
+#[tokio::test]
+async fn ws_warm_continuation_and_late_results_renewal_preserve_encrypted_reasoning_after_body_release() {
+    const CREATED1: &str = r#"{"type":"response.created","response":{"id":"r1","model":"gpt-6.3-astra"}}"#;
+    const REASONING_DONE: &str =
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","encrypted_content":"ENC_SECRET","summary":[]}}"#;
+    const CALL_DONE: &str = r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}","status":"completed"}}"#;
+    const COMPLETED1: &str = r#"{"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"reasoning","id":"rs_1","encrypted_content":"ENC_SECRET","summary":[]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}","status":"completed"}]}}"#;
+    const LATE_FAILED: &str =
+        r#"{"type":"response.failed","response":{"error":{"status":400,"type":"invalid_request_error","message":"The reasoning deadline has passed."}}}"#;
+
+    let now_ms = deadline_ms() + HOUR_MS;
+    let ctx = Arc::new(SessionContext::with_sources(move || now_ms, || "request-id".into()));
+    let dial = ScriptedDial::with(vec![socket(&[CREATED1, REASONING_DONE, CALL_DONE, COMPLETED1, LATE_FAILED]), socket(&[CREATED, TEXT, DONE])]);
+    let adapter = OpenAiAdapter::new(
+        ProviderId::from("openai"),
+        OpenAiCodec::new(OpenAiConfig::api_key(true, Arc::new(PersistentFacts), ctx.clone()), TransportKind::WebSocket),
+        AdapterLinks {
+            http: Arc::new(Http::default()),
+            dial: dial.clone(),
+            context: ctx,
+            credentials: Arc::new(Keys::default()),
+            compress_lane: mixdog_rt::testing::tokens().cpu_bulk,
+            listing: ListingLookup::new(),
+        },
+    )
+    .with_mode(TransportMode::WsDelta);
+
+    // Turn 1: cold full frame anchors encrypted reasoning + function_call on the pooled socket.
+    assert!(result(&adapter, persistent_turn([])).await.1.is_none());
+
+    // Turn 2: replays encrypted reasoning + function_call + tool output -> sends delta on warm socket,
+    // gets late-results 400 after ws.body was released, rebuilds full body with renewal on a fresh socket.
+    let mut call = ChatMessage::new(Role::Assistant, Content::Text(String::new().into()));
+    call.tool_calls.push(mixdog_core_api::domain::provider::ToolCall { id: "call_1".into(), name: "lookup".into(), arguments: json!({}), native_type: None });
+    call.push_replay(mixdog_core_api::domain::provider::ProviderReplay {
+        owner: ProviderId::from(super::super::config::REPLAY_OWNER),
+        items: json!([
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "ENC_SECRET", "summary": []},
+            {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{}"}
+        ]),
+    });
+    let mut tool_out = ChatMessage::new(Role::Tool, Content::Text("42".into()));
+    tool_out.tool_call_id = Some("call_1".into());
+    let (events, error) = result(&adapter, persistent_turn([[call, tool_out]])).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(texts(&events), ["visible"]);
+
+    let wire = dial.wire();
+    let upgrades = wire.iter().filter(|entry| matches!(entry, SocketWire::Upgrade { .. })).count();
+    assert_eq!(upgrades, 2, "turn 2 delta reuses socket 1; renewal retry opens socket 2");
+    let frames: Vec<Value> = wire
+        .into_iter()
+        .filter_map(|entry| match entry {
+            SocketWire::Frame(text) => Some(serde_json::from_str(&text).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames.len(), 3);
+    assert!(frames[0].get("previous_response_id").is_none());
+    assert_eq!(frames[1]["previous_response_id"], "r1");
+    assert_eq!(frames[1]["input"].as_array().unwrap().len(), 1);
+    assert_eq!(frames[1]["input"][0]["type"], "function_call_output");
+    assert!(frames[2].get("previous_response_id").is_none(), "renewal retry sends a full frame on a fresh socket");
+    assert_eq!(input_types(&frames[2]), ["user", "reasoning", "function_call", "function_call_output", "configuration_update"]);
+    assert_eq!(frames[2]["input"][1]["encrypted_content"], "ENC_SECRET");
+    assert_eq!(frames[2]["input"][4], renewal());
+}

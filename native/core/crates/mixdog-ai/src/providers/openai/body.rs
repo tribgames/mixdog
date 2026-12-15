@@ -2,6 +2,8 @@
 //! catalog facts resolved per request) fed to the neutral builder in
 //! [`super::profile`].
 
+use std::cell::RefCell;
+
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_protocol::ProviderId;
 use serde_json::Map;
@@ -9,6 +11,7 @@ use serde_json::Value;
 
 use super::cache_key;
 use super::config::Capabilities;
+use super::config::CodexPersistent;
 use super::config::ModelFacts;
 use super::config::OpenAiConfig;
 use super::config::PromptCacheLifetime;
@@ -75,17 +78,38 @@ pub fn build_with(config: &OpenAiConfig, request: &ModelRequest, effort: Option<
     build_with_tool_outputs(config, request, effort, false)
 }
 
-pub(super) fn build_with_tool_outputs(
-    config: &OpenAiConfig,
-    request: &ModelRequest,
-    effort: Option<&EffortProjection>,
+/// Frozen per-encode inputs so a WebSocket send can drop its lowered request map
+/// once the frame is on the wire and rebuild the exact same full body only if a
+/// pre-exposure retry or reconnect runs.
+pub(super) struct WsBodyRecipe {
+    facts: ModelFacts,
+    now_ms: u64,
+    disable_reasoning_replay: bool,
+    oauth_send_max_output_tokens: bool,
+    effort: Option<EffortProjection>,
+    subscription: Option<CodexPersistent>,
+    persistent_start_ms: Option<u64>,
+    derived_cache_key: String,
+    pub(super) add_deadline_renewal: bool,
+}
+
+struct ResolvedBuild<'a> {
+    facts: &'a ModelFacts,
+    now_ms: u64,
+    disable_reasoning_replay: bool,
+    oauth_send_max_output_tokens: bool,
+    effort: Option<&'a EffortProjection>,
     keep_full_tool_outputs: bool,
-) -> BuiltBody {
+    report_exclusions: bool,
+    prompt_cache_key: &'a dyn for<'p, 'q> Fn(&'p cache_key::Prefix<'q>) -> String,
+}
+
+fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &ResolvedBuild<'_>) -> (Map<String, Value>, Option<&'static str>) {
     let route = config.route();
-    let facts = config.facts.facts(&request.model);
-    let caps = Capabilities::resolve(route, &facts);
+    let facts = resolved.facts;
+    let caps = Capabilities::resolve(route, facts);
     let codex = route == Route::Codex;
-    let tier = service_tier(&facts, request, route);
+    let tier = service_tier(facts, request, route);
 
     let profile = ResponsesProfile {
         order: ORDER_FIRST_PARTY.to_vec(),
@@ -100,7 +124,7 @@ pub(super) fn build_with_tool_outputs(
             codex_parity: codex,
             native_tool_search: caps.native_tool_search,
             custom_tools: true,
-            replay_reasoning: caps.reasoning && !config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY"),
+            replay_reasoning: caps.reasoning && !resolved.disable_reasoning_replay,
             tool_search_replay: ToolSearchReplay::Downgrade,
             phase: true,
             system_in_input: false,
@@ -123,13 +147,43 @@ pub(super) fn build_with_tool_outputs(
         prompt_cache_key: true,
         text_verbosity: caps.verbosity.then(|| DEFAULT_VERBOSITY.to_owned()),
         access_programs: facts.access_programs.clone().filter(|_| codex),
-        max_output_tokens: !codex || config.context.flag("MIXDOG_OPENAI_OAUTH_SEND_MAX_OUTPUT_TOKENS"),
+        max_output_tokens: !codex || resolved.oauth_send_max_output_tokens,
         cache_lifetime: if route == Route::ApiKey && config.store { facts.prompt_cache } else { PromptCacheLifetime::None },
         tool_label: "[openai] tool".to_owned(),
         honor_parallel_override: false,
         instructions_with_previous_response: true,
         continuation: ContinuationSpec { state_key: "openaiResponses".to_owned(), tag_history_owner: true, stateless_only: None, marker: None },
     };
+    let built = build_body(
+        &profile,
+        &BuildInputs {
+            effort: resolved.effort,
+            keep_full_tool_outputs: resolved.keep_full_tool_outputs,
+            now_ms: Some(resolved.now_ms),
+            prompt_cache_key: Some(resolved.prompt_cache_key),
+            ..BuildInputs::new(request)
+        },
+    );
+    if resolved.report_exclusions {
+        for excluded in built.excluded {
+            report_exclusion(&request.options, excluded);
+        }
+    }
+    (built.body, tier)
+}
+
+pub(super) fn build_with_tool_outputs(
+    config: &OpenAiConfig,
+    request: &ModelRequest,
+    effort: Option<&EffortProjection>,
+    keep_full_tool_outputs: bool,
+) -> BuiltBody {
+    let route = config.route();
+    let facts = config.facts.facts(&request.model);
+    let caps = Capabilities::resolve(route, &facts);
+    let codex = route == Route::Codex;
+    let disable_reasoning_replay = caps.reasoning && config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY");
+    let oauth_send_max_output_tokens = codex && config.context.flag("MIXDOG_OPENAI_OAUTH_SEND_MAX_OUTPUT_TOKENS");
     let derive = |prefix: &cache_key::Prefix<'_>| {
         let var = |name: &str| config.context.var(name);
         if codex {
@@ -140,22 +194,106 @@ pub(super) fn build_with_tool_outputs(
     };
     let now = config.context.now_unix_ms();
     let (effort, subscription) = super::persistent_subscription::project(config, request, effort);
-    let built = build_body(
-        &profile,
-        &BuildInputs {
+    let (mut map, tier) = build_resolved(
+        config,
+        request,
+        &ResolvedBuild {
+            facts: &facts,
+            now_ms: now,
+            disable_reasoning_replay,
+            oauth_send_max_output_tokens,
             effort: effort.as_deref(),
             keep_full_tool_outputs,
-            now_ms: Some(now),
-            prompt_cache_key: Some(&derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String),
-            ..BuildInputs::new(request)
+            report_exclusions: true,
+            prompt_cache_key: &derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String,
         },
     );
-    for excluded in built.excluded {
-        report_exclusion(&request.options, excluded);
-    }
-    let mut map = built.body;
     if let Some(budget) = subscription {
         super::persistent_subscription::add_context(config, request, budget, now, &mut map);
     }
     BuiltBody { cache_key: map.get("prompt_cache_key").and_then(Value::as_str).map(str::to_owned), map, service_tier: tier, facts }
+}
+
+pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest, effort: Option<&EffortProjection>) -> (BuiltBody, WsBodyRecipe) {
+    let route = config.route();
+    let facts = config.facts.facts(&request.model);
+    let caps = Capabilities::resolve(route, &facts);
+    let codex = route == Route::Codex;
+    let disable_reasoning_replay = caps.reasoning && config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY");
+    let oauth_send_max_output_tokens = codex && config.context.flag("MIXDOG_OPENAI_OAUTH_SEND_MAX_OUTPUT_TOKENS");
+    let derived_cache_key = RefCell::new(String::new());
+    let derive = |prefix: &cache_key::Prefix<'_>| {
+        let var = |name: &str| config.context.var(name);
+        let key = if codex {
+            cache_key::codex_key(&request.options, &var, prefix, &config.cache_lanes)
+        } else {
+            cache_key::public_key(&request.options, &var, prefix, &config.cache_lanes)
+        };
+        *derived_cache_key.borrow_mut() = key.clone();
+        key
+    };
+    let now = config.context.now_unix_ms();
+    let (effort, subscription) = super::persistent_subscription::project(config, request, effort);
+    let (mut map, tier) = build_resolved(
+        config,
+        request,
+        &ResolvedBuild {
+            facts: &facts,
+            now_ms: now,
+            disable_reasoning_replay,
+            oauth_send_max_output_tokens,
+            effort: effort.as_deref(),
+            keep_full_tool_outputs: true,
+            report_exclusions: true,
+            prompt_cache_key: &derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String,
+        },
+    );
+    let persistent_start_ms = subscription.and_then(|budget| {
+        if !map.get("input").is_some_and(Value::is_array) {
+            return None;
+        }
+        let start = request.options.parent_session_id.is_none().then(|| config.context.persistent_start(request, budget, now));
+        super::persistent_subscription::add_context_with_start(budget, start, now, &mut map);
+        start
+    });
+    let recipe = WsBodyRecipe {
+        facts: facts.clone(),
+        now_ms: now,
+        disable_reasoning_replay,
+        oauth_send_max_output_tokens,
+        effort: effort.map(std::borrow::Cow::into_owned),
+        subscription,
+        persistent_start_ms,
+        derived_cache_key: derived_cache_key.into_inner(),
+        add_deadline_renewal: false,
+    };
+    let built = BuiltBody { cache_key: map.get("prompt_cache_key").and_then(Value::as_str).map(str::to_owned), map, service_tier: tier, facts };
+    (built, recipe)
+}
+
+pub(super) fn rebuild_ws_body(config: &OpenAiConfig, request: &ModelRequest, recipe: &WsBodyRecipe) -> Map<String, Value> {
+    let derive = |_: &cache_key::Prefix<'_>| recipe.derived_cache_key.clone();
+    let (mut map, _) = build_resolved(
+        config,
+        request,
+        &ResolvedBuild {
+            facts: &recipe.facts,
+            now_ms: recipe.now_ms,
+            disable_reasoning_replay: recipe.disable_reasoning_replay,
+            oauth_send_max_output_tokens: recipe.oauth_send_max_output_tokens,
+            effort: recipe.effort.as_ref(),
+            keep_full_tool_outputs: true,
+            report_exclusions: false,
+            prompt_cache_key: &derive as &dyn for<'a, 'b> Fn(&'a cache_key::Prefix<'b>) -> String,
+        },
+    );
+    if let Some(budget) = recipe.subscription {
+        super::persistent_subscription::add_context_with_start(budget, recipe.persistent_start_ms, recipe.now_ms, &mut map);
+    }
+    map.shift_remove("stream");
+    map.shift_remove("background");
+    if recipe.add_deadline_renewal {
+        super::persistent::add_renewal(&mut map);
+    }
+    map
 }

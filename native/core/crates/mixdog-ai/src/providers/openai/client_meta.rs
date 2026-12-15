@@ -167,9 +167,7 @@ impl Metadata {
         headers
     }
 
-    /// `_withCodexWsClientMetadata`: `frame` with its `client_metadata`.
-    /// `turn_state` is the token the turn's earlier response issued.
-    pub fn frame(&self, mut frame: Map<String, Value>, now_ms: u64, turn_state: Option<&str>) -> Map<String, Value> {
+    pub(super) fn client_metadata(&self, existing: Option<&Value>, now_ms: u64, turn_state: Option<&str>) -> Map<String, Value> {
         let mut meta = Map::new();
         meta.insert("x-codex-installation-id".into(), json!(self.installation_id));
         meta.insert("session_id".into(), json!(self.session_id));
@@ -177,13 +175,20 @@ impl Metadata {
         meta.insert("turn_id".into(), json!(self.turn_id));
         meta.insert("x-codex-window-id".into(), json!(self.window_id));
         meta.insert("x-codex-turn-metadata".into(), json!(self.turn_metadata));
-        if let Some(Value::Object(existing)) = frame.get("client_metadata") {
+        if let Some(Value::Object(existing)) = existing {
             meta.extend(existing.clone());
         }
         meta.insert("x-codex-ws-stream-request-start-ms".into(), json!(now_ms.to_string()));
         if let Some(token) = turn_state.filter(|t| !t.is_empty()) {
             meta.insert("x-codex-turn-state".into(), json!(token));
         }
+        meta
+    }
+
+    /// `_withCodexWsClientMetadata`: `frame` with its `client_metadata`.
+    /// `turn_state` is the token the turn's earlier response issued.
+    pub fn frame(&self, mut frame: Map<String, Value>, now_ms: u64, turn_state: Option<&str>) -> Map<String, Value> {
+        let meta = self.client_metadata(frame.get("client_metadata"), now_ms, turn_state);
         frame.insert("client_metadata".into(), Value::Object(meta));
         frame
     }

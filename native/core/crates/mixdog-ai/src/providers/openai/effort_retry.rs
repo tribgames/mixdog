@@ -44,10 +44,13 @@ pub(super) struct SentUpdates {
 
 impl SentUpdates {
     pub(super) fn of(input: Option<&Value>) -> Self {
-        let items = || input.and_then(Value::as_array).into_iter().flatten().enumerate();
+        Self::of_slice(input.and_then(Value::as_array).map_or(&[], Vec::as_slice))
+    }
+
+    pub(super) fn of_slice(input: &[Value]) -> Self {
         Self {
-            updates: items().filter_map(|(index, item)| is_update(item).then_some(index)).collect(),
-            results: items().filter_map(|(index, item)| super::persistent::is_tool_result(item).then_some(index)).collect(),
+            updates: input.iter().enumerate().filter_map(|(index, item)| is_update(item).then_some(index)).collect(),
+            results: input.iter().enumerate().filter_map(|(index, item)| super::persistent::is_tool_result(item).then_some(index)).collect(),
         }
     }
 

@@ -375,6 +375,10 @@ impl Checkout {
         &self.key
     }
 
+    pub(crate) fn keeps_chain(&self) -> bool {
+        self.pooled && !self.shared
+    }
+
     /// The socket a dial opened for this checkout, numbered as the owner of its turn state. `false` when the session's
     /// ownership left this checkout while it dialed (its scope was disposed): the socket is closed with Node's code and
     /// reason and the checkout holds none (`_bindPoolOwner`: `socket.close(1000, 'pool_owner_changed')`, then throws).

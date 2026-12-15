@@ -16,8 +16,11 @@ use mixdog_protocol::ProviderId;
 use serde_json::Map;
 use serde_json::Value;
 
+use super::body::WsBodyRecipe;
 use super::body::build_with;
 use super::body::build_with_tool_outputs;
+use super::body::build_ws_with_recipe;
+use super::body::rebuild_ws_body;
 use super::client_meta::Metadata;
 use super::config::CODEX_HTTP_BETA;
 use super::config::CODEX_ORIGINATOR;
@@ -199,8 +202,17 @@ impl OpenAiCodec {
     pub fn ws_body(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> (Map<String, Value>, Option<&'static str>) {
         // A pooled socket can strip the source from the input after lowering.
         // Keep the body in every frame so the chain can compare exact prefixes.
-        let built = build_with_tool_outputs(&self.config, request, effort, true);
-        (built.map.into_iter().filter(|(key, _)| key != "stream").collect(), built.service_tier)
+        let mut built = build_with_tool_outputs(&self.config, request, effort, true);
+        built.map.shift_remove("stream");
+        (built.map, built.service_tier)
+    }
+
+    pub(super) fn ws_client_metadata(&self, request: &ModelRequest, existing: Option<&Value>, turn_state: Option<&str>) -> Option<Map<String, Value>> {
+        let Target::Codex(identity) = &self.config.target else {
+            return None;
+        };
+        let now = self.config.context.now_unix_ms();
+        Some(Metadata::of(request, &identity.installation_id, now, false).client_metadata(existing, now, turn_state))
     }
 
     /// `frame` as sent: on the Codex route with the identity block of
@@ -218,17 +230,24 @@ impl OpenAiCodec {
     /// so the adapter can select a delta frame directly without serializing and reparsing the whole body.
     pub(super) fn encode_ws_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> WsEncoded {
         let route = self.config.route();
-        let (mut body, tier) = self.ws_body(request, effort);
-        body.shift_remove("background");
-        let known_tools = map_tool_names(&body, ToolNames::Named);
+        let (mut built, recipe) = build_ws_with_recipe(&self.config, request, effort);
+        built.map.shift_remove("stream");
+        built.map.shift_remove("background");
+        let known_tools = map_tool_names(&built.map, ToolNames::Named);
+        let tool_names = map_rejection_tool_names(&built.map);
+        let renewable = super::persistent::renewable(&built.map);
         let handshake = WireRequest {
             transport: TransportKind::WebSocket,
             method: "GET".into(),
             url: route.ws_url().into(),
-            headers: self.headers(request, tier, None),
+            headers: self.headers(request, built.service_tier, None),
             body: Vec::new(),
         };
-        WsEncoded { handshake, body: std::sync::Arc::new(body), service_tier: tier, known_tools }
+        WsEncoded { handshake, body: Some(built.map), service_tier: built.service_tier, known_tools, tool_names, renewable, recipe }
+    }
+
+    pub(super) fn rebuild_ws_body(&self, request: &ModelRequest, recipe: &WsBodyRecipe) -> Map<String, Value> {
+        rebuild_ws_body(&self.config, request, recipe)
     }
 
     /// HTTP/SSE wire request plus encoded metadata (`service_tier`, tool names, effort update indices)
@@ -255,15 +274,17 @@ impl OpenAiCodec {
     pub fn encode_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> Result<WireRequest, ProviderError> {
         let ws = self.transport == TransportKind::WebSocket;
         let route = self.config.route();
-        let (map, tier, key) = if ws {
+        let (body, tier, key) = if ws {
             let (body, tier) = self.ws_body(request, effort);
             // The frame's turn state is decided by the socket that sends it (`open_ws`), which rebuilds the metadata.
-            (self.ws_frame(request, delta::response_create(&body, None, None), None), tier, None)
+            let meta = self.ws_client_metadata(request, body.get("client_metadata"), None);
+            let bytes = delta::serialize_response_create_vec(&body, None, None, meta.as_ref()).expect("a JSON object with string keys always serializes");
+            (bytes, tier, None)
         } else {
             let built = build_with(&self.config, request, effort);
-            (built.map, built.service_tier, built.cache_key)
+            let bytes = serde_json::to_vec(&Value::Object(built.map)).expect("a JSON object with string keys always serializes");
+            (bytes, built.service_tier, built.cache_key)
         };
-        let body = serde_json::to_vec(&Value::Object(map)).expect("a JSON object with string keys always serializes");
         Ok(WireRequest {
             transport: self.transport,
             method: if ws { "GET" } else { "POST" }.into(),
@@ -291,7 +312,34 @@ pub(super) struct HttpEncoded {
 
 pub(super) struct WsEncoded {
     pub(super) handshake: WireRequest,
-    pub(super) body: std::sync::Arc<Map<String, Value>>,
+    pub(super) body: Option<Map<String, Value>>,
     pub(super) service_tier: Option<&'static str>,
     pub(super) known_tools: HashSet<String>,
+    pub(super) tool_names: Vec<Option<String>>,
+    pub(super) renewable: bool,
+    recipe: WsBodyRecipe,
+}
+
+impl WsEncoded {
+    pub(super) fn body_or_build(&mut self, codec: &OpenAiCodec, request: &ModelRequest) -> &Map<String, Value> {
+        self.body.get_or_insert_with(|| codec.rebuild_ws_body(request, &self.recipe))
+    }
+
+    pub(super) fn release_body(&mut self) {
+        self.body = None;
+    }
+
+    pub(super) fn mark_deadline_renewal(&mut self) -> bool {
+        if !self.renewable {
+            return false;
+        }
+        if let Some(body) = self.body.as_mut()
+            && !super::persistent::add_renewal(body)
+        {
+            return false;
+        }
+        self.renewable = false;
+        self.recipe.add_deadline_renewal = true;
+        true
+    }
 }
