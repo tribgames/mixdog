@@ -16,6 +16,7 @@ import {
 import { routedExactContextTokens } from './route-editor-context';
 import { contextSliderPercent, contextTokensForPercent, defaultContextPercent } from './model-controls';
 import { resolveProviderDisplayName } from './model-catalog';
+import { agentTierRouteInModels, routePickerModel } from './model-catalog-cache';
 import { modelContextWindow, modelDisplayName, modelFastAvailable, modelMaxContextWindow } from './provider-display';
 import { RouteEditor } from './RouteEditor';
 import type { RouteSessionChoice } from './route-editor-panes';
@@ -75,10 +76,18 @@ export function ModelRouteEditor({
 }) {
   const provider = String(value.provider || '');
   const model = String(value.model || '');
-  const selected = models.find((option) => option.provider === provider && option.model === model);
+  const exact = models.findLast((option) => option.provider === provider && option.model === model);
+  const agentTier = exact ? undefined : agentTierRouteInModels(models, provider, model);
+  const selected = exact ?? agentTier?.row;
+  const pickerModel = routePickerModel(model, agentTier);
+  const tierEffort = agentTier?.effort || '';
+  // Native Antigravity pins its suffixed tier on the wire even with a conflicting effort field.
+  const pinnedTierEffort = pickerModel !== model ? tierEffort : '';
   const hasEffectiveEffort = 'effectiveEffort' in value;
-  const explicitEffort = String(value.effort || value.modelParameters?.thinkingLevel || '');
-  const routeEffort = String(hasEffectiveEffort ? value.effectiveEffort || '' : explicitEffort);
+  const explicitEffort = String(pinnedTierEffort || value.effort || value.modelParameters?.thinkingLevel || tierEffort);
+  const routeEffort = String(
+    pinnedTierEffort || (hasEffectiveEffort ? value.effectiveEffort || tierEffort : explicitEffort)
+  );
   const unofferedEffort = hasEffectiveEffort ? '' : preferredModelEffort(selected, { includeSaved: false }) || '';
   const effort = selected?.effortOptions.some((option) => option.value === routeEffort) ? routeEffort : unofferedEffort;
   const effortExplicit = Boolean(selected?.effortOptions.some((option) => option.value === explicitEffort));
@@ -105,9 +114,12 @@ export function ModelRouteEditor({
       : '';
   const selectionFor = (
     option: DesktopModelOption,
-    patch: Partial<DesktopModelSelection> = {}
+    patch: Partial<DesktopModelSelection> = {},
+    nextModel?: string
   ): DesktopModelSelection => {
     const sameModel = option === selected;
+    const resolvedModel = nextModel ?? (sameModel ? model : option.model);
+    const unpinned = sameModel && resolvedModel !== model;
     // The effort the user saved for this model is their choice and travels with the pick; a resolved default does not.
     const savedPick =
       !ignoreSavedEffort &&
@@ -115,8 +127,13 @@ export function ModelRouteEditor({
       option.effortOptions.some((entry) => entry.value === option.savedEffort)
         ? option.savedEffort
         : '';
-    const nextEffort = patch.effort ?? (sameModel ? String(value.effort || '') : savedPick);
-    const effectiveNextEffort = nextEffort || preferredModelEffort(option, { includeSaved: false }) || '';
+    const sameEffort = unpinned ? String(pinnedTierEffort || value.effort || tierEffort) : String(value.effort || '');
+    const nextEffort = patch.effort ?? (sameModel ? sameEffort : savedPick);
+    const effectiveNextEffort =
+      patch.effort ||
+      (sameModel ? pinnedTierEffort || nextEffort || tierEffort : nextEffort) ||
+      preferredModelEffort(option, { includeSaved: false }) ||
+      '';
     const nextParameters = patch.modelParameters ?? preferredModelParameters(option, sameModel ? modelParameters : {});
     const requestedFast = patch.fast ?? (sameModel ? fast : option.fastPreferred);
     const nextFast = modelFastAvailable(option, effectiveNextEffort, nextParameters) && requestedFast === true;
@@ -132,7 +149,7 @@ export function ModelRouteEditor({
     else if (value.account || patch.account === null) accountField = { account: null };
     return {
       provider: option.provider,
-      model: option.model,
+      model: resolvedModel,
       ...(nextEffort ? { effort: nextEffort } : {}),
       ...(option.fastCapable ? { fast: nextFast } : {}),
       ...effortAutoField(nextEffortAuto, routeAutoEffortCapable(option)),
@@ -208,7 +225,7 @@ export function ModelRouteEditor({
       models={models}
       providerNames={providerNames}
       provider={provider}
-      model={model}
+      model={pickerModel}
       triggerModel={triggerModel}
       triggerProvider={triggerProvider}
       effort={effort}
@@ -233,10 +250,10 @@ export function ModelRouteEditor({
       modelDisabled={disabled}
       tuningDisabled={disabled}
       tooltip={ariaLabel || t('Choose model')}
-      onSelectModel={(option) => onChange(selectionFor(option))}
+      onSelectModel={(option) => onChange(selectionFor(option, {}, option.model))}
       onChangeEffort={(nextEffort) => {
         // A picked level is explicit: it turns this route's Auto effort off.
-        if (selected) onChange(selectionFor(selected, { effort: nextEffort, effortAuto: false }));
+        if (selected) onChange(selectionFor(selected, { effort: nextEffort, effortAuto: false }, pickerModel));
       }}
       onChangeSpeed={(speed) => {
         if (!selected) return;

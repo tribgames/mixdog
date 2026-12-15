@@ -2,7 +2,7 @@ import { type MutableRefObject, useEffect } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { useAgentRoute } from './acp-agent-status';
 import { effortAutoField, useAutoEffortRoute } from './auto-effort-store';
-import { cachedAgentTierRoute, cachedModelRow } from './model-catalog-cache';
+import { agentTierRouteInModels, cachedAgentTierRoute, cachedModelRow } from './model-catalog-cache';
 import { preferredModelEffort } from './model-route-utils';
 import type { RouteEffortState } from './persistent-effort';
 import { useProviderModelCatalog } from './use-model-catalog';
@@ -27,7 +27,7 @@ export function routeCatalogRow(
 ): { known: DesktopModelOption | undefined; agentTier: AgentTierRoute } {
   const known = models.findLast((option) => option.provider === provider && option.model === model);
   if (known) return { known, agentTier: undefined };
-  const agentTier = cachedAgentTierRoute(provider, model);
+  const agentTier = agentTierRouteInModels(models, provider, model) ?? cachedAgentTierRoute(provider, model);
   const cached = models.length === 0 ? cachedModelRow(provider, model) : undefined;
   return { known: agentTier?.row || cached, agentTier };
 }

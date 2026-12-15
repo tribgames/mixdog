@@ -1423,6 +1423,211 @@ test('a route picker that opts out of Auto shows only the effort levels', async 
   }
 });
 
+test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exact pins until explicit change, and unpins on effort or model pick', async (t) => {
+  const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
+  window.localStorage.clear();
+  const provider = 'acp-antigravity';
+  const carbon = {
+    ...model,
+    provider,
+    model: 'gemini-4-carbon',
+    display: 'Gemini 4 Carbon',
+    fastCapable: false,
+  };
+  const neon = {
+    ...model,
+    provider,
+    model: 'gemini-4-neon',
+    display: 'Gemini 4 Neon',
+    fastCapable: false,
+    contextWindow: 500_000,
+    maxContextWindow: 1_048_576,
+  };
+  const changes = [];
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  const renderEditor = async (value, models = [carbon, neon]) => {
+    await act(async () =>
+      root.render(
+        React.createElement(ModelRouteEditor, {
+          models,
+          value,
+          composerParity: true,
+          onChange: (next) => changes.push(next),
+        })
+      )
+    );
+  };
+
+  const savedTier = { provider, model: 'gemini-4-neon-high', contextTokens: 524_288 };
+  await renderEditor(savedTier);
+  assert.match(host.querySelector('.model-trigger').textContent, /Gemini 4 Neon/);
+  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.deepEqual(changes, [], 'displaying a saved tier never mutates the pin');
+
+  // Opening the model pane selects the grouped base model row.
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Model').click());
+  assert.equal(document.querySelector('.model-group--provider [aria-selected="true"]')?.textContent, 'Gemini 4 Neon');
+
+  // Reopening the sheet shows the pinned tier checked; clicking it again keeps the exact pin.
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Reasoning effort').click());
+  assert.equal(option('High')?.getAttribute('aria-checked'), 'true');
+  assert.ok(option('Low'));
+  await act(async () => option('High').click());
+  assert.deepEqual(changes, [], 'clicking the already-pinned tier does not rewrite the route');
+
+  // Non-effort tuning preserves the exact suffixed pin without inventing an effort field.
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Context').click());
+  const resetDefault = [...document.querySelectorAll('button')].find((button) =>
+    button.textContent.includes('Default')
+  );
+  assert.ok(resetDefault);
+  await act(async () => resetDefault.click());
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].model, 'gemini-4-neon-high');
+  assert.equal('effort' in changes[0], false);
+
+  // Explicit effort change unpins to the base model while keeping unrelated route fields.
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Reasoning effort').click());
+  await act(async () => option('Low').click());
+  assert.equal(changes.length, 2);
+  assert.equal(changes[1].model, 'gemini-4-neon');
+  assert.equal(changes[1].effort, 'low');
+  assert.equal(changes[1].contextTokens, 524_288);
+
+  // Explicit model pick of the grouped base row unpins while preserving the tier effort and context.
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Model').click());
+  const neonOption = [...document.querySelectorAll('.model-group--provider [role="option"]')].find(
+    (row) => row.textContent === 'Gemini 4 Neon'
+  );
+  assert.ok(neonOption);
+  await act(async () => neonOption.click());
+  assert.equal(changes.length, 3);
+  assert.equal(changes[2].model, 'gemini-4-neon');
+  assert.equal(changes[2].effort, 'high');
+  assert.equal(changes[2].contextTokens, 524_288);
+
+  // Conflicting effort metadata on a native Antigravity pin defers to the pinned tier until explicit change.
+  const conflictingPin = { provider, model: 'gemini-4-neon-high', effort: 'low', contextTokens: 524_288 };
+  await renderEditor(conflictingPin);
+  assert.match(host.querySelector('.model-trigger').textContent, /Gemini 4 Neon/);
+  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.equal(changes.length, 3, 'displaying a conflicting tier pin never mutates it');
+
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Reasoning effort').click());
+  assert.equal(option('High')?.getAttribute('aria-checked'), 'true');
+  assert.equal(option('Low')?.getAttribute('aria-checked'), 'false');
+  await act(async () => option('High').click());
+  assert.equal(changes.length, 3, 'clicking the already-pinned tier preserves the exact pin');
+
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Context').click());
+  const resetConflicting = [...document.querySelectorAll('button')].find((button) =>
+    button.textContent.includes('Default')
+  );
+  assert.ok(resetConflicting);
+  await act(async () => resetConflicting.click());
+  assert.equal(changes.length, 4);
+  assert.equal(changes[3].model, 'gemini-4-neon-high');
+  assert.equal(changes[3].effort, 'low');
+
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Reasoning effort').click());
+  await act(async () => option('Low').click());
+  assert.equal(changes.length, 5);
+  assert.equal(changes[4].model, 'gemini-4-neon');
+  assert.equal(changes[4].effort, 'low');
+  assert.equal(changes[4].contextTokens, 524_288);
+
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => sheetRow('Model').click());
+  const neonOptionAgain = [...document.querySelectorAll('.model-group--provider [role="option"]')].find(
+    (row) => row.textContent === 'Gemini 4 Neon'
+  );
+  assert.ok(neonOptionAgain);
+  await act(async () => neonOptionAgain.click());
+  assert.equal(changes.length, 6);
+  assert.equal(changes[5].model, 'gemini-4-neon');
+  assert.equal(changes[5].effort, 'high');
+  assert.equal(changes[5].contextTokens, 524_288);
+
+  await renderEditor({ provider, model: 'gemini-4-neon-high', effectiveEffort: 'low' });
+  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  await renderEditor({ provider, model: 'gemini-4-neon-high', modelParameters: { thinkingLevel: 'low' } });
+  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+});
+
+test('ModelRouteEditor prefers exact listed rows and leaves undeclared tiers and other providers unchanged', async (t) => {
+  const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
+  window.localStorage.clear();
+  const provider = 'acp-antigravity';
+  const neon = {
+    ...model,
+    provider,
+    model: 'gemini-4-neon',
+    display: 'Gemini 4 Neon',
+    fastCapable: false,
+  };
+  const exactLow = {
+    ...model,
+    provider,
+    model: 'gemini-4-neon-low',
+    display: 'Gemini 4 Neon Exact Low',
+    effortOptions: [],
+    fastCapable: false,
+  };
+  const otherProvider = { ...neon, provider: 'antigravity-oauth' };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  const renderTrigger = async (value, models) => {
+    await act(async () =>
+      root.render(React.createElement(ModelRouteEditor, { models, value, onChange() {} }))
+    );
+    return host.querySelector('.model-trigger').textContent;
+  };
+
+  assert.match(
+    await renderTrigger({ provider, model: 'gemini-4-neon-low' }, [neon, exactLow]),
+    /Gemini 4 Neon Exact Low/,
+    'exact listed row wins over grouped tier'
+  );
+  assert.equal(
+    await renderTrigger({ provider, model: 'gemini-4-neon-xhigh' }, [neon]),
+    'Select model',
+    'undeclared suffix never resolves'
+  );
+  assert.equal(
+    await renderTrigger({ provider: 'antigravity-oauth', model: 'gemini-4-neon-high' }, [otherProvider]),
+    'Select model',
+    'other providers stay exact-only'
+  );
+});
+
 const ultraModel = {
   ...model,
   model: 'gpt-ultra-test',

@@ -17,6 +17,7 @@ import {
   cachedModelRow,
   invalidateSharedModelCatalogRequest,
   releaseSettledModelCatalogRequest,
+  routePickerModel,
 } from './model-catalog-cache';
 import { agentProvider, useAgentRoute } from './acp-agent-status';
 import { useProviderModelCatalog } from './use-model-catalog';
@@ -655,7 +656,7 @@ export const ModelSelector = memo(function ModelSelector({
   const routeEffortInput = { provider, model, effort, effortAuto, draft: Boolean(onDraftModelSelection) };
   const { known, agentTier } = routeCatalogRow(models, provider, model);
   // Native Antigravity pins a suffixed id on the wire, so an effort choice must address the base model.
-  const pickerModel = agentTier && agentTier.row.runner !== 'acp' ? agentTier.row.model : model;
+  const pickerModel = routePickerModel(model, agentTier);
   // A route on an external agent is the agent's whatever the catalog holds now; the controls it has no use for
   // are left out, not disabled.
   const agentRoute = useAgentRoute(provider, model, known);

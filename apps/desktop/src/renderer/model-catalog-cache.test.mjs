@@ -15,6 +15,7 @@ globalThis.window = {
 };
 
 const {
+  agentTierRouteInModels,
   cachedAgentTierRoute,
   cachedModelRow,
   fetchProviderModels,
@@ -22,6 +23,7 @@ const {
   readCachedModelCatalog,
   releaseSettledModelCatalogRequest,
   requestModelCatalog,
+  routePickerModel,
   subscribeModelCatalogInvalidation,
   writeCachedModelCatalog,
 } = await import('./model-catalog-cache.ts');
@@ -104,6 +106,46 @@ test('native Antigravity resolves only declared tiers without an exact row', () 
   assert.equal(cachedModelRow('acp-antigravity', 'gemini-4-neon-low')?.display, 'Gemini 4 Neon (Low)');
   assert.equal(cachedModelRow('acp-antigravity', 'gemini-4-neon-xhigh'), undefined);
   assert.equal(cachedModelRow('antigravity-oauth', 'gemini-4-neon-high'), undefined);
+});
+
+test('agentTierRouteInModels and routePickerModel match grouped picker rows without localStorage', () => {
+  const nativeBase = {
+    provider: 'acp-antigravity',
+    model: 'gemini-4-neon',
+    display: 'Gemini 4 Neon',
+    effortOptions: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' },
+    ],
+  };
+  const externalAcp = {
+    provider: 'acp-antigravity-cli',
+    model: 'gemini-3.8-pro',
+    display: 'Antigravity ACP · Gemini 3.8 Pro',
+    runner: 'acp',
+    effortOptions: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' },
+    ],
+  };
+  const models = [
+    nativeBase,
+    { provider: 'acp-antigravity', model: 'gemini-4-neon-low', display: 'Gemini 4 Neon (Low)' },
+    externalAcp,
+    { ...nativeBase, provider: 'antigravity-oauth' },
+  ];
+
+  const nativeTier = agentTierRouteInModels(models, 'acp-antigravity', 'gemini-4-neon-high');
+  assert.deepEqual([nativeTier?.row.model, nativeTier?.effort], ['gemini-4-neon', 'high']);
+  assert.equal(routePickerModel('gemini-4-neon-high', nativeTier), 'gemini-4-neon');
+
+  assert.equal(agentTierRouteInModels(models, 'acp-antigravity', 'gemini-4-neon-low'), undefined);
+  assert.equal(agentTierRouteInModels(models, 'acp-antigravity', 'gemini-4-neon-xhigh'), undefined);
+  assert.equal(agentTierRouteInModels(models, 'antigravity-oauth', 'gemini-4-neon-high'), undefined);
+
+  const acpTier = agentTierRouteInModels(models, 'acp-antigravity-cli', 'gemini-3.8-pro-high');
+  assert.deepEqual([acpTier?.row.model, acpTier?.effort], ['gemini-3.8-pro', 'high']);
+  assert.equal(routePickerModel('gemini-3.8-pro-high', acpTier), 'gemini-3.8-pro-high');
 });
 
 test('a successful catalog request is shared instead of refetched', async () => {

@@ -156,7 +156,7 @@ export function cachedModelCatalogRevision(): number {
   return cachedCatalogRevision;
 }
 
-interface AgentTierRoute {
+export interface AgentTierRoute {
   row: DesktopModelOption;
   effort: string;
 }
@@ -215,6 +215,30 @@ function cachedRow(maps: NonNullable<typeof cachedRows>, key: string): DesktopMo
  *  and that declared effort. Undefined for exact listed rows and any other provider. */
 export function cachedAgentTierRoute(provider: string, model: string): AgentTierRoute | undefined {
   return cachedRowMaps().tiers.get(`${provider}:${model}`);
+}
+
+export function agentTierRouteInModels(
+  models: readonly DesktopModelOption[],
+  provider: string,
+  model: string
+): AgentTierRoute | undefined {
+  if (!provider || !model) return undefined;
+  if (models.some((option) => option.provider === provider && option.model === model)) return undefined;
+  const seen = new Set<string>();
+  for (let index = models.length - 1; index >= 0; index -= 1) {
+    const row = models[index];
+    if (row.provider !== provider || seen.has(row.model)) continue;
+    seen.add(row.model);
+    if (!supportsTierRoute(row)) continue;
+    for (const option of row.effortOptions ?? []) {
+      if (`${row.model}-${option.value}` === model) return { row, effort: option.value };
+    }
+  }
+  return undefined;
+}
+
+export function routePickerModel(model: string, agentTier: AgentTierRoute | undefined): string {
+  return agentTier && agentTier.row.runner !== 'acp' ? agentTier.row.model : model;
 }
 
 /** The cached catalog's row of a route, read once per catalog write; a route under an agent's tier id reads as
