@@ -5,10 +5,12 @@
 //! The model call itself, the route lookups and the saved request to fork are
 //! the host's: [`SummarySender`], [`RouteResolver`] and [`ForkSource`].
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Usage;
 
 use super::conversation::SummaryTrimPlan;
@@ -22,6 +24,7 @@ use super::summary::COMPACTION_SYSTEM_PROMPT;
 use super::summary::EnforcedSummary;
 use super::summary::HandoffMeta;
 use super::summary::bound_summary_tokens;
+use super::summary::build_compaction_prompt_with_budget;
 use super::summary::enforce_compact_summary_schema;
 use super::summary::enforce_compact_summary_update;
 use super::summary::extract_response_text;
@@ -627,6 +630,635 @@ impl IsolatedError {
     }
 }
 
+/// One isolated summary text block on Antigravity CLI (`PROMPT_TEXT_LIMIT` less its 2-byte separator allowance).
+const ANTIGRAVITY_SUMMARY_PROMPT_MAX_BYTES: usize = mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT - 2;
+const EMPTY_HISTORY_PLACEHOLDER: &str = "\n<conversation-history>\n[No additional older messages before the preserved recent tail.]\n</conversation-history>";
+const EMPTY_HISTORY_WRAPPER: &str = "\n<conversation-history>\n</conversation-history>";
+
+fn antigravity_prompt_byte_limit(provider: Option<&str>) -> Option<usize> {
+    let provider = provider.map(mixdog_js::js_trim)?;
+    (provider.eq_ignore_ascii_case(mixdog_ai::providers::antigravity_cli::PROVIDER_ID) || provider.eq_ignore_ascii_case("acp-antigravity-cli"))
+        .then_some(ANTIGRAVITY_SUMMARY_PROMPT_MAX_BYTES)
+}
+
+fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
+    if max_bytes >= text.len() {
+        return text.len();
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn compaction_prompt_tokens(meter: &MessageMeter<'_>, prompt: &str) -> u64 {
+    let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
+    sys.message.role = Role::System;
+    meter.messages(&[sys, AgentMessage::user(prompt)])
+}
+
+fn scaffold_metrics(meter: &MessageMeter<'_>, carried: Option<&str>, active_request: Option<&str>, output_budget: u64) -> (usize, u64) {
+    let empty = build_compaction_prompt_with_budget(&[], carried, active_request, Some(output_budget));
+    let scaffold = match empty.strip_suffix(EMPTY_HISTORY_PLACEHOLDER) {
+        Some(prefix) => format!("{prefix}{EMPTY_HISTORY_WRAPPER}"),
+        None => empty,
+    };
+    let tokens = compaction_prompt_tokens(meter, &scaffold);
+    (scaffold.len(), tokens)
+}
+
+fn message_min_line_bytes(msg: &AgentMessage) -> usize {
+    // Shortest rendered line is `"1. user"` (7 bytes) plus its `\n` separator.
+    const MIN_HEADER_AND_SEP: usize = 8;
+    let trimmed_len = |s: &str| {
+        let trimmed = mixdog_js::js_trim(s);
+        trimmed.len() - trimmed.as_bytes().windows(2).filter(|w| *w == [b'\r', b'\n']).count()
+    };
+    let text_bytes = match &msg.message.content {
+        Content::Text(text) => trimmed_len(text),
+        Content::Parts(_) => trimmed_len(&super::text_utils::extract_text(msg)),
+    };
+    if text_bytes == 0 { MIN_HEADER_AND_SEP } else { MIN_HEADER_AND_SEP + 2 + text_bytes }
+}
+
+fn isolated_output_cap(prompt_tokens: u64, window_bound: Option<WindowBound>, unsent: bool) -> Result<Option<u64>, IsolatedError> {
+    let Some(wb) = window_bound else { return Ok(None) };
+    // The meter estimates: the prompt is counted with the headroom its own budget was sized by.
+    let calibrated = ((prompt_tokens as f64) * wb.calibration / COMPACTION_PROMPT_HEADROOM).ceil() as u64;
+    let remaining = wb.window.saturating_sub(calibrated);
+    if remaining == 0 {
+        return Err(IsolatedError {
+            failure: SummaryFailure::Overflow(format!("generateFreshHandoffSummary: calibrated prompt ({calibrated}) fills window ({})", wb.window)),
+            reason: FailureReason::ContextOverflow,
+            unsent,
+        });
+    }
+    Ok(Some(remaining))
+}
+
+struct IsolatedSend<'a> {
+    prompt: &'a str,
+    prompt_tokens: u64,
+    call_budget: u64,
+    input_budget: u64,
+    window_bound: Option<WindowBound>,
+    max_output_tokens_at_most: Option<u64>,
+    omitted: Option<(usize, usize)>,
+}
+
+async fn send_isolated_prompt(
+    input: &HandoffInput<'_>,
+    request: IsolatedSend<'_>,
+    spent: &mut Vec<ForkSpend>,
+    log: &IsolatedLog<'_>,
+) -> Result<SummaryResponse, IsolatedError> {
+    log_summary_request(SummaryRequestLog {
+        session: log.session,
+        step: log.step,
+        provider: input.provider_name,
+        model: input.model,
+        request: RequestKind::Isolated,
+        prompt_tokens: request.prompt_tokens,
+        call_budget: request.call_budget,
+        input_budget: request.input_budget,
+        window: request.window_bound.map(|wb| wb.window),
+    });
+    if let Some((omitted, of)) = request.omitted
+        && omitted > 0
+    {
+        mixdog_rt::turn_trace!(
+            "[compact] summary-trimmed session={} route={} omitted_records={} of={}",
+            session_label(log.session),
+            route_label(log.step, input.provider_name, input.model),
+            omitted,
+            of,
+        );
+    }
+    let call = SummaryCall {
+        model: input.model.to_owned(),
+        max_output_tokens: input.max_output_tokens,
+        max_output_tokens_at_most: request.max_output_tokens_at_most,
+        fast: input.fast,
+        shape: CallShape::compaction(),
+    };
+    let call_started = tokio::time::Instant::now();
+    let send = input.sender.send(COMPACTION_SYSTEM_PROMPT, request.prompt, &call);
+    let result = match input.call_timeout {
+        Some(limit) => match before_deadline(limit, send).await {
+            Ok(res) => res,
+            Err(timeout_failure) => return Err(IsolatedError { failure: timeout_failure, reason: FailureReason::Timeout, unsent: false }),
+        },
+        None => send.await,
+    };
+    let response = result.map_err(IsolatedError::from_sender)?;
+    log_spend(
+        log.spent,
+        &response,
+        (log.step, input.provider_name.unwrap_or_default(), input.model, false),
+        input.fast,
+        Some(call.shape.effort.as_str()),
+        Some(crate::one_shot::no_prompt_cache_strategy()),
+        call_started,
+    );
+    if let Some(call_spend) = ForkSpend::of(&response) {
+        spent.push(call_spend);
+    }
+    Ok(response)
+}
+
+fn accept_or_log_rejected(
+    response: &SummaryResponse,
+    previous: Option<&str>,
+    source: &[AgentMessage],
+    input: &HandoffInput<'_>,
+    log: &IsolatedLog<'_>,
+) -> Result<EnforcedSummary, IsolatedError> {
+    accept_isolated_summary(response, previous, source, input.active_request).map_err(|(kind, failure)| {
+        log_summary_rejected(log.session, log.step, input.provider_name, input.model, RequestKind::Isolated, kind, response);
+        IsolatedError { failure, reason: FailureReason::Rejected(kind), unsent: false }
+    })
+}
+
+fn finalize_isolated_summary(
+    meter: &MessageMeter<'_>,
+    rows: &dyn MessageRows,
+    head: &[AgentMessage],
+    accepted: &EnforcedSummary,
+    budget: u64,
+    input: &HandoffInput<'_>,
+) -> Result<String, IsolatedError> {
+    let summary = bound_summary_tokens(&accepted.summary, budget);
+    fit_generated_handoff_message(meter, rows, head, &summary, budget, &HandoffMeta { provider: input.provider_name, model: input.model }).ok_or_else(
+        || IsolatedError {
+            failure: SummaryFailure::Failed(format!("generateFreshHandoffSummary: summary cannot fit budget={budget}")),
+            reason: FailureReason::ProviderError,
+            unsent: false,
+        },
+    )?;
+    Ok(summary)
+}
+
+#[derive(Clone, Copy)]
+struct FoldLimits {
+    token_limit: u64,
+    output_budget: u64,
+    byte_limit: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FoldCursor {
+    msg_idx: usize,
+    byte_offset: usize,
+}
+
+struct FoldWindow<'a> {
+    prompt: String,
+    prompt_tokens: u64,
+    scaffold: Option<(usize, u64)>,
+    messages: Cow<'a, [AgentMessage]>,
+    next_msg_idx: usize,
+    next_byte_offset: usize,
+}
+
+struct OversizedMessage {
+    msg_idx: usize,
+    text: String,
+    line_overhead_first: usize,
+    line_overhead_cont: usize,
+}
+
+struct FoldPlanner<'a> {
+    meter: &'a MessageMeter<'a>,
+    active_head: &'a [AgentMessage],
+    msg_min_bytes: Vec<Option<usize>>,
+    oversized: Option<OversizedMessage>,
+}
+
+fn try_fit_fold_prompt(
+    meter: &MessageMeter<'_>,
+    items: &[AgentMessage],
+    carried: Option<&str>,
+    active_request: Option<&str>,
+    limits: FoldLimits,
+) -> Option<(String, u64)> {
+    let prompt = build_compaction_prompt_with_budget(items, carried, active_request, Some(limits.output_budget));
+    if prompt.len() > limits.byte_limit {
+        return None;
+    }
+    let tokens = compaction_prompt_tokens(meter, &prompt);
+    (tokens <= limits.token_limit).then_some((prompt, tokens))
+}
+
+fn sliced_message(base: &AgentMessage, text: &str, continuation: bool) -> AgentMessage {
+    let mut msg = base.clone();
+    msg.message.content = Content::Text(text.to_owned().into());
+    if continuation {
+        msg.message.tool_calls.clear();
+    }
+    msg
+}
+
+impl<'a> FoldPlanner<'a> {
+    fn new(meter: &'a MessageMeter<'a>, active_head: &'a [AgentMessage]) -> Self {
+        Self { meter, active_head, msg_min_bytes: vec![None; active_head.len()], oversized: None }
+    }
+
+    fn min_bytes(&mut self, idx: usize) -> usize {
+        if let Some(cached) = self.msg_min_bytes[idx] {
+            return cached;
+        }
+        let computed = message_min_line_bytes(&self.active_head[idx]);
+        self.msg_min_bytes[idx] = Some(computed);
+        computed
+    }
+
+    fn release_oversized_before(&mut self, msg_idx: usize) {
+        if self.oversized.as_ref().is_some_and(|state| state.msg_idx < msg_idx) {
+            self.oversized = None;
+        }
+    }
+
+    fn ensure_oversized(&mut self, msg_idx: usize, output_budget: u64) {
+        if self.oversized.as_ref().is_some_and(|state| state.msg_idx == msg_idx) {
+            return;
+        }
+        let msg = &self.active_head[msg_idx];
+        let raw = super::text_utils::extract_text(msg);
+        let text = mixdog_js::js_trim(&raw).replace("\r\n", "\n");
+        let (base_bytes, _) = scaffold_metrics(self.meter, None, None, output_budget);
+        let overhead = |continuation: bool| {
+            let empty = sliced_message(msg, "", continuation);
+            // Non-empty text adds `":\n"` (2 bytes) after `"{n}. {label}"`.
+            build_compaction_prompt_with_budget(std::slice::from_ref(&empty), None, None, Some(output_budget)).len().saturating_sub(base_bytes) + 2
+        };
+        self.oversized = Some(OversizedMessage { msg_idx, text, line_overhead_first: overhead(false), line_overhead_cont: overhead(true) });
+    }
+
+    fn slice_oversized(
+        &mut self,
+        cursor: FoldCursor,
+        carried: Option<&str>,
+        active_request: Option<&str>,
+        scaffold: (usize, u64),
+        limits: FoldLimits,
+    ) -> Option<FoldWindow<'a>> {
+        self.ensure_oversized(cursor.msg_idx, limits.output_budget);
+        let state = self.oversized.as_ref().expect("oversized message cached");
+        let msg = &self.active_head[cursor.msg_idx];
+        let continuation = cursor.byte_offset > 0;
+        let full_text = state.text.as_str();
+        if cursor.byte_offset >= full_text.len() {
+            let empty = sliced_message(msg, "", continuation);
+            let (prompt, prompt_tokens) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&empty), carried, active_request, limits)?;
+            return Some(FoldWindow {
+                prompt,
+                prompt_tokens,
+                scaffold: Some(scaffold),
+                messages: Cow::Owned(vec![empty]),
+                next_msg_idx: cursor.msg_idx + 1,
+                next_byte_offset: 0,
+            });
+        }
+        let remaining = &full_text[cursor.byte_offset..];
+        let line_overhead = if continuation { state.line_overhead_cont } else { state.line_overhead_first };
+        let avail_text_bytes = limits.byte_limit.saturating_sub(scaffold.0).saturating_sub(line_overhead);
+        let max_end = floor_char_boundary(remaining, remaining.len().min(avail_text_bytes));
+        let first_end = remaining.chars().next().map_or(0, char::len_utf8);
+        if first_end == 0 || max_end < first_end {
+            return None;
+        }
+        let capped_msg = sliced_message(msg, &remaining[..max_end], continuation);
+        let (mut best_end, mut best_prompt, mut best_tokens, mut best_msg) =
+            if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&capped_msg), carried, active_request, limits) {
+                if max_end == remaining.len() {
+                    return Some(FoldWindow {
+                        prompt,
+                        prompt_tokens: tokens,
+                        scaffold: Some(scaffold),
+                        messages: Cow::Owned(vec![capped_msg]),
+                        next_msg_idx: cursor.msg_idx + 1,
+                        next_byte_offset: 0,
+                    });
+                }
+                (max_end, prompt, tokens, capped_msg)
+            } else {
+                let first_msg = sliced_message(msg, &remaining[..first_end], continuation);
+                let (mut best_prompt, mut best_tokens) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&first_msg), carried, active_request, limits)?;
+                let mut best_end = first_end;
+                let mut best_msg = first_msg;
+                let mut lo = first_end + 1;
+                let mut hi = max_end - 1;
+                while lo <= hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let end = floor_char_boundary(remaining, mid);
+                    if end <= best_end {
+                        lo = mid + 1;
+                        continue;
+                    }
+                    let candidate = sliced_message(msg, &remaining[..end], continuation);
+                    if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&candidate), carried, active_request, limits) {
+                        best_end = end;
+                        best_prompt = prompt;
+                        best_tokens = tokens;
+                        best_msg = candidate;
+                        lo = mid + 1;
+                    } else {
+                        hi = end - 1;
+                    }
+                }
+                (best_end, best_prompt, best_tokens, best_msg)
+            };
+        if best_end < remaining.len() {
+            let search_from = floor_char_boundary(remaining, best_end - best_end / 10);
+            if search_from < best_end {
+                let tail_zone = &remaining[search_from..best_end];
+                if let Some(rel) = tail_zone.rfind('\n').or_else(|| tail_zone.rfind(|c: char| c.is_ascii_whitespace())) {
+                    let snapped = search_from + rel + 1;
+                    if snapped > 0 && snapped < best_end {
+                        let candidate = sliced_message(msg, &remaining[..snapped], continuation);
+                        if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&candidate), carried, active_request, limits) {
+                            best_end = snapped;
+                            best_prompt = prompt;
+                            best_tokens = tokens;
+                            best_msg = candidate;
+                        }
+                    }
+                }
+            }
+        }
+        let next_offset = cursor.byte_offset + best_end;
+        let (next_msg_idx, next_byte_offset) = if next_offset >= full_text.len() { (cursor.msg_idx + 1, 0) } else { (cursor.msg_idx, next_offset) };
+        Some(FoldWindow {
+            prompt: best_prompt,
+            prompt_tokens: best_tokens,
+            scaffold: Some(scaffold),
+            messages: Cow::Owned(vec![best_msg]),
+            next_msg_idx,
+            next_byte_offset,
+        })
+    }
+
+    fn next_window(
+        &mut self,
+        cursor: FoldCursor,
+        carried: Option<&str>,
+        active_request: Option<&str>,
+        scaffold: (usize, u64),
+        limits: FoldLimits,
+    ) -> Option<FoldWindow<'a>> {
+        if self.active_head.is_empty() {
+            let (prompt, prompt_tokens) = try_fit_fold_prompt(self.meter, &[], carried, active_request, limits)?;
+            return Some(FoldWindow { prompt, prompt_tokens, scaffold: Some(scaffold), messages: Cow::Borrowed(&[]), next_msg_idx: 0, next_byte_offset: 0 });
+        }
+        if limits.byte_limit <= scaffold.0 || limits.token_limit < scaffold.1 {
+            return None;
+        }
+        if cursor.byte_offset > 0 {
+            return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
+        }
+        let avail_bytes = limits.byte_limit - scaffold.0;
+        let mut sum_bytes = 0usize;
+        let mut max_end = cursor.msg_idx;
+        while max_end < self.active_head.len() {
+            let msg_bytes = self.min_bytes(max_end);
+            if max_end > cursor.msg_idx && sum_bytes.saturating_add(msg_bytes) > avail_bytes {
+                break;
+            }
+            sum_bytes = sum_bytes.saturating_add(msg_bytes);
+            max_end += 1;
+        }
+        if max_end == cursor.msg_idx + 1 && sum_bytes > avail_bytes {
+            return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
+        }
+        if let Some((prompt, prompt_tokens)) = try_fit_fold_prompt(self.meter, &self.active_head[cursor.msg_idx..max_end], carried, active_request, limits) {
+            return Some(FoldWindow {
+                prompt,
+                prompt_tokens,
+                scaffold: Some(scaffold),
+                messages: Cow::Borrowed(&self.active_head[cursor.msg_idx..max_end]),
+                next_msg_idx: max_end,
+                next_byte_offset: 0,
+            });
+        }
+        if max_end == cursor.msg_idx + 1 {
+            return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
+        }
+        let first_slice = &self.active_head[cursor.msg_idx..cursor.msg_idx + 1];
+        let Some((mut best_prompt, mut best_tokens)) = try_fit_fold_prompt(self.meter, first_slice, carried, active_request, limits) else {
+            return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
+        };
+        let mut best_end = cursor.msg_idx + 1;
+        let mut lo = cursor.msg_idx + 2;
+        let mut hi = max_end - 1;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, &self.active_head[cursor.msg_idx..mid], carried, active_request, limits) {
+                best_end = mid;
+                best_prompt = prompt;
+                best_tokens = tokens;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Some(FoldWindow {
+            prompt: best_prompt,
+            prompt_tokens: best_tokens,
+            scaffold: Some(scaffold),
+            messages: Cow::Borrowed(&self.active_head[cursor.msg_idx..best_end]),
+            next_msg_idx: best_end,
+            next_byte_offset: 0,
+        })
+    }
+}
+
+struct AntigravityFoldRun<'a> {
+    meter: &'a MessageMeter<'a>,
+    rows: &'a dyn MessageRows,
+    head: &'a [AgentMessage],
+    active_head: &'a [AgentMessage],
+    input: &'a HandoffInput<'a>,
+    initial_budgets: CallBudgets,
+    budget: u64,
+    base: u64,
+    window_bound: Option<WindowBound>,
+    trim_oldest: bool,
+    prompt_byte_limit: usize,
+    started: tokio::time::Instant,
+}
+
+#[derive(Clone, Copy)]
+struct RetryCeilings {
+    byte_limit: usize,
+    token_limit: u64,
+    scaffold_bytes: usize,
+    scaffold_tokens: u64,
+}
+
+async fn generate_antigravity_folded_summary(
+    run: AntigravityFoldRun<'_>,
+    previous: Option<String>,
+    spent: &mut Vec<ForkSpend>,
+    log: IsolatedLog<'_>,
+) -> Result<Generated, IsolatedError> {
+    let mut fast_whole = if !run.trim_oldest {
+        let whole =
+            build_compaction_prompt_with_budget(run.active_head, previous.as_deref(), run.input.active_request, Some(run.initial_budgets.output_budget));
+        let whole_tokens = compaction_prompt_tokens(run.meter, &whole);
+        if whole_tokens > run.initial_budgets.call_budget {
+            return Err(IsolatedError::overflow(format!(
+                "generateFreshHandoffSummary: complete source cannot fit call budget={}",
+                run.initial_budgets.call_budget
+            )));
+        }
+        (whole.len() <= run.prompt_byte_limit).then_some((whole, whole_tokens))
+    } else {
+        None
+    };
+
+    let mut planner = FoldPlanner::new(run.meter, run.active_head);
+    let mut retry_ceilings: Option<RetryCeilings> = None;
+    let mut carried = previous;
+    let mut cursor = FoldCursor { msg_idx: 0, byte_offset: 0 };
+    let mut calls = 0u32;
+    let mut total_usage: Option<Usage> = None;
+    let mut usage_excludes_cache = false;
+    let mut last_overflow: Option<IsolatedError> = None;
+
+    loop {
+        let (window, window_call_budget, window_input_budget, window_output_budget, window_active) = if let Some((prompt, prompt_tokens)) = fast_whole.take() {
+            (
+                FoldWindow {
+                    prompt,
+                    prompt_tokens,
+                    scaffold: None,
+                    messages: Cow::Borrowed(run.active_head),
+                    next_msg_idx: run.active_head.len(),
+                    next_byte_offset: 0,
+                },
+                run.initial_budgets.call_budget,
+                run.initial_budgets.input_budget,
+                run.initial_budgets.output_budget,
+                run.input.active_request,
+            )
+        } else {
+            let wb = call_budgets(run.base, run.budget, run.window_bound, run.input.max_output_tokens, carried.as_deref());
+            let full_scaffold = scaffold_metrics(run.meter, carried.as_deref(), run.input.active_request, wb.output_budget);
+            let limits_for = |ceilings: Option<RetryCeilings>| FoldLimits {
+                token_limit: ceilings.map_or(wb.call_budget, |rc| wb.call_budget.min(rc.token_limit)),
+                output_budget: wb.output_budget,
+                byte_limit: ceilings.map_or(run.prompt_byte_limit, |rc| run.prompt_byte_limit.min(rc.byte_limit)),
+            };
+            let mut plan_for = |limits: FoldLimits, allow_omit_active: bool| {
+                planner.next_window(cursor, carried.as_deref(), run.input.active_request, full_scaffold, limits).map(|w| (w, run.input.active_request)).or_else(
+                    || {
+                        if !allow_omit_active {
+                            return None;
+                        }
+                        // Orientation stays verbatim outside the summary; omit it only when needed to keep full carried instructions.
+                        run.input.active_request.filter(|s| !mixdog_js::js_trim(s).is_empty())?;
+                        let without_active = scaffold_metrics(run.meter, carried.as_deref(), None, wb.output_budget);
+                        planner.next_window(cursor, carried.as_deref(), None, without_active, limits).map(|w| (w, None))
+                    },
+                )
+            };
+            let mut limits = limits_for(retry_ceilings);
+            let mut planned = plan_for(limits, retry_ceilings.is_none() || last_overflow.is_some());
+            if last_overflow.is_none()
+                && let Some(rc) = retry_ceilings
+            {
+                let scaffold_grew = full_scaffold.0 > rc.scaffold_bytes || full_scaffold.1 > rc.scaffold_tokens;
+                let starved = planned.is_none() || (scaffold_grew && cursor.byte_offset == 0 && planned.as_ref().is_some_and(|(w, _)| w.next_byte_offset > 0));
+                if starved {
+                    retry_ceilings = None;
+                    limits = limits_for(None);
+                    planned = plan_for(limits, true);
+                }
+            }
+            let Some((window, active_used)) = planned else {
+                return Err(last_overflow.unwrap_or_else(|| IsolatedError {
+                    failure: SummaryFailure::Overflow(format!(
+                        "generateFreshHandoffSummary: fold window cannot fit call budget={} byte_limit={}",
+                        limits.token_limit, limits.byte_limit
+                    )),
+                    reason: FailureReason::ContextOverflow,
+                    unsent: calls == 0,
+                }));
+            };
+            (window, limits.token_limit, wb.input_budget, wb.output_budget, active_used)
+        };
+
+        let max_output_tokens_at_most = isolated_output_cap(window.prompt_tokens, run.window_bound, calls == 0)?;
+        calls += 1;
+        let send = IsolatedSend {
+            prompt: &window.prompt,
+            prompt_tokens: window.prompt_tokens,
+            call_budget: window_call_budget,
+            input_budget: window_input_budget,
+            window_bound: run.window_bound,
+            max_output_tokens_at_most,
+            omitted: None,
+        };
+        let response = match send_isolated_prompt(run.input, send, spent, &log).await {
+            Ok(response) => response,
+            Err(err) if matches!(err.failure, SummaryFailure::Overflow(_)) => {
+                let (scaffold_bytes, scaffold_tokens) =
+                    window.scaffold.unwrap_or_else(|| scaffold_metrics(run.meter, carried.as_deref(), window_active, window_output_budget));
+                let sent_conv_bytes = window.prompt.len().saturating_sub(scaffold_bytes);
+                let sent_conv_tokens = window.prompt_tokens.saturating_sub(scaffold_tokens);
+                let next_conv_bytes = sent_conv_bytes / 2;
+                let next_conv_tokens = sent_conv_tokens / 2;
+                if next_conv_bytes == 0 || next_conv_tokens == 0 {
+                    return Err(err);
+                }
+                let next_byte_limit = scaffold_bytes.saturating_add(next_conv_bytes);
+                let next_token_limit = scaffold_tokens.saturating_add(next_conv_tokens);
+                if next_byte_limit >= window.prompt.len() && next_token_limit >= window.prompt_tokens {
+                    return Err(err);
+                }
+                let capped_bytes = retry_ceilings.map_or(run.prompt_byte_limit, |rc| rc.byte_limit).min(next_byte_limit);
+                let capped_tokens = window_call_budget.min(next_token_limit);
+                retry_ceilings = Some(RetryCeilings { byte_limit: capped_bytes, token_limit: capped_tokens, scaffold_bytes, scaffold_tokens });
+                last_overflow = Some(err);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        last_overflow = None;
+
+        if let Some(ref usage) = response.usage {
+            if total_usage.is_none() {
+                usage_excludes_cache = response.input_excludes_cache;
+                total_usage = add_usage(None, Some(usage));
+            } else {
+                let restated = restated_usage(usage.clone(), response.input_excludes_cache, usage_excludes_cache);
+                total_usage = add_usage(total_usage, Some(&restated));
+            }
+        }
+
+        let accepted = accept_or_log_rejected(&response, carried.as_deref(), window.messages.as_ref(), run.input, &log)?;
+        cursor = FoldCursor { msg_idx: window.next_msg_idx, byte_offset: window.next_byte_offset };
+        planner.release_oversized_before(cursor.msg_idx);
+        if cursor.msg_idx >= run.active_head.len() {
+            let summary = finalize_isolated_summary(run.meter, run.rows, run.head, &accepted, run.budget, run.input)?;
+            let input_excludes_cache = if total_usage.is_some() { usage_excludes_cache } else { response.input_excludes_cache };
+            return Ok(Generated {
+                summary,
+                repaired: accepted.repaired,
+                stop: response.stop,
+                usage: total_usage,
+                input_excludes_cache,
+                calls,
+                mode: "isolated",
+                duration_ms: elapsed_ms(run.started),
+                ..Generated::default()
+            });
+        }
+        carried = Some(bound_summary_tokens(&accepted.summary, run.budget));
+    }
+}
+
 /// Writes the handoff summary of `messages` in one request to the summary model: the whole history with the
 /// previous summary as the context it updates.
 pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[AgentMessage], input: &HandoffInput<'_>) -> Result<Generated, SummaryFailure> {
@@ -636,9 +1268,9 @@ pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[
         .map_err(|err| err.failure)
 }
 
-/// One request, whose answer is the summary or the route's failure: nothing is sent again on the route. A history
-/// that does not fit the route's window fails before anything is sent, unless `trim_oldest` leaves its oldest
-/// records out of the request.
+/// Isolated summary on a route: one request by default, or sequential window folding on Antigravity CLI when the
+/// prompt exceeds its single-block byte cap. A history that does not fit the route's token window fails before
+/// anything is sent, unless `trim_oldest` trims older records.
 #[allow(clippy::too_many_arguments, reason = "internal isolated summary call wiring")]
 async fn generate_fresh_handoff_summary_inner(
     ctx: &FreshContext<'_>,
@@ -687,91 +1319,52 @@ async fn generate_fresh_handoff_summary_inner(
             trim_target,
         );
     }
+    if let Some(prompt_byte_limit) = antigravity_prompt_byte_limit(input.provider_name) {
+        return generate_antigravity_folded_summary(
+            AntigravityFoldRun {
+                meter,
+                rows,
+                head: &head,
+                active_head,
+                input,
+                initial_budgets: b,
+                budget,
+                base,
+                window_bound,
+                trim_oldest,
+                prompt_byte_limit,
+                started,
+            },
+            previous,
+            spent,
+            log,
+        )
+        .await;
+    }
     let fit = |items: &[AgentMessage], prev: Option<&str>, active: Option<&str>| {
         fit_compaction_prompt_with_budget(meter, items, prev, active, b.call_budget, Some(b.output_budget))
     };
     let Some((prompt, omitted)) = fit_history(&fit, active_head, previous.as_deref(), input.active_request, trim_oldest) else {
         return Err(IsolatedError::overflow(format!("generateFreshHandoffSummary: complete source cannot fit call budget={}", b.call_budget)));
     };
-    let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
-    sys.message.role = Role::System;
-    let prompt_tokens = meter.messages(&[sys, AgentMessage::user(&prompt)]);
-    let max_output_tokens_at_most = match window_bound {
-        Some(wb) => {
-            // The meter estimates: the prompt is counted with the headroom its own budget was sized by.
-            let calibrated = ((prompt_tokens as f64) * wb.calibration / COMPACTION_PROMPT_HEADROOM).ceil() as u64;
-            let remaining = wb.window.saturating_sub(calibrated);
-            if remaining == 0 {
-                return Err(IsolatedError::overflow(format!("generateFreshHandoffSummary: calibrated prompt ({calibrated}) fills window ({})", wb.window)));
-            }
-            Some(remaining)
-        }
-        None => None,
-    };
-    log_summary_request(SummaryRequestLog {
-        session: log.session,
-        step: log.step,
-        provider: input.provider_name,
-        model: input.model,
-        request: RequestKind::Isolated,
+    let prompt_tokens = compaction_prompt_tokens(meter, &prompt);
+    let max_output_tokens_at_most = isolated_output_cap(prompt_tokens, window_bound, true)?;
+    let send = IsolatedSend {
+        prompt: &prompt,
         prompt_tokens,
         call_budget: b.call_budget,
         input_budget: b.input_budget,
-        window: window_bound.map(|wb| wb.window),
-    });
-    if omitted > 0 {
-        mixdog_rt::turn_trace!(
-            "[compact] summary-trimmed session={} route={} omitted_records={} of={}",
-            session_label(log.session),
-            route_label(log.step, input.provider_name, input.model),
-            omitted,
-            active_head.len(),
-        );
-    }
-    let call = SummaryCall {
-        model: input.model.to_owned(),
-        max_output_tokens: input.max_output_tokens,
+        window_bound,
         max_output_tokens_at_most,
-        fast: input.fast,
-        shape: CallShape::compaction(),
+        omitted: Some((omitted, active_head.len())),
     };
-    let send = input.sender.send(COMPACTION_SYSTEM_PROMPT, &prompt, &call);
-    let result = match input.call_timeout {
-        Some(limit) => match before_deadline(limit, send).await {
-            Ok(res) => res,
-            Err(timeout_failure) => return Err(IsolatedError { failure: timeout_failure, reason: FailureReason::Timeout, unsent: false }),
-        },
-        None => send.await,
-    };
-    let response = result.map_err(IsolatedError::from_sender)?;
-    log_spend(
-        log.spent,
-        &response,
-        (log.step, input.provider_name.unwrap_or_default(), input.model, false),
-        input.fast,
-        Some(call.shape.effort.as_str()),
-        Some(crate::one_shot::no_prompt_cache_strategy()),
-        started,
-    );
-    if let Some(call_spend) = ForkSpend::of(&response) {
-        spent.push(call_spend);
-    }
-    let accepted = accept_isolated_summary(&response, previous.as_deref(), &active_head[omitted..], input.active_request).map_err(|(kind, failure)| {
-        log_summary_rejected(log.session, log.step, input.provider_name, input.model, RequestKind::Isolated, kind, &response);
-        IsolatedError { failure, reason: FailureReason::Rejected(kind), unsent: false }
-    })?;
-    let summary = bound_summary_tokens(&accepted.summary, budget);
-    fit_generated_handoff_message(meter, rows, &head, &summary, budget, &HandoffMeta { provider: input.provider_name, model: input.model }).ok_or_else(
-        || IsolatedError {
-            failure: SummaryFailure::Failed(format!("generateFreshHandoffSummary: summary cannot fit budget={budget}")),
-            reason: FailureReason::ProviderError,
-            unsent: false,
-        },
-    )?;
+    let response = send_isolated_prompt(input, send, spent, &log).await?;
+    let accepted = accept_or_log_rejected(&response, previous.as_deref(), &active_head[omitted..], input, &log)?;
+    let summary = finalize_isolated_summary(meter, rows, &head, &accepted, budget, input)?;
     Ok(Generated {
         summary,
         repaired: accepted.repaired,
-        stop: response.stop.clone(),
+        stop: response.stop,
         usage: add_usage(None, response.usage.as_ref()),
         input_excludes_cache: response.input_excludes_cache,
         calls: 1,
@@ -1843,5 +2436,486 @@ mod tests {
             }
             other => panic!("expected maintainer RouteFailed, got {other:?}"),
         }
+    }
+
+    const ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT: usize = mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
+
+    struct AntigravityFoldSender {
+        max_prompt_bytes: usize,
+        fail_on_call: Option<(usize, fn() -> SummaryFailure)>,
+        prompts: Mutex<Vec<String>>,
+        accepted: Mutex<usize>,
+    }
+
+    impl AntigravityFoldSender {
+        fn new(max_prompt_bytes: usize, fail_on_call: Option<(usize, fn() -> SummaryFailure)>) -> Self {
+            Self { max_prompt_bytes, fail_on_call, prompts: Mutex::new(Vec::new()), accepted: Mutex::new(0) }
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl SummarySender for AntigravityFoldSender {
+        async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+            let attempt = {
+                let mut prompts = self.prompts.lock().unwrap();
+                prompts.push(prompt.to_owned());
+                prompts.len()
+            };
+            if prompt.len() + 2 > self.max_prompt_bytes {
+                return Err(SummaryFailure::Overflow(format!(
+                    "Antigravity CLI replay requires {} bytes (limit {}). Nothing was sent.",
+                    prompt.len() + 2,
+                    self.max_prompt_bytes
+                )));
+            }
+            if let Some((target, make_err)) = self.fail_on_call
+                && attempt == target
+            {
+                return Err(make_err());
+            }
+            let step = {
+                let mut accepted = self.accepted.lock().unwrap();
+                *accepted += 1;
+                *accepted
+            };
+            Ok(SummaryResponse {
+                text: valid_summary(&format!("FOLD_STEP_{step}")),
+                tool_call: false,
+                stop: Some(StopReason::EndTurn),
+                usage: Some(Usage {
+                    input_tokens: 1_000 * step as u64,
+                    output_tokens: 100 * step as u64,
+                    cache_read_tokens: 10 * step as u64,
+                    ..Usage::default()
+                }),
+                input_excludes_cache: false,
+                model: None,
+            })
+        }
+    }
+
+    fn antigravity_large_messages(count: usize, tag_prefix: &str) -> Vec<AgentMessage> {
+        (0..count).map(|i| AgentMessage::user(format!("{tag_prefix}_{i:02} {}", "alpha beta gamma ".repeat(700)))).collect()
+    }
+
+    fn antigravity_context<'a>(
+        fresh: &'a FreshContext<'a>,
+        resolver: &'a StaticResolver,
+        messages: &'a [AgentMessage],
+        spent: Option<&'a SummarySpendLog>,
+    ) -> SummarizeContext<'a> {
+        SummarizeContext {
+            fresh,
+            fork: &ColdFork,
+            resolver,
+            reserve_tokens: 0,
+            compact_budget_tokens: 100_000,
+            hard_budget_tokens: 500_000,
+            context_window: 500_000,
+            conversation_input: messages,
+            active_request: None,
+            timeout_ms: None,
+            spent,
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_large_history_and_oversized_text_fold_preserving_prior_summary_tail_and_accounting() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let mut messages = vec![crate::compact::fresh::make_summary_message(valid_summary("PRIOR_ANCHOR_FACT"))];
+        messages.extend(antigravity_large_messages(6, "EARLY_MSG"));
+        messages.push(AgentMessage::user(format!("OVERSIZED_HEAD {} OVERSIZED_MID {} OVERSIZED_TAIL", "기록".repeat(20_000), "데이터".repeat(16_000),)));
+        for i in 0..6 {
+            let suffix = if i == 5 { " FINAL_TAIL_MARKER" } else { "" };
+            messages.push(AgentMessage::user(format!("TAIL_MSG_{i:02} {}{suffix}", "delta epsilon zeta ".repeat(620))));
+        }
+
+        let sender = Arc::new(AntigravityFoldSender::new(ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT, None));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-fold"),
+            routes: vec![RouteEntry {
+                step: RouteStep::Session,
+                provider: "acp-antigravity",
+                model: "gemini-4-neon",
+                context_window: 500_000,
+                sender: sender.clone(),
+            }],
+        };
+        let spent = SummarySpendLog::default();
+        let cx = antigravity_context(&fresh, &resolver, &messages, Some(&spent));
+
+        let (step, got) =
+            summarize_on_plan(&cx, &plan(SummaryMode::Session, false)).await.expect("standalone antigravity folds large history and oversized single text");
+
+        assert_eq!(step, RouteStep::Session);
+        assert_eq!(got.mode, "isolated");
+        let prompts = sender.prompts();
+        assert!(prompts.len() >= 3, "expected multi-window folding, got {} calls", prompts.len());
+        assert_eq!(got.calls as usize, prompts.len());
+        for (idx, prompt) in prompts.iter().enumerate() {
+            assert!(
+                prompt.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT,
+                "fold window {idx} exceeded 150000-byte ACP text limit: {} bytes",
+                prompt.len() + 2
+            );
+        }
+        assert!(prompts[0].contains("<previous-summary>") && prompts[0].contains("PRIOR_ANCHOR_FACT"), "first fold window must carry the prior summary");
+        for (idx, prompt) in prompts.iter().enumerate().skip(1) {
+            let carried = format!("FOLD_STEP_{idx}");
+            assert!(prompt.contains("<previous-summary>") && prompt.contains(&carried), "fold window {} must carry previous fold output {carried}", idx + 1);
+        }
+
+        let mut prev_pos = 0usize;
+        for marker in ["EARLY_MSG_00", "EARLY_MSG_05", "OVERSIZED_HEAD", "OVERSIZED_MID", "OVERSIZED_TAIL", "TAIL_MSG_00", "FINAL_TAIL_MARKER"] {
+            let pos =
+                prompts.iter().position(|p| p.contains(marker)).unwrap_or_else(|| panic!("missing marker {marker} across {} fold prompts", prompts.len()));
+            assert!(pos >= prev_pos, "marker {marker} appeared out of order (window {pos} < {prev_pos})");
+            prev_pos = pos;
+        }
+        assert!(prompts.last().expect("final fold prompt").contains("FINAL_TAIL_MARKER"));
+        assert_eq!(got.summary, valid_summary(&format!("FOLD_STEP_{}", prompts.len())));
+
+        let n = prompts.len() as u64;
+        let tri = n * (n + 1) / 2;
+        let usage = got.usage.expect("accumulated fold usage");
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens), (1_000 * tri, 100 * tri, 10 * tri));
+        let spend_rows = spent.take();
+        assert_eq!(spend_rows.len(), prompts.len());
+        for (idx, row) in spend_rows.iter().enumerate() {
+            let step_num = (idx + 1) as u64;
+            let route = row.route.as_ref().expect("spend route");
+            assert_eq!((route.step, route.provider.as_str(), route.model.as_str(), route.forked), ("session", "acp-antigravity", "gemini-4-neon", false));
+            assert_eq!((row.usage.input_tokens, row.usage.output_tokens, row.usage.cache_read_tokens), (1_000 * step_num, 100 * step_num, 10 * step_num));
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_fold_cancellation_stops_immediately_and_keeps_completed_spend() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = antigravity_large_messages(28, "CANCEL_MSG");
+        let agy = Arc::new(AntigravityFoldSender::new(ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT, Some((2, || SummaryFailure::Aborted))));
+        let fallback = Arc::new(QueueSender::new(vec![ok_response(valid_summary("MUST_NOT_RUN"), 1, 1)]));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-cancel"),
+            routes: vec![
+                RouteEntry { step: RouteStep::Maintainer, provider: "acp-antigravity", model: "gemini-4-neon", context_window: 500_000, sender: agy.clone() },
+                RouteEntry { step: RouteStep::Session, provider: "anthropic", model: "claude-opus-4-6", context_window: 1_000_000, sender: fallback.clone() },
+            ],
+        };
+        let spent = SummarySpendLog::default();
+        let cx = antigravity_context(&fresh, &resolver, &messages, Some(&spent));
+
+        let err = summarize_on_plan(&cx, &plan(SummaryMode::Maintainer, false)).await.expect_err("mid-fold cancellation aborts");
+
+        assert!(matches!(err, CompactError::Aborted), "expected CompactError::Aborted, got {err:?}");
+        let prompts = agy.prompts();
+        assert_eq!(prompts.len(), 2, "cancellation on window 2 must not start remaining fold windows");
+        assert!(prompts.iter().all(|p| p.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT));
+        assert!(fallback.prompts().is_empty(), "aborted fold must not fall back to another route");
+        let spend_rows = spent.take();
+        assert_eq!(spend_rows.len(), 1, "completed fold window before cancellation must remain billed");
+        assert_eq!((spend_rows[0].usage.input_tokens, spend_rows[0].usage.output_tokens), (1_000, 100));
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_mid_fold_fallback_preserves_other_provider_single_call_and_spend() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = antigravity_large_messages(22, "FALLBACK_MSG");
+        let agy = Arc::new(AntigravityFoldSender::new(ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT, Some((2, || SummaryFailure::NextRoute("quota exhausted".into())))));
+        let fallback = Arc::new(QueueSender::new(vec![ok_response(valid_summary("ANTHROPIC_SINGLE_CALL"), 5_000, 300)]));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-fallback"),
+            routes: vec![
+                RouteEntry { step: RouteStep::Maintainer, provider: "acp-antigravity", model: "gemini-4-neon", context_window: 500_000, sender: agy.clone() },
+                RouteEntry { step: RouteStep::Session, provider: "anthropic", model: "claude-opus-4-6", context_window: 1_000_000, sender: fallback.clone() },
+            ],
+        };
+        let spent = SummarySpendLog::default();
+        let cx = antigravity_context(&fresh, &resolver, &messages, Some(&spent));
+
+        let (step, got) = summarize_on_plan(&cx, &plan(SummaryMode::Maintainer, false)).await.expect("fallback route recovers");
+
+        assert_eq!(step, RouteStep::Session);
+        assert_eq!(got.summary, valid_summary("ANTHROPIC_SINGLE_CALL"));
+        let agy_prompts = agy.prompts();
+        assert_eq!(agy_prompts.len(), 2, "antigravity stops folding on NextRoute");
+        assert!(agy_prompts.iter().all(|p| p.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT));
+        let fallback_prompts = fallback.prompts();
+        assert_eq!(fallback_prompts.len(), 1, "non-antigravity route must keep single-call behavior");
+        assert!(fallback_prompts[0].len() + 2 > ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT);
+        assert!(fallback_prompts[0].contains("FALLBACK_MSG_00") && fallback_prompts[0].contains("FALLBACK_MSG_21"));
+        let usage = got.usage.expect("merged usage across failed fold window and fallback");
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens), (6_000, 400, 10));
+        let spend_rows = spent.take();
+        assert_eq!(spend_rows.len(), 2);
+        assert_eq!(spend_rows[0].route.as_ref().expect("antigravity spend route").provider, "acp-antigravity");
+        assert_eq!(spend_rows[1].route.as_ref().expect("anthropic spend route").provider, "anthropic");
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_preserves_prior_summary_over_48kb_when_smaller_windows_fit() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let long_instruction = format!("PRIOR_BULLET_HEAD {} PRIOR_BULLET_TAIL", "keep this user instruction verbatim ".repeat(1_450));
+        assert!(long_instruction.len() > 50_000);
+        let prior = format!(
+            "## Goal\n- keep prior\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- {long_instruction}\n\n## Progress\n### Done\n- (none)\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)"
+        );
+        let mut messages = vec![crate::compact::fresh::make_summary_message(prior)];
+        messages.extend(antigravity_large_messages(15, "PRIOR_HIST"));
+
+        let sender = Arc::new(AntigravityFoldSender::new(ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT, None));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-large-prior"),
+            routes: vec![RouteEntry {
+                step: RouteStep::Session,
+                provider: "acp-antigravity",
+                model: "gemini-4-neon",
+                context_window: 500_000,
+                sender: sender.clone(),
+            }],
+        };
+        let cx = antigravity_context(&fresh, &resolver, &messages, None);
+
+        let (step, _) = summarize_on_plan(&cx, &plan(SummaryMode::Session, false)).await.expect("full >48KB prior summary fits across smaller history windows");
+
+        assert_eq!(step, RouteStep::Session);
+        let prompts = sender.prompts();
+        assert!(prompts.len() >= 2, "expected multi-window fold, got {}", prompts.len());
+        assert!(prompts.iter().all(|p| p.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT));
+        assert!(
+            prompts[0].contains("PRIOR_BULLET_HEAD") && prompts[0].contains("PRIOR_BULLET_TAIL"),
+            "full >48KB prior user-message bullet must be preserved verbatim"
+        );
+        assert!(!prompts[0].contains("earlier user message condensed]"), "prior user instruction must not be condensed when smaller history windows fit");
+        assert!(prompts[0].contains("PRIOR_HIST_00") && prompts.last().expect("final prompt").contains("PRIOR_HIST_14"));
+    }
+
+    struct TokenCapFoldSender {
+        max_tokens: u64,
+        first_reply: Option<String>,
+        accepted_prompts: Mutex<Vec<String>>,
+    }
+
+    impl TokenCapFoldSender {
+        fn new(max_tokens: u64) -> Self {
+            Self { max_tokens, first_reply: None, accepted_prompts: Mutex::new(Vec::new()) }
+        }
+
+        fn with_first_reply(max_tokens: u64, first_reply: String) -> Self {
+            Self { max_tokens, first_reply: Some(first_reply), accepted_prompts: Mutex::new(Vec::new()) }
+        }
+
+        fn accepted_prompts(&self) -> Vec<String> {
+            self.accepted_prompts.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl SummarySender for TokenCapFoldSender {
+        async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+            let owner = ProviderId::from("acp-antigravity");
+            let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+            let tokens = compaction_prompt_tokens(&meter, prompt);
+            if prompt.len() + 2 > ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT || tokens > self.max_tokens {
+                return Err(SummaryFailure::Overflow(format!("prompt tokens {tokens} exceed runtime cap {}", self.max_tokens)));
+            }
+            let step = {
+                let mut accepted = self.accepted_prompts.lock().unwrap();
+                accepted.push(prompt.to_owned());
+                accepted.len()
+            };
+            let text = if step == 1 {
+                self.first_reply.clone().unwrap_or_else(|| valid_summary(&format!("KR_FOLD_{step}")))
+            } else {
+                valid_summary(&format!("KR_FOLD_{step}"))
+            };
+            Ok(SummaryResponse {
+                text,
+                tool_call: false,
+                stop: Some(StopReason::EndTurn),
+                usage: Some(Usage { input_tokens: tokens, output_tokens: 100, ..Usage::default() }),
+                input_excludes_cache: false,
+                model: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_overflow_halving_budgets_actual_korean_carry_and_orientation_without_stranding() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let korean_carry = format!("KOREAN_CARRY_START {} KOREAN_CARRY_END", "한글지시사항".repeat(300));
+        let prior = format!(
+            "## Goal\n- korean carry\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- {korean_carry}\n\n## Progress\n### Done\n- (none)\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)"
+        );
+        let active_request = format!("KOREAN_ACTIVE_START {} KOREAN_ACTIVE_END", "현재요청맥락".repeat(200));
+        let (_, scaffold_tokens) = scaffold_metrics(&meter, Some(prior.as_str()), Some(active_request.as_str()), 16_384);
+        assert!(scaffold_tokens > 4_096 && scaffold_tokens < 6_500, "unexpected Korean scaffold tokens: {scaffold_tokens}");
+        let mut messages = vec![crate::compact::fresh::make_summary_message(prior)];
+        for i in 0..10 {
+            messages.push(AgentMessage::user(format!("KR_CONV_{i:02} {}", "대화내용기록".repeat(60))));
+        }
+
+        let sender = Arc::new(TokenCapFoldSender::new(7_500));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-kr-overflow"),
+            routes: vec![RouteEntry {
+                step: RouteStep::Session,
+                provider: "acp-antigravity",
+                model: "gemini-4-neon",
+                context_window: 500_000,
+                sender: sender.clone(),
+            }],
+        };
+        let mut cx = antigravity_context(&fresh, &resolver, &messages, None);
+        cx.active_request = Some(active_request.as_str());
+
+        let (step, _) =
+            summarize_on_plan(&cx, &plan(SummaryMode::Session, false)).await.expect("overflow halving budgets actual Korean scaffold without stranding");
+
+        assert_eq!(step, RouteStep::Session);
+        let accepted = sender.accepted_prompts();
+        assert!(accepted.len() >= 2, "expected halved multi-window fold, got {}", accepted.len());
+        for prompt in &accepted {
+            assert!(prompt.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT);
+            assert!(compaction_prompt_tokens(&meter, prompt) <= 7_500);
+        }
+        assert!(
+            accepted[0].contains("KOREAN_CARRY_START") && accepted[0].contains("KOREAN_CARRY_END"),
+            "first accepted window must keep full Korean carried summary"
+        );
+        assert!(
+            accepted[0].contains("KOREAN_ACTIVE_START") && accepted[0].contains("KOREAN_ACTIVE_END"),
+            "first accepted window must keep full Korean orientation when it fits"
+        );
+        assert!(accepted[0].contains("KR_CONV_00") && accepted.last().expect("final window").contains("KR_CONV_09"));
+    }
+
+    #[test]
+    fn standalone_antigravity_fold_planner_bounds_work_linearly_for_large_tail_and_oversized_text() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let limits = FoldLimits { token_limit: 400_000, output_budget: 16_384, byte_limit: ANTIGRAVITY_SUMMARY_PROMPT_MAX_BYTES };
+        let scaffold = scaffold_metrics(&meter, None, None, limits.output_budget);
+
+        let messages = antigravity_large_messages(60, "LINEAR_MSG");
+        let mut planner = FoldPlanner::new(&meter, &messages);
+        let first = planner.next_window(FoldCursor { msg_idx: 0, byte_offset: 0 }, None, None, scaffold, limits).expect("window 1");
+        assert!(first.prompt.len() <= limits.byte_limit);
+        assert!(first.next_msg_idx < 20, "window 1 should pack only its byte budget, got {}", first.next_msg_idx);
+        assert!(
+            planner.msg_min_bytes[first.next_msg_idx + 1..].iter().all(Option::is_none),
+            "planner must not scan or render messages beyond the byte-bounded window"
+        );
+        let mut cursor = FoldCursor { msg_idx: first.next_msg_idx, byte_offset: first.next_byte_offset };
+        let mut windows = vec![first.prompt];
+        while cursor.msg_idx < messages.len() {
+            let next = planner.next_window(cursor, None, None, scaffold, limits).expect("next window");
+            assert!(next.prompt.len() <= limits.byte_limit);
+            assert!(next.next_msg_idx > cursor.msg_idx);
+            windows.push(next.prompt);
+            cursor = FoldCursor { msg_idx: next.next_msg_idx, byte_offset: next.next_byte_offset };
+        }
+        assert!(windows[0].contains("LINEAR_MSG_00") && windows.last().expect("final window").contains("LINEAR_MSG_59"));
+
+        let big_body = format!("BIG_START\n{}\nBIG_END", "라인데이터payload0123456789\n".repeat(18_000));
+        let single = vec![AgentMessage::user(big_body.clone())];
+        let mut single_planner = FoldPlanner::new(&meter, &single);
+        let mut s_cursor = FoldCursor { msg_idx: 0, byte_offset: 0 };
+        let mut slices = Vec::new();
+        let mut cached_ptr: Option<*const u8> = None;
+        while s_cursor.msg_idx < single.len() {
+            let next = single_planner.next_window(s_cursor, None, None, scaffold, limits).expect("oversized slice");
+            assert!(next.prompt.len() <= limits.byte_limit);
+            let ptr = single_planner.oversized.as_ref().expect("oversized cached").text.as_ptr();
+            match cached_ptr {
+                None => cached_ptr = Some(ptr),
+                Some(prev) => assert_eq!(ptr, prev, "oversized text must be extracted and normalized only once"),
+            }
+            slices.push(next.messages[0].text());
+            s_cursor = FoldCursor { msg_idx: next.next_msg_idx, byte_offset: next.next_byte_offset };
+        }
+        single_planner.release_oversized_before(s_cursor.msg_idx);
+        assert!(single_planner.oversized.is_none());
+        assert!(slices.len() >= 4, "expected multiple slices for ~594KB text, got {}", slices.len());
+        assert_eq!(slices.concat(), big_body);
+    }
+
+    #[tokio::test]
+    async fn standalone_antigravity_growing_carry_after_overflow_retry_uses_remaining_provider_budget() {
+        let owner = ProviderId::from("acp-antigravity");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages: Vec<AgentMessage> = (0..16).map(|i| AgentMessage::user(format!("GROW_MSG_{i:02} {}", "alpha beta gamma ".repeat(280)))).collect();
+        let grown_summary = format!(
+            "## Goal\n- grown carry\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- GROWN_CARRY_START {} GROWN_CARRY_END\n\n## Progress\n### Done\n- (none)\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)",
+            "성장요약".repeat(1_300)
+        );
+        let (_, grown_scaffold_tokens) = scaffold_metrics(&meter, Some(grown_summary.as_str()), None, 16_384);
+        assert!(grown_scaffold_tokens > 8_500 && grown_scaffold_tokens < 10_000, "unexpected grown scaffold tokens: {grown_scaffold_tokens}");
+
+        let sender = Arc::new(TokenCapFoldSender::with_first_reply(12_000, grown_summary));
+        let resolver = StaticResolver {
+            session: Some("sess-agy-grow-carry"),
+            routes: vec![RouteEntry {
+                step: RouteStep::Session,
+                provider: "acp-antigravity",
+                model: "gemini-4-neon",
+                context_window: 500_000,
+                sender: sender.clone(),
+            }],
+        };
+        let cx = antigravity_context(&fresh, &resolver, &messages, None);
+
+        let (step, _) =
+            summarize_on_plan(&cx, &plan(SummaryMode::Session, false)).await.expect("growing carry after overflow retry uses remaining provider budget");
+
+        assert_eq!(step, RouteStep::Session);
+        let accepted = sender.accepted_prompts();
+        assert!(accepted.len() >= 3, "expected multi-window fold with grown carry, got {}", accepted.len());
+        for prompt in &accepted {
+            assert!(prompt.len() + 2 <= ANTIGRAVITY_TEST_PROMPT_TEXT_LIMIT);
+            assert!(compaction_prompt_tokens(&meter, prompt) <= 12_000);
+        }
+        assert!(
+            accepted[1].contains("GROWN_CARRY_START") && accepted[1].contains("GROWN_CARRY_END"),
+            "window 2 must preserve the grown summary from window 1 verbatim"
+        );
+        assert!(
+            compaction_prompt_tokens(&meter, &accepted[1]) > compaction_prompt_tokens(&meter, &accepted[0]),
+            "window 2 must be able to exceed window 1's halved retry ceiling when provider budget permits"
+        );
+        assert!(accepted[0].contains("GROW_MSG_00") && accepted.last().expect("final window").contains("GROW_MSG_15"));
     }
 }
