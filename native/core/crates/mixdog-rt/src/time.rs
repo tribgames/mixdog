@@ -215,8 +215,24 @@ mod on_virtual_clock {
         interval_at(Instant::now(), period)
     }
 
+    // Keep Tokio's scheduler out of the Send/Sync proof of every future that waits on a timer.
+    trait Timer: Future<Output = ()> + Send + Sync {
+        fn is_elapsed(&self) -> bool;
+        fn reset(self: Pin<&mut Self>, deadline: Instant);
+    }
+
+    impl Timer for tokio::time::Sleep {
+        fn is_elapsed(&self) -> bool {
+            tokio::time::Sleep::is_elapsed(self)
+        }
+
+        fn reset(self: Pin<&mut Self>, deadline: Instant) {
+            tokio::time::Sleep::reset(self, deadline);
+        }
+    }
+
     enum Inner {
-        Tokio(Pin<Box<tokio::time::Sleep>>),
+        Tokio(Pin<Box<dyn Timer>>),
         Virtual { key: Option<Key>, slot: Arc<Slot>, due: u64 },
     }
 
