@@ -115,6 +115,10 @@ cargo nextest run -p <crate>                           # one crate, `default` pr
 cargo nextest run --profile agent --workspace         # the build gate's profile; runs what `default` runs
 ```
 
+For a single package with `test-features` in `[package.metadata.mixdog]`, add the listed features to the command
+(for example, `-p mixdog-ai --features count-work,replay-bytes,test-support,virtual-clock`). The local Cargo gate and
+the lane runner supply them automatically. A workspace build gets them from the other packages.
+
 The commands above run exactly the tracked suite in any working tree that holds no untracked test file (see above).
 
 The tests need no network. The tracked tests that run `node` need it on the search path, and `mixdog-office`'s

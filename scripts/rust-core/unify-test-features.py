@@ -213,7 +213,7 @@ def umbrella(lines):
 
 ENTRY = re.compile(r'^(?P<name>[A-Za-z0-9_-]+)\s*=\s*\{(?P<body>.*)\}\s*(?P<comment>#.*)?$')
 FEATURES = re.compile(r'features\s*=\s*\[(?P<list>[^\]]*)\]')
-OWN_BY_INVOCATION = {'mixdog-core', 'mixdog-core-session'}
+OWN_BY_INVOCATION = {'mixdog-ai', 'mixdog-core', 'mixdog-core-session', 'mixdog-tools'}
 OWN_TABLE = 'package.metadata.mixdog'
 
 def own_test_features(lines, features):

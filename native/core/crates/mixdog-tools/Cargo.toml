@@ -100,7 +100,6 @@ mixdog-workspace = { workspace = true, features = ["count-jobs", "kill-points", 
 mixdog-protocol = { workspace = true }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
-mixdog-tools = { path = ".", features = ["policy-observer", "test-support"] }
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
@@ -119,3 +118,6 @@ mixdog-secure-desktop = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[package.metadata.mixdog]
+test-features = ["policy-observer", "test-support"]

@@ -132,9 +132,9 @@ Runtime contracts and agent integration:
 
 ```powershell
 cargo test --manifest-path native/core/Cargo.toml -p mixdog-scm gh::
-cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools exec::guard::tests
-cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools policy::pipeline::tests
-cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools git::
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools --features policy-observer,test-support exec::guard::tests
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools --features policy-observer,test-support policy::pipeline::tests
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools --features policy-observer,test-support git::
 ```
 
 Desktop integration (from `apps/desktop`):

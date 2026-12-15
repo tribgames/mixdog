@@ -643,6 +643,15 @@ test("the relay's test-support feature is named only when the relay is built", (
   );
 });
 
+test('a package-only archive gets the selected crate’s own test features on the first resolution', () => {
+  const local = { ...crate('delta'), metadata: { mixdog: { 'test-features': ['probe', 'test-support'] } } };
+  const metadata = { packages: [local, crate('mixdog-relay')] };
+  const result = select(['native/core/crates/delta/tests/it.rs'], { metadata });
+  assert.equal(result.core_archive_args, '-p delta');
+  assert.equal(result.core_features, 'delta/probe,delta/test-support');
+  assert.equal(select(['native/core/crates/mixdog-relay/src/lib.rs'], { metadata }).core_features, 'mixdog-relay/test-support');
+});
+
 // macOS and Windows have no legs: one job builds and tests on each.
 const legsOf = (result) =>
   Object.fromEntries(

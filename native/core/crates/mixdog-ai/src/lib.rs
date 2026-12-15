@@ -14,6 +14,11 @@
 //! - [`broker`]: the single send loop above the adapters, and the server side
 //!   of the model proxy.
 
+#[cfg(all(test, not(all(feature = "count-work", feature = "replay-bytes", feature = "test-support", feature = "virtual-clock"))))]
+compile_error!(
+    "mixdog-ai's tests need its test features: run them through cargo-gate, or add `--features mixdog-ai/count-work,mixdog-ai/replay-bytes,mixdog-ai/test-support,mixdog-ai/virtual-clock`"
+);
+
 pub mod accounts;
 pub mod admission;
 pub mod broker;

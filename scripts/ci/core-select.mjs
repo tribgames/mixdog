@@ -147,6 +147,7 @@ export function readWorkspace({ root, metadata }) {
       ),
     ],
     requiredFeatures: [...new Set((pkg.targets ?? []).flatMap((target) => target['required-features'] ?? []))],
+    testFeatures: pkg.metadata?.mixdog?.['test-features'] ?? [],
   }));
 }
 
@@ -602,10 +603,13 @@ export function selectCore({
 
   const archiveArgs = scope === 'all' ? '--workspace' : packages.map((name) => `-p ${name}`).join(' ');
   const filter = scope === 'all' ? 'all()' : packages.map((name) => `package(=${name})`).join(' | ');
-  // Some relay test targets are built only with its test-support feature (their required-features); the feature
-  // is named with its package, which cargo accepts only for a package the build selects.
+  // A partial build may not include the dependents that enable the crate's own test features in the full workspace.
   const features = selected
-    .flatMap((crate) => crate.requiredFeatures.map((feature) => `${crate.name}/${feature}`))
+    .flatMap((crate) => {
+      const enabled = new Set(crate.requiredFeatures);
+      if (scope === 'packages') for (const feature of crate.testFeatures) enabled.add(feature);
+      return [...enabled].map((feature) => `${crate.name}/${feature}`);
+    })
     .join(',');
   const pgProfiles = pgProfilesOf(selected);
   const [linuxSystem] = SYSTEMS.filter((system) => system.os === 'linux').map(

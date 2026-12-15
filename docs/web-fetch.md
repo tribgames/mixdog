@@ -53,7 +53,7 @@ these modules.
 ## Focused checks
 
 ```powershell
-cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools web
+cargo test --manifest-path native/core/Cargo.toml -p mixdog-tools --features policy-observer,test-support web
 ```
 
 The browser check uses an installed Chrome/Edge and deterministic HTTP fixtures

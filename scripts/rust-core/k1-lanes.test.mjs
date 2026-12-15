@@ -34,7 +34,17 @@ test('commands name the lane package and one filter, and the command line parses
     program: 'cargo',
     args: ['test', '-p', 'mixdog-agent', '--locked', 'compact_fresh'],
   });
-  assert.deepEqual(commandOf('provider-contract'), { program: 'cargo', args: ['test', '-p', 'mixdog-ai', '--locked'] });
+  assert.deepEqual(commandOf('provider-contract'), {
+    program: 'cargo',
+    args: [
+      'test',
+      '-p',
+      'mixdog-ai',
+      '--features',
+      'mixdog-ai/count-work,mixdog-ai/replay-bytes,mixdog-ai/test-support,mixdog-ai/virtual-clock',
+      '--locked',
+    ],
+  });
   assert.deepEqual(parseArgs(['--dry-run', 'compact']), {
     runner: 'cargo test',
     list: false,
@@ -85,6 +95,16 @@ test('a lane of a crate with its own test features passes them to the run and to
     'test',
     '-p',
     'mixdog-agent',
+    '--locked',
+    '--no-run',
+    '--message-format=json',
+  ]);
+  assert.deepEqual(preflightArgs('mixdog-tools'), [
+    'test',
+    '-p',
+    'mixdog-tools',
+    '--features',
+    'mixdog-tools/policy-observer,mixdog-tools/test-support',
     '--locked',
     '--no-run',
     '--message-format=json',
