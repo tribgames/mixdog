@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod bridge;
+pub mod connector_instructions;
 pub mod explore;
 pub mod office;
 pub mod office_writes;
