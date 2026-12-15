@@ -278,7 +278,13 @@ impl SessionRoutes {
     pub async fn tuning_pick(&self, thread: &ThreadId) -> Result<Option<Route>, PortError> {
         let header = self.threads.header(thread).await?;
         let selected = header.get("pendingRoute").and_then(Value::as_object).unwrap_or(&header);
-        Ok(header_names_session(selected).then(|| held_route_pick(selected)))
+        Ok(header_names_session(selected).then(|| {
+            let mut pick = held_route_pick(selected);
+            if header.get("pendingRoute").and_then(|held| held.get(PRE_SWITCH_COMPACTION)) == Some(&Value::Bool(true)) {
+                pick.insert(PRE_SWITCH_COMPACTION.into(), Value::Bool(true));
+            }
+            pick
+        }))
     }
 
     /// The route the thread's session runs.
@@ -955,11 +961,12 @@ mod tests {
             let (routes, _) = routes(
                 json!({
                     "provider": "p", "model": running_model, "effort": "low",
-                    "pendingRoute": { "provider": "p", "model": "next", "effort": "low" }
+                    "pendingRoute": { "provider": "p", "model": "next", "effort": "low", (PRE_SWITCH_COMPACTION): true }
                 }),
                 established(),
                 json!({ "provider": "p", "model": "next", "effort": "ultra", "effectiveEffort": "high", "effortAuto": false }),
             );
+            assert_eq!(routes.tuning_pick(&thread()).await.unwrap().unwrap()[PRE_SWITCH_COMPACTION], true);
             routes.tune(&thread()).await.unwrap();
             let header = routes.threads.header(&thread()).await.unwrap();
             assert_eq!(facade_effort(header["pendingRoute"].as_object().unwrap()), Some(&json!("high")));

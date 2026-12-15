@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_ai::effort::normalize_effort_input;
+use mixdog_ai::providers::antigravity_cli;
 use mixdog_ai::service::admin_route::{
     Obj, clean, find_preset, jnum, model_meta_looks_resolved, normalize_workflow_route, persist_adopted_model_settings, persist_lead_route, resolve_route,
     resolve_route_context_state, save_model_settings, selection_auto_effort_capable, selection_fast_capable, truthy, validate_requested_model_selector,
@@ -18,6 +19,7 @@ use mixdog_core_config::config::patch::{apply_config_patch, create_config_patch,
 use mixdog_core_config::config::{AdoptionGuard, Config};
 use mixdog_core_ports::ports::route::FollowOptions;
 use mixdog_core_ports::ports::route::Followed;
+use mixdog_core_ports::ports::route::PRE_SWITCH_COMPACTION;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route::SessionRoutes;
 use mixdog_core_ports::ports::route::facade_effort;
@@ -642,13 +644,15 @@ impl RouteService {
         self.session.tune(thread).await.map_err(port)
     }
 
-    async fn tuning_route(&self, thread: &ThreadId) -> Result<Route, String> {
-        let pick = self.session.tuning_pick(thread).await.map_err(port)?;
+    async fn tuning_route(&self, thread: &ThreadId) -> Result<(Route, bool), String> {
+        let mut pick = self.session.tuning_pick(thread).await.map_err(port)?;
+        let compact = pick.as_mut().and_then(|p| p.shift_remove(PRE_SWITCH_COMPACTION)) == Some(Value::Bool(true));
         let live = self.writer.route(thread);
-        match pick.filter(|pick| !same_model(pick, &live)) {
-            Some(pick) => self.resolve(&self.config.agent(), &pick),
-            None => Ok(live),
-        }
+        let route = match pick.filter(|pick| !same_model(pick, &live)) {
+            Some(pick) => self.resolve(&self.config.agent(), &pick)?,
+            None => live,
+        };
+        Ok((route, compact))
     }
 
     /// What a pick addressed to the thread is compared with: the route its session is on or holds for its next turn when
@@ -662,7 +666,7 @@ impl RouteService {
 
     /// `setFast(value)`: whether Fast is on afterwards.
     pub async fn set_fast(&self, thread: &ThreadId, value: FastValue) -> Result<bool, String> {
-        let route = self.tuning_route(thread).await?;
+        let (route, _) = self.tuning_route(thread).await?;
         let (provider, model) = (clean(route.get("provider")), clean(route.get("model")));
         let ultra = value == FastValue::Ultrafast;
         let enabled = value != FastValue::Off;
@@ -701,16 +705,105 @@ impl RouteService {
         self.set_fast(thread, if on { FastValue::Off } else { FastValue::On }).await
     }
 
+    fn grouped_effort_base<'a>(&self, provider: &str, model: &'a str, level: Option<&str>, params: &Value) -> Option<(&'a str, Value)> {
+        let native = antigravity_cli::PROVIDER_ID;
+        if provider != native && provider != "acp-antigravity-cli" {
+            return None;
+        }
+        let (base, tier) = antigravity_cli::acp_wire::strip_effort_suffix(model)?;
+        let snapshot = self.models.catalog.snapshot();
+        let rows = snapshot.models_of(&mixdog_protocol::ProviderId::from(native));
+        if rows.iter().any(|row| row.id == model) {
+            return None;
+        }
+        let row = rows.iter().find(|row| row.id == base && !row.hidden)?;
+        let offers = |tier: &str| row.reasoning_efforts.iter().any(|effort| effort == tier);
+        if !offers(tier) || !level.is_none_or(offers) {
+            return None;
+        }
+        let meta = self.facts.model_meta(native, base);
+        if level.is_none() && !selection_auto_effort_capable(|| self.facts.auto_effort_capable(native, base, &meta, params)) {
+            return None;
+        }
+        Some((base, meta))
+    }
+
+    async fn follow_effort_base(&self, thread: &ThreadId, pin: &str, route: Obj, meta: Value, session_only: bool, follow: FollowOptions) -> Result<(), String> {
+        self.facts.ensure_ready(&self.config.agent(), &clean(route.get("provider"))).await?;
+        if !self.lease_holds(thread, follow.lease) {
+            return Ok(());
+        }
+        if !session_only {
+            let saved = settings_route(&route, false);
+            let fast_capable = selection_fast_capable(Some(&meta), || {
+                self.facts.fast_capable(
+                    antigravity_cli::PROVIDER_ID,
+                    &meta,
+                    saved.get("effort").and_then(Value::as_str),
+                    saved.get("modelParameters").unwrap_or(&Value::Null),
+                )
+            });
+            let pin = pin.to_owned();
+            self.config
+                .update_agent(move |agent| {
+                    if let Some(Value::Object(main)) = find_preset(agent, agent.get("default")).cloned() {
+                        if same_model(&main, &saved) {
+                            return Ok(());
+                        }
+                        if main.get("provider") == saved.get("provider")
+                            && clean(main.get("model")) == pin
+                            && let Some(presets) = agent.get_mut("presets").and_then(Value::as_array_mut)
+                            && let Some(preset) = presets.iter_mut().filter_map(Value::as_object_mut).find(|p| **p == main)
+                        {
+                            preset.insert("model".into(), saved["model"].clone());
+                            if saved["effort"].is_null() {
+                                preset.shift_remove("effort");
+                            } else {
+                                preset.insert("effort".into(), saved["effort"].clone());
+                            }
+                            mixdog_ai::effort::EffortAuto::carry_field_map(&saved, preset);
+                        }
+                    }
+                    save_model_settings(agent, &saved, fast_capable);
+                    Ok(())
+                })
+                .await
+                .map_err(text)?;
+        }
+        if self.lease_holds(thread, follow.lease) {
+            self.writer.set_route_state(thread, route);
+            self.writer.refresh_route_effort(thread, Some(meta), true, follow.lease).await.map_err(port)?;
+            self.session.follow(thread, &follow).await.map_err(port)?;
+        }
+        Ok(())
+    }
+
     /// `setEffort(value, { sessionOnly })`: the live route afterwards.
     pub async fn set_effort(&self, thread: &ThreadId, value: &Value, session_only: bool) -> Result<Value, String> {
         let normalized = normalize_effort_input(Some(value))?;
         let implied = mixdog_ai::effort::EffortAuto::implied_by_effort(Some(value));
+        let lease = self.session.open_lease(thread, None);
         // An explicit level turns the route's Auto off; `"auto"` turns it on.
-        let mut route = self.tuning_route(thread).await?;
+        let (mut route, compact_before_switch) = self.tuning_route(thread).await?;
         let (provider, model) = (clean(route.get("provider")), clean(route.get("model")));
-        let meta = self.facts.model_meta(&provider, &model);
         let params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
         route.insert("effort".into(), normalized.clone().map_or(Value::Null, Value::from));
+        if let Some(mode) = implied
+            && let Some((base, meta)) = self.grouped_effort_base(&provider, &model, normalized.as_deref(), &params)
+        {
+            route.insert("model".into(), Value::from(base));
+            mode.write_to(&mut route);
+            let follow = FollowOptions {
+                apply_to_current_session: true,
+                switch_established: true,
+                defer_until_next_turn: true,
+                compact_before_switch,
+                lease: Some(lease),
+            };
+            self.follow_effort_base(thread, &model, route, meta, session_only, follow).await?;
+            return Ok(Value::Object(self.writer.route(thread)));
+        }
+        let meta = self.facts.model_meta(&provider, &model);
         if let Some(mode) = implied {
             // Auto asked of a model whose row offers none stays Manual, as the picker shows it.
             let offered = !matches!(mode, mixdog_ai::effort::EffortAuto::Auto)
