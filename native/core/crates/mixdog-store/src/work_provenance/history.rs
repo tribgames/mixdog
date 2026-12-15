@@ -72,6 +72,7 @@ impl Page {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     page: Arc<Page>,
     range: Range<usize>,
@@ -82,6 +83,11 @@ impl Row {
         // The existing pretty-printed file nests each row inside the records array.
         let json = serde_json::to_string_pretty(record).expect("serializable launch record").replace('\n', "\n    ");
         Self { page: Page::pack(json.as_bytes()), range: 0..json.len() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn same_page(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.page, &other.page)
     }
 }
 
@@ -95,6 +101,8 @@ pub(super) struct Reader<'a> {
 impl<'a> Reader<'a> {
     pub(super) fn bytes(&mut self, row: &'a Row) -> &[u8] {
         if !self.current.is_some_and(|page| std::ptr::eq(page, row.page.as_ref())) {
+            self.current = None;
+            self.bytes = Cow::Borrowed(&[]);
             self.bytes = row.page.unpack();
             self.current = Some(&row.page);
         }

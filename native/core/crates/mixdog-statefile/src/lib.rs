@@ -54,6 +54,7 @@ pub use json::update_json;
 pub use json::with_lock;
 pub use json::write_file;
 pub use json::write_file_stepped;
+pub use json::write_file_with;
 pub use json::write_json;
 pub use lock::Attempt;
 pub use lock::LockError;

@@ -8,6 +8,7 @@
 
 use std::convert::Infallible;
 use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,6 +29,7 @@ use crate::publish::Published;
 use crate::publish::Step;
 use crate::publish::backup_path;
 use crate::publish::publish;
+use crate::publish::publish_with;
 use crate::publish::read_or_null;
 
 /// Why `validate` rejects a parsed value.
@@ -295,14 +297,39 @@ pub fn write_file<P: WriteProof>(lane: &P, path: &Path, data: &[u8], opts: &Opts
     write_file_stepped(lane, path, data, opts).map_err(|failure| StateError::Io(failure.error))
 }
 
+/// Streams bytes into a buffered temp file and publishes it atomically as [`write_file`] does
+/// (same lock, backup, create-only, fsync and retry semantics, without buffering the full payload).
+pub fn write_file_with<P: WriteProof>(
+    lane: &P,
+    path: &Path,
+    opts: &Opts,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> Result<Published, StateError> {
+    write_file_with_stepped(lane, path, opts, |file| {
+        let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+        write(&mut writer)?;
+        writer.flush()
+    })
+    .map_err(|failure| StateError::Io(failure.error))
+}
+
 /// [`write_file`] that names the call that failed, for a caller that words the error as Node
 /// does (`<errno>: <description>, rename '<from>' -> '<to>'`). A lock that stays busy is a
 /// failure at no particular step.
 pub fn write_file_stepped<P: WriteProof>(lane: &P, path: &Path, data: &[u8], opts: &Opts) -> Result<Published, PublishFailure> {
+    write_file_with_stepped(lane, path, opts, |file| file.write_all(data))
+}
+
+fn write_file_with_stepped<P: WriteProof>(
+    lane: &P,
+    path: &Path,
+    opts: &Opts,
+    write: impl FnOnce(&mut mixdog_fsio::File) -> io::Result<()>,
+) -> Result<Published, PublishFailure> {
     if !opts.lock {
-        return publish(lane, path, data, opts);
+        return publish_with(lane, path, opts, write);
     }
-    locked(lane, &lock_path(path), &opts.lock_opts(), || publish(lane, path, data, opts)).map_err(|error| PublishFailure {
+    locked(lane, &lock_path(path), &opts.lock_opts(), || publish_with(lane, path, opts, write)).map_err(|error| PublishFailure {
         step: Step::Other,
         error: match error {
             LockError::Io(error) => error,

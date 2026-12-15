@@ -313,3 +313,100 @@ fn a_text_backup_keeps_any_text_but_not_a_nul_filled_file() {
     write_text(&dir, "new text", plain());
     assert_eq!(listing(dir.path()).keys().collect::<Vec<_>>(), ["f.json"], "no backup unless asked for");
 }
+
+#[test]
+fn streaming_write_publishes_multi_chunk_payload_with_backup_lock_and_create_only() {
+    let dir = setup(&[]);
+    let file = dir.path().join("f.json");
+    let first: Vec<u8> = (0u8..=255).cycle().take(150 * 1024).collect();
+    let first_copy = first.clone();
+    let published = crate::tests::on_lane({
+        let file = file.clone();
+        move |lane| {
+            write_file_with(lane, &file, &Opts { lock: true, ..plain() }, move |writer| {
+                for chunk in first_copy.chunks(4096) {
+                    writer.write_all(chunk)?;
+                }
+                Ok(())
+            })
+            .unwrap()
+        }
+    });
+    assert_eq!(published, Published::Written);
+    assert_eq!(mixdog_testkit::read(&file), first);
+    assert_eq!(mixdog_testkit::entry_names(dir.path()), vec![std::ffi::OsString::from("f.json")]);
+
+    let second = b"replacement payload\n".to_vec();
+    let second_copy = second.clone();
+    crate::trace::take();
+    let replaced = crate::tests::on_lane({
+        let file = file.clone();
+        move |lane| {
+            write_file_with(lane, &file, &Opts { backup: true, lock: true, fsync: true, ..Opts::default() }, move |writer| writer.write_all(&second_copy))
+                .unwrap()
+        }
+    });
+    assert_eq!(replaced, Published::Written);
+    let trace = crate::trace::take();
+    let create = trace.iter().position(|entry| entry.starts_with("create f.json.mixdog-tmp-")).expect("streaming write creates a temp file");
+    assert!(trace[create + 1].starts_with("fsync f.json.mixdog-tmp-"), "{trace:?}");
+    assert!(trace.iter().any(|entry| entry.starts_with("rename f.json.mixdog-tmp-") && entry.ends_with(" f.json")), "{trace:?}");
+    let files = listing(dir.path());
+    assert_eq!(files["f.json"], second);
+    assert_eq!(files["f.json.bak"], first);
+    assert_eq!(mixdog_testkit::entry_names(dir.path()).len(), 2, "no leftover temp or lock files");
+
+    let exists = crate::tests::on_lane({
+        let file = file.clone();
+        move |lane| write_file_with(lane, &file, &Opts { create_only: true, ..plain() }, |writer| writer.write_all(b"ignored")).unwrap()
+    });
+    assert_eq!(exists, Published::Exists);
+    assert_eq!(mixdog_testkit::read(&file), second);
+}
+
+#[test]
+fn a_failed_streaming_write_removes_its_temp_file_and_leaves_target_and_backup_intact() {
+    let dir = setup(&[("f.json", "original\n")]);
+    let file = dir.path().join("f.json");
+    let err = crate::tests::on_lane({
+        let file = file.clone();
+        move |lane| {
+            write_file_with(lane, &file, &Opts { backup: true, lock: true, ..plain() }, |writer| {
+                let chunk = [b'a'; 4096];
+                for _ in 0..32 {
+                    writer.write_all(&chunk)?;
+                }
+                Err(std::io::Error::other("stream aborted"))
+            })
+            .unwrap_err()
+        }
+    });
+    assert!(matches!(err, StateError::Io(ref io_err) if io_err.to_string().contains("stream aborted")), "{err:?}");
+    assert_eq!(mixdog_testkit::read_string(&file), "original\n");
+    assert_eq!(mixdog_testkit::entry_names(dir.path()), vec![std::ffi::OsString::from("f.json")]);
+}
+
+#[test]
+fn a_streaming_write_behind_a_held_lock_fails_without_invoking_writer() {
+    let dir = setup(&[("f.json", "original\n")]);
+    hold_lock_elsewhere(&dir);
+    let file = dir.path().join("f.json");
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called_in_job = std::sync::Arc::clone(&called);
+    let err = crate::tests::on_lane({
+        let file = file.clone();
+        move |lane| {
+            write_file_with(lane, &file, &Opts { lock: true, lock_timeout: Some(Duration::ZERO), ..plain() }, move |writer| {
+                called_in_job.store(true, std::sync::atomic::Ordering::SeqCst);
+                writer.write_all(b"new\n")
+            })
+            .unwrap_err()
+        }
+    });
+    assert!(
+        matches!(err, StateError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::TimedOut && io_err.to_string().contains("atomic lock contended")),
+        "{err:?}"
+    );
+    assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(mixdog_testkit::read_string(&file), "original\n");
+}

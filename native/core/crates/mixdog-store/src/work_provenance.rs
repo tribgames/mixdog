@@ -73,39 +73,66 @@ impl<'de> Deserialize<'de> for RestoredRecords {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PersistedStateRef<'a> {
+struct PersistedSnapshot {
     version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    saved_by: Option<&'a str>,
-    records: Records<'a>,
-    suppressions: Vec<&'a SuppressedCompletion>,
+    saved_by: Option<String>,
+    records: SnapshotRecords,
+    suppressions: Vec<Arc<SuppressedCompletion>>,
 }
 
-/// The kept records as the file's `records`, written one after another.
-struct Records<'a>(&'a IndexMap<String, Kept>);
+enum SnapshotRecord {
+    Active(Arc<LaunchProvenance>),
+    Archived(history::Row),
+}
 
-impl Serialize for Records<'_> {
+/// The kept records as the file's `records`, captured without copying or inflating history pages.
+struct SnapshotRecords(Vec<SnapshotRecord>);
+
+impl Serialize for SnapshotRecords {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
         let mut reader = history::Reader::default();
-        for kept in self.0.values() {
-            match &kept.payload {
-                Payload::Active(record) => seq.serialize_element(record)?,
-                Payload::Archived(row) => {
+        for record in &self.0 {
+            match record {
+                SnapshotRecord::Active(record) => seq.serialize_element(record.as_ref())?,
+                SnapshotRecord::Archived(row) => {
                     let raw: &RawValue = serde_json::from_slice(reader.bytes(row)).map_err(serde::ser::Error::custom)?;
                     seq.serialize_element(raw)?;
                 }
-                Payload::Pending => unreachable!("history pages are sealed before the store opens"),
             }
         }
         seq.end()
     }
 }
 
+impl PersistedSnapshot {
+    fn capture(state: &StoreState, saved: Option<(u64, &str)>) -> Self {
+        let records = state
+            .records
+            .values()
+            .map(|kept| match &kept.payload {
+                Payload::Active(record) => SnapshotRecord::Active(Arc::clone(record)),
+                Payload::Archived(row) => SnapshotRecord::Archived(row.clone()),
+                Payload::Pending => unreachable!("history pages are sealed before the store opens"),
+            })
+            .collect();
+        let mut suppressions: Vec<Arc<SuppressedCompletion>> = state.suppressed_by_task.values().cloned().collect();
+        suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        let (saved_at_ms, saved_by) = saved.map_or((None, None), |(at, by)| (Some(at), Some(by.to_owned())));
+        Self { version: FORMAT_VERSION, saved_at_ms, saved_by, records: SnapshotRecords(records), suppressions }
+    }
+
+    fn write_to(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+        serde_json::to_writer_pretty(&mut *writer, self).map_err(std::io::Error::from)?;
+        writer.write_all(b"\n")
+    }
+}
+
 enum Payload {
-    Active(Box<LaunchProvenance>),
+    Active(Arc<LaunchProvenance>),
     Archived(history::Row),
     Pending,
 }
@@ -136,20 +163,22 @@ impl Kept {
 
     fn change(&mut self, change: impl FnOnce(&mut LaunchProvenance)) {
         if matches!(self.payload, Payload::Archived(_)) {
-            self.payload = Payload::Active(Box::new(self.full()));
+            self.payload = Payload::Active(Arc::new(self.full()));
         }
         let Payload::Active(record) = &mut self.payload else { unreachable!("unsealed history page") };
+        let record = Arc::make_mut(record);
         change(record);
         self.settled_at_ms = record.settled_at_ms;
         if record.state.is_terminal() {
-            self.payload = Payload::Archived(history::Row::settled(record));
+            let row = history::Row::settled(record);
+            self.payload = Payload::Archived(row);
         }
     }
 }
 
 impl From<LaunchProvenance> for Payload {
     fn from(record: LaunchProvenance) -> Self {
-        if record.state.is_terminal() { Self::Archived(history::Row::settled(&record)) } else { Self::Active(Box::new(record)) }
+        if record.state.is_terminal() { Self::Archived(history::Row::settled(&record)) } else { Self::Active(Arc::new(record)) }
     }
 }
 
@@ -166,7 +195,7 @@ struct StoreState {
     /// The texts many records share ([`Kept`]), each held once.
     names: HashSet<Arc<str>>,
     /// `task_id -> SuppressedCompletion`
-    suppressed_by_task: HashMap<String, SuppressedCompletion>,
+    suppressed_by_task: HashMap<String, Arc<SuppressedCompletion>>,
     /// `(owner_thread, completion_qid) -> task_id`
     suppressed_by_qid: HashMap<(String, String), String>,
     /// Active admission fences keyed by monotonically increasing id.
@@ -249,7 +278,7 @@ impl StoreState {
         }
         for sup in persisted.suppressions {
             state.suppressed_by_qid.insert((sup.owner_thread.clone(), sup.completion_qid.clone()), sup.task_id.clone());
-            state.suppressed_by_task.insert(sup.task_id.clone(), sup);
+            state.suppressed_by_task.insert(sup.task_id.clone(), Arc::new(sup));
         }
         (state, reconciled_agents)
     }
@@ -464,13 +493,10 @@ impl WorkProvenanceStore {
     }
 
     /// The file's bytes; `saved` names the runtime writing it and when.
-    fn serialize_persisted(state: &StoreState, saved: Option<(u64, &str)>) -> Result<Vec<u8>, serde_json::Error> {
-        let mut suppressions: Vec<&SuppressedCompletion> = state.suppressed_by_task.values().collect();
-        suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-        let (saved_at_ms, saved_by) = saved.map_or((None, None), |(at, by)| (Some(at), Some(by)));
-        let persisted = PersistedStateRef { version: FORMAT_VERSION, saved_at_ms, saved_by, records: Records(&state.records), suppressions };
-        let mut bytes = serde_json::to_vec_pretty(&persisted)?;
-        bytes.push(b'\n');
+    #[cfg(test)]
+    fn serialize_persisted(state: &StoreState, saved: Option<(u64, &str)>) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        PersistedSnapshot::capture(state, saved).write_to(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -479,10 +505,9 @@ impl WorkProvenanceStore {
             return Ok(());
         };
         let _permit = disk.write_gate.acquire().await.map_err(|_| AdmitError::PersistenceFailed { reason: "provenance write gate closed".to_owned() })?;
-        let bytes = {
+        let snapshot = {
             let state = lock(&self.state);
-            Self::serialize_persisted(&state, Some((current_time_ms(), &self.runtime_id)))
-                .map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?
+            PersistedSnapshot::capture(&state, Some((current_time_ms(), &self.runtime_id)))
         };
         let path = disk.path.clone();
         let job = disk
@@ -491,7 +516,7 @@ impl WorkProvenanceStore {
                 if let Some(parent) = path.parent() {
                     let _ = mixdog_statefile::create_dir_all(proof, parent);
                 }
-                mixdog_statefile::write_file(proof, &path, &bytes, &state_opts()).map(drop).map_err(|error| error.to_string())
+                mixdog_statefile::write_file_with(proof, &path, &state_opts(), |writer| snapshot.write_to(writer)).map(drop).map_err(|error| error.to_string())
             })
             .map_err(|error| AdmitError::PersistenceFailed { reason: format!("durability lane refused provenance write: {error:?}") })?;
         match job.await {
@@ -940,7 +965,7 @@ impl WorkProvenance for WorkProvenanceStore {
                     suppressed_at_ms: now_ms,
                 };
                 state.suppressed_by_qid.insert((target.owner_thread.clone(), qid), task_id.clone());
-                state.suppressed_by_task.insert(task_id, entry.clone());
+                state.suppressed_by_task.insert(task_id, Arc::new(entry.clone()));
                 out.push(entry);
             }
             out
@@ -973,7 +998,8 @@ impl WorkProvenance for WorkProvenanceStore {
 
     fn suppressed_for_owner(&self, owner_thread: &str) -> Vec<SuppressedCompletion> {
         let state = lock(&self.state);
-        let mut out: Vec<SuppressedCompletion> = state.suppressed_by_task.values().filter(|entry| entry.owner_thread == owner_thread).cloned().collect();
+        let mut out: Vec<SuppressedCompletion> =
+            state.suppressed_by_task.values().filter(|entry| entry.owner_thread == owner_thread).map(|entry| (**entry).clone()).collect();
         out.sort_by(|a, b| a.task_id.cmp(&b.task_id));
         out
     }
@@ -1342,7 +1368,7 @@ mod tests {
             let state = lock(&store.state);
             let direct = WorkProvenanceStore::serialize_persisted(&state, None).unwrap();
             let records = vec![first, second];
-            let mut suppressions: Vec<SuppressedCompletion> = state.suppressed_by_task.values().cloned().collect();
+            let mut suppressions: Vec<SuppressedCompletion> = state.suppressed_by_task.values().map(|entry| (**entry).clone()).collect();
             suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
             let legacy = PersistedState { version: FORMAT_VERSION, records, suppressions, ..PersistedState::default() };
             let value = serde_json::to_value(&legacy).unwrap();
@@ -1482,5 +1508,166 @@ mod tests {
         let state = lock(&store.state);
         assert!(state.records.len() == 1 && state.leases.is_empty() && state.released.len() == 1, "nothing of either admission stays");
         assert!(!state.names.contains("stranger"), "nor a text only the refused record named");
+    }
+
+    #[tokio::test]
+    async fn streaming_flush_writes_exact_bytes_across_multi_page_archived_and_active_records() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+
+        let mut initial_records = Vec::new();
+        for (idx, id) in ["hist-1", "hist-large", "hist-2"].into_iter().enumerate() {
+            let mut row = record(id, "lead", Some("turn-1"), None);
+            row.state = WorkState::Completed;
+            row.host_pid = 11;
+            row.runtime_id = "rt-prev".to_owned();
+            row.settled_at_ms = Some(200 + idx as u64);
+            row.completion_qid = Some(format!("completion_{id}"));
+            row.label = Some(if id == "hist-large" { "x".repeat(zstd::zstd_safe::DCtx::out_size() + 4096) } else { format!("label \"{id}\" & \\path") });
+            initial_records.push(row);
+        }
+        let seed = PersistedState { version: FORMAT_VERSION, records: initial_records.clone(), ..PersistedState::default() };
+        let seed_bytes = mixdog_statefile::json_bytes(&serde_json::to_value(&seed).unwrap(), &state_opts());
+        let seed_path = path.clone();
+        tokens
+            .durability_io
+            .submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &seed_path, &seed_bytes, &state_opts()).map(drop))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        let mut newly_settled = record("settled-now", "lead", Some("turn-2"), Some("hist-1"));
+        newly_settled.state = WorkState::Completed;
+        newly_settled.host_pid = 12;
+        newly_settled.runtime_id = "rt-curr".to_owned();
+        newly_settled.settled_at_ms = Some(450);
+        newly_settled.completion_qid = Some("completion_settled".to_owned());
+        newly_settled.queued_id = Some(String::new());
+        admitted(&store, newly_settled.clone()).await;
+
+        let mut active = record("live-shell", "worker-1", None, Some("settled-now"));
+        active.kind = WorkKind::ShellJob;
+        active.tool_call_id = None;
+        active.operation = Some("shell".to_owned());
+        active.owns_worker_session = false;
+        active.has_survivors = true;
+        active.host_pid = 12;
+        active.runtime_id = "rt-curr".to_owned();
+        active.completion_qid = Some("completion_live".to_owned());
+        let live_lease = store.admit(active.clone()).await.unwrap();
+
+        store
+            .suppress_completions(
+                "undo-2",
+                &[
+                    SuppressionTarget { task_id: "settled-now".to_owned(), owner_thread: "lead".to_owned() },
+                    SuppressionTarget { task_id: "hist-1".to_owned(), owner_thread: "lead".to_owned() },
+                ],
+                600,
+            )
+            .await
+            .unwrap();
+
+        let read_path = path.clone();
+        let disk_bytes =
+            tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_fsio::read(proof, &read_path)).unwrap().await.unwrap().unwrap();
+        let decoded: PersistedState = serde_json::from_slice(&disk_bytes).unwrap();
+        assert!(decoded.saved_at_ms.is_some());
+        assert_eq!(decoded.saved_by.as_deref(), Some(store.runtime_id()));
+
+        let mut expected_records = initial_records;
+        expected_records.push(newly_settled);
+        expected_records.push(active);
+        let mut expected_suppressions = store.suppressed_for_owner("lead");
+        expected_suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        let legacy = PersistedState {
+            version: FORMAT_VERSION,
+            saved_at_ms: decoded.saved_at_ms,
+            saved_by: decoded.saved_by.clone(),
+            records: expected_records.clone(),
+            suppressions: expected_suppressions.clone(),
+        };
+        let legacy_bytes = mixdog_statefile::json_bytes(&serde_json::to_value(&legacy).unwrap(), &state_opts());
+        assert_eq!(String::from_utf8(disk_bytes).unwrap(), String::from_utf8(legacy_bytes).unwrap());
+
+        let dir_path = dir.path().to_path_buf();
+        let entries =
+            tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_statefile::list_dir(proof, &dir_path)).unwrap().await.unwrap().unwrap();
+        assert_eq!(entries, vec!["work-provenance.json"]);
+        drop(live_lease);
+        drop(store);
+
+        let reopened = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+        assert_eq!(reopened.list_for_thread("lead").as_slice(), &expected_records[..4]);
+        assert_eq!(reopened.get("live-shell"), Some(expected_records[4].clone()));
+        assert_eq!(reopened.suppressed_for_owner("lead"), expected_suppressions);
+    }
+
+    #[tokio::test]
+    async fn snapshot_shares_compressed_pages_and_active_records_without_copying_or_mutating_in_flight() {
+        let mut archived_a = record("hist-a", "lead", Some("turn-1"), None);
+        archived_a.state = WorkState::Completed;
+        archived_a.settled_at_ms = Some(150);
+        let mut archived_b = record("hist-b", "lead", Some("turn-1"), None);
+        archived_b.state = WorkState::Completed;
+        archived_b.settled_at_ms = Some(160);
+        archived_b.label = Some("y".repeat(zstd::zstd_safe::DCtx::out_size()));
+        let mut archived_c = record("hist-c", "lead", Some("turn-1"), None);
+        archived_c.state = WorkState::Completed;
+        archived_c.settled_at_ms = Some(170);
+
+        let original =
+            PersistedState { version: FORMAT_VERSION, records: vec![archived_a.clone(), archived_b.clone(), archived_c.clone()], ..PersistedState::default() };
+        let (state, _) = StoreState::restored(serde_json::from_slice(&serde_json::to_vec_pretty(&original).unwrap()).unwrap());
+        let store = WorkProvenanceStore::over(state, None);
+
+        let mut live = record("live-1", "lead", Some("turn-2"), None);
+        live.host_pid = 7;
+        live.runtime_id = "rt-snap".to_owned();
+        live.completion_qid = Some("completion_live_1".to_owned());
+        admitted(&store, live.clone()).await;
+        store.suppress_completions("undo-snap", &[SuppressionTarget { task_id: "hist-a".to_owned(), owner_thread: "lead".to_owned() }], 300).await.unwrap();
+
+        let snapshot = {
+            let state = lock(&store.state);
+            let snapshot = PersistedSnapshot::capture(&state, Some((999, "rt-snap")));
+            match (&state.records["hist-a"].payload, &state.records["hist-c"].payload) {
+                (Payload::Archived(first_page), Payload::Archived(second_page)) => {
+                    assert!(!first_page.same_page(second_page), "fixture must span multiple compressed pages");
+                }
+                _ => panic!("expected archived history rows"),
+            }
+            for (kept, captured) in state.records.values().zip(&snapshot.records.0) {
+                match (&kept.payload, captured) {
+                    (Payload::Archived(state_row), SnapshotRecord::Archived(snap_row)) => {
+                        assert!(snap_row.same_page(state_row), "archived page must be shared, not copied");
+                    }
+                    (Payload::Active(state_rec), SnapshotRecord::Active(snap_rec)) => {
+                        assert!(Arc::ptr_eq(state_rec, snap_rec), "active record must be shared until mutated");
+                    }
+                    _ => panic!("snapshot record variant must match store payload"),
+                }
+            }
+            snapshot
+        };
+
+        store.bind_worker_session("live-1", "worker-9", true).await;
+        store.settle("live-1", WorkState::Completed, 1200).await.unwrap();
+
+        let mut streamed = Vec::new();
+        snapshot.write_to(&mut streamed).unwrap();
+        let persisted: PersistedState = serde_json::from_slice(&streamed).unwrap();
+        assert_eq!(persisted.saved_at_ms, Some(999));
+        assert_eq!(persisted.saved_by.as_deref(), Some("rt-snap"));
+        assert_eq!(persisted.records, vec![archived_a, archived_b, archived_c, live]);
+        assert_eq!(persisted.suppressions.len(), 1);
+
+        let updated = store.get("live-1").unwrap();
+        assert_eq!(updated.state, WorkState::Completed);
+        assert_eq!(updated.worker_session_id.as_deref(), Some("worker-9"));
+        assert_eq!(updated.settled_at_ms, Some(1200));
     }
 }
