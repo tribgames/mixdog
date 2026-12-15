@@ -649,6 +649,11 @@ html[data-mixdog-mobile-tabs] .turn-review-files-panel .composer-island-phead .r
   flex: 0 0 auto;
   white-space: nowrap;
 }
+.session-diff-pane > .session-diff-loading {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 /* The Changes panel's first body line: the base picker, a dot, the totals —
    text, not a toolbar. */
 .session-diff-summary-line {

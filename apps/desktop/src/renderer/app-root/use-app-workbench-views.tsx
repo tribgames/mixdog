@@ -53,6 +53,7 @@ import { showErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { resolveLocalLink } from '../local-link-resolver';
 import { useSessionDiffTurnLifetime } from '../session-diff-focus';
+import { SessionDiffLoadingShell } from '../session-diff-chrome';
 import { isAbsolutePath } from '../session-diff-model';
 import { sideFileKey } from '../side-file-tabs';
 import { closingDrawerFirst } from './drawer-navigation';
@@ -82,7 +83,9 @@ function SessionDiffPane({
   useSessionDiffTurnLifetime(props.sessionId, props.active);
   const lane = useSessionLane(ownsWorkspace ? props.sessionId : '');
   const cwd = sessionChangesCwd(ownsWorkspace, lane?.cwd, props.cwd ?? '');
-  const loading = <DesktopLoadingSurface label={t('Loading view…')} />;
+  const loading = (
+    <SessionDiffLoadingShell headerControlsExternal={props.headerControlsExternal} onClose={props.onClose} />
+  );
   return module ? <module.SessionDiffPane {...props} cwd={cwd} /> : loading;
 }
 

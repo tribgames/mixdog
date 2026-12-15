@@ -6,8 +6,12 @@ import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { DockHeaderRow, type DockAction, type DockExternalOpen } from './pane-dock-chrome';
 import { openEditorFileExternally } from './editor-external-file';
+import { DesktopLoadingSurface } from './RendererRecovery';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { isAbsolutePath } from './session-diff-model';
+import { SessionDiffTabStrip } from './session-diff-tab-strip';
+
+const noop = () => {};
 
 /** Every state renders inside the same flex-column frame, so an empty, loading
  *  or failed pane centres its message on both axes exactly like the other
@@ -50,6 +54,42 @@ export function SessionDiffHeader({
       external={external}
       actions={actions}
     />
+  );
+}
+
+/** Synchronous frame rendered while the lazy SessionDiffPane module loads:
+ *  keeps the normal header row reachable and centres the spinner in the body. */
+export function SessionDiffLoadingShell({
+  headerControlsExternal = false,
+  onClose,
+}: {
+  headerControlsExternal?: boolean;
+  onClose?(): void;
+}) {
+  return (
+    <SessionDiffFrame>
+      {!headerControlsExternal && (
+        <SessionDiffHeader
+          tabStrip={
+            <SessionDiffTabStrip
+              pendingPath=""
+              fileMode={false}
+              showChanges
+              focusRow={null}
+              tabRows={[]}
+              onShowAllFiles={noop}
+              onCloseChanges={() => onClose?.()}
+              onOpenDiffTab={noop}
+              onCloseDiffTab={noop}
+            />
+          }
+          external={sessionDiffListExternal()}
+          actions={[]}
+          onClose={onClose}
+        />
+      )}
+      <DesktopLoadingSurface className="session-diff-loading" label={t('Loading view…')} />
+    </SessionDiffFrame>
   );
 }
 

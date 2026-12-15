@@ -157,6 +157,12 @@
   overflow: auto;
   isolation: isolate;
 }
+.workbench-side-section-body > .desktop-loading-surface {
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 .workbench-side-sash {
   position: relative;
   z-index: 6;
