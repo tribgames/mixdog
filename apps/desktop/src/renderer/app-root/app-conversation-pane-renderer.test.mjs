@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { act } from 'react';
+import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { createPaneConversationRenderer, paneSideDockLinkRoutes } from './app-conversation-pane-renderer.tsx';
@@ -328,4 +328,126 @@ test("only the pane's own conversation is offered the pane's session panel; one 
   assert.equal(own.props.conversationProps.paneLeafId, 'leaf-1');
   const docked = renderer({ kind: 'session', id: 'agent-1' }, false, () => {}, 'leaf-1', false, true, null, false);
   assert.equal(docked.props.conversationProps.paneLeafId, undefined);
+});
+
+test('pane routes are weakly owned in the bounded cache while preserving mounted identities, state updates, and same-key siblings', async () => {
+  const { root, baseOptions } = setupPaneRenderer();
+  const RealWeakRef = globalThis.WeakRef;
+  const trackedRefs = [];
+  class TrackedWeakRef extends RealWeakRef {
+    #cleared = false;
+    constructor(target) {
+      super(target);
+      trackedRefs.push(this);
+    }
+    deref() {
+      return this.#cleared ? undefined : super.deref();
+    }
+    clearForTest() {
+      this.#cleared = true;
+    }
+  }
+  const log = [];
+  const makeOptions = (label) => ({
+    ...baseOptions,
+    openSidebar: () => log.push([label, 'sidebar']),
+    openConversationCommandSurface: (surface, id) => log.push([label, 'command', surface, id]),
+    openFileInSideDock: (...args) => log.push([label, 'file', ...args]),
+    openFolderInSideDock: (...args) => log.push([label, 'folder', ...args]),
+    openSessionDiffInSideDock: (leafId) => log.push([label, 'diff', leafId]),
+    openAgentSession: (...args) => log.push([label, 'agent', ...args]),
+  });
+  const selection = { kind: 'session', id: 'session-weak' };
+  let unmounted = false;
+  const unmountRoot = async () => {
+    if (unmounted) return;
+    unmounted = true;
+    await act(async () => root.unmount());
+  };
+
+  globalThis.WeakRef = TrackedWeakRef;
+  try {
+    // Mounted pane: cache holds PaneRoutes weakly, preserves callback identities, and routes to latest state.
+    const el1 = createPaneConversationRenderer(makeOptions('v1'))(selection, true, () => log.push(['v1', 'focus']), 'leaf-weak');
+    await act(async () => root.render(el1));
+    const p1 = el1.props.conversationProps;
+    const routeRef = trackedRefs.find((ref) => ref.deref()?.openFile === p1.onOpenFile);
+    assert.ok(routeRef, 'global pane route cache must weakly own PaneRoutes via WeakRef');
+
+    const el2 = createPaneConversationRenderer(makeOptions('v2'))(selection, true, () => log.push(['v2', 'focus']), 'leaf-weak');
+    await act(async () => root.render(el2));
+    const p2 = el2.props.conversationProps;
+    assert.equal(p2.onOpenSessions, p1.onOpenSessions);
+    assert.equal(p2.onOpenCommandSurface, p1.onOpenCommandSurface);
+    assert.equal(p2.onOpenFile, p1.onOpenFile);
+    assert.equal(p2.onOpenFolder, p1.onOpenFolder);
+    assert.equal(p2.onOpenSessionDiff, p1.onOpenSessionDiff);
+    assert.equal(p2.onOpenAgentSession, p1.onOpenAgentSession);
+    p1.onOpenSessions();
+    p1.onOpenCommandSurface('files');
+    p1.onOpenFile('C:/p', 'src/a.ts', 7);
+    p1.onOpenFolder('C:/p', 'src');
+    p1.onOpenSessionDiff();
+    p1.onOpenAgentSession('a1', 'Agent', 'session-weak');
+    assert.deepEqual(log, [
+      ['v2', 'sidebar'],
+      ['v2', 'command', 'files', 'session-weak'],
+      ['v2', 'focus'],
+      ['v2', 'file', 'leaf-weak', 'C:/p', 'src/a.ts', 7, undefined],
+      ['v2', 'focus'],
+      ['v2', 'folder', 'leaf-weak', 'C:/p', 'src'],
+      ['v2', 'focus'],
+      ['v2', 'diff', 'leaf-weak'],
+      ['v2', 'focus'],
+      ['v2', 'agent', 'a1', 'Agent', 'session-weak'],
+    ]);
+
+    // Same-key siblings share identities while mounted and keep working after one sibling unmounts.
+    log.length = 0;
+    const elSibling = createPaneConversationRenderer(makeOptions('sib'))(selection, true, () => log.push(['sib', 'focus']), 'leaf-weak');
+    assert.equal(elSibling.props.conversationProps.onOpenFile, p1.onOpenFile);
+    await act(async () =>
+      root.render(
+        createElement(Fragment, null, createElement(Fragment, { key: 'a' }, el2), createElement(Fragment, { key: 'b' }, elSibling))
+      )
+    );
+    await act(async () => root.render(createElement(Fragment, null, createElement(Fragment, { key: 'b' }, elSibling))));
+    const elSiblingNext = createPaneConversationRenderer(makeOptions('sib2'))(selection, true, () => log.push(['sib2', 'focus']), 'leaf-weak');
+    assert.equal(elSiblingNext.props.conversationProps.onOpenFile, p1.onOpenFile);
+    elSiblingNext.props.conversationProps.onOpenFile('C:/p', 'src/s.ts', 3);
+    assert.deepEqual(log, [
+      ['sib2', 'focus'],
+      ['sib2', 'file', 'leaf-weak', 'C:/p', 'src/s.ts', 3, undefined],
+    ]);
+
+    // Once unmounted and reclaimed from its WeakRef, the cache allocates fresh routes instead of pinning stale ones.
+    log.length = 0;
+    await unmountRoot();
+    routeRef.clearForTest();
+    const afterReclaim = createPaneConversationRenderer(makeOptions('v3'))(selection, true, () => log.push(['v3', 'focus']), 'leaf-weak');
+    assert.notEqual(afterReclaim.props.conversationProps.onOpenFile, p1.onOpenFile);
+    afterReclaim.props.conversationProps.onOpenFile('C:/p', 'src/n.ts', 5);
+    assert.deepEqual(log, [
+      ['v3', 'focus'],
+      ['v3', 'file', 'leaf-weak', 'C:/p', 'src/n.ts', 5, undefined],
+    ]);
+
+    // Cache remains bounded to 64 live entries (LRU eviction).
+    const capRenderer = createPaneConversationRenderer(makeOptions('cap'));
+    const retained = [];
+    for (let i = 0; i < 64; i += 1) {
+      retained.push(capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile);
+    }
+    assert.equal(capRenderer({ kind: 'session', id: 'cap-0' }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile, retained[0]);
+    for (let i = 100; i < 164; i += 1) {
+      retained.push(capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile);
+    }
+    assert.notEqual(
+      capRenderer({ kind: 'session', id: 'cap-0' }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile,
+      retained[0]
+    );
+  } finally {
+    globalThis.WeakRef = RealWeakRef;
+    await unmountRoot();
+  }
 });

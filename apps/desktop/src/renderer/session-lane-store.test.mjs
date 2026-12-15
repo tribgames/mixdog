@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import React, { act } from 'react';
 
-import { createSessionLaneStore, laneUpdateIsUrgent } from './session-lane-store.ts';
+import {
+  createSessionLaneStore,
+  laneUpdateIsUrgent,
+  useSessionLane,
+  useSessionLaneSelector,
+} from './session-lane-store.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
 import { createTranscriptIdentityReconciler } from './transcript-identity.ts';
 import { mergeToolRows, rowsOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { prependHistoryPage, appendHistoryPage } from './transcript-history.ts';
@@ -270,6 +277,7 @@ test('source ids retain repeated turns after the production identity cache evict
       frameSource: 'live',
       snapshot: { sessionId, items },
     });
+  const off = store.subscribe('identity-evicted', () => {});
   try {
     apply('identity-evicted', [...turn(1), ...turn(2)]);
     for (let n = 0; n < 12; n += 1) apply(`visited-${n}`, turn(n));
@@ -284,6 +292,7 @@ test('source ids retain repeated turns after the production identity cache evict
       'shared source ids preserve the cached head despite identical turn text'
     );
   } finally {
+    off();
     store.clear();
   }
 });
@@ -1117,4 +1126,200 @@ test('a kept window a newer read was seen over: no frame of its generation or ol
   } finally {
     store.clear();
   }
+});
+
+test('useSessionLane with a scoped comparator skips re-renders and releases obsolete equal snapshots', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', globals: { React } });
+  const store = createSessionLaneStore({ decorator });
+  t.after(() => store.clear());
+  const sameClears = (left, right) => left.transcriptClears === right.transcriptClears;
+  let renders = 0;
+  function Reader({ sessionId }) {
+    renders += 1;
+    const lane = useSessionLane(sessionId, store, sameClears);
+    return React.createElement('span', null, String(lane?.transcriptClears ?? 0));
+  }
+  const publish = (sessionId, transcriptClears, tag) => {
+    store.apply({
+      sessionId,
+      frameSource: 'live',
+      snapshot: {
+        sessionId,
+        transcriptClears,
+        transcriptPositioned: true,
+        items: [{ id: `row-${tag}`, kind: 'assistant', text: tag.padEnd(4_096, 'x') }],
+      },
+    });
+    return new WeakRef(store.get(sessionId));
+  };
+  const firstRef = publish('s1', 0, 'first');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1' })));
+  assert.equal(document.querySelector('span').textContent, '0');
+  assert.equal(renders, 1);
+
+  // Equal newer frame replaces the obsolete snapshot in the store without re-rendering the reader.
+  const secondRef = await (async () => {
+    let ref;
+    await act(async () => {
+      ref = publish('s1', 0, 'second');
+      await nextFrame();
+    });
+    return ref;
+  })();
+  assert.equal(renders, 1, 'equal frame skips React re-render');
+  await settledHeap();
+  assert.equal(firstRef.deref(), undefined, 'obsolete equal snapshot is not pinned by useSessionLane');
+  assert.notEqual(secondRef.deref(), undefined, 'current store snapshot remains live');
+
+  // An unequal frame updates the reader and releases the previous snapshot even across alternate fibers.
+  await act(async () => {
+    publish('s1', 1, 'third');
+    await nextFrame();
+  });
+  assert.equal(document.querySelector('span').textContent, '1');
+  assert.equal(renders, 2);
+  await settledHeap();
+  assert.equal(secondRef.deref(), undefined, 'superseded snapshot is not pinned on the alternate fiber');
+});
+
+test('useSessionLane preserves disabled reader freeze semantics across GC and releases on re-enable or session switch', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', globals: { React } });
+  const store = createSessionLaneStore({ decorator });
+  t.after(() => store.clear());
+  let renders = 0;
+  function Reader({ sessionId, enabled, tick = 0 }) {
+    renders += 1;
+    const lane = useSessionLane(sessionId, store, Object.is, enabled);
+    return React.createElement('span', { 'data-tick': String(tick) }, lane?.model ?? 'none');
+  }
+  const publish = (sessionId, model, tag) => {
+    store.apply({
+      sessionId,
+      frameSource: 'live',
+      snapshot: {
+        sessionId,
+        model,
+        transcriptPositioned: true,
+        items: [{ id: `row-${tag}`, kind: 'assistant', text: tag.padEnd(4_096, 'z') }],
+      },
+    });
+    return new WeakRef(store.get(sessionId));
+  };
+
+  // Initially disabled reader never reads or subscribes.
+  const firstRef = publish('s1', 'm1', 'one');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false })));
+  assert.equal(document.querySelector('span').textContent, 'none');
+  assert.deepEqual(store.subscribedSessionIds(), []);
+
+  // Enabling subscribes and reads the live snapshot.
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: true })));
+  assert.equal(document.querySelector('span').textContent, 'm1');
+  assert.deepEqual(store.subscribedSessionIds(), ['s1']);
+
+  // Disabling unsubscribes while keeping the frozen snapshot readable across store updates, GC, and unrelated renders.
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false })));
+  assert.deepEqual(store.subscribedSessionIds(), []);
+  assert.equal(document.querySelector('span').textContent, 'm1');
+  const rendersWhileDisabled = renders;
+  await act(async () => {
+    publish('s1', 'm2', 'two');
+    await nextFrame();
+  });
+  assert.equal(renders, rendersWhileDisabled, 'disabled reader ignores store updates');
+  await settledHeap();
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false, tick: 1 })));
+  assert.equal(document.querySelector('span').textContent, 'm1', 'standby reader keeps its frozen snapshot after GC');
+
+  // Re-enabling picks up the new snapshot and releases the previously frozen snapshot.
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: true })));
+  assert.equal(document.querySelector('span').textContent, 'm2');
+  await settledHeap();
+  assert.equal(firstRef.deref(), undefined, 're-enabling releases the superseded frozen snapshot');
+
+  // Clearing while disabled then re-enabling updates to null.
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false })));
+  await act(async () => {
+    store.apply({ sessionId: 's1', frameSource: 'live', snapshot: null, laneEnd: 'gone' });
+  });
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: true })));
+  assert.equal(document.querySelector('span').textContent, 'none');
+
+  // Switching sessionId while disabled resets the cached entry and releases the prior session snapshot.
+  const thirdRef = publish('s2', 'm3', 'three');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's2', enabled: true })));
+  assert.equal(document.querySelector('span').textContent, 'm3');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's3', enabled: false })));
+  assert.equal(document.querySelector('span').textContent, 'none');
+  store.evictInactive();
+  await settledHeap();
+  assert.equal(thirdRef.deref(), undefined, 'switching sessionId while disabled releases the prior snapshot');
+});
+
+test('useSessionLaneSelector retains only the selected value, respects equality, and preserves disabled readers', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', globals: { React } });
+  const store = createSessionLaneStore({ decorator });
+  t.after(() => store.clear());
+  const selectModel = (snapshot) => ({ model: snapshot?.model ?? 'none' });
+  const sameModel = (left, right) => left.model === right.model;
+  let renders = 0;
+  let lastSelection = null;
+  function Reader({ sessionId, enabled = true, tick = 0 }) {
+    renders += 1;
+    const selected = useSessionLaneSelector(sessionId, selectModel, store, sameModel, enabled);
+    lastSelection = selected;
+    return React.createElement('span', { 'data-tick': String(tick) }, selected.model);
+  }
+  const publish = (sessionId, model, tag) => {
+    store.apply({
+      sessionId,
+      frameSource: 'live',
+      snapshot: {
+        sessionId,
+        model,
+        transcriptPositioned: true,
+        items: [{ id: `sel-${tag}`, kind: 'assistant', text: tag.padEnd(4_096, 'q') }],
+      },
+    });
+    return new WeakRef(store.get(sessionId));
+  };
+
+  // Initially disabled returns stable selector(null) without subscribing or reading the store.
+  const firstRef = publish('s1', 'm1', 'one');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false })));
+  assert.equal(document.querySelector('span').textContent, 'none');
+  assert.deepEqual(store.subscribedSessionIds(), []);
+  const disabledSelection = lastSelection;
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false, tick: 1 })));
+  assert.equal(lastSelection, disabledSelection, 'disabled fallback is referentially stable');
+
+  // Enabling selects m1.
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: true })));
+  assert.equal(document.querySelector('span').textContent, 'm1');
+  const firstSelection = lastSelection;
+  const rendersAtM1 = renders;
+
+  // Equal selection across a new full Snapshot skips re-render, preserves identity, and releases the old Snapshot.
+  await act(async () => {
+    publish('s1', 'm1', 'two');
+    await nextFrame();
+  });
+  assert.equal(renders, rendersAtM1, 'equal derived value skips re-render');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: true, tick: 2 })));
+  assert.equal(lastSelection, firstSelection, 'equal derived object keeps its identity across unrelated renders');
+  await settledHeap();
+  assert.equal(firstRef.deref(), undefined, 'selector hook never pins an obsolete full Snapshot');
+
+  // Disabling freezes at the last selected value; switching sessionId resets to selector(null).
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false })));
+  await act(async () => {
+    publish('s1', 'm2', 'three');
+    await nextFrame();
+  });
+  assert.equal(document.querySelector('span').textContent, 'm1');
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's1', enabled: false, tick: 3 })));
+  assert.equal(document.querySelector('span').textContent, 'm1');
+  assert.equal(lastSelection, firstSelection);
+  await act(async () => root.render(React.createElement(Reader, { sessionId: 's2', enabled: false })));
+  assert.equal(document.querySelector('span').textContent, 'none');
 });

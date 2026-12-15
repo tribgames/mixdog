@@ -349,3 +349,130 @@ test('budget enforcement is deferred to an idle callback (with timer fallback) a
   assert.equal(trims, 2, 'timer fallback enforces budget shortly after apply');
   store.clear();
 });
+
+test('only the last ten unowned lanes remain even when the last frame was busy', (t) => {
+  const store = createSessionLaneStore({ decorator });
+  t.after(() => store.clear());
+  t.after(store.subscribe('subscribed', () => {}));
+  store.setShownSessionIds(['shown', 'busy']);
+  update(store, 'shown');
+  update(store, 'subscribed');
+  store.apply({ sessionId: 'busy', frameSource: 'live', snapshot: { sessionId: 'busy', busy: true, items: [] } });
+  store.setShownSessionIds(['shown']);
+  store.apply({ sessionId: 'busy', frameSource: 'live', snapshot: null });
+  assert.equal(store.get('busy')?.busy, true);
+  store.seedPreview('seed', { sessionId: 'seed', items: [] });
+  for (let i = 0; i < 10; i += 1) update(store, `s-${i}`);
+  assert.equal(store.get('busy'), null);
+  assert.equal(store.stats().entries, 13);
+  for (const id of ['shown', 'subscribed', 'seed', 's-0', 's-9']) assert.ok(store.get(id), id);
+
+  store.setShownSessionIds(['shown', 's-0']);
+  store.setShownSessionIds(['shown']);
+  update(store, 's-10');
+  assert.equal(store.get('seed'), null);
+  assert.equal(store.get('s-1'), null);
+  assert.ok(store.get('s-0'), 'revisiting a lane refreshes recency');
+});
+
+test('background traffic and derived reads do not refresh ordinary inactive recency', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const store = createSessionLaneStore({ decorator });
+  t.after(() => store.clear());
+
+  const viewAndLeave = (sessionId) => {
+    t.mock.timers.tick(1_000);
+    const off = store.subscribe(sessionId, () => {});
+    store.apply({
+      sessionId,
+      frameSource: 'live',
+      contentRevision: 1,
+      streamPosition: { epoch: 'e', seq: 1, order: 1 },
+      snapshot: { sessionId, items: [{ id: `${sessionId}-1`, text: 'hello' }] },
+    });
+    off();
+  };
+
+  for (let i = 0; i < 10; i += 1) viewAndLeave(`s-${i}`);
+
+  // Derived work reads s-0 and background traffic updates s-0 (still ordinary inactive).
+  t.mock.timers.tick(60_000);
+  assert.notEqual(store.get('s-0'), null);
+  assert.equal(store.revision('s-0'), 1);
+  assert.ok(store.replayOwner('s-0'));
+  assert.deepEqual(store.streamPosition('s-0'), { epoch: 'e', seq: 1, order: 1 });
+  assert.equal(store.stats().entries, 10);
+  assert.equal(store.hiddenRows(), 10);
+  store.apply({
+    sessionId: 's-0',
+    frameSource: 'live',
+    contentRevision: 2,
+    snapshot: { sessionId: 's-0', items: [{ id: 's-0-1', text: 'hello' }], stats: { turns: 2 } },
+  });
+  store.apply({
+    sessionId: 's-0',
+    frameSource: 'replay',
+    contentRevision: 3,
+    snapshot: { sessionId: 's-0', items: [{ id: 's-0-1', text: 'hello' }], model: 'm2' },
+  });
+
+  // Leaving an 11th session must evict s-0 (the oldest viewed), not s-1.
+  viewAndLeave('s-10');
+  assert.equal(store.get('s-0'), null, 'derived reads and background traffic must not refresh s-0 recency');
+  assert.notEqual(store.get('s-1'), null, 's-1 stays ahead of s-0');
+  assert.notEqual(store.get('s-10'), null, 's-10 is retained');
+});
+
+test('the byte limit evicts an older busy snapshot before a more recent idle one', () => {
+  const store = createSessionLaneStore({ maxBytes: 12_000, decorator });
+  const offBusy = store.subscribe('busy-lane', () => {});
+  store.apply({
+    sessionId: 'busy-lane',
+    frameSource: 'live',
+    snapshot: { sessionId: 'busy-lane', busy: true, items: [{ id: 'b', text: 'b'.repeat(2_000) }] },
+  });
+  offBusy();
+
+  for (const id of ['idle-1', 'idle-2']) {
+    const off = store.subscribe(id, () => {});
+    store.apply({
+      sessionId: id,
+      frameSource: 'live',
+      snapshot: { sessionId: id, items: [{ id, text: 'x'.repeat(2_000) }] },
+    });
+    off();
+  }
+  assert.equal(store.get('busy-lane'), null);
+  assert.notEqual(store.get('idle-1'), null);
+  assert.notEqual(store.get('idle-2'), null, 'newer ordinary inactive lane fits');
+  store.clear();
+});
+
+test('settling an oversized unshown seed drops it without evicting another useful small cached lane', () => {
+  const store = createSessionLaneStore({ maxBytes: 4_096, decorator });
+  const small = update(store, 'small', 'keep');
+  store.seedPreview('huge-seed', {
+    sessionId: 'huge-seed',
+    items: [{ id: 'h1', text: 'x'.repeat(20_000) }],
+  });
+  assert.notEqual(store.get('huge-seed'), null, 'valid pre-registration seed stays while unsettled');
+  store.setShownSessionIds(['other']);
+  assert.equal(store.get('huge-seed'), null, 'oversized unshown seed is dropped when settled');
+  assert.equal(store.get('small'), small, 'settling an oversized unshown seed does not evict a small cached lane');
+  store.clear();
+});
+
+test('evictInactive clears pending seed protection so a later frame counts as ordinary inactive', () => {
+  const store = createSessionLaneStore({ decorator });
+  store.seedPreview('stale-seed', {
+    sessionId: 'stale-seed',
+    items: [{ id: 's1', text: 'preview' }],
+  });
+  store.evictInactive();
+  assert.equal(store.get('stale-seed'), null);
+  // A later background frame for the same id before any setShownSessionIds must not inherit stale seed pinning.
+  update(store, 'stale-seed', 'late');
+  for (let i = 0; i < 10; i += 1) update(store, `ord-${i}`, `v${i}`);
+  assert.equal(store.get('stale-seed'), null, 'evicted seed no longer pins future frames against the 10-entry cap');
+  store.clear();
+});

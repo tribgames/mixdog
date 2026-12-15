@@ -18,7 +18,6 @@ import {
   desktopConversationShellSnapshotsEqual,
   desktopDockSnapshotsEqual,
   desktopHeaderSnapshotsEqual,
-  desktopStreamingTailSnapshotsEqual,
   liveAssistantItem,
   paneConversationView,
   paneHeaderView,
@@ -33,7 +32,7 @@ import { createSurfaceHoldSignal, PaneSurfaceCover } from './PaneSurfaceGate';
 import { DesktopLoadingSurface } from './RendererRecovery';
 import { SessionUnavailableCover } from './session-unavailable-cover';
 import { usePanePresentation } from './pane-presentation';
-import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
+import { defaultSessionLaneStore, useSessionLane, useSessionLaneSelector } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
 import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
@@ -116,24 +115,25 @@ type PaneLaneProps = {
   hidden: boolean;
 };
 
-const PaneAssistantRow = memo(function PaneAssistantRow({
+export const PaneAssistantRow = memo(function PaneAssistantRow({
   sessionId,
   hidden,
   ...props
 }: PaneLaneProps & TranscriptAssistantRowProps) {
-  const lane = useSessionLane(
-    sessionId,
+  const itemId = props.item.id;
+  const selectLiveItem = useCallback((snapshot: Snapshot | null) => liveAssistantItem(snapshot, itemId), [itemId]);
+  const liveActive = props.live && !hidden && Boolean(sessionId);
+  // The conversation's find reads the same item (ConversationFindBar.tsx).
+  const incoming = useSessionLaneSelector(
+    liveActive ? sessionId : '',
+    selectLiveItem,
     defaultSessionLaneStore,
-    desktopStreamingTailSnapshotsEqual,
-    props.live && !hidden && Boolean(sessionId)
+    Object.is,
+    liveActive
   );
   const latest = useRef(props.item);
-  if (!props.live || latest.current.id !== props.item.id) latest.current = props.item;
-  if (props.live) {
-    // The conversation's find reads the same item (ConversationFindBar.tsx).
-    const incoming = liveAssistantItem(lane, props.item.id);
-    if (incoming) latest.current = incoming;
-  }
+  if (!props.live || latest.current.id !== itemId) latest.current = props.item;
+  if (liveActive && incoming && incoming.id === itemId) latest.current = incoming;
   // A lane may clear its tail before the shell publishes the settled row.
   // Retain its last body instead of unmounting it during that handoff.
   return <TranscriptAssistantRow {...props} item={props.live ? latest.current : props.item} />;
@@ -206,12 +206,51 @@ function useWarmDraftHandoff(bootKey: string, surfaceReady: boolean): boolean {
   return warmDraftHandoff;
 }
 
-function samePreparingContextMeasurement(left: Snapshot, right: Snapshot): boolean {
+const CONTEXT_PREFETCH_STATS_FIELDS = [
+  'currentContextTokens',
+  'currentEstimatedContextTokens',
+  'currentContextSource',
+  'currentContextUpdatedAt',
+] as const;
+
+function selectPreparingContextMeasurement(snapshot: Snapshot | null): Snapshot | null {
+  if (!snapshot) return null;
+  const rawStats =
+    snapshot.stats && typeof snapshot.stats === 'object' ? (snapshot.stats as Record<string, unknown>) : null;
+  let stats: Record<string, unknown> | undefined;
+  if (rawStats) {
+    for (const field of CONTEXT_PREFETCH_STATS_FIELDS) {
+      if (Object.hasOwn(rawStats, field)) {
+        stats ??= {};
+        stats[field] = rawStats[field];
+      }
+    }
+  }
+  return {
+    sessionId: snapshot.sessionId,
+    contextTokens: snapshot.contextTokens,
+    usedTokens: snapshot.usedTokens,
+    fallbackUsedTokens: snapshot.fallbackUsedTokens,
+    autoCompactTokenLimit: snapshot.autoCompactTokenLimit,
+    displayContextWindow: snapshot.displayContextWindow,
+    contextWindow: snapshot.contextWindow,
+    rawContextWindow: snapshot.rawContextWindow,
+    provider: snapshot.provider,
+    model: snapshot.model,
+    sessionProvider: snapshot.sessionProvider,
+    sessionModel: snapshot.sessionModel,
+    ...(stats ? { stats } : {}),
+  };
+}
+
+function samePreparingContextMeasurement(left: Snapshot | null, right: Snapshot | null): boolean {
   if (left === right) return true;
+  if (!left || !right) return false;
   if (
     left.sessionId !== right.sessionId ||
     left.contextTokens !== right.contextTokens ||
     left.usedTokens !== right.usedTokens ||
+    left.fallbackUsedTokens !== right.fallbackUsedTokens ||
     left.autoCompactTokenLimit !== right.autoCompactTokenLimit ||
     left.displayContextWindow !== right.displayContextWindow ||
     left.contextWindow !== right.contextWindow ||
@@ -225,12 +264,12 @@ function samePreparingContextMeasurement(left: Snapshot, right: Snapshot): boole
   }
   const a = left.stats && typeof left.stats === 'object' ? (left.stats as Record<string, unknown>) : null;
   const b = right.stats && typeof right.stats === 'object' ? (right.stats as Record<string, unknown>) : null;
-  return (
-    a?.currentContextTokens === b?.currentContextTokens &&
-    a?.currentEstimatedContextTokens === b?.currentEstimatedContextTokens &&
-    a?.currentContextSource === b?.currentContextSource &&
-    a?.currentContextUpdatedAt === b?.currentContextUpdatedAt
-  );
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  for (const field of CONTEXT_PREFETCH_STATS_FIELDS) {
+    if (Object.hasOwn(a, field) !== Object.hasOwn(b, field) || a[field] !== b[field]) return false;
+  }
+  return true;
 }
 
 /** Prefetches the side panel's Context breakdown for the session a conversation shows; returns the object that owns
@@ -268,8 +307,9 @@ function usePaneContextPrefetch({
     railOpen &&
     Boolean(sessionId) &&
     !roomIdOfSession(sessionId);
-  const preparingContextLane = useSessionLane(
+  const preparingContextLane = useSessionLaneSelector(
     sessionId,
+    selectPreparingContextMeasurement,
     defaultSessionLaneStore,
     samePreparingContextMeasurement,
     presentedFresh && wantsContextPrefetch && !held
@@ -681,14 +721,19 @@ if (typeof window !== 'undefined') {
   window.addEventListener('mixdog:remote-state-gap', recoverSessionLanesFromRemoteGap);
 }
 
+function selectPaneIslandSnapshot(lane: Snapshot | null): Snapshot {
+  return lane ? paneHeaderView(lane) : EMPTY_SNAPSHOT;
+}
+
 function usePaneIslandSnapshot(sessionId: string, hidden: boolean): Snapshot {
-  const lane = useSessionLane(
-    sessionId,
+  const snapshot = useSessionLaneSelector(
+    hidden ? '' : sessionId,
+    selectPaneIslandSnapshot,
     defaultSessionLaneStore,
     desktopHeaderSnapshotsEqual,
     !hidden && Boolean(sessionId)
   );
-  return hidden || !sessionId || !lane ? EMPTY_SNAPSHOT : paneHeaderView(lane);
+  return hidden || !sessionId ? EMPTY_SNAPSHOT : snapshot;
 }
 
 let sessionGoalModuleLoaded = false;

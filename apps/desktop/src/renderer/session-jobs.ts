@@ -27,7 +27,7 @@ import {
 import { islandUsageCue } from './island-session-usage';
 import { desktopJobsSnapshotsEqual, paneJobsView } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
-import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
+import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { readDesktopStatus } from './settings/desktop-status-cache';
 import { useConfirmedDesktopStatus } from './settings/use-desktop-status';
 
@@ -81,13 +81,18 @@ function useAutoDismissConcluded(
   }, [sessionId, rows, agents, shellKeys, enabled]);
 }
 
-const sameClears = (left: Snapshot, right: Snapshot) => left.transcriptClears === right.transcriptClears;
+const selectTranscriptClears = (snapshot: Snapshot | null): number => Number(snapshot?.transcriptClears) || 0;
 
 /** A clear of the session's conversation (a reset, /clear: its history begins again) releases the places its agents and
  *  their kinds kept, so the new conversation's list stands in its own order; until then no place moves. */
 function useAgentPlacesUntilClear(sessionId: string): void {
-  const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameClears, Boolean(sessionId));
-  const clears = Number(lane?.transcriptClears) || 0;
+  const clears = useSessionLaneSelector(
+    sessionId,
+    selectTranscriptClears,
+    defaultSessionLaneStore,
+    Object.is,
+    Boolean(sessionId)
+  );
   useEffect(() => {
     if (sessionId) noteSessionClears(sessionId, clears);
   }, [sessionId, clears]);
@@ -146,12 +151,41 @@ export function dismissShellRows(sessionId: string, rows: readonly JobRow[], she
   );
 }
 
+type SessionJobsLane = {
+  snapshot: Snapshot;
+  authoritative: boolean;
+};
+
+const EMPTY_JOBS_LANE: SessionJobsLane = {
+  snapshot: EMPTY_SNAPSHOT,
+  authoritative: false,
+};
+
+const AUTHORITATIVE_SHELL_LANE = {};
+
+function selectSessionJobsLane(lane: Snapshot | null): SessionJobsLane {
+  if (!lane) return EMPTY_JOBS_LANE;
+  return {
+    snapshot: paneJobsView(lane),
+    authoritative: lane.transcriptPreview !== true,
+  };
+}
+
+function sameSessionJobsLane(left: SessionJobsLane, right: SessionJobsLane): boolean {
+  return left.authoritative === right.authoritative && desktopJobsSnapshotsEqual(left.snapshot, right.snapshot);
+}
+
 /** A session's background work as the island lists it: its lane's header
  *  view, the shell rows (finished ones until dismissed or auto-dismissed) and
  *  the agent rows. The island and the session panel both read it. */
 export function useSessionJobs(sessionId: string) {
-  const lane = useSessionLane(sessionId, defaultSessionLaneStore, desktopJobsSnapshotsEqual, Boolean(sessionId));
-  const snapshot = lane ? paneJobsView(lane) : EMPTY_SNAPSHOT;
+  const { snapshot, authoritative } = useSessionLaneSelector(
+    sessionId,
+    selectSessionJobsLane,
+    defaultSessionLaneStore,
+    sameSessionJobsLane,
+    Boolean(sessionId)
+  );
   const dismissedShells = useDismissedShellJobs(sessionId);
   const hostJobRows = useMemo(() => backgroundJobRows(snapshot, dismissedShells), [snapshot, dismissedShells]);
   const jobRows = useShellRowsUntilFinished(sessionId, hostJobRows);
@@ -160,8 +194,9 @@ export function useSessionJobs(sessionId: string) {
   // Off lists closed agents too, as before automatic cleanup; unknown keeps the default's list.
   const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false);
   const shellKeys = useMemo(
-    () => listedShellKeys(lane, [...backgroundJobRows(snapshot), ...jobRows]),
-    [lane, snapshot, jobRows]
+    () =>
+      listedShellKeys(authoritative ? AUTHORITATIVE_SHELL_LANE : null, [...backgroundJobRows(snapshot), ...jobRows]),
+    [authoritative, snapshot, jobRows]
   );
   useAutoDismissConcluded(sessionId, jobRows, agentRows, shellKeys, autoCleanup === true);
   // A read that failed on a live connection is followed by no announcement: concluded work waiting on the answer

@@ -754,6 +754,7 @@ export function createSessionLaneStore({
     streamPositions.forget(sessionId);
     notifiedAt.delete(sessionId);
     newerSeen.delete(sessionId);
+    seeded.delete(sessionId);
   };
   const pruneEnded = (): void => {
     for (const sessionId of [...ended]) {
@@ -881,15 +882,17 @@ export function createSessionLaneStore({
       reportSessionReadFrame(update, 'rejected');
       return;
     }
-    if (prior) snapshots.delete(sessionId);
     // A genuine teardown ends the session's identity baseline and failure scope, and no answer seeds it again.
-    if (!update.snapshot && update.laneEnd === 'gone') {
-      dropLaneMetadata(sessionId);
-      seeded.delete(sessionId);
-      markGone(sessionId);
-      if (!ended.has(sessionId)) {
-        ended.add(sessionId);
-        notifyApprovals();
+    if (!update.snapshot) {
+      if (prior) snapshots.delete(sessionId);
+      if (update.laneEnd === 'gone') {
+        dropLaneMetadata(sessionId);
+        seeded.delete(sessionId);
+        markGone(sessionId);
+        if (!ended.has(sessionId)) {
+          ended.add(sessionId);
+          notifyApprovals();
+        }
       }
     }
     if (update.snapshot) {
@@ -1002,6 +1005,7 @@ export function createSessionLaneStore({
         estimatedAt: refreshEstimate ? now : prior.estimatedAt,
         revision: decision.accept ? decision.revision : (prior?.revision ?? null),
         incoming: decision.accept ? new WeakRef(update.snapshot) : prior?.incoming,
+        inactiveSince: prior?.inactiveSince ?? now,
         ...rawFields,
         ...anchorFields,
       });
@@ -1059,10 +1063,7 @@ export function createSessionLaneStore({
   };
   return {
     get(sessionId) {
-      const entry = snapshots.get(sessionId);
-      if (!entry) return null;
-      snapshots.touch(sessionId);
-      return entry.snapshot;
+      return snapshots.get(sessionId)?.snapshot ?? null;
     },
     replayOwner(sessionId) {
       const entry = snapshots.get(sessionId);
@@ -1105,10 +1106,21 @@ export function createSessionLaneStore({
     approvalSessionIds: approvalMembership.approvals,
     questionSessionIds: approvalMembership.questions,
     setShownSessionIds(sessionIds) {
+      const prevShown = shown;
+      const prevSeeded = new Set(seeded);
       shown = new Set(sessionIds);
       // Every seed is settled: one a pane shows is kept as shown, one none shows may go like any such lane.
       seeded.clear();
+      const now = Date.now();
+      for (const id of prevSeeded) {
+        if (!prevShown.has(id) && !kept(id)) snapshots.release(id, { prune: false, now, viewed: false });
+      }
+      for (const id of prevShown) {
+        if (!kept(id)) snapshots.release(id, { prune: false, now });
+      }
+      snapshots.prune();
       pruneEnded();
+      syncApprovals();
       // A newly shown session waits for its first frame; one no longer shown leaves.
       setLive(new Set([...live].filter((id) => shown.has(id))));
     },
@@ -1148,14 +1160,16 @@ export function createSessionLaneStore({
     },
     apply,
     seedPreview(sessionId, snapshot) {
-      if (ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
+      if (!sessionId || !snapshot || ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
       seeded.add(sessionId);
       apply({ sessionId, snapshot: { ...snapshot, transcriptPreview: true }, frameSource: 'replay' });
+      if (!snapshots.get(sessionId)) seeded.delete(sessionId);
     },
     seedCreatedSession(sessionId, snapshot) {
-      if (ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
+      if (!sessionId || !snapshot || ended.has(sessionId) || gone.has(sessionId) || snapshots.get(sessionId)) return;
       seeded.add(sessionId);
       apply({ sessionId, snapshot, frameSource: 'live' });
+      if (!snapshots.get(sessionId)) seeded.delete(sessionId);
     },
     streamReached: streamPositions.reached,
     streamPosition: streamPositions.current,
@@ -1215,6 +1229,43 @@ export function useSessionLaneStreamPosition(
   return useSyncExternalStore(subscribe, () => (sessionId ? store.streamPosition(sessionId) : null));
 }
 
+type SessionLaneToken = { ref: WeakRef<Snapshot> };
+
+/** Selects a derived slice or scalar from a session lane so readers never retain
+ *  obsolete full Snapshots across equal updates or while disabled. */
+export function useSessionLaneSelector<T>(
+  sessionId: string,
+  selector: (snapshot: Snapshot | null) => T,
+  store: SessionLaneStore = defaultSessionLaneStore,
+  isEqual: (left: T, right: T) => boolean = Object.is,
+  enabled = true
+): T {
+  const cached = useRef<{ sessionId: string; store: SessionLaneStore; value: T } | null>(null);
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled && sessionId ? store.subscribe(sessionId, listener) : () => {}),
+    [enabled, sessionId, store]
+  );
+  const read = useCallback(() => {
+    if (cached.current && (cached.current.sessionId !== sessionId || cached.current.store !== store)) {
+      cached.current = null;
+    }
+    if (!enabled) {
+      if (cached.current) return cached.current.value;
+      const value = selector(null);
+      cached.current = { sessionId, store, value };
+      return value;
+    }
+    const next = selector(sessionId ? store.get(sessionId) : null);
+    const previous = cached.current;
+    if (previous && (Object.is(previous.value, next) || isEqual(previous.value, next))) {
+      return previous.value;
+    }
+    cached.current = { sessionId, store, value: next };
+    return next;
+  }, [enabled, isEqual, selector, sessionId, store]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 export function useSessionLane(
   sessionId: string,
   store: SessionLaneStore = defaultSessionLaneStore,
@@ -1223,7 +1274,12 @@ export function useSessionLane(
 ): Snapshot | null {
   // Only the current selection owns its lane. React also keeps the return
   // value of getSnapshot on the alternate Fiber after a session switch.
-  const cached = useRef<{ sessionId: string; value: Snapshot | null; token: WeakRef<Snapshot> | null } | null>(null);
+  const cached = useRef<{
+    sessionId: string;
+    store: SessionLaneStore;
+    value: Snapshot | null;
+    token: SessionLaneToken | null;
+  } | null>(null);
   const subscribe = useCallback(
     (listener: () => void) => (enabled && sessionId ? store.subscribe(sessionId, listener) : () => {}),
     [enabled, sessionId, store]
@@ -1232,18 +1288,25 @@ export function useSessionLane(
     // The cache belongs to one session. A comparator scoped to a few fields
     // would otherwise call another session "equal" and keep returning (and
     // pinning) the snapshot this hook read before its id changed.
-    if (cached.current && cached.current.sessionId !== sessionId) cached.current = null;
+    if (cached.current && (cached.current.sessionId !== sessionId || cached.current.store !== store)) {
+      cached.current = null;
+    }
     if (!enabled) return cached.current?.token ?? null;
     const next = sessionId ? store.get(sessionId) : null;
     const previous = cached.current;
     if (
       previous &&
       (previous.value === next || (previous.value !== null && next !== null && isEqual(previous.value, next)))
-    )
+    ) {
+      if (previous.value !== next && next !== null) {
+        previous.value = next;
+        if (previous.token) previous.token.ref = new WeakRef(next);
+      }
       return previous.token;
-    const token = next ? new WeakRef(next) : null;
-    cached.current = { sessionId, value: next, token };
+    }
+    const token = next ? { ref: new WeakRef(next) } : null;
+    cached.current = { sessionId, store, value: next, token };
     return token;
   }, [enabled, isEqual, sessionId, store]);
-  return useSyncExternalStore(subscribe, read)?.deref() ?? null;
+  return useSyncExternalStore(subscribe, read, read)?.ref.deref() ?? null;
 }

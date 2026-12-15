@@ -89,9 +89,14 @@ interface SessionLaneEntry {
   rawOffset?: number | undefined;
   /** The rows shown from `rawOffset` on are `windowAnchored` (transcript-alignment); unset: not read yet. */
   anchored?: boolean | undefined;
+  /** First frame or last release. A background update is not a visit. */
+  inactiveSince: number;
   /** A sweep has decided what is kept of this state (`sweep`). */
   swept?: boolean;
 }
+
+const MAX_INACTIVE_LANES = 10;
+const MAX_INACTIVE_AGE_MS = 15 * 60_000;
 
 export class SessionLaneCache {
   private readonly entries = new Map<string, SessionLaneEntry>();
@@ -117,14 +122,6 @@ export class SessionLaneCache {
   get size(): number {
     return this.entries.size;
   }
-  /** Estimated bytes of the inactive (evictable) lanes. */
-  get bytes(): number {
-    let total = 0;
-    for (const [sessionId, entry] of this.entries) {
-      if (!this.options.kept(sessionId)) total += entry.bytes;
-    }
-    return total;
-  }
   /** What a lane holds, in the renderer budget's characters: one a pane reads as `laneChars` measures what it holds now
    *  (its bound is the window its session's fold holds), another as its estimate (`bytes`). */
   private counted(sessionId: string, entry: SessionLaneEntry): number {
@@ -146,12 +143,12 @@ export class SessionLaneCache {
     }
     return total;
   }
-  /** Lets lanes go, least recently viewed first, until the lanes hold at most `target` characters (`chars`); a kept
-   *  lane is never let go. Returns the sessions let go. */
+  /** Lets lanes go, least recently viewed first, until the lanes hold at most
+   *  `target` characters (`chars`); a kept lane is never let go. Returns the sessions let go. */
   trimTo(target: number): string[] {
     const gone: string[] = [];
     let total = this.chars;
-    for (const [sessionId, entry] of [...this.entries]) {
+    for (const [sessionId, entry] of this.entries) {
       if (total <= target) break;
       if (this.options.kept(sessionId)) continue;
       this.evict(sessionId);
@@ -164,15 +161,7 @@ export class SessionLaneCache {
     return this.entries.get(sessionId);
   }
 
-  touch(sessionId: string): void {
-    const entry = this.entries.get(sessionId);
-    if (!entry) return;
-    this.entries.delete(sessionId);
-    this.entries.set(sessionId, entry);
-  }
-
   set(sessionId: string, entry: SessionLaneEntry): void {
-    this.entries.delete(sessionId);
     this.entries.set(sessionId, entry);
   }
 
@@ -180,48 +169,61 @@ export class SessionLaneCache {
     this.entries.delete(sessionId);
   }
 
-  release(sessionId: string): void {
+  release(sessionId: string, { prune = true, now = Date.now(), viewed = true } = {}): void {
     const entry = this.entries.get(sessionId);
-    if (entry && !this.options.subscribed(sessionId)) {
+    if (entry && !this.options.kept(sessionId)) {
       const limit = Math.max(0, this.options.maxBytes);
       // Keep finite accounting even when a single transcript exceeds the whole
       // budget. No need to traverse the rest of an already oversized frame.
       const bytes = Math.min(limit + 1, 2 * estimateRetainedChars(entry.snapshot, limit / 2));
-      if (bytes > limit && !this.options.kept(sessionId)) {
+      if (bytes > limit) {
         this.evict(sessionId);
-        this.prune();
+        if (prune) this.prune();
         return;
       }
       entry.bytes = bytes;
-      entry.estimatedAt = Date.now();
-      // The lane the user just left is the most recently viewed one; lanes
-      // that merely received background frames meanwhile are older views.
-      this.touch(sessionId);
+      entry.estimatedAt = now;
+      entry.inactiveSince = now;
+      if (viewed) {
+        this.entries.delete(sessionId);
+        this.entries.set(sessionId, entry);
+      }
     }
-    this.prune();
+    if (prune) this.prune();
   }
 
   prune(): void {
     const maxEntries = Math.max(0, this.options.maxEntries);
     const maxBytes = Math.max(0, this.options.maxBytes);
-    let inactive = this.bytes;
+    let inactive = 0;
+    let bytes = 0;
     for (const [sessionId, entry] of this.entries) {
-      if (this.entries.size <= maxEntries && inactive <= maxBytes) break;
+      if (this.options.kept(sessionId)) continue;
+      inactive += 1;
+      bytes += entry.bytes;
+    }
+    for (const [sessionId, entry] of this.entries) {
+      if (inactive <= MAX_INACTIVE_LANES && this.entries.size <= maxEntries && bytes <= maxBytes) break;
       if (this.options.kept(sessionId)) continue;
       this.evict(sessionId);
-      inactive -= entry.bytes;
+      inactive -= 1;
+      bytes -= entry.bytes;
     }
   }
 
-  /** Every lane no pane shows is handed to `trim`, once per state it holds: what `trim` returns is what is kept of it
-   *  (the same snapshot: all of it), and null lets the lane go. A state already swept is handed again only when `unsettled`
-   *  says what decided it has changed since. */
+  /** A hidden lane can stop receiving frames mid-turn. Only ownership, not its last state, keeps it alive. */
   sweep(
     trim: (sessionId: string, snapshot: Snapshot) => Snapshot | null,
-    unsettled: (sessionId: string) => boolean = () => false
+    unsettled: (sessionId: string) => boolean = () => false,
+    now = Date.now()
   ): void {
     for (const [sessionId, entry] of [...this.entries]) {
-      if (this.options.kept(sessionId) || (entry.swept && !unsettled(sessionId))) continue;
+      if (this.options.kept(sessionId)) continue;
+      if (now - entry.inactiveSince >= MAX_INACTIVE_AGE_MS) {
+        this.evict(sessionId);
+        continue;
+      }
+      if (entry.swept && !unsettled(sessionId)) continue;
       const kept = trim(sessionId, entry.snapshot);
       if (!kept) this.evict(sessionId);
       else if (kept === entry.snapshot) entry.swept = true;
@@ -229,12 +231,14 @@ export class SessionLaneCache {
         this.entries.set(sessionId, {
           snapshot: kept,
           bytes: Math.min(entry.bytes, 2 * estimateRetainedChars(kept, Math.max(0, this.options.maxBytes) / 2)),
-          estimatedAt: Date.now(),
+          estimatedAt: now,
           revision: entry.revision,
+          inactiveSince: entry.inactiveSince,
           swept: true,
         });
       }
     }
+    this.prune();
   }
 
   /** Rows held by the lanes no pane shows. */

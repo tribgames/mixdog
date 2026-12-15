@@ -119,20 +119,31 @@ interface PaneRoutes {
   openAgentSession: (sessionId: string, title: string, ownerSessionId: string) => void;
 }
 
-const paneRoutes = new Map<string, PaneRoutes>();
+const paneRoutes = new Map<string, WeakRef<PaneRoutes>>();
+const paneRoutesCleanup =
+  typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<{ key: string; ref: WeakRef<PaneRoutes> }>(({ key, ref }) => {
+        if (paneRoutes.get(key) === ref) paneRoutes.delete(key);
+      })
+    : null;
 const PANE_ROUTES_MAX = 64;
 
 function paneRoutesFor(target: PaneRouteTarget): PaneRoutes {
   // Per pane AND session: a pane may draw retained sessions beside its shown
   // one, each with its own routes.
   const key = `${target.leafId}\u0000${target.paneSessionId}`;
-  const known = paneRoutes.get(key);
-  if (known) {
+  const knownRef = paneRoutes.get(key);
+  const known = knownRef?.deref();
+  if (known && knownRef) {
     known.target = target;
     // Most recently drawn last: eviction takes panes and sessions long gone.
     paneRoutes.delete(key);
-    paneRoutes.set(key, known);
+    paneRoutes.set(key, knownRef);
     return known;
+  }
+  if (knownRef) {
+    paneRoutes.delete(key);
+    paneRoutesCleanup?.unregister(knownRef);
   }
   const routes: PaneRoutes = {
     target,
@@ -171,10 +182,13 @@ function paneRoutesFor(target: PaneRouteTarget): PaneRoutes {
       options.openAgentSession(sessionId, title, ownerSessionId);
     },
   };
-  paneRoutes.set(key, routes);
-  for (const oldest of paneRoutes.keys()) {
+  const ref = new WeakRef(routes);
+  paneRoutes.set(key, ref);
+  paneRoutesCleanup?.register(routes, { key, ref }, ref);
+  for (const [oldest, oldestRef] of paneRoutes) {
     if (paneRoutes.size <= PANE_ROUTES_MAX) break;
     paneRoutes.delete(oldest);
+    paneRoutesCleanup?.unregister(oldestRef);
   }
   return routes;
 }

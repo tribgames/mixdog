@@ -455,3 +455,117 @@ test('idle reclaim uses bounded sweepHidden (keeping tabbed tails under budget, 
     globalThis.document = prevDocument;
   }
 });
+
+test('the last busy frame cannot exempt a hidden lane from tab, row or age limits', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const store = createSessionLaneStore();
+  t.after(() => {
+    store.clear();
+    keepReaderPlaces(tabs({}));
+  });
+
+  keepReaderPlaces(tabs({ one: ['aged', 'fresh', 'busy-long', 'oversized', 'shown'] }));
+
+  // `aged` has apart views so an early sweep trims it without refreshing its inactivity clock.
+  const offAged = store.subscribe('aged', () => {});
+  store.apply({
+    ...positioned('aged', rows(40), {
+      transcriptViewItems: rows(10, 500),
+      transcriptViews: [{ items: rows(10, 500) }],
+    }),
+    streamPosition: { epoch: 'e', seq: 10, order: 1 },
+  });
+  offAged();
+
+  store.apply(positioned('busy-untabbed', rows(1), { busy: true }));
+  store.apply(positioned('oversized', rows(HIDDEN_SESSION_ROW_BUDGET + 1), { busy: true }));
+  store.apply(positioned('busy-long', rows(HIDDEN_SESSION_ROW_BUDGET), { busy: true }));
+  store.setShownSessionIds(['shown']);
+  store.apply(positioned('shown', rows(30)));
+  store.seedPreview('seed-pre-reg', { sessionId: 'seed-pre-reg', items: rows(20) });
+
+  // `fresh` is left 5 minutes later; check replayOwner identity survives intermediate sweeps.
+  t.mock.timers.tick(5 * 60_000);
+  const offFresh = store.subscribe('fresh', () => {});
+  store.apply(positioned('fresh', rows(30)));
+  offFresh();
+  const freshOwnerBefore = store.replayOwner('fresh');
+  assert.ok(freshOwnerBefore, 'fresh inactive lane has a replay owner');
+
+  t.mock.timers.tick(60_000);
+  store.sweepHidden();
+  assert.deepEqual(store.get('aged')?.transcriptViews, [], 'early sweep trims apart views on aged');
+  assert.equal(store.replayOwner('fresh'), freshOwnerBefore, 'sweep preserves replayOwner identity on kept lane');
+  assert.equal(store.get('busy-untabbed'), null);
+  assert.equal(store.get('oversized'), null);
+  assert.equal(store.get('busy-long')?.items.length, HIDDEN_SESSION_ROW_BUDGET);
+
+  // At t = 10 min: derived reads and background traffic must not reset `aged`'s inactivity clock.
+  t.mock.timers.tick(4 * 60_000);
+  assert.notEqual(store.get('aged'), null);
+  store.apply({
+    sessionId: 'aged',
+    frameSource: 'live',
+    snapshot: { sessionId: 'aged', items: rows(40), transcriptPositioned: true, stats: { turns: 5 } },
+  });
+
+  // Just before 15 min (t = 14m59s): `aged` is still retained.
+  t.mock.timers.tick(5 * 60_000 - 1_000);
+  store.sweepHidden();
+  assert.notEqual(store.get('aged'), null, 'ordinary inactive lane survives until 15 minutes');
+
+  t.mock.timers.tick(1_000);
+  store.sweepHidden();
+  assert.equal(store.get('aged'), null, 'ordinary inactive lane ages out at 15 minutes');
+  assert.equal(store.streamPosition('aged'), null, 'aged-out lane drops its stream position');
+  assert.notEqual(store.get('fresh'), null, '10-minute-old lane stays');
+  assert.notEqual(store.get('shown'), null, 'shown lane stays');
+  assert.notEqual(store.get('seed-pre-reg'), null, 'valid pre-registration seed stays');
+  assert.equal(store.get('busy-long'), null);
+
+  t.mock.timers.tick(5 * 60_000);
+  store.sweepHidden();
+  assert.equal(store.get('fresh'), null, 'fresh ages out 15 minutes after it was left');
+  assert.equal(store.replayOwner('fresh'), undefined, 'aged-out lane releases its replay owner');
+});
+
+test('existing start() sweep interval ages out inactive lanes after 15 minutes without extra timers', (t) => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  let intervals = 0;
+  globalThis.window = {
+    setInterval: (...args) => {
+      intervals += 1;
+      return setInterval(...args);
+    },
+    clearInterval: (id) => clearInterval(id),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const store = createSessionLaneStore();
+  const stop = store.start(() => () => {});
+  t.after(() => {
+    stop();
+    store.clear();
+    keepReaderPlaces(tabs({}));
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+  });
+
+  assert.equal(intervals, 1, 'uses the single existing sweep interval');
+  keepReaderPlaces(tabs({ one: ['timed'] }));
+  const off = store.subscribe('timed', () => {});
+  store.apply(positioned('timed', rows(20)));
+  off();
+
+  t.mock.timers.tick(14 * 60_000);
+  assert.notEqual(store.get('timed'), null, 'still retained before 15 minutes');
+  t.mock.timers.tick(60_000);
+  assert.equal(store.get('timed'), null, 'aged out by the existing 60s sweep at 15 minutes');
+});
