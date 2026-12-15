@@ -145,6 +145,98 @@ test('closing the selected popup selects the page that opened it; an unselected 
   assert.equal(registry.currentGuest('s'), primary, 'a closed opener leaves the usual fallback');
 });
 
+test('removing or moving an opener severs surviving popup opener references while keeping openerPageId', () => {
+  const registry = new BrowserSessionRegistry();
+  const primary = guest(1);
+  registry.registerVisibleGuest(primary);
+  registry.bindVisibleGuest('s', primary.id, true);
+  const page = (id, opener, openerPageId) => {
+    const contents = guest(id);
+    return {
+      window: { isDestroyed: () => false },
+      guest: contents,
+      lastUsedAt: 1,
+      kind: 'popup',
+      ...(openerPageId ? { openerPageId } : {}),
+      ...(opener ? { opener } : {}),
+    };
+  };
+
+  // Unregistering a visible opener severs the popup edge even while the guest is not destroyed yet.
+  const fromVisible = page(2, primary, 'p1');
+  registry.setBackgroundPage('s', 'popup-1', fromVisible);
+  assert.equal(fromVisible.opener, primary);
+  registry.unregisterVisibleGuest(primary);
+  assert.equal(fromVisible.opener, undefined);
+  assert.equal(fromVisible.openerPageId, 'p1');
+  assert.equal(registry.currentGuest('s'), fromVisible.guest);
+
+  // Moving a visible opener to another session severs opener edges in the session it left.
+  registry.registerVisibleGuest(primary);
+  registry.bindVisibleGuest('s', primary.id, true);
+  assert.equal(fromVisible.opener, undefined, 're-attaching the old opener does not restore a severed edge');
+  const beforeMove = page(3, primary, 'p1');
+  registry.setBackgroundPage('s', 'popup-2', beforeMove);
+  assert.equal(beforeMove.opener, primary);
+  registry.bindVisibleGuest('other', primary.id, true);
+  assert.equal(beforeMove.opener, undefined);
+  assert.equal(beforeMove.openerPageId, 'p1');
+
+  // Deleting a background opener severs surviving child popups and leaves fallback to live pages.
+  registry.bindVisibleGuest('s', primary.id, true);
+  const support = page(4);
+  support.kind = 'user';
+  registry.setBackgroundPage('s', 'user-tab-1', support);
+  const fromBackground = page(5, support.guest, 'p4');
+  registry.setBackgroundPage('s', 'popup-3', fromBackground);
+  assert.equal(fromBackground.opener, support.guest);
+  registry.selectGuest('s', fromBackground.guest);
+  registry.deleteBackgroundPage('s', 'user-tab-1', support);
+  assert.equal(fromBackground.opener, undefined);
+  assert.equal(fromBackground.openerPageId, 'p4');
+  registry.deleteBackgroundPage('s', 'popup-3', fromBackground);
+  assert.equal(registry.currentGuest('s'), primary);
+
+  // Replacing a background opener at the same slot severs surviving popups opened by the old guest.
+  const oldBg = page(6);
+  oldBg.kind = 'agent';
+  registry.setBackgroundPage('s', 'research', oldBg);
+  const fromReplaced = page(7, oldBg.guest, 'p6');
+  registry.setBackgroundPage('s', 'popup-4', fromReplaced);
+  assert.equal(fromReplaced.opener, oldBg.guest);
+  const nextBg = page(8);
+  nextBg.kind = 'agent';
+  registry.setBackgroundPage('s', 'research', nextBg);
+  assert.equal(fromReplaced.opener, undefined);
+  assert.equal(fromReplaced.openerPageId, 'p6');
+  assert.equal(registry.sessionIdForGuest(oldBg.guest), undefined);
+
+  // Already-destroyed openers are not kept, destroyed openers drop on read, and clearing drops remaining edges.
+  const deadOpener = guest(9);
+  deadOpener.destroyed = true;
+  const fromDead = page(10, deadOpener, 'p9');
+  registry.setBackgroundPage('s', 'popup-5', fromDead);
+  assert.equal(fromDead.opener, undefined);
+  assert.equal(fromDead.openerPageId, 'p9');
+
+  const dying = page(11);
+  dying.kind = 'agent';
+  registry.setBackgroundPage('s', 'dying', dying);
+  const fromDying = page(12, dying.guest, 'p11');
+  registry.setBackgroundPage('s', 'popup-6', fromDying);
+  assert.equal(fromDying.opener, dying.guest);
+  dying.guest.destroyed = true;
+  assert.equal(fromDying.opener, undefined);
+  assert.equal(fromDying.openerPageId, 'p11');
+
+  const livePopup = page(13, primary, 'p1');
+  registry.setBackgroundPage('s', 'popup-7', livePopup);
+  assert.equal(livePopup.opener, primary);
+  registry.clearBackgroundPages();
+  assert.equal(livePopup.opener, undefined);
+  assert.equal(livePopup.openerPageId, 'p1');
+});
+
 test('Browser Use command queues serialize per session instead of globally', () => {
   const queue = createBrowserCommandQueue({
     chains: new Map(),

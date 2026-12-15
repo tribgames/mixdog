@@ -9,17 +9,25 @@ type DisplaySessions = Pick<
 
 export function createBrowserDisplayTracking(sessions: DisplaySessions) {
   const panelActiveGuests = new Set<WebContents>();
+  const panelPixelGuests = new Set<WebContents>();
   const nativeShownGuests = new Map<string, WebContents>();
   const remoteViewingSessions = new Set<string>();
+  const isNativeShown = (guest: WebContents) => [...nativeShownGuests.values()].includes(guest);
+  const isRemoteShown = (guest: WebContents) => {
+    const owner = sessions.sessionIdForGuest(guest);
+    return owner !== undefined && remoteViewingSessions.has(owner) && sessions.currentGuest(owner) === guest;
+  };
   const shownBy = (guest: WebContents): 'panel' | 'native' | 'remote' | null => {
     if (panelActiveGuests.has(guest)) return 'panel';
-    if ([...nativeShownGuests.values()].includes(guest)) return 'native';
-    const owner = sessions.sessionIdForGuest(guest);
-    return owner !== undefined && remoteViewingSessions.has(owner) && sessions.currentGuest(owner) === guest
-      ? 'remote'
-      : null;
+    if (isNativeShown(guest)) return 'native';
+    return isRemoteShown(guest) ? 'remote' : null;
   };
-  const power = createBrowserPagePower<WebContents>({ isDisplayed: (guest) => shownBy(guest) !== null });
+  const isPainted = (guest: WebContents) =>
+    panelPixelGuests.has(guest) || isNativeShown(guest) || isRemoteShown(guest);
+  const power = createBrowserPagePower<WebContents>({
+    isDisplayed: (guest) => shownBy(guest) !== null,
+    isPainted,
+  });
   const refreshSession = (sessionId: string) => {
     for (const guest of sessions.visibleGuests(sessionId)) power.refresh(guest);
     for (const page of sessions.backgroundPages(sessionId).values()) power.refresh(page.guest);
@@ -40,12 +48,18 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
     /** A new page: power tracks it, and its panel report dies with it. */
     track(guest: WebContents): void {
       power.track(guest);
-      guest.once('destroyed', () => panelActiveGuests.delete(guest));
+      guest.once('destroyed', () => {
+        panelActiveGuests.delete(guest);
+        panelPixelGuests.delete(guest);
+      });
     },
-    /** A panel mounted or unmounted this page; a shown page restores first. */
-    setPanelActive(guest: WebContents, active: boolean): void {
+    /** A panel mounted or unmounted this page; `pixels` tracks whether any pane
+     *  consumes its frames. */
+    setPanelActive(guest: WebContents, active: boolean, pixels = active): void {
       if (active) panelActiveGuests.add(guest);
       else panelActiveGuests.delete(guest);
+      if (active && pixels) panelPixelGuests.add(guest);
+      else panelPixelGuests.delete(guest);
       power.refresh(guest);
       shownChanged();
     },

@@ -446,8 +446,8 @@ export function createBrowserHostFoundation(
   // A page shown or hidden changes its facts (`visible`): the engine lane re-reads them.
   const display: typeof trackedDisplay = {
     ...trackedDisplay,
-    setPanelActive(guest, active) {
-      trackedDisplay.setPanelActive(guest, active);
+    setPanelActive(guest, active, pixels = active) {
+      trackedDisplay.setPanelActive(guest, active, pixels);
       devtools.engineLane.visibilityChanged(guest);
     },
     setNativeShown(sessionId, guest) {

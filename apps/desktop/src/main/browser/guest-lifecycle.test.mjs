@@ -298,6 +298,76 @@ test('popups become numbered background pages of the opener session', async () =
   assert.deepEqual([...h.sessions.backgroundPages('s1').keys()], ['popup-1']);
 });
 
+test('surviving popups release closed visible and background openers while keeping openerPageId and live fallback', async () => {
+  const h = harness();
+  const visibleOpener = await h.lifecycle.ensureGuest('s1', { reveal: false });
+  const visibleOpenerId = h.state.pageId(visibleOpener);
+  const fromVisible = openPopup(visibleOpener, 'https://example.com/visible-popup');
+  const fromVisibleEntry = h.sessions.backgroundPages('s1').get('popup-1');
+  assert.equal(fromVisibleEntry.opener, visibleOpener);
+  assert.equal(fromVisibleEntry.openerPageId, visibleOpenerId);
+
+  // Closing a selected popup while its visible opener is live still returns to the opener.
+  const shortLived = openPopup(visibleOpener, 'https://example.com/short');
+  h.sessions.selectGuest('s1', shortLived.webContents);
+  shortLived.destroy();
+  assert.equal(h.sessions.currentGuest('s1'), visibleOpener);
+
+  // Closing the visible opener while its popup survives releases the opener reference without losing openerPageId.
+  visibleOpener.destroy();
+  assert.equal(fromVisibleEntry.opener, undefined);
+  assert.equal(fromVisibleEntry.openerPageId, visibleOpenerId);
+  assert.equal(h.sessions.currentGuest('s1'), fromVisible.webContents);
+  assert.deepEqual(h.surfaceRequests, [], 'a surviving popup keeps the panel open');
+
+  // Background openers (including chained popups) release their reference when removed.
+  const primary = await h.lifecycle.ensureGuest('s2', { reveal: false });
+  const bg = h.lifecycle.ensureOffscreen('s2', 'research');
+  const bgId = h.state.pageId(bg.guest);
+  const fromBg = openPopup(bg.guest, 'https://example.com/bg-popup');
+  const fromBgEntry = h.sessions.backgroundPages('s2').get('popup-1');
+  const fromBgId = h.state.pageId(fromBg.webContents);
+  const chained = openPopup(fromBg.webContents, 'https://example.com/chained-popup');
+  const chainedEntry = h.sessions.backgroundPages('s2').get('popup-2');
+  assert.equal(fromBgEntry.opener, bg.guest);
+  assert.equal(fromBgEntry.openerPageId, bgId);
+  assert.equal(chainedEntry.opener, fromBg.webContents);
+  assert.equal(chainedEntry.openerPageId, fromBgId);
+
+  bg.window.destroy();
+  assert.equal(fromBgEntry.opener, undefined);
+  assert.equal(fromBgEntry.openerPageId, bgId);
+  assert.equal(chainedEntry.opener, fromBg.webContents);
+
+  fromBg.destroy();
+  assert.equal(chainedEntry.opener, undefined);
+  assert.equal(chainedEntry.openerPageId, fromBgId);
+
+  // Closing the selected orphan popup falls back to the remaining live page, never its removed opener.
+  h.sessions.selectGuest('s2', chained.webContents);
+  chained.destroy();
+  assert.equal(h.sessions.currentGuest('s2'), primary);
+
+  // An opener whose guest is destroyed before its window reports closing is also released on read,
+  // and a popup adopted from an already-unregistered opener never retains it.
+  const delayed = h.lifecycle.ensureOffscreen('s2', 'delayed');
+  const delayedId = h.state.pageId(delayed.guest);
+  openPopup(delayed.guest, 'https://example.com/delayed-popup');
+  const delayedEntry = h.sessions.backgroundPages('s2').get('popup-3');
+  assert.equal(delayedEntry.opener, delayed.guest);
+  delayed.guest.destroy();
+  assert.equal(delayedEntry.opener, undefined);
+  assert.equal(delayedEntry.openerPageId, delayedId);
+
+  const gone = h.lifecycle.ensureOffscreen('s2', 'gone');
+  const goneId = h.state.pageId(gone.guest);
+  h.sessions.deleteBackgroundPage('s2', 'gone', gone);
+  openPopup(gone.guest, 'https://example.com/already-gone');
+  const gonePopupEntry = h.sessions.backgroundPages('browser').get('popup-1');
+  assert.equal(gonePopupEntry.opener, undefined);
+  assert.equal(gonePopupEntry.openerPageId, goneId);
+});
+
 test('a popup past the session capacity is destroyed and reported on its opener', async () => {
   const h = harness();
   for (let index = 0; index < 6; index += 1) h.lifecycle.ensureOffscreen('s1', `agent-${index}`);

@@ -8,24 +8,35 @@ type PowerGuest = Pick<
   'isDestroyed' | 'isOffscreen' | 'setBackgroundThrottling' | 'startPainting' | 'stopPainting' | 'invalidate'
 >;
 
-export function createBrowserPagePower<T extends PowerGuest>(host: { isDisplayed(guest: T): boolean }) {
+export function createBrowserPagePower<T extends PowerGuest>(host: {
+  isDisplayed(guest: T): boolean;
+  isPainted?(guest: T): boolean;
+}) {
   const driving = new Map<T, number>();
   const running = new WeakMap<T, boolean>();
+  const painting = new WeakMap<T, boolean>();
   const stoppedAt = new WeakMap<T, number>();
 
-  const isActive = (guest: T) => host.isDisplayed(guest) || (driving.get(guest) ?? 0) > 0;
+  const isDriven = (guest: T) => (driving.get(guest) ?? 0) > 0;
+  const isActive = (guest: T) => host.isDisplayed(guest) || isDriven(guest);
+  const needsPaint = (guest: T) =>
+    (host.isPainted ? host.isPainted(guest) : host.isDisplayed(guest)) || isDriven(guest);
 
-  /** Bring the page's throttling and painting in line with whether anything
-   *  displays or drives it. Idempotent. */
+  /** Bring the page's throttling and offscreen painting in line with whether
+   *  anything displays, consumes pixels from, or drives it. Idempotent. */
   function refresh(guest: T): void {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
-    if (running.get(guest) === run) return;
-    running.set(guest, run);
-    if (!run) stoppedAt.set(guest, Date.now());
-    guest.setBackgroundThrottling(!run);
+    if (running.get(guest) !== run) {
+      running.set(guest, run);
+      if (!run) stoppedAt.set(guest, Date.now());
+      guest.setBackgroundThrottling(!run);
+    }
     if (!guest.isOffscreen()) return;
-    if (run) {
+    const paint = needsPaint(guest);
+    if (painting.get(guest) === paint) return;
+    painting.set(guest, paint);
+    if (paint) {
       guest.startPainting();
       guest.invalidate();
     } else {
@@ -37,7 +48,7 @@ export function createBrowserPagePower<T extends PowerGuest>(host: { isDisplayed
     refresh,
     isActive,
     /** Whether an agent command is driving the page, shown or not. */
-    isDriven: (guest: T) => (driving.get(guest) ?? 0) > 0,
+    isDriven,
     /** A new page counts as used now; it settles once nothing uses it. */
     track(guest: T): void {
       stoppedAt.set(guest, Date.now());

@@ -76,17 +76,18 @@ export function createBrowserHostDisplayMethods(options: {
         guest = sessions.guestForSession(owner, webContentsId);
       }
       if (!guest) return;
+      const hasPixels = active && pixels;
       // Restore a shown page before repainting it; a hidden one throttles.
-      options.displayTextures.setPanelActive(guest, pixels);
-      display.setPanelActive(guest, active);
-      if (!pixels) {
+      options.displayTextures.setPanelActive(guest, hasPixels);
+      display.setPanelActive(guest, active, hasPixels);
+      if (!hasPixels) {
         // Only local display reads; an old tab's final report must not
         // cancel a read already serving the newly selected page.
         if (guest === sessions.currentGuest(owner)) options.presentationReads.release(owner);
         options.pageSurface.releasePixels(owner, guest);
       }
       // A late display report must never undo a newer tab selection.
-      if (pixels && guest === sessions.currentGuest(owner)) guest.invalidate();
+      if (hasPixels && guest === sessions.currentGuest(owner)) guest.invalidate();
     },
     async configureGuestViewport(sessionId, webContentsId, config) {
       const owner = browserSessionId(sessionId);
