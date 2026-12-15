@@ -170,6 +170,16 @@ function visualizePaneContent({
       viewerFrame: false,
     };
   }
+  if (!live && shown.missing && pane.kind === 'image' && pane.version === undefined) {
+    // A hidden kept tab's removed live image must not keep an <img> mounted or
+    // re-fetch its remote blob until the host reloads a new revision.
+    return {
+      content: null,
+      buffered: false,
+      showSource,
+      viewerFrame: false,
+    };
+  }
   if (visualizeInlineDeferred(pane)) {
     // A paired device's snapshot left the source out: it is read now that the pane shows.
     return {

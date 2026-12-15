@@ -1123,3 +1123,117 @@ test('a remote inline pane files its render report with the id the host issued i
     await act(async () => root.unmount());
   }
 });
+
+test('a hidden kept remote live image revokes its blob URL when missing, does not refetch across return and switch-away, and reloads on recovery', async () => {
+  const originalSource = remote.source;
+  const originalRevoke = URL.revokeObjectURL;
+  const loadsByTab = new Map();
+  const revoked = [];
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  remote.source = async (_session, tabId) => {
+    const count = (loadsByTab.get(tabId) ?? 0) + 1;
+    loadsByTab.set(tabId, count);
+    return { kind: 'image', url: `blob:test/${tabId}-${count}` };
+  };
+
+  const show = async (tabs, active) => {
+    await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+    await settle();
+  };
+  const remoteImage = (label, extra = {}) => ({ kind: 'image', label, target: label, url: '', ...extra });
+  const tabA = (extra = {}) => ({ id: 'rm-a', label: 'a.png', revision: 0, panes: [remoteImage('a.png')], ...extra });
+  const tabB = { id: 'rm-b', label: 'b.png', revision: 0, panes: [remoteImage('b.png')] };
+  const tabC = { id: 'rm-c', label: 'c.png', revision: 0, panes: [remoteImage('c.png')] };
+
+  applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tabA(), tabB, tabC], active: 'rm-a' } });
+  const root = await mount();
+  try {
+    assert.equal(loadsByTab.get('rm-a'), 1);
+    assert.ok(document.querySelector('img[src="blob:test/rm-a-1"]'));
+
+    await show([tabA(), tabB, tabC], 'rm-c');
+    await show([tabA(), tabB, tabC], 'rm-b');
+    assert.equal(loadsByTab.get('rm-a'), 1);
+    assert.equal(loadsByTab.get('rm-b'), 1);
+    assert.equal(loadsByTab.get('rm-c'), 1);
+    assert.deepEqual(revoked, []);
+    assert.ok(document.querySelector('img[src="blob:test/rm-a-1"]'), 'non-missing kept remote image stays mounted');
+
+    await show([tabA({ missing: true }), tabB, tabC], 'rm-b');
+    assert.equal(document.querySelector('img[src="blob:test/rm-a-1"]'), null, 'hidden missing remote image unmounts');
+    assert.deepEqual(revoked, ['blob:test/rm-a-1'], 'hidden missing remote image revokes its blob URL');
+    assert.equal(document.querySelector('.visualize-body[data-kept] [role="status"]'), null);
+    assert.ok(document.querySelector('img[src="blob:test/rm-b-1"]'), 'active sibling stays mounted');
+    assert.ok(document.querySelector('img[src="blob:test/rm-c-1"]'), 'non-missing kept sibling stays mounted');
+    assert.equal(loadsByTab.get('rm-a'), 1);
+
+    await show([tabA({ missing: true }), tabB, tabC], 'rm-a');
+    assert.match(
+      document.querySelector('[data-visualize-body][data-visualize-tab="rm-a"] [role="status"]')?.textContent ?? '',
+      /This file was removed/
+    );
+    assert.equal(loadsByTab.get('rm-a'), 1, 'returning to missing tab does not refetch');
+
+    await show([tabA({ missing: true }), tabB, tabC], 'rm-b');
+    assert.equal(document.querySelector('img[src="blob:test/rm-a-1"]'), null);
+    assert.equal(document.querySelector('img[src="blob:test/rm-a-2"]'), null);
+    assert.equal(loadsByTab.get('rm-a'), 1, 'switching away from missing tab does not refetch');
+    assert.deepEqual(revoked, ['blob:test/rm-a-1']);
+
+    const recoveredA = tabA({ revision: 1 });
+    await show([recoveredA, tabB, tabC], 'rm-b');
+    assert.equal(loadsByTab.get('rm-a'), 2, 'recovering on a new revision fetches once');
+    assert.ok(document.querySelector('img[src="blob:test/rm-a-2"]'), 'recovered image renders');
+    assert.deepEqual(revoked, ['blob:test/rm-a-1'], 'recovered blob URL stays alive');
+
+    await show([recoveredA, tabB, tabC], 'rm-a');
+    assert.equal(loadsByTab.get('rm-a'), 2, 'switching to recovered tab reuses the loaded image');
+    assert.ok(document.querySelector('[data-visualize-body][data-visualize-tab="rm-a"] img[src="blob:test/rm-a-2"]'));
+    assert.equal(document.querySelector('[data-visualize-body] [role="status"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    remote.source = originalSource;
+    URL.revokeObjectURL = originalRevoke;
+  }
+  assert.deepEqual(
+    [...revoked].sort(),
+    ['blob:test/rm-a-1', 'blob:test/rm-a-2', 'blob:test/rm-b-1', 'blob:test/rm-c-1'],
+    'all remote blob URLs revoke cleanly on unmount'
+  );
+});
+
+test('a missing hidden image aborts its remote read and revokes a late result', async () => {
+  const originalSource = remote.source;
+  const originalRevoke = URL.revokeObjectURL;
+  const revoked = [];
+  const pending = Promise.withResolvers();
+  let inFlightSignal;
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  remote.source = async (_session, tabId, _index, options) => {
+    if (tabId !== 'rm-flight') return { kind: 'image', url: 'blob:test/active' };
+    inFlightSignal = options.signal;
+    return pending.promise;
+  };
+  const tab = (id, missing = false) => ({
+    id, label: id, revision: 0, missing, panes: [{ kind: 'image', label: id, target: `${id}.png`, url: '' }],
+  });
+  const show = (active, missing) => act(async () =>
+    applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab('rm-flight', missing), tab('rm-active')], active } })
+  );
+  await show('rm-flight', false);
+  const root = await mount();
+  try {
+    await show('rm-active', false);
+    assert.equal(inFlightSignal.aborted, false);
+    await show('rm-active', true);
+    assert.equal(inFlightSignal.aborted, true, 'missing hidden live image aborts its in-flight fetch');
+
+    await act(async () => pending.resolve({ kind: 'image', url: 'blob:test/rm-flight-stale' }));
+    assert.deepEqual(revoked, ['blob:test/rm-flight-stale'], 'stale late-resolving blob URL is revoked immediately');
+    assert.equal(document.querySelector('img[src="blob:test/rm-flight-stale"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    remote.source = originalSource;
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
