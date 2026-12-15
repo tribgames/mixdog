@@ -5635,9 +5635,7 @@ async fn sibling_claiming_completion_at_entry_does_not_suppress_waking_active_si
             let wait_a2 = w.begin_for_task(&thread, Some("task-a2"));
             at.store(2, std::sync::atomic::Ordering::SeqCst);
             s.notify_waiters();
-            let a2_reason = tokio::time::timeout(Duration::from_secs(5), wait_a2.released())
-                .await
-                .expect("actor broadcast must wake active wait even after qid was marked consumed at entry");
+            let a2_reason = super::testing::awaiting_for(Duration::from_secs(5), || "actor broadcast after the entry claim".into(), wait_a2.released()).await;
             lock(&r).push(Some(a2_reason));
             drop(wait_a2);
 
@@ -7784,16 +7782,17 @@ async fn positioned_subscriber(
     name: &'static str,
 ) -> (mixdog_core_api::mock::MockConnection, Arc<dyn mixdog_core_api::feed::FeedSource>, mixdog_core_api::ids::SubscriptionId, Value) {
     let conn = mixdog_core_api::mock::MockConnection::new(mixdog_core_api::ids::ConnectionId(connection), mixdog_core_api::mock::MockLimits::default());
-    positioned_subscriber_on(directory, id, conn, name).await
+    let (conn, feed, sub, snapshot, _) = positioned_subscriber_on(directory, id, conn, name).await;
+    (conn, feed, sub, snapshot)
 }
 
-/// [`positioned_subscriber`] on a connection of the caller's limits.
+/// [`positioned_subscriber`] with the caller's limits and any frames drained behind the snapshot in the same batch.
 async fn positioned_subscriber_on(
     directory: &SessionDirectory,
     id: &mixdog_core_api::ids::ThreadId,
     conn: mixdog_core_api::mock::MockConnection,
     name: &'static str,
-) -> (mixdog_core_api::mock::MockConnection, Arc<dyn mixdog_core_api::feed::FeedSource>, mixdog_core_api::ids::SubscriptionId, Value) {
+) -> (mixdog_core_api::mock::MockConnection, Arc<dyn mixdog_core_api::feed::FeedSource>, mixdog_core_api::ids::SubscriptionId, Value, Vec<Value>) {
     let params = json!({ "threadId": id, "window": { "lastItems": 32 }, "positionedWindow": true });
     let handle =
         super::testing::awaiting(|| format!("the thread to open for {name}"), directory.open_handle(id, &CallContext::internal("test"))).await.expect("open");
@@ -7806,8 +7805,9 @@ async fn positioned_subscriber_on(
     let attached = mixdog_core_api::feed::subscribe(&feed, sub.clone(), reply.window, reply.resume_from, &conn).expect("attach");
     mixdog_core_api::sink::ConnectionSink::send_control_release(&conn, bytes::Bytes::from_static(b"{}"), attached.release).expect("release");
     let first = drained_until(&conn, &format!("{name}'s thread/snapshot"), |frames| frames.iter().any(|frame| frame.contains("thread/snapshot"))).await;
-    let snapshot = lane_frames(&first).into_iter().find(|frame| frame["method"] == "thread/snapshot").expect("a snapshot");
-    (conn, feed, sub, snapshot)
+    let mut frames = lane_frames(&first).into_iter();
+    let snapshot = frames.find(|frame| frame["method"] == "thread/snapshot").expect("a snapshot");
+    (conn, feed, sub, snapshot, frames.collect())
 }
 
 /// Waits for the thread to be idle with every record stored and more than `before` rows in view: the count of rows. A
@@ -7958,7 +7958,8 @@ async fn a_reaction_on_a_prompt_one_subscription_released_is_a_replacement_only_
     let id = handle.id.clone();
     const P: &str = "h1:0:u1";
 
-    let (a, _feed_a, _sub_a, snapshot_a) = positioned_subscriber(&directory, &id, 1, "a").await;
+    let conn = mixdog_core_api::mock::MockConnection::new(mixdog_core_api::ids::ConnectionId(1), mixdog_core_api::mock::MockLimits::default());
+    let (a, _feed_a, _sub_a, snapshot_a, after_snapshot) = positioned_subscriber_on(&directory, &id, conn, "a").await;
     let (b, _feed_b, _sub_b, snapshot_b) = positioned_subscriber(&directory, &id, 2, "b").await;
     let holds =
         |snapshot: &Value| snapshot["params"]["window"]["added"][0]["units"].as_array().is_some_and(|units| units.iter().any(|unit| unit["position"] == P));
@@ -8002,7 +8003,7 @@ async fn a_reaction_on_a_prompt_one_subscription_released_is_a_replacement_only_
     assert!(same["params"].get("change").is_none(), "no row body: {same}");
     assert!(!to_a.iter().any(|frame| frame["method"] == "item/completed" || frame["params"].get("change").is_some()), "{to_a:?}");
     // A window change carries the position it stands at and takes no seq of its own.
-    let numbered: Vec<u64> = to_a.iter().filter(|frame| frame["method"] != "thread/window/changed").filter_map(seq).collect();
+    let numbered: Vec<u64> = after_snapshot.iter().chain(&to_a).filter(|frame| frame["method"] != "thread/window/changed").filter_map(seq).collect();
     assert_eq!(numbered.first().copied(), Some(snapshot_seq + 1), "nothing is skipped behind the snapshot");
     assert!(numbered.windows(2).all(|pair| pair[1] == pair[0] + 1), "no gap: {numbered:?}");
 
@@ -8459,7 +8460,7 @@ async fn a_recovered_positioned_subscription_holds_the_snapshots_window_and_noth
     const P: &str = "h1:0:u1";
     let limits = MockLimits { queue_bytes: 160 << 10, control_reserve_bytes: 64 << 10, max_snapshot_bytes: 64 << 10, ring_bytes: 1 << 20 };
     let conn = MockConnection::new(mixdog_core_api::ids::ConnectionId(1), limits);
-    let (a, _feed_a, _sub_a, snapshot) = positioned_subscriber_on(&directory, &id, conn, "a").await;
+    let (a, _feed_a, _sub_a, snapshot, _) = positioned_subscriber_on(&directory, &id, conn, "a").await;
     let first = snapshot["params"]["window"]["windowVersion"].as_u64().expect("a window version");
 
     // A holds the prompt as a range of its own and lets the tail go.
@@ -9082,7 +9083,7 @@ async fn a_window_change_fits_its_frame_with_the_results_shown_ahead() {
     let limits =
         mixdog_core_api::mock::MockLimits { queue_bytes: 160 << 10, control_reserve_bytes: 64 << 10, max_snapshot_bytes: 64 << 10, ring_bytes: 1 << 20 };
     let conn = mixdog_core_api::mock::MockConnection::new(mixdog_core_api::ids::ConnectionId(1), limits);
-    let (conn, feed, _sub, snapshot) = positioned_subscriber_on(&directory, &handle.id, conn, "a").await;
+    let (conn, feed, _sub, snapshot, _) = positioned_subscriber_on(&directory, &handle.id, conn, "a").await;
     let budget = mixdog_core_api::feed::FeedSource::frame_budget(&*feed);
     let shown: usize = handle.cell.view.load_full().tail.units.iter().map(|unit| unit.bytes).sum();
     assert!(shown > budget, "the records with their results are more than one frame: {shown}");
@@ -12660,7 +12661,7 @@ async fn oversized_newest_unit_delivers_positioned_snapshot_without_lagging() {
 
     let limits = MockLimits { queue_bytes: 64 << 10, control_reserve_bytes: 32 << 10, max_snapshot_bytes: max_snapshot, ring_bytes: 1 << 20 };
     let conn = MockConnection::new(mixdog_core_api::ids::ConnectionId(92), limits);
-    let (conn, _feed, _sub, snapshot) = positioned_subscriber_on(&directory, &handle.id, conn, "sub-big").await;
+    let (conn, _feed, _sub, snapshot, _) = positioned_subscriber_on(&directory, &handle.id, conn, "sub-big").await;
     assert_eq!(snapshot["method"], "thread/snapshot");
     let raw = serde_json::to_vec(&snapshot).expect("json");
     assert!(raw.len() <= max_snapshot, "delivered snapshot ({}) must fit reservation ({max_snapshot})", raw.len());

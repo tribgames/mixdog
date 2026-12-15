@@ -43,6 +43,7 @@ enum Asked {
     AfterLeftover,
     MidCompactRound1 { used: u64, size: u64, tool1: String, tool2: String },
     MidCompactCall { tool: String },
+    RecompactRound1 { used: u64, size: u64 },
     RecompactCall,
     CancelErrorCall,
     SelfCompactRound2 { low_used: u64, size: u64, fast: bool },
@@ -245,7 +246,6 @@ impl Agent {
         if setting("FAKE_AGENT_SEGMENT_CALLS").is_none() {
             return;
         }
-        self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Step", "status": "in_progress" }] }));
         self.update(json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "native-1",
@@ -256,6 +256,13 @@ impl Agent {
             "rawInput": { "path": "a.txt" },
             "content": [{ "type": "content", "content": { "type": "text", "text": "native-ok" } }],
         }));
+        self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Step", "status": "in_progress" }] }));
+    }
+
+    fn recompact_call(&mut self, prompt: Value) {
+        self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
+        self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
+        self.session().asked = Some(prompt);
     }
 
     /// A request of the agent's about the current session, sent with a number of its own.
@@ -1371,12 +1378,11 @@ impl Agent {
                     self.update(json!({ "sessionUpdate": "usage_update", "used": first_used, "size": size }));
                     if let Some(second) = second_used {
                         self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
-                        let _ = self.call_tool("r1", "read", json!({}));
-                        self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
+                        self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactRound1 { used: second, size }, true);
+                        self.session().asked = Some(id);
+                    } else {
+                        self.recompact_call(id);
                     }
-                    self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
-                    self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
-                    self.session().asked = Some(id);
                 } else if lead.iter().any(|block| block.contains("ALWAYS_OVERFLOW")) {
                     send(json!({
                         "jsonrpc": "2.0",
@@ -1861,9 +1867,10 @@ impl Agent {
                 return;
             }
             Asked::MidCompactRound1 { used, size, tool1, tool2 } => {
-                self.emit_segment_calls();
                 let (said1, _) = self.call_tool("m1", &tool1, json!({}));
                 self.say(&format!("round1={said1}"));
+                // The native call follows the first MCP result, before the asynchronous plan can hold the quiet point.
+                self.emit_segment_calls();
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 self.update(mcp_call("tool_call", "m2", &tool2, "in_progress", &json!({})));
                 self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactCall { tool: tool2 }, true);
@@ -2069,6 +2076,12 @@ impl Agent {
                 };
                 log(if refused { "cancel-error-refused" } else { "cancel-error-ok" });
                 send(json!({ "jsonrpc": "2.0", "id": prompt, "error": { "code": -32603, "message": "Internal error" } }));
+                return;
+            }
+            Asked::RecompactRound1 { used, size } => {
+                let _ = self.call_tool("r1", "read", json!({}));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                self.recompact_call(prompt);
                 return;
             }
             Asked::RecompactCall => {
