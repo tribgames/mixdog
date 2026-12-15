@@ -392,21 +392,18 @@ async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_del
     let only = idle_owner(&directory, "sess-only").await;
     let (preview, meta) = failed_preview("task-preview-only", error);
     assert!(completions.notify(only.id.as_str(), &preview, &meta));
-    eventually_on!(&[&only.cell.stepped, &rig.store.committed], || {
-        (tool_cards(&only).len() == 1 && only.cell.unacked.load(SeqCst) == 0).then_some(())
-    })
-    .await;
+    eventually_on!(&[&only.cell.stepped, &rig.store.committed], || { (tool_cards(&only).len() == 1 && only.cell.unacked.load(SeqCst) == 0).then_some(()) })
+        .await;
     assert!(listened(&only).await.is_empty(), "preview-only delivery must not retain listened ids");
     assert!(only.cell.queue.load().is_empty());
 
     // 3. Interleaved late preview between a body card and its matching notification.
     let mid = idle_owner(&directory, "sess-mid").await;
     let mid_body = failed_envelope("task-mid", error);
-    assert!(directory.show_completion(&mid.id, mid_body.clone(), json!({ "execution_surface": "agent", "execution_id": "task-mid", "status": "failed" })).await);
-    eventually_on!(&[&mid.cell.stepped, &rig.store.committed], || {
-        (tool_cards(&mid).len() == 1 && mid.cell.unacked.load(SeqCst) == 0).then_some(())
-    })
-    .await;
+    assert!(
+        directory.show_completion(&mid.id, mid_body.clone(), json!({ "execution_surface": "agent", "execution_id": "task-mid", "status": "failed" })).await
+    );
+    eventually_on!(&[&mid.cell.stepped, &rig.store.committed], || { (tool_cards(&mid).len() == 1 && mid.cell.unacked.load(SeqCst) == 0).then_some(()) }).await;
     let mid_card = tool_cards(&mid)[0].0.clone();
     let (preview, meta) = failed_preview("task-mid", error);
     assert!(completions.notify(mid.id.as_str(), &preview, &meta));
@@ -424,17 +421,13 @@ async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_del
     let first = idle_owner(&directory, "sess-first").await;
     let (preview, meta) = failed_preview("task-first", error);
     assert!(completions.notify(first.id.as_str(), &preview, &meta));
-    eventually_on!(&[&first.cell.stepped, &rig.store.committed], || {
-        (tool_cards(&first).len() == 1 && first.cell.unacked.load(SeqCst) == 0).then_some(())
-    })
-    .await;
+    eventually_on!(&[&first.cell.stepped, &rig.store.committed], || { (tool_cards(&first).len() == 1 && first.cell.unacked.load(SeqCst) == 0).then_some(()) })
+        .await;
     let first_card = tool_cards(&first)[0].0.clone();
     assert!(listened(&first).await.is_empty());
     assert!(directory.finished(&first.id, "agent", "task-first", "failed", failed_envelope("task-first", error)).await);
     eventually_on!(&[&first.cell.stepped, &rig.store.committed], || {
-        (queued_entry(&rig, &first.id, "task-first").is_some()
-            && tool_cards(&first).first().is_some_and(|card| card.1)
-            && first.cell.unacked.load(SeqCst) == 0)
+        (queued_entry(&rig, &first.id, "task-first").is_some() && tool_cards(&first).first().is_some_and(|card| card.1) && first.cell.unacked.load(SeqCst) == 0)
             .then_some(())
     })
     .await;

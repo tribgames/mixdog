@@ -177,10 +177,8 @@ fn antigravity_acp_cold_fallback_matches_families_and_keeps_legacy_oauth_cap() {
 
     // Legacy antigravity-oauth retains its existing cap unchanged.
     assert_eq!(super::guess_context_window("gemini-4-neon", "antigravity-oauth"), Some(256_000));
-    let oauth_enriched = enrich_model(
-        &lookup,
-        &json!({ "id": "gemini-4-neon", "provider": "antigravity-oauth", "contextWindow": 1_048_576, "maxContextWindow": 1_048_576 }),
-    );
+    let oauth_enriched =
+        enrich_model(&lookup, &json!({ "id": "gemini-4-neon", "provider": "antigravity-oauth", "contextWindow": 1_048_576, "maxContextWindow": 1_048_576 }));
     assert_eq!(oauth_enriched["contextWindow"], json!(256_000));
     assert_eq!(oauth_enriched["maxContextWindow"], json!(256_000));
 }
@@ -212,10 +210,8 @@ fn antigravity_acp_provider_supplied_limits_are_authoritative_through_enrichment
     assert_eq!(split["maxContextWindow"], json!(512_000));
 
     // Unknown models with provider-supplied windows stay untouched.
-    let custom = enrich_model(
-        &lookup,
-        &json!({ "id": "custom-model-v1", "provider": "acp-antigravity", "contextWindow": 400_000, "maxContextWindow": 400_000 }),
-    );
+    let custom =
+        enrich_model(&lookup, &json!({ "id": "custom-model-v1", "provider": "acp-antigravity", "contextWindow": 400_000, "maxContextWindow": 400_000 }));
     assert_eq!(custom["contextWindow"], json!(400_000));
     assert_eq!(custom["maxContextWindow"], json!(400_000));
 }
@@ -256,10 +252,8 @@ fn capability_only_override_keeps_litellm_rates_and_capped_limits() {
         assert!(close(&meta["cacheReadCostPerM"], 0.3), "{provider}: {meta:?}");
         assert_eq!(meta["pricingSource"], json!("litellm"), "{provider}");
     }
-    let supplied = enrich_model(
-        &lookup,
-        &json!({ "id": "gemini-4-neon", "provider": "acp-antigravity", "contextWindow": 512_000, "maxContextWindow": 512_000 }),
-    );
+    let supplied =
+        enrich_model(&lookup, &json!({ "id": "gemini-4-neon", "provider": "acp-antigravity", "contextWindow": 512_000, "maxContextWindow": 512_000 }));
     assert_eq!(supplied["contextWindow"], json!(512_000));
     assert_eq!(supplied["maxContextWindow"], json!(512_000));
     assert!(close(&supplied["inputCostPerM"], 3.0) && close(&supplied["outputCostPerM"], 15.0) && close(&supplied["cacheReadCostPerM"], 0.3));

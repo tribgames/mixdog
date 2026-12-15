@@ -97,11 +97,13 @@ impl Report {
 
 /// A transport that receives its final usage in the cancellation acknowledgement.
 pub(crate) fn cancellation_usage() -> Option<tokio::sync::oneshot::Sender<Usage>> {
-    ATTEMPT_USAGE.try_with(|journal| {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).current.cancellation = Some(rx);
-        tx
-    }).ok()
+    ATTEMPT_USAGE
+        .try_with(|journal| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).current.cancellation = Some(rx);
+            tx
+        })
+        .ok()
 }
 
 /// A cumulative provider observation that the stream has not necessarily emitted yet.
@@ -775,7 +777,9 @@ impl Drop for PendingOpen {
         if self.open.is_some() {
             let (accounting, mut report) = self.close();
             drop(self.write(async move {
-                if let Some(rx) = report.cancellation.take() && let Ok(usage) = rx.await {
+                if let Some(rx) = report.cancellation.take()
+                    && let Ok(usage) = rx.await
+                {
                     report.usage = Some(usage);
                 }
                 let (usage, model) = report.partial();

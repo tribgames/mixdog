@@ -1979,17 +1979,32 @@ mod lsp_lifetime_tests {
         let tap = FeedTap::attach(&feed);
 
         // Two connections share a file (identical attachmentId) and a legacy file (no attachmentId).
-        assert_eq!(call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 1, Some("att"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 2, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 2, Some("att"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 3, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/legacy.script", 1, None)).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 4, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/legacy.script", 2, None)).await.unwrap()["status"], "ready");
+        assert_eq!(
+            call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 1, Some("att"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 2, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 2, Some("att"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 3, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/legacy.script", 1, None)).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 4, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/legacy.script", 2, None)).await.unwrap()["status"],
+            "ready"
+        );
         let handle = env.pm.spawned_handles.lock().unwrap()[0].clone();
         let uri_shared = crate::lspwire::file_uri(&env.root.join("src/shared.script"));
         let uri_legacy = crate::lspwire::file_uri(&env.root.join("src/legacy.script"));
-        env.pm.say(&handle, &json!({
-            "jsonrpc": "2.0", "id": 10, "method": "client/registerCapability",
-            "params": { "registrations": [{ "id": "def-1", "method": "textDocument/definition", "registerOptions": {} }] }
-        }));
+        env.pm.say(
+            &handle,
+            &json!({
+                "jsonrpc": "2.0", "id": 10, "method": "client/registerCapability",
+                "params": { "registrations": [{ "id": "def-1", "method": "textDocument/definition", "registerOptions": {} }] }
+            }),
+        );
         env.pm.say(&handle, &diag_notification(&uri_shared, Some("shared err")));
         env.pm.say(&handle, &diag_notification(&uri_legacy, Some("legacy err")));
         let _ = tap
@@ -2009,11 +2024,26 @@ mod lsp_lifetime_tests {
         assert!(entry.snapshot_state()["lspDiagnostics"].as_object().unwrap().contains_key(&uri_shared));
         assert!(entry.snapshot_state()["lspDiagnostics"].as_object().unwrap().contains_key(&uri_legacy));
 
-        assert_eq!(call_as(&env.service, 4, "lsp/document", doc_params(&env.project, "close", "scriptlang", "src/legacy.script", 2, None)).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 2, Some("att"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "change", "scriptlang", "src/shared.script", 3, Some("att"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "save", "scriptlang", "src/shared.script", 3, Some("att"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 6, "lsp/document", doc_params(&env.project, "change", "scriptlang", "src/shared.script", 4, None)).await.unwrap()["status"], "ready");
+        assert_eq!(
+            call_as(&env.service, 4, "lsp/document", doc_params(&env.project, "close", "scriptlang", "src/legacy.script", 2, None)).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "open", "scriptlang", "src/shared.script", 2, Some("att"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "change", "scriptlang", "src/shared.script", 3, Some("att"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 5, "lsp/document", doc_params(&env.project, "save", "scriptlang", "src/shared.script", 3, Some("att"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 6, "lsp/document", doc_params(&env.project, "change", "scriptlang", "src/shared.script", 4, None)).await.unwrap()["status"],
+            "ready"
+        );
         env.service.connection_closed(&ConnectionId(2));
         assert_eq!(call_as(&env.service, 5, "lsp/request", hover_params(&env.project, "scriptlang", "src/shared.script")).await.unwrap()["status"], "ready");
         assert_eq!(env.pm.notifications.lock().unwrap().iter().filter(|(m, u)| m == "textDocument/didClose" && u == &uri_shared).count(), 0);
@@ -2026,7 +2056,11 @@ mod lsp_lifetime_tests {
         assert!(!snap["lspDiagnostics"].as_object().unwrap().contains_key(&uri_shared));
         assert!(!snap["lspStatus"].as_object().unwrap().contains_key("scriptlang\0src/shared.script"));
         let frames = tap.notifications_until(|_| true).await;
-        assert!(frames.iter().any(|f| f["method"] == "lsp/status/updated" && f["params"]["key"] == "scriptlang\0src/shared.script" && f["params"]["removed"] == json!(true)));
+        assert!(
+            frames
+                .iter()
+                .any(|f| f["method"] == "lsp/status/updated" && f["params"]["key"] == "scriptlang\0src/shared.script" && f["params"]["removed"] == json!(true))
+        );
         assert!(frames.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_shared && f["params"]["removed"] == json!(true)));
         assert!(!frames.iter().any(|f| f["method"] == "lsp/status/updated" && f["params"]["value"]["status"] == "stopped"));
 
@@ -2058,13 +2092,16 @@ mod lsp_lifetime_tests {
         env.service.connection_closed(&ConnectionId(9));
         let held = std::mem::take(&mut *env.pm.held_inits.lock().unwrap());
         env.pm.hold_initialize.store(false, Ordering::SeqCst);
-        let ready_before = tap.notifications_until(|_| true).await.iter().filter(|f| f["method"] == "lsp/status/updated" && f["params"]["value"]["status"] == "ready").count();
+        let ready_before =
+            tap.notifications_until(|_| true).await.iter().filter(|f| f["method"] == "lsp/status/updated" && f["params"]["value"]["status"] == "ready").count();
         env.pm.say(&held[0].0, &json!({ "jsonrpc": "2.0", "id": &held[0].1, "result": { "capabilities": { "hoverProvider": true } } }));
 
         let reply = open_aborted.await.unwrap();
         assert_eq!((reply["status"].clone(), reply["available"].clone()), (json!("stopped"), json!(false)));
         let _ = tap
-            .notifications_until(|seen| seen.iter().filter(|f| f["method"] == "lsp/status/updated" && f["params"]["value"]["status"] == "ready").count() > ready_before)
+            .notifications_until(|seen| {
+                seen.iter().filter(|f| f["method"] == "lsp/status/updated" && f["params"]["value"]["status"] == "ready").count() > ready_before
+            })
             .await;
 
         let kill_wait2 = env.pm.kill_arrived.notified();
@@ -2075,7 +2112,14 @@ mod lsp_lifetime_tests {
         }
         tokio::time::advance(Duration::from_secs(31)).await;
         tokio::time::timeout(Duration::from_secs(2), kill_wait2).await.expect("server with cancelled sole opener stops on idle");
-        assert!(!env.pm.notifications.lock().unwrap().iter().any(|(m, u)| m == "textDocument/didOpen" && u == &crate::lspwire::file_uri(&env.root.join("src/aborted.script"))));
+        assert!(
+            !env.pm
+                .notifications
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, u)| m == "textDocument/didOpen" && u == &crate::lspwire::file_uri(&env.root.join("src/aborted.script")))
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2090,8 +2134,14 @@ mod lsp_lifetime_tests {
         let feed = env.feeds.find(&FeedId::from(format!("lsp:{}", env.project))).expect("lsp feed");
         let tap = FeedTap::attach(&feed);
 
-        assert_eq!(call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "open", "langa", "src/a.langa", 1, Some("att-a"))).await.unwrap()["status"], "ready");
-        assert_eq!(call_as(&env.service, 2, "lsp/document", doc_params(&env.project, "open", "langb", "src/b.langb", 1, Some("att-b"))).await.unwrap()["status"], "ready");
+        assert_eq!(
+            call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "open", "langa", "src/a.langa", 1, Some("att-a"))).await.unwrap()["status"],
+            "ready"
+        );
+        assert_eq!(
+            call_as(&env.service, 2, "lsp/document", doc_params(&env.project, "open", "langb", "src/b.langb", 1, Some("att-b"))).await.unwrap()["status"],
+            "ready"
+        );
         let (handle_a, handle_b) = {
             let handles = env.pm.spawned_handles.lock().unwrap();
             (handles[0].clone(), handles[1].clone())
@@ -2122,8 +2172,16 @@ mod lsp_lifetime_tests {
         let _ = tap
             .notifications_until(|seen| {
                 seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_b_keep)
-                    && seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_shared_b_wins && f["params"]["value"]["diagnostics"][0]["message"] == "b live")
-                    && seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_shared_a_wins && f["params"]["value"]["diagnostics"][0]["message"] == "b superseded")
+                    && seen.iter().any(|f| {
+                        f["method"] == "lsp/diagnostics/updated"
+                            && f["params"]["key"] == uri_shared_b_wins
+                            && f["params"]["value"]["diagnostics"][0]["message"] == "b live"
+                    })
+                    && seen.iter().any(|f| {
+                        f["method"] == "lsp/diagnostics/updated"
+                            && f["params"]["key"] == uri_shared_a_wins
+                            && f["params"]["value"]["diagnostics"][0]["message"] == "b superseded"
+                    })
             })
             .await;
 
@@ -2132,7 +2190,11 @@ mod lsp_lifetime_tests {
         env.pm.say(&handle_a, &diag_notification(&uri_shared_a_wins, Some("a latest")));
         let _ = tap
             .notifications_until(|seen| {
-                seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_shared_a_wins && f["params"]["value"]["diagnostics"][0]["message"] == "a latest")
+                seen.iter().any(|f| {
+                    f["method"] == "lsp/diagnostics/updated"
+                        && f["params"]["key"] == uri_shared_a_wins
+                        && f["params"]["value"]["diagnostics"][0]["message"] == "a latest"
+                })
             })
             .await;
 
@@ -2145,14 +2207,23 @@ mod lsp_lifetime_tests {
 
         // Close a.langa, publish late diagnostics for it, then let ServerA stop via idle timeout.
         tokio::time::pause();
-        assert_eq!(call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "close", "langa", "src/a.langa", 1, Some("att-a"))).await.unwrap()["status"], "ready");
+        assert_eq!(
+            call_as(&env.service, 1, "lsp/document", doc_params(&env.project, "close", "langa", "src/a.langa", 1, Some("att-a"))).await.unwrap()["status"],
+            "ready"
+        );
         let _ = tap
-            .notifications_until(|seen| seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_a_open && f["params"]["removed"] == json!(true)))
+            .notifications_until(|seen| {
+                seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_a_open && f["params"]["removed"] == json!(true))
+            })
             .await;
         env.pm.say(&handle_a, &diag_notification(&uri_a_open, Some("late a")));
         let before_idle = tap
             .notifications_until(|seen| {
-                seen.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_a_open && f["params"]["value"]["diagnostics"][0]["message"] == "late a")
+                seen.iter().any(|f| {
+                    f["method"] == "lsp/diagnostics/updated"
+                        && f["params"]["key"] == uri_a_open
+                        && f["params"]["value"]["diagnostics"][0]["message"] == "late a"
+                })
             })
             .await
             .len();
@@ -2182,16 +2253,25 @@ mod lsp_lifetime_tests {
                     && f["params"]["value"]["relPath"] == rel
                     && f["params"]["value"]["diagnostics"] == json!([])
             }));
-            assert!(teardown_frames.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == gone.as_str() && f["params"]["removed"] == json!(true)));
+            assert!(
+                teardown_frames
+                    .iter()
+                    .any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == gone.as_str() && f["params"]["removed"] == json!(true))
+            );
         }
-        assert!(!teardown_frames.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_a_cleared), "already-cleared file must not be cleared again");
+        assert!(
+            !teardown_frames.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == uri_a_cleared),
+            "already-cleared file must not be cleared again"
+        );
 
         // ServerB's live entries (including colliding-alias shared_b_wins) stay untouched and pointer-shared.
         assert_eq!(diags[&uri_b_keep]["value"]["diagnostics"][0]["message"], "b keep");
         assert_eq!(diags[&uri_shared_b_wins]["value"]["diagnostics"][0]["message"], "b live");
         assert_eq!(snap["lspStatus"]["langb"]["value"]["status"], "ready");
         for kept in [&uri_b_keep, &uri_shared_b_wins] {
-            assert!(!after_a.iter().any(|f| f["method"] == "lsp/diagnostics/updated" && f["params"]["key"] == kept.as_str() && (f["params"]["removed"] == json!(true) || f["params"]["value"]["diagnostics"] == json!([]))));
+            assert!(!after_a.iter().any(|f| f["method"] == "lsp/diagnostics/updated"
+                && f["params"]["key"] == kept.as_str()
+                && (f["params"]["removed"] == json!(true) || f["params"]["value"]["diagnostics"] == json!([]))));
         }
         let view_after = entry.current_view();
         assert!(Arc::ptr_eq(&b_keep_row_before, view_after.diagnostics.get(&uri_b_keep).unwrap()));
@@ -2201,7 +2281,13 @@ mod lsp_lifetime_tests {
 
         // Late subscriber snapshot matches, and crashing ServerB clears its remaining unopened diagnostics.
         let late_sub = FeedTap::attach_as(&feed, 2);
-        let late_snap = late_sub.notifications_until(|seen| seen.iter().any(|f| f["method"] == "feed/snapshot")).await.into_iter().find(|f| f["method"] == "feed/snapshot").unwrap()["params"]["state"].clone();
+        let late_snap = late_sub
+            .notifications_until(|seen| seen.iter().any(|f| f["method"] == "feed/snapshot"))
+            .await
+            .into_iter()
+            .find(|f| f["method"] == "feed/snapshot")
+            .unwrap()["params"]["state"]
+            .clone();
         let late_diags = late_snap["lspDiagnostics"].as_object().unwrap();
         assert_eq!(late_diags.len(), 2);
         assert!(late_diags.contains_key(&uri_b_keep) && late_diags.contains_key(&uri_shared_b_wins));
@@ -2209,7 +2295,9 @@ mod lsp_lifetime_tests {
         tokio::time::resume();
         env.pm.emit_exit(&handle_b);
         let _ = tap
-            .notifications_until(|seen| seen.iter().any(|f| f["method"] == "lsp/status/updated" && f["params"]["key"] == "langb" && f["params"]["value"]["status"] == "stopped"))
+            .notifications_until(|seen| {
+                seen.iter().any(|f| f["method"] == "lsp/status/updated" && f["params"]["key"] == "langb" && f["params"]["value"]["status"] == "stopped")
+            })
             .await;
         assert_eq!(entry.snapshot_state()["lspDiagnostics"], json!({}));
 

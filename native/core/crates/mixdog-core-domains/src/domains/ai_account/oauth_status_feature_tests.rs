@@ -78,10 +78,13 @@ fn key_style_providers_are_valid_with_a_key_and_never_expire() {
 
 #[test]
 fn revoked_antigravity_cli_keeps_identity_and_plan_but_requires_reconnect() {
-    let row = described("acp-antigravity", json!({
-        "access_token": "a", "refresh_token": "r", "expires_at": NOW + MINUTE, "email":"sample@example.com",
-        "reauth_required": true, "plan":"Plus"
-    }));
+    let row = described(
+        "acp-antigravity",
+        json!({
+            "access_token": "a", "refresh_token": "r", "expires_at": NOW + MINUTE, "email":"sample@example.com",
+            "reauth_required": true, "plan":"Plus"
+        }),
+    );
     assert_eq!(summary(&row), ("Reauth Required".to_owned(), false, false, false, true));
     assert_eq!(row["plan"], "Plus");
     assert_eq!(row["email"], "sample@example.com");

@@ -804,8 +804,7 @@ impl AgyHost {
                     match self.detach_for_rebind(&request.model, &blocks).await {
                         Ok(id) => {
                             detached_usage = self.take_detached_usage();
-                            self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &blocks, SessionStart::Rebind(&id), &cancel)
-                                .await
+                            self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &blocks, SessionStart::Rebind(&id), &cancel).await
                         }
                         Err(err) => Err((err, false)),
                     }
@@ -887,15 +886,7 @@ impl AgyHost {
         self.reset_session().await;
     }
 
-    fn can_resume(
-        &self,
-        delta: &MessageDelta,
-        request: &ModelRequest,
-        system_hash: &str,
-        tools_hash: &str,
-        cwd: &Path,
-        rotating: bool,
-    ) -> bool {
+    fn can_resume(&self, delta: &MessageDelta, request: &ModelRequest, system_hash: &str, tools_hash: &str, cwd: &Path, rotating: bool) -> bool {
         let Some(session) = self.session.as_ref() else {
             return false;
         };
@@ -1498,11 +1489,8 @@ impl AgyHost {
             reject_parked_calls(&mut self.parked_calls, "Stale tool call cancelled before delayed result delivery.");
             reject_queued_calls(&mut self.queued_calls, "Stale tool call cancelled before delayed result delivery.");
             self.drain_buffered_mcp_calls("Stale tool call cancelled before delayed result delivery.");
-            let prompt_blocks = detached_prompt(MessageDelta {
-                tool_results: delayed,
-                steering_messages: vec![steer_blocks],
-                prompt_messages: delta.prompt_messages,
-            });
+            let prompt_blocks =
+                detached_prompt(MessageDelta { tool_results: delayed, steering_messages: vec![steer_blocks], prompt_messages: delta.prompt_messages });
             check_prompt_size(&prompt_blocks).map_err(|err| (err, false))?;
             let prompt_fut = match connection.prompt(&session_id, &prompt_blocks) {
                 Ok(fut) => fut,
@@ -2354,11 +2342,7 @@ impl AgyHost {
         if self.unreported_usage.is_none() && self.settled_cost.is_none() {
             return None;
         }
-        Some(DetachedUsage {
-            billed: self.unreported_usage.take(),
-            cost: self.settled_cost.take(),
-            timing: std::mem::take(&mut self.prompt_timing),
-        })
+        Some(DetachedUsage { billed: self.unreported_usage.take(), cost: self.settled_cost.take(), timing: std::mem::take(&mut self.prompt_timing) })
     }
 
     fn take_step_usage(&mut self, session_id: &str, model: &str) -> Option<Usage> {
@@ -6263,8 +6247,7 @@ mod tests {
             }
             let (prompt, updates) = if lost_after_load {
                 if matches!(case, Rebind::LostNotice) {
-                    next.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("⚠ Session not found".into()) })
-                        .unwrap();
+                    next.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("⚠ Session not found".into()) }).unwrap();
                     prompt.responder.send(Ok(PromptResult::default())).unwrap();
                 } else {
                     prompt.responder.send(Err(AcpRpcError::Rpc { code: -32001, message: "Session not found".into(), data: Value::Null })).unwrap();

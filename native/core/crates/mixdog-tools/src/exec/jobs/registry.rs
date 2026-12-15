@@ -511,11 +511,7 @@ impl ExecRuntime {
         }
         let table = lock(&self.jobs);
         let mut reaped = lock(&self.reaped);
-        let invalidated = reaped
-            .in_flight
-            .iter()
-            .position(|(t, _, _)| *t == token)
-            .is_some_and(|idx| reaped.in_flight.swap_remove(idx).2);
+        let invalidated = reaped.in_flight.iter().position(|(t, _, _)| *t == token).is_some_and(|idx| reaped.in_flight.swap_remove(idx).2);
         if invalidated {
             return;
         }

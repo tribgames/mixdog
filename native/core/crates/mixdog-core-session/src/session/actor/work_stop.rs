@@ -665,7 +665,12 @@ impl SessionActor {
     }
 
     pub(super) fn interrupt_for_priority(&mut self, turn: &TurnId, qid: &QueuedId) -> bool {
-        if self.deleting || self.shutting_down || self.end_parked() || self.compacting() || self.compaction_held() || self.core_hold() != StartHold::Open
+        if self.deleting
+            || self.shutting_down
+            || self.end_parked()
+            || self.compacting()
+            || self.compaction_held()
+            || self.core_hold() != StartHold::Open
             || self.cell.stop_latches.takeover(&self.id).is_some_and(|taken| &taken.turn == turn)
             || !self.run.as_ref().is_some_and(|run| &run.turn == turn && run.stop.is_none() && run.interrupt_end.is_none() && !run.cancel.is_aborted())
         {
@@ -676,9 +681,8 @@ impl SessionActor {
             return false;
         }
         let submission = queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
-        let takeover = Takeover {
-            op: qid.as_str().to_owned(), turn: turn.clone(), message: queued.qid.clone(), submission, interrupted: true, successor: None,
-        };
+        let takeover =
+            Takeover { op: qid.as_str().to_owned(), turn: turn.clone(), message: queued.qid.clone(), submission, interrupted: true, successor: None };
         self.claim_takeover(takeover, "")
     }
 

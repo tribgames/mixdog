@@ -1166,7 +1166,12 @@ fn pool_error_to_agy_error(error: mixdog_ai::accounts::rotation::PoolError) -> m
                     _ => AgyEphemeralError::Failed(pe_msg),
                 },
             };
-            match pe.partial_usage.as_deref().and_then(|usage| usage.raw.as_ref()).and_then(mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage::from_json) {
+            match pe
+                .partial_usage
+                .as_deref()
+                .and_then(|usage| usage.raw.as_ref())
+                .and_then(mixdog_ai::providers::antigravity_cli::acp_wire::AcpUsage::from_json)
+            {
                 Some(usage) => AgyEphemeralError::WithUsage { error: Box::new(error), usage },
                 None => error,
             }
@@ -1544,10 +1549,15 @@ impl mixdog_tools::web::AcpSearchBackend for NativeAgySearchBackend {
             None => (None, false),
         };
         let source = |item: mixdog_ai::providers::antigravity_cli::ephemeral::AgySearchSource| mixdog_tools::web::NativeSource {
-            url: item.url, title: item.title, snippet: item.snippet, published_date: item.published_date,
+            url: item.url,
+            title: item.title,
+            snippet: item.snippet,
+            published_date: item.published_date,
         };
         let citations = reply.sources.into_iter().map(source).collect();
-        let calls = reply.calls.into_iter()
+        let calls = reply
+            .calls
+            .into_iter()
             .map(|call| mixdog_tools::web::SearchCall {
                 query: call.query,
                 urls: call.sources.iter().map(|item| item.url.clone()).collect(),

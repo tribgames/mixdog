@@ -243,7 +243,12 @@ impl UsageSource for SignedIn {
     ) -> Result<Option<mixdog_ai::service::oauth_usage::UsageAuth>, UsageError> {
         Ok(Some(mixdog_ai::service::oauth_usage::UsageAuth::plain(json!({ "access_token": "tok", "account_id": "acct-a" }))))
     }
-    async fn provider_snapshot(&self, provider: &str, account: &str, sent: &mut Option<mixdog_ai::service::oauth_usage::UsageAuth>) -> Result<Option<Value>, UsageError> {
+    async fn provider_snapshot(
+        &self,
+        provider: &str,
+        account: &str,
+        sent: &mut Option<mixdog_ai::service::oauth_usage::UsageAuth>,
+    ) -> Result<Option<Value>, UsageError> {
         if provider == "acp-antigravity" {
             *sent = self.ensure_auth(provider, account, None).await?;
             return Ok(Some(json!({ "provider": provider, "plan": "Google AI Ultra", "quotaWindows": [{ "label": "7D", "usedPct": 25 }] })));
@@ -257,7 +262,10 @@ async fn antigravity_settings_only_show_a_measured_plan_for_the_same_sign_in() {
     let mut rig = rig_over(true, Ok(None), Arc::new(Offline), Arc::new(SignedIn)).await;
     let provider = "acp-antigravity";
     Arc::get_mut(&mut rig.admin).unwrap().providers.push(Arc::new(FakeOAuth {
-        id: provider, has_flow: false, started: rig.started.clone(), signed_in: rig.signed_in.clone(),
+        id: provider,
+        has_flow: false,
+        started: rig.started.clone(),
+        signed_in: rig.signed_in.clone(),
     }));
     let file = rig.world.accounts.credential_file(provider, "default").unwrap();
     file.save(&json!({ "access_token": "tok", "refresh_token": "r", "account_id": "acct-a" })).await.unwrap();

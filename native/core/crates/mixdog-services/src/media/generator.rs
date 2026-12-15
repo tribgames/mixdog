@@ -310,7 +310,10 @@ impl MediaGenerator for StudioGenerator {
                 let max = super::acp_image::ACP_IMAGE_BATCH_MAX;
                 let count = match options.get("count").filter(|v| !v.is_null()) {
                     None => 1,
-                    Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=max).contains(n))
+                    Some(value) => value
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| (1..=max).contains(n))
                         .ok_or_else(|| MediaFailure::new(format!("count must be a whole number from 1 to {max}"), "MEDIA_OPTION_UNSUPPORTED"))?,
                 };
                 let Some(backend) = parts.acp_image.as_ref() else {

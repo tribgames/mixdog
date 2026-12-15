@@ -2994,10 +2994,7 @@ async fn reaped_metadata_releases_on_owner_end_and_expiry() {
     let now = Arc::new(AtomicU64::new(golden_ms()));
     let mut config = base.runtime.config.clone_for_test();
     let task_clock = now.clone();
-    config.tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(
-        Arc::new(Strips(tokio::sync::watch::channel(0u64).0)),
-        move || task_clock.load(SeqCst),
-    ));
+    config.tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(Strips(tokio::sync::watch::channel(0u64).0)), move || task_clock.load(SeqCst)));
     let rt_clock = now.clone();
     config.now_ms = Arc::new(move || rt_clock.load(SeqCst));
     let runtime = ExecRuntime::new(config);
@@ -3012,14 +3009,9 @@ async fn reaped_metadata_releases_on_owner_end_and_expiry() {
     let race_exp = ThreadId::from("sess_reaped_race_exp");
     let ask_ms = golden_ms();
 
-    for (call_id, owner) in [
-        ("rc", &closed_owner),
-        ("rw", &active_worker),
-        ("ri", &idle_owner),
-        ("rh", &held_owner),
-        ("rclose", &race_close),
-        ("rexp", &race_exp),
-    ] {
+    for (call_id, owner) in
+        [("rc", &closed_owner), ("rw", &active_worker), ("ri", &idle_owner), ("rh", &held_owner), ("rclose", &race_close), ("rexp", &race_exp)]
+    {
         let mut call = ctx(&base, call_id);
         call.thread_id = owner.clone();
         shell.call(&call, serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
@@ -3061,13 +3053,7 @@ async fn reaped_metadata_releases_on_owner_end_and_expiry() {
     assert_eq!(control.stop_job(&race_exp, "task-rexp").await, serde_json::json!({ "stopped": true }));
     mixdog_rt::time::timeout(wait, race_exp_job.settled()).await.expect("stopped race job settles");
 
-    let finished = control
-        .tasks()
-        .get("task-ri")
-        .unwrap()
-        .finished_at_ms
-        .unwrap()
-        .max(control.tasks().get("task-rexp").unwrap().finished_at_ms.unwrap());
+    let finished = control.tasks().get("task-ri").unwrap().finished_at_ms.unwrap().max(control.tasks().get("task-rexp").unwrap().finished_at_ms.unwrap());
     now.store(finished + mixdog_spawn::tasks::FINISHED_RETENTION_MS + 1, SeqCst);
     assert!(runtime.get(&idle_owner, "task-ri").is_none());
     assert!(runtime.get(&race_exp, "task-rexp").is_none());
